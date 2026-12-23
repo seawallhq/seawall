@@ -141,6 +141,7 @@ It does not mean the target is secure.
 *   **Then**: The tool prints the package, the installed version and the version that fixes it, and states that a person must upgrade it.
     No plan is created.
     The re-test timer reports the finding as closed once the version changes.
+    A finding of a reversible check whose step type the helper does not perform yet goes the same way.
 
 ### CUJ 5: A weakness returns
 
@@ -184,7 +185,7 @@ It does not mean the target is secure.
 | Key files | `/var/lib/seawall-read/.ssh/authorized_keys` and `/var/lib/seawall-write/.ssh/authorized_keys` | Hold the tool's read key and write key, with the options `restrict,command="set -f; exec sudo -n /usr/local/sbin/seawall-helper $SSH_ORIGINAL_COMMAND"`, so that a key runs only the helper | Same |
 | Helper | `/usr/local/sbin/seawall-helper`, owned by root | The only program either account is allowed to run with elevated rights | Same |
 | Permission rule | `/etc/sudoers.d/seawall` | Allows `seawall-read` to run `seawall-helper inspect` and `seawall-write` to run `seawall-helper apply`, `reverse` and `confirm`, and also the exact command `seawall-helper inspect helper_checksum`, with no wildcard, for the executor's gate. Each mode has a rule with arguments and a rule for the mode word alone, so that the helper refuses a mode with no further word with exit 64. No mode, an unknown mode and a mode of the other account match no rule and get sudo's refusal with exit 1 | Same |
-| Firewall boot unit | `/etc/systemd/system/seawall-firewall.service` and the drop-in `/etc/systemd/system/nftables.service.d/seawall.conf` | Load the tables of the confirmed firewall steps at boot, and after each start and reload of `nftables.service` ([check_library.md](check_library.md), "The firewall boot unit") | Same |
+| Firewall boot unit | `/etc/systemd/system/seawall-firewall.service` and the drop-in `/etc/systemd/system/nftables.service.d/seawall.conf` | Load the tables of the confirmed firewall steps at boot, and after each start and reload of `nftables.service` ([check_library.md](check_library.md), "The firewall boot unit"). The helper refuses a firewall step on a target that lacks either one | Same |
 | Table files | `/etc/seawall-target/nftables/seawall-<plan id>.nft`, owned by root, mode 0644, written by the helper | The table of each confirmed firewall step | `seawall-helper reverse` removes each. Uninstall removes the rest |
 | Saved states | `/var/lib/seawall-target/`, with the lock file `.lock` of the write modes and the folder `signed/` of the nonces of signed plans | Prior state for each applied step | `seawall-helper reverse` removes each after it restores the state. Uninstall removes the rest |
 | Approvers file | `/etc/seawall-target/approvers`, owned by root, mode 0644 | The approver keys whose signature a signed plan needs ([check_library.md](check_library.md), "Approver-signed plans") | The operator, who wrote it. Seawall never writes it |
@@ -308,6 +309,7 @@ A manual `reverse` stops them too, after it took the lock and before it restores
 The timer's own run stops only the timer, because a stop of its service ends the run before it restores.
 
 A reverse that exits 2, and an `apply` that exits 2 because the restore of a failed step failed, leave the marker file `reverse-failed` in the saved state.
+The write of the marker is best-effort, so its absence does not prove that no reverse failed.
 `confirm` exits 2 on a plan whose saved state holds the marker, and it leaves the units as they are, so a timer that is still loaded still runs its reverse.
 A later `reverse` that succeeds removes the saved state with the marker.
 
@@ -317,20 +319,31 @@ The firewall step adds the nftables table `inet seawall-<plan id>` to the runnin
 What makes it last over a reboot is its table file, `/etc/seawall-target/nftables/seawall-<plan id>.nft`, which `seawall-firewall.service` loads at boot.
 With a guard delay, `confirm` writes the file, and without one, `apply` writes it after its checks.
 
-*   `apply` refuses the step with exit 1, before the nonce and any change, when `systemctl is-enabled seawall-firewall.service` does not print `enabled`, when the table folder is a link, not a folder, not owned by root or writable by its group or others, or when the table file exists already.
+*   `apply` refuses the step with exit 1, before the nonce and any change, when `systemctl is-enabled seawall-firewall.service` does not print `enabled`, when `systemctl show -p DropInPaths --value nftables.service` does not list `/etc/systemd/system/nftables.service.d/seawall.conf`, when the table folder is a link, not a folder, not owned by root or writable by its group or others, or when the table file exists already.
 *   `confirm` of the step exits 1 when the table is not loaded, such as after a reboot inside the guard delay.
-    Else it checks that the unit is enabled, writes the file, then stops the timer and the service, in this order.
-    When the check, the write or a stop fails, it exits 2 with no `reverse-failed` marker.
-    After a failed write or a failed stop of the timer, it removes the file that it wrote.
-    When that removal fails too, the reason names the file, and a later `reverse` removes it.
+    Else it checks that the unit is enabled and the drop-in loaded, writes the marker `unconfirmed-table` in the saved state, writes the file, writes `stopping-timer` into the marker, stops the timer, removes the marker, then stops the service, in this order.
+    When one of these fails, it exits 2 with no `reverse-failed` marker.
     After a failed stop of the service, the file stays: the timer is gone, so a step without the file neither lasts nor reverses itself.
     A reverse of the timer that already waits still removes both.
-    A file with the right rules that was there before `confirm` started stays, because an earlier `confirm` can have made that fix last.
+    When the marker cannot be removed, the file stays too, and `confirm` must be sent again.
+*   The marker `unconfirmed-table` says that the table file comes from a `confirm` that has not ended.
+    `confirm` writes it only when no table file exists.
+    A `confirm` that fails while no `confirm` has stopped the timer takes back a file that has the marker, whichever run wrote it, then the marker, and exits 2, also when the table is not loaded.
+    An empty marker proves that no `confirm` tried to stop the timer, also when a reboot ended the timer.
+    With `stopping-timer` in it, the timer decides: the file is taken back when `systemctl show -p LoadState` prints `loaded`.
+    Else the file and the marker stay, because the step can have no guard left.
+    A timer that still runs then removes the file in its reverse.
+    A file with no marker belongs to a confirmed plan: no failed `confirm` removes it, and one with another text is replaced.
+    The marker names the unconfirmed file and not the confirmed one, because an earlier helper wrote no marker.
+    So a file that a failed `confirm` of an earlier helper left counts as confirmed.
+    When the file cannot be removed, or the table folder does not open as a real folder, the marker stays, the reason names the file or the folder, and a later `confirm` or `reverse` clears both.
 *   `reverse` removes the file, syncs the folder, then deletes the table.
     A missing file or table counts as removed.
     When a file that a boot loads cannot be removed, `reverse` still deletes the table, because the timer runs it only once and a locked-out client needs the port open.
     It then exits 2 with the marker and names the file, whose table a later load brings back until a `reverse` removes the file.
 *   A stop of `nftables.service`, or a `flush ruleset` by hand, removes the table until the next restart of the unit or the next reboot, and the re-test then finds the open port again.
+    The check `firewall-seawall-tables-loaded` finds the missing table in this case and after a `reverse` that failed to remove the file.
+    A restart of the unit is right only in the first case, so the advice asks for two signs of it: no `reverse-failed`, and a last `intent` or `outcome` line of the plan with action `apply` and state `applied`.
 *   A power loss after `confirm` wrote the file and before it stopped the timer leaves a table that comes back at boot with no successful `confirm`.
     The health checks had passed by then, and `reverse` removes it.
     The other order leaves a running rule with neither a timer nor a file, so this one is accepted.
@@ -742,8 +755,8 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         The advice is `<item key> <item fields>: <advice of the check>`.
         Every item with the key of the argument counts, such as two services on one port: they are joined with `; `, at most 20 of them, then `and <n> more`.
         For `package-below-fixed`, that is the package and its installed version, then the advice of `packages.toml`, which names the fixed version of each distribution (CUJ 4).
-        A check line with state `finding` of a human-only check opens a human-only pair for `retest` ("Re-test"), as a `check` line does.
-        `retest` does not select the finding of a reversible check whose step type the helper does not perform yet, so a person who made the change runs `seawall check` to read it again.
+        A check line with state `finding` of a human-only check opens a pair for `retest` ("Re-test"), as a `check` line does.
+        So does one of a reversible check whose step type the helper does not perform yet.
     *   When a check whose fix the helper performs gives a `finding` with an item for the argument and no plan can be made, the gateway writes the check line with `corr` null, then one `refusal` line, and the target is free.
         The response has the reason and `lines`.
         The reasons are `argument_not_in_file` for an argument that the step refuses and `plan_id_failed` for a plan block that cannot be made.
@@ -921,19 +934,21 @@ A hardware key there stops only the theft of the key.
 
 ### Re-test
 
-A systemd timer runs `seawall retest`, which re-runs the checks behind closed findings and open human-only findings, and runs every check with `retest = "always"` on every target.
+A systemd timer runs `seawall retest`, which re-runs the checks behind closed findings and open findings that only a person can fix, and runs every check with `retest = "always"` on every target.
 A finding is identified by check id and target.
 
 *   **Closed finding.** A pair of target and check id is closed when the record holds a check line of the pair with state `finding` and, after it, either a check line of the pair with state `clean` or an `outcome` line, action `apply`, state `applied`, whose `corr` is the plan id in `outputs.plan.plan_id` of a check line of the pair.
     A check line of a pair is kind `check`, component `gateway`, action `check`, `fix_plan` or `retest`, a string `target` and a string `outputs.check`.
     Once a pair is closed, every later `retest` runs it, so a weakness that returns is reported at each run until it is closed again or its target leaves the scope file.
     A plan reversed after its apply leaves the pair closed, and the next run reports the finding again.
-*   **Open human-only finding (CUJ 4).** A pair whose check id names a built-in check of class `human-only`, that has a check line with state `finding` and whose latest check line is not `clean`.
-    `retest` runs it too, so the timer writes the `clean` line that closes a package finding once the version changes.
+*   **Open finding that only a person can fix (CUJ 4).** A pair whose check id names a built-in check with no plan, that has a check line with state `finding` and whose latest check line is not `clean`.
+    A check has no plan when it is `human-only` or when the helper does not perform its step type yet (`Check::no_plan`).
+    `retest` runs the pair too, so the timer writes the `clean` line that closes a package finding once the version changes.
+    An open finding whose step the helper performs is not run.
     A `check_failed` line after the finding keeps the pair in the set.
 *   **`always` check.** A check with `retest = "always"` ([check_library.md](check_library.md), "Check format") runs on every target of the scope file at each `retest`, whatever the target's profile and with no line in the record.
     `package-below-fixed` is one.
-    A check with `retest = "findings"`, the default, runs only for a closed pair or an open human-only pair.
+    A check with `retest = "findings"`, the default, runs only for a closed pair or an open pair that only a person can fix.
 *   **The operation.** `{"op":"retest"}`, with no field, by an operator or an approver, also while the gateway is stopped.
     The gateway reads its record as `report` does (`record_unreadable` when it cannot), finds the pairs in `crates/gateway/src/retest.rs`, then loads the scope file (`scope_file_invalid`) and reads `check_deadline_seconds` (`config_invalid`).
     It then starts a run, as `check` does, and answers at once.
@@ -953,7 +968,7 @@ A finding is identified by check id and target.
 *   **The timer.** `packaging/seawall-retest.timer` (`OnCalendar=daily`, `RandomizedDelaySec=1h`, `Persistent=true`) starts `packaging/seawall-retest.service`, a `Type=oneshot` unit that runs `/usr/local/bin/seawall retest` as the user `seawall-retest`, a member of `seawall-operators`.
     `seawall retest` exits 1 when an entry is not `clean`, so the unit fails and the failure shows in the system journal (CUJ 5).
     A re-test that was stopped or interrupted fails it too.
-    An open human-only finding fails it at every run until a person fixes it.
+    An open finding that only a person can fix fails it at every run until a person fixes it.
     A target that fails its gate, also one with no line in the record, fails it too.
     `seawall status` does not count that line, so the journal of the unit names the target.
 
@@ -963,7 +978,7 @@ Range machines are virtual machines started by a development script.
 They are listed in a test scope file, have the helper and both accounts installed, and are checked and fixed through the gateway and executor like any target.
 Hardware virtualisation is needed to run the tests, not to run the tool.
 
-The range has twelve machines, three per distribution, Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04, in three roles: `planted` has one weakness for each check, `clean` has none, and `default` is the cloud image with only the helper, its accounts and the guest agent installed.
+The range has twelve machines, three per distribution, Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04, in three roles: `planted` has one weakness for each check, except the checks that only a variant plants (`VARIANT_ONLY` in `crates/range-test/src/inspect.rs`) or that no machine plants (`NOT_PLANTED`), `clean` has none, and `default` is the cloud image with only the helper, its accounts and the guest agent installed.
 [check_library.md](check_library.md), "Range formats", defines the roles, the plant scripts that `range/up.sh` puts on each machine and the arguments of `up.sh`.
 
 The machines run unprivileged under QEMU with user-mode networking, so the range needs no root on its host.
@@ -1395,7 +1410,7 @@ Crate order, each depending only on those before it: `evidence`.
         Exit 0 when the gateway made a plan.
         `not_a_finding` prints the check lines of `lines`, then `fix plan refused: not_a_finding`, exit 1.
         `not_reversible` prints the check lines of `lines`, then `advice: <detail>`, then `a person must fix this: seawall applies no fix for a human-only check`, then the fingerprint line, and `fix plan refused: not_reversible`, exit 1.
-        `fix_not_yet_available` prints the same lines, with `a person must fix this: seawall does not apply this fix yet. Run seawall check after the change` in place of the line on a human-only check, exit 1.
+        `fix_not_yet_available` prints the same lines, with `a person must fix this: seawall does not apply this fix yet` in place of the line on a human-only check, exit 1.
         A response of either reason with no string `detail` prints no `advice:` line.
         `argument_not_in_file` and `plan_id_failed` print the check lines when the response has them.
         Every other refusal prints `fix plan refused: <reason>`, exit 1.
@@ -1426,7 +1441,7 @@ Crate order, each depending only on those before it: `evidence`.
         With `--json`, it prints one object with `lines`, `skipped` and `skipped_checks`.
         It adds `corr` and `state` when the run did not complete or an error came after its start, and standard error then names the run.
         Exit 0 when the run completed and every entry is `clean`, also with no entry, else 1, so the unit of the timer fails (CUJ 5).
-        An open human-only finding gives exit 1 at every run until a person fixes it.
+        An open finding that only a person can fix gives exit 1 at every run until that person fixes it.
 *   `crates/cli/src/commands/uninstall.rs` (Create): `uninstall [--root <dir>]`.
     It runs as root on the tool's machine.
     `--root`, default `/`, goes before every path and to `userdel --root` and `groupdel --root`, for tests only, since `systemctl` and `chown` still act on the live host.

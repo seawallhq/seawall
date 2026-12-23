@@ -1,8 +1,8 @@
 # The Seawall re-test service. Install as /etc/systemd/system/seawall-retest.service, with
 # seawall-retest.timer, which starts it. It runs seawall retest as the user seawall-retest, a
 # member of seawall-operators, so the gateway gives it the operator role. A failed run means that
-# a finding is open, has returned or is human-only, or that a check gave no result: seawall
-# status tells which. It also means that a target failed its gate, such as an unreachable one.
+# a finding that only a person can fix is open, that a finding has returned, or that a check gave
+# no result: seawall status tells which. It also means that a target failed its gate, such as an unreachable one.
 # seawall status does not count that: journalctl -u seawall-retest.service shows the output of
 # seawall retest, which names the target.
 [Unit]

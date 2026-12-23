@@ -843,6 +843,31 @@ pub fn write_replace(
     owner: (u32, u32),
     mode: u32,
 ) -> Result<(), FsError> {
+    replace(dir, name, bytes, owner, mode, false)
+}
+
+/// [`write_replace`] for a file that a failure must not remove. On a failure, only the temporary
+/// file is removed: the file `name` is the old one, or after a failed sync of the folder the new
+/// one.
+pub fn write_replace_keep(
+    dir: &Path,
+    name: &str,
+    bytes: &[u8],
+    owner: (u32, u32),
+    mode: u32,
+) -> Result<(), FsError> {
+    replace(dir, name, bytes, owner, mode, true)
+}
+
+/// [`write_replace`], or with `keep` [`write_replace_keep`].
+fn replace(
+    dir: &Path,
+    name: &str,
+    bytes: &[u8],
+    owner: (u32, u32),
+    mode: u32,
+    keep: bool,
+) -> Result<(), FsError> {
     let folder = open_dir(dir)?;
     let new = temporary_name(name);
     let new = OsStr::new(&new);
@@ -865,7 +890,9 @@ pub fn write_replace(
         rustix::fs::fsync(&file)?;
         rustix::fs::renameat(&folder, new, &folder, name)?;
         if let Err(e) = rustix::fs::fsync(&folder) {
-            let _ = unlink_in(&folder, OsStr::new(name));
+            if !keep {
+                let _ = unlink_in(&folder, OsStr::new(name));
+            }
             return Err(e.into());
         }
         Ok(())
@@ -1639,6 +1666,19 @@ mod tests {
     }
 
     #[test]
+    fn write_replace_keep_leaves_the_old_file_after_a_failure() {
+        let s = Scratch::new("replace-keep");
+        s.file("a.nft", "old");
+        write_replace_keep(&s.0, "a.nft", b"new", me(), 0o644).unwrap();
+        assert_eq!(std::fs::read(s.0.join("a.nft")).unwrap(), b"new");
+        assert_eq!(list_names(&s.0).unwrap(), ["a.nft"]);
+        // A folder at the temporary name fails the write, also for root.
+        std::fs::create_dir(s.0.join(".a.nft.new")).unwrap();
+        assert!(write_replace_keep(&s.0, "a.nft", b"newer", me(), 0o644).is_err());
+        assert_eq!(std::fs::read(s.0.join("a.nft")).unwrap(), b"new");
+    }
+
+    #[test]
     fn ensure_owned_dir_creates_or_checks() {
         let s = Scratch::new("ensure");
         let dir = s.0.join("d");
@@ -2071,6 +2111,7 @@ mod tests {
         open_no_follow_refuses_a_link_and_a_folder();
         read_owned_file_checks_the_file();
         write_replace_uses_a_temporary_name_of_its_own();
+        write_replace_keep_leaves_the_old_file_after_a_failure();
         ensure_owned_dir_creates_or_checks();
         remove_synced_fails_only_when_the_file_can_be_there();
         list_names_and_read_no_follow_max();

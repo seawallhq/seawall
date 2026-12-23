@@ -20,7 +20,7 @@ title = "The firewall drops incoming traffic that no rule allows"
 class = "reversible"
 read = [{ fact = "firewall_input", finding_when = { any_line = { 2 = { not_equals = "drop" } } } }]
 fix = { step = "firewall_default_drop" }
-advice = "The firewall lets in traffic that no rule allows. Without a firewall manager, the fix is a table that drops all but the ports in use; Seawall does not perform it yet. With ufw, first allow the SSH port (ufw allow 22/tcp) and every other port that the server must keep serving, because the next step closes each port without a rule. Then run ufw default deny incoming and ufw enable. With firewalld, this finding always stays, because its base chain accepts and rejects at the end: check that the target of the zone is default, DROP or REJECT."
+advice = "The firewall lets in traffic that no rule allows. Without a firewall manager, Seawall cannot fix this yet. With ufw, run in order: ufw prepend allow from <address of the Seawall machine> to any port <SSH port> proto tcp, ufw limit <SSH port>/tcp (not if rules open SSH to chosen networks only), ufw allow <port>/<tcp or udp> for each port clients need and no rule names, ufw prepend deny from 127.0.0.0/8, ufw prepend deny from ::1, ufw default deny incoming, ufw enable. The last two close each port without a rule. With firewalld, it always stays: the zone target must be default, DROP or REJECT."
 
 [[check]]
 id = "firewall-loopback-only-local"
@@ -28,7 +28,7 @@ title = "Traffic that claims a loopback address from outside is dropped"
 class = "reversible"
 read = [{ fact = "firewall_input", finding_when = { any_line = { 3 = { equals = "no" } } } }]
 fix = { step = "firewall_default_drop" }
-advice = "A packet from another machine can claim a loopback address, and the firewall does not drop it first. Without a firewall manager, the fix is a table that drops such packets; Seawall does not perform it yet. With ufw, a rule that allows a port from every address also lets in a loopback source: allow the SSH port first, from the networks that need it (ufw allow from <network> to any port 22 proto tcp), do the same for the other ports, then run ufw default deny incoming. With firewalld, this finding can stay: check the target of the zone instead."
+advice = "A packet from outside can claim a loopback address, and the firewall does not drop it. Without a firewall manager, Seawall cannot fix this yet. With ufw, run in order: ufw prepend allow from <address of the Seawall machine> to any port <SSH port> proto tcp, ufw limit <SSH port>/tcp (not if rules open SSH to chosen networks only), ufw allow <port>/<tcp or udp> for each port clients need and no rule names, ufw prepend deny from 127.0.0.0/8, ufw prepend deny from ::1, ufw default deny incoming, ufw enable. Keep the deny rules above all others. With firewalld, it can stay: check the zone target."
 
 [[check]]
 id = "firewall-open-ports-ruled"
@@ -40,11 +40,11 @@ advice = "A port listens on a non-local address, and no firewall rule names it. 
 
 [[check]]
 id = "firewall-seawall-tables-loaded"
-title = "Every confirmed Seawall firewall table is loaded"
+title = "Every Seawall firewall table with a file is loaded"
 class = "human-only"
 retest = "always"
 read = [{ fact = "seawall_tables", finding_when = { any_line = { 2 = { equals = "missing" } } }, unset_is = "clean" }]
-advice = "A firewall table of Seawall has a file on the server but is not loaded, so its rules do not protect the server. A stop of nftables.service or a flush of the ruleset removes a table. Read the files in /etc/seawall-target/nftables/, then load them with systemctl restart seawall-firewall.service. If the restart fails, the journal of that unit names the table. A fix of seawall fix approve has a file once it is confirmed. An unconfirmed fix has none, so the check does not see its table."
+advice = "A firewall table of Seawall has a file on the server but is not loaded, so its rules do not protect the server. The table is seawall-<plan id>. In the record, read the last intent or outcome line of that plan. Only if it is an outcome with action apply and state applied, and the server has no /var/lib/seawall-target/<plan id>/reverse-failed, run systemctl restart seawall-firewall.service. The journal of that unit names a table that fails. In every other case, a reverse can have failed, and a restart loads the reversed rule: repair the cause, then run seawall fix reverse <plan id> again."
 
 [[check]]
 id = "firewall-ufw-rate-limit"
@@ -52,7 +52,7 @@ title = "ufw rate-limits SSH when ufw is a firewall manager"
 class = "human-only"
 profiles = ["strict"]
 read = [{ fact = "firewall_input", finding_when = { any_line = { 1 = { in = ["ufw", "mixed"] }, 4 = { equals = "no" } } } }]
-advice = "ufw does not limit new SSH connections, so one address can try many passwords quickly. When the manager is mixed, two or more managers are active: this finding applies only if ufw is one of them. Run ufw limit 22/tcp and delete any other ufw rule that allows the port. The limit refuses an address that opens 6 connections in 30 seconds, so check the tools that connect often, Seawall included."
+advice = "ufw does not limit new SSH connections, so one address can try many passwords. If the manager is mixed without ufw, ignore this. With ufw, run in order: ufw prepend allow from <address of the Seawall machine> to any port <SSH port> proto tcp, ufw limit <SSH port>/tcp (not if rules open SSH to chosen networks only), ufw allow <port>/<tcp or udp> for each port clients need and no rule names, ufw prepend deny from 127.0.0.0/8, ufw prepend deny from ::1, ufw default deny incoming, ufw enable. Then delete other rules that open SSH to all. With SSH for chosen networks only or not on 22, this stays."
 
 [[check]]
 id = "firewall-unexpected-listener"

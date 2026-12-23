@@ -181,18 +181,34 @@ The file starts with `table inet <table>` and `delete table inet <table>`, then 
 So each load replaces the table in one transaction.
 
 *   `apply` first runs `systemctl is-enabled seawall-firewall.service`, which must print `enabled`.
+    Then `systemctl show -p DropInPaths --value nftables.service` must list the drop-in `/etc/systemd/system/nftables.service.d/seawall.conf`.
+    The helper asks systemd because a file that systemd has not loaded protects nothing.
     The table folder must pass `fsops::check_owned_dir`, and the table file must not exist.
     Else `apply` exits 1 and leaves the nonce unused.
 *   With a guard delay, `confirm` writes the file.
     It builds the rules from the saved `step` line, never from the running ruleset.
-    It requires the loaded table and the enabled unit, writes the file, and only then stops the timer and the service.
+    It requires the loaded table, the enabled unit and the loaded drop-in, writes the file, and only then stops the timer and the service.
     So a failed write leaves the timer running.
     Without a guard delay, `apply` writes the file after its checks.
-*   A `confirm` that cannot stop the timer removes the file that it wrote.
-    When it stopped the timer but cannot stop the service, the file stays, because no guard is left.
-    A file with the right rules that was there before it started stays, because an earlier `confirm` can have made that fix last.
-    The file also stays when an earlier `confirm` failed and left it.
-    A `reverse` removes it.
+*   Before `confirm` writes a new table file, it writes the empty marker `unconfirmed-table` in the saved state and syncs it.
+    Right before it stops the timer, it writes `stopping-timer` into the marker and syncs it again.
+    It removes the marker when the timer is stopped, before it stops the service.
+    So a table file with no marker belongs to a confirmed plan.
+    The marker names the unconfirmed file because an earlier helper wrote no marker, and its confirmed files must count as confirmed.
+*   A `confirm` that fails takes back a table file that has the marker, whichever run wrote it, while no `confirm` has stopped the timer.
+    An empty marker says that no `confirm` tried to stop the timer.
+    So the file goes also when a reboot ended the timer.
+    With `stopping-timer` in the marker, `systemctl show -p LoadState` decides.
+    The file goes when the timer is loaded.
+    The file and the marker stay when the timer is gone or systemd does not answer.
+    No guard can be left then, and a timer that still runs removes the file in its reverse.
+*   To take a file back, `confirm` empties the marker, removes the file, then removes the marker.
+    When it cannot remove the file, it keeps the marker.
+    It also keeps the marker when the table folder does not open as a real folder, because the file can come back with the folder.
+*   `confirm` never removes a file with no marker.
+    When such a file has another text, `confirm` replaces it with `fsops::write_replace_keep`.
+    That function leaves a file under the name also when the write fails.
+*   When `confirm` stopped the timer but cannot stop the service, the file stays, because no guard is left.
 *   `reverse` and the restore of a failed step remove the file, sync the folder, then delete the table.
     A run that is killed between the two leaves a table with no file.
     When the file cannot be removed, the table is still deleted, because the timer runs its reverse only once.

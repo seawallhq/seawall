@@ -2070,6 +2070,7 @@ read = [
     /// Asserts that the bounds of `gateway::limits` hold for every check of the library.
     fn assert_limits(library: &Library) {
         use gateway::limits::*;
+        assert_eq!(CALL_SECONDS, gateway::read::CALL_TIMEOUT.as_secs());
         // The room for the keys around the results, the advice and the fingerprint of a line.
         let room = 64 * 1024;
         let size = |check: &Check| {

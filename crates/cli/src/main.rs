@@ -7,8 +7,8 @@
 //! state of each check from the record, or with `--run <corr>` asks the gateway about one run, and
 //! `report`, which asks the gateway for the state of each target by area and exposure.
 //! The fix commands are `fix plan`, `fix approve`, `fix export`, `fix reverse`, `stop` and `resume`, `retest`, which
-//! asks the gateway to run again the checks behind closed findings and open human-only findings,
-//! and every check with `retest = "always"` on every target, and `uninstall`, which removes the
+//! asks the gateway to run again the checks behind closed findings and open findings that only a
+//! person can fix, and every check with `retest = "always"` on every target, and `uninstall`, which removes the
 //! tool's own files. Every command accepts `--json` and ends by printing the latest
 //! fingerprint: `fingerprint: <64 hex>` as the last line of standard output, or
 //! `fingerprint: unknown` when the command did not learn it. With `--json`, standard output is
@@ -150,8 +150,8 @@ enum Command {
         #[arg(long, default_value = DEFAULT_SOCKET)]
         socket: PathBuf,
     },
-    /// Ask the gateway to run again the checks behind closed findings and open human-only
-    /// findings, and every check with `retest = "always"` on every target.
+    /// Ask the gateway to run again the checks behind closed findings and open findings that only
+    /// a person can fix, and every check with `retest = "always"` on every target.
     Retest {
         /// The gateway's socket.
         #[arg(long, default_value = DEFAULT_SOCKET)]

@@ -27,8 +27,8 @@
 //! the gateway refuse new plans and finish no further steps of running ones, and stops the runs
 //! that are going between two targets, and `resume`, by an approver, clears it. Each writes one
 //! `control` line. `retest` reads the record and starts a run too, with action
-//! `retest`: it runs again the checks behind closed findings and open human-only findings
-//! (`retest.rs`), and every check with `retest = "always"` on every target of the scope file
+//! `retest`: it runs again the checks behind closed findings and open findings that only a person
+//! can fix (`retest.rs`), and every check with `retest = "always"` on every target of the scope file
 //! (`check_flow::retest_checks`). One run of `check` and one of `retest` go at a time.
 //! The gateway refuses every other operation with a reason, records the refusal and answers with
 //! the fingerprint of the new record line.
@@ -2150,8 +2150,8 @@ impl Gateway {
     }
 
     /// Starts a run of `retest` and answers at once with its `corr`, as `check` does. It reads the
-    /// record up to its last line, picks the closed pairs and the open human-only pairs
-    /// (`retest.rs`), and loads the scope file. The run goes over the targets in scope-file order,
+    /// record up to its last line, picks the closed pairs and the open pairs that only a
+    /// person can fix (`retest.rs`), and loads the scope file. The run goes over the targets in scope-file order,
     /// each with the checks of its pairs and every check with `retest = "always"`
     /// (`check_flow::retest_checks`). A target that the scope file does not hold goes to
     /// `skipped`, and a pair whose check id names no built-in check goes to `skipped_checks`. The

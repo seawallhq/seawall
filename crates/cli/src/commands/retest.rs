@@ -1,5 +1,5 @@
-//! `retest`: asks the gateway to run again the checks behind closed findings and open human-only
-//! findings, and every check with `retest = "always"` on every target. The gateway starts a run
+//! `retest`: asks the gateway to run again the checks behind closed findings and open findings
+//! that only a person can fix, and every check with `retest = "always"` on every target. The gateway starts a run
 //! and answers at once, and the command follows the run as `check` does. It prints the lines of
 //! `check` and what the gateway skipped, and only then ends. An interrupted command line leaves
 //! the run going.

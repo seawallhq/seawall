@@ -2262,7 +2262,7 @@ fn fix_plan_of_a_fix_that_is_not_available_yet() {
     assert_eq!(
         stdout(&out),
         format!(
-            "web-1 ssh-max-sessions finding\nadvice: {detail}\na person must fix this: seawall does not apply this fix yet. Run seawall check after the change\nfingerprint: {FP2}\n"
+            "web-1 ssh-max-sessions finding\nadvice: {detail}\na person must fix this: seawall does not apply this fix yet\nfingerprint: {FP2}\n"
         )
     );
     assert_eq!(
@@ -2294,7 +2294,7 @@ fn fix_plan_of_a_fix_that_is_not_performed_yet() {
     assert_eq!(
         stdout(&out),
         format!(
-            "web-1 firewall-default-drop finding\nadvice: {detail}\na person must fix this: seawall does not apply this fix yet. Run seawall check after the change\nfingerprint: {FP2}\n"
+            "web-1 firewall-default-drop finding\nadvice: {detail}\na person must fix this: seawall does not apply this fix yet\nfingerprint: {FP2}\n"
         )
     );
     assert_eq!(
