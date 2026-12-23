@@ -18,7 +18,7 @@
 "accounts-existing-min-age" = "clean"
 "accounts-gid-exists" = "clean"
 "accounts-home-exists" = "clean"
-"accounts-home-owner-mode" = "clean"
+"accounts-home-owner-mode" = "finding"
 "accounts-inactive" = "finding"
 "accounts-invalid-shell-locked" = "clean"
 "accounts-last-change-past" = "clean"

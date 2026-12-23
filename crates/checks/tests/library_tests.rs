@@ -824,7 +824,8 @@ fn the_account_checks_match_their_table() {
 }
 
 /// The states of the account checks on the files of the pinned image of each distribution, with the
-/// two accounts of helper/install.md, are those of checks-library/expected.
+/// two accounts of helper/install.md and the default account of cloud-init, are those of
+/// checks-library/expected.
 #[test]
 fn the_account_checks_on_the_files_of_each_image() {
     let library = built_in();
@@ -834,22 +835,37 @@ fn the_account_checks_on_the_files_of_each_image() {
             let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/range");
             fs::read_to_string(folder.join(format!("cat-{file}.clean.{distribution}"))).unwrap()
         };
-        let passwd = raw("passwd");
+        // cloud-init makes the default account of the image with useradd and locks its password.
+        let user = name.split(' ').next().unwrap();
+        let passwd = format!(
+            "{}{user}:x:1000:1000::/home/{user}:/bin/bash\n",
+            raw("passwd")
+        );
+        let shadow = format!("{}{user}:!:20809:0:99999:7:::\n", raw("shadow"));
         let accounts = passwd_shadow::passwd(&passwd).unwrap();
-        let groups = passwd_shadow::group(&raw("group")).unwrap();
+        let groups = passwd_shadow::group(&format!("{}{user}:x:1000:\n", raw("group"))).unwrap();
         let login_defs = raw("login-defs");
+        // The mode that useradd gives a home folder: HOME_MODE, or without it 0777 less UMASK.
+        let octal = |key: &str| {
+            login_defs
+                .lines()
+                .filter_map(|line| line.strip_prefix(key))
+                .find_map(|value| u32::from_str_radix(value.trim(), 8).ok())
+        };
+        let user_mode = octal("HOME_MODE").unwrap_or_else(|| 0o777 & !octal("UMASK").unwrap());
         let folder = |mode, uid, gid| FileMeta {
             kind: "directory",
             mode,
             uid,
             gid,
         };
-        // The homes of root and of the two accounts that useradd makes are private. Every other home
-        // is a folder of root, and /nonexistent is absent.
+        // The homes of root and of the two accounts of helper/install.md are private. Every other
+        // home but that of the default account is a folder of root, and /nonexistent is absent.
         let home = |path: &str| -> Result<Option<FileMeta>, ()> {
             Ok(match path {
                 "/nonexistent" => None,
                 "/root" => Some(folder(0o700, 0, 0)),
+                _ if path == format!("/home/{user}") => Some(folder(user_mode, 1000, 1000)),
                 _ => Some(match path.strip_prefix("/var/lib/seawall-") {
                     Some(_) => {
                         let line = passwd.lines().find(|l| l.contains(path)).unwrap();
@@ -863,7 +879,7 @@ fn the_account_checks_on_the_files_of_each_image() {
         let accounts_value = passwd_shadow::accounts_value(
             &accounts,
             &passwd_shadow::AccountContext {
-                shadow: &passwd_shadow::shadow(&raw("shadow")).unwrap(),
+                shadow: &passwd_shadow::shadow(&shadow).unwrap(),
                 groups: &groups,
                 uid_min: shell_settings::uid_min(&login_defs).unwrap(),
                 today: 20_900,
@@ -871,7 +887,7 @@ fn the_account_checks_on_the_files_of_each_image() {
             home,
         )
         .unwrap();
-        for account in ["seawall-read", "seawall-write"] {
+        for account in ["seawall-read", "seawall-write", user] {
             assert!(
                 accounts_value.contains(&format!("\n{account} ")),
                 "{name}: {account}"
