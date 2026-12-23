@@ -8,7 +8,7 @@
 
 ## Overview
 
-This document designs models and local operation for Seawall. Three pieces of it are built. Record version 4 is one: the `evidence` crate and `scripts/verify_chain.py` accept its kinds and states ("Record"), and no part of the tool writes them. The second is in `crates/checks`: the rendering of a draft with its marks, and the conversion of an OSV record ("The draft form and its rendering", "Structured import (OSV)"). No command uses it. The third is the library `crates/model`: the settings file with the modes off and local, the messages between the gateway and the model service, the check of the request fields and the list of open-weight models ("Configuration", "Wire protocol between the gateway and the model service"). No program uses it. The hosted route is not built yet, and every setting of it is refused. The rest of this document is not built yet. It builds on the base design, [seawall.md](seawall.md), and reuses its gateway, record, scope file, roles and approval rules. Each section says what changes in them.
+This document designs models and local operation for Seawall. Three pieces of it are built. Record version 4 is one: the `evidence` crate and `scripts/verify_chain.py` accept its kinds and states ("Record"), and no part of the tool writes them. The second is in `crates/checks`: the rendering of a draft with its marks, and the conversion of an OSV record ("The draft form and its rendering", "Structured import (OSV)"). No command uses it. The third is the library `crates/model`: the settings file with the modes off and local, the messages between the gateway and the model service, the check of the request fields, the list of open-weight models, the building of a prompt, its filter, the pseudonyms and the reading of an answer ("Configuration", "Wire protocol between the gateway and the model service", "What goes into a prompt", "Model drafts"). No program uses it. The hosted route is not built yet, and every setting of it is refused. The rest of this document is not built yet. It builds on the base design, [seawall.md](seawall.md), and reuses its gateway, record, scope file, roles and approval rules. Each section says what changes in them.
 
 The owner set the scope on 2026-12-18. This design does five things:
 
@@ -267,7 +267,7 @@ Each new operation follows the base design's message rules ([docs/agents.md](../
 | Operation | Request fields | Role | Refusals, in order | Record lines | Response fields |
 | --- | --- | --- | --- | --- | --- |
 | `draft_add` | `text` (string, the TOML), `source` (null, or `{"kind":"osv","sha256":<hex>,"osv_id":<string>,"map":{<source>:[<binary>]}}`) | Both | `malformed_request`, `input_too_large`, `input_not_text`, `id_taken` | One `draft` line | `digest`, `id`, `valid`, `reason` |
-| `draft_new` | `id`, `advisory` (string), `map` (object, can be empty), `route` (`"local"`, `"hosted"` or null for `default_route`) | Both | `malformed_request`, `bad_id`, `input_too_large`, `input_not_text`, `id_taken`, `outbound_refused`, `config_invalid`, `model_off`, `route_off`, `model_service_unreachable`, `busy`, `input_too_large` (the built prompt) | `intent`, `model_call`, then `draft` when the call answered | `digest`, `id`, `valid`, `reason`, `model_call` |
+| `draft_new` | `id`, `advisory` (string), `map` (object, can be empty), `route` (`"local"`, `"hosted"` or null for `default_route`) | Both | `malformed_request`, `bad_id`, `input_too_large`, `input_not_text`, `id_taken`, `outbound_refused`, `config_invalid`, `model_off`, `route_off`, `model_service_unreachable`, `busy`, `input_too_large` (the built prompt) | `intent`, `model_call`, then `draft` when the call answered with a package | `digest`, `id`, `valid`, `reason`, `model_call` |
 | `model_test` | `route` | Both | `malformed_request`, `config_invalid`, `model_off`, `route_off`, `model_service_unreachable`, `busy` | `intent`, `model_call` | `model_call`, `packages`, `expected` |
 | `check_approve` | `digest` | Approver | `malformed_request`, `draft_unknown`, `draft_invalid`, `id_taken`, `too_many_checks`, `too_many_reads` | One `approval` line | `id`, `digest` |
 | `check_withdraw` | `id` | Approver | `malformed_request`, `not_approved` | One `withdrawal` line | `id`, `digest` |
@@ -446,23 +446,43 @@ Their scores come from different pipelines and are not comparable with each othe
 The prompt is a chat completions request built by `crates/model` from these fields only:
 
 *   `model` and `max_output_tokens` of the route, from the service's `status` response. The body carries them as `model` and `max_tokens`.
-*   For the hosted route, the request fields of the endpoint kind, from the same response.
+*   For the hosted route, the request fields of the endpoint kind, from the same response (not built yet).
 *   The built-in template `draft_check`, with its digest `template_sha256`.
 *   The JSON schema of the task, built in.
 *   The advisory text that the operator supplied, after the filter.
 
-Besides these, `chat::build` takes one more argument, the pseudonym map of `pseudonym.rs` (target name to pseudonym), which it applies to typed target fields only. For `draft_check` the map is empty, because the task has no target field. Nothing else from the record, the scope file, the keys or the configuration can enter a prompt, because the builder takes no other input. The canary test checks this on both routes: CI fills a test scope file with canary host names, addresses and keys and fails when any of them appears in a prompt.
+`chat::build` takes these as the named fields of `Inputs`: `model`, `max_output_tokens`, `pseudonyms` and `advisory`. The template and the schema are built in, so a caller cannot pass others. The type of `advisory` is `filter::Filtered`. Only the filter gives one, for a text that passes, and the crate itself for the advisory of `model test`. That advisory is fixed text and skips the filter, so a target with the name `debian` does not refuse the model test. The body has the keys `model`, `max_tokens`, `messages` (the template as `system`, the advisory as `user`) and `response_format`, in this order and with no white space, so the same inputs always give the same bytes. The pseudonym map of `pseudonym.rs` (target name to pseudonym) applies to typed target fields only. `draft_check` has no target field, so the map changes nothing in its prompt. Nothing else from the record, the scope file, the keys or the configuration can enter a prompt, because the builder takes no other input. The canary test checks this on both routes: CI fills a test scope file with canary host names, addresses and keys and fails when any of them appears in a prompt.
 
-**Pseudonyms.** On every hosted call, the gateway gives the builder a map from each target name to `target-1`, `target-2` and so on, in scope file order, and the builder replaces each target name in a typed field. On the local route the map is empty. The task of this design has no target field, so no hosted prompt of this design holds a target name. The rule lives in the builder, with its tests, so that the later tasks that add target fields inherit it. The record keeps the real names: only the prompt has the pseudonym.
+**Pseudonyms.** On every hosted call, the gateway gives the builder a map from each target name to `target-1`, `target-2` and so on, in scope file order, and the builder replaces each target name in a typed field. On the local route the map is empty, and a target field holds the name itself. On the hosted route, a name that the map does not have gives no value, so a real name never goes out by mistake. The task of this design has no target field, so no hosted prompt of this design holds a target name. The rule lives in the builder, with its tests, so that the later tasks that add target fields inherit it. The record keeps the real names: only the prompt has the pseudonym.
 
-**The filter** runs on the advisory text on both routes, before the gateway builds the prompt. It refuses the whole request, and never edits the text, when it finds:
+**The filter** runs on the advisory text on both routes, before the gateway builds the prompt. It refuses the whole request, and never edits the text, when it finds one of these. The first one in this order is the reason:
 
-*   a PEM or OpenSSH private key block (`private_key`)
-*   a target name, public key line, host name or address of the scope file, as a whole token (`scope_value`)
-*   The installation identifier (`installation_id`)
-*   a string of the form of a common provider key: `sk-ant-`, `sk-or-` or `sk-` followed by at least 20 key characters, or `AKIA` followed by 16 upper-case letters or digits (`key_like`)
+*   The first line of a private key (`private_key`): a `BEGIN` line of the PEM, OpenSSH or SSH2 form whose label holds `PRIVATE KEY`, or `PuTTY-User-Key-File-` with a version number and a colon. The line refuses alone, also when the rest of the key is cut off. A certificate and a public key block pass.
+*   A value of the scope file as a whole token (`scope_value`): a target name, a host name or an address of a target, a public key, a domain or an address range of a domain.
+*   The installation identifier, anywhere and in any case (`installation_id`).
+*   A string of the form of a common provider key (`key_like`): `sk-ant-`, `sk-or-` or `sk-` followed by at least 20 key characters, or `AKIA` followed by at least 16 upper-case letters or digits. A key character is an ASCII letter, a digit, `_` or `-`. A bare `sk-` counts only with no letter or digit right before it, because `task-`, `risk-` and `disk-` with a long tail are normal words of an advisory. The other prefixes count anywhere, because a key that is joined to a letter must not pass.
 
-The refusal writes a `refusal` line with `outbound_refused`, the filter's reason and the digest of the advisory, never the matching text. On the hosted route the filter keeps these values off a third party. On the local route the prompt is kept in the content store and goes into the audit export, so a key in it spreads to every copy. The filter limits mistakes. It does not stop an insider who pastes a secret in another form.
+A value is a whole token when no letter or digit is right before or after it. The case of ASCII letters does not count. So the target name `web` refuses `Web`, `web.` and `web-server`, and passes `webserver`. A letter or digit that ends an escape right before the value does not count as part of a word: `\n`, `\r` or `\t` written as two characters, `\uXXXX`, `\xXX`, `%XX`, and `=XX` of quoted-printable text. The same holds for the letter that ends a color code or another control sequence of a terminal, such as `[31m`. The filter finds the code by its `[`, its numbers and its letter, so the escape character before it can have any written form, such as `\x1b`, `\033` or `^[`, or be left out. The `[` and the `;` can be written as an escape too. These rules also hold before a bare `sk-`. This rule differs from the one of the marks ("Model drafts"), where `.` and `-` continue a token. That rule passes a name at the end of a sentence.
+
+The filter looks for these forms of a scope value:
+
+*   For a public key, the base64 part, which is the first field that starts with `AAAA`, so another comment does not hide the key. A value with no such field counts whole.
+*   For an address, the form of the scope file and the canonical form.
+*   For a host name, the name without its trailing dot.
+*   For a domain, its name, also inside a name below it such as `www.example.org`.
+
+The filter does not look for a port, a profile name or a DKIM selector, because these are common words or numbers that name no machine. An empty value is skipped, because every text holds it.
+
+The refusal writes a `refusal` line with `outbound_refused`, the filter's reason and the digest of the advisory, never the matching text. On the hosted route the filter keeps these values off a third party. On the local route the prompt is kept in the content store and goes into the audit export, so a key in it spreads to every copy. The filter limits mistakes. It does not stop an insider who pastes a secret in another form. It also passes these:
+
+*   A bare `sk-` key joined to a letter or digit before it.
+*   A value that a line break of quoted-printable text splits.
+*   An address inside a range of the scope file.
+*   An IPv6 address in a form that is neither the one of the scope file nor the canonical one.
+*   An IPv6 range in another form than the one of the scope file. With the range `2a01:04f8:0:0::/48` in the scope file, the text `2a01:4f8::/48` passes.
+*   A value or a bare `sk-` key right after an escape that the filter does not know, such as the octal `\012`.
+
+The filter also refuses some harmless texts. `sk-or-` and `sk-ant-` count inside a word, so a slug such as `disk-or-partition-table-corruption` gives `key_like`. Such a text is rare, and the refusal sends nothing. The operator can take the slug out of the advisory.
 
 ### Drafts, the content store and approval
 
@@ -552,14 +572,20 @@ The skipped entries are printed. The rendered text goes to the gateway as `draft
 5.  Write and flush the `intent` line with action `model_call`. When the write fails, no call starts.
 6.  Send `call` with the route and the `config_sha256` from step 3.
 7.  Store the output under its digest, and write the `model_call` line with the state and reason of the next step.
-8.  Parse the output: `choices[0].message.content` must parse as JSON that follows the schema (`bad_output` when it does not). The reply's `usage` token counts and `model` go into the line when present, with the cost that the model service returns.
-9.  Render and validate the draft, store it, compute the marks and write the `draft` line.
+8.  Parse the output: `choices[0].message.content` must be one JSON object that follows the schema (`bad_output` when it does not). The reply's `usage` token counts and `model` go into the line when present, with the cost that the model service returns. They stay when the content is `bad_output`.
+9.  Render and validate the draft, store it, compute the marks and write the `draft` line. An empty list gives no draft and no `draft` line: the operation ends with `no_supported_package`.
 
-The schema asks for `{"packages":[{"package":<string>,"distribution":<one of the five>,"fixed_version":<string>}]}` with 1 to 20 items and no other key. It uses `enum` and no length keywords. The gateway enforces the lengths. No free-text field comes back, so an injected advisory cannot speak to the approver through the draft.
+The schema asks for `{"packages":[{"package":<string>,"distribution":<one of the five>,"fixed_version":<string>}]}` with at most 45 items and no other key. It uses `enum` and `maxItems`, and no length keyword or pattern for a string. The rendering of the draft enforces the lengths. The template states the form too, because the runtime does not show the schema to the model. No free-text field comes back, so an injected advisory cannot speak to the approver through the draft.
+
+An empty list is a valid answer. Without it, the model has to invent an entry for an advisory with no fix for the five distributions. The rendering refuses an empty list with a reason of its own, that the advisory names no supported package, so it never becomes a draft.
+
+The limit of 45 items is 9 packages on 5 distributions, one package more than a draft can hold. The runtime ends a longer list at the limit, and the cut list looks complete. So a list with 45 items or more is `too_many_packages`, whatever it names. A shorter list with more than 8 packages is refused by the rendering.
+
+`chat::parse` reads the reply. The content is strict: a code fence, text around the object, an extra, missing or doubled key, an array in place of an object or a distribution outside the list is `bad_output`. The reply around the content can have other keys. Each of its values stands for itself: a count or a model name that is missing, doubled or of another type is left out and changes no other value. The package names and the versions are untrusted until the rendering checks them.
 
 **Marks.** For each triple, the package name and the fixed version each get a mark: `in_input` when the value appears in the advisory text with no letter, digit, `.`, `+`, `~`, `:` or `-` right before or after it, else `not_in_input`. So `1.2.3-1` inside `1.2.3-1+deb13u1` is `not_in_input`. The marks go into the `draft` line, and `draft show` prints them. A mark says where a value came from. An advisory's author controls what the text holds, so a mark is not a proof that the value is right.
 
-**Which line a refusal writes.** A reason found before the `intent` line (steps 1 to 4) writes one `refusal` line, as in the base design. A reason found after it writes only the `model_call` line, with state `refused` or `failed`, as the table below gives. `model_test` and `model_evaluate` follow the same rule.
+**Which line a refusal writes.** A reason found before the `intent` line (steps 1 to 4) writes one `refusal` line, as in the base design. A reason found after it writes only the `model_call` line, with the state that the table below gives. `model_test` and `model_evaluate` follow the same rule.
 
 The model service holds no record lock. The gateway holds the writer's lock only while it appends one line, never while a model call runs.
 
@@ -570,9 +596,11 @@ The model service holds no record lock. The gateway holds the writer's lock only
 | Socket error or no response within 960 seconds | `model_service_unreachable` | `failed` |
 | HTTP status other than 2xx | `http_error`, with the status in `outputs.http_status` | `failed` |
 | `truncated` true | `too_large` | `failed` |
-| Content not JSON, or not of the schema | `bad_output` | `failed` |
+| Content not JSON, or not of the schema apart from the number of items | `bad_output` | `failed` |
+| A list of 45 items or more | `too_many_packages` | `failed` |
+| An empty list, for `draft_new` | `no_supported_package` | `answered` |
 | An `intent` with no `model_call` at start | `interrupted` | `failed` |
-| Answer that parses | null | `answered` |
+| Any other answer that parses | null | `answered` |
 
 ### Loading approved files in a check
 
@@ -887,7 +915,7 @@ Checked on 2026-12-18 with `cargo info`, `cargo tree` and `cargo metadata`. Each
 | HTTP client of the model service | `ureq` | 3.6.0 | `default-features = false`. The hosted route adds `rustls-no-provider` and `platform-verifier` | `modeld` | MIT OR Apache-2.0 |
 | TLS of the hosted route | `rustls` | 0.23.49 | `default-features = false`, `ring`, `std`, `tls12` | `modeld` | Apache-2.0 OR ISC OR MIT |
 | Peer user id, user lookup | `nix` | 0.32.0 | `socket`, `user` | `modeld`, and `model` with its copy of `peer_uid`, not built yet | MIT |
-| JSON | `serde`, `serde_json` | 1.0.230, 1.0.157 | `derive`, `float_roundtrip` | `checks` and `model` (default features, no `float_roundtrip`), `modeld`, `systemtests`, `rangetest` | MIT OR Apache-2.0 |
+| JSON | `serde`, `serde_json` | 1.0.230, 1.0.157 | `derive`, `float_roundtrip` | `checks` (default features, no `float_roundtrip`), `model` (`raw_value`, no `float_roundtrip`), `modeld`, `systemtests`, `rangetest` | MIT OR Apache-2.0 |
 | Digests | `sha2` | 0.11.3 | Default | `model`, `modeld`, `cli` (new), `systemtests` | MIT OR Apache-2.0 |
 | TOML | `toml` | 1.2.3 | `default-features = false`, `std`, `parse`, `serde`, as in the gateway | `model` | MIT OR Apache-2.0 |
 
@@ -899,7 +927,7 @@ Checked on 2026-12-18 with `cargo info`, `cargo tree` and `cargo metadata`. Each
 | `gpt-oss-120b` MXFP4 GGUF | The file's digest goes into `docs/model.md` | Downloaded by the operator |
 | OpenRouter, Nous Portal, direct providers | Their documentation and terms on the day of the build, linked in `docs/model.md` | The operator's account and key |
 
-Crate order, each depending only on those before it: `evidence`. `protocol`. `advisories` (uses `protocol`). `checks` (uses `advisories` and `protocol`). `model` (uses no crate of the workspace, and `checks` once it builds prompts, not built yet). `gateway` (uses `checks`, `evidence` and `protocol`, and the new `model`). `modeld`, new (uses `model`). `cli` (uses `evidence`, `gateway` and `protocol`, and the new `model`). `systemtests`, `rangetest` and `release` (tools, `publish = false`, use `evidence` and `model`, and run the binaries of the others).
+Crate order, each depending only on those before it: `evidence`. `protocol`. `advisories` (uses `protocol`). `checks` (uses `advisories` and `protocol`). `model` (uses `checks`). `gateway` (uses `checks`, `evidence` and `protocol`, and the new `model`). `modeld`, new (uses `model`). `cli` (uses `evidence`, `gateway` and `protocol`, and the new `model`). `systemtests`, `rangetest` and `release` (tools, `publish = false`, use `evidence` and `model`, and run the binaries of the others).
 
 ### Target Files to Create/Modify
 
@@ -937,25 +965,25 @@ Crate order, each depending only on those before it: `evidence`. `protocol`. `ad
 
 #### 4. `crates/model/`
 
-Built today: `Cargo.toml`, `src/lib.rs`, `src/wire.rs`, `src/config.rs`, `src/open_models.rs`, `check_request_fields` of `src/chat.rs`, `tests/wire_tests.rs`, `tests/config_tests.rs`, `tests/chat_tests.rs` and `README.md`, each without its hosted part. The other files are not built yet.
+Built today: `Cargo.toml`, `src/lib.rs`, `src/wire.rs`, `src/config.rs`, `src/open_models.rs`, `src/chat.rs`, `src/schema.rs`, `src/templates.rs`, `src/filter.rs`, `src/pseudonym.rs`, `templates/draft_check.txt`, `fixtures/test_advisory.txt`, `fixtures/test_answer.json`, `tests/wire_tests.rs`, `tests/config_tests.rs`, `tests/chat_tests.rs`, `tests/filter_tests.rs`, `tests/pseudonym_tests.rs` and `README.md`, each without its hosted part. The other files are not built yet.
 
-*   `Cargo.toml`: no network dependency. `serde`, `serde_json`, `sha2`, `toml`. The parts that are not built yet add `checks` and `nix`.
+*   `Cargo.toml`: no network dependency. `checks`, `serde`, `serde_json`, `sha2`, `toml`. The parts that are not built yet add `nix`.
 *   `src/lib.rs`: `Route` and `Reason`, the closed list of the reasons of the model service. Not built yet: `Task` (`draft_check`), `EndpointKind` and the reasons of the gateway's model flow.
 *   `src/wire.rs`: the request and response headers, `read_header` (at most 4096 bytes), `read_body` (exactly `n` bytes), `write_request` and `write_response`. Not built yet: a copy of `peer_uid` from `crates/gateway/src/main.rs` with its two platform forms, which comes with the service that reads the caller.
 *   `src/config.rs` (the hosted route adds hosted table): `model.toml` and its rules.
 *   `src/open_models.rs`: the built-in list of open-weight model ids, each with its license and a link to its card. It holds `openai/gpt-oss-120b`, the only model of "Choosing the model" that OpenRouter lists, since an id is spelled as OpenRouter spells it. The hosted route's `model` key uses the list, and the local route does not.
 *   `providers.toml` and `src/providers.rs` (Create): the list of direct providers, whose first comment says why Together AI is not on it, and its parser, with the closed lists of `confirmed` values and `request_fields` keys.
-*   `src/chat.rs` (the hosted route adds the hosted part of `check_request_fields`): `check_request_fields(body, route_config) -> Result<(), Reason>`. Not built yet: `build(model, max_output_tokens, request_fields, pseudonyms, template, schema, advisory) -> Vec<u8>` and `parse(bytes) -> Result<Reply, Reason>` for the chat completions format with `response_format` of type `json_schema`.
-*   `src/schema.rs` (Create): the schema of `draft_check`.
-*   `src/templates.rs` (Create): the template and its digest, through `include_bytes!` and a `OnceLock`, as `scope::expected_helper_checksum` does.
-*   `templates/draft_check.txt` (Create): the instructions. Plain text, outside the reach of `scripts/check_docs.py`, so its digest changes only when the template changes.
-*   `fixtures/test_advisory.txt` and `fixtures/test_answer.json` (Create): the advisory of `model test` and its answer.
+*   `src/chat.rs` (the hosted route adds the hosted part of `check_request_fields`): `check_request_fields(body, route_config) -> Result<(), Reason>`. `build(&Inputs) -> Vec<u8>` and `parse(bytes) -> Answer` for the chat completions format with `response_format` of type `json_schema`. `Answer` holds the triples or an `AnswerError`, the two token counts and the model name. `AnswerError` is `BadOutput` or `TooManyPackages`. It is not a `Reason`, because the model service never sends it. The hosted route adds its request fields to `Inputs`.
+*   `src/schema.rs`: the schema of `draft_check`, with the distributions of `checks::draft::DISTRIBUTIONS`, and `read(content) -> Result<Vec<Triple>, AnswerError>`.
+*   `src/templates.rs`: the template and its digest, through `include_str!` and a `OnceLock`, and the advisory of `model test` with its answer.
+*   `templates/draft_check.txt`: the instructions. Plain text, outside the reach of `scripts/check_docs.py`, so its digest changes only when the template changes.
+*   `fixtures/test_advisory.txt` and `fixtures/test_answer.json`: the made-up advisory of `model test` and its answer.
 *   `fixtures/eval/<name>/advisory.txt`, `answer.json` and `map.json` (Create), for the names `curl`, `libde265` and `sudo`. `advisory.txt` is a notice in the form of a Debian or Ubuntu security notice. `answer.json` is `{"packages":[{"package":<binary>,"distribution":<one of the five>,"fixed_version":<version>}]}`, the triples after the map, in the order of "The draft form and its rendering". `map.json` is `{<source>:[<binary>,...]}`. The `libde265` fixture names the source package `libde265` with `1.1.3-0+deb13u1` for `debian 13` and `1.0.15-1ubuntu0.2` for `ubuntu 24.04`, the fixed versions of `range/machines.toml`, and its map is `{"libde265":["libde265-0"]}`.
 *   `src/eval.rs` (Create): embeds the evaluation set with `include_bytes!`. `eval_set_sha256` is the SHA-256 of the concatenation, for each fixture in name order and each of its files in the order `advisory.txt`, `answer.json`, `map.json`, of `<name>/<file>`, a line feed, the byte count in decimal, a line feed, and the bytes. It also gives `accepted(run_triples, answer)` and `wrong_in_input(run_triples, answer, marks)`.
-*   `src/filter.rs` (Create): the four reasons.
-*   `src/pseudonym.rs` (Create): `map(scope_targets) -> Pseudonyms`, target names to `target-1` and onward in scope file order, applied by `build` to typed target fields.
+*   `src/filter.rs`: `check(text, &ScopeValues, installation) -> Result<Filtered, Refusal>`, with the four reasons. The gateway fills `ScopeValues` from the scope file, because `gateway` comes after `model` in the crate order.
+*   `src/pseudonym.rs`: `Pseudonyms::new(route, names)`, target names to `target-1` and onward in scope file order, and `field(name)`, what a typed target field holds.
 *   `src/statement.rs` (Create, and the hosted route adds hosted claims): the statement text from the configuration and the unit values.
-*   `tests/wire_tests.rs`, `tests/config_tests.rs` (each rule of each route and kind, `default_route` in each mode, strict local mode, an id outside the list, the URL path rule), `tests/chat_tests.rs` (the body of each route and kind, a body missing each field, another `max_tokens`), `tests/filter_tests.rs` (each reason, and a target name that is a common word), `tests/pseudonym_tests.rs` (Create, and the hosted route adds the hosted cases). `tests/providers_tests.rs` (Create). `tests/eval_tests.rs` (Create): the digest rule and the counts. The filter tests build their key-shaped strings at run time.
+*   `tests/wire_tests.rs`, `tests/config_tests.rs` (each rule of each route and kind, `default_route` in each mode, strict local mode, an id outside the list, the URL path rule), `tests/chat_tests.rs` (the body of each route and kind, a body missing each field, another `max_tokens`), `tests/filter_tests.rs` (each reason, and a target name that is a common word), `tests/pseudonym_tests.rs` (both routes). `tests/providers_tests.rs` (Create). `tests/eval_tests.rs` (Create): the digest rule and the counts. The filter tests build their key-shaped strings at run time.
 *   `tests/statement_tests.rs` and `tests/fixtures/statement/<case>.txt` (Create, and the hosted route adds the hosted cases): one fixture for each claim: `off`, `local_unit_ok`, `local_unit_unread`, `local_unit_wider`, one `hosted_<kind>` for each kind, and `test_build`.
 *   `README.md` (Create): the files, the test command and the design sections.
 

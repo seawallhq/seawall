@@ -1,8 +1,8 @@
 # crates/model
 
-This crate holds what the gateway and the model service share: the settings file, their messages, the check of a request body and the list of open-weight models. It implements "Configuration", "Wire protocol between the gateway and the model service" and the built part of "4. `crates/model/`" of [docs/designs/models_local_operation.md](../../docs/designs/models_local_operation.md).
+This crate holds what the gateway and the model service share. It has the settings file, the messages between them, the prompt with its filter, the reading of an answer and the list of open-weight models. It implements these sections of [docs/designs/models_local_operation.md](../../docs/designs/models_local_operation.md): "Configuration", "Wire protocol between the gateway and the model service", "What goes into a prompt", the answer form of "Model drafts" and the built part of "4. `crates/model/`".
 
-No program uses the crate yet. The model service, the prompt and the hosted route are not built yet. The crate opens no network connection, and it reads one file, the settings file.
+No program uses the crate yet. The model service and the hosted route are not built yet. The crate opens no network connection, and it reads one file, the settings file.
 
 ## Settings
 
@@ -37,6 +37,30 @@ The crate refuses every setting that sends a prompt to another machine: the mode
 
 `config::load` also gives the SHA-256 of the file. A `call` message carries this digest, so the model service can refuse a call when the file changed.
 
+## Prompt and answer
+
+A prompt asks a model for the packages, the distributions and the fixed versions of one security advisory. `chat::build` makes its bytes from a model name, an output limit, the stand-in names and a filtered advisory. The instructions and the form of the answer are built in. The same inputs always give the same bytes.
+
+`filter::check` refuses the whole advisory for one of these reasons, in this order:
+
+| Reason | The text holds |
+| --- | --- |
+| `private_key` | The first line of a private key in the PEM, OpenSSH, SSH2 or PuTTY form |
+| `scope_value` | A target name, a host, a host key, a domain or an address range of the scope file, as a whole word |
+| `installation_id` | The installation identifier |
+| `key_like` | A string that starts like a provider key (`sk-`, `sk-ant-`, `sk-or-` or `AKIA`) and is long enough to be one |
+
+A refusal never repeats the text that the filter found. A target with a common name, such as `web`, refuses every advisory that holds this word. The filter does not know every form of a secret. "What goes into a prompt" of the design gives the exact rules and the known limits.
+
+`chat::parse` reads the reply of the runtime. It gives the packages, the token counts and the model name that the runtime reports. An empty list of packages is a valid answer. It means that the advisory names no supported package.
+
+In two cases, the packages are an `AnswerError`, and the counts and the model name stay:
+
+| Error | The answer |
+| --- | --- |
+| `BadOutput` | Does not have the exact form |
+| `TooManyPackages` | Has 45 entries or more. The runtime cuts a longer list at 45, so a full list can lack packages |
+
 ## Contract for callers
 
 *   Only a missing file means off. A caller refuses a `ConfigError` with the reason `config_invalid`.
@@ -45,15 +69,26 @@ The crate refuses every setting that sends a prompt to another machine: the mode
 *   `wire::write_response` refuses an HTTP status outside 100 to 599. The service answers `bad_response` for a reply with such a status.
 *   `wire::parse_request` accepts a `body_bytes` over the limit of a prompt. The service checks its settings first, and then `wire::read_body` refuses the body.
 *   `chat::check_request_fields` reads the body and never changes it.
+*   `chat::build` takes only an advisory that passed `filter::check`. The caller fills `ScopeValues` from the scope file, because this crate does not read that file. The filter cannot find a value that the caller leaves out.
+*   `chat::build` sets no size limit. The caller refuses a body over `wire::MAX_PROMPT` with `input_too_large`.
+*   The package names and the versions of an `Answer` are untrusted text. `checks::draft::render` checks them and refuses a bad one.
+*   An empty list of packages gives no draft. `checks::draft::render` refuses it with `NoTriple`, and the caller records `no_supported_package`.
+*   The caller records an `AnswerError` under its own word, `bad_output` or `too_many_packages`. The model service never sends these reasons.
 
 ## Files
 
 *   [src/lib.rs](src/lib.rs): the contract of the crate, the routes and the closed list of reasons.
 *   [src/config.rs](src/config.rs): the settings file, its rules and its digest.
 *   [src/wire.rs](src/wire.rs): the messages for `status` and `call`, their limits, and the functions that read and write them.
-*   [src/chat.rs](src/chat.rs): the check that a request body has the model name and the output limit of the settings.
+*   [src/chat.rs](src/chat.rs): the request body, its check against the settings, and the reading of the reply.
+*   [src/schema.rs](src/schema.rs): the form of an answer, as the JSON schema of a request and as the strict reading of an answer.
+*   [src/filter.rs](src/filter.rs): the filter of an advisory.
+*   [src/pseudonym.rs](src/pseudonym.rs): the stand-in names that replace target names in the target fields of a hosted prompt. No prompt has a target field yet.
+*   [src/templates.rs](src/templates.rs): the built-in instructions with their digest, and the test advisory with its expected answer.
+*   [templates/](templates/): the text of the instructions. A change of this text changes its digest in the tests of `src/templates.rs` and the body in `tests/fixtures/`.
+*   [fixtures/](fixtures/): the test advisory and its expected answer, both made up.
 *   [src/open_models.rs](src/open_models.rs): the built-in list of open-weight models, each with its license and its model card. The local route does not use it.
-*   [tests/](tests/): one test file each for the settings, the messages and the body check.
+*   [tests/](tests/): one test file each for the settings, the messages, the request and its answer, the filter and the stand-in names.
 
 ## Test
 

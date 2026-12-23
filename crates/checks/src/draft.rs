@@ -26,6 +26,9 @@ pub const DISTRIBUTIONS: [&str; 5] = [
     "ubuntu 26.04",
 ];
 
+/// The most packages of a draft, which reads each package once.
+pub const MAX_PACKAGES: usize = MAX_READS;
+
 const MAX_PACKAGE_LEN: usize = 64;
 const MAX_VERSION_LEN: usize = 64;
 
@@ -50,7 +53,7 @@ pub type Map = BTreeMap<String, Vec<String>>;
 pub enum DraftError {
     /// The id is not a check id.
     BadId(String),
-    /// There is no triple.
+    /// There is no triple: the advisory names no supported package.
     NoTriple(String),
     /// A package name does not match `^[a-z0-9][a-z0-9+.-]{1,63}$`.
     BadPackage(String),
@@ -114,7 +117,9 @@ pub fn render(id: &str, triples: &[Triple], map: &Map) -> Result<String, DraftEr
     }
     let packages = packages(triples, map)?;
     let Some(first) = packages.values().next() else {
-        return Err(DraftError::NoTriple("no package to check".to_string()));
+        return Err(DraftError::NoTriple(
+            "the advisory names no supported package".to_string(),
+        ));
     };
     let distributions = quoted_list(first.keys().copied());
     let reads: String = packages
@@ -188,9 +193,9 @@ fn packages<'a>(
             }
         }
     }
-    if packages.len() > MAX_READS {
+    if packages.len() > MAX_PACKAGES {
         return Err(DraftError::TooManyPackages(format!(
-            "a check reads at most {MAX_READS} packages, not {}",
+            "a check reads at most {MAX_PACKAGES} packages, not {}",
             packages.len()
         )));
     }

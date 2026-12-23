@@ -1,8 +1,13 @@
 //! What the gateway and the model service share.
 //!
 //! [`config`] reads the settings file, which turns models off or allows a model on the same machine
-//! only. [`wire`] holds the messages between the gateway and the model service. [`chat`] checks the
-//! body of a call against the settings. [`open_models`] is the built-in list of open-weight models.
+//! only. [`wire`] holds the messages between the gateway and the model service. [`open_models`] is
+//! the built-in list of open-weight models.
+//!
+//! [`filter`] refuses an advisory that holds a secret or a value of the scope file. [`chat`] builds
+//! the body of a call from a filtered advisory, checks a body against the settings and reads the
+//! answer. [`templates`] holds the built-in instructions and the advisory of the model test,
+//! [`schema`] the form of an answer, and [`pseudonym`] the stand-in names of the targets.
 //!
 //! The crate opens no network connection. It opens one file, the settings file, and writes none. An
 //! input never panics: every failure is a value. docs/designs/models_local_operation.md, "The model
@@ -10,12 +15,17 @@
 
 use serde::de::{DeserializeOwned, IntoDeserializer, MapAccess, Visitor, value};
 use serde::{Deserialize, Deserializer, Serialize};
+use sha2::{Digest, Sha256};
 use std::fmt;
 use std::marker::PhantomData;
 
 pub mod chat;
 pub mod config;
+pub mod filter;
 pub mod open_models;
+pub mod pseudonym;
+pub mod schema;
+pub mod templates;
 pub mod wire;
 
 /// A way to reach a model.
@@ -73,6 +83,14 @@ pub fn valid_sha256(text: &str) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// The SHA-256 of the bytes, as 64 lower-case hex digits.
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 /// A value that only a JSON object gives. A derived struct also reads a JSON array, by position.
 #[derive(Serialize)]
 #[serde(transparent)]
@@ -101,7 +119,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
 /// Reads JSON text that is one object, with nothing but white space around it.
 ///
 /// The target is always a typed struct, never `serde_json::Value`: with the feature `raw_value`,
-/// which another crate of the workspace turns on, a `Value` can show other content than the text
+/// which this crate turns on for [`chat::parse`], a `Value` can show other content than the text
 /// has. The bytes must be UTF-8, because `serde_json` does not check the text of a skipped value.
 fn parse_object<T: DeserializeOwned>(bytes: &[u8]) -> Option<T> {
     let text = std::str::from_utf8(bytes).ok()?;
