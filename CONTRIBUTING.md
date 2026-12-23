@@ -1,6 +1,6 @@
 # Contributing
 
-This file says how a contribution is licensed, how a change gets into the repository, how to add a check and how a release is made.
+This file says how a contribution is licensed, how a change gets into the repository, how to add a check, which jobs run on a schedule and how a release is made.
 
 ## License of a contribution
 
@@ -82,6 +82,32 @@ A new fact, step type or entry in a closed list of the helper needs a task of it
 The range test expects every check to run on every distribution and to be a finding on every planted machine, except the checks of `NOT_PLANTED` and `VARIANT_ONLY`. A check that leaves out a distribution also needs a change to the range test. [crates/range-test/README.md](crates/range-test/README.md), "A new check", names the cases.
 
 The workspace tests name a check without a plant. They do not find a check that is missing from both the expected files and `CHECKS` of the range test. The `integration` job finds it: `full-check` compares `CHECKS` with the library, and `default-expected` compares the expected files with a run.
+
+## Scheduled jobs
+
+| Workflow | When | What it does | On a failure |
+| --- | --- | --- | --- |
+| [advisory-feeds.yml](.github/workflows/advisory-feeds.yml) | Monday, 05:23 UTC | Downloads the live security feeds of Debian and Ubuntu, converts them with `seawall-fetch`, and prints the number of entries and the file size of each release | Opens the issue "Advisory feed changed", or adds a comment to the open one |
+
+No pull request waits for a scheduled job. The job never closes its issue. Close it by hand after the fix, so that the next failure opens a new one.
+
+A failure before the conversion, such as a failed build, opens the issue too. The issue then has no error lines and says so.
+
+To start a job by hand, run this command:
+
+```sh
+gh workflow run advisory-feeds.yml
+```
+
+You can also select "Run workflow" on the page of the workflow in the Actions tab. A run on a branch other than `main` writes no issue, and neither does a run that you cancel.
+
+GitHub turns off the scheduled workflows of a public repository after 60 days without activity in the repository. To turn a workflow on again, run this command:
+
+```sh
+gh workflow enable advisory-feeds.yml
+```
+
+You can also select "Enable workflow" on the page of the workflow in the Actions tab.
 
 ## Releases
 

@@ -1,0 +1,132 @@
+# advisory-feeds: downloads the live security feeds of Debian and Ubuntu once a week and converts them, so that
+# the maintainers learn of a feed that changed its form before the data of the users gets too old. CONTRIBUTING.md,
+# "Scheduled jobs", says how to start it by hand and how to turn it on again, and AGENTS.md, "Build and test",
+# describes it.
+#
+# The job "feeds" builds seawall-fetch and runs it on every default source with scripts/advisory-feeds.sh, which
+# prints the number of entries and the file size of each release. One release that fails, or that has no entry,
+# makes the job fail. A failed job uploads its error lines as an artifact. When "feeds" does not succeed on main,
+# the job "issue" opens the issue "Advisory feed changed" or adds a comment to the open one. Nothing closes the
+# issue: a person does that after the fix.
+#
+# The workflow starts on no pull request, merge queue or push, so it is not a gate. Both jobs run on a
+# GitHub-hosted runner, never on a self-hosted one, and use no secret other than their own token.
+#
+# The tokens: the workflow grants nothing, and each job names its rights.
+#   feeds  contents: read. Its checkout gets this token. The job runs the build scripts and proc macros of every
+#          dependency, so it has no write token.
+#   issue  contents: read, for its checkout, and issues: write. Its checkout and its last step get this token. It
+#          runs no cargo and no file of the job "feeds": it checks out the script again, at the commit of the run.
+#          The artifact is only data, which the script filters.
+# The workflow has a write token, so a change to this file waits for the owner's acceptance, as for a gate file
+# (AGENTS.md, "Build and test"). It is not a gate file of scripts/merge.sh: it runs only on its schedule or by
+# hand, never because of the pull request that changes it.
+#
+# Time limits and cancellation: each step has a limit, and the limit of each job is above their sum. A step at its
+# limit fails, so the errors file is still uploaded and the issue opens. When "feeds" reaches the limit of the job
+# all the same, GitHub ends that job as cancelled. The run itself is not cancelled, so "issue" still runs, without
+# error lines. When a person cancels the run, no issue opens, because that person knows.
+name: advisory-feeds
+
+on:
+  schedule:
+    # Monday, 05:23 UTC. GitHub delays runs at the start of an hour, when the load is high.
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+# One run at a time on each branch, so that two failures on main never open two issues. GitHub keeps one waiting
+# run for each group and cancels an older one, so a run by hand on another branch must not share the group of main.
+concurrency:
+  group: advisory-feeds-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  feeds:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 190
+    permissions:
+      contents: read
+    env:
+      # The rustup pin of integration.yml, release.yml and advisory-feeds.yml. Change all three together.
+      RUSTUP_VERSION: 1.29.4
+      RUSTUP_SHA256: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+
+      # curl tries a failed download again, so that a short network problem opens no issue.
+      - name: Install Rust
+        timeout-minutes: 10
+        run: |
+          dir="${RUNNER_TEMP}/rustup"
+          mkdir -p "$dir"
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors --connect-timeout 20 \
+            -o "$dir/rustup-init" \
+            "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
+          echo "${RUSTUP_SHA256}  $dir/rustup-init" | sha256sum -c -
+          chmod +x "$dir/rustup-init"
+          "$dir/rustup-init" -y --no-modify-path --default-toolchain none
+          echo "${HOME}/.cargo/bin" >> "$GITHUB_PATH"
+          # Installs the channel, components and targets of rust-toolchain.toml.
+          "${HOME}/.cargo/bin/rustup" toolchain install
+          "${HOME}/.cargo/bin/rustc" --version
+
+      - name: Build seawall-fetch
+        timeout-minutes: 30
+        run: cargo build --locked --release -p fetch
+
+      # The limit covers the two feeds of the default sources: seawall-fetch gives each one 30 minutes for the
+      # download and 30 for the conversion. A third feed needs a higher limit here and for the job.
+      - name: Download and convert the feeds
+        timeout-minutes: 130
+        run: bash scripts/advisory-feeds.sh fetch target/release/seawall-fetch "$RUNNER_TEMP/advisory-feeds"
+
+      # A failure before the step above leaves no file, and then there is no artifact.
+      - name: Upload the error lines
+        if: failure()
+        timeout-minutes: 5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: feed-errors
+          path: ${{ runner.temp }}/advisory-feeds/errors
+          if-no-files-found: ignore
+          retention-days: 1
+
+  issue:
+    needs: feeds
+    # cancelled() is true only when the run was cancelled. A run by hand on another branch writes no issue.
+    if: ${{ !cancelled() && needs.feeds.result != 'success' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+
+      # Without the artifact this step fails, and the next one still runs.
+      - name: Download the error lines
+        timeout-minutes: 5
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: feed-errors
+          path: ${{ runner.temp }}/feed-errors
+
+      # The runner image's gh and jq, with no version pin.
+      - name: Open or update the issue
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/advisory-feeds.sh issue "$RUNNER_TEMP/feed-errors"

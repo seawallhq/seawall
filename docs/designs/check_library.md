@@ -312,7 +312,7 @@ The change that builds a part of this table deletes its row.
 | The tests of the area files | "Testing" | not built yet |
 | The Cargo feature `test-faults` with its switches | "Testing" | not built yet |
 | The plant actions that `crates/checks/src/plants.rs` refuses, the password `locked`, and variants other than `dpkg-unreadable`, `ufw-allow-ssh`, `two-managers`, `no-cron-allow`, `os-release-old` and `pam-modules-off` | "Range formats" | not built yet |
-| The drift image, `up.sh --drift`, the weekly drift job and the advisory feed job | "Keeping checks true to the distribution", "Range formats", "Verification Plan" | not built yet |
+| The drift image, `up.sh --drift` and the weekly drift job | "Keeping checks true to the distribution", "Range formats", "Verification Plan" | not built yet |
 
 The changes against the base design:
 
@@ -1420,7 +1420,9 @@ The catalogue holds the row of each check.
 4.  **A weekly drift job.** `.github/workflows/drift.yml` runs once a week and on demand, with `permissions: contents: read, issues: write`.
     It runs `range/up.sh --drift`, which boots the newest release build of each cloud image with the current distribution archive as the `default` machines only, and `seawall-range-test --case default-expected`.
     A difference fails the run, and the job then opens or updates one GitHub issue titled "Distribution drift" that names the checks, so a maintainer is notified.
-    GitHub disables scheduled workflows after 60 days without repository activity, so `CONTRIBUTING.md` lists both scheduled jobs and how to re-enable them.
+    The advisory feed workflow is built.
+    It opens its issue from a second job, so that its build has no write token ([check_library_advisories.md](check_library_advisories.md), "Testing").
+    GitHub disables scheduled workflows after 60 days without repository activity, so `CONTRIBUTING.md` lists the scheduled jobs that are built and how to re-enable them.
 
 A new distribution release is a new value of `os_release`: three range machines, an expectations file, a `distributions` entry on each check that holds for it, advisory data and mapping files.
 It also needs a row in the table `supported_releases`.
@@ -1926,7 +1928,7 @@ Ubuntu 26.04 LTS adds three machines.
 | The reproducible build breaks | Operators cannot compare | `helper-build --check` in `scripts/check.sh` | A toolchain change, caught by the same check |
 | The library outgrows its maintainers | Checks go stale | Data-only checks, the cap on untested checks, expectations, the drift job | One maintainer |
 | The range outgrows the CI runner | The `integration` job fails or slows | Measurement of the job time, the matrix | [Assumption A4] |
-| A scheduled job stops silently | Drift or feed changes go unnoticed | Each job opens an issue on failure. `CONTRIBUTING.md` lists both jobs and how to re-enable them after 60 days without repository activity | A disabled job that nobody re-enables |
+| A scheduled job stops silently | Drift or feed changes go unnoticed | Each job opens an issue on failure. `CONTRIBUTING.md` lists the jobs that are built and how to re-enable them after 60 days without repository activity | A disabled job that nobody re-enables |
 
 --------------------------------------------------------------------------------
 
