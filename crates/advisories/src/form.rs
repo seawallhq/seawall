@@ -156,7 +156,7 @@ impl std::error::Error for DataError {}
 
 /// A message as one line of at most [`MAX_MESSAGE_CHARS`] printable ASCII characters. The text
 /// can quote the data, such as an unknown key, so it can hold anything of any length.
-pub(crate) fn bounded(message: impl fmt::Display) -> String {
+pub fn bounded(message: impl fmt::Display) -> String {
     let text = message.to_string();
     let mut line = String::new();
     for c in text.chars() {
@@ -392,7 +392,7 @@ pub(crate) fn valid_id(s: &str) -> bool {
 }
 
 /// The name of a generation: `^[0-9]{8}T[0-9]{6}Z$`.
-fn valid_generation(s: &str) -> bool {
+pub fn valid_generation(s: &str) -> bool {
     s.len() == 16
         && s.bytes().enumerate().all(|(i, c)| match i {
             8 => c == b'T',

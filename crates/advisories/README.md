@@ -2,7 +2,7 @@
 
 This crate holds what each distribution says it fixed, and in which version. It implements "The `[advisories]` table", "Releases", "Seawall's form", "The index and the evaluators" and the converters of "Fetch and conversion" of [docs/designs/check_library_advisories.md](../../docs/designs/check_library_advisories.md). It opens no file and no connection: a caller hands it bytes or a reader.
 
-[crates/checks](../checks/README.md) uses the list of releases for a conversion of its own, which turns one OSV record into a draft check. The converters of this crate read a whole feed and give Seawall's form. No program uses the converters or the index yet. The program that fetches the feeds and the package checks are not built yet.
+[crates/checks](../checks/README.md) uses the list of releases for a conversion of its own, which turns one OSV record into a draft check. The converters of this crate read a whole feed and give Seawall's form. [crates/fetch](../fetch/README.md) downloads the feeds, runs the converters and writes the files. No program uses the index yet, because the package checks are not built yet.
 
 ## Files
 

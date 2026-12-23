@@ -1,0 +1,86 @@
+# crates/fetch
+
+This crate is `seawall-fetch`. The program downloads the security feeds of Debian and Ubuntu, converts them with [crates/advisories](../advisories/README.md), and writes one checked generation of the data. It is the only part of Seawall that talks to the feeds. It implements the fetcher of "Fetch and conversion" in [docs/designs/check_library_advisories.md](../../docs/designs/check_library_advisories.md).
+
+No service runs the program yet, and the gateway does not read its data yet.
+
+## Run
+
+From the repository root:
+
+```sh
+cargo run --locked -p fetch -- [--config <file>] [--from-file <release id>=<file>]...
+```
+
+The program reads the table `[advisories]` of the configuration, by default `/etc/seawall/config.toml`. It ignores the other keys. Without the table, it uses the default sources and the folder `/var/lib/seawall-feed`. "The `[advisories]` table" of the design lists the keys.
+
+The gateway still refuses a configuration with an `[advisories]` table. To set a key of the table, write it to a file of its own and pass the file with `--config`.
+
+The folder `feed_dir` must exist, and the user who runs the program must be able to write to it. The program needs no root.
+
+**Without internet access.** Download the feeds on another machine and copy them with their modification times. Then pass one `--from-file` for each release, such as `--from-file debian-13=<file>`. The modification time of a file becomes the fetch time of its data. The program then opens no connection, and every release that you do not name keeps its data.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Every asked source gave its data, or the data did not change |
+| 1 | At least one source failed, or the run stopped |
+| 2 | The configuration cannot be read or is invalid, or `SSL_CERT_FILE` or `SSL_CERT_DIR` is set on a download |
+| 64 | The arguments are wrong |
+
+Each failure is one line on standard error, such as `seawall-fetch: debian-13: the download failed: http status: 404`. A new generation is one line on standard output, with the number of entries of each release.
+
+## Failures
+
+A failure belongs to one release. The other releases get new data. The failed release keeps its file and its old data time, so its data goes stale when the failure lasts. When no release has new data, the program writes nothing.
+
+These errors stop the run, and the current generation stays:
+
+*   Another run holds the lock.
+*   `feed_dir` cannot be written.
+*   The program needs the old data of a release and cannot read it.
+
+Old data with a wrong checksum or another form is not kept, because no reader accepts it. The program prints a line for it.
+
+## Files in `feed_dir`
+
+| Path | Holds |
+| --- | --- |
+| `current` | A link to the current generation, `generations/<name>` |
+| `generations/<name>/` | `meta.json` and one `<release id>.json` for each release. The name is the time of the run, such as `20261223T040000Z` |
+| `lock` | Nothing. A run holds a lock on it |
+| `generations/.new`, `current.new`, `download.new` | What a killed run can leave. The next run that writes them removes them first |
+
+The program keeps the three newest generations, the current one and the one before it.
+
+## Connections
+
+The program uses HTTPS only, also after a redirect. It trusts the authorities of the system's certificate store. It refuses a download when `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, because each one replaces that store. It takes no proxy from the environment.
+
+| What | Limit |
+| --- | --- |
+| Size of a download | 512 MiB |
+| Time of a download | 30 minutes |
+| Time of a conversion | 30 minutes |
+
+The converters have limits of their own, which [crates/advisories](../advisories/README.md) lists.
+
+## Source files
+
+*   [src/main.rs](src/main.rs): the arguments, the configuration, the certificate store, the messages and the exit codes.
+*   [src/lib.rs](src/lib.rs): `run`, the whole run without the command line.
+*   [src/download.rs](src/download.rs): the HTTPS client, and the reader that takes the checksum and stops a slow conversion.
+*   [src/store.rs](src/store.rs): the lock, the current generation, the switch to a new one and the removal of old ones.
+*   [tests/fetch_tests.rs](tests/fetch_tests.rs): whole runs against a local HTTPS server, and the program with its exit codes.
+*   [tests/support/mod.rs](tests/support/mod.rs): the local server, with a test authority. The unit tests use it too.
+
+## Test
+
+Run the tests of this crate from the repository root:
+
+```sh
+cargo test -p fetch --locked
+```
+
+The tests use the excerpts in [crates/advisories/tests/fixtures](../advisories/tests/fixtures/README.md). No test connects to a real feed.
