@@ -361,7 +361,9 @@ seawall evidence verify --anchor <file> <record directory>
 
 The record directory must hold a record file, and no entry named `manifest.json` or `record`. So the audit folder itself fails with `record_missing` when you give it without a file list.
 
-Add nothing to the folder. Keep the anchor outside it, because an anchor from inside the folder proves nothing. With a file list, the command refuses such an anchor with `anchor_inside`. Keep a `seawall` binary that you downloaded outside the folder too, and run it by its path.
+Add nothing to the folder. Keep the anchor outside it, because an anchor from inside the folder proves nothing. Keep a `seawall` binary that you downloaded outside the folder too, and run it by its path.
+
+With a file list, the command refuses an anchor from inside the folder with `anchor_inside`, also under another path of the same file. It cannot tell a copy of such an anchor from one that was stored elsewhere. Take the anchor from the place where the operator stored it. Without a file list, the command does not check the place of the anchor.
 
 An added file fails the check with `file_unlisted`, and the detail names the path. On macOS, the Finder can add a file `.DS_Store`, which fails too.
 
@@ -371,7 +373,7 @@ The checks run in this order and stop at the first failure:
 
 1.  `manifest`, the first part: the form of the file list, then the names in the folder against the list. A link is refused before the command opens any other file. The record and content folders of the command must be the ones beside the file list.
 2.  `chain`: every line of the record, as in "Running the verifier", and its canonical form.
-3.  `anchor`: the place of the anchor, which must be outside the audit folder, then the last fingerprint against the anchor.
+3.  `anchor`: that the anchor is not a file of the audit folder, then the last fingerprint against the anchor.
 4.  `manifest`, the second part: `last_fingerprint` and `installation` against the record, then the size of each file, then the SHA-256 of each file.
 5.  `content`: the name of each content file against its bytes. Then every digest of a content field must have its file, and a content field must name every content file.
 
@@ -400,7 +402,7 @@ The detail says what is wrong. For a listed file, it names the path. For a conte
 | `chain`, `manifest` | `link_refused` | A record file, the file list or another entry of the folder is a link |
 | `chain`, `manifest` | `special_refused` | One of them is not a regular file, such as a named pipe |
 | `anchor` | `anchor_invalid` | The anchor file cannot be read, has more than 4096 bytes or holds no fingerprint |
-| `anchor` | `anchor_inside` | The command got a file list, and the anchor is in the audit folder, directly or through a link |
+| `anchor` | `anchor_inside` | The command got a file list, and the anchor is a file of the audit folder, also through a link or under another path |
 | `anchor` | `anchor_mismatch` | The last fingerprint of the record differs from the anchor |
 | `manifest` | `manifest_unreadable` | The file list cannot be read |
 | `manifest` | `manifest_too_large` | The file list has more than 16 MiB |

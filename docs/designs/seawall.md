@@ -1379,7 +1379,8 @@ Crate order, each depending only on those before it: `evidence`.
         `evidence verify [--anchor <file>] [--content <dir> --manifest <file>] <record>` checks a copy of a record, or a whole audit folder, and reads nothing else.
         It prints one line for each of the checks `chain`, `anchor`, `manifest` and `content`, or the first that failed as `<check>: <reason>`.
         Without `--manifest`, a folder with no record file, or with an entry `manifest.json` or `record`, fails with `record_missing`, so the audit folder given as `<record>` never passes.
-        With `--manifest`, an anchor in the audit folder fails with `anchor_inside`, because it proves nothing.
+        With `--manifest`, an anchor that is a file of the audit folder fails with `anchor_inside`, also under another path, because it proves nothing.
+        A copy of such an anchor cannot be found.
         `scripts/verify_chain.py --anchor` checks the chain and the anchor with Python alone.
     *   `evidence export <dir> [--record <dir>]` creates `<dir>` (0700), which must not exist (`export_exists`), copies the record files byte for byte and checks the copy.
         It prints `exported <n> files to <dir>` (JSON `dir`, `files`) and the fingerprint of the copy.

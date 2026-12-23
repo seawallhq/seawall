@@ -401,6 +401,80 @@ fn an_anchor_in_the_folder_is_refused() {
     folder.check(Some(&beside.join("anchor"))).unwrap();
 }
 
+/// One file can have more than one canonical path, so its device and inode decide too.
+#[test]
+fn an_anchor_in_the_folder_is_refused_under_another_path() {
+    let Some(folder) = Folder::sample() else {
+        return;
+    };
+    fs::copy(folder.anchor(), folder.path("last-fingerprint")).unwrap();
+    folder.list_again();
+    #[track_caller]
+    fn refused(folder: &Folder, anchor: &Path) {
+        let detail = failed(folder.check(Some(anchor)), "anchor", "anchor_inside");
+        assert!(detail.contains(anchor.to_str().unwrap()), "{detail}");
+    }
+    let hard = folder.0.join("hard");
+    for path in ["last-fingerprint", RECORD_2, MANIFEST_NAME] {
+        fs::hard_link(folder.path(path), &hard).unwrap();
+        refused(&folder, &hard);
+        fs::remove_file(&hard).unwrap();
+    }
+    // On macOS, this path has a canonical form of its own.
+    let open = File::open(folder.path("last-fingerprint")).unwrap();
+    refused(
+        &folder,
+        &PathBuf::from(format!("/dev/fd/{}", open.as_raw_fd())),
+    );
+    // macOS shows the files of the data volume under this prefix as well.
+    #[cfg(target_os = "macos")]
+    {
+        let data = |path: PathBuf| {
+            let real = fs::canonicalize(path).unwrap();
+            Path::new("/System/Volumes/Data").join(real.strip_prefix("/").unwrap())
+        };
+        let inside = data(folder.path("last-fingerprint"));
+        assert_eq!(fs::canonicalize(&inside).unwrap(), inside);
+        refused(&folder, &inside);
+        // The other way around: the folder under the prefix, the anchor by its usual path.
+        let export = data(folder.path(""));
+        let paths = ListPaths {
+            content: &export.join("content"),
+            manifest: &export.join(MANIFEST_NAME),
+        };
+        let anchor = folder.path("last-fingerprint");
+        failed(
+            verify_export(&export.join("record"), Some(paths), Some(&anchor)),
+            "anchor",
+            "anchor_inside",
+        );
+        folder.check(Some(&data(folder.anchor()))).unwrap();
+    }
+
+    // A copy is another file, which the check cannot tell from an anchor kept elsewhere.
+    fs::copy(folder.path("last-fingerprint"), &hard).unwrap();
+    folder.check(Some(&hard)).unwrap();
+}
+
+/// A listed file whose folder cannot be searched has no identity to compare, so it fails as a file
+/// of the folder and never passes the anchor.
+#[test]
+fn an_anchor_beside_an_unsearchable_folder_fails() {
+    let Some(folder) = Folder::sample() else {
+        return;
+    };
+    let content = folder.path("content");
+    fs::set_permissions(&content, fs::Permissions::from_mode(0o400)).unwrap();
+    // Root searches it all the same.
+    let refused = fs::metadata(folder.path(&content_path(PROMPT))).is_err();
+    let result = folder.check(Some(&folder.anchor()));
+    fs::set_permissions(&content, fs::Permissions::from_mode(0o700)).unwrap();
+    if refused {
+        let detail = failed(result, "manifest", "file_unreadable");
+        assert!(detail.contains("content"), "{detail}");
+    }
+}
+
 /// A shell gives `--anchor <(command)` as such a path, which has no canonical form on Linux.
 #[test]
 fn an_anchor_from_a_pipe_passes() {

@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -293,10 +294,15 @@ pub fn verify_export(
     let chain = Chain::read(record).map_err(|p| AuditError::new("chain", None, p))?;
     let failed = |check, problem| AuditError::new(check, Some(&chain.fingerprint), problem);
     if let Some(anchor) = anchor {
-        if let Some((root, _)) = &folder {
-            refuse_anchor_inside(anchor, root).map_err(|p| failed("anchor", p))?;
+        let root = folder.as_ref().map(|(root, _)| root.as_path());
+        // One open file for the comparison and the read, so that nobody can swap it in between.
+        let (file, id) = open_anchor(anchor, root).map_err(|p| failed("anchor", p))?;
+        if let (Some(paths), Some((root, manifest))) = (list, &folder)
+            && holds_file(root, manifest, paths.manifest, id).map_err(|p| failed("manifest", p))?
+        {
+            return Err(failed("anchor", anchor_inside(anchor)));
         }
-        check_anchor(anchor, &chain.fingerprint).map_err(|p| failed("anchor", p))?;
+        check_anchor(file, anchor, &chain.fingerprint).map_err(|p| failed("anchor", p))?;
     }
     let mut report = Report {
         fingerprint: chain.fingerprint.clone(),
@@ -349,7 +355,9 @@ fn read_list(path: &Path) -> Result<Manifest, Problem> {
     let unreadable = |e| ("manifest_unreadable", format!("{}: {e}", path.display()));
     let kind = fs::symlink_metadata(path).map_err(unreadable)?.file_type();
     refuse_special(kind, &path.display().to_string())?;
-    let bytes = read_up_to(path, MAX_MANIFEST_BYTES).map_err(unreadable)?;
+    let bytes = File::open(path)
+        .and_then(|file| read_up_to(file, MAX_MANIFEST_BYTES))
+        .map_err(unreadable)?;
     let Some(bytes) = bytes else {
         return Err((
             "manifest_too_large",
@@ -359,10 +367,10 @@ fn read_list(path: &Path) -> Result<Manifest, Problem> {
     Manifest::parse(&bytes)
 }
 
-/// The bytes of a file, or none when it has more than `limit`.
-fn read_up_to(path: &Path, limit: u64) -> std::io::Result<Option<Vec<u8>>> {
+/// The bytes of an open file, or none when it has more than `limit`.
+fn read_up_to(file: File, limit: u64) -> std::io::Result<Option<Vec<u8>>> {
     let mut bytes = Vec::new();
-    File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
+    file.take(limit + 1).read_to_end(&mut bytes)?;
     Ok((bytes.len() as u64 <= limit).then_some(bytes))
 }
 
@@ -516,25 +524,58 @@ impl Chain {
     }
 }
 
-/// Refuses an anchor in the audit folder, whose canonical path is `root`: the person who made the
-/// folder chose it, so it proves nothing.
-fn refuse_anchor_inside(path: &Path, root: &Path) -> Result<(), Problem> {
-    match fs::canonicalize(path) {
-        Ok(real) if real.starts_with(root) => Err((
-            "anchor_inside",
-            format!("{} is in the audit folder", path.display()),
-        )),
-        Ok(_) => Ok(()),
-        // The path names no file of the folder. The read that follows reports a missing file, and
-        // reads a pipe of the shell, which has no path on Linux.
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(("anchor_invalid", format!("{}: {e}", path.display()))),
-    }
+/// The device and the inode of a file, which are the same under each of its paths.
+type FileId = (u64, u64);
+
+fn file_id(metadata: &fs::Metadata) -> FileId {
+    (metadata.dev(), metadata.ino())
 }
 
-fn check_anchor(path: &Path, fingerprint: &str) -> Result<(), Problem> {
+/// The person who made the folder chose an anchor in it, so it proves nothing.
+fn anchor_inside(path: &Path) -> Problem {
+    (
+        "anchor_inside",
+        format!("{} is a file of the audit folder", path.display()),
+    )
+}
+
+/// Opens the anchor. With `root`, the canonical path of the audit folder, it refuses an anchor
+/// whose canonical path is in that folder. One file can have several canonical paths, through a
+/// hard link or a second mount, so the caller also looks for the open file with [`holds_file`].
+fn open_anchor(path: &Path, root: Option<&Path>) -> Result<(File, FileId), Problem> {
+    let invalid = |e: std::io::Error| ("anchor_invalid", format!("{}: {e}", path.display()));
+    if let Some(root) = root {
+        match fs::canonicalize(path) {
+            Ok(real) if real.starts_with(root) => return Err(anchor_inside(path)),
+            Ok(_) => {}
+            // The open below reports a missing file. It opens a pipe of the shell, which has no
+            // canonical path on Linux.
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(invalid(e)),
+        }
+    }
+    let file = File::open(path).map_err(invalid)?;
+    let id = file_id(&file.metadata().map_err(invalid)?);
+    Ok((file, id))
+}
+
+/// Whether `id` is the file list at `list` or a file that the list names. The walk has shown that
+/// the folder `root` holds no other file.
+fn holds_file(root: &Path, manifest: &Manifest, list: &Path, id: FileId) -> Result<bool, Problem> {
+    let listed = manifest.files.iter().map(|f| root.join(&f.path));
+    for path in std::iter::once(list.to_path_buf()).chain(listed) {
+        let metadata = fs::symlink_metadata(&path)
+            .map_err(|e| ("file_unreadable", format!("{}: {e}", path.display())))?;
+        if file_id(&metadata) == id {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn check_anchor(file: File, path: &Path, fingerprint: &str) -> Result<(), Problem> {
     let invalid = |detail: &str| ("anchor_invalid", format!("{}: {detail}", path.display()));
-    let bytes = read_up_to(path, MAX_ANCHOR_BYTES)
+    let bytes = read_up_to(file, MAX_ANCHOR_BYTES)
         .map_err(|e| invalid(&e.to_string()))?
         .ok_or_else(|| invalid(&format!("more than {MAX_ANCHOR_BYTES} bytes")))?;
     let anchor = std::str::from_utf8(&bytes)

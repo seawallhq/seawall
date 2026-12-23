@@ -445,7 +445,8 @@ It reads only the files that it is given, so it needs no installation and no gat
 With `--manifest`, the command checks the whole audit folder around the file list: every listed file, and every stored prompt, answer and draft that the record names.
 [evidence-schema.md](evidence-schema.md), "Verifying an audit folder", gives the order of the checks and what they cannot show.
 Keep the anchor outside the folder, because an added file fails the check.
-An anchor in the folder that the file list names fails with `anchor_inside`.
+An anchor that is a file of the folder fails with `anchor_inside`, also under another path of that file.
+The command cannot find a copy of such an anchor, so take the anchor from where the operator stored it.
 Without `--manifest`, a folder with no record file fails with `record_missing`.
 So does a folder with an entry named `manifest.json` or `record`, such as the audit folder itself.
 
