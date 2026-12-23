@@ -7,15 +7,19 @@
 
 use std::fmt;
 
-use checks::draft::{DISTRIBUTIONS, Triple};
+use checks::draft::{DISTRIBUTIONS, MAX_PACKAGES, Triple};
 use serde::{Deserialize, Serialize};
 
 use crate::{Object, parse_object};
 
-/// The fewest entries of an answer.
-const MIN_ITEMS: usize = 1;
-/// The most entries of an answer.
-const MAX_ITEMS: usize = 20;
+/// The most entries of an answer: 45, for 9 packages on 5 distributions.
+///
+/// The runtime ends a longer list at this limit, and the cut list looks complete. A draft holds 8
+/// packages, which are 40 entries. With a limit of 40, the first 8 of 9 packages can fill the list
+/// and give a draft that lacks the ninth. So the limit has room for one package more than a draft,
+/// and [`read`] refuses every full list. No draft is lost, because 45 different entries name at
+/// least 9 packages.
+const MAX_ITEMS: usize = (MAX_PACKAGES + 1) * DISTRIBUTIONS.len();
 
 /// The form as a JSON schema. Its field order is the key order of the request.
 #[derive(Serialize)]
@@ -37,8 +41,6 @@ struct FormKeys {
 struct List {
     #[serde(rename = "type")]
     kind: &'static str,
-    #[serde(rename = "minItems")]
-    min_items: usize,
     #[serde(rename = "maxItems")]
     max_items: usize,
     items: Entry,
@@ -81,7 +83,6 @@ pub(crate) const FORM: Form = Form {
     properties: FormKeys {
         packages: List {
             kind: "array",
-            min_items: MIN_ITEMS,
             max_items: MAX_ITEMS,
             items: Entry {
                 kind: "object",
@@ -102,17 +103,32 @@ pub(crate) const FORM: Form = Form {
     additional_properties: false,
 };
 
-/// The answer does not have the form. It repeats nothing of the answer.
+/// Why an answer gives no packages. It repeats nothing of the answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BadOutput;
+pub enum AnswerError {
+    /// The answer does not have the form.
+    BadOutput,
+    /// The list is full, so it can be cut, or it is longer than the form allows.
+    TooManyPackages,
+}
 
-impl fmt::Display for BadOutput {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("bad_output")
+impl AnswerError {
+    /// The word of the record.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BadOutput => "bad_output",
+            Self::TooManyPackages => "too_many_packages",
+        }
     }
 }
 
-impl std::error::Error for BadOutput {}
+impl fmt::Display for AnswerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::error::Error for AnswerError {}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -130,14 +146,18 @@ struct DraftEntry {
 
 /// Reads the text of an answer: one JSON object of the form, with nothing but white space around it.
 ///
-/// The package names and the versions are untrusted text. [`checks::draft::render`] checks them.
-pub fn read(content: &str) -> Result<Vec<Triple>, BadOutput> {
-    let draft: Draft = parse_object(content.as_bytes()).ok_or(BadOutput)?;
+/// An empty list is a valid answer: the advisory names no supported package. It never becomes a
+/// draft, because [`checks::draft::render`] refuses it with `NoTriple`. The package names and the
+/// versions are untrusted text, which `render` checks.
+pub fn read(content: &str) -> Result<Vec<Triple>, AnswerError> {
+    let draft: Draft = parse_object(content.as_bytes()).ok_or(AnswerError::BadOutput)?;
     let known =
         |Object(entry): &Object<DraftEntry>| DISTRIBUTIONS.contains(&entry.distribution.as_str());
-    if !(MIN_ITEMS..=MAX_ITEMS).contains(&draft.packages.len()) || !draft.packages.iter().all(known)
-    {
-        return Err(BadOutput);
+    if !draft.packages.iter().all(known) {
+        return Err(AnswerError::BadOutput);
+    }
+    if draft.packages.len() >= MAX_ITEMS {
+        return Err(AnswerError::TooManyPackages);
     }
     Ok(draft
         .packages
@@ -189,7 +209,7 @@ mod tests {
         ] {
             assert_eq!(
                 read(&answer(distribution)),
-                Err(BadOutput),
+                Err(AnswerError::BadOutput),
                 "{distribution}"
             );
         }

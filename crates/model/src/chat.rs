@@ -12,7 +12,7 @@ use serde_json::value::RawValue;
 use crate::config::{LocalRoute, valid_model};
 use crate::filter::Filtered;
 use crate::pseudonym::Pseudonyms;
-use crate::schema::{self, BadOutput, FORM, Form};
+use crate::schema::{self, AnswerError, FORM, Form};
 use crate::templates::DRAFT_CHECK;
 use crate::{Reason, parse_object};
 
@@ -96,9 +96,10 @@ pub fn build(inputs: &Inputs) -> Vec<u8> {
 /// What an answer holds. Each value stands for itself: a bad one changes no other.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Answer {
-    /// The entries of the answer, in its order. The package names and the versions are untrusted
-    /// text until [`checks::draft::render`] has checked them.
-    pub packages: Result<Vec<Triple>, BadOutput>,
+    /// The entries of the answer, in its order. The list is empty when the advisory names no
+    /// supported package. The package names and the versions are untrusted text until
+    /// [`checks::draft::render`] has checked them.
+    pub packages: Result<Vec<Triple>, AnswerError>,
     /// The tokens of the prompt, as the runtime counts them. `None` without a valid count.
     pub input_tokens: Option<u64>,
     /// The tokens of the output, as the runtime counts them. `None` without a valid count.
@@ -114,7 +115,7 @@ pub fn parse(reply: &[u8]) -> Answer {
     let usage: Members = reply.read("usage").unwrap_or_default();
     Answer {
         packages: content(&reply)
-            .ok_or(BadOutput)
+            .ok_or(AnswerError::BadOutput)
             .and_then(|text| schema::read(&text)),
         input_tokens: usage.read("prompt_tokens"),
         output_tokens: usage.read("completion_tokens"),

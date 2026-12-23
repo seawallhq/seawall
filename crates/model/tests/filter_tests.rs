@@ -97,6 +97,35 @@ fn a_private_key_is_refused_from_its_first_line() {
 }
 
 #[test]
+fn a_private_key_of_another_form_is_refused_from_its_first_line() {
+    let ssh2 = |label: &str| ["---- BEGIN SSH2 ", label, " KEY ----"].concat();
+    let putty = |rest: &str| ["PuTTY-User", "-Key-File-", rest].concat();
+    for first in [
+        ssh2("ENCRYPTED PRIVATE"),
+        ssh2("PRIVATE"),
+        putty("2: ssh-rsa"),
+        putty("3: ssh-ed25519"),
+    ] {
+        for text in [
+            first.clone(),
+            format!("log: {first}\nComment: x\n"),
+            format!("{ADVISORY}{first}"),
+        ] {
+            assert_eq!(form(&text), Some(Refusal::PrivateKey), "{text}");
+        }
+    }
+    // A public key, and an advisory that only names the form.
+    for text in [
+        ssh2("PUBLIC"),
+        putty("3 files are affected"),
+        putty(": x"),
+        putty(""),
+    ] {
+        assert_eq!(form(&text), None, "{text}");
+    }
+}
+
+#[test]
 fn a_public_block_passes() {
     for label in ["CERTIFICATE", "PUBLIC KEY"] {
         assert_eq!(form(&format!("{}\nMIIB\n", begin(label))), None);
@@ -160,6 +189,8 @@ fn a_target_name_is_refused_as_a_whole_word_only() {
         "webserver web",
         r"a log line\nweb",
         r"a log line\u000aweb",
+        r"a log line\x0aweb",
+        r"a log line\x0Aweb",
         "/q?a=%20web",
         "raw=20web",
         "web%20",
@@ -178,6 +209,54 @@ fn a_target_name_is_refused_as_a_whole_word_only() {
         assert_eq!(refusal(text, &scope), None, "{text}");
     }
     assert_eq!(refusal("192.0.2.10", &host("192.0.2.1")), None);
+}
+
+/// Colour codes right before a value. The escape character is the byte, one of its written forms, or
+/// left out.
+const COLOR_CODES: [&str; 22] = [
+    "\u{1b}[31m",
+    "\u{1b}[1;31m",
+    "\u{1b}[38:2:255:0:0m",
+    "\u{1b}[m",
+    "\u{1b}[K",
+    "\u{1b}[?25h",
+    "\u{9b}31m",
+    r"\x1b[31m",
+    r"\x1B[0m",
+    r"\u001b[31m",
+    r"\u{1b}[31m",
+    r"\033[1;31m",
+    r"\e[31m",
+    "^[[31m",
+    "#033[31m",
+    "[31m",
+    r"\x9b31m",
+    r"\u009B31m",
+    r"\x1b\x5b31m",
+    "%1B%5B31m",
+    "%1b%5b1%3b31m",
+    "=1B=5B1=3B31m",
+];
+
+#[test]
+fn a_color_code_before_a_value_does_not_hide_it() {
+    let key = key(&["s", "k-"].concat(), 20);
+    for code in COLOR_CODES {
+        for text in [format!("{code}web"), format!("up: {code}web\u{1b}[0m")] {
+            assert_eq!(
+                refusal(&text, &target("web")),
+                Some(Refusal::ScopeValue),
+                "{text}"
+            );
+        }
+        let text = format!("{code}{key}");
+        assert_eq!(form(&text), Some(Refusal::KeyLike), "{text}");
+        assert_eq!(refusal(&format!("{code}webserver"), &target("web")), None);
+    }
+    // A letter after a bracket or a number is no code of its own.
+    for text in ["[cobweb](x)", "[aweb](x)", "31mweb", "(31mweb", "é31mweb"] {
+        assert_eq!(refusal(text, &target("web")), None, "{text}");
+    }
 }
 
 #[test]
@@ -204,6 +283,7 @@ fn a_string_of_the_form_of_a_provider_key_is_refused() {
             "key ",
             r"token:\n",
             r"token\u003d",
+            r"token\x3d",
             "token%3D",
             "token=3D",
         ] {
@@ -214,6 +294,9 @@ fn a_string_of_the_form_of_a_provider_key_is_refused() {
             assert_eq!(form(&format!("id{key}")), Some(Refusal::KeyLike), "{key}");
         }
     }
+    // A known false refusal: the prefix counts inside a word too.
+    let slug = "https://example.net/disk-or-partition-table-corruption";
+    assert_eq!(form(slug), Some(Refusal::KeyLike));
     let word = format!("ri{}", key(&sk, 20));
     let text = format!("{word} {}", key(&sk, 20));
     assert_eq!(form(&word), None);

@@ -38,7 +38,7 @@ mod tests {
     fn the_template_has_its_digest() {
         assert_eq!(
             template_sha256(),
-            "43b3fbde2e538fe6abad5c1351827f3bcee3f070e44cbb844ab17208335fae82"
+            "a8a14a03a6d4b879f4a6c18cece2b593d4cb7808589f587963c086e249a6b367"
         );
     }
 

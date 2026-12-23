@@ -45,14 +45,21 @@ A prompt asks a model for the packages, the distributions and the fixed versions
 
 | Reason | The text holds |
 | --- | --- |
-| `private_key` | The first line of a private key block |
+| `private_key` | The first line of a private key in the PEM, OpenSSH, SSH2 or PuTTY form |
 | `scope_value` | A target name, a host, a host key, a domain or an address range of the scope file, as a whole word |
 | `installation_id` | The installation identifier |
 | `key_like` | A string that starts like a provider key (`sk-`, `sk-ant-`, `sk-or-` or `AKIA`) and is long enough to be one |
 
 A refusal never repeats the text that the filter found. A target with a common name, such as `web`, refuses every advisory that holds this word. The filter does not know every form of a secret. "What goes into a prompt" of the design gives the exact rules and the known limits.
 
-`chat::parse` reads the reply of the runtime. It gives the packages, the token counts and the model name that the runtime reports. When the answer does not have the exact form, the packages are `BadOutput`, and the counts and the model name stay.
+`chat::parse` reads the reply of the runtime. It gives the packages, the token counts and the model name that the runtime reports. An empty list of packages is a valid answer. It means that the advisory names no supported package.
+
+In two cases, the packages are an `AnswerError`, and the counts and the model name stay:
+
+| Error | The answer |
+| --- | --- |
+| `BadOutput` | Does not have the exact form |
+| `TooManyPackages` | Has 45 entries or more. The runtime cuts a longer list at 45, so a full list can lack packages |
 
 ## Contract for callers
 
@@ -65,7 +72,8 @@ A refusal never repeats the text that the filter found. A target with a common n
 *   `chat::build` takes only an advisory that passed `filter::check`. The caller fills `ScopeValues` from the scope file, because this crate does not read that file. The filter cannot find a value that the caller leaves out.
 *   `chat::build` sets no size limit. The caller refuses a body over `wire::MAX_PROMPT` with `input_too_large`.
 *   The package names and the versions of an `Answer` are untrusted text. `checks::draft::render` checks them and refuses a bad one.
-*   The caller records `BadOutput` as `bad_output`. The model service never sends this reason.
+*   An empty list of packages gives no draft. `checks::draft::render` refuses it with `NoTriple`, and the caller records `no_supported_package`.
+*   The caller records an `AnswerError` under its own word, `bad_output` or `too_many_packages`. The model service never sends these reasons.
 
 ## Files
 

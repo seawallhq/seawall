@@ -267,7 +267,7 @@ Each new operation follows the base design's message rules ([docs/agents.md](../
 | Operation | Request fields | Role | Refusals, in order | Record lines | Response fields |
 | --- | --- | --- | --- | --- | --- |
 | `draft_add` | `text` (string, the TOML), `source` (null, or `{"kind":"osv","sha256":<hex>,"osv_id":<string>,"map":{<source>:[<binary>]}}`) | Both | `malformed_request`, `input_too_large`, `input_not_text`, `id_taken` | One `draft` line | `digest`, `id`, `valid`, `reason` |
-| `draft_new` | `id`, `advisory` (string), `map` (object, can be empty), `route` (`"local"`, `"hosted"` or null for `default_route`) | Both | `malformed_request`, `bad_id`, `input_too_large`, `input_not_text`, `id_taken`, `outbound_refused`, `config_invalid`, `model_off`, `route_off`, `model_service_unreachable`, `busy`, `input_too_large` (the built prompt) | `intent`, `model_call`, then `draft` when the call answered | `digest`, `id`, `valid`, `reason`, `model_call` |
+| `draft_new` | `id`, `advisory` (string), `map` (object, can be empty), `route` (`"local"`, `"hosted"` or null for `default_route`) | Both | `malformed_request`, `bad_id`, `input_too_large`, `input_not_text`, `id_taken`, `outbound_refused`, `config_invalid`, `model_off`, `route_off`, `model_service_unreachable`, `busy`, `input_too_large` (the built prompt) | `intent`, `model_call`, then `draft` when the call answered with a package | `digest`, `id`, `valid`, `reason`, `model_call` |
 | `model_test` | `route` | Both | `malformed_request`, `config_invalid`, `model_off`, `route_off`, `model_service_unreachable`, `busy` | `intent`, `model_call` | `model_call`, `packages`, `expected` |
 | `check_approve` | `digest` | Approver | `malformed_request`, `draft_unknown`, `draft_invalid`, `id_taken`, `too_many_checks`, `too_many_reads` | One `approval` line | `id`, `digest` |
 | `check_withdraw` | `id` | Approver | `malformed_request`, `not_approved` | One `withdrawal` line | `id`, `digest` |
@@ -457,12 +457,12 @@ The prompt is a chat completions request built by `crates/model` from these fiel
 
 **The filter** runs on the advisory text on both routes, before the gateway builds the prompt. It refuses the whole request, and never edits the text, when it finds one of these. The first one in this order is the reason:
 
-*   The first line of a PEM or OpenSSH private key block (`private_key`). The line refuses alone, also when the rest of the block is cut off. A certificate and a public key block pass.
+*   The first line of a private key (`private_key`): a `BEGIN` line of the PEM, OpenSSH or SSH2 form whose label holds `PRIVATE KEY`, or `PuTTY-User-Key-File-` with a version number and a colon. The line refuses alone, also when the rest of the key is cut off. A certificate and a public key block pass.
 *   A value of the scope file as a whole token (`scope_value`): a target name, a host name or an address of a target, a public key, a domain or an address range of a domain.
 *   The installation identifier, anywhere and in any case (`installation_id`).
-*   A string of the form of a common provider key (`key_like`): `sk-ant-`, `sk-or-` or `sk-` followed by at least 20 key characters, or `AKIA` followed by at least 16 upper-case letters or digits. A key character is an ASCII letter, a digit, `_` or `-`. A bare `sk-` counts only with no letter or digit right before it, because `task-`, `risk-` and `disk-` with a long tail are normal words of an advisory. The other prefixes count anywhere.
+*   A string of the form of a common provider key (`key_like`): `sk-ant-`, `sk-or-` or `sk-` followed by at least 20 key characters, or `AKIA` followed by at least 16 upper-case letters or digits. A key character is an ASCII letter, a digit, `_` or `-`. A bare `sk-` counts only with no letter or digit right before it, because `task-`, `risk-` and `disk-` with a long tail are normal words of an advisory. The other prefixes count anywhere, because a key that is joined to a letter must not pass.
 
-A value is a whole token when no letter or digit is right before or after it. The case of ASCII letters does not count. So the target name `web` refuses `Web`, `web.` and `web-server`, and passes `webserver`. A letter or digit that ends an escape right before the value does not count as part of a word: `\n`, `\r` or `\t` written as two characters, `\uXXXX`, `%XX`, and `=XX` of quoted-printable text. The same holds before a bare `sk-`. This rule differs from the one of the marks ("Model drafts"), where `.` and `-` continue a token. That rule passes a name at the end of a sentence.
+A value is a whole token when no letter or digit is right before or after it. The case of ASCII letters does not count. So the target name `web` refuses `Web`, `web.` and `web-server`, and passes `webserver`. A letter or digit that ends an escape right before the value does not count as part of a word: `\n`, `\r` or `\t` written as two characters, `\uXXXX`, `\xXX`, `%XX`, and `=XX` of quoted-printable text. The same holds for the letter that ends a color code or another control sequence of a terminal, such as `[31m`. The filter finds the code by its `[`, its numbers and its letter, so the escape character before it can have any written form, such as `\x1b`, `\033` or `^[`, or be left out. The `[` and the `;` can be written as an escape too. These rules also hold before a bare `sk-`. This rule differs from the one of the marks ("Model drafts"), where `.` and `-` continue a token. That rule passes a name at the end of a sentence.
 
 The filter looks for these forms of a scope value:
 
@@ -479,6 +479,10 @@ The refusal writes a `refusal` line with `outbound_refused`, the filter's reason
 *   A value that a line break of quoted-printable text splits.
 *   An address inside a range of the scope file.
 *   An IPv6 address in a form that is neither the one of the scope file nor the canonical one.
+*   An IPv6 range in another form than the one of the scope file. With the range `2a01:04f8:0:0::/48` in the scope file, the text `2a01:4f8::/48` passes.
+*   A value or a bare `sk-` key right after an escape that the filter does not know, such as the octal `\012`.
+
+The filter also refuses some harmless texts. `sk-or-` and `sk-ant-` count inside a word, so a slug such as `disk-or-partition-table-corruption` gives `key_like`. Such a text is rare, and the refusal sends nothing. The operator can take the slug out of the advisory.
 
 ### Drafts, the content store and approval
 
@@ -569,15 +573,19 @@ The skipped entries are printed. The rendered text goes to the gateway as `draft
 6.  Send `call` with the route and the `config_sha256` from step 3.
 7.  Store the output under its digest, and write the `model_call` line with the state and reason of the next step.
 8.  Parse the output: `choices[0].message.content` must be one JSON object that follows the schema (`bad_output` when it does not). The reply's `usage` token counts and `model` go into the line when present, with the cost that the model service returns. They stay when the content is `bad_output`.
-9.  Render and validate the draft, store it, compute the marks and write the `draft` line.
+9.  Render and validate the draft, store it, compute the marks and write the `draft` line. An empty list gives no draft and no `draft` line: the operation ends with `no_supported_package`.
 
-The schema asks for `{"packages":[{"package":<string>,"distribution":<one of the five>,"fixed_version":<string>}]}` with 1 to 20 items and no other key. It uses `enum`, `minItems` and `maxItems`, and no length keyword or pattern for a string. The rendering of the draft enforces the lengths. The template states the form too, because the runtime does not show the schema to the model. No free-text field comes back, so an injected advisory cannot speak to the approver through the draft.
+The schema asks for `{"packages":[{"package":<string>,"distribution":<one of the five>,"fixed_version":<string>}]}` with at most 45 items and no other key. It uses `enum` and `maxItems`, and no length keyword or pattern for a string. The rendering of the draft enforces the lengths. The template states the form too, because the runtime does not show the schema to the model. No free-text field comes back, so an injected advisory cannot speak to the approver through the draft.
+
+An empty list is a valid answer. Without it, the model has to invent an entry for an advisory with no fix for the five distributions. The rendering refuses an empty list with a reason of its own, that the advisory names no supported package, so it never becomes a draft.
+
+The limit of 45 items is 9 packages on 5 distributions, one package more than a draft can hold. The runtime ends a longer list at the limit, and the cut list looks complete. So a list with 45 items or more is `too_many_packages`, whatever it names. A shorter list with more than 8 packages is refused by the rendering.
 
 `chat::parse` reads the reply. The content is strict: a code fence, text around the object, an extra, missing or doubled key, an array in place of an object or a distribution outside the list is `bad_output`. The reply around the content can have other keys. Each of its values stands for itself: a count or a model name that is missing, doubled or of another type is left out and changes no other value. The package names and the versions are untrusted until the rendering checks them.
 
 **Marks.** For each triple, the package name and the fixed version each get a mark: `in_input` when the value appears in the advisory text with no letter, digit, `.`, `+`, `~`, `:` or `-` right before or after it, else `not_in_input`. So `1.2.3-1` inside `1.2.3-1+deb13u1` is `not_in_input`. The marks go into the `draft` line, and `draft show` prints them. A mark says where a value came from. An advisory's author controls what the text holds, so a mark is not a proof that the value is right.
 
-**Which line a refusal writes.** A reason found before the `intent` line (steps 1 to 4) writes one `refusal` line, as in the base design. A reason found after it writes only the `model_call` line, with state `refused` or `failed`, as the table below gives. `model_test` and `model_evaluate` follow the same rule.
+**Which line a refusal writes.** A reason found before the `intent` line (steps 1 to 4) writes one `refusal` line, as in the base design. A reason found after it writes only the `model_call` line, with the state that the table below gives. `model_test` and `model_evaluate` follow the same rule.
 
 The model service holds no record lock. The gateway holds the writer's lock only while it appends one line, never while a model call runs.
 
@@ -588,9 +596,11 @@ The model service holds no record lock. The gateway holds the writer's lock only
 | Socket error or no response within 960 seconds | `model_service_unreachable` | `failed` |
 | HTTP status other than 2xx | `http_error`, with the status in `outputs.http_status` | `failed` |
 | `truncated` true | `too_large` | `failed` |
-| Content not JSON, or not of the schema | `bad_output` | `failed` |
+| Content not JSON, or not of the schema apart from the number of items | `bad_output` | `failed` |
+| A list of 45 items or more | `too_many_packages` | `failed` |
+| An empty list, for `draft_new` | `no_supported_package` | `answered` |
 | An `intent` with no `model_call` at start | `interrupted` | `failed` |
-| Answer that parses | null | `answered` |
+| Any other answer that parses | null | `answered` |
 
 ### Loading approved files in a check
 
@@ -963,8 +973,8 @@ Built today: `Cargo.toml`, `src/lib.rs`, `src/wire.rs`, `src/config.rs`, `src/op
 *   `src/config.rs` (the hosted route adds hosted table): `model.toml` and its rules.
 *   `src/open_models.rs`: the built-in list of open-weight model ids, each with its license and a link to its card. It holds `openai/gpt-oss-120b`, the only model of "Choosing the model" that OpenRouter lists, since an id is spelled as OpenRouter spells it. The hosted route's `model` key uses the list, and the local route does not.
 *   `providers.toml` and `src/providers.rs` (Create): the list of direct providers, whose first comment says why Together AI is not on it, and its parser, with the closed lists of `confirmed` values and `request_fields` keys.
-*   `src/chat.rs` (the hosted route adds the hosted part of `check_request_fields`): `check_request_fields(body, route_config) -> Result<(), Reason>`. `build(&Inputs) -> Vec<u8>` and `parse(bytes) -> Answer` for the chat completions format with `response_format` of type `json_schema`. `Answer` holds the triples or `BadOutput`, the two token counts and the model name. `BadOutput` is not a `Reason`, because the model service never sends it. The hosted route adds its request fields to `Inputs`.
-*   `src/schema.rs`: the schema of `draft_check`, with the distributions of `checks::draft::DISTRIBUTIONS`, and `read(content) -> Result<Vec<Triple>, BadOutput>`.
+*   `src/chat.rs` (the hosted route adds the hosted part of `check_request_fields`): `check_request_fields(body, route_config) -> Result<(), Reason>`. `build(&Inputs) -> Vec<u8>` and `parse(bytes) -> Answer` for the chat completions format with `response_format` of type `json_schema`. `Answer` holds the triples or an `AnswerError`, the two token counts and the model name. `AnswerError` is `BadOutput` or `TooManyPackages`. It is not a `Reason`, because the model service never sends it. The hosted route adds its request fields to `Inputs`.
+*   `src/schema.rs`: the schema of `draft_check`, with the distributions of `checks::draft::DISTRIBUTIONS`, and `read(content) -> Result<Vec<Triple>, AnswerError>`.
 *   `src/templates.rs`: the template and its digest, through `include_str!` and a `OnceLock`, and the advisory of `model test` with its answer.
 *   `templates/draft_check.txt`: the instructions. Plain text, outside the reach of `scripts/check_docs.py`, so its digest changes only when the template changes.
 *   `fixtures/test_advisory.txt` and `fixtures/test_answer.json`: the made-up advisory of `model test` and its answer.

@@ -1,11 +1,11 @@
 //! The body of a call, its check against the settings, and the reading of the answer.
 
-use checks::draft::Triple;
+use checks::draft::{DISTRIBUTIONS, DraftError, Map, Triple, render};
 use model::chat::{Answer, Inputs, build, check_request_fields, parse};
 use model::config::LocalRoute;
 use model::filter::{ScopeValues, check as filter};
 use model::pseudonym::Pseudonyms;
-use model::schema::BadOutput;
+use model::schema::AnswerError;
 use model::wire::MAX_PROMPT;
 use model::{Reason, Route};
 
@@ -160,7 +160,9 @@ fn answer(
         fixed_version: "8.14.1-2".into(),
     };
     Answer {
-        packages: count.map(|count| vec![triple; count]).ok_or(BadOutput),
+        packages: count
+            .map(|count| vec![triple; count])
+            .ok_or(AnswerError::BadOutput),
         input_tokens,
         output_tokens,
         model: model.map(str::to_string),
@@ -205,12 +207,90 @@ fn a_reply_of_the_runtime_gives_its_packages_counts_and_model() {
 }
 
 #[test]
-fn an_answer_has_1_to_20_packages() {
-    for count in [1, 20] {
+fn an_answer_has_fewer_than_45_entries() {
+    let good = answer(Some(1), Some(44), Some(48), Some("gpt-oss-120b"));
+    for count in [0, 1, 44] {
         assert_eq!(
             read(&[&choices(&list(count)), USAGE, MODEL]),
             answer(Some(count), Some(44), Some(48), Some("gpt-oss-120b"))
         );
+    }
+    // A full list can be cut, also when it repeats an entry.
+    for count in [45, 46] {
+        assert_eq!(
+            read(&[&choices(&list(count)), USAGE, MODEL]),
+            Answer {
+                packages: Err(AnswerError::TooManyPackages),
+                ..good.clone()
+            }
+        );
+    }
+    assert_eq!(
+        AnswerError::TooManyPackages.to_string(),
+        "too_many_packages"
+    );
+}
+
+/// An advisory with no fix for a supported distribution has a valid answer, and it gives no draft.
+#[test]
+fn an_answer_with_no_package_is_read_and_then_refused_as_a_draft() {
+    let triples = read(&[&choices(r#"{"packages":[]}"#)])
+        .packages
+        .expect("a valid answer");
+    assert_eq!(triples, []);
+    let refusal = render("notice", &triples, &Map::new()).unwrap_err();
+    assert!(matches!(refusal, DraftError::NoTriple(_)), "{refusal:?}");
+    assert_eq!(
+        refusal.to_string(),
+        "the advisory names no supported package"
+    );
+}
+
+/// The runtime ends a list at the limit of the form. Whatever the order of the entries is, the list
+/// then gives no draft, also when the map joins packages.
+#[test]
+fn a_cut_list_never_gives_a_draft() {
+    let form: serde_json::Value = serde_json::from_slice(&body(ADVISORY, 4096)).expect("JSON");
+    let limit =
+        form["response_format"]["json_schema"]["schema"]["properties"]["packages"]["maxItems"]
+            .as_u64()
+            .expect("a limit") as usize;
+    let entry = |package: usize, distribution: &str| {
+        format!(r#"{{"package":"p{package}","distribution":"{distribution}","fixed_version":"1"}}"#)
+    };
+    let draft = |entries: &[String]| {
+        let content = format!(r#"{{"packages":[{}]}}"#, entries.join(","));
+        let triples = read(&[&choices(&content)])
+            .packages
+            .map_err(|e| e.to_string())?;
+        let map: Map = triples
+            .iter()
+            .map(|t| (t.package.clone(), vec!["joined".to_string()]))
+            .collect();
+        for map in [map, Map::new()] {
+            render("notice", &triples, &map).map_err(|e| e.to_string())?;
+        }
+        Ok::<(), String>(())
+    };
+    for packages in 1..=12 {
+        let by_package: Vec<String> = (0..packages)
+            .flat_map(|p| DISTRIBUTIONS.map(|d| entry(p, d)))
+            .collect();
+        let by_distribution: Vec<String> = DISTRIBUTIONS
+            .iter()
+            .flat_map(|d| (0..packages).map(|p| entry(p, d)))
+            .collect();
+        let repeated = by_package
+            .iter()
+            .cycle()
+            .take(limit)
+            .cloned()
+            .collect::<Vec<_>>();
+        for entries in [&by_package, &by_distribution] {
+            let answered = &entries[..entries.len().min(limit)];
+            assert_eq!(draft(answered).is_ok(), packages <= 8, "{packages}");
+        }
+        assert_eq!(draft(&repeated), Err("too_many_packages".to_string()));
     }
 }
 
@@ -230,8 +310,6 @@ fn an_answer_of_another_form_is_bad_output_and_keeps_the_rest() {
         &format!("{good}{good}"),
         &format!("[{good}]"),
         // Another list.
-        &list(0),
-        &list(21),
         "{}",
         r#"{"packages":null}"#,
         &format!(r#"{{"packages":{ITEM}}}"#),
@@ -271,7 +349,7 @@ fn an_answer_of_another_form_is_bad_output_and_keeps_the_rest() {
     ] {
         assert_eq!(read(&[members, USAGE, MODEL]), refused, "{members}");
     }
-    assert_eq!(BadOutput.to_string(), "bad_output");
+    assert_eq!(AnswerError::BadOutput.to_string(), "bad_output");
 }
 
 #[test]
