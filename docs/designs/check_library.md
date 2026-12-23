@@ -1114,10 +1114,11 @@ The first libseccomp of Ubuntu 20.04 does not know `openat2`, so the filter refu
     The unit opens the lock for writing, so it has `ReadWritePaths=-/var/lib/seawall-target`.
 *   **A drop-in of `nftables.service`.** `helper/nftables-seawall.conf`, installed as `/etc/systemd/system/nftables.service.d/seawall.conf`, adds `ExecStartPost=` and `ExecReload=` lines that run `load-tables`.
     The unit's own directives lose the tables in the two cases that A9 names.
-    `nftables.service` has `DefaultDependencies=no` and starts before the local file systems are mounted, so the drop-in also adds `After=local-fs.target var.mount var-lib.mount`.
-    The two mount units cover a mount with the option `nofail`, which `local-fs.target` does not wait for.
+    `nftables.service` has `DefaultDependencies=no` and starts before the local file systems are mounted, so the drop-in also adds `After=local-fs.target`.
     Without it, `load-tables` can run before a separate `/var` is mounted, find no marker and load an unconfirmed table.
-    That limit stays for a network mount and for a mount that fails.
+    That limit stays for a `/var` with the mount option `nofail`, on a network mount, or whose mount fails.
+    The drop-in never names `var.mount`: a network mount comes after the network, and `nftables.service` comes before it.
+    systemd breaks such a cycle by leaving out a start, so the server can then run with no firewall at all.
     `apply` and `confirm` do not see an earlier version of the drop-in without this line, so `helper/install.md` gives the command that shows it.
     The lines start with `-`, so an exit code of the helper never fails `nftables.service`.
     Both the unit and the drop-in set `TimeoutStartSec=420`, which covers the 5 minutes that `load-tables` waits for the lock.
