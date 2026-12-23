@@ -6,10 +6,14 @@
 //! types and the limits here. docs/designs/models_local_operation.md, "Wire protocol between the
 //! gateway and the model service", gives the format.
 //!
-//! The functions block and set no time limit, so the caller must set one on its socket.
+//! The functions block and set no time limit, so the caller must hold a deadline for the whole
+//! message. A timeout of the socket covers one read or one write, and a message can take many.
+//! A caller can hold the deadline with a reader and a writer that lower the timeout of the socket
+//! before each call.
 
 use std::fmt;
 use std::io::{self, BufRead, ErrorKind, Read, Write};
+use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +28,8 @@ pub const MAX_PROMPT: u64 = 64 * 1024;
 pub const MAX_ANSWER: u64 = 256 * 1024;
 /// The most characters of the `detail` of a refusal.
 pub const MAX_DETAIL: usize = 256;
+/// The range of an HTTP status.
+const HTTP_STATUS: RangeInclusive<u16> = 100..=599;
 
 /// A request to the model service.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -330,7 +336,7 @@ fn parse_status(line: &[u8]) -> Result<Response, BadMessage> {
 fn parse_called(line: &[u8]) -> Result<Response, BadMessage> {
     let line: CalledLine = parse_object(line).ok_or(BAD_FORM)?;
     require(
-        (100..=599).contains(&line.http_status),
+        HTTP_STATUS.contains(&line.http_status),
         "`http_status` is not an HTTP status",
     )?;
     require(line.body_bytes <= MAX_ANSWER, "`body_bytes` is over 262144")?;
@@ -426,7 +432,12 @@ pub fn read_body(reader: &mut impl Read, bytes: u64, limit: u64) -> Result<Vec<u
 
 /// Writes a request and its body. The body of `status` is empty.
 ///
-/// A message that breaks a size limit is `InvalidInput`, and nothing is written.
+/// A message that breaks a size limit is `InvalidInput`, and nothing is written. So is a call with
+/// an empty body or with a `config_sha256` that is not a digest, because the service refuses both.
+///
+/// After `BrokenPipe` or `ConnectionReset` the caller must still read the response. The service can
+/// refuse a call from its header and close the connection before the body arrives, and the refusal
+/// then waits in the socket. When that read gives no response, the error of the write stands.
 pub fn write_request(writer: &mut impl Write, request: &Request, body: &[u8]) -> io::Result<()> {
     let (header, body_bytes) = match request {
         Request::Status => {
@@ -440,6 +451,12 @@ pub fn write_request(writer: &mut impl Write, request: &Request, body: &[u8]) ->
             config_sha256,
             body_bytes,
         } => {
+            if !valid_sha256(config_sha256) {
+                return Err(invalid("`config_sha256` is not a digest"));
+            }
+            if *body_bytes == 0 {
+                return Err(invalid("the body of a call is empty"));
+            }
             let line = CallLine {
                 op: "call".to_string(),
                 route: *route,
@@ -454,7 +471,9 @@ pub fn write_request(writer: &mut impl Write, request: &Request, body: &[u8]) ->
 
 /// Writes a response and its body. Only [`Response::Called`] has a body.
 ///
-/// A message that breaks a size limit is `InvalidInput`, and nothing is written.
+/// A message that breaks a size limit is `InvalidInput`, and nothing is written. So is an HTTP status
+/// outside 100 to 599, because the gateway refuses it. The service answers [`Reason::BadResponse`]
+/// for a reply with such a status.
 pub fn write_response(writer: &mut impl Write, response: &Response, body: &[u8]) -> io::Result<()> {
     let (header, body_bytes) = match response {
         Response::Off { config_sha256 } => {
@@ -477,6 +496,9 @@ pub fn write_response(writer: &mut impl Write, response: &Response, body: &[u8])
             (serde_json::to_vec(&line)?, 0)
         }
         Response::Called(called) => {
+            if !HTTP_STATUS.contains(&called.http_status) {
+                return Err(invalid("`http_status` is not an HTTP status"));
+            }
             let line = CalledLine {
                 ok: true,
                 http_status: called.http_status,
@@ -490,6 +512,13 @@ pub fn write_response(writer: &mut impl Write, response: &Response, body: &[u8])
             (serde_json::to_vec(&line)?, called.body_bytes)
         }
         Response::Refused(refused) => {
+            let length = refused
+                .detail
+                .as_ref()
+                .map_or(0, |text| text.chars().count());
+            if length > MAX_DETAIL {
+                return Err(invalid("`detail` is over 256 characters"));
+            }
             let line = RefusedLine {
                 ok: false,
                 error: refused.reason,
@@ -501,6 +530,10 @@ pub fn write_response(writer: &mut impl Write, response: &Response, body: &[u8])
     write_message(writer, header, body, body_bytes, MAX_ANSWER)
 }
 
+fn invalid(problem: &'static str) -> io::Error {
+    io::Error::new(ErrorKind::InvalidInput, problem)
+}
+
 fn write_message(
     writer: &mut impl Write,
     mut header: Vec<u8>,
@@ -508,16 +541,15 @@ fn write_message(
     body_bytes: u64,
     limit: u64,
 ) -> io::Result<()> {
-    let refuse = |problem| Err(io::Error::new(ErrorKind::InvalidInput, problem));
     header.push(b'\n');
     if header.len() > MAX_HEADER {
-        return refuse("the header is over 4096 bytes");
+        return Err(invalid("the header is over 4096 bytes"));
     }
     if body.len() as u64 != body_bytes {
-        return refuse("the body does not have the length of the header");
+        return Err(invalid("the body does not have the length of the header"));
     }
     if body_bytes > limit {
-        return refuse("the body is over its limit");
+        return Err(invalid("the body is over its limit"));
     }
     writer.write_all(&header)?;
     writer.write_all(body)?;

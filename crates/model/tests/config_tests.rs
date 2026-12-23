@@ -219,6 +219,12 @@ fn local_addresses() {
         refused(&with("url", &quoted(url)), "local.url");
     }
     refused(&with("url", "1"), "local.url");
+    let slash = quoted("http://127.0.0.1:8080/slow/v1/");
+    assert_eq!(
+        refused(&with("url", &slash), "local.url").text,
+        "is not http://<loopback address>[:<port>][/<path>]/v1 of at most 256 bytes, with the \
+         address written as a number"
+    );
 }
 
 #[test]
@@ -290,7 +296,15 @@ fn the_values_of_the_local_route() {
     let route = local(&with("api_key_file", "'/etc/seawall/key'"));
     assert_eq!(route.api_key_file, Some(PathBuf::from("/etc/seawall/key")));
     for key in ["model_path", "api_key_file"] {
-        for value in ["''", "'models/a.gguf'", "'~/a.gguf'", "1"] {
+        for value in [
+            "''",
+            "'models/a.gguf'",
+            "'~/a.gguf'",
+            r#""/srv/a\u0000b""#,
+            r#""/srv/a\nb""#,
+            r#""/srv/a\u007F""#,
+            "1",
+        ] {
             refused(&with(key, value), &format!("local.{key}"));
         }
     }

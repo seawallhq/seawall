@@ -29,6 +29,8 @@ model_sha256 = "<64 lower-case hex digits>"
 | `local.timeout_seconds` | 1 to 900 | 600 |
 | `local.max_output_tokens` | 1 to 16384 | 4096 |
 
+The crate refuses a model name or a path that has a control character.
+
 The `[local]` table is required in mode `local` and optional in mode `off`. Its rules hold in both modes.
 
 The crate refuses every setting that sends a prompt to another machine: the mode `"hosted-and-local"`, the default route `"hosted"` and a `[hosted]` table. It also refuses an unknown key. An error names the key and never repeats the value.
@@ -38,7 +40,9 @@ The crate refuses every setting that sends a prompt to another machine: the mode
 ## Contract for callers
 
 *   Only a missing file means off. A caller refuses a `ConfigError` with the reason `config_invalid`.
-*   The functions of `wire` block and set no time limit. The caller sets one on its socket.
+*   The functions of `wire` block and set no time limit. The caller holds a deadline for the whole message. A socket timeout alone is not enough, because it covers one read or one write and a message can take many.
+*   When `wire::write_request` fails with `BrokenPipe` or `ConnectionReset`, the caller still reads the response. The service can refuse a call from its header and close the connection before the body arrives.
+*   `wire::write_response` refuses an HTTP status outside 100 to 599. The service answers `bad_response` for a reply with such a status.
 *   `wire::parse_request` accepts a `body_bytes` over the limit of a prompt. The service checks its settings first, and then `wire::read_body` refuses the body.
 *   `chat::check_request_fields` reads the body and never changes it.
 

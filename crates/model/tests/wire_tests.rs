@@ -1,6 +1,7 @@
 //! The messages between the gateway and the model service, and their limits.
 
 use std::io::{self, BufRead, BufReader, Cursor, ErrorKind, Read, Write};
+use std::os::unix::net::UnixStream;
 
 use model::wire::{
     Called, LocalStatus, MAX_ANSWER, MAX_DETAIL, MAX_HEADER, MAX_PROMPT, ModelFile, ReadError,
@@ -215,6 +216,53 @@ fn an_error_of_the_connection_is_passed_on() {
     let response = Response::refused(Reason::Busy, None);
     let error = write_response(&mut Broken, &response, b"").expect_err("a response");
     assert_eq!(error.kind(), ErrorKind::TimedOut);
+}
+
+/// The gateway's end of a connection to a service that refuses a call from its header. The service
+/// answers and closes its end after the first write, before the body arrives.
+struct RefusedEarly {
+    gateway: UnixStream,
+    service: Option<UnixStream>,
+}
+
+impl Write for RefusedEarly {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let written = self.gateway.write(bytes)?;
+        if let Some(mut service) = self.service.take() {
+            let line = read_header(&mut BufReader::new(&service)).expect("a header");
+            assert_eq!(parse_request(&line), Ok(call(Route::Local, 4)));
+            let response = Response::refused(Reason::ConfigChanged, None);
+            write_response(&mut service, &response, b"").expect("a response");
+        }
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.gateway.flush()
+    }
+}
+
+#[test]
+fn a_refusal_before_the_body_can_still_be_read() {
+    let (gateway, service) = UnixStream::pair().expect("a connection");
+    let mut connection = RefusedEarly {
+        gateway,
+        service: Some(service),
+    };
+    let request = call(Route::Local, 4);
+    let error = write_request(&mut connection, &request, b"body").expect_err("a closed connection");
+    assert!(
+        matches!(
+            error.kind(),
+            ErrorKind::BrokenPipe | ErrorKind::ConnectionReset
+        ),
+        "{error}"
+    );
+    let line = read_header(&mut BufReader::new(&connection.gateway)).expect("a header");
+    assert_eq!(
+        parse_response(&line, &request),
+        Ok(Response::refused(Reason::ConfigChanged, None))
+    );
 }
 
 #[test]
@@ -553,11 +601,24 @@ fn a_long_detail_is_cut_at_a_character() {
 }
 
 #[test]
-fn a_message_over_a_limit_is_not_written() {
+fn a_message_that_the_other_side_refuses_is_not_written() {
     let long = Response::Refused(Refused {
         reason: Reason::Busy,
-        detail: Some("a".repeat(MAX_HEADER)),
+        detail: Some("é".repeat(MAX_DETAIL + 1)),
     });
+    let mut wide = status();
+    wide.local.model = "a".repeat(MAX_HEADER);
+    let with_digest = |config_sha256: &str| Request::Call {
+        route: Route::Local,
+        config_sha256: config_sha256.into(),
+        body_bytes: 4,
+    };
+    let with_status = |http_status| {
+        Response::Called(Called {
+            http_status,
+            ..called(4)
+        })
+    };
     let prompt = vec![b'a'; MAX_PROMPT as usize + 1];
     let answer = vec![b'a'; MAX_ANSWER as usize + 1];
     let requests = [
@@ -565,9 +626,15 @@ fn a_message_over_a_limit_is_not_written() {
         (call(Route::Local, 5), b"body"),
         (call(Route::Local, 3), b"body"),
         (call(Route::Local, MAX_PROMPT + 1), &prompt),
+        (call(Route::Local, 0), b""),
+        (with_digest("x"), b"body"),
+        (with_digest(&DIGEST.to_uppercase()), b"body"),
     ];
     let responses = [
         (long, &b""[..]),
+        (Response::Status(wide), b""),
+        (with_status(99), b"body"),
+        (with_status(600), b"body"),
         (Response::Status(status()), b"body"),
         (Response::refused(Reason::Busy, None), b"body"),
         (Response::Called(called(5)), b"body"),
@@ -589,4 +656,11 @@ fn a_message_over_a_limit_is_not_written() {
         assert_eq!(error.expect_err("refused").kind(), ErrorKind::InvalidInput);
     }
     assert!(out.is_empty());
+
+    for http_status in [100, 599] {
+        let response = with_status(http_status);
+        let bytes = response_bytes(&response, b"body");
+        let line = read_header(&mut bytes.as_slice()).expect("a header");
+        assert_eq!(parse_response(&line, &call(Route::Local, 1)), Ok(response));
+    }
 }

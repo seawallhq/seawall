@@ -61,7 +61,7 @@ pub enum Reason {
     Unreachable,
     /// No whole response in time.
     Timeout,
-    /// The reply is not HTTP.
+    /// The reply is not HTTP, or its status is outside 100 to 599.
     BadResponse,
 }
 

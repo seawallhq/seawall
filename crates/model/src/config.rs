@@ -223,7 +223,8 @@ fn local_route(table: &Table) -> Result<LocalRoute, ConfigError> {
             table,
             "url",
             valid_local_url,
-            "is not http://<loopback address>[:<port>]/v1, with the address written as a number",
+            "is not http://<loopback address>[:<port>][/<path>]/v1 of at most 256 bytes, with the \
+             address written as a number",
         )?,
         model: text(
             table,
@@ -259,14 +260,19 @@ fn text(
     }
 }
 
-/// An optional absolute path of `[local]`.
+/// An optional absolute path of `[local]`. No system call can open a path with a NUL byte.
 fn path(table: &Table, key: &str) -> Result<Option<PathBuf>, ConfigError> {
     let Some(value) = table.get(key) else {
         return Ok(None);
     };
     match value.as_str() {
-        Some(text) if text.starts_with('/') => Ok(Some(PathBuf::from(text))),
-        _ => Err(at_key(&format!("local.{key}"), "is not an absolute path")),
+        Some(text) if text.starts_with('/') && !text.chars().any(char::is_control) => {
+            Ok(Some(PathBuf::from(text)))
+        }
+        _ => Err(at_key(
+            &format!("local.{key}"),
+            "is not an absolute path with no control character",
+        )),
     }
 }
 

@@ -294,8 +294,8 @@ The model service reads `/etc/seawall/model.toml` at start and at each request, 
     *   `url`: an `http` URL whose host is an IPv4 or IPv6 loopback address literal and whose path ends in `/v1`, such as `http://127.0.0.1:8080/v1`. A host name, `https`, another address or another path ending makes the file invalid (`config_invalid`). The scheme is in lower case, and an IPv6 address is in square brackets. The port is optional, from 1 to 65535. Each path segment is 1 or more of `A-Z`, `a-z`, `0-9`, `.`, `_`, `~` and `-`, and is not `.` or `..`. So the URL has no user name, query, fragment, percent sign or trailing slash. It has at most 256 bytes.
     *   `model`: the name that the runtime serves, 1 to 256 bytes with no control character. The built-in list of open-weight models does not apply here.
     *   `model_sha256`: the digest of the model file, 64 lower-case hex digits.
-    *   `model_path` (optional): the absolute path of the file to check against `model_sha256`. It must be readable by `seawall-model` and outside the home folders, which the unit hides.
-    *   `api_key_file` (optional): the absolute path of a file that holds the runtime key, sent as `Authorization: Bearer <key>`. Owned by root, group `seawall-model`, mode 0640.
+    *   `model_path` (optional): the absolute path of the file to check against `model_sha256`, with no control character. It must be readable by `seawall-model` and outside the home folders, which the unit hides.
+    *   `api_key_file` (optional): the absolute path of a file that holds the runtime key, with no control character. The key is sent as `Authorization: Bearer <key>`. Owned by root, group `seawall-model`, mode 0640.
     *   `timeout_seconds`: 1 to 900, default 600. `max_output_tokens`: 1 to 16384, default 4096.
 *   `[hosted]`: not built yet. Today the table makes the file invalid in every mode, and the error says so. Required in `hosted-and-local` mode. In `local` mode, a `[hosted]` table makes the file invalid.
     *   `kind`: `"openrouter"`, `"nous_portal"`, `"provider"` or `"own"`.
@@ -363,8 +363,9 @@ The socket is `/run/seawall-model/model.sock`, mode 0666, so that the gateway's 
 
 *   **Framing.** A request is a header line of at most 4096 bytes: one JSON object and a line feed. The line feed counts. A `call` request is followed by exactly `body_bytes` raw bytes. A response is a header line, followed by exactly `body_bytes` raw bytes when the header has that field. Raw bytes need no escaping, so the digest of the prompt is the digest of the bytes that reach the route.
 *   **Strict headers.** Every key is required, and an unknown or doubled key is refused. A value that is not there is null, never an absent key. The gateway checks each value of a response by the rules of "Configuration": the digests, the local URL, the model name and both limits. It also refuses an HTTP status outside 100 to 599 and a `body_bytes` over 262144. A `detail` has at most 256 characters.
-*   **Cut messages.** A header or a body that ends early is `malformed_request`. A connection that closes before its first byte gets no answer. A side refuses to write a header or a body over its limit, and then writes nothing.
-*   **Time limits.** The service sets them, because `crates/model/src/wire.rs` reads and writes with no time limit of its own. The header and the body must arrive within 60 seconds of the connect. After the service has its response ready, it closes a connection that does not read it within 60 seconds. The time of the call to the route is not part of these limits. It serves at most 4 connections at once and closes any more before it reads.
+*   **Cut messages.** A header or a body that ends early is `malformed_request`. A connection that closes before its first byte gets no answer. A side refuses to write a header, a body or a `detail` over its limit, and then writes nothing. The same holds for a `call` with an empty body or a `config_sha256` that is not a digest, and for an HTTP status outside 100 to 599.
+*   **Early refusals.** The service can refuse a `call` from its header and close the connection before the body arrives. The gateway's write then fails with `BrokenPipe` or `ConnectionReset`, and the gateway still reads the response. Only when that read gives no response is it a socket error.
+*   **Time limits.** The service sets them, because `crates/model/src/wire.rs` reads and writes with no time limit of its own. Each limit is a deadline for the whole message, because a socket timeout covers one read or one write. The header and the body must arrive within 60 seconds of the connect. After the service has its response ready, it closes a connection that does not read it within 60 seconds. The time of the call to the route is not part of these limits. It serves at most 4 connections at once and closes any more before it reads.
 *   **One call at a time for each route.** A `call` while another call on the same route runs is refused at once with `busy`. It does not wait.
 
 Requests:
@@ -412,7 +413,7 @@ Then the service sends `POST <url>/chat/completions` with `Content-Type: applica
 
 *   `unreachable`: the name did not resolve, or the connect or the TLS handshake failed within 5 seconds (10 for the hosted route).
 *   `timeout`: no whole response within `timeout_seconds`.
-*   `bad_response`: the reply is not HTTP.
+*   `bad_response`: the reply is not HTTP, or its status is outside 100 to 599.
 
 A non-2xx status is not a failure of the service: it returns `ok` true with the status and the first 4 KiB of the body, and the gateway maps it. An HTTP 429 is not sent again.
 
