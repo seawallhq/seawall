@@ -99,7 +99,7 @@ python3 scripts/check_docs.py || fail docs
 # Without everystate the step is a tool skip, and SEAWALL_SPECS_SKIPPED tells
 # scripts/tests/test_record_conform.sh to skip too. A tree without specs/suite.json, such as
 # the temporary repositories of the shell tests, has no specs to check.
-everystate_version="everystate 0.4.13"
+everystate_version="everystate 0.4.14"
 if [ ! -f specs/suite.json ]; then
   export SEAWALL_SPECS_SKIPPED=1
 elif command -v everystate >/dev/null 2>&1; then
