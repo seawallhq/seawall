@@ -70,14 +70,16 @@ if [ -f Cargo.toml ]; then
   # step, and the mode skip starts the binary without the test.
   # The function sees only the calls of this script, so do not write "command cargo test" here, and
   # do not call cargo test in a script that this one starts.
-  cargo build --locked -p xtask || fail test
   ledger_dir="$(mktemp -d "${TMPDIR:-/tmp}/check-tests.XXXXXX")" || fail test
   trap 'rm -rf "$ledger_dir"' EXIT
   ledger="$ledger_dir/ledger"
   host="$(rustc -vV | sed -n 's/^host: //p')"
   [ -n "$host" ] || fail test
-  xtask="${CARGO_TARGET_DIR:-target}/debug/xtask"
-  [ "${xtask#/}" != "$xtask" ] || xtask="$root/$xtask"
+  # Cargo names the program that it built, because its output folder depends on the environment and on
+  # the configuration files of cargo.
+  xtask="$(cargo build --locked -p xtask --message-format=json-render-diagnostics |
+    sed -n 's/.*"executable":"\([^"]*\)".*/\1/p')" || fail test
+  [ -x "$xtask" ] || fail test
   test_mode=refuse
   cargo() {
     local word

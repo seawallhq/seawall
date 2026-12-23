@@ -168,6 +168,10 @@ fn the_loopback_policy_adds_two_addresses() {
         let block = net(text);
         assert!(!standard.allows(block.network()), "first of {text}");
         assert!(!standard.allows(block.broadcast()), "last of {text}");
+        assert!(standard.overlaps_reserved(&block), "{text}");
+    }
+    for text in ["0.0.0.0/0", "::/0"] {
+        assert!(standard.overlaps_reserved(&net(text)), "{text}");
     }
     let policy = Policy::loopback_for_tests();
     for text in ["127.0.0.1", "::1", "10.0.0.1", "8.8.8.8"] {

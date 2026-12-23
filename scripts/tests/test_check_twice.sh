@@ -17,12 +17,12 @@ done < <(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p')
 work="$(mktemp -d "${TMPDIR:-/tmp}/check-twice.XXXXXX")" || exit 1
 trap 'rm -rf "$work"' EXIT
 stand_ins="$work/stand-ins"
-mkdir -p "$stand_ins" "$work/target/debug" "$work/tmp"
+mkdir -p "$stand_ins" "$work/tmp"
 
-(cd "$root" && cargo build --locked -q -p xtask) || exit 1
-target="${CARGO_TARGET_DIR:-target}"
-[ "${target#/}" != "$target" ] || target="$root/$target"
-cp "$target/debug/xtask" "$work/target/debug/xtask" || exit 1
+# Only the output of the stand-in "cargo build" names this copy of xtask, so a guessed path fails run 1.
+built="$(cd "$root" && cargo build --locked -q -p xtask --message-format=json-render-diagnostics |
+  sed -n 's/.*"executable":"\([^"]*\)".*/\1/p')" || exit 1
+cp "$built" "$work/xtask" || exit 1
 
 for cmd in shellcheck gitleaks jq; do
   printf '#!/usr/bin/env bash\nexit 0\n' >"$stand_ins/$cmd"
@@ -42,6 +42,7 @@ test=""
 build=normal
 for word in "$@"; do
   case "$word" in
+    build) printf '{"reason":"compiler-artifact","executable":"%s"}\n' "$XTASK" ;;
     test | t) test=1 ;;
     --features) build=feature ;;
   esac
@@ -95,7 +96,7 @@ run_check() {
   git -C "$repo" commit -q --allow-empty -m "chore: a check.sh"
   : >"$work/ran"
   output="$(cd "$repo" && PATH="$stand_ins:$PATH" RAN="$work/ran" TMPDIR="$work/tmp" \
-    CARGO_TARGET_DIR="$work/target" bash scripts/check.sh 2>&1)"
+    XTASK="$work/xtask" bash scripts/check.sh 2>&1)"
   status=$?
   last="$(printf '%s\n' "$output" | tail -n 1)"
   ran="$(cat "$work/ran")"

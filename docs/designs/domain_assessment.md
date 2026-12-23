@@ -1605,7 +1605,7 @@ Each new program has a `src/lib.rs` with the logic and a thin `src/main.rs` that
 | `crates/https/tests/client_tests.rs` | with | A local HTTPS server through `Checked::for_tests` |
 | `crates/lookup/tests/lookup_tests.rs` | with | Test DNS servers on 127.0.0.1, and later a local HTTPS stub (not built yet) |
 | `crates/lookup/tests/service_tests.rs` | both | The program on a socket in a temporary folder. Only its test of `--root-hints` needs the feature |
-| `crates/gateway/tests/scope_domain_tests.rs`, `lookup_client_tests.rs`, `domain_tests.rs`, `probe_link_tests.rs`, `plan_tests.rs`, `active_tests.rs` | both | The fake lookup service on a Unix socket and the fake probe on the SSH test server need no hook |
+| `crates/gateway/tests/scope_domain_tests.rs`, `lookup_client_tests.rs`, `domain_tests.rs`, `probe_link_tests.rs`, `plan_tests.rs`, `active_tests.rs` | both | The fake lookup service on a Unix socket and the fake probe on the SSH test server need no hook. In `scope_domain_tests.rs`, `a_range_in_a_test_block_needs_the_feature` exists only without the feature, and `a_range_in_a_test_block_with_the_feature` only with it |
 | `crates/gateway/tests/lapse_tests.rs` | with | `--lapse-seconds` |
 | `crates/probe/tests/probe_tests.rs`, `active_tests.rs`, `nuclei_tests.rs` | with | Local listeners on 127.0.0.1 |
 | `crates/probe/tests/tls_hello_tests.rs` | both | Bytes against fixtures |
