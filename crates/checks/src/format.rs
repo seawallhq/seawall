@@ -54,7 +54,8 @@ pub enum FormatError {
     /// `fix.step` is not a step type that an area file can name: one that the helper performs
     /// ([`IMPLEMENTED_STEPS`](protocol::steps::IMPLEMENTED_STEPS)), or `sshd_set`, `config_set`,
     /// `account_lock_empty`, `account_nologin`, `firewall_default_drop`, `service_disable`,
-    /// `file_restrict`, `glob_restrict` or `sudo_default_set`, which the helper does not perform yet.
+    /// `service_enable`, `file_restrict`, `glob_restrict` or `sudo_default_set`, which the helper does
+    /// not perform yet.
     UnknownStep(String),
     /// `fix.step` needs a read of a fact that the check does not read.
     StepMismatch(String),
@@ -201,6 +202,7 @@ struct RawRead {
     unset_is: Option<String>,
     module_line: Option<String>,
     finding_when_by_distribution: Option<toml::Table>,
+    unset_is_by_distribution: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Deserialize)]
@@ -516,15 +518,24 @@ fn parse_read(
             )));
         }
         (false, None) => None,
-        (true, Some("finding")) => Some(true),
-        (true, Some("clean")) => Some(false),
-        (true, Some(other)) => {
-            return Err(FormatError::BadUnsetIs(at.key(
-                &unset_key,
-                format_args!("{other:?} is not finding or clean"),
-            )));
-        }
+        (true, Some(word)) => Some(parse_unset_is(at, &unset_key, word)?),
     };
+    let mut unset_by_distribution = BTreeMap::new();
+    for (distribution, word) in raw.unset_is_by_distribution.unwrap_or_default() {
+        let name = format!("{key}.unset_is_by_distribution.{distribution}");
+        if unset_is_finding.is_none() {
+            return Err(FormatError::BadUnsetIs(
+                at.key(&name, format_args!("{} prints no unset value", fact.name())),
+            ));
+        }
+        if pattern_id(&distribution).is_some() || !covers(distributions, &distribution) {
+            return Err(FormatError::BadUnsetIs(
+                at.key(&name, "the check does not list this distribution"),
+            ));
+        }
+        let finding = parse_unset_is(at, &name, &word)?;
+        unset_by_distribution.insert(distribution, finding);
+    }
     let read_key = ReadKey { fact, words };
     let module_line = raw
         .module_line
@@ -539,8 +550,20 @@ fn parse_read(
         finding_when,
         by_distribution,
         unset_is_finding,
+        unset_by_distribution,
         module_line,
     })
+}
+
+/// Whether an unset value is a finding: `finding` or `clean`, at `key`.
+fn parse_unset_is(at: &At<'_>, key: &str, word: &str) -> Result<bool, FormatError> {
+    match word {
+        "finding" => Ok(true),
+        "clean" => Ok(false),
+        other => Err(FormatError::BadUnsetIs(
+            at.key(key, format_args!("{other:?} is not finding or clean")),
+        )),
+    }
 }
 
 /// The rules of `service` that can set the key of this read of `config_value`: those of
@@ -574,8 +597,8 @@ fn parse_module_line(key: &ReadKey, service: &str) -> Result<ModuleLine, String>
 /// The fact that a step type changes, which its check must read. `None` for a step type that an
 /// area file cannot name, because no check reads its fact yet. The helper does not perform
 /// `sshd_set`, `config_set`, `account_lock_empty`, `account_nologin`, `firewall_default_drop`,
-/// `service_disable`, `file_restrict`, `glob_restrict` and `sudo_default_set` yet, so a finding of
-/// their checks gets the advice and no plan: [`Check::no_plan`] gives `NotYetAvailable`.
+/// `service_disable`, `service_enable`, `file_restrict`, `glob_restrict` and `sudo_default_set` yet, so
+/// a finding of their checks gets the advice and no plan: [`Check::no_plan`] gives `NotYetAvailable`.
 fn fact_of(step: StepType) -> Option<Fact> {
     match step {
         StepType::SshDisablePasswordLogin => Some(Fact::SshPasswordLogin),
@@ -585,7 +608,7 @@ fn fact_of(step: StepType) -> Option<Fact> {
         StepType::ConfigSet => Some(Fact::ConfigValue),
         StepType::AccountLockEmpty | StepType::AccountNologin => Some(Fact::Accounts),
         StepType::FirewallDefaultDrop => Some(Fact::FirewallInput),
-        StepType::ServiceDisable => Some(Fact::Unit),
+        StepType::ServiceDisable | StepType::ServiceEnable => Some(Fact::Unit),
         StepType::FileRestrict => Some(Fact::FileMeta),
         StepType::GlobRestrict => Some(Fact::GlobMeta),
         StepType::SudoDefaultSet => Some(Fact::SudoDefaults),
@@ -653,6 +676,7 @@ fn parse_fix(
             | StepType::AccountNologin
             | StepType::FirewallDefaultDrop
             | StepType::ServiceDisable
+            | StepType::ServiceEnable
             | StepType::FileRestrict
             | StepType::GlobRestrict
             | StepType::SudoDefaultSet,
@@ -729,28 +753,34 @@ fn check_setting(
     if step == StepType::SudoDefaultSet {
         return Ok(());
     }
-    let argument = setting.split('-').next().unwrap_or_default();
+    let key = setting.split('-').next().unwrap_or_default();
+    // The entry of a legacy key of rsyslog leaves out the `$` of the key.
+    let argument = match key.strip_prefix("rsyslog ") {
+        Some(name) => format!("rsyslog ${name}"),
+        None => key.to_string(),
+    };
     if !reads.iter().any(|k| k.words.join(" ") == argument) {
         return refused(format!("the check does not read {argument}"));
     }
     Ok(())
 }
 
-/// Checks `fix.unit`: `service_disable` needs it, and no other step type takes it. It is an entry
-/// of the step's table `units_disable`, which names a service and not a unit, so nothing here ties
-/// it to the units that the check reads.
+/// Checks `fix.unit`: `service_disable` and `service_enable` need it, and no other step type takes it.
+/// It is an entry of the step's table, `units_disable` or `units_enable`, which names a service and not
+/// a unit, so nothing here ties it to the units that the check reads.
 fn check_unit(at: &At<'_>, step: StepType, unit: Option<&str>) -> Result<(), FormatError> {
     let refused = |detail: String| Err(FormatError::BadParameter(at.key("fix.unit", detail)));
-    let unit = match (step, unit) {
-        (StepType::ServiceDisable, Some(unit)) => unit,
-        (StepType::ServiceDisable, None) => {
-            return refused("service_disable needs a unit entry".into());
+    let (table, unit) = match (step, unit) {
+        (StepType::ServiceDisable, Some(unit)) => ("units_disable", unit),
+        (StepType::ServiceEnable, Some(unit)) => ("units_enable", unit),
+        (StepType::ServiceDisable | StepType::ServiceEnable, None) => {
+            return refused(format!("{} needs a unit entry", step.name()));
         }
         (_, Some(_)) => return refused(format!("{} takes no unit entry", step.name())),
         (_, None) => return Ok(()),
     };
     if step.check_words(&[unit]).is_err() {
-        return refused(format!("{unit:?} is not an entry of units_disable"));
+        return refused(format!("{unit:?} is not an entry of {table}"));
     }
     Ok(())
 }

@@ -1,6 +1,8 @@
 #!/bin/sh
 # The plants of the range machine debian-clean: role clean, distribution debian 13, variant none.
 # seawall-library plants wrote this file from range/plants.toml.
+# Every value is literal, also one with a dollar sign.
+# shellcheck disable=SC2016
 set -eu
 umask 022
 
@@ -470,6 +472,18 @@ systemctl enable --now -- 'seawall-range-firewall.service'
 # service-ctrl-alt-del-off
 systemctl daemon-reload
 systemctl mask --now -- 'ctrl-alt-del.target'
+
+# logging-remote-host
+mkdir -p '/etc/systemd/journal-upload.conf.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/systemd/journal-upload.conf.d/zz-seawall-range-url.conf'
+printf '%s' '[Upload]
+URL=http://192.0.2.10:19532
+' >'/etc/systemd/journal-upload.conf.d/zz-seawall-range-url.conf'
+
+# logging-logrotate-present
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'logrotate=3.22.0-1'
+systemctl daemon-reload
+systemctl enable --now -- 'logrotate.timer'
 
 # accounts-inactive
 if [ -s '/etc/default/useradd' ] && [ -n "$(tail -c 1 '/etc/default/useradd')" ]; then printf '\n' >>'/etc/default/useradd'; fi

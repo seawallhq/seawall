@@ -32,7 +32,7 @@ A variant needs a `planted` machine, and a plant of the machine's distribution m
 
 ## The script
 
-The script starts with `#!/bin/sh`, a comment that names the machine, its role, its distribution and the variant, and `set -eu`. When it has actions, `umask 022` follows, so a missing folder gets mode 0755. A plant with no action on the role adds nothing to the script. Each other plant has a comment with its check id and the commands of its actions:
+The script starts with `#!/bin/sh` and a comment that names the machine, its role, its distribution and the variant. Then come the line `# shellcheck disable=SC2016` and `set -eu`. When it has actions, `umask 022` follows, so a missing folder gets mode 0755. A plant with no action on the role adds nothing to the script. Each other plant has a comment with its check id and the commands of its actions:
 
 | Action | Commands |
 | --- | --- |
@@ -41,12 +41,12 @@ The script starts with `#!/bin/sh`, a comment that names the machine, its role, 
 | `chmod` | `chmod` of the mode on the path. A path that does not exist fails |
 | `set_field` | `awk` writes the entries to a temporary file with the new field in each entry of the name. Then `cat` writes that file over the first one, which keeps its owner and mode. A name with no entry fails before the file changes |
 | `groupadd` | `groupadd -- <name>` |
-| `systemctl` | `systemctl daemon-reload`, then `systemctl enable --now -- <unit>`, `systemctl try-reload-or-restart -- <unit>`, `systemctl mask --now -- <unit>` or `systemctl unmask -- <unit>`, by the verb. With `--`, `systemctl` never reads a unit name that starts with `-` as an option |
+| `systemctl` | `systemctl daemon-reload`, then `systemctl enable --now -- <unit>`, `systemctl disable -- <unit>`, `systemctl disable --now -- <unit>`, `systemctl try-reload-or-restart -- <unit>`, `systemctl mask --now -- <unit>` or `systemctl unmask -- <unit>`, by the verb. With `--`, `systemctl` never reads a unit name that starts with `-` as an option |
 | `useradd` | `useradd --create-home` with the uid and the shell, then `passwd -d` for the password `empty` |
 | `install_package` | `apt-get install <name>=<version>` with the options of `range/provision.sh` and `--no-install-recommends`, then `apt-mark hold` on a `planted` machine only. With the recommended packages, a planted machine installs up to 3.6 times as many, and one of them changes how the machine looks up names |
 | `remove_package` | `apt-get purge <name>` with the same options. A name that no apt list has fails, and a package that is not installed does not |
 
-Each value from `range/plants.toml` is one single-quoted word, with each quote in it written as `'\''`. The shell never expands it, and `printf '%s'` never reads it as a format. The script holds no time and no path of the host, so the same input gives the same script.
+Each value from `range/plants.toml` is one single-quoted word, with each quote in it written as `'\''`. The shell never expands it, and `printf '%s'` never reads it as a format. shellcheck reports a `$` in single quotes as SC2016, so the script turns that check off. The script holds no time and no path of the host, so the same input gives the same script.
 
 ## The command `advisories-fixture`
 

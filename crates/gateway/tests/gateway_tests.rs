@@ -1622,7 +1622,7 @@ fn a_helper_that_does_not_know_a_fact_leaves_the_checks_of_the_fact_open() {
     let gw = scope_gateway(Some(&strict_target(&server, "web-1")), Some(&key));
     let response = run_check(&mut gw.connect(), r#"{"op":"check"}"#);
     let lines = check_lines(&gw, &response);
-    assert_eq!(lines.len(), 168);
+    assert_eq!(lines.len(), 178);
     for line in &lines {
         let id = line["outputs"]["check"].as_str().unwrap();
         if has_own_state(id) {
@@ -2234,7 +2234,7 @@ fn status_of_a_run_writes_no_line() {
                 "profile": "baseline",
                 "progress": "done",
                 "counts": {
-                    "clean": 124 - clean_exit(),
+                    "clean": 133 - clean_exit(),
                     "finding": 1 + clean_exit(),
                     "check_failed": 0,
                     "not_checked": 0,
@@ -2348,6 +2348,7 @@ fn report_gives_the_current_state_by_area_and_exposure() {
                 "boot": counts_and_release(0, 0),
                 "files": counts(25, 0),
                 "firewall": counts(8, 0),
+                "logging": counts(10, 0),
                 "packages": counts(1, 0),
                 "pam": counts(21, 0),
                 "services": counts(36, 0),
@@ -2355,10 +2356,10 @@ fn report_gives_the_current_state_by_area_and_exposure() {
                 "sudo": counts(10, 0),
             },
             "by_exposure": {
-                "initial-access": counts_and_release(65, 1),
+                "initial-access": counts_and_release(67, 1),
                 "privilege-escalation": counts(39, 0),
-                "detection": counts(14, 0),
-                "hardening": counts(48, 0),
+                "detection": counts(20, 0),
+                "hardening": counts(50, 0),
             },
             "findings": findings_and_release("ssh-password-login"),
         }],
@@ -2421,10 +2422,10 @@ fn report_of_a_clean_target_exits_0() {
     assert_eq!(
         report["targets"][0]["by_exposure"],
         json!({
-            "initial-access": counts_and_release(56, 0),
+            "initial-access": counts_and_release(58, 0),
             "privilege-escalation": counts(35, 0),
-            "detection": counts(11, 0),
-            "hardening": counts(22, 0),
+            "detection": counts(16, 0),
+            "hardening": counts(24, 0),
         })
     );
     let findings = report["targets"][0]["findings"].as_array().unwrap();

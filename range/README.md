@@ -327,13 +327,14 @@ Each machine is one `qemu-kvm` process of the account that runs the range, with 
 
 ## What is planted where
 
-Each planted machine has one weakness for each check of `checks-library/`, except eleven checks, which are `clean` there. Only a variant plants five of them. The range cannot plant the other six:
+Each planted machine has one weakness for each check of `checks-library/`, except twelve checks, which are `clean` there. Only a variant plants five of them. The range cannot plant the other seven:
 
 *   `ssh-pubkey-auth` and `service-ssh-active`: the tool signs in with a key through `ssh.service`, so a machine without either refuses every read.
 *   `accounts-root-locked-or-set`: an empty root password opens the machine to the whole range network.
 *   `accounts-root-gid0`: the files that `root` makes get the wrong group, which breaks services of the image.
 *   `sudo-installed`: the tool runs the helper with sudo, so a machine without sudo refuses every read.
 *   `pam-unix-present`: a login stack without `pam_unix.so` refuses every password.
+*   `logging-journald-active`: a stopped journal hides the logs of the range.
 
 A clean machine has none of the weaknesses. `plants.toml` holds these actions, and `seawall-library plants` writes them into the plant script of each machine.
 
@@ -555,6 +556,27 @@ The checks of `services` read `unit`, `package_version`, `active_units` or `list
 | `service-autofs-off` | `autofs` | `unit autofs.service`: `enabled active` | `not-found` |
 | `service-ctrl-alt-del-off` | The default of the image, unmasked | `unit ctrl-alt-del.target`: `disabled inactive` | `masked inactive` |
 | `service-kdump-off` | `kdump-tools` | `unit kdump-tools.service`: `enabled active` | `not-found` |
+
+The checks of `logging` have these plants. No plant restarts journald or rsyslog, because the facts read the files. A restarted rsyslog also opens the port of a planted input.
+
+| Check | Planted machine | Fact and value on a planted machine | Value on a clean machine |
+| --- | --- | --- | --- |
+| `logging-rsyslog-active` | rsyslog disabled but still running. Debian installs the package first | `unit rsyslog.service`: `disabled active` | `not-found` (Debian), `enabled active` (Ubuntu) |
+| `logging-journal-remote-off` | Stand-in units with the names of the package `systemd-journal-remote`. The socket listens on `127.0.0.1:19532` | `unit systemd-journal-remote.socket`: `enabled active` | `not-found` |
+| `logging-rsyslog-no-listen` | An `imtcp` input in `/etc/rsyslog.d/zz-seawall-range-imtcp.conf` | `config_value rsyslog input_imtcp`: `present` | `unset` |
+| `logging-forward-to-syslog` | `ForwardToSyslog=no` in a drop-in of journald, beside the running rsyslog | `config_value journald ForwardToSyslog`: `no` | `yes` from the `syslog.conf` of the image (Debian 13, Ubuntu 24.04), `unset` (Debian 12, Ubuntu 22.04) |
+| `logging-journald-active` | Not planted: a stopped journal hides the logs of the range | `unit systemd-journald.service`: `static active` | The same |
+| `logging-journald-persistent` | `Storage=volatile` in a drop-in of journald | `config_value journald Storage`: `volatile` | `unset` |
+| `logging-remote-host` | A drop-in that holds only a comment, so no host is set | `config_value rsyslog action_omfwd` and `config_value journal_upload URL`: `unset` | `URL` of `journal_upload` is `http://192.0.2.10:19532` (Debian), `action_omfwd` is `present` (Ubuntu) |
+| `logging-rsyslog-file-mode` | `$FileCreateMode 0644` in a drop-in of rsyslog | `config_value rsyslog $FileCreateMode`: `0644` | `unset` (Debian), `0640` (Ubuntu) |
+| `logging-journald-compress` | `Compress=no` in a drop-in of journald | `config_value journald Compress`: `no` | `unset` |
+| `logging-logrotate-present` | `logrotate.timer` disabled and stopped. Debian installs the package first | `unit logrotate.timer`: `disabled inactive` | `enabled active`. The clean Debian machines install logrotate too |
+
+The drop-ins of journald are `/etc/systemd/journald.conf.d/zz-seawall-range-<key>.conf`. They sort after the `syslog.conf` of Debian 13 and Ubuntu 24.04, and the last value wins. The address of `logging-remote-host` is one for documentation. Nothing loads the drop-in, so no log leaves the machine.
+
+rsyslog writes `/var/log/auth.log` and `/var/log/syslog` on a planted Debian machine. The plants of `files-auth-log` and `files-syslog` come later and write both files again with their own mode.
+
+A reboot stops the disabled rsyslog, and then `logging-forward-to-syslog` is `clean` on the machine. After `firewall-persist`, start a new range with `down.sh` and `up.sh` before you run `full-check` or `detect` again.
 
 The planted package of `package-below-fixed` is `libde265-0`, the HEVC decoder library. It is in none of the cloud images. It has a security update after the release on each distribution. It depends only on libraries that the images have. Only a planted machine holds it, as it holds each package that a plant installs. A held package is state that a later package check can read. A clean machine needs no hold, because its apt jobs are masked.
 

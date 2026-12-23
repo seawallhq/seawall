@@ -1,0 +1,104 @@
+# The logging area. The format is in "Check format" of docs/designs/check_library.md, and the rows
+# are in "logging" of docs/designs/check_library_catalogue.md. The steps config_set,
+# service_disable and service_enable are not performed yet, so the advice of their checks says what
+# a person does. journald takes the last value that it reads, in the order of the file names, so
+# the file zz-local.conf in the advice sorts after the syslog.conf that Debian 13 and Ubuntu 24.04
+# ship. The values that the range plants are in range/plants.toml.
+
+[defaults]
+area = "logging"
+class = "reversible"
+distributions = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"]
+profiles = ["baseline", "strict"]
+exposure = "detection"
+
+[[check]]
+id = "logging-journal-remote-off"
+title = "The journal does not accept remote entries"
+exposure = "initial-access"
+read = [
+  { fact = "unit", argument = "systemd-journal-remote.socket", finding_when = { any_line = { 2 = { equals = "active" } } }, unset_is = "clean" },
+  { fact = "unit", argument = "systemd-journal-remote.socket", finding_when = { any_line = { 1 = { equals = "enabled" } } }, unset_is = "clean" },
+]
+fix = { step = "service_disable", unit = "journal-remote" }
+advice = "The server accepts journal entries from other machines now or after the next reboot, so another machine can fill its disk or write false entries. Run systemctl disable --now systemd-journal-remote.socket systemd-journal-remote.service. Other machines can then no longer send their journal here. Keep the socket only on a log host, and let the firewall accept the port from the machines that send. When nothing here needs the package systemd-journal-remote, remove it. A server that uploads its own journal needs it."
+
+[[check]]
+id = "logging-rsyslog-no-listen"
+title = "rsyslog does not accept logs from the network"
+class = "human-only"
+exposure = "initial-access"
+read = [
+  { fact = "config_value", argument = "rsyslog input_imtcp", finding_when = { equals = "present" }, unset_is = "clean" },
+  { fact = "config_value", argument = "rsyslog input_imudp", finding_when = { equals = "present" }, unset_is = "clean" },
+]
+advice = "rsyslog has a network input, so another machine can fill the disk or write false entries. A log host needs the input, so the choice is yours. On any other server, remove each imtcp and imudp input (input(type=\"imtcp\" ...), $InputTCPServerRun, $UDPServerRun) from /etc/rsyslog.conf and /etc/rsyslog.d/, then run systemctl restart rsyslog.service. When rsyslog was removed, run apt purge rsyslog: without /etc/rsyslog.conf, the check is clean. The check counts an input that config.enabled turns off too. It does not read inputs of other modules, such as imptcp and imrelp."
+
+# Without the key, journald uses the default that it was built with. Debian 13 and Ubuntu 24.04 have
+# no as that default and turn forwarding on in their syslog.conf. Debian 12 and Ubuntu 22.04 have yes.
+[[check]]
+id = "logging-forward-to-syslog"
+title = "The journal forwards to rsyslog when rsyslog runs"
+combine = "all"
+read = [
+  { fact = "config_value", argument = "journald ForwardToSyslog", finding_when = { equals = "no" }, unset_is = "finding", unset_is_by_distribution = { "debian 12" = "clean", "ubuntu 22.04" = "clean" } },
+  { fact = "unit", argument = "rsyslog.service", finding_when = { any_line = { 2 = { equals = "active" } } }, unset_is = "clean" },
+]
+fix = { step = "config_set", setting = "journald ForwardToSyslog-yes" }
+advice = "rsyslog runs, and the journal does not forward its entries to it, so the log files of rsyslog can miss them. On Debian 13 and Ubuntu 24.04, it also does not forward when the key is not set. Add ForwardToSyslog=yes under the line [Journal] of /etc/systemd/journald.conf.d/zz-local.conf and keep the other lines of the file, then run systemctl restart systemd-journald.service. Each entry is then stored twice, so check the free space of /var."
+
+[[check]]
+id = "logging-journald-active"
+title = "The journal service runs"
+class = "human-only"
+read = [{ fact = "unit", argument = "systemd-journald.service", finding_when = { any_line = { 2 = { not_equals = "active" } } }, unset_is = "finding" }]
+advice = "The journal service does not run, so the server keeps no log of its services. systemd starts it at boot and on the first message, so a stopped journal has a cause. Run systemctl status systemd-journald.service to read it, check that the unit is not masked and that /var and /run have free space, then run systemctl start systemd-journald.service."
+
+[[check]]
+id = "logging-journald-persistent"
+title = "The journal settings allow storage on disk"
+read = [{ fact = "config_value", argument = "journald Storage", finding_when = { not_in = ["persistent", "auto"] }, unset_is = "clean" }]
+fix = { step = "config_set", setting = "journald Storage-persistent" }
+advice = "The journal is not written to disk, so its entries are lost at the next reboot. Add Storage=persistent under the line [Journal] of /etc/systemd/journald.conf.d/zz-local.conf and keep the other lines of the file, then run systemctl restart systemd-journald.service. With auto or no value, the journal is on disk only when the folder /var/log/journal exists. The check does not read that folder, so it is clean without it: look for the folder yourself, or set persistent."
+
+[[check]]
+id = "logging-remote-host"
+title = "Logs reach a remote log host"
+class = "human-only"
+profiles = ["strict"]
+combine = "all"
+read = [
+  { fact = "config_value", argument = "rsyslog action_omfwd", finding_when = { equals = "unset" }, unset_is = "finding" },
+  { fact = "config_value", argument = "journal_upload URL", finding_when = { equals = "unset" }, unset_is = "finding" },
+]
+advice = "The logs stay on this server, so an intruder with root access can delete them. Which log host to use is your choice. With rsyslog, write an omfwd action with the host, port and protocol to a file of /etc/rsyslog.d/, then restart rsyslog.service. With the journal, install systemd-journal-remote, write [Upload] and URL=https://<host> to /etc/systemd/journal-upload.conf.d/zz-local.conf, then run systemctl enable --now systemd-journal-upload.service. The check reads only these two settings. It does not see another module, such as omrelp, or whether the service runs and the host answers."
+
+[[check]]
+id = "logging-rsyslog-active"
+title = "rsyslog runs when it is installed"
+read = [{ fact = "unit", argument = "rsyslog.service", finding_when = { not_in = ["enabled active", "static active"] }, unset_is = "clean" }]
+fix = { step = "service_enable", unit = "rsyslog" }
+advice = "rsyslog does not run or does not start at boot, so its log files get no new lines now or after the next reboot. When the unit is masked, first run systemctl unmask rsyslog.service. A mask stays when the package is removed, and then nothing else is left to do. Otherwise run systemctl enable --now rsyslog.service. When it does not stay active, run systemctl status rsyslog.service and rsyslogd -N1 to find the cause. When the server keeps its logs in the journal only, run apt purge rsyslog instead: apt remove leaves its configuration, which the other checks still read."
+
+[[check]]
+id = "logging-rsyslog-file-mode"
+title = "rsyslog creates log files closed to others"
+read = [{ fact = "config_value", argument = "rsyslog $FileCreateMode", finding_when = { mode_exceeds = "0640" }, unset_is = "clean" }]
+fix = { step = "config_set", setting = "rsyslog FileCreateMode-0640" }
+advice = "rsyslog can create log files that every account reads. In /etc/rsyslog.conf and /etc/rsyslog.d/, change each $FileCreateMode line that is wider than 0640 to $FileCreateMode 0640. A new file does not cure a wider line. A file action of the old syntax, such as *.* /var/log/all.log, uses 0644 when no such line stands before it or after the last $ResetConfigVariables: add one there. Then run systemctl restart rsyslog.service, or apt purge rsyslog when it was removed. Existing files keep their mode. With no such line at all, the check is clean, although the default is 0644."
+
+[[check]]
+id = "logging-journald-compress"
+title = "Large journal entries are compressed"
+exposure = "hardening"
+read = [{ fact = "config_value", argument = "journald Compress", finding_when = { equals = "no" }, unset_is = "clean" }]
+fix = { step = "config_set", setting = "journald Compress-yes" }
+advice = "The journal does not compress large entries, so it reaches its size limit sooner and deletes old entries earlier. Add Compress=yes under the line [Journal] of /etc/systemd/journald.conf.d/zz-local.conf and keep the other lines of the file, then run systemctl restart systemd-journald.service."
+
+[[check]]
+id = "logging-logrotate-present"
+title = "Logs are rotated"
+exposure = "hardening"
+read = [{ fact = "unit", argument = "logrotate.timer", finding_when = { any_line = { 2 = { not_equals = "active" } } }, unset_is = "finding" }]
+fix = { step = "service_enable", unit = "logrotate-timer" }
+advice = "Nothing rotates the log files, so they can fill the disk. When the package logrotate is missing, as on a new Debian server, install it first: apt install logrotate. Then run systemctl enable --now logrotate.timer. Old log files are then deleted as the files in /etc/logrotate.d/ say, so copy those that you must keep."

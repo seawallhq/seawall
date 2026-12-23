@@ -61,13 +61,13 @@ For an organisation without a security team this leaves three gaps:
 2.  **Nobody is on watch when an attacker arrives.**
 3.  **A report of "no problems" cannot be told apart from a check that did not run.** One vendor lists this among the failures of AI triage tools ([D3 Security](https://d3security.com/blog/ai-soc-when-its-wrong/)).
 
-Seawall addresses gaps 1 and 3 for weaknesses in nine areas: the SSH server, accounts, the login stack, the firewall, packages, services, the permissions of system files, sudo and the support of the distribution release.
+Seawall addresses gaps 1 and 3 for weaknesses in ten areas: the SSH server, accounts, the login stack, the firewall, packages, services, the permissions of system files, sudo, logging and the support of the distribution release.
 It does not address gap 2.
 ## Goals
 
 | Goal | Claim | Mechanism | Limit |
 | --- | --- | --- | --- |
-| G1 Check | The tool reports weaknesses in nine areas on each target: the SSH server, accounts, the login stack, the firewall, packages, services, the permissions of system files, sudo and the support of the distribution release. | Checks run through the helper's read-only mode. | Checks are made from inside the target. The tool does not test what is reachable from the internet. |
+| G1 Check | The tool reports weaknesses in ten areas on each target: the SSH server, accounts, the login stack, the firewall, packages, services, the permissions of system files, sudo, logging and the support of the distribution release. | Checks run through the helper's read-only mode. | Checks are made from inside the target. The tool does not test what is reachable from the internet. |
 | G2 Fix and verify | A reversible fix is applied after approval, health-checked, reversed on failure, and re-tested on a timer. | Plans built from step types. The helper saves state and applies. | Package upgrades are reported, not applied. A health check sees only what it tests. |
 | G3 Record | Every intended action is written before it starts, and every result is one of a fixed set of states. | Append-only record with chained fingerprints. | Edits are detectable only against a fingerprint the operator stored off the machine. |
 | G4 Containment of the tool | A compromise of the tool's machine cannot run arbitrary commands on targets. | The tool's accounts on a target are allowed to run only the helper, which checks every parameter. | The attacker applies only plans that an approver signed, and can still deny service by reversing signed changes or holding them back. An approver who signs on the tool's machine lets the attacker get its own plans signed. With a key file, the attacker also gets the key. A flaw in the helper removes this limit. |
@@ -1537,6 +1537,7 @@ Crate order, each depending only on those before it: `evidence`.
     On the range, the helper's five modes work on each distribution.
     *   The check cases of the range test `seawall-range-test` (`crates/range-test`) check that each check that the base machines plant reports `finding` for its planted weakness and `clean` on a machine without it.
         The range cannot plant `ssh-pubkey-auth`, because the tool signs in with a key, nor `service-ssh-active`, because it signs in through that service, so both checks are `clean` on every planted machine.
+        It does not plant `logging-journald-active` either, because a stopped journal hides the logs of the range.
         The two checks that only a variant plants are `clean` on the base planted machines.
         A helper command that fails is reported as `check_failed`.
         A target with a wrong host key or a wrong helper checksum is refused.

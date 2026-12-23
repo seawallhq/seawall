@@ -156,6 +156,8 @@ fn plants(machine: &str, variant: Option<&str>) -> Result<String, String> {
         "#!/bin/sh\n\
          # The plants of the range machine {machine}: role {}, distribution {distribution}, variant {}.\n\
          # seawall-library plants wrote this file from range/plants.toml.\n\
+         # Every value is literal, also one with a dollar sign.\n\
+         # shellcheck disable=SC2016\n\
          set -eu\n",
         role.name(),
         variant.unwrap_or("none"),
@@ -241,6 +243,8 @@ fn commands(action: &Action, role: Role) -> String {
         Action::Systemctl { verb, unit } => {
             let command = match verb {
                 Verb::EnableNow => "enable --now",
+                Verb::Disable => "disable",
+                Verb::DisableNow => "disable --now",
                 Verb::TryReloadOrRestart => "try-reload-or-restart",
                 Verb::MaskNow => "mask --now",
                 Verb::Unmask => "unmask",
@@ -341,6 +345,8 @@ mod tests {
         };
         for (verb, command) in [
             (Verb::EnableNow, "enable --now"),
+            (Verb::Disable, "disable"),
+            (Verb::DisableNow, "disable --now"),
             (Verb::TryReloadOrRestart, "try-reload-or-restart"),
             (Verb::MaskNow, "mask --now"),
             (Verb::Unmask, "unmask"),

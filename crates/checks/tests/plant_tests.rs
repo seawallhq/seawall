@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use checks::plants::{Action, Plant, Plants, Role};
+use checks::plants::{Action, Plant, Plants, Role, Verb};
 use checks::{Check, Context, Fact, Library, ReadKey, ReadOutcome, RequirementState, State};
 use protocol::parse::config::{self, Texts};
 use protocol::parse::pam::{self, Lookup};
@@ -271,6 +271,7 @@ fn at_most_one_check_in_twenty_is_not_on_the_range() {
         BTreeSet::from([
             "accounts-root-gid0",
             "accounts-root-locked-or-set",
+            "logging-journald-active",
             "pam-unix-present",
             "service-ssh-active",
             "ssh-pubkey-auth",
@@ -402,6 +403,15 @@ fn machine_selection() {
         "service-autofs-off",
         "service-ctrl-alt-del-off",
         "service-kdump-off",
+        "logging-rsyslog-active",
+        "logging-journal-remote-off",
+        "logging-rsyslog-no-listen",
+        "logging-forward-to-syslog",
+        "logging-journald-persistent",
+        "logging-remote-host",
+        "logging-rsyslog-file-mode",
+        "logging-journald-compress",
+        "logging-logrotate-present",
         "accounts-empty-password",
         "accounts-password-shadowed",
         "accounts-root-locked",
@@ -1012,7 +1022,7 @@ fn format_refusals() {
     );
     action(
         "{ action = \"systemctl\", verb = \"mask\", unit = \"ssh.service\" }",
-        "planted[0].verb: is not enable-now, try-reload-or-restart, mask-now or unmask",
+        "planted[0].verb: is not enable-now, disable, disable-now, try-reload-or-restart, mask-now or unmask",
     );
     action(
         "{ action = \"chmod\", path = \"etc/x\", mode = \"0777\" }",
@@ -1124,4 +1134,24 @@ fn format_refusals() {
         Action::SetField { path, name, field: 2, value }
             if path == "/etc/shadow" && name == "root" && value == "it's a $1 & text"
     ));
+    // Each verb of systemctl loads.
+    for (name, verb) in [
+        ("enable-now", Verb::EnableNow),
+        ("disable", Verb::Disable),
+        ("disable-now", Verb::DisableNow),
+        ("try-reload-or-restart", Verb::TryReloadOrRestart),
+        ("mask-now", Verb::MaskNow),
+        ("unmask", Verb::Unmask),
+    ] {
+        assert_eq!(verb.name(), name);
+        let keys = format!(
+            "planted = [{{ action = \"systemctl\", verb = \"{name}\", unit = \"a.timer\" }}]\n{SSH_VALUES}"
+        );
+        let loaded = Plants::parse(&ssh_plant(&keys), lib).unwrap();
+        let unit = "a.timer".to_string();
+        assert_eq!(
+            loaded.plants()[0].planted(),
+            [Action::Systemctl { verb, unit }]
+        );
+    }
 }

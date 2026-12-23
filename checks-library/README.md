@@ -25,9 +25,10 @@ A check file that a person approves is separate from the files of this folder. I
     *   `service-mta-local-only` finds a mail server that listens on port 25, 465 or 587 of a non-local address. `service-failed-units` finds a service in the state `failed`, and `service-restart-loop` one that restarted more than 5 times. The login prompts of the usual consoles, which the check names, do not count, because they restart at each logout. `service-ssh-active` finds a target whose `ssh.service` does not run. All four are human-only.
     *   The range plants each of them except `service-ssh-active`, because the tool signs in through that service.
 *   [sudo.toml](sudo.toml): the ten checks of "The sudo checks" below.
+*   [logging.toml](logging.toml): the ten checks of "The logging checks" below.
 *   [boot.toml](boot.toml): the check of "The release check" below.
 
-Each check runs on Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04, and `boot-os-supported` on every Debian and Ubuntu release. All 168 checks are in the profile `strict`, and 125 are also in `baseline`. The other 43 are in `strict` only. Thirteen of them are checks of accounts, which "The accounts checks" marks. Another 11 are checks of the login stack, which "The login stack checks" marks. The other 19 are `firewall-open-ports-ruled`, `firewall-ufw-rate-limit`, `package-ldap-client-absent`, `service-autofs-off`, `service-kdump-off`, `service-restart-loop`, `service-web-server-off`, `ssh-ciphers-fips`, `ssh-client-alive-count`, `ssh-client-ciphers-fips`, `ssh-client-macs-fips`, `ssh-gssapi-off`, `ssh-kex-fips`, `ssh-macs-fips`, `ssh-match-overrides`, `ssh-tcp-forwarding-off`, `ssh-x11-localhost`, `su-restricted` and `sudo-all-rules-listed`. On a target of another distribution, a check writes no line.
+Each check runs on Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04, and `boot-os-supported` on every Debian and Ubuntu release. All 178 checks are in the profile `strict`, and 134 are also in `baseline`. The other 44 are in `strict` only. Thirteen of them are checks of accounts, which "The accounts checks" marks. Another 11 are checks of the login stack, which "The login stack checks" marks. The other 20 are `firewall-open-ports-ruled`, `firewall-ufw-rate-limit`, `logging-remote-host`, `package-ldap-client-absent`, `service-autofs-off`, `service-kdump-off`, `service-restart-loop`, `service-web-server-off`, `ssh-ciphers-fips`, `ssh-client-alive-count`, `ssh-client-ciphers-fips`, `ssh-client-macs-fips`, `ssh-gssapi-off`, `ssh-kex-fips`, `ssh-macs-fips`, `ssh-match-overrides`, `ssh-tcp-forwarding-off`, `ssh-x11-localhost`, `su-restricted` and `sudo-all-rules-listed`. On a target of another distribution, a check writes no line.
 
 The `[defaults]` table of each area file but `boot.toml` lists the four releases. A check that cannot hold on one of them leaves it out with a `distributions` list of its own. No check does so today. The reason for such a gap goes into this section, and the check and the release go into the list `LEFT_OUT` of [crates/checks/src/tables.rs](../crates/checks/src/tables.rs). A test there fails on a gap that the list does not have.
 
@@ -167,6 +168,32 @@ The `[defaults]` table of each area file but `boot.toml` lists the four releases
 *   `sudoers-perms` and `sudoers-dropin-perms` do not follow a link, so a link is always a finding, whatever its target is. A folder in `/etc/sudoers.d` gives no finding, because sudo skips it.
 *   A stock cloud image of each of the four releases sets no sudo log file and does not limit `su`. Its default user has a `NOPASSWD` rule for every command. So `su-restricted`, `sudo-all-rules-listed`, `sudo-logfile` and `sudo-nopasswd-rules` are findings on it.
 *   The range plants each of them except `sudo-installed`, because the tool runs the helper with sudo.
+
+### The logging checks
+
+| Check | A finding when | Class |
+| --- | --- | --- |
+| `logging-journal-remote-off` | The socket that takes journal entries from other machines is active or starts at boot | Reversible, the fix is not built yet |
+| `logging-rsyslog-no-listen` | rsyslog has an `imtcp` or `imudp` input for the network | Human-only |
+| `logging-forward-to-syslog` | rsyslog runs, and the journal does not forward its entries to it | Reversible, the fix is not built yet |
+| `logging-journald-active` | The journal service is not active | Human-only |
+| `logging-journald-persistent` | `Storage` of the journal is set to a value other than `persistent` and `auto` | Reversible, the fix is not built yet |
+| `logging-remote-host` | Neither an `omfwd` action of rsyslog nor the `URL` of the journal upload names another host | Human-only |
+| `logging-rsyslog-active` | rsyslog is installed, and it does not run or does not start at boot. A mask that stays after the package is removed is a finding too | Reversible, the fix is not built yet |
+| `logging-rsyslog-file-mode` | A `$FileCreateMode` line of rsyslog is wider than `0640`, or an action of the old syntax that no such line covers writes a file | Reversible, the fix is not built yet |
+| `logging-journald-compress` | `Compress` of the journal is `no` | Reversible, the fix is not built yet |
+| `logging-logrotate-present` | `logrotate.timer` is missing or not active | Reversible, the fix is not built yet |
+
+*   The steps of these checks are `config_set`, `service_disable` and `service_enable`, which the helper does not perform yet. `seawall fix plan` gives the advice of the check and makes no plan.
+*   When `ForwardToSyslog` is not set, journald uses the default that it was built with. That default is no on Debian 13 and Ubuntu 24.04, and yes on Debian 12 and Ubuntu 22.04. So `logging-forward-to-syslog` finds a missing value only on the first two. Their images set `yes` in a drop-in file.
+*   `logging-journald-persistent` reads the setting only. With `auto` or no value, the journal is on disk only when the folder `/var/log/journal` exists. The check does not read that folder, so it is clean without it.
+*   `logging-rsyslog-no-listen` does not read the inputs of other modules, such as `imptcp` and `imrelp`. It is clean when rsyslog listens through one of them.
+*   `logging-remote-host` does not read the actions of other modules, such as `omrelp`. It stays a finding on a server that sends its logs through one of them.
+*   `logging-remote-host` reads the settings only. It does not read whether `rsyslog.service` or `systemd-journal-upload.service` runs, and it does not test whether the other host answers. So it can be clean on a server that sends no logs.
+*   `logging-rsyslog-file-mode` is clean when rsyslog has no `$FileCreateMode` line, although the default mode is `0644`. It does not see a mode that an `omfile` action sets.
+*   After `apt remove rsyslog`, the configuration files stay, and the checks still read them. After `apt purge rsyslog`, `/etc/rsyslog.conf` is gone, and the checks find nothing in rsyslog.
+*   `logging-remote-host` is a finding on a stock cloud image of each of the four releases. `logging-logrotate-present` is a finding on the two Debian images, which have no logrotate.
+*   The range plants each of them except `logging-journald-active`, because a stopped journal hides the logs of the range.
 
 ### The release check
 

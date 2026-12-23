@@ -135,6 +135,8 @@ pub(crate) struct Read {
     pub(crate) by_distribution: BTreeMap<String, Comparison>,
     /// For a fact that can print an unset word: whether that word is a finding.
     pub(crate) unset_is_finding: Option<bool>,
+    /// The releases on which an unset word means something else than `unset_is_finding` says.
+    pub(crate) unset_by_distribution: BTreeMap<String, bool>,
     /// For a setting of a PAM module: the rules of the module, whose arguments beat the file.
     pub(crate) module_line: Option<ModuleLine>,
 }
@@ -206,7 +208,8 @@ pub(crate) struct Fix {
     /// The setting of `sshd_set`, `config_set` or `sudo_default_set`, an entry of the table of the
     /// step type.
     pub(crate) setting: Option<String>,
-    /// The service of `service_disable`, an entry of its table `units_disable`.
+    /// The service of `service_disable` or `service_enable`, an entry of the table of the step type,
+    /// `units_disable` or `units_enable`.
     pub(crate) unit: Option<String>,
 }
 
@@ -482,7 +485,8 @@ impl Check {
         self.fix.as_ref()?.setting.as_deref()
     }
 
-    /// The `units_disable` entry of the fix, for a check whose step type is `service_disable`.
+    /// The `units_disable` or `units_enable` entry of the fix, for a check whose step type is
+    /// `service_disable` or `service_enable`.
     pub fn unit(&self) -> Option<&str> {
         self.fix.as_ref()?.unit.as_deref()
     }
@@ -509,7 +513,9 @@ impl Check {
             let form = read.key.fact.value_form();
             let mut comparisons =
                 std::iter::once(&read.finding_when).chain(read.by_distribution.values());
-            (of_the_read && read.unset_is_finding == Some(true))
+            let unset_is_finding = read.unset_is_finding == Some(true)
+                || read.unset_by_distribution.values().any(|finding| *finding);
+            (of_the_read && unset_is_finding)
                 || comparisons.any(|comparison| match comparison {
                     Comparison::HasLine(line) => key == Some(line.as_str()),
                     Comparison::AnyLine(_) if form == ValueForm::ListeningPorts => {
@@ -769,12 +775,17 @@ fn read_result(
         .by_distribution
         .get(distribution)
         .unwrap_or(&read.finding_when);
-    let own = own_result(read, comparison, outcomes.get(&read.key), today);
+    let unset = read
+        .unset_by_distribution
+        .get(distribution)
+        .copied()
+        .or(read.unset_is_finding);
+    let own = own_result(read, comparison, unset, outcomes.get(&read.key), today);
     match &read.module_line {
         None => own,
         Some(line) => {
             let stack = outcomes.get(&line.stack);
-            module_result(read, comparison, line, own, stack, today)
+            module_result(read, (comparison, unset), line, own, stack, today)
         }
     }
 }
@@ -785,7 +796,7 @@ fn read_result(
 /// leaves the result of the file.
 fn module_result(
     read: &Read,
-    comparison: &Comparison,
+    (comparison, unset): (&Comparison, Option<bool>),
     line: &ModuleLine,
     own: ReadResult,
     stack: Option<&ReadOutcome>,
@@ -826,7 +837,7 @@ fn module_result(
             continue;
         };
         let result = match value {
-            Ok(value) => value_result(read, comparison, &value, today),
+            Ok(value) => value_result(read, comparison, unset, &value, today),
             Err(unexpected) => ReadResult::Failed(unexpected.reason().to_string()),
         };
         match result {
@@ -852,13 +863,19 @@ fn module_result(
     }
 }
 
-/// The result of a complete value.
-fn value_result(read: &Read, comparison: &Comparison, value: &str, today: &str) -> ReadResult {
+/// The result of a complete value. `unset` says whether an unset word is a finding on this release.
+fn value_result(
+    read: &Read,
+    comparison: &Comparison,
+    unset: Option<bool>,
+    value: &str,
+    today: &str,
+) -> ReadResult {
     // The helper never guesses: a value that the fact cannot print is a failed read.
     if !read.key.fact.can_print(value) {
         return ReadResult::Failed("unexpected_value".to_string());
     }
-    if let Some(finding) = read.unset_is_finding
+    if let Some(finding) = unset
         && read.key.fact.value_form().unset_words().contains(&value)
     {
         return if finding {
@@ -881,13 +898,14 @@ fn value_result(read: &Read, comparison: &Comparison, value: &str, today: &str) 
 fn own_result(
     read: &Read,
     comparison: &Comparison,
+    unset: Option<bool>,
     outcome: Option<&ReadOutcome>,
     today: &str,
 ) -> ReadResult {
     match outcome {
         None => ReadResult::Failed("read_failed".to_string()),
         Some(ReadOutcome::Failed { reason, .. }) => ReadResult::Failed(reason.clone()),
-        Some(ReadOutcome::Complete(value)) => value_result(read, comparison, value, today),
+        Some(ReadOutcome::Complete(value)) => value_result(read, comparison, unset, value, today),
         Some(ReadOutcome::Partial { value, reason }) => {
             // A partial value proves only a finding on a line that arrived whole: the last line
             // may be cut, and a comparison that is not a line comparison may find on the cut.
@@ -993,8 +1011,8 @@ mod tests {
 
     /// Of the step types that the helper does not perform, the loader takes only `sshd_set`,
     /// `config_set`, `account_lock_empty`, `account_nologin`, `firewall_default_drop`,
-    /// `service_disable`, `file_restrict`, `glob_restrict` and `sudo_default_set`, so the check is
-    /// built by hand here.
+    /// `service_disable`, `service_enable`, `file_restrict`, `glob_restrict` and `sudo_default_set`, so
+    /// the check is built by hand here.
     #[test]
     fn a_step_that_is_not_performed_gives_no_plan() {
         let library = Library::built_in().unwrap();
@@ -1044,6 +1062,7 @@ mod tests {
             )])),
             by_distribution: BTreeMap::new(),
             unset_is_finding: None,
+            unset_by_distribution: BTreeMap::new(),
             module_line: None,
         }];
         assert!(check.can_have_item(Some("guest")));
