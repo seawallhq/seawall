@@ -329,18 +329,20 @@ fn check_account(name: &str) -> Result<(), Refusal> {
 
 /// The reason for an argument error of a fact, in the words of the shell helper's reasons.
 pub fn argument_reason(fact: Fact, error: ArgError) -> String {
-    let what = match fact {
-        Fact::AccountState => ("one account name", "the account name"),
-        Fact::Listening => ("one port", "the port"),
-        Fact::PackageVersion => ("one package name", "the package name"),
-        Fact::SshdOption => ("one keyword", "the keyword"),
-        Fact::Unit => ("one unit name", "the unit name"),
-        Fact::FileMeta => ("one path id", "the path id"),
-        Fact::GlobMeta => ("one glob id", "the glob id"),
-        // One reason for a bad file id and a bad key: the two are checked as a pair.
-        Fact::ConfigValue => ("a file id and a key", "the file id with its key"),
-        Fact::PamStack => ("one PAM service", "the PAM service"),
-        Fact::Limits => ("one limit item", "the limit item"),
+    // The gateway reads this reason as a table from before the id, so both take it from
+    // crates/protocol.
+    let unknown_id = fact.unknown_id_reason().unwrap_or_default();
+    let (count, form) = match fact {
+        Fact::AccountState => ("one account name", "the account name is not valid"),
+        Fact::Listening => ("one port", "the port is not valid"),
+        Fact::PackageVersion => ("one package name", "the package name is not valid"),
+        Fact::SshdOption => ("one keyword", "the keyword is not valid"),
+        Fact::Unit => ("one unit name", "the unit name is not valid"),
+        Fact::FileMeta => ("one path id", unknown_id),
+        Fact::GlobMeta => ("one glob id", unknown_id),
+        Fact::ConfigValue => ("a file id and a key", unknown_id),
+        Fact::PamStack => ("one PAM service", unknown_id),
+        Fact::Limits => ("one limit item", "the limit item is not valid"),
         Fact::SshPasswordLogin
         | Fact::HelperChecksum
         | Fact::Pending
@@ -362,8 +364,8 @@ pub fn argument_reason(fact: Fact, error: ArgError) -> String {
         }
     };
     match error {
-        ArgError::Count { .. } => format!("{} takes {}", fact.name(), what.0),
-        ArgError::Form { .. } => format!("{} is not valid", what.1),
+        ArgError::Count { .. } => format!("{} takes {count}", fact.name()),
+        ArgError::Form { .. } => form.to_string(),
     }
 }
 

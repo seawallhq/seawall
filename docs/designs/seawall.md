@@ -435,7 +435,7 @@ A finding wins over a failed read.
 `clean` needs every read complete.
 A failed read is `check_failed` with the reason `read_failed`, a read past its deadline with `deadline`, and a value that the fact cannot print with `unexpected_value`.
 `boot-os-supported` adds two reasons of `check_failed`: `release_unknown` for a Debian or Ubuntu release that its table does not have, and `clock_too_early` when the day of the tool's machine is before the day on which the table was read.
-A read whose fact the helper on the target does not know fails with `helper_too_old`.
+A read whose fact, or the id in its argument, the helper on the target does not know fails with `helper_too_old`.
 A check whose failed reads all have that reason, and that is not a finding, is `not_checked` with `helper_too_old`.
 A target whose `os_release` read failed, or gave a value of another form, has no known distribution: each check is `check_failed` with `no_distribution`.
 A check whose required check (`requires`) is not `clean` is `not_checked` with `requirement_not_met`.
@@ -597,7 +597,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         `error` is `approvers_file_invalid` when the files of the tool's machine do not load (no read is made, and `detail` holds the error), a read reason when the read fails, `helper_too_old` for a helper that does not know the fact (`detail` holds the text of the failed read, for `host_key_mismatch` the pinned and the offered fingerprints), or `unexpected_value`.
         A target whose gate does not pass gets no read and `approver_keys` null.
         The target's state and reason stay those of the gate.
-    *   When the tool cannot tell, the line is a `check` with state `check_failed` and a reason: `read_key_invalid` (no connection made), `unreachable` (a timeout, a refused connection or a failed sign-in), `cannot_read` (the helper exited 1), `helper_refused` (it exited 64) or `helper_failed` (any other exit, no exit status, output over the limit of the fact, output that is not UTF-8, no value, or more than one line from a fact of one line).
+    *   When the tool cannot tell, the line is a `check` with state `check_failed` and a reason: `read_key_invalid` (no connection made), `unreachable` (a timeout, a refused connection or a failed sign-in), `cannot_read` (the helper exited 1), `helper_refused` (it exited 64, and not for a fact or an id that it does not know) or `helper_failed` (any other exit, no exit status, output over the limit of the fact, output that is not UTF-8, no value, or more than one line from a fact of one line).
         A missing helper or `sudo` rule on the target makes `sudo -n` exit 1, which the record shows as `cannot_read` with the message from `sudo`.
         The state of a check adds its own reasons, given in "Check files": `read_failed`, `deadline`, `unexpected_value`, `no_distribution`, `release_unknown` and `clock_too_early` for `check_failed`, and `requirement_not_met` and `helper_too_old` for `not_checked`.
         A one-line value that the fact does not allow is `unexpected_value`, not `helper_failed`.

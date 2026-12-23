@@ -763,7 +763,8 @@ pub const GLOB_PATTERNS: &[(&str, &[&str])] = &[
     ),
     ("ssh_host_private_keys", &["/etc/ssh/ssh_host_*_key"]),
     ("ssh_host_public_keys", &["/etc/ssh/ssh_host_*_key.pub"]),
-    ("sshd_dropins", &["/etc/ssh/sshd_config.d/*"]),
+    // Only the names that the Include line of the stock sshd_config reads.
+    ("sshd_dropins", &["/etc/ssh/sshd_config.d/*.conf"]),
     ("ssl_private", &["/etc/ssl/private", "/etc/ssl/private/*"]),
     ("sudoers_d", &["/etc/sudoers.d/*"]),
 ];

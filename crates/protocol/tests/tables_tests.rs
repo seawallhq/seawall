@@ -237,8 +237,16 @@ const NOT_CAPTURED: [(&str, &str); 2] = [
     ("journal_files", "/run/log/journal/*/*"),
 ];
 
+/// The captures list every file of the folder. The table takes only the names that the `Include` line
+/// of the stock `sshd_config` reads.
+const NARROWED: (&str, &str, &str) = (
+    "sshd_dropins",
+    "/etc/ssh/sshd_config.d/*",
+    "/etc/ssh/sshd_config.d/*.conf",
+);
+
 /// The range captures name each path and pattern of the two tables, and no other, except the
-/// patterns of [`NOT_CAPTURED`].
+/// patterns of [`NOT_CAPTURED`] and the pattern of [`NARROWED`].
 #[test]
 fn the_fact_tables_are_the_paths_of_the_captures() {
     for distribution in ["debian-13", "ubuntu-24.04"] {
@@ -265,6 +273,10 @@ fn the_fact_tables_are_the_paths_of_the_captures() {
             assert!(!patterns.contains(&pattern), "{distribution}: {pattern}");
             patterns.push(pattern);
         }
+        let (id, wide, narrow) = NARROWED;
+        let (_, patterns) = named.iter_mut().find(|(key, _)| *key == id).unwrap();
+        assert_eq!(*patterns, [wide], "{distribution}");
+        *patterns = vec![narrow];
         named.sort();
         let table: Vec<(&str, Vec<&str>)> = GLOB_PATTERNS
             .iter()

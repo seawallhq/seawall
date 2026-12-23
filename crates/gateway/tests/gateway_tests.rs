@@ -1622,7 +1622,7 @@ fn a_helper_that_does_not_know_a_fact_leaves_the_checks_of_the_fact_open() {
     let gw = scope_gateway(Some(&strict_target(&server, "web-1")), Some(&key));
     let response = run_check(&mut gw.connect(), r#"{"op":"check"}"#);
     let lines = check_lines(&gw, &response);
-    assert_eq!(lines.len(), 162);
+    assert_eq!(lines.len(), 168);
     for line in &lines {
         let id = line["outputs"]["check"].as_str().unwrap();
         if has_own_state(id) {
@@ -2234,7 +2234,7 @@ fn status_of_a_run_writes_no_line() {
                 "profile": "baseline",
                 "progress": "done",
                 "counts": {
-                    "clean": 120 - clean_exit(),
+                    "clean": 124 - clean_exit(),
                     "finding": 1 + clean_exit(),
                     "check_failed": 0,
                     "not_checked": 0,
@@ -2351,14 +2351,14 @@ fn report_gives_the_current_state_by_area_and_exposure() {
                 "packages": counts(1, 0),
                 "pam": counts(21, 0),
                 "services": counts(36, 0),
-                "ssh": counts(27, 1),
+                "ssh": counts(33, 1),
                 "sudo": counts(10, 0),
             },
             "by_exposure": {
                 "initial-access": counts_and_release(65, 1),
-                "privilege-escalation": counts(36, 0),
+                "privilege-escalation": counts(39, 0),
                 "detection": counts(14, 0),
-                "hardening": counts(45, 0),
+                "hardening": counts(48, 0),
             },
             "findings": findings_and_release("ssh-password-login"),
         }],
@@ -2422,9 +2422,9 @@ fn report_of_a_clean_target_exits_0() {
         report["targets"][0]["by_exposure"],
         json!({
             "initial-access": counts_and_release(56, 0),
-            "privilege-escalation": counts(32, 0),
+            "privilege-escalation": counts(35, 0),
             "detection": counts(11, 0),
-            "hardening": counts(21, 0),
+            "hardening": counts(22, 0),
         })
     );
     let findings = report["targets"][0]["findings"].as_array().unwrap();
@@ -3061,6 +3061,77 @@ fn a_fact_that_the_helper_does_not_know_is_helper_too_old() {
             assert_eq!(result["value"], Value::Null);
             assert_eq!(result["read_reason"], "helper_too_old");
             assert_eq!(result["detail"], "seawall-helper: unknown fact");
+        }
+    }
+}
+
+/// A read whose id is newer than the tables of the helper leaves only the check of the id open, with
+/// one batch, with one `inspect` per fact, and in `retest`.
+#[test]
+fn an_id_that_the_helper_does_not_know_is_helper_too_old() {
+    // Each id fact that the library reads, one check of it, and the helper's reason.
+    let reads = [
+        (
+            "file_meta sshd_config",
+            "ssh-config-perms",
+            "seawall-helper: the path id is not valid",
+        ),
+        (
+            "glob_meta sshd_dropins",
+            "ssh-dropin-perms",
+            "seawall-helper: the glob id is not valid",
+        ),
+        (
+            "config_value ssh_client MACs",
+            "ssh-client-macs-fips",
+            "seawall-helper: the file id with its key is not valid",
+        ),
+    ];
+    let key = random_key();
+    for batch in [true, false] {
+        let server = check_server(
+            &key,
+            Reply::value("disabled"),
+            "absent",
+            "not-listening",
+            "1.1.3-0+deb13u1",
+        );
+        for (words, _, reason) in reads {
+            let refused = Reply {
+                exit: 64,
+                stdout: String::new(),
+                stderr: format!("{reason}\n"),
+            };
+            server.set_reply(&format!("inspect {words}"), refused);
+        }
+        if !batch {
+            server.set_reply("inspect batch", unknown_fact());
+        }
+        let dir = prepare(Some(&strict_target(&server, "web-1")), Some(&key));
+        // An earlier finding of each check, so that `retest` runs it.
+        let earlier: Vec<_> = reads
+            .iter()
+            .flat_map(|(_, check, _)| closed("web-1", check))
+            .collect();
+        checked_record(&dir, &earlier);
+        let gw = Gateway::start_in(dir, NO_GROUP, &primary_group());
+        let mut client = gw.connect();
+        let response = run_check(&mut client, r#"{"op":"check"}"#);
+        let lines = check_lines(&gw, &response);
+        assert_check_lines(&lines, &reads.map(|(_, check, _)| (check, "not_checked")));
+        assert_eq!(response["status"]["exit"], 1, "{response}");
+        let from = gw.records().len();
+        let retested = run_retest(&mut client);
+        let retest = retest_lines(&gw, &retested, from);
+        for (_, check, reason) in reads {
+            for line in [line_of(&lines, check), line_of(&retest, check)] {
+                assert_eq!(line["state"], "not_checked", "{line}");
+                assert_eq!(line["outputs"]["reason"], "helper_too_old", "{line}");
+                let result = &line["outputs"]["results"][0];
+                assert_eq!(result["value"], Value::Null);
+                assert_eq!(result["read_reason"], "helper_too_old");
+                assert_eq!(result["detail"], reason);
+            }
         }
     }
 }

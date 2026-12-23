@@ -38,8 +38,8 @@ struct Failure {
 
 impl Failure {
     /// The outcome that the library evaluates: `deadline` for a read whose deadline passed,
-    /// `helper_too_old` for a fact that the helper does not know, and `read_failed` for every
-    /// other failure.
+    /// `helper_too_old` for a fact or an id that the helper does not know, and `read_failed` for
+    /// every other failure.
     fn outcome(&self) -> ReadOutcome {
         let reason = match self.reason {
             "deadline" | "helper_too_old" => self.reason,
@@ -1180,7 +1180,11 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
                 "sshd_option banner",
                 "sshd_option ciphers",
                 "sshd_option clientaliveinterval",
+                "file_meta sshd_config",
+                "glob_meta sshd_dropins",
                 "sshd_option permitemptypasswords",
+                "glob_meta ssh_host_private_keys",
+                "glob_meta ssh_host_public_keys",
                 "sshd_option hostbasedauthentication",
                 "sshd_option ignorerhosts",
                 "sshd_option kexalgorithms",

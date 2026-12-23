@@ -389,6 +389,54 @@ fn the_checks_of_each_profile() {
             always,
         ),
         (
+            "ssh-client-ciphers-fips",
+            "ssh",
+            human_only,
+            STRICT,
+            hardening,
+            findings,
+        ),
+        (
+            "ssh-client-macs-fips",
+            "ssh",
+            human_only,
+            STRICT,
+            hardening,
+            findings,
+        ),
+        (
+            "ssh-config-perms",
+            "ssh",
+            reversible,
+            BOTH,
+            escalation,
+            findings,
+        ),
+        (
+            "ssh-dropin-perms",
+            "ssh",
+            reversible,
+            BOTH,
+            escalation,
+            findings,
+        ),
+        (
+            "ssh-host-private-keys",
+            "ssh",
+            reversible,
+            BOTH,
+            escalation,
+            findings,
+        ),
+        (
+            "ssh-host-public-keys",
+            "ssh",
+            reversible,
+            BOTH,
+            hardening,
+            findings,
+        ),
+        (
             "ssh-password-login",
             "ssh",
             reversible,
@@ -493,7 +541,7 @@ fn the_checks_of_each_profile() {
     expected.extend(PAM_CHECKS.iter().map(|row| row.0));
     expected.sort_unstable();
     assert_eq!(ids("strict"), expected);
-    assert_eq!(expected.len(), 162);
+    assert_eq!(expected.len(), 168);
     let strict_only = |id: &str| {
         rows.iter().any(|r| r.0 == id && r.3 == STRICT)
             || SSHD_CHECKS.iter().any(|row| row.0 == id && !row.2)
@@ -503,7 +551,7 @@ fn the_checks_of_each_profile() {
     };
     expected.retain(|id| !strict_only(id));
     assert_eq!(ids("baseline"), expected);
-    assert_eq!(expected.len(), 121);
+    assert_eq!(expected.len(), 125);
     for (id, area, class, profiles, exposure, retest) in rows {
         let check = get(&library, id);
         assert_eq!(check.area(), area, "{id}");
@@ -622,6 +670,148 @@ fn listening_ports_checks() {
         ),
         finding(&["tcp/9999", "udp/53"])
     );
+}
+
+/// The state and the item keys of a built-in check that reads the files of one id.
+fn state_of_files(id: &str, fact: Fact, argument: &str, value: &str) -> (State, Vec<String>) {
+    let check = get(&built_in(), id);
+    let read = key(fact, &[argument]);
+    // The comparisons of the mode and the owner share one read.
+    assert_eq!(check.needed_reads(), std::slice::from_ref(&read), "{id}");
+    // The helper does not perform the steps of these checks yet.
+    assert_eq!(check.no_plan(), Some(NoPlan::NotYetAvailable), "{id}");
+    let (state, reason, items) = state_of(&check, "debian 13", &[(read, value)]);
+    assert_eq!(reason, None, "{id} {value:?}");
+    (state, items)
+}
+
+#[test]
+fn the_configuration_file_of_the_ssh_server() {
+    let state =
+        |value: &str| state_of_files("ssh-config-perms", Fact::FileMeta, "sshd_config", value);
+    for value in ["file 0600 root root", "file 0400 root root", "absent"] {
+        assert_eq!(state(value), (State::Clean, vec![]), "{value}");
+    }
+    // The item has the path id as its key, and a file that is wrong in every field is one item.
+    for value in [
+        "file 0644 root root",
+        "file 0640 root root",
+        "file 0700 root root",
+        "file 4600 root root",
+        "file 0600 admin root",
+        "file 0600 root admin",
+        "link 0777 root root",
+        "file 0666 admin admin",
+    ] {
+        let want = (State::Finding, vec!["sshd_config".to_string()]);
+        assert_eq!(state(value), want, "{value}");
+    }
+}
+
+#[test]
+fn the_other_files_of_the_ssh_server() {
+    // The most open mode that is clean, and one bit more.
+    for (id, glob, clean, open) in [
+        ("ssh-dropin-perms", "sshd_dropins", "0600", "0640"),
+        (
+            "ssh-host-private-keys",
+            "ssh_host_private_keys",
+            "0600",
+            "0604",
+        ),
+        (
+            "ssh-host-public-keys",
+            "ssh_host_public_keys",
+            "0644",
+            "0664",
+        ),
+    ] {
+        let state = |value: &str| state_of_files(id, Fact::GlobMeta, glob, value);
+        // sshd always has a host key, so no key at the default path is a finding.
+        let absent = if id == "ssh-host-private-keys" {
+            (State::Finding, vec![glob.to_string()])
+        } else {
+            (State::Clean, vec![])
+        };
+        assert_eq!(state("absent"), absent, "{id}");
+        for mode in [clean, "0400"] {
+            // The catalogue gives these checks no group.
+            let value = format!("/a file {mode} root root\n/b file {mode} root other");
+            assert_eq!(state(&value), (State::Clean, vec![]), "{id} {mode}");
+        }
+        // Only the bad file is an item, with its path as the key.
+        for bad in [
+            format!("file {open} root root"),
+            format!("file {clean} admin root"),
+            "link 0777 root root".to_string(),
+            format!("file {open} admin root"),
+        ] {
+            let value = format!("/a file {clean} root root\n/b\\040c {bad}");
+            let want = (State::Finding, vec!["/b\\040c".to_string()]);
+            assert_eq!(state(&value), want, "{id} {bad}");
+        }
+        let two = format!("/a file {open} root root\n/b file {clean} admin root");
+        // The items of the mode come before those of the owner.
+        let want = (State::Finding, vec!["/a".to_string(), "/b".to_string()]);
+        assert_eq!(state(&two), want, "{id}");
+    }
+}
+
+/// The items that a person can name for a check of files or of the client: the path id of
+/// `file_meta`, a path of `glob_meta`, and the file id with its key of `config_value`.
+#[test]
+fn the_items_of_the_file_and_client_checks() {
+    let library = built_in();
+    let config = get(&library, "ssh-config-perms");
+    let dropins = get(&library, "ssh-dropin-perms");
+    let keys = get(&library, "ssh-host-private-keys");
+    let ciphers = get(&library, "ssh-client-ciphers-fips");
+    for (check, item, can) in [
+        (&config, Some("sshd_config"), true),
+        (&config, Some("file"), false),
+        (&config, Some("/etc/ssh/sshd_config"), false),
+        (&config, None, false),
+        (&dropins, Some("/etc/ssh/sshd_config.d/a.conf"), true),
+        (&dropins, Some("a.conf"), false),
+        (&dropins, None, false),
+        (&keys, Some("/etc/ssh/ssh_host_ed25519_key"), true),
+        // The item of a server with no key at the default path.
+        (&keys, Some("ssh_host_private_keys"), true),
+        (&ciphers, Some("ssh_client Ciphers"), true),
+        (&ciphers, Some("ssh_client"), false),
+        (&ciphers, Some("Ciphers"), false),
+    ] {
+        assert_eq!(check.can_have_item(item), can, "{} {item:?}", check.id());
+    }
+}
+
+#[test]
+fn the_lists_of_the_ssh_client() {
+    let library = built_in();
+    for (id, name, list) in [
+        (
+            "ssh-client-ciphers-fips",
+            "Ciphers",
+            "aes256-ctr,aes256-gcm@openssh.com,aes192-ctr,aes128-ctr,aes128-gcm@openssh.com",
+        ),
+        (
+            "ssh-client-macs-fips",
+            "MACs",
+            "hmac-sha2-512,hmac-sha2-512-etm@openssh.com,hmac-sha2-256,hmac-sha2-256-etm@openssh.com",
+        ),
+    ] {
+        let check = get(&library, id);
+        let read = key(Fact::ConfigValue, &["ssh_client", name]);
+        assert_eq!(check.needed_reads(), std::slice::from_ref(&read), "{id}");
+        assert_eq!(check.no_plan(), Some(NoPlan::HumanOnly), "{id}");
+        let state = |value: &str| state_of(&check, "ubuntu 24.04", &[(read.clone(), value)]);
+        assert_eq!(state(list), (State::Clean, None, vec![]), "{id}");
+        let finding = (State::Finding, None, vec![format!("ssh_client {name}")]);
+        let longer = format!("{list},other");
+        for value in ["unset", "none", &longer, &format!("default,-{list}")] {
+            assert_eq!(state(value), finding, "{id} {value}");
+        }
+    }
 }
 
 #[test]
@@ -3673,7 +3863,7 @@ fn comparisons_fit_the_value_forms() {
     // The facts that each comparison fits, of today's 27. A single word such as `enabled` is
     // also a plan id, a value of an SSH option, a keyword and a value of a configuration file,
     // values that `pending`, `sshd_option`, `sshd_match_keywords` and `config_value` can print.
-    let cases: [(&str, &[Fact]); 168] = [
+    let cases: [(&str, &[Fact]); 170] = [
         (
             "{ equals = \"enabled\" }",
             &[
@@ -3928,6 +4118,8 @@ fn comparisons_fit_the_value_forms() {
             "{ any_line = { 4 = { not_in = [\"ssh.service\", \"-\"] } } }",
             &[
                 Fact::ListeningPorts,
+                Fact::FileMeta,
+                Fact::GlobMeta,
                 Fact::PamStack,
                 Fact::Accounts,
                 Fact::RootPath,
@@ -3940,6 +4132,8 @@ fn comparisons_fit_the_value_forms() {
             "{ any_line = { 4 = { not_in = [\"ssh\"] } } }",
             &[
                 Fact::ActiveUnits,
+                Fact::FileMeta,
+                Fact::GlobMeta,
                 Fact::PamStack,
                 Fact::Accounts,
                 Fact::RootPath,
@@ -3952,6 +4146,8 @@ fn comparisons_fit_the_value_forms() {
             &[
                 Fact::FirewallInput,
                 Fact::ActiveUnits,
+                Fact::FileMeta,
+                Fact::GlobMeta,
                 Fact::PamStack,
                 Fact::Accounts,
                 Fact::RootPath,
@@ -4176,6 +4372,8 @@ fn comparisons_fit_the_value_forms() {
                 Fact::GlobMeta,
             ],
         ),
+        ("{ any_line = { 1 = { mode_exceeds = \"0600\" } } }", &[]),
+        ("{ any_line = { 4 = { mode_exceeds = \"0600\" } } }", &[]),
         ("{ any_line = { 1 = { owner_not = \"root\" } } }", &[]),
         (
             "{ any_line = { 2 = { not_in = [\"027\", \"0\", \"unset\"] } } }",
@@ -4222,6 +4420,7 @@ fn comparisons_fit_the_value_forms() {
         (
             "{ any_line = { 1 = { equals = \"/etc/sudoers\" } } }",
             &[
+                Fact::GlobMeta,
                 Fact::Accounts,
                 Fact::Groups,
                 Fact::Shells,
@@ -4243,6 +4442,7 @@ fn comparisons_fit_the_value_forms() {
         (
             "{ any_line = { 3 = { equals = \"all\" } } }",
             &[
+                Fact::FileMeta,
                 Fact::PamStack,
                 Fact::Groups,
                 Fact::SudoDefaults,
@@ -4363,6 +4563,7 @@ fn comparisons_fit_the_value_forms() {
             "{ any_line = { 3 = { equals = \"active\" } } }",
             &[
                 Fact::ActiveUnits,
+                Fact::FileMeta,
                 Fact::PamStack,
                 Fact::Groups,
                 Fact::SudoRules,
@@ -4373,6 +4574,7 @@ fn comparisons_fit_the_value_forms() {
             "{ any_line = { 3 = { equals = \"failed\" } } }",
             &[
                 Fact::ActiveUnits,
+                Fact::FileMeta,
                 Fact::PamStack,
                 Fact::Groups,
                 Fact::SudoRules,
@@ -4383,6 +4585,7 @@ fn comparisons_fit_the_value_forms() {
             "{ no_line = { 3 = { not_in = [\"active\", \"activating\"] } } }",
             &[
                 Fact::ActiveUnits,
+                Fact::FileMeta,
                 Fact::PamStack,
                 Fact::Groups,
                 Fact::SudoRules,

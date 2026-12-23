@@ -221,6 +221,36 @@ printf '%s' 'X11UseLocalhost no
 systemctl daemon-reload
 systemctl try-reload-or-restart -- 'ssh.service'
 
+# ssh-config-perms
+chmod '0666' '/etc/ssh/sshd_config'
+
+# ssh-dropin-perms
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0666' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-perms.conf'
+printf '%s' '# Seawall range: a drop-in that every account can write.
+' >'/etc/ssh/sshd_config.d/11-seawall-range-perms.conf'
+
+# ssh-host-private-keys
+mkdir -p '/etc/ssh'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/ssh_host_seawall_range_key'
+printf '%s' '# Seawall range: not a key.
+' >'/etc/ssh/ssh_host_seawall_range_key'
+
+# ssh-host-public-keys
+chmod '0666' '/etc/ssh/ssh_host_ed25519_key.pub'
+
+# ssh-client-ciphers-fips
+mkdir -p '/etc/ssh/ssh_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/ssh_config.d/10-seawall-range-ciphers.conf'
+printf '%s' '# Seawall range: no Ciphers line.
+' >'/etc/ssh/ssh_config.d/10-seawall-range-ciphers.conf'
+
+# ssh-client-macs-fips
+mkdir -p '/etc/ssh/ssh_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/ssh_config.d/10-seawall-range-macs.conf'
+printf '%s' '# Seawall range: no MACs line.
+' >'/etc/ssh/ssh_config.d/10-seawall-range-macs.conf'
+
 # default-account-unlocked
 useradd --create-home --uid '2000' --shell '/bin/bash' 'guest'
 passwd -d 'guest'

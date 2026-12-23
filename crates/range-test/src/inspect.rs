@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::tools::{Distribution, Machine};
 
 /// The checks of the library. A full check must give a line for each of them, no more.
-pub const CHECKS: [&str; 162] = [
+pub const CHECKS: [&str; 168] = [
     "accounts-duplicate-name",
     "accounts-duplicate-uid",
     "accounts-empty-password",
@@ -145,8 +145,14 @@ pub const CHECKS: [&str; 162] = [
     "ssh-ciphers-no-weak",
     "ssh-client-alive-count",
     "ssh-client-alive-interval",
+    "ssh-client-ciphers-fips",
+    "ssh-client-macs-fips",
+    "ssh-config-perms",
+    "ssh-dropin-perms",
     "ssh-empty-passwords-off",
     "ssh-gssapi-off",
+    "ssh-host-private-keys",
+    "ssh-host-public-keys",
     "ssh-hostbased-off",
     "ssh-ignore-rhosts",
     "ssh-kex-fips",
@@ -904,7 +910,7 @@ mod tests {
         assert!(
             full_check(&response(lines), &p, &c)
                 .unwrap_err()
-                .contains("647 lines, not 648")
+                .contains("671 lines, not 672")
         );
         let mut lines = full(&p, &c);
         lines[0]["state"] = json!("clean");
