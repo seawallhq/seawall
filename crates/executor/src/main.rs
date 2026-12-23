@@ -60,6 +60,9 @@ const WRITE_USER: &str = "seawall-write";
 /// How long a mode command may take once it is sent: the helper waits up to 60 seconds for its
 /// lock, plus the 30 seconds of a call.
 const MODE_TIMEOUT: Duration = Duration::from_secs(90);
+/// How long the SSH session of a mode may stay silent. It covers the whole mode command, because
+/// the helper prints nothing while it waits for its lock.
+const SESSION_INACTIVITY: Duration = MODE_TIMEOUT;
 /// The most bytes of the standard input of `apply`, the block and the signature together: the
 /// helper reads no more.
 const MAX_INPUT: usize = 8192;
@@ -425,12 +428,10 @@ async fn gate_and_mode(
     attempts: &mut Attempts,
 ) -> Result<String, Failure> {
     let gate = async {
-        // The inactivity timeout covers the whole mode command, because the helper prints nothing
-        // while it waits for its lock.
         let mut connection = if request.op == "apply" {
-            read::connect(target, WRITE_USER, key, MODE_TIMEOUT).await?
+            read::connect(target, WRITE_USER, key, SESSION_INACTIVITY).await?
         } else {
-            read::connect_again(target, WRITE_USER, key, MODE_TIMEOUT, attempts).await?
+            read::connect_again(target, WRITE_USER, key, SESSION_INACTIVITY, attempts).await?
         };
         match read::gate_checksum(&mut connection).await {
             Ok(installed) => Ok((connection, installed)),
@@ -1071,7 +1072,7 @@ mod tests {
 
     #[test]
     fn the_session_outlives_the_mode() {
-        let config = read::session_config(MODE_TIMEOUT);
+        let config = read::session_config(SESSION_INACTIVITY);
         let timeout = config.inactivity_timeout.unwrap();
         assert!(timeout >= MODE_TIMEOUT);
         assert!(MODE_TIMEOUT >= read::CALL_TIMEOUT + Duration::from_secs(60));
