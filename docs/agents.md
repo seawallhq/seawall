@@ -61,7 +61,7 @@ It has eighteen commands:
 | `seawall fix reverse <plan>` | Reverses a plan. For a person in the approvers group only |
 | `seawall stop` | Stops the gateway: no new plan, and no further step of a running one |
 | `seawall resume` | Clears the stop. For a person in the approvers group only |
-| `seawall retest` | Asks the gateway to run again the checks behind closed findings and open human-only findings, and every check with `retest = "always"` on every target |
+| `seawall retest` | Asks the gateway to run again the checks behind closed findings and open findings that only a person can fix, and every check with `retest = "always"` on every target |
 | `seawall uninstall` | Removes the tool's own files from this machine and prints the commands for each target. For the person who installed the tool only |
 
 There is no other command.
@@ -571,13 +571,14 @@ The gateway answers `fix_not_yet_available` with the advice in `detail`, and the
 ```text example
 <target> <check> finding
 advice: <detail>
-a person must fix this: seawall does not apply this fix yet. Run seawall check after the change
+a person must fix this: seawall does not apply this fix yet
 fingerprint: <fp>
 ```
 
 The advice says what to change and what can stop working.
-After the change, run `seawall check`.
-`seawall retest` does not read this finding again, so `seawall status` shows it until the next `seawall check`.
+After the change, run `seawall retest`, or wait for its daily timer.
+It runs the check again and writes a `clean` line when the finding is gone.
+`seawall check` does that too.
 
 Three more cases are `bad_response`: a step type outside the closed list, a step with the wrong number of words, and a health type outside the closed list.
 Then `detail` holds the plan id.
@@ -844,16 +845,18 @@ It also checks that `skipped` is an array of strings, and that `skipped_checks` 
 | Reason | Exit | When |
 | --- | --- | --- |
 | None | 0 | The run completed and every entry is `clean`, or there was nothing to check because the scope file holds no target. A skipped target or check does not change the exit code. |
-| None | 1 | At least one entry is not `clean`. For example, a weakness has returned, a human-only finding such as a package below its fixed version is open, a read failed, the checks do not cover the release of a target, or a target failed its gate. |
+| None | 1 | At least one entry is not `clean`. For example, a weakness has returned, a read failed, the checks do not cover the release of a target, or a target failed its gate. An open finding that only a person can fix, such as a package below its fixed version, counts too. |
 | None | 1 | The run is `stopped` or `interrupted`. Standard error has `seawall: the run <corr> is <state>` and how to read it. |
 | A refusal reason of the gateway | 1 | The gateway refused the request, such as `record_unreadable`, `scope_file_invalid` or `run_in_progress`. Standard error has `seawall: retest refused: <reason>`. |
 | `gateway_unreachable` | 1 | A connection failed, the gateway closed it before it answered, or no answer came in time. |
 | `bad_response`, `run_timeout` | 1 | As for `seawall check`. |
 
-An open human-only finding gives exit 1 at every run until a person fixes it, so the timer's unit fails each day until then.
+An open finding that only a person can fix gives exit 1 at every run until that person fixes it.
+That is a finding of a human-only check, or one whose fix the helper does not perform yet.
+So the timer's unit fails each day until then.
 A failed `seawall-retest.service` in the system journal has one or more of these causes:
 
-*   A finding is open, has returned or is human-only, or a check gave no result.
+*   A finding that only a person can fix is open, a finding has returned, or a check gave no result.
     `seawall status` tells which.
 *   A target failed its gate, for example because the gateway cannot reach it.
     `seawall status` does not count gate lines or refusals.
@@ -1375,7 +1378,7 @@ The gateway answers:
 *   Two services on one port have the same key.
     The advice then starts with both items, with `; ` between them.
     It names at most 20 items, then `and <n> more`.
-*   The check line with state `finding` of a human-only check opens a human-only pair for `retest`, as a `check` line does.
+*   The check line with state `finding` of a human-only check opens a pair for `retest`, as a `check` line does.
 
 A reversible check whose step type the helper does not perform yet takes the same path.
 Today these are the 25 checks with the step type `sshd_set`, the 25 with `service_disable` and the two with `firewall_default_drop`: `firewall-default-drop` and `firewall-loopback-only-local`.
@@ -1389,8 +1392,7 @@ The sudo area has five.
 They have the step types `sudo_default_set`, `file_restrict` and `glob_restrict`.
 The `refusal` line and the answer have the reason `fix_not_yet_available` in place of `not_reversible`.
 The gateway reserves no target and makes no plan id.
-`retest` does not select such a finding.
-After a person makes the change, run `check` to read the setting, the service or the file again.
+`retest` runs the check of such an open finding again, as for a human-only check.
 
 For a check that can get a plan, the gateway can also refuse a finding after the check ran.
 It writes the check line with `corr` null, then a `refusal` line, and the target stays free.
@@ -1619,7 +1621,7 @@ When the write fails, the response is `record_failed` and the gateway is not sto
 
 ### The retest operation
 
-`{"op":"retest"}` runs the checks behind closed findings and open human-only findings again.
+`{"op":"retest"}` runs again the checks behind closed findings and open findings that only a person can fix.
 It also runs every check with `retest = "always"` on every target of the scope file, whatever the profile of the target.
 `package-below-fixed` and `firewall-seawall-tables-loaded` are such checks.
 An operator and an approver can run it.
@@ -1637,7 +1639,11 @@ The gateway picks two kinds of pair:
     The `corr` of that `outcome` line is the plan id in `outputs.plan.plan_id` of a line of the pair.
     A closed pair stays closed, so every later `retest` runs it, also after the weakness returns or its plan is reversed.
     A weakness that returns is reported at each run, until it is closed again or its target leaves the scope file.
-*   An open human-only pair: its check id names a built-in check of class `human-only`, such as `package-below-fixed`, a line of the pair has state `finding`, and the latest line of the pair is not `clean`.
+*   An open pair that only a person can fix.
+    Its check id names a built-in check that gets no plan.
+    That is a human-only check, such as `package-below-fixed`.
+    It is also a check whose step type the helper does not perform yet, such as `firewall-default-drop`.
+    A line of the pair has state `finding`, and the latest line of the pair is not `clean`.
     So the timer writes the `clean` line that closes a package finding once a person upgrades the package.
 
 Then the gateway loads the scope file and reads `check_deadline_seconds`, as `check` does.

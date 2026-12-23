@@ -4827,6 +4827,46 @@ fn retest_reports_a_package_finding_until_it_is_fixed() {
     assert_eq!(server.inputs()[seen..], [ALWAYS_BATCH]);
 }
 
+/// The helper does not perform the step of this check, so a person fixes the finding, and
+/// `retest` reads it until it is `clean`.
+#[test]
+fn retest_reports_a_finding_with_no_performed_step_until_it_is_fixed() {
+    let key = random_key();
+    let server = check_server(
+        &key,
+        Reply::value("disabled"),
+        "absent",
+        "not-listening",
+        "1.1.3-0+deb13u1",
+    );
+    server.set_reply("inspect firewall_input", Reply::value("ufw accept yes yes"));
+    let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
+    let mut client = gw.connect();
+    let lines = check_lines(&gw, &run_check(&mut client, r#"{"op":"check"}"#));
+    assert_check_lines(&lines, &[("firewall-default-drop", "finding")]);
+
+    for (value, state) in [
+        ("ufw accept yes yes", "finding"),
+        ("ufw drop yes yes", "clean"),
+    ] {
+        server.set_reply("inspect firewall_input", Reply::value(value));
+        let from = gw.records().len();
+        let seen = server.commands().len();
+        let response = run_retest(&mut client);
+        let lines = retest_lines(&gw, &response, from);
+        // The three checks with retest = "always" and this one.
+        assert_eq!(lines.len(), 4);
+        assert_eq!(line_of(&lines, "firewall-default-drop")["state"], state);
+        let [batch] = &server.inputs()[seen..] else {
+            panic!("not one batch");
+        };
+        assert!(
+            batch.lines().any(|read| read == "firewall_input"),
+            "{batch}"
+        );
+    }
+}
+
 #[test]
 fn retest_skips_unknown_check_ids_and_targets_out_of_scope() {
     let key = random_key();

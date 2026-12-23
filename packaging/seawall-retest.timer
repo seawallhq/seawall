@@ -1,6 +1,6 @@
 # The Seawall re-test timer. Install as /etc/systemd/system/seawall-retest.timer and enable it.
 # It starts seawall-retest.service once a day, which runs the checks behind closed findings and
-# open human-only findings, and every check with retest = "always" on every target.
+# open findings that only a person can fix, and every check with retest = "always" on every target.
 [Unit]
 Description=Daily Seawall re-test of findings and always checks
 Documentation=https://github.com/seawallhq/seawall/blob/main/docs/install.md

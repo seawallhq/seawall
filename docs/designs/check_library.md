@@ -56,7 +56,7 @@ The check library adds:
 *   **Range role:** what a range machine is for.
     `default` is the cloud image with only the helper and its accounts installed.
     `clean` is hardened so that every check is clean.
-    `planted` has one weakness for each check.
+    `planted` has one weakness for each check, except the checks that only a variant plants or that no machine plants.
 *   **Default-machine expectations:** the committed file of the expected state of every check on a `default` machine, `checks-library/expected/<distribution>.toml`.
 *   **Profile, exception, mapping file, benchmark, coverage:** defined in [check_library_profiles.md](check_library_profiles.md).
     The built-in profiles `baseline` and `strict` are defined here, in "Profiles".
@@ -67,7 +67,7 @@ The check library adds:
 The base design answers one question: which weaknesses that automated attackers use can a person close, safely and with a record?
 The check library widens the question to the one a defender asks when choosing a server checker: does it check what my auditor checks?
 The common answer in the field is a CIS Benchmark or a DISA STIG, each with a few hundred recommendations or rules for a Linux server.
-Seawall's 4 checks answer that question with no, and the defender runs a second tool.
+The 4 checks of the base design answer that question with no, and the defender runs a second tool.
 
 The move from attacker exposure to auditor parity is the owner's decision (2026-12-18): a defender keeps one tool only when it covers the benchmark.
 Goal CG9 puts the checks that an attacker uses for initial access and privilege escalation first.
@@ -540,7 +540,9 @@ Their fingerprint is the SHA-256 of the decoded blob, as `ssh-keygen -l` prints 
 The nonce comes after the checks that change nothing.
 Under the lock, after the base design's refusal of a plan id with a saved state or a loaded timer and after the precondition of the step type, right before the first change, the helper reads the clock again and refuses a block whose `not-after` has passed with `plan_expired`, since the wait for the lock can outlast it.
 It then creates `/var/lib/seawall-target/signed/<nonce>` with `O_EXCL`, in a folder of mode 0700, holding the line `not-after <time>`.
-An existing file gives `plan_replayed`.
+The file and both names are on the disk before the first change.
+When they cannot reach the disk, `apply` exits 1 with nothing changed, and the plan is used.
+An existing file gives `plan_replayed`, also when its text was cut.
 It then removes the files whose `not-after` passed more than a day ago, and leaves a file it cannot read.
 A refusal before the nonce file leaves none, so the same signed plan can come again.
 An `apply` whose wait for the lock ends claims the nonce without the lock.
@@ -1052,7 +1054,7 @@ Every step type is guarded ("The lock-out guard on every step").
 Until a step type is in that list, `StepType::implemented` does not give it, so every part that takes a step type by its name refuses it as an unknown one: the helper with exit 64, the executor with `malformed_request`, and the plan block with `plan_malformed`.
 The area-file loader refuses it too, except `sshd_set`, `config_set` and `sudo_default_set` with their `setting`, `service_disable` and `service_enable` with their `unit`, `file_restrict` with its `path`, `glob_restrict` with its `glob`, `account_lock_empty`, `account_nologin` and `firewall_default_drop`.
 `Check::plan` returns no plan for such a check: `fix_plan` writes the check line of the finding, then refuses with `fix_not_yet_available`, with the check line in `lines` and the advice of the finding in `detail`.
-`retest` does not select such a finding, so a person who made the change runs `seawall check` to read it again.
+`retest` selects such a finding while it is open, as a human-only one, so a fix by hand closes at the next re-test.
 A step type joins the list in the same change that implements it.
 
 **Tables.** `crates/protocol/src/tables.rs` holds the name of each table entry, with its worst effect as a doc comment.
@@ -1121,14 +1123,20 @@ The first libseccomp of Ubuntu 20.04 does not know `openat2`, so the filter refu
     Otherwise, no table is loaded until the next restart of the unit, reload or reboot.
 *   **The file.** It starts with `table inet <table>` and `delete table inet <table>`, then holds the rules that `apply` loaded.
     So a load replaces the table in one transaction.
-    "The helper" in [seawall.md](seawall.md) gives who writes and removes it, and in which order.
+    "The helper" in [seawall.md](seawall.md) gives who writes and removes it, in which order, and how the marker `unconfirmed-table` tells a file of a `confirm` that failed from the file of a confirmed plan.
+*   **Both parts are required.** `apply` and `confirm` of a firewall step check that the unit is enabled and that systemd has loaded the drop-in (`systemctl show -p DropInPaths`).
+    They ask systemd, because a drop-in file that systemd has not loaded protects nothing.
+    A file that somebody deletes stays in the list until the next `daemon-reload` or reboot, so the check does not see that loss before.
 *   **Beside ufw and firewalld.** The tables stay through a reload, a restart and a stop of either one.
     On Ubuntu 24.04, a start of `firewalld.service` stops a running `nftables.service`, which removes them.
 
 A stop of `nftables.service`, or a flush by any other means, removes the tables until the next restart of the unit or the next reboot.
 The check `firewall-seawall-tables-loaded` reads `seawall_tables`, is a finding while a file's table is missing, and has `retest = "always"`.
 So it covers a confirmed `firewall_restrict_port` step, which has a file.
-An unconfirmed step has no file, so the check does not see its table, and a reboot removes that table for good.
+A step that no `confirm` reached has no file, so the check does not see its table, and a reboot removes that table for good.
+A `confirm` that was cut off can leave a file, and `load-tables` loads its table at the next boot.
+A table whose reverse failed to remove the file is a finding too.
+A restart of the unit then loads the reversed rule, so the advice of the check gives the signs that tell the two cases apart.
 
 ### Health types
 
@@ -1253,7 +1261,7 @@ The keys:
     `first-and-any` is a finding when the first read and at least one other read are findings, and needs two or more reads.
     It serves `pam-pwquality-classes`: `minclass` is below 4, and one of the four credits does not ask for its class.
     `all` serves checks such as "no time daemon runs", which reads `unit chrony.service` and `unit systemd-timesyncd.service`.
-*   `retest` is `findings` (the default: the re-test timer re-runs the check while it has a closed finding, as in the base design) or `always` (the re-test timer runs it on every target each time).
+*   `retest` is `findings` (the default: the re-test timer re-runs the check when it has a closed finding, or an open one that only a person can fix, as "Re-test" in [seawall.md](seawall.md) says) or `always` (the re-test timer runs it on every target each time).
     `always` serves checks whose state can change without a fix: `boot-os-supported`, `firewall-seawall-tables-loaded`, `kernel-reboot-pending`, `package-below-fixed` and the advisory data checks.
 *   `requires` lists check ids.
     The loader refuses a cycle.
@@ -1472,7 +1480,7 @@ A read is complete or failed, and partial only when the helper cuts the entry of
     The lines of checks that are not in the profile do not count.
     `report` gives the lines by area and by exposure, and the findings in the order of their exposure: `initial-access`, `privilege-escalation`, `detection`, `hardening`.
     A gate line, a target line or no complete run stands as `no_checks` with its state and reason.
-*   **Re-test.** The base design's re-test timer re-runs the checks behind closed findings.
+*   **Re-test.** The base design's re-test timer re-runs the checks behind closed findings and open findings that only a person can fix.
     It also runs every check with `retest = "always"` on every target, in the same pass.
     A re-test is a run with the action `retest`: it has a `corr`, one batch per target, a deadline per target and results in pages.
     It can go beside a run of `check`.
@@ -1909,7 +1917,7 @@ Ubuntu 26.04 LTS adds three machines.
 | A fix breaks something after its watch period | Outage at a later event: `noexec` on `/tmp` at the next upgrade, `account_nologin` and a service account's monthly job | Fix card advice per setting. `account_nologin`, `noexec`, `squashfs` and `udf` are `strict` only | Depends on the approver |
 | An in-place edit of a package's configuration file | The package's next update keeps the edited file and does not install its new defaults (dpkg's conffile rule), and an interactive upgrade asks a question | Drop-ins wherever a folder exists. Line edits only for `login.defs`, `faillock.conf`, `auditd.conf` and `/etc/default/useradd`, named on the fix card | The four files |
 | A reboot inside a guard delay | A change that locks the tool out survives the reboot | `seawall-guard.service` reverses every unconfirmed change before the services start. The `guard-reboot` case | [Assumption A1] |
-| A stop or flush of the firewall | The port is open again | The boot unit, `PartOf`, the drop-in of `nftables.service`, and the `always` re-test of `firewall-seawall-tables-loaded`, which finds a table whose file is there and that is not loaded | Until the next restart of the unit or the next reboot |
+| A stop or flush of the firewall | The port is open again | The boot unit, `PartOf`, the drop-in of `nftables.service`, and the `always` re-test of `firewall-seawall-tables-loaded`, which finds a table whose file is there and that is not loaded. `apply` and `confirm` refuse a target without the boot unit or the drop-in | Until the next restart of the unit or the next reboot |
 | A helper change | Every target refused until reinstalled | The previous helper serves reads. `scope check` lists the targets on it | No fixes until the new helper is installed |
 | A secret reaches the record | It stays in the chained record and its exports, which cannot be edited | Table-keyed reads only, fixture tests with secrets | The operator rotates the secret and records the line's `seq` in an exception note. The record keeps the old value |
 | An approver key is stolen or lost | Signed changes on every target that enrolled it | Passphrase or hardware key, offline signing, revocation, plan expiry of at most 7 days | Until the line is removed from each target |

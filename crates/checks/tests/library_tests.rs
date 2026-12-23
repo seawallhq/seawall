@@ -1417,6 +1417,63 @@ fn each_service_that_is_active_or_enabled_is_a_finding() {
     }
 }
 
+/// The three findings of ufw need one set of commands, in an order that never closes SSH: the rules
+/// that allow SSH come before the steps that close every other port.
+#[test]
+fn the_ufw_advices_give_one_set_of_commands_that_keeps_ssh_open() {
+    let library = built_in();
+    let commands = |id: &str| {
+        let advice = get(&library, id).advice().to_string();
+        let start = advice.find("ufw prepend allow").expect(id);
+        let last = "ufw enable";
+        let end = advice.find(last).expect(id) + last.len();
+        advice[start..end].to_string()
+    };
+    let set = commands("firewall-default-drop");
+    assert_eq!(commands("firewall-loopback-only-local"), set);
+    assert_eq!(commands("firewall-ufw-rate-limit"), set);
+    let order = [
+        "ufw prepend allow from <address of the Seawall machine> to any port <SSH port> proto tcp",
+        "ufw limit <SSH port>/tcp (not if rules open SSH to chosen networks only)",
+        // A second rule for a port that a rule names would open it to every address.
+        "ufw allow <port>/<tcp or udp> for each port clients need and no rule names",
+        "ufw prepend deny from 127.0.0.0/8",
+        "ufw prepend deny from ::1",
+        "ufw default deny incoming",
+        "ufw enable",
+    ];
+    assert_eq!(set, order.join(", "));
+    assert!(!set.contains("<port>/tcp"), "{set}");
+    // A server can have SSH on another port, so no command names a port of its own.
+    assert!(!set.contains("22"), "{set}");
+}
+
+/// A restart loads a reversed rule again when the reverse could not remove the table file. So the
+/// advice allows it on both signs of a fix that is still wanted, and names the reverse for the rest.
+#[test]
+fn the_advice_of_a_missing_table_restarts_only_a_fix_that_was_not_reversed() {
+    let advice = get(&built_in(), "firewall-seawall-tables-loaded")
+        .advice()
+        .to_string();
+    let order = [
+        "Only if ",
+        "action apply and state applied",
+        ", and the server has no ",
+        "/reverse-failed",
+        "systemctl restart seawall-firewall.service",
+        "In every other case",
+        "seawall fix reverse <plan id> again.",
+    ];
+    let mut rest = advice.as_str();
+    for part in order {
+        let at = rest
+            .find(part)
+            .unwrap_or_else(|| panic!("{part}: {advice}"));
+        rest = &rest[at + part.len()..];
+    }
+    assert_eq!(rest, "", "{advice}");
+}
+
 /// The command of each advice works on the units that the check finds. `systemctl mask` fails on a
 /// unit file in `/etc/systemd/system`, where the telnet socket is, because no package ships it.
 #[test]

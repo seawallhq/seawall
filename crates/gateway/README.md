@@ -28,7 +28,7 @@ It then sends the plan with the block and the signature to the executor, runs it
 `stop` makes the gateway refuse new plans and finish no further steps of running ones.
 It also stops the runs that are going, each before its next target.
 `resume`, by an approver, clears the stop.
-`retest` reads the record and starts a run of the checks behind closed findings and open human-only findings (`src/retest.rs`).
+`retest` reads the record and starts a run of the checks behind closed findings and open findings that only a person can fix (`src/retest.rs`).
 It also runs every check with `retest = "always"` on every target (`src/check_flow.rs`).
 The packaged timer runs it once a day.
 At start, before it binds the socket, the gateway reads the record and takes the stop state from it.
@@ -93,6 +93,7 @@ The gateway never waits for it.
     "Current state" of [docs/designs/check_library.md](../../docs/designs/check_library.md) says which run counts.
 *   [src/retest.rs](src/retest.rs): the pairs of target and check id that `retest` runs, from the record lines.
     A closed pair stays closed, so a weakness that returns after a fix is found again.
+    An open finding runs too when only a person can fix it.
 *   [src/read.rs](src/read.rs): connects over SSH with the pinned host key and runs the helper, for one fact, for a batch and for the executor's commands.
     "Batched reads" of [docs/designs/check_library.md](../../docs/designs/check_library.md) gives the limits, the timeouts and the fallback of a batch.
     `KEX_ORDER` also offers the three NIST curves after Curve25519, for a server that has no Curve25519.

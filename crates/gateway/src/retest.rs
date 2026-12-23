@@ -8,10 +8,13 @@
 //! line of the pair. A check line of a pair is kind `check`, component `gateway`, action
 //! `check`, `fix_plan` or `retest`, with a string `target` and a string `outputs.check`. A
 //! closed pair stays closed, so every later `retest` runs it, also after a later finding or a
-//! reversed plan. An open human-only pair is a pair whose check id names a built-in check of class
-//! `human-only`, that has a check line with state `finding`, and whose latest check line
-//! is not `clean`. `retest` runs it too, so the timer writes the `clean` line once a person
-//! has fixed it. A closed pair whose check id names no built-in check is not run.
+//! reversed plan. A closed pair whose check id names no built-in check is not run.
+//!
+//! An open pair that only a person can fix is a pair whose check id names a built-in check with
+//! no plan (`Check::no_plan`: the check is human-only, or the helper does not perform its step),
+//! that has a check line with state `finding`, and whose latest check line is not `clean`.
+//! `retest` runs it too, so the timer writes the `clean` line once a person has fixed it. An open
+//! pair whose step the helper performs is not run.
 //!
 //! `Scanner` takes the record lines one at a time, as `evidence::read_chain` gives them, and
 //! `finish` gives the selection. The module reads no file and runs no command.
@@ -22,7 +25,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use checks::{Class, Library};
+use checks::Library;
 use serde_json::Value;
 
 /// A pair of target and check id.
@@ -107,10 +110,10 @@ impl Scanner {
         let mut selection = Selection::default();
         for ((target, check), track) in self.pairs {
             let file = library.check(&check);
-            let open_human_only = file.is_some_and(|c| c.class() == Class::HumanOnly)
+            let open_for_a_person = file.is_some_and(|c| c.no_plan().is_some())
                 && track.finding
                 && track.latest != "clean";
-            if !(track.closed || open_human_only) {
+            if !(track.closed || open_for_a_person) {
                 continue;
             }
             if file.is_none() {
@@ -200,6 +203,8 @@ mod tests {
     const LOGIN: &str = "ssh-password-login";
     const PORT: &str = "management-port-public";
     const PACKAGE: &str = "package-below-fixed";
+    /// A reversible check whose step the helper does not perform.
+    const DROP: &str = "firewall-default-drop";
 
     #[test]
     fn a_finding_then_a_clean_line_closes_the_pair() {
@@ -245,6 +250,27 @@ mod tests {
             select(&[checked("web-1", PACKAGE, "check_failed")]),
             runs(&[])
         );
+    }
+
+    #[test]
+    fn an_open_finding_whose_step_is_not_performed_is_run() {
+        let library = Library::built_in().unwrap();
+        let check = library.check(DROP).unwrap();
+        assert_eq!(check.class(), checks::Class::Reversible);
+        assert!(!check.step_is_performed());
+        let open = checked("web-1", DROP, "finding");
+        assert_eq!(
+            select(std::slice::from_ref(&open)),
+            runs(&[("web-1", DROP)])
+        );
+        // A check_failed line after the finding keeps it in the set.
+        let failed = checked("web-1", DROP, "check_failed");
+        assert_eq!(select(&[open.clone(), failed]), runs(&[("web-1", DROP)]));
+        // A clean line closes the pair, and a closed pair is run too.
+        let clean = checked("web-1", DROP, "clean");
+        assert_eq!(select(&[open, clean]), runs(&[("web-1", DROP)]));
+        // With no finding, it is not run.
+        assert_eq!(select(&[checked("web-1", DROP, "clean")]), runs(&[]));
     }
 
     #[test]

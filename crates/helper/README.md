@@ -129,6 +129,8 @@ It refuses with exit 64 and the line `seawall-helper: refused: <reason>`:
 Under the lock, after the checks that change nothing, `apply` creates the nonce file `/var/lib/seawall-target/signed/<nonce>` with `O_EXCL`.
 An existing file gives `plan_replayed`.
 The file holds the line `not-after <time>`.
+`apply` syncs the file, the folder `signed/` and the state folder before it goes on, so a power loss after a change does not let the block run again.
+When the file cannot be written or a sync fails, `apply` exits 1 with nothing changed, and the block is used.
 `apply` removes the nonce files whose `not-after` passed more than a day ago.
 
 So a signed block runs at most once, also when its step fails.
@@ -146,6 +148,10 @@ The three modes keep the same saved state in `/var/lib/seawall-target/<plan id>/
 So the Rust helper can reverse or confirm a plan that the shell helper applied.
 They also keep the lock `/var/lib/seawall-target/.lock`, the reverse timer `seawall-reverse-<plan id>.timer` and the `reverse-failed` marker.
 
+*   `apply` writes the saved state to a temporary folder and syncs each file and the folder.
+    It renames the folder, then syncs the state folder and its parent.
+    Only then does it start the guard and the step, so a reverse finds the whole saved state after a power loss.
+    When a sync fails, `apply` removes the saved state and exits 1 with the target as before.
 *   The programs run as for `inspect`.
     Their standard output goes to `/dev/null`, except where the helper reads it.
 *   Every file change goes through `rustix`.
@@ -156,8 +162,22 @@ They also keep the lock `/var/lib/seawall-target/.lock`, the reverse timer `seaw
     The folder is synced after the rename.
     A table file is written the same way, to `.<name>.new` in its own folder, with mode 0644.
     A restore writes the saved copy to `.00-seawall.conf.new` too, with the owner, mode and times of the copy.
-    It compares the bytes before the rename.
-    It syncs neither the file nor the folder.
+    It compares the bytes and syncs the file before the rename, and syncs the folder after it.
+    When the plan had no earlier drop-in, a restore removes the file and syncs the folder.
+*   A sync that fails never stops an undo, neither in `reverse` nor in the restore of a failed step.
+    The helper first puts the file back, runs `sshd -t` and reloads sshd, or unlocks the account, or deletes the table.
+    Only then does it exit 2 with a reason that names the sync, and the saved state stays for the next `reverse`.
+    The timer runs its reverse once, so a stop at the sync keeps a locked-out person out.
+    The lists `UNDO`, `SAVE`, `STEP` and `CONFIRM` in the tests of `src/write.rs` name each sync.
+    The tests fail each one in turn, and they fail for a sync that no list names.
+*   `usermod`, `chage` and `passwd` sync the new `/etc/shadow` before they rename it, but not the folder.
+    So the helper syncs `/etc` after an account step and after its restore.
+*   The saved state goes only when the restored state is on the disk.
+    The helper renames the folder to `.<plan id>.new`, syncs the state folder, then removes what the folder holds.
+    So a run that is cut off leaves the whole saved state or none.
+    With only a part of it, a later `reverse` removes an earlier drop-in and does not put it back.
+    When a sync fails, `reverse` exits 2 and the whole saved state stays.
+    This holds for each repeated `reverse`, also when the change is undone already.
 *   `load-tables` waits at most 5 minutes for the lock.
     The timer's own reverse waits with no limit, and every other run at most 60 seconds.
     After that wait, `apply` claims the nonce of its block without the lock and exits 1.
@@ -181,18 +201,35 @@ The file starts with `table inet <table>` and `delete table inet <table>`, then 
 So each load replaces the table in one transaction.
 
 *   `apply` first runs `systemctl is-enabled seawall-firewall.service`, which must print `enabled`.
+    Then `systemctl show -p DropInPaths --value nftables.service` must list the drop-in `/etc/systemd/system/nftables.service.d/seawall.conf`.
+    The helper asks systemd because a file that systemd has not loaded protects nothing.
     The table folder must pass `fsops::check_owned_dir`, and the table file must not exist.
     Else `apply` exits 1 and leaves the nonce unused.
 *   With a guard delay, `confirm` writes the file.
     It builds the rules from the saved `step` line, never from the running ruleset.
-    It requires the loaded table and the enabled unit, writes the file, and only then stops the timer and the service.
+    It requires the loaded table, the enabled unit and the loaded drop-in, writes the file, and only then stops the timer and the service.
     So a failed write leaves the timer running.
     Without a guard delay, `apply` writes the file after its checks.
-*   A `confirm` that cannot stop the timer removes the file that it wrote.
-    When it stopped the timer but cannot stop the service, the file stays, because no guard is left.
-    A file with the right rules that was there before it started stays, because an earlier `confirm` can have made that fix last.
-    The file also stays when an earlier `confirm` failed and left it.
-    A `reverse` removes it.
+*   Before `confirm` writes a new table file, it writes the empty marker `unconfirmed-table` in the saved state and syncs it.
+    Right before it stops the timer, it writes `stopping-timer` into the marker and syncs it again.
+    It removes the marker when the timer is stopped, before it stops the service.
+    When it cannot remove the marker, it still stops the service, then exits 2.
+    So a table file with no marker belongs to a confirmed plan.
+    The marker names the unconfirmed file because an earlier helper wrote no marker, and its confirmed files must count as confirmed.
+*   A `confirm` that fails takes back a table file that has the marker, whichever run wrote it, while no `confirm` has stopped the timer.
+    An empty marker says that no `confirm` tried to stop the timer.
+    So the file goes also when a reboot ended the timer.
+    With `stopping-timer` in the marker, `systemctl show -p LoadState` decides.
+    The file goes when the timer is loaded.
+    The file and the marker stay when the timer is gone or systemd does not answer.
+    No guard can be left then, and a timer that still runs removes the file in its reverse.
+*   To take a file back, `confirm` empties the marker, removes the file, then removes the marker.
+    When it cannot remove the file, it keeps the marker.
+    It also keeps the marker when the table folder does not open as a real folder, because the file can come back with the folder.
+*   `confirm` never removes a file with no marker.
+    When such a file has another text, `confirm` replaces it with `fsops::write_replace_keep`.
+    That function leaves a file under the name also when the write fails.
+*   When `confirm` stopped the timer but cannot stop the service, the file stays, because no guard is left.
 *   `reverse` and the restore of a failed step remove the file, sync the folder, then delete the table.
     A run that is killed between the two leaves a table with no file.
     When the file cannot be removed, the table is still deleted, because the timer runs its reverse only once.
