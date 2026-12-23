@@ -52,9 +52,11 @@ These tools check the repository. They never ship with Seawall: no crate of the 
 
 | Tool | Version | Used by | License | Newest release |
 | --- | --- | --- | --- | --- |
-| [everystate](https://github.com/mattzcarey/everystate), a TLA+ model checker with the command line of TLC | 0.4.13 | The step `specs` of `scripts/check.sh` (`everystate test specs/suite.json`), `scripts/tests/test_record_conform.sh`, and the step `conform` of `scripts/check-integration.sh` (`everystate conform`). [specs/README.md](../specs/README.md) says what they check | MIT | 0.4.13, released on 2026-12-17, checked on 2026-12-19 |
+| [everystate](https://github.com/mattzcarey/everystate), a TLA+ model checker with the command line of TLC | 0.4.14 | The step `specs` of `scripts/check.sh` (`everystate test specs/suite.json`), `scripts/tests/test_record_conform.sh`, and the step `conform` of `scripts/check-integration.sh` (`everystate conform`). [specs/README.md](../specs/README.md) says what they check | MIT | 0.4.14, released on 2026-12-22, checked on 2026-12-23 |
 
-Install it on a laptop with `cargo install --locked everystate --version 0.4.13`, as [AGENTS.md](../AGENTS.md), "Before you begin", says. The workflows `ci` and `integration` download the release asset `everystate-linux-x64.tar.gz` of the GitHub release `v0.4.13`. They check its SHA-256 against `5eed54097e679e41b8e669b2b701eaf6c9b56167fd51589d611f8330968f9691`, the digest that GitHub publishes for the asset. `scripts/check.sh` and `scripts/check-integration.sh` refuse another version: `everystate --version` must print `everystate 0.4.13`. A version update changes the two workflows, the two scripts, AGENTS.md and this table.
+Install it on a laptop with `cargo install --locked everystate --version 0.4.14`, as [AGENTS.md](../AGENTS.md), "Before you begin", says. The workflows `ci` and `integration` download the release asset `everystate-linux-x64.tar.gz` of the GitHub release `v0.4.14`. They check its SHA-256 against `ea859928a337615de7eb28498c0788bdbe705238134728af9c25c62d435dcb6e`, the digest that GitHub publishes for the asset.
+
+`scripts/check.sh` and `scripts/check-integration.sh` refuse another version of everystate: `everystate --version` must print `everystate 0.4.14`. A version update changes the two workflows, the two scripts, the stub everystate in `scripts/tests/test_check_integration.sh`, AGENTS.md and this table.
 
 ## Tools on a target
 

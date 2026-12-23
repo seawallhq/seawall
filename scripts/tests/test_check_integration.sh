@@ -161,7 +161,7 @@ chmod +x "$tmp/bin/cargo"
 cat >"$tmp/bin/everystate" <<'EOF'
 #!/usr/bin/env bash
 if [ "$1" = --version ]; then
-  if [ "${STUB_FAIL:-}" = version ]; then echo "everystate 0.4.12"; else echo "everystate 0.4.13"; fi
+  if [ "${STUB_FAIL:-}" = version ]; then echo "everystate 0.4.13"; else echo "everystate 0.4.14"; fi
   exit 0
 fi
 echo "everystate $* in $PWD" >>"$STUB_CALLS"

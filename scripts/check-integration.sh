@@ -153,7 +153,7 @@ fi
 if [ "$part" != domain ]; then
   # The conform step needs the pinned everystate. Checked before the range starts, so that no
   # range runs for nothing.
-  everystate_version="everystate 0.4.13"
+  everystate_version="everystate 0.4.14"
   if [ "$(everystate --version 2>/dev/null)" != "$everystate_version" ]; then
     echo "check-integration.sh: $everystate_version is required (docs/dependencies.md)" >&2
     echo "check-integration.sh: FAIL setup"
