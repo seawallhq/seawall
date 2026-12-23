@@ -288,7 +288,16 @@ The drop-in writes the output of `nft list tables` to a file in `/run` before th
 After the reboot, at least one of these files must be there, and each one must name the table of the plan.
 So the rule was in the kernel before the network started.
 The case then removes the drop-ins and the files.
-The case then starts, reloads and restarts `nftables.service`.
+The case then starts, reloads, restarts and stops `nftables.service`.
+The table must be there after each one.
+
+The third reboot tests a server with two firewall services that conflict.
+The range does not install firewalld, so the unit `seawall-range-firewall.service` stands in for it.
+It has the order and the `Conflicts=nftables.service` of `firewalld.service`, and runs only `/usr/bin/true`.
+The case enables it together with `nftables.service`.
+After the reboot, this unit and `seawall-firewall.service` must be `active`, and the table must be loaded.
+The case then removes the unit and disables `nftables.service` again.
+
 After that, it puts a bad table file with the mark `confirmed` beside those of the good one.
 Without the mark, `load-tables` leaves the file out:
 

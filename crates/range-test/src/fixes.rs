@@ -242,6 +242,25 @@ pub fn first_start_drop_in(service: &str) -> String {
     )
 }
 
+/// The unit that stands in for a firewall whose unit conflicts with `nftables.service`, as the one of
+/// firewalld does on some releases. The range installs no such firewall.
+pub const STAND_IN: &str = "seawall-range-firewall.service";
+
+/// The unit file of [`STAND_IN`], with the order and the conflict of `firewalld.service`.
+pub const STAND_IN_UNIT: &str = "[Unit]
+Conflicts=nftables.service
+Before=network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/true
+
+[Install]
+WantedBy=multi-user.target
+";
+
 /// Whether the table was in the kernel before the network started. `starts` has each network
 /// service with the text of its [`first_start_file`], or `None` when it did not start. At least one
 /// started, and each one found the table.
@@ -294,9 +313,10 @@ pub mod linux {
     use russh::keys::PrivateKey;
 
     use super::{
-        NETWORK_SERVICES, REVERSIBLE, apply_words, boot_id, came_before_the_network, ended,
-        fact_of, first_start_drop_in, first_start_file, guard_blocks, guard_ids, health_timeout,
-        line_state, lists, persist_block, plan_id_of, restricted, shown,
+        NETWORK_SERVICES, REVERSIBLE, STAND_IN, STAND_IN_UNIT, apply_words, boot_id,
+        came_before_the_network, ended, fact_of, first_start_drop_in, first_start_file,
+        guard_blocks, guard_ids, health_timeout, line_state, lists, persist_block, plan_id_of,
+        restricted, shown,
     };
     use crate::agent::{Agent, Exec};
     use crate::linux::{Output, Session, inspect, load_key, read_scope};
@@ -745,18 +765,41 @@ pub mod linux {
                 .map_err(|e| format!("{}: {e}", self.machine))
         }
 
-        /// The word that `systemctl is-active` prints for the boot unit must be `want`.
-        async fn boot_unit_is(&self, want: &str) -> Result<(), String> {
+        /// The word that `systemctl is-active` prints for the unit must be `want`.
+        async fn unit_is(&self, unit: &str, want: &str) -> Result<(), String> {
             let run = self
-                .exec("/usr/bin/systemctl", &["is-active", BOOT_UNIT])
+                .exec("/usr/bin/systemctl", &["is-active", unit])
                 .await?;
             let state = shown(&run.stdout);
             if state != want {
-                return Err(format!(
-                    "{}: {BOOT_UNIT} is {state}, not {want}",
-                    self.machine
-                ));
+                return Err(format!("{}: {unit} is {state}, not {want}", self.machine));
             }
+            Ok(())
+        }
+
+        async fn boot_unit_is(&self, want: &str) -> Result<(), String> {
+            self.unit_is(BOOT_UNIT, want).await
+        }
+
+        /// A restart with `nftables.service` and [`STAND_IN`] enabled. The boot unit must not keep
+        /// that firewall from starting, and must load the table. Then it removes the stand-in and
+        /// disables `nftables.service` again.
+        async fn starts_beside_a_conflict(&self, plan_id: &str) -> Result<(), String> {
+            let path = format!("/etc/systemd/system/{STAND_IN}");
+            self.write(&path, STAND_IN_UNIT.as_bytes()).await?;
+            self.root("/usr/bin/systemctl", &["daemon-reload"]).await?;
+            self.root("/usr/bin/systemctl", &["enable", STAND_IN, NFTABLES])
+                .await?;
+            self.restart().await?;
+            self.unit_is(STAND_IN, "active").await?;
+            self.boot_unit_is("active").await?;
+            self.is_restricted(plan_id, "after a restart beside a conflicting firewall")
+                .await?;
+            self.root("/usr/bin/systemctl", &["disable", STAND_IN, NFTABLES])
+                .await?;
+            self.systemctl("stop", STAND_IN).await?;
+            self.root("/usr/bin/rm", &[&path]).await?;
+            self.root("/usr/bin/systemctl", &["daemon-reload"]).await?;
             Ok(())
         }
 
@@ -985,11 +1028,12 @@ pub mod linux {
             self.table_came_before_the_network(id).await?;
             self.is_restricted(id, "after a restart").await?;
 
-            for verb in ["start", "reload", "restart"] {
+            for verb in ["start", "reload", "restart", "stop"] {
                 self.systemctl(verb, NFTABLES).await?;
                 self.is_restricted(id, &format!("after a {verb} of {NFTABLES}"))
                     .await?;
             }
+            self.starts_beside_a_conflict(id).await?;
 
             self.put_bad_file().await?;
             self.boot_unit_fails("restart").await?;
@@ -1008,8 +1052,9 @@ pub mod linux {
             self.is_restricted(id, "after a reload of the unit with a bad file")
                 .await?;
             self.remove_bad_file().await?;
-            // The state of a machine whose nftables.service is not started.
-            self.systemctl("stop", NFTABLES).await?;
+            // The restart must load the table itself.
+            self.root("/usr/sbin/nft", &["delete", "table", "inet", &table])
+                .await?;
             self.systemctl("restart", BOOT_UNIT).await?;
             self.is_restricted(id, "after a restart of the unit")
                 .await?;
@@ -1043,10 +1088,11 @@ pub mod linux {
     /// signed with the range's approver key and applied as `seawall-write` with a guard delay of
     /// 600 seconds. A restart before `confirm` removes the rule. After `confirm`, the rule outlasts a
     /// restart, where the boot unit loads it before the network services start, and a start, a
-    /// reload and a restart of `nftables.service`. After `reverse` and a restart, neither the
-    /// table nor its file nor its mark is left. The case sets the firewall
-    /// plants of the machine aside and puts them back at its end. The record holds no line of this
-    /// case.
+    /// reload, a restart and a stop of `nftables.service`. It also outlasts a restart with
+    /// `nftables.service` and a firewall that conflicts with it enabled, and that firewall starts.
+    /// After `reverse` and a restart, neither the table nor its file nor its mark is left. The case
+    /// sets the firewall plants of the machine aside and puts them back at its end. The record holds
+    /// no line of this case.
     pub async fn firewall_persist(ctx: &mut Ctx) -> Result<Outcome, String> {
         let reader = Reader::new(ctx)?;
         let write_key = load_key(&ctx.run, Account::Write)?;
@@ -1250,6 +1296,18 @@ mod tests {
             .filter(|unit| *unit != "shutdown.target")
             .collect();
         assert_eq!(named, NETWORK_SERVICES);
+    }
+
+    #[test]
+    fn the_stand_in_conflicts_with_nftables() {
+        for line in [
+            "Conflicts=nftables.service",
+            "Before=network-pre.target",
+            "WantedBy=multi-user.target",
+        ] {
+            assert!(STAND_IN_UNIT.lines().any(|l| l == line), "{line}");
+        }
+        assert!(!NETWORK_SERVICES.contains(&STAND_IN));
     }
 
     #[test]
