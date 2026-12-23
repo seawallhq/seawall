@@ -3,8 +3,8 @@
 //! call as the shell helper does, in its order and with its reasons. [`parse_batch`] checks the
 //! standard input of `inspect batch`, a list of facts. On Linux, [`inspect`] reads the helper's
 //! facts, alone or as a batch, and [`write`] runs `apply`, `confirm` and `reverse` of the 3 step
-//! types, and `load-tables`. [`signature`] checks the signed plan block that `apply` reads on its standard input, and keeps
-//! the nonces of the blocks that it used.
+//! types, and `load-tables`. [`signature`] checks the signed plan block that `apply` reads on its
+//! standard input, and keeps the nonces of the blocks that it used.
 //!
 //! The argument checks and the checks of a signed plan are portable, so `cargo test --workspace`
 //! runs them on every host. The modules that run programs and read files are Linux only.
@@ -81,8 +81,8 @@ pub enum Command {
         /// The plan id.
         plan_id: String,
     },
-    /// `load-tables`: loads the table files, for the boot units `seawall-firewall.service` and
-    /// `seawall-firewall-early.service`. The sudo rule of the two accounts does not name this mode.
+    /// `load-tables`: loads the table files, for the boot unit `seawall-firewall.service` and the
+    /// drop-in of `nftables.service`. The sudo rule of the two accounts does not name this mode.
     LoadTables,
 }
 

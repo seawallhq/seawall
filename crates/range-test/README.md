@@ -257,7 +257,7 @@ Each response of the command line must have a fingerprint.
 | `reverse` | `fix reverse` of each of those plans | The plan state is `reversed`. The fact equals its value before the plan, and `pending` does not list the plan id |
 | `health-fails` | With `gateway-ssh-health`, `fix plan` and `fix approve` for each of those checks on each planted machine | `fix approve` exits 1. The plan state is `reversed`, and the one `ssh_reconnect` line failed with `timeout`. The fact equals its value before the plan, and `pending` does not list the plan id |
 | `guard-reverse` | On each planted machine, `ssh_disable_password_login`, `account_lock guest` and `firewall_restrict_port 8080 10.0.0.0/8`, applied as `seawall-write` with a guard delay of 30 seconds and no `confirm` | Each apply exits 0, and each fact changes. Within 120 seconds of the last apply, `pending` lists none of the plan ids, and each fact equals its value before the apply. The case reads `pending` every 5 seconds |
-| `firewall-persist` | On each planted machine, `firewall_restrict_port 8080 10.0.0.0/8`, applied as `seawall-write` with a guard delay of 600 seconds. First with a reboot before `confirm`, then with `confirm` and a reboot, then with `reverse` and a reboot | The port is open after the first reboot, `confirm` exits 1 and `reverse` exits 0. The port is restricted after the second reboot, and after a start, a reload and a restart of `nftables.service`. After `reverse` and the third reboot, the port is open, and neither the table nor its file is left |
+| `firewall-persist` | On each planted machine, `firewall_restrict_port 8080 10.0.0.0/8`, applied as `seawall-write` with a guard delay of 600 seconds. First with a reboot before `confirm`, then with `confirm` and a reboot, then with `reverse` and a reboot | The port is open after the first reboot, `confirm` exits 1 and `reverse` exits 0. The port is restricted after the second reboot, and after a start, a reload and a restart of `nftables.service`. After `reverse` and the third reboot, the port is open, and neither the table nor its files are left |
 
 `guard-reverse` stands for a tool that is gone.
 The case sends the steps itself and never confirms them, so the target's own timer reverses them.
@@ -276,20 +276,21 @@ It then waits up to 180 seconds for a new boot id and for the planted listener.
 A machine that does not come back fails the case with its name.
 
 A planted machine has `nftables.service` enabled and the table file `seawall-range.nft`.
-That file has no saved state, so a boot does not load it and `seawall-firewall.service` ends `failed`.
+That file has no mark, so a boot does not load it and `seawall-firewall.service` ends `failed`.
 Before the first reboot, the case disables the service and moves the file out of the folder.
 At its end, it enables and starts the service, then moves the file back.
 The fact `seawall_tables` must then have its first value again.
 
 After the second reboot, the case first checks that `seawall-firewall.service` is `active` and that the fact `seawall_tables` gives `loaded`.
-`nftables.service` is disabled and did not start yet, so the boot units alone loaded the table.
-The case then reads the early load from systemd.
-The load of `seawall-firewall-early.service` must have ended with exit code 0, because the unit is `active` after a failed load too.
-The unit must be `active` before each active network service in the `Before=` line of its file started.
-At least one of these services must be active.
+`nftables.service` is disabled and did not start yet, so the boot unit alone loaded the table.
+Before this reboot, the case adds a drop-in to each network service in the `Before=` line of the unit's file.
+The drop-in writes the output of `nft list tables` to a file in `/run` before the first start of the service.
+After the reboot, at least one of these files must be there, and each one must name the table of the plan.
+So the rule was in the kernel before the network started.
+The case then removes the drop-ins and the files.
 The case then starts, reloads and restarts `nftables.service`.
-After that, it puts a bad table file and an empty saved state beside those of the good one.
-Without the saved state, `load-tables` leaves the file out:
+After that, it puts a bad table file with the mark `confirmed` beside those of the good one.
+Without the mark, `load-tables` leaves the file out:
 
 *   A restart of `seawall-firewall.service` fails, the unit is `failed`, and the port stays restricted.
 *   A reload fails, the unit stays `active`, and the good table is loaded again after the case deleted it.

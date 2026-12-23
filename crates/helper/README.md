@@ -4,7 +4,7 @@ This crate is the helper `seawall-helper`, the static binary that runs on each t
 It answers `inspect <fact> [<argument>...]` for one fact, and `inspect batch` for a list of facts on its standard input.
 It also answers `apply`, `confirm` and `reverse` for the step types that `IMPLEMENTED_STEPS` of [crates/protocol](../protocol/README.md) lists.
 `apply` runs a plan only with an approver's signature over it on its standard input.
-`load-tables` loads the tables of the confirmed firewall steps, for the boot units [helper/seawall-firewall.service](../../helper/seawall-firewall.service) and [helper/seawall-firewall-early.service](../../helper/seawall-firewall-early.service).
+`load-tables` loads the tables of the confirmed firewall steps, for the boot unit [helper/seawall-firewall.service](../../helper/seawall-firewall.service) and the drop-in [helper/nftables-seawall.conf](../../helper/nftables-seawall.conf).
 
 It replaced an earlier POSIX shell helper, and it keeps that helper's interface.
 It takes the same argument words and refuses with the same reasons.
@@ -160,7 +160,7 @@ They also keep the lock `/var/lib/seawall-target/.lock`, the reverse timer `seaw
 *   The drop-in `/etc/ssh/sshd_config.d/00-seawall.conf` is written to `.00-seawall.conf.new` with `O_CREAT | O_EXCL`.
     It gets owner root:root and mode 0600, is synced and is then renamed.
     The folder is synced after the rename.
-    A table file is written the same way, to `.<name>.new` in its own folder, with mode 0644.
+    A table file and its mark are written the same way, to `.<name>.new` in its own folder, with mode 0644.
     A restore writes the saved copy to `.00-seawall.conf.new` too, with the owner, mode and times of the copy.
     It compares the bytes and syncs the file before the rename, and syncs the folder after it.
     When the plan had no earlier drop-in, a restore removes the file and syncs the folder.
@@ -178,8 +178,12 @@ They also keep the lock `/var/lib/seawall-target/.lock`, the reverse timer `seaw
     With only a part of it, a later `reverse` removes an earlier drop-in and does not put it back.
     When a sync fails, `reverse` exits 2 and the whole saved state stays.
     This holds for each repeated `reverse`, also when the change is undone already.
-*   `load-tables` waits at most 5 minutes for the lock.
-    The timer's own reverse waits with no limit, and every other run at most 60 seconds.
+*   For `firewall_restrict_port`, the three modes take a second lock after the first one, `/etc/seawall-target/.lock`.
+    `load-tables` takes only the second one, so it needs nothing in `/var`.
+    No run takes the first lock while it holds the second, so no two runs wait for each other.
+    To see whether a mode holds the write lock, look at the first one: `apply` takes it first.
+*   `load-tables` waits at most 5 minutes for its lock.
+    The timer's own reverse waits with no limit, and every other run at most 60 seconds for both locks together.
     After that wait, `apply` claims the nonce of its block without the lock and exits 1.
     It exits 3 when another run claimed the nonce first.
     `confirm`, `reverse` and `load-tables` exit 1.
@@ -203,55 +207,54 @@ So each load replaces the table in one transaction.
 *   `apply` first runs `systemctl is-enabled seawall-firewall.service`, which must print `enabled`.
     Then `systemctl show -p DropInPaths --value nftables.service` must list the drop-in `/etc/systemd/system/nftables.service.d/seawall.conf`.
     The helper asks systemd because a file that systemd has not loaded protects nothing.
-    The table folder must pass `fsops::check_owned_dir`, and the table file must not exist.
+    `/proc/self/mountinfo` must show no mount of its own above the helper or the table folder, except `/`, `/usr` and `/etc`.
+    The boot unit waits for no mount, so files on such a mount are not there when it starts.
+    The table folder must pass `fsops::check_owned_dir`, and the table file and its mark must not exist.
     Else `apply` exits 1 and leaves the nonce unused.
-*   With a guard delay, `confirm` writes the file.
+*   With a guard delay, `confirm` writes the file and its mark.
     It builds the rules from the saved `step` line, never from the running ruleset.
-    It requires the loaded table, the enabled unit and the loaded drop-in, writes the file, and only then stops the timer and the service.
+    It requires the loaded table and what `apply` requires of the unit, the drop-in and the mounts.
+    It writes the file and the mark, and only then stops the timer and the service.
     Before it writes the file, `fsops::ensure_owned_dir` syncs the table folder and its parent, also when the folder exists.
     The run that created the folder can have ended before its own sync.
     So a failed write leaves the timer running.
-    Without a guard delay, `apply` writes the file after its checks.
-*   Before `confirm` writes a new table file, it writes the empty marker `unconfirmed-table` in the saved state and syncs it.
-    Right before it stops the timer, it writes `stopping-timer` into the marker and syncs it again.
-    It removes the marker when the timer is stopped, before it stops the service.
-    When it cannot remove the marker, it still stops the service, then exits 2.
-    So a table file with no marker belongs to a confirmed plan.
-    The marker names the unconfirmed file because an earlier helper wrote no marker, and its confirmed files must count as confirmed.
-*   A `confirm` that fails takes back a table file that has the marker, whichever run wrote it, while no `confirm` has stopped the timer.
-    An empty marker says that no `confirm` tried to stop the timer.
-    So the file goes also when a reboot ended the timer.
-    With `stopping-timer` in the marker, `systemctl show -p LoadState` decides.
-    The file goes when the timer is loaded.
-    The file and the marker stay when the timer is gone or systemd does not answer.
-    No guard can be left then, and a timer that still runs removes the file in its reverse.
-*   To take a file back, `confirm` empties the marker, removes the file, then removes the marker.
-    When it cannot remove the file, it keeps the marker.
-    It also keeps the marker when the table folder does not open as a real folder, because the file can come back with the folder.
-*   `confirm` never removes a file with no marker.
-    When such a file has another text, `confirm` replaces it with `fsops::write_replace_keep`.
+    Without a guard delay, `apply` writes the file after its checks, then the mark `confirmed`.
+*   The mark `/etc/seawall-target/nftables/seawall-<plan id>.mark` holds one word with no line feed.
+    After the table file, `confirm` writes `stopping-timer`, stops the timer, writes `confirmed`, then stops the service.
+    When it cannot write `confirmed`, it still stops the service, then exits 2.
+    A mark that holds `confirmed` is never changed back.
+    Each write is a new file, a sync, a rename and a sync of the folder.
+    So a power loss never leaves a part of a word.
+    The mark is in `/etc`, beside the file, because `/var` can be mounted late or not at all.
+*   A `confirm` that fails reads the mark to decide about the table file, whichever run wrote it.
+    With `confirmed`, it removes nothing.
+    With no mark, no `confirm` came to the stop of the timer, so the file goes.
+    With `stopping-timer`, another text or a mark that cannot be read, `systemctl show -p LoadState` decides.
+    Mark and file go when the timer is loaded.
+    Both stay when the timer is gone or systemd does not answer.
+    No guard can be left then, and a timer that still runs removes both in its reverse.
+*   When a confirmed file has another text, `confirm` replaces it with `fsops::write_replace_keep`.
     That function leaves a file under the name also when the write fails.
 *   When `confirm` stopped the timer but cannot stop the service, the file stays, because no guard is left.
-*   `reverse` and the restore of a failed step remove the file, sync the folder, then delete the table.
-    A run that is killed between the two leaves a table with no file.
-    When the file cannot be removed, the table is still deleted, because the timer runs its reverse only once.
-    The mode then exits 2 with a reason that names the file.
+*   `reverse` and the restore of a failed step remove the mark, then the file, then the table.
+    They sync the folder after each of the first two.
+    The table does not load at a boot once one of the two files is gone from the disk.
+    A removal that fails does not stop the next one, because the timer runs its reverse only once.
+    The mode then exits 2 with a reason that names what is left.
+    The reason also says whether a restart can load the table again.
     When the folder is missing, is a link or is not a folder, there is no file to remove, because `load-tables` loads nothing from it.
-*   `load-tables` first looks for the state folder, once.
-    When table files exist and the folder does not, `/var` is not mounted or somebody removed the folder.
-    The mode then loads nothing and exits 1.
-*   For each file with a valid table name, `load-tables` reads the saved state of the plan (`table_state`).
-    With no folder of the plan, or a link in its place, the table does not load, because nothing shows a confirmed plan.
-    With no marker, the table loads.
-    With `stopping-timer` in the marker, it loads too, because the timer can be gone.
-    With any other marker, no `confirm` passed its checks, and the table does not load.
-*   `load-tables` loads the files of the confirmed plans, sorted, with `nft -f -`.
+*   `load-tables` loads each file with a valid table name whose mark is `confirmed` or `stopping-timer`, sorted, with `nft -f -`.
+    The mark must be a regular file of root that nobody else can write.
+    With `stopping-timer`, every check of a `confirm` had passed, and the timer can be gone.
     It then requires the table in `nft list table`, because `nft` accepts an empty file.
     A table that it does not load does not stop the others.
     It then exits 1 with one line that names each such table by its cause.
-    It takes the lock of the write modes, so it never loads a file between the two removals of a reverse.
+*   `load-tables` writes nothing and never looks at `/var`.
+    At boot, the root file system can be read-only and `/var` can be missing.
+    It opens its lock read-only and never loads a file between the two removals of a reverse.
+    Without a lock file, it loads the tables without the lock.
 
-[helper/install.md](../../helper/install.md), "The firewall boot unit", describes the units for the operator.
+[helper/install.md](../../helper/install.md), "The firewall boot unit", describes the unit for the operator.
 
 ## Files
 

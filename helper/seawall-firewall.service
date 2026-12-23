@@ -1,22 +1,27 @@
 # The Seawall firewall boot unit of a target. Install as
-# /etc/systemd/system/seawall-firewall.service, with seawall-firewall-early.service and the
-# drop-in nftables-seawall.conf of nftables.service, then enable it. It loads each table file in
-# /etc/seawall-target/nftables/ whose saved state in /var/lib/seawall-target shows that the plan
-# is confirmed, so that a confirmed firewall fix is in force again after a restart of the target.
-# A table that does not load does not stop the others, and the unit then ends failed. The journal
-# names the tables.
+# /etc/systemd/system/seawall-firewall.service, with the drop-in nftables-seawall.conf of
+# nftables.service, then enable it. It loads each table file in /etc/seawall-target/nftables/ whose
+# mark beside it says that the plan is confirmed, so that a confirmed firewall fix is in force again
+# after a restart of the target, before the network services start. A table that does not load does
+# not stop the others, and the unit then ends failed. The journal names the tables.
 #
-# It waits for the mount of /var, and /var can need the network. So nothing before the network
-# may wait for this unit: no Before= but shutdown.target. seawall-firewall-early.service loads
-# the tables before the network when /var is there by then. When the mount of /var fails, this
-# unit does not start and no table is loaded. Start it by hand after the repair.
+# It waits for no mount, because a mount can need the network, and this unit comes before the
+# network. That is a cycle, and systemd breaks it by dropping a start job. So it needs nothing of
+# /var, and the helper refuses a firewall fix on a target whose /usr/local/sbin or
+# /etc/seawall-target is on a mount of its own. Never add an order after a mount here, and no path
+# in RequiresMountsFor= or ReadWritePaths=.
+#
+# Before= names the services and not network-pre.target. ufw.service and firewalld.service wait
+# for mounts or for basic.target and come before that target. An order of this unit before it
+# makes systemd drop them more often on a target whose own units already make a cycle. A network
+# service that Before= does not name can start before the tables are loaded. A drop-in of this
+# unit adds it.
 [Unit]
 Description=Seawall firewall tables
 Documentation=https://github.com/seawallhq/seawall/blob/main/helper/install.md
 DefaultDependencies=no
-RequiresMountsFor=/usr/local/sbin /etc/seawall-target /var/lib/seawall-target
-After=systemd-remount-fs.service seawall-firewall-early.service nftables.service ufw.service firewalld.service
-Before=shutdown.target
+After=nftables.service
+Before=systemd-networkd.service NetworkManager.service networking.service connman.service dhcpcd.service wicked.service shutdown.target
 Conflicts=shutdown.target
 PartOf=nftables.service
 ReloadPropagatedFrom=nftables.service
@@ -28,14 +33,12 @@ RemainAfterExit=yes
 UMask=0077
 ExecStart=/usr/local/sbin/seawall-helper load-tables
 ExecReload=/usr/local/sbin/seawall-helper load-tables
-# load-tables waits at most 5 minutes for the helper's lock.
+# load-tables waits at most 5 minutes for the lock of the table files.
 TimeoutStartSec=420
-# No PrivateTmp=: it adds an order after local-fs.target, so a slow mount that has nothing to do
-# with Seawall would delay the load. ProtectSystem=strict keeps /tmp read-only for this unit.
+# No PrivateTmp=: it adds an order after local-fs.target, and so after every local mount.
+# ProtectSystem=strict keeps /tmp read-only for this unit. load-tables writes no file.
 NoNewPrivileges=yes
 ProtectSystem=strict
-# The helper opens its lock file for writing. The folder can be missing.
-ReadWritePaths=-/var/lib/seawall-target
 ProtectHome=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes
@@ -54,4 +57,3 @@ CapabilityBoundingSet=CAP_NET_ADMIN
 
 [Install]
 WantedBy=multi-user.target
-Also=seawall-firewall-early.service

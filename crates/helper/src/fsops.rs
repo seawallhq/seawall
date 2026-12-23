@@ -940,6 +940,12 @@ pub fn read_self_cgroup() -> Result<String, FsError> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// The text of `/proc/self/mountinfo`, read through the link `/proc/self`.
+pub fn read_self_mounts() -> Result<String, FsError> {
+    let bytes = std::fs::read("/proc/self/mountinfo")?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// The temporary name of the file `name`, in the same folder: `.<name>.new`.
 pub fn temporary_name(name: &str) -> String {
     format!(".{name}.new")
