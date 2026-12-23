@@ -43,7 +43,7 @@ jobs:
     permissions:
       contents: read
     env:
-      # The rustup pin of integration.yml. Change both together.
+      # The rustup pin of integration.yml, release.yml and advisory-feeds.yml. Change all three together.
       RUSTUP_VERSION: 1.29.4
       RUSTUP_SHA256: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
     steps:

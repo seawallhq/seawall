@@ -91,13 +91,15 @@ The workspace tests name a check without a plant. They do not find a check that 
 
 No pull request waits for a scheduled job. The job never closes its issue. Close it by hand after the fix, so that the next failure opens a new one.
 
+A failure before the conversion, such as a failed build, opens the issue too. The issue then says that the failure is no sign of a changed feed.
+
 To start a job by hand, run this command:
 
 ```sh
 gh workflow run advisory-feeds.yml
 ```
 
-You can also select "Run workflow" on the page of the workflow in the Actions tab. A run on a branch other than `main` writes no issue.
+You can also select "Run workflow" on the page of the workflow in the Actions tab. A run on a branch other than `main` writes no issue, and neither does a run that you cancel.
 
 GitHub turns off the scheduled workflows of a public repository after 60 days without activity in the repository. To turn a workflow on again, run this command:
 
