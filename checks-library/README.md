@@ -1,6 +1,6 @@
 # checks-library
 
-This folder holds the area files of the check library that ship with Seawall, and the provider files of domain assessment. Each area file holds the checks of one area as `[[check]]` entries, with the keys they share in `[defaults]`. A check says which facts to read on a target and which values are a finding. It names the distributions it runs on and, for a reversible check, the fix to apply. The format is in [Check format](../docs/designs/check_library.md#check-format) of the check library design and in [crates/checks/README.md](../crates/checks/README.md). The gateway builds the area files into itself.
+This folder holds the area files of the check library that ship with Seawall. It also holds the outside check files and the provider files of domain assessment. Each area file holds the checks of one area as `[[check]]` entries, with the keys they share in `[defaults]`. A check says which facts to read on a target and which values are a finding. It names the distributions it runs on and, for a reversible check, the fix to apply. The format is in [Check format](../docs/designs/check_library.md#check-format) of the check library design and in [crates/checks/README.md](../crates/checks/README.md). The gateway builds the area files into itself.
 
 A check file that a person approves is separate from the files of this folder. It is always human-only, and the approval holds for its exact bytes. Approved files are not built yet.
 
@@ -277,6 +277,30 @@ No check has a mark yet. "Mapping files" in [check_library_profiles.md](../docs/
 
 [expected/](expected/) holds one file for each distribution: `debian-13.toml`, `debian-12.toml`, `ubuntu-24.04.toml` and `ubuntu-22.04.toml`. Each file gives the expected state of each check on the `default` machine of the range. [range/README.md](../range/README.md), "The default role", lists what such a machine has besides its stock cloud image. The case `default-expected` of the range test, [crates/range-test](../crates/range-test/README.md), compares every check of a range run with it. `seawall-range-test --bless-expected` writes the files from a range run. A pull request can change a state through an image pin, a snapshot or a check. That pull request changes the file too, so its diff shows the changed default.
 
+## Outside check files
+
+[outside/](outside/) holds the second kind of check file. Each file describes a weakness of a domain that is seen from outside a server. It names one observation and the values that are a finding, and gives the guidance text for a person. "Outside checks" in [domain_assessment.md](../docs/designs/domain_assessment.md#outside-checks) gives the format, and [crates/checks](../crates/checks/README.md) builds the files in and loads them. No program reads them yet.
+
+The checks read the mail and DNS settings of a domain from DNS answers:
+
+*   [spf-missing.toml](outside/spf-missing.toml): the domain has no SPF record, or more than one.
+*   [spf-permissive.toml](outside/spf-permissive.toml): the SPF record does not refuse mail from other servers.
+*   [spf-lookup-limit.toml](outside/spf-lookup-limit.toml): the SPF record needs too many DNS lookups, or leads back to itself.
+*   [dmarc-missing.toml](outside/dmarc-missing.toml): the domain has no DMARC record, or more than one.
+*   [dmarc-weak.toml](outside/dmarc-weak.toml): the DMARC policy does not cover all spoofed mail.
+*   [dkim-weak.toml](outside/dkim-weak.toml): a DKIM key is too short.
+*   [mta-sts-missing.toml](outside/mta-sts-missing.toml): the domain has no MTA-STS record.
+*   [caa-missing.toml](outside/caa-missing.toml): the domain has no CAA record.
+*   [spoofing-risk.toml](outside/spoofing-risk.toml): the SPF and DMARC settings together let others send mail as the domain.
+*   [cname-dangling.toml](outside/cname-dangling.toml): a host name points to a name that does not exist.
+
+Two lists hold names for a run to look up:
+
+*   [labels.txt](outside/labels.txt): the host labels to try under a domain.
+*   [dkim-selectors.txt](outside/dkim-selectors.txt): the DKIM selectors to read.
+
+The files of the active checks, which a probe runs, and `ports.toml` are not built yet.
+
 ## Provider files
 
 [providers/](providers/) holds the data that domain assessment builds into its library, [crates/domain](../crates/domain/README.md). With it, the library says whether an address belongs to a third party. "Host classes and the provider list" in [domain_assessment.md](../docs/designs/domain_assessment.md) gives the formats. No program uses the provider list yet. The lookup service uses the root servers. The gateway writes the checksum of `root-hints.txt` into the `intent` line of each daily run.
@@ -314,7 +338,7 @@ What the range plants on each machine is in [range/README.md](../range/README.md
 
 ## Test
 
-`crates/checks/tests/library_tests.rs` loads the area files of this folder and holds the checks of each profile. The files `crates/checks/tests/facts_*.rs` hold each check to its expected states. `crates/checks/tests/plant_tests.rs` evaluates each check on the values of its plant. `crates/checks/tests/mapping_tests.rs` compares the mapping files with the checks. Run them from the repository root:
+`crates/checks/tests/library_tests.rs` loads the area files of this folder and holds the checks of each profile. The files `crates/checks/tests/facts_*.rs` hold each check to its expected states. `crates/checks/tests/plant_tests.rs` evaluates each check on the values of its plant. `crates/checks/tests/mapping_tests.rs` compares the mapping files with the checks. `crates/checks/tests/outside_library_tests.rs` checks the files of `outside/` against the design. Run them from the repository root:
 
 ```sh
 cargo test -p checks --locked

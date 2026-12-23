@@ -12,6 +12,13 @@ A custom profile is a built-in one with some checks added and some removed.
 No program uses custom profiles yet.
 The crate also says whether a stored line counts as accepted for the exit code.
 
+Outside check files are the second kind of check file.
+Each one describes a weakness of a domain that is seen from outside a server.
+`OutsideLibrary` loads them.
+"Outside checks" in [docs/designs/domain_assessment.md](../../docs/designs/domain_assessment.md#outside-checks) gives their format.
+The files are in [checks-library/outside/](../../checks-library/README.md#outside-check-files), with the host labels and the DKIM selectors.
+No program uses them yet.
+
 ## Files
 
 *   [src/lib.rs](src/lib.rs): the class of a check and the re-exports of the library types.
@@ -26,6 +33,10 @@ The crate also says whether a stored line counts as accepted for the exit code.
 *   [src/mapping.rs](src/mapping.rs): the form of a benchmark mapping and its refusals, and `built_in`, which loads the embedded mapping files.
     "Mapping files" of [docs/designs/check_library_profiles.md](../../docs/designs/check_library_profiles.md) defines the form.
     The gateway does not read the mappings yet.
+*   [src/outside.rs](src/outside.rs): the format of an outside check file and its refusals, and the closed list of observations.
+    `OutsideLibrary` holds the built-in files.
+    The module also gives the state of one result and of a check line.
+    The active observations and the port list are not built yet.
 *   [src/tables.rs](src/tables.rs): the lists that `firewall.toml` repeats in its checks, the management ports and the expected listeners.
     Its table `SUPPORTED_RELEASES` has the end of the security support of each Debian and Ubuntu release.
     The tests fail when an area file differs from a list, or when a release of the library has no row.
@@ -52,6 +63,10 @@ The crate also says whether a stored line counts as accepted for the exit code.
     [tests/common/](tests/common/) holds the functions that they share, and the fixed lists of the checks of an area.
     These lists grow with each new check, as "Add a check" of [CONTRIBUTING.md](../../CONTRIBUTING.md) says.
 *   [tests/profile_tests.rs](tests/profile_tests.rs): the checks that custom profiles give, and each reason and limit of their form.
+*   [tests/outside_format_tests.rs](tests/outside_format_tests.rs): each refusal of an outside check file and of a list of names.
+    It also tests the states of a result and of a check line.
+*   [tests/outside_library_tests.rs](tests/outside_library_tests.rs): the built-in outside files against the tables and lists of "Outside checks", and the rules of their guidance texts.
+    A new outside check changes the design and the files together.
 *   [tests/plant_tests.rs](tests/plant_tests.rs): each check of the built-in library on the planted and clean values of `range/plants.toml`, and the refusals of that format.
     A new check needs a plant and no new test, but its id goes into the fixed lists of this file, as "Add a check" of [CONTRIBUTING.md](../../CONTRIBUTING.md) says.
 *   [tests/mapping_tests.rs](tests/mapping_tests.rs): the form of a mapping file, and the rules that compare the mapping files with the library.

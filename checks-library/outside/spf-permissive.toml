@@ -1,0 +1,12 @@
+id = "spf-permissive"
+phase = "passive"
+scope = "domain"
+observe = "spf_all"
+finding = ["pass", "neutral", "no_all"]
+
+[guidance]
+title = "The SPF record does not refuse other senders"
+change = "Replace the SPF record of {domain} with {suggested}. It keeps the senders of the record and ends in -all, so that mail from any other server fails SPF."
+breaks = "Mail from a server or service that the record does not name fails SPF, and a receiver can refuse it. Add every service that sends mail for the domain before you change the end of the record."
+verify = "The next daily passive run reads the SPF record of {domain} again. The finding closes when the record ends in -all or ~all."
+not_checked = "Seawall did not check how the SPF record of {domain} ends: {reason}. The reason no_spf means that there is no SPF record, which the check spf-missing reports. The reason file_proof_only means that the domain is proved by a file. Prove it by DNS to run this check."
