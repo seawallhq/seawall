@@ -1314,6 +1314,7 @@ Crate order, each depending only on those before it: `evidence`.
 *   `deny.toml` (Create): allowed licenses.
 *   `.github/workflows/ci.yml` (Create): runs `scripts/check.sh` (build, unit tests and lint) on pull requests, in the merge queue and on pushes to `main`, on a GitHub-hosted runner, with sccache on the GitHub Actions cache.
     Its jobs `helper-build` and `helper-sums` build the helper on Linux and on macOS and fail when the checksums differ (`scripts/helper-sums.sh`).
+    On a pull request, it also shows the lines of tests and of the product, as information only.
     Range tests run where "Test range" says.
 *   `CLAUDE.md` (Create): points to `AGENTS.md` and `llms.txt`, for tools that read `CLAUDE.md` and not `AGENTS.md`.
     It holds no rule of its own.

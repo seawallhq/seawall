@@ -1,10 +1,12 @@
 # crates/xtask
 
-This crate is the build tool of the workspace. The program `xtask` builds the static helper `seawall-helper` for the two musl targets and runs its tests. It writes `helper/SHA256SUMS`, the SHA-256 sums of the two binaries, or compares the binaries with [helper/SHA256SUMS.release](../../helper/SHA256SUMS.release). Its library tells the build script of [crates/gateway](../gateway/README.md) whether the sums belong to the sources.
+This crate is the build tool of the workspace. The program `xtask` builds the static helper `seawall-helper` for the two musl targets and runs its tests. It writes `helper/SHA256SUMS`, the SHA-256 sums of the two binaries, or compares the binaries with [helper/SHA256SUMS.release](../../helper/SHA256SUMS.release). The library of the crate tells the build script of [crates/gateway](../gateway/README.md) whether the sums belong to the sources.
+
+Two more commands serve the tests of the workspace. `test-run` finds a test that runs twice, and `test-lines` counts the lines of tests and of the product.
 
 "Reproducible builds" in "The Rust helper" of [docs/designs/check_library.md](../../docs/designs/check_library.md) gives the flags.
 
-`scripts/check.sh`, `range/up.sh`, `range/domain/up.sh` and `ci.yml` run `helper-build`, and `release.yml` runs `helper-build --check-release`. `scripts/check-integration.sh` runs `helper-test` for aarch64 before the range starts. [helper/install.md](../../helper/install.md) tells a person to build and check the binaries with `helper-build`.
+`scripts/check.sh`, `range/up.sh`, `range/domain/up.sh` and `ci.yml` run `helper-build`, and `release.yml` runs `helper-build --check-release`. `scripts/check.sh` also starts its test binaries through `test-run`, and `ci.yml` runs `test-lines` on a pull request. `scripts/check-integration.sh` runs `helper-test` for aarch64 before the range starts. [helper/install.md](../../helper/install.md) tells a person to build and check the binaries with `helper-build`.
 
 ## Commands
 
@@ -13,6 +15,13 @@ Run each command from the repository root:
 ```sh
 cargo run --locked -p xtask -- helper-build [--target <triple>] [--check-release]
 cargo run --locked -p xtask -- helper-test --target <triple>
+cargo run --locked -p xtask -- test-lines <base>
+```
+
+Only `scripts/check.sh` calls `test-run`, as the runner of cargo:
+
+```text
+xtask test-run <ledger> <refuse|skip> <test binary> [<argument of the test binary>...]
 ```
 
 `<triple>` is `x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl`. `rust-toolchain.toml` lists both targets, so rustup installs them with the toolchain. When rustup has not added them yet, add them by hand:
@@ -84,13 +93,36 @@ On an `x86_64` Linux host, the packages `qemu-user` and `qemu-user-binfmt` give 
 
 `helper-test` runs on Linux only. On another host, it prints `xtask: helper-test runs on Linux only` and exits 1 before it starts `cargo`.
 
+### test-run
+
+Cargo starts each test binary through `test-run`, which lists the tests of the binary and compares them with the ledger, a file that one run of `scripts/check.sh` creates and deletes. It adds the new tests to the ledger. Then it replaces itself with the test binary, so cargo gets the exit code of the tests.
+
+The ledger has one line for each test: the package, the test binary and the test name, with a tab between them. The name of the binary has no hash, so the builds with and without a feature give the same line. The same test name in another binary or package is another test.
+
+The mode says what happens to a test that the ledger already has:
+
+*   `refuse`: the binary does not start. `test-run` prints `xtask: <package> <binary> <test> runs twice` for each of the first 10 tests, then the number of the others.
+*   `skip`: the binary starts without these tests. It runs every test that the ledger does not have. In this mode, an argument for the test binary is a usage error.
+
+`test-run` refuses a doc test, because cargo gives its program no name to count by. Write a `#[test]` instead.
+
+### test-lines
+
+`test-lines` counts lines at the commit `<base>` and at `HEAD`, and prints a Markdown table with the rows "Tests" and "Product". Blank lines and comments count. Changes that are not committed do not.
+
+*   Tests: the `.rs` files in the folder `tests` of a crate, the files `tests.rs` and `testing.rs` in `src`, each item under `#[cfg(test)]` or `#[cfg(all(test, ...))]`, the crates `range-test` and `range-stubs`, and the `.sh` files of `scripts/tests/` and `range/`.
+*   Product: every other `.rs` line of `crates/`.
+*   Neither: this crate, fixtures, documents and the other scripts.
+
 ### Exit codes
 
 | Code | When |
 | --- | --- |
 | 0 | The command succeeded. |
-| 1 | A `cargo` run failed, an output is missing, a source changed during the build, the running `xtask` was built from other sources, a file cannot be read, written or locked, a `--check-release` line differs, or `helper-test` runs off Linux. |
-| 2 | A usage error: no subcommand, an unknown subcommand or option, a repeated option, a missing or unknown triple, or `helper-test` without `--target`. |
+| 1 | A `cargo` run failed, an output is missing, a source changed during the build, the running `xtask` was built from other sources, a file cannot be read, written or locked, a `--check-release` line differs, or `helper-test` runs off Linux. In `test-run`: a test runs twice, the program is a doc test, or the test list, the ledger or the binary cannot be used. In `test-lines`: `git` failed. |
+| 2 | A usage error: no subcommand, an unknown subcommand or option, a repeated option, a missing or unknown triple, or `helper-test` without `--target`. In `test-run`: a missing argument, an unknown mode, or an argument for the test binary in the mode `skip`. In `test-lines`: no base, or more than one. |
+
+After `test-run` starts the test binary, the exit code is that of the binary.
 
 Each failure prints one `xtask: <reason>` line on standard error, after the output of the `cargo` run. A usage error also prints the usage. The standard output and standard error of the child `cargo` go through to the caller.
 
@@ -172,6 +204,8 @@ Its `rustflags` settings cannot, because Cargo uses `CARGO_ENCODED_RUSTFLAGS` be
 *   [src/lib.rs](src/lib.rs): the library, with the SHA-256 in hex form.
 *   [src/inputs.rs](src/inputs.rs): the inputs of the helper, their digest, and the verdict on `helper/SHA256SUMS`: fresh, missing or old.
 *   [src/main.rs](src/main.rs): the program, and the rustc wrapper of the child `cargo`. The pure parts have unit tests in the same file, and the parts that run `cargo` and rustc stay thin.
+*   [src/test_run.rs](src/test_run.rs): `test-run`.
+*   [src/test_lines.rs](src/test_lines.rs): `test-lines`.
 
 ## Test
 
@@ -180,3 +214,5 @@ Run the tests of this crate from the repository root:
 ```sh
 cargo test -p xtask --locked
 ```
+
+`scripts/tests/test_check_twice.sh` checks that `scripts/check.sh` uses `test-run`.

@@ -14,6 +14,9 @@
 # at a pinned version first, so that CI uses the same versions as a laptop whatever the image ships, and
 # then only calls the script. Every check therefore also runs on a laptop.
 #
+# On a pull request, a last step shows the lines of tests and of the product before and after the change,
+# as a job summary and a notice. It is information only and never fails the job.
+#
 # The job caches Rust compile output in the GitHub Actions cache through sccache (the GHA backend). A run
 # can restore the caches of its own ref and of main, so the job also runs on each push to main: that run
 # writes the cache that every later pull request starts from. A cache miss or a cache failure changes the
@@ -176,8 +179,8 @@ jobs:
 
       # Only a clean PASS counts: a result with -dirty or tool-skips= fails the job, so a tool that failed
       # to install cannot pass as a tool skip.
-      # Only this step uses sccache, so the install steps never call it. SCCACHE_IGNORE_SERVER_IO_ERROR=1
-      # compiles locally when the sccache server cannot start or answer.
+      # Only this step and the next one use sccache, so the install steps never call it.
+      # SCCACHE_IGNORE_SERVER_IO_ERROR=1 compiles locally when the sccache server cannot start or answer.
       - name: Run scripts/check.sh
         env:
           SCCACHE_GHA_ENABLED: "true"
@@ -206,6 +209,23 @@ jobs:
               exit 1
               ;;
           esac
+
+      # Information only. The checkout of a pull request is its merge commit, so HEAD^1 is the base. The
+      # environment is the one of the check step, so cargo builds nothing again.
+      - name: Show the lines of tests and of the product
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          SCCACHE_GHA_ENABLED: "true"
+          RUSTC_WRAPPER: sccache
+          CARGO_INCREMENTAL: "0"
+          SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
+        run: |
+          table="$(cargo run --locked -q -p xtask -- test-lines 'HEAD^1')"
+          printf '%s\n' "$table" >> "$GITHUB_STEP_SUMMARY"
+          notice="$(printf '%s\n' "$table" | awk -F ' *[|] *' 'NR > 2 { printf "%s%s: %s to %s (%s)", sep, $2, $3, $4, $5; sep = ", " }')"
+          echo "::notice title=Lines of tests and of the product::$notice"
 
   # Both systems build on every run: standard runners, macOS among them, are free for a public repository.
   helper-build:
