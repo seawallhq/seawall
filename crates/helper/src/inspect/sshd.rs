@@ -1,21 +1,26 @@
-//! The reads of `ssh_password_login`, `sshd_option` and `sshd_match_keywords`. `sshd_option` runs
-//! `sshd -T`, and `sshd_match_keywords` reads `sshd_config` and its `Include` files.
+//! The reads of `ssh_password_login`, `sshd_option`, `sshd_host_keys` and `sshd_match_keywords`.
+//! `sshd_option` and `sshd_host_keys` run `sshd -T`, and `sshd_match_keywords` reads `sshd_config` and its `Include` files.
 
-use std::path::Path;
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
+use std::path::{Path, PathBuf};
 
 use protocol::parse::{ParseError, sshd};
 use protocol::tables::Program;
 
-use super::{Cannot, Host, run_ok};
+use super::file_meta::lines_of;
+use super::{Cannot, Host, run_ok, run_ok_bytes};
 
 /// The main sshd configuration file.
 const SSHD_CONFIG: &str = "/etc/ssh/sshd_config";
 
 const SSHD_FILE: &str = "an sshd configuration file cannot be read";
 
+const SSHD_T_FAILED: &str = "sshd -T failed";
+
 /// The output of `sshd -T`: the effective configuration of the SSH server.
 fn sshd_t(host: &dyn Host) -> Result<String, Cannot> {
-    run_ok(host, Program::Sshd, &["-T"], "sshd -T failed")
+    run_ok(host, Program::Sshd, &["-T"], SSHD_T_FAILED)
 }
 
 /// The text of the main sshd configuration file.
@@ -49,6 +54,17 @@ pub(super) fn sshd_option(host: &dyn Host, keyword: &str) -> Result<String, Cann
     Ok(sshd::option(&sshd_t(host)?, keyword)?)
 }
 
+/// The metadata of the files of the host keys that `sshd -T` lists. It lists its default keys also
+/// when they do not exist, so a missing file is left out.
+pub(super) fn sshd_host_keys(host: &dyn Host) -> Result<String, Cannot> {
+    let out = run_ok_bytes(host, Program::Sshd, &["-T"], SSHD_T_FAILED)?;
+    let paths: Vec<PathBuf> = sshd::host_keys(&out)?
+        .into_iter()
+        .map(|path| PathBuf::from(OsString::from_vec(path)))
+        .collect();
+    lines_of(host, &paths)
+}
+
 pub(super) fn sshd_match_keywords(host: &dyn Host) -> Result<String, Cannot> {
     Ok(sshd::match_keywords(&sshd_config(host)?, |pattern| {
         sshd_include(host, pattern)
@@ -57,9 +73,8 @@ pub(super) fn sshd_match_keywords(host: &dyn Host) -> Result<String, Cannot> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use protocol::facts::Fact;
+    use rustix::fs::FileType;
 
     use super::*;
     use crate::inspect::testing::*;
@@ -295,6 +310,88 @@ mod tests {
         assert_eq!(
             read(64 * 1024).unwrap_err(),
             "the value has an unexpected form"
+        );
+    }
+
+    const FILE: FileType = FileType::RegularFile;
+
+    #[test]
+    fn sshd_host_keys_reads_the_fixtures() {
+        for machine in MACHINES {
+            let sshd_t = fixture("sshd", &format!("{machine}.sshd-T"));
+            let none = Fake::new().program("sshd -T", 0, &sshd_t);
+            // The server lists its default keys, and none of the files exists.
+            assert_eq!(
+                none.read(Fact::SshdHostKeys, None).unwrap(),
+                "absent",
+                "{machine}"
+            );
+            let one = none
+                .meta("/etc/ssh/ssh_host_ed25519_key", FILE, 0o600, 0)
+                .named(0, "root");
+            assert_eq!(
+                one.read(Fact::SshdHostKeys, None).unwrap(),
+                "/etc/ssh/ssh_host_ed25519_key file 0600 root root",
+                "{machine}"
+            );
+            assert!(one.read.borrow().is_empty(), "{machine}");
+        }
+    }
+
+    #[test]
+    fn sshd_host_keys_prints_each_file_of_the_server() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let fake = Fake::new()
+            .program_bytes(
+                "sshd -T",
+                0,
+                b"port 22\nhostkey /srv/key\nhostkey /k d/\xff\nhostkey //keys/k\n\
+                  hostkey /gone\nhostkey (null)\nhostkey /srv/key\nhostkeyagent none\n",
+            )
+            .meta("/srv/key", FILE, 0o644, 65_534)
+            .meta(OsStr::from_bytes(b"/k d/\xff"), FILE, 0o600, 0)
+            .meta("/keys/k", FileType::Symlink, 0o777, 0)
+            .named(0, "root")
+            .named(65_534, "nobody");
+        // A second read starts again and gives the same value.
+        for _ in 0..2 {
+            assert_eq!(
+                fake.read(Fact::SshdHostKeys, None).unwrap(),
+                "/k\\040d/\\377 file 0600 root root\n\
+                 /keys/k link 0777 root root\n\
+                 /srv/key file 0644 nobody nobody"
+            );
+        }
+        let none = Fake::new().program("sshd -T", 0, "port 22\nhostkey (null)\n");
+        assert_eq!(none.read(Fact::SshdHostKeys, None).unwrap(), "absent");
+    }
+
+    #[test]
+    fn sshd_host_keys_reasons() {
+        let read = |fake: Fake| fake.read(Fact::SshdHostKeys, None).unwrap_err();
+        let good = "port 22\nhostkey /a\nhostkey /b\n";
+        for fake in [
+            Fake::new(),
+            Fake::new().program("sshd -T", 1, good),
+            Fake::new().signal("sshd -T"),
+        ] {
+            assert_eq!(read(fake), "sshd -T failed");
+        }
+        let output = |out: &str| Fake::new().program("sshd -T", 0, out).named(0, "root");
+        assert_eq!(read(output("hostkey /a\n")), "sshd -T printed no port line");
+        assert_eq!(
+            read(output("port 22\nhostkey a\n")),
+            "sshd -T printed a hostkey line with no absolute path"
+        );
+        // One key that cannot be read makes the fact unreadable, never a shorter list.
+        assert_eq!(
+            read(output(good).meta("/a", FILE, 0o600, 0).unreadable("/b")),
+            "lstat failed"
+        );
+        assert_eq!(
+            read(output(good).meta("/a", FILE, 0o600, 7)),
+            "getent failed"
         );
     }
 

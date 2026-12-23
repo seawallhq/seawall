@@ -1,5 +1,5 @@
-//! The arguments of `ssh_password_login`, `sshd_match_keywords` and `sshd_option`, and the parsers of the facts on
-//! recorded outputs and on inline cases.
+//! The arguments of `ssh_password_login`, `sshd_host_keys`, `sshd_match_keywords` and `sshd_option`,
+//! and the parsers of the facts on recorded outputs and on inline cases.
 
 mod common;
 
@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use protocol::facts::Fact;
 use protocol::parse::ParseError;
 use protocol::parse::sshd::{
-    Effective, MAX_INCLUDE_DEPTH, MatchFlags, effective, match_flags, match_keywords, option,
-    password_login,
+    Effective, MAX_INCLUDE_DEPTH, MatchFlags, effective, host_keys, match_flags, match_keywords,
+    option, password_login,
 };
 
 use common::{
@@ -21,7 +21,64 @@ use common::{
 fn arguments() {
     takes_no_argument(Fact::SshPasswordLogin);
     takes_one_argument(Fact::SshdOption, "banner", "Banner");
+    takes_no_argument(Fact::SshdHostKeys);
     takes_no_argument(Fact::SshdMatchKeywords);
+}
+
+#[test]
+fn fixtures_sshd_host_keys() {
+    for machine in MACHINES {
+        let paths = host_keys(fixture("sshd", &format!("{machine}.sshd-T")).as_bytes()).unwrap();
+        let want = ["rsa", "ecdsa", "ed25519"].map(|t| format!("/etc/ssh/ssh_host_{t}_key"));
+        assert_eq!(paths, want.map(String::into_bytes), "{machine}");
+    }
+}
+
+#[test]
+fn sshd_host_keys_lines() {
+    let read = |lines: &[u8]| host_keys(&[b"port 22\n", lines, b"\nusepam yes"].concat());
+    for (lines, want) in [
+        (&b"hostkey /srv/key"[..], &[&b"/srv/key"[..]][..]),
+        // The path is raw: blanks, bytes that are no UTF-8, and quotes.
+        (b"hostkey /k d/key ", &[b"/k d/key "]),
+        (b"hostkey /srv/\xff\"key\"", &[b"/srv/\xff\"key\""]),
+        // A repeat stays, in the order of the output.
+        (
+            b"hostkey /b\nhostkey /a\nhostkey /b",
+            &[b"/b", b"/a", b"/b"],
+        ),
+        // A relative path that sshd resolved in its working directory.
+        (b"hostkey //keys/k", &[b"/keys/k"]),
+        (b"hostkey ///keys//k", &[b"/keys//k"]),
+        (b"hostkey (null)", &[]),
+        (b"hostkey none", &[]),
+        (b"hostkey (null)\nhostkey /a", &[b"/a"]),
+        // Other keywords.
+        (b"hostkeyagent none\nhostkeyalgorithms ssh-ed25519", &[]),
+    ] {
+        let want: Vec<Vec<u8>> = want.iter().map(|path| path.to_vec()).collect();
+        assert_eq!(read(lines), Ok(want), "{}", lines.escape_ascii());
+    }
+    let form = ParseError("sshd -T printed a hostkey line with no absolute path");
+    for lines in [
+        &b"hostkey keys/k"[..],
+        b"hostkey",
+        b"hostkey ",
+        b"hostkey  /a",
+        b"hostkey (null) /a",
+        b"hostkey /a\nhostkey k",
+    ] {
+        assert_eq!(read(lines), Err(form), "{}", lines.escape_ascii());
+    }
+    // An output that was cut before the port, or is of another program.
+    for output in [&b""[..], b"hostkey /a", b"hostkey /a\nports 22"] {
+        assert_eq!(
+            host_keys(output),
+            Err(ParseError("sshd -T printed no port line")),
+            "{}",
+            output.escape_ascii()
+        );
+    }
 }
 
 /// An expand function over a map of patterns to file texts. A pattern not in the map matches no

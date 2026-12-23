@@ -4,10 +4,10 @@
 # without the module, so each check of faillock.conf requires pam-faillock-present and each check
 # of pwquality.conf requires pam-pwquality-present. The advice names the main pwquality.conf,
 # because libpwquality reads it after its drop-ins. An argument on the line of a module beats the
-# file, so a read with module_line compares it too. The helper does not print the arguments
-# dictcheck, enforcing, maxrepeat and maxsequence, so the advice of their checks says that the check
-# does not see them. The values that the range plants are in
-# range/plants.toml.
+# file, so a read with module_line compares it too. The helper prints a number of pam_faillock.so as
+# the module reads it: fail_interval=60s as 60, and unlock_time=never as 0. It does not print the
+# arguments dictcheck, enforcing, maxrepeat and maxsequence, so the advice of their checks says that
+# the check does not see them. The values that the range plants are in range/plants.toml.
 
 [defaults]
 area = "pam"
@@ -88,7 +88,7 @@ read = [
 combine = "all"
 requires = ["pam-faillock-present"]
 fix = { step = "config_set", setting = "faillock unlock_time-900" }
-advice = "A locked account opens again in less than 15 minutes, so an attacker can soon go on guessing. Without a setting, the time is 10 minutes. To fix it, write unlock_time = 900 in /etc/security/faillock.conf. An unlock_time= on a pam_faillock.so line of /etc/pam.d/common-auth beats the file, so remove it there. The check does not see unlock_time=never on that line. The next login uses it. An administrator who mistypes too often then waits 15 minutes, also during an outage, unless another administrator runs faillock --user <name> --reset."
+advice = "A locked account opens again in less than 15 minutes, so an attacker can soon go on guessing. Without a setting, the time is 10 minutes. To fix it, write unlock_time = 900 in /etc/security/faillock.conf. An unlock_time= on a pam_faillock.so line of /etc/pam.d/common-auth beats the file, so remove it there. The next login uses it. An administrator who mistypes too often then waits 15 minutes, also during an outage, unless another administrator runs faillock --user <name> --reset."
 refs = "cis-pending"
 
 [[check]]
@@ -237,7 +237,7 @@ class = "human-only"
 exposure = "privilege-escalation"
 read = [
   { fact = "pam_stack", argument = "common-password", finding_when = { any_line = { 3 = { base_name = "pam_unix.so" }, 4 = [{ word_missing = "yescrypt" }, { word_missing = "sha512" }] } }, unset_is = "clean" },
-  { fact = "pam_stack", argument = "common-password", finding_when = { any_line = { 3 = { base_name = "pam_unix.so" }, 4 = { list_has_any = ["bigcrypt", "blowfish", "gost_yescrypt", "md5", "sha256"] } } }, unset_is = "clean" },
+  { fact = "pam_stack", argument = "common-password", finding_when = { any_line = { 3 = { base_name = "pam_unix.so" }, 4 = { list_has_any = ["bigcrypt", "blowfish", "des", "gost_yescrypt", "md5", "sha256"] } } }, unset_is = "clean" },
   { fact = "pam_stack", argument = "common-password", finding_when = { any_line = { 3 = { base_name = "pam_unix.so" }, 4 = { word_int_above = { remember = -1 } } } }, unset_is = "clean" },
 ]
 advice = "pam_unix.so stores new passwords with a weak or unknown hash, or keeps old passwords itself with remember. To fix it, use yescrypt as the one hash word of the pam_unix.so line in /etc/pam.d/common-password, and remove remember, which pam_pwhistory.so does better. Without a hash word, the module takes ENCRYPT_METHOD of /etc/login.defs, which this check does not read. A password keeps its old hash until it is changed. Keep a root session open and test a password change before you close it. An older system that gets a copy of a yescrypt hash cannot check it."

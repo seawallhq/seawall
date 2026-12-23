@@ -60,12 +60,16 @@ fn the_sudo_checks_on_values() {
             &[
                 "logfile /var/log/sudo.log all",
                 "logfile /x all\nuse_pty - all",
+                "logfile /x all\nlogfile /y user",
             ],
             &[
                 ("none", GLOBAL),
                 ("use_pty - all", GLOBAL),
                 ("!logfile - all", GLOBAL),
                 ("logfile /x user", GLOBAL),
+                ("!logfile - all\nlogfile /x user", GLOBAL),
+                ("!logfile - user\nlogfile /x all", "!logfile"),
+                ("!logfile - command\nlogfile /x all", "!logfile"),
             ],
         ),
         (
@@ -115,12 +119,16 @@ fn the_sudo_checks_on_values() {
         ),
         (
             "sudo-use-pty",
-            &["use_pty - all", "!use_pty - user\nuse_pty - all"],
+            &["use_pty - all", "use_pty - all\nuse_pty - user"],
             &[
                 ("none", GLOBAL),
                 ("env_reset - all", GLOBAL),
                 ("!use_pty - all", GLOBAL),
                 ("use_pty - user", GLOBAL),
+                ("!use_pty - user\nuse_pty - all", "!use_pty"),
+                ("!use_pty - host\nuse_pty - all", "!use_pty"),
+                ("!use_pty - runas\nuse_pty - all", "!use_pty"),
+                ("!use_pty - command\nuse_pty - all", "!use_pty"),
             ],
         ),
         (
@@ -298,6 +306,39 @@ fn the_sudo_checks_give_no_plan() {
             Err(want),
             "{id}"
         );
+    }
+}
+
+/// A setting that is off for two narrower scopes gives two items with one key, each with the fields of
+/// its line. The two reads never give an item for the same line.
+#[test]
+fn a_setting_that_is_off_for_a_narrower_scope_is_an_item() {
+    for (id, on, off) in [
+        ("sudo-use-pty", "use_pty - all", "!use_pty"),
+        ("sudo-logfile", "logfile /x all", "!logfile"),
+    ] {
+        let items = |value: &str| {
+            let e = evaluate(
+                &get(&built_in(), id),
+                Some("debian 13"),
+                &[(sudo_read(id), complete(value))],
+                &[],
+            );
+            assert_eq!(e.state, State::Finding, "{id} {value}");
+            e.items
+        };
+        let (host, user) = (
+            item(off, &[off, "-", "host"]),
+            item(off, &[off, "-", "user"]),
+        );
+        let value = format!("{off} - host\n{off} - user\n{on}");
+        assert_eq!(items(&value), [host.clone(), user.clone()], "{id}");
+        // Off for everyone and for one user: the item of the read, and the item of the line.
+        let value = format!("{off} - all\n{off} - user");
+        let both = items(&value);
+        assert_eq!(both.len(), 2, "{id}");
+        assert_eq!(both[0].key, "sudo_defaults", "{id}");
+        assert_eq!(both[1], user, "{id}");
     }
 }
 

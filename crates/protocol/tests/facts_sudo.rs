@@ -565,6 +565,34 @@ fn sudoers_the_file_of_a_rule() {
     );
 }
 
+/// A byte that is no UTF-8 keeps its own escape, so two rules that differ only in it are two lines.
+#[test]
+fn sudoers_bytes_that_are_no_utf8() {
+    let ff = b"a\xff ALL = ALL\n".to_vec();
+    let fe = b"a\xfe ALL = ALL\n".to_vec();
+    let merged = [ff.as_slice(), b"\n", &fe].concat();
+    let value = sudoers::rules(&merged, &merged, &[]).unwrap();
+    assert_eq!(
+        value,
+        "/etc/sudoers a\\377 - - ALL\n/etc/sudoers a\\376 - - ALL"
+    );
+    assert!(Fact::SudoRules.can_print(&value));
+    // The rule of a drop-in is matched by its bytes.
+    let value = sudoers::rules(&merged, &merged, &[("x".to_string(), fe)]).unwrap();
+    assert_eq!(
+        value,
+        "/etc/sudoers a\\377 - - ALL\n/etc/sudoers.d/x a\\376 - - ALL"
+    );
+    // A free text in Latin-1 does not hide the settings, and a path keeps its byte.
+    let value =
+        sudoers::defaults(b"Defaults passprompt=\"caf\xe9\", use_pty, logfile=/l\xe9").unwrap();
+    assert_eq!(
+        value,
+        "logfile /l\\351 all\npassprompt set all\nuse_pty - all"
+    );
+    assert!(Fact::SudoDefaults.can_print(&value));
+}
+
 /// The rules of `helper/sudoers.d/seawall`, each on a line in the form that `cvtsudoers` prints.
 fn installed_sudoers() -> String {
     let path = concat!(

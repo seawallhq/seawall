@@ -43,12 +43,16 @@ pub const FIX_PLAN_CALLS: u64 = 2 + checks::MAX_TOTAL_READS as u64;
 /// the key of the item and in its fields. JSON writes a double quote as two bytes. So a name of
 /// double quotes that fills the value of `accounts` or `root_path` takes 6 times its size. The same
 /// holds for a service name of backslashes in `active_units`, and a file name of double quotes in
-/// `glob_meta` comes close to it. A line of `groups` can be 6 bytes long, and the names and marks of
+/// `glob_meta` or `sshd_host_keys` comes close to it. A line of `groups` can be 6 bytes long, and the names and marks of
 /// its item in JSON make that 8 times.
 pub fn result_factor(fact: Fact) -> u64 {
     match fact {
         Fact::Groups => 8,
-        Fact::Accounts | Fact::ActiveUnits | Fact::GlobMeta | Fact::RootPath => 6,
+        Fact::Accounts
+        | Fact::ActiveUnits
+        | Fact::GlobMeta
+        | Fact::RootPath
+        | Fact::SshdHostKeys => 6,
         _ => 4,
     }
 }

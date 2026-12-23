@@ -247,7 +247,10 @@ fix = { step = "glob_restrict", glob = "sshd_dropins" }
 advice = "Accounts other than root can read or change a .conf file of /etc/ssh/sshd_config.d, or root does not own it. Its lines count as much as those of sshd_config. To fix it, run chown root:root and chmod 0600 on each file that the finding names. The SSH server reads them as root, so it needs no reload. An older Seawall helper wrote its own 00-seawall.conf with mode 0644: chmod 0600 is safe there too. A symbolic link always has mode 0777: put a file in its place."
 refs = "cis-pending"
 
-# sshd always has a host key, so no match means that its keys are at another path.
+# The reads of glob_meta see each key at a standard path, also one that sshd does not use. sshd always
+# has a host key, so no match means that its keys are at another path. The reads of sshd_host_keys see
+# each key that sshd uses, at any path. Behind a HostKeyAgent, a HostKey line can name a public key
+# that everyone can read. The check cannot tell it from a private key, so it stays a finding.
 [[check]]
 id = "ssh-host-private-keys"
 title = "SSH host private keys are readable by root only"
@@ -255,9 +258,11 @@ exposure = "privilege-escalation"
 read = [
   { fact = "glob_meta", argument = "ssh_host_private_keys", finding_when = { any_line = { 3 = { mode_exceeds = "0600" } } }, unset_is = "finding" },
   { fact = "glob_meta", argument = "ssh_host_private_keys", finding_when = { any_line = { 4 = { owner_not = "root" } } }, unset_is = "finding" },
+  { fact = "sshd_host_keys", finding_when = { any_line = { 3 = { mode_exceeds = "0600" } } }, unset_is = "finding" },
+  { fact = "sshd_host_keys", finding_when = { any_line = { 4 = { owner_not = "root" } } }, unset_is = "finding" },
 ]
 fix = { step = "glob_restrict", glob = "ssh_host_private_keys" }
-advice = "Accounts other than root can read or change a host private key, or root does not own it. Who has the key can pose as this server. Run chown root:root and chmod 0600 on each file that the finding names. A link always has mode 0777 and stays a finding: check the mode of its target before you replace the key. If it names none, no file matches /etc/ssh/ssh_host_*_key: check the files of the HostKey lines by hand. If another account could read a key, make a new one with ssh-keygen and reload ssh. Clients must then accept it, and Seawall refuses the server until host_key in the scope file has it."
+advice = "Other accounts can read or change a host private key, or root does not own it. Who has the key can pose as this server. Run chown root:root and chmod 0600 on each named file. The step glob_restrict reaches only /etc/ssh/ssh_host_*_key: fix another path by hand. A link always has mode 0777: check its target. A public key behind HostKeyAgent is no risk. If no file is named, no key is at the standard paths or on the HostKey lines. If others could read a key, make one with ssh-keygen and reload ssh. Clients must accept it, and Seawall refuses the server until host_key in the scope file has it."
 refs = "cis-pending"
 
 [[check]]

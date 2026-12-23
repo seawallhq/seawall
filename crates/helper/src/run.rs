@@ -1,5 +1,5 @@
-//! Runs the programs of both sides: by absolute path, with the environment cleared except `PATH`
-//! and `LC_ALL`, and no shell (docs/designs/check_library.md, "The Rust helper", "Code rules").
+//! Runs the programs of both sides: by absolute path, in the folder `/`, with the environment cleared
+//! except `PATH` and `LC_ALL`, and no shell (docs/designs/check_library.md, "The Rust helper", "Code rules").
 //! Standard error goes to `/dev/null`, except in [`run_with_stderr`], which the read of the ruleset
 //! uses to say why `nft` failed. [`run`] captures standard output, as the shell's `$(...)` does. The
 //! write modes send the standard output of every other program to `/dev/null`, as the shell's
@@ -19,12 +19,24 @@ pub const PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
 pub struct Output {
     /// The exit code, or `None` when a signal ended the program.
     pub code: Option<i32>,
-    /// Standard output as text, with trailing newlines cut, as the shell's `$(...)` cuts them.
-    /// Each invalid UTF-8 byte is U+FFFD.
-    pub stdout: String,
+    /// The bytes of standard output, with trailing newlines cut, as the shell's `$(...)` cuts them.
+    pub stdout: Vec<u8>,
 }
 
 impl Output {
+    /// The output of a program that ended with `code` and printed `stdout`.
+    pub fn new(code: Option<i32>, mut stdout: Vec<u8>) -> Self {
+        while stdout.last() == Some(&b'\n') {
+            stdout.pop();
+        }
+        Self { code, stdout }
+    }
+
+    /// Standard output as text: each invalid UTF-8 byte is U+FFFD.
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.stdout).into_owned()
+    }
+
     /// Whether the program exited 0.
     pub fn success(&self) -> bool {
         self.code == Some(0)
@@ -53,10 +65,7 @@ pub fn run(program: Program, args: &[&str]) -> Result<Output, RunError> {
         .stdout(Stdio::piped())
         .output()
         .map_err(RunError)?;
-    Ok(Output {
-        code: output.status.code(),
-        stdout: text(&output.stdout),
-    })
+    Ok(Output::new(output.status.code(), output.stdout))
 }
 
 /// [`run`], with the bytes of standard error beside the output. Both are read at once, so a
@@ -69,10 +78,7 @@ pub fn run_with_stderr(program: Program, args: &[&str]) -> Result<(Output, Vec<u
         .output()
         .map_err(RunError)?;
     Ok((
-        Output {
-            code: output.status.code(),
-            stdout: text(&output.stdout),
-        },
+        Output::new(output.status.code(), output.stdout),
         output.stderr,
     ))
 }
@@ -114,31 +120,31 @@ pub fn run_with_input(
     Ok(status.code())
 }
 
-/// The command of `program`: its absolute path, `args` and the cleared environment.
+/// The command of `program`: its absolute path, `args`, the cleared environment and the working
+/// directory `/`. systemd starts the services there, so `sshd -T` resolves a relative path as the SSH
+/// service does, and not in the folder of the account that called the helper.
 fn command(program: Program, args: &[&str]) -> Command {
     let mut command = Command::new(program.path());
     command
         .args(args)
+        .current_dir("/")
         .env_clear()
         .env("PATH", PATH)
         .env("LC_ALL", "C");
     command
 }
 
-/// The text of a program's output: invalid UTF-8 bytes become U+FFFD, and trailing newlines are
-/// cut.
-pub fn text(bytes: &[u8]) -> String {
-    let mut s = String::from_utf8_lossy(bytes).into_owned();
-    s.truncate(s.trim_end_matches('\n').len());
-    s
-}
-
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
     #[test]
-    fn text_cuts_trailing_newlines_and_replaces_invalid_bytes() {
+    fn the_output_keeps_its_bytes_without_trailing_newlines() {
+        let output = |bytes: &[u8]| Output::new(Some(0), bytes.to_vec());
+        assert_eq!(output(b"x\xff\n\xfe\n\n").stdout, b"x\xff\n\xfe");
+        let text = |bytes: &[u8]| output(bytes).text();
         assert_eq!(text(b"a\nb\n\n"), "a\nb");
         assert_eq!(text(b""), "");
         assert_eq!(text(b"\n"), "");
@@ -146,16 +152,22 @@ mod tests {
         assert_eq!(text(b"a\r\n"), "a\r");
     }
 
+    #[test]
+    fn a_program_runs_in_the_root_folder() {
+        let command = command(Program::Getent, &["passwd"]);
+        assert_eq!(command.get_current_dir(), Some(Path::new("/")));
+    }
+
     /// `getent` is in `libc-bin`, on every Debian and Ubuntu system.
     #[test]
     fn run_gives_the_exit_code_and_the_output() {
         let root = run(Program::Getent, &["passwd", "root"]).unwrap();
         assert!(root.success());
-        assert!(root.stdout.starts_with("root:"), "{root:?}");
-        assert!(!root.stdout.ends_with('\n'));
+        assert!(root.stdout.starts_with(b"root:"), "{root:?}");
+        assert!(!root.stdout.ends_with(b"\n"));
         let absent = run(Program::Getent, &["passwd", "seawall-no-such-account"]).unwrap();
         assert_eq!(absent.code, Some(2));
-        assert_eq!(absent.stdout, "");
+        assert_eq!(absent.stdout, b"");
     }
 
     /// `dpkg-query` writes one line for each name that it does not know. Together they are more than
@@ -167,7 +179,7 @@ mod tests {
         args.extend(names.iter().map(String::as_str));
         let (out, stderr) = run_with_stderr(Program::DpkgQuery, &args).unwrap();
         assert_eq!(out.code, Some(1));
-        assert!(out.stdout.starts_with("libc-bin"), "{out:?}");
+        assert!(out.stdout.starts_with(b"libc-bin"), "{out:?}");
         assert!(stderr.len() > 1 << 16, "{} bytes", stderr.len());
         let lines = String::from_utf8(stderr).unwrap();
         let first = lines.lines().next().unwrap();
@@ -175,7 +187,7 @@ mod tests {
         assert_eq!(lines.lines().count(), names.len());
 
         let (out, stderr) = run_with_stderr(Program::Getent, &["passwd", "root"]).unwrap();
-        assert!(out.success() && out.stdout.starts_with("root:"), "{out:?}");
+        assert!(out.success() && out.stdout.starts_with(b"root:"), "{out:?}");
         assert_eq!(stderr, b"");
     }
 

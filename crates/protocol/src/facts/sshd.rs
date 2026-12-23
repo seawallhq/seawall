@@ -1,5 +1,7 @@
-//! The settings of the SSH server: `ssh_password_login`, `sshd_match_keywords` and `sshd_option`.
+//! The SSH server: its settings, `ssh_password_login`, `sshd_match_keywords` and `sshd_option`, and
+//! the files of its host keys, `sshd_host_keys`.
 
+use super::file_meta::PATHS_META;
 use super::{ArgForm, Arguments, Compares, FactRecord, FieldForm, MAX_OUTPUT, ValueForm};
 use crate::args::valid_sshd_keyword;
 
@@ -9,6 +11,16 @@ pub(super) const SSH_PASSWORD_LOGIN: FactRecord = FactRecord {
     implemented: true,
     arguments: Arguments::NONE,
     value: ValueForm::one_line(|value| matches!(value, "enabled" | "disabled")),
+    max_output: MAX_OUTPUT,
+};
+
+/// `sshd_host_keys`: `absent`, or lines `<path> <type> <mode> <owner> <group>` as `glob_meta` prints
+/// them, one for each host key that the server uses.
+pub(super) const SSHD_HOST_KEYS: FactRecord = FactRecord {
+    name: "sshd_host_keys",
+    implemented: true,
+    arguments: Arguments::NONE,
+    value: PATHS_META,
     max_output: MAX_OUTPUT,
 };
 
@@ -75,6 +87,17 @@ mod tests {
             },
         );
         shape(
+            Fact::SshdHostKeys,
+            Shape {
+                max_output: 65_536,
+                unset_words: UNSET,
+                multi_line: true,
+                fields: 5,
+                arguments: 0,
+                unknown_id: None,
+            },
+        );
+        shape(
             Fact::SshdMatchKeywords,
             Shape {
                 max_output: 65_536,
@@ -105,6 +128,24 @@ mod tests {
             Fact::SshPasswordLogin,
             &["enabled", "disabled"],
             &["", "Enabled", "yes", "enabled\n"],
+        );
+        prints(
+            Fact::SshdHostKeys,
+            &[
+                "absent",
+                "/etc/ssh/ssh_host_ed25519_key file 0600 root root",
+                "/k\\040d/key file 0644 nobody 1000\n/srv/key link 0777 root root",
+            ],
+            &[
+                "",
+                "none",
+                "/srv/key",
+                "srv/key file 0600 root root",
+                "/srv/k file 0600 root root\n/etc/k file 0600 root root",
+                "/srv/k file 0600 root root\n/srv/k file 0600 root root",
+                "/srv/k d file 0600 root root",
+                "/srv/key file 600 root root",
+            ],
         );
         prints(
             Fact::SshdMatchKeywords,
@@ -144,6 +185,18 @@ mod tests {
                 "a\rb",
                 "a\u{1b}[0m",
                 "a\0",
+            ],
+        );
+        has_fields(
+            Fact::SshdHostKeys,
+            &[
+                (1, "/srv/key", true),
+                (1, "srv/key", false),
+                (2, "link", true),
+                (3, "0600", true),
+                (4, "root", true),
+                (5, "root", true),
+                (6, "root", false),
             ],
         );
         has_fields(

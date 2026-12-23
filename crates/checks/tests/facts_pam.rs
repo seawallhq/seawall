@@ -333,7 +333,14 @@ fn the_pam_checks_on_stacks() {
         assert_eq!(state(id, service, &by_path), *want, "{id} {by_path}");
     }
     // The module keeps the last hash word, so a weak one beside a strong one is a finding.
-    for weak in ["bigcrypt", "blowfish", "gost_yescrypt", "md5", "sha256"] {
+    for weak in [
+        "bigcrypt",
+        "blowfish",
+        "des",
+        "gost_yescrypt",
+        "md5",
+        "sha256",
+    ] {
         for words in [format!("yescrypt,{weak}"), format!("{weak},sha512")] {
             let rule = format!("password required pam_unix.so obscure,{words}");
             assert_eq!(
@@ -342,6 +349,23 @@ fn the_pam_checks_on_stacks() {
                 "{rule}"
             );
         }
+    }
+    // The words as they stand in the file, through the parser of the helper.
+    for (words, want) in [
+        ("yescrypt", &clean),
+        ("obscure yescryptX", &clean),
+        ("yescrypt des", &finding),
+        ("yescrypt desX", &finding),
+        ("yescrypt md5_x", &finding),
+        ("des yescrypt", &finding),
+    ] {
+        let text = format!("password required pam_unix.so {words}");
+        let stack = protocol::parse::pam::stack("s", |_, _| Ok(Some(text.clone()))).unwrap();
+        assert_eq!(
+            state("pam-unix-strong-hash", password, &stack),
+            *want,
+            "{words}"
+        );
     }
     let history = |arguments: &str| {
         let rule = format!("password requisite pam_pwhistory.so {arguments}");

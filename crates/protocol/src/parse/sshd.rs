@@ -1,7 +1,8 @@
 //! The facts of the SSH server, from the output of `sshd -T` and the text of
 //! `/etc/ssh/sshd_config` with the files its `Include` lines reach: `ssh_password_login`, as
 //! `fact_ssh_password_login`, `ssh_scan` and `ssh_include` of the shell helper read it,
-//! `sshd_option` ([`option`]) and `sshd_match_keywords` ([`match_keywords`]).
+//! `sshd_option` ([`option`]) and `sshd_match_keywords` ([`match_keywords`]). For `sshd_host_keys`,
+//! [`host_keys`] gives the paths.
 //!
 //! The helper runs `sshd -T` and reads the files. It calls [`match_flags`] only when the global
 //! `passwordauthentication` is `no`, as the shell does.
@@ -43,6 +44,8 @@ const NO_DUMP: ParseError = ParseError("sshd -T printed no port line");
 const OPTION_FORM: ParseError = ParseError("sshd -T printed a line of the keyword with no value");
 const OPTION_UNSET: ParseError =
     ParseError("the value of the keyword is a word that reads as not set");
+const HOST_KEY_FORM: ParseError =
+    ParseError("sshd -T printed a hostkey line with no absolute path");
 const LINE_FORM: ParseError = ParseError("an sshd configuration line has an unexpected form");
 const INCLUDE_IN_MATCH: ParseError = ParseError("an Include line inside a Match block");
 const TOO_DEEP: ParseError = ParseError("Include lines nest too deep");
@@ -146,6 +149,39 @@ pub fn option(sshd_t: &str, keyword: &str) -> Result<String, ParseError> {
         return Err(OPTION_UNSET);
     }
     Ok(values.join("\n"))
+}
+
+/// The paths of the `hostkey` lines of `sshd -T`, as bytes, in the order of the output and with its
+/// repeats. sshd prints a path with no quotes and no escapes, so all that follows the blank is the
+/// path. It lists its default keys also when their files do not exist.
+///
+/// sshd puts its working directory and a `/` before a relative path, so in `/` the path `keys/k`
+/// prints as `//keys/k`: a run of `/` at the start is one `/` here. `HostKey none` prints as
+/// `(null)`, and names no file.
+///
+/// Refused: an output with no `port` line, which is no output of `sshd -T`, and any other value that
+/// does not start with `/`.
+pub fn host_keys(sshd_t: &[u8]) -> Result<Vec<Vec<u8>>, ParseError> {
+    let mut dump = false;
+    let mut paths = Vec::new();
+    for line in sshd_t.split(|&byte| byte == b'\n') {
+        dump |= line.starts_with(b"port ");
+        let value = match line.strip_prefix(b"hostkey") {
+            Some([b' ', value @ ..]) => value,
+            Some([]) => return Err(HOST_KEY_FORM),
+            // Another keyword, such as `hostkeyagent`.
+            _ => continue,
+        };
+        if matches!(value, b"(null)" | b"none") {
+            continue;
+        }
+        let slashes = value.iter().take_while(|&&byte| byte == b'/').count();
+        if slashes == 0 {
+            return Err(HOST_KEY_FORM);
+        }
+        paths.push(value[slashes - 1..].to_vec());
+    }
+    if dump { Ok(paths) } else { Err(NO_DUMP) }
 }
 
 /// Removes one pair of double quotes around the whole value.

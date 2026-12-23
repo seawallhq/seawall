@@ -321,6 +321,7 @@ pub fn run_on<T: AsRef<str>>(
         Fact::ShellSettings => login_files::shell_settings(host),
         Fact::Shells => login_files::shells(host),
         Fact::SshPasswordLogin => sshd::ssh_password_login(host),
+        Fact::SshdHostKeys => sshd::sshd_host_keys(host),
         Fact::SshdMatchKeywords => sshd::sshd_match_keywords(host),
         Fact::SshdOption => sshd::sshd_option(host, arg),
         Fact::SudoDefaults => sudo::sudo_defaults(host),
@@ -388,22 +389,42 @@ fn not_implemented() -> Cannot {
 }
 
 /// Runs a program and keeps its output when it exited 0, else gives `reason`.
+fn run_ok_output(
+    host: &dyn Host,
+    program: Program,
+    args: &[&str],
+    reason: &str,
+) -> Result<Output, Cannot> {
+    match host.run(program, args) {
+        Ok(out) if out.success() => Ok(out),
+        _ => Err(Cannot::new(reason)),
+    }
+}
+
+/// The text of [`run_ok_output`].
 fn run_ok(
     host: &dyn Host,
     program: Program,
     args: &[&str],
     reason: &str,
 ) -> Result<String, Cannot> {
-    match host.run(program, args) {
-        Ok(out) if out.success() => Ok(out.stdout),
-        _ => Err(Cannot::new(reason)),
-    }
+    Ok(run_ok_output(host, program, args, reason)?.text())
+}
+
+/// The bytes of [`run_ok_output`], for an output that can hold bytes that are no UTF-8.
+fn run_ok_bytes(
+    host: &dyn Host,
+    program: Program,
+    args: &[&str],
+    reason: &str,
+) -> Result<Vec<u8>, Cannot> {
+    Ok(run_ok_output(host, program, args, reason)?.stdout)
 }
 
 /// The exit code of a program that started and exited, else `None`.
 fn exit_code(host: &dyn Host, program: Program, args: &[&str]) -> (Option<i32>, String) {
     match host.run(program, args) {
-        Ok(out) => (out.code, out.stdout),
+        Ok(out) => (out.code, out.text()),
         Err(_) => (None, String::new()),
     }
 }
@@ -441,12 +462,13 @@ fn ruleset(host: &dyn Host) -> Result<String, Cannot> {
         };
         // Another program is only a guess, so a reason that `nft` gave stands alone.
         let named = out.code.is_some_and(|code| code != 0) && !error_line(&stderr).is_empty();
+        let listing = out.text();
         let last = if !out.success() {
             program_failure(out.code, &stderr)
-        } else if lists_a_table_twice(&out.stdout) {
+        } else if lists_a_table_twice(&listing) {
             "a table is listed twice".to_string()
         } else {
-            return Ok(out.stdout);
+            return Ok(listing);
         };
         if tries == RULESET_TRIES || next > left.get() {
             let tries = match (tries, named) {

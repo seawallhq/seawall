@@ -1,8 +1,9 @@
-//! The reads of `file_meta` and `glob_meta`: the `lstat` of the paths behind a table id.
+//! The reads of `file_meta` and `glob_meta`: the `lstat` of the paths behind a table id. The lines of
+//! `sshd_host_keys` come from [`lines_of`] too.
 
 use std::collections::BTreeMap;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use protocol::facts::escape;
 use protocol::tables::{Program, path_of, patterns_of};
@@ -83,22 +84,30 @@ pub(super) fn file_meta(host: &dyn Host, id: &str) -> Result<String, Cannot> {
 pub(super) fn glob_meta(host: &dyn Host, id: &str) -> Result<String, Cannot> {
     // parse_args checked the id, so this does not fail.
     let patterns = patterns_of(id).ok_or_else(|| Cannot::new("the glob id is not valid"))?;
+    let mut paths = Vec::new();
+    for pattern in patterns {
+        let matches = host
+            .glob_existing(pattern)
+            .map_err(|_| Cannot::new("a folder or file of the pattern cannot be read"))?;
+        paths.extend(matches);
+    }
+    // A file that went away after its folder was listed is left out.
+    lines_of(host, &paths)
+}
+
+/// One line `<path> <type> <mode> <owner> <group>` for each path that exists, sorted, or `absent`
+/// when none does.
+pub(super) fn lines_of(host: &dyn Host, paths: &[PathBuf]) -> Result<String, Cannot> {
     let mut names = Names::new(host);
     // By the printed path, so the lines are sorted and no path comes twice.
     let mut files = BTreeMap::new();
-    for pattern in patterns {
-        let paths = host
-            .glob_existing(pattern)
-            .map_err(|_| Cannot::new("a folder or file of the pattern cannot be read"))?;
-        for path in paths {
-            match host.lstat(&path) {
-                Ok(Some(meta)) => {
-                    files.insert(escape(path.as_os_str().as_bytes()), names.fields(meta)?);
-                }
-                // The file went away after its folder was listed.
-                Ok(None) => {}
-                Err(_) => return Err(Cannot::new(LSTAT_FAILED)),
+    for path in paths {
+        match host.lstat(path) {
+            Ok(Some(meta)) => {
+                files.insert(escape(path.as_os_str().as_bytes()), names.fields(meta)?);
             }
+            Ok(None) => {}
+            Err(_) => return Err(Cannot::new(LSTAT_FAILED)),
         }
     }
     if files.is_empty() {
@@ -113,7 +122,6 @@ pub(super) fn glob_meta(host: &dyn Host, id: &str) -> Result<String, Cannot> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
     use std::time::Duration;
 
     use protocol::facts::{FILE_TYPES, Fact};
@@ -217,7 +225,7 @@ mod tests {
             }
             fake
         };
-        let code = |code: i32, out: &str| Some(Exit::Code(code, out.to_string()));
+        let code = |code: i32, out: &str| Some(Exit::Code(code, out.as_bytes().to_vec()));
         let failed = "getent failed";
         let line = "getent printed an unexpected line";
         let cases = [

@@ -5,6 +5,9 @@
 //! does not name the file of a rule, so [`rules`] also reads the output for each drop-in alone and
 //! matches the texts of the rules.
 //!
+//! The output is bytes, because a sudoers file can hold bytes that are no UTF-8. Such a byte prints as
+//! its own escape, so two rules that differ only in it stay two lines.
+//!
 //! A form that the parser does not know is a [`ParseError`], never a skipped line: a rule that the
 //! helper cannot read must not look like a rule that is not there.
 
@@ -77,10 +80,10 @@ const RUN_AS_EXTRA: &[u8] = b",():";
 /// The value of `sudo_defaults` from the plain output for `/etc/sudoers`: `none`, or one line
 /// `<name> <value> <scope>` per setting, sorted. For the scope `all` the last entry of a name wins,
 /// as in sudo.
-pub fn defaults(plain: &str) -> Result<String, ParseError> {
+pub fn defaults(plain: impl AsRef<[u8]>) -> Result<String, ParseError> {
     let mut global = BTreeMap::new();
     let mut lines = BTreeSet::new();
-    for statement in statements(plain, false)? {
+    for statement in statements(plain.as_ref(), false)? {
         let Statement::Defaults { scope, settings } = statement else {
             continue;
         };
@@ -107,28 +110,31 @@ pub fn defaults(plain: &str) -> Result<String, ParseError> {
 /// `/etc/sudoers`. The output of a drop-in also holds the rules of the files that it includes, so
 /// they get the name of the drop-in. A rule of Seawall's own drop-in is left out only when its text
 /// is one of the [`OWN_RULES`]. Of identical lines only the last stays, because the last match wins.
-pub fn rules(
-    plain: &str,
-    expanded: &str,
-    drop_ins: &[(String, String)],
-) -> Result<String, ParseError> {
-    let plain = statements(plain, false)?;
-    let expanded = statements(expanded, true)?;
+pub fn rules<T>(
+    plain: &T,
+    expanded: &T,
+    drop_ins: &[(String, T::Owned)],
+) -> Result<String, ParseError>
+where
+    T: AsRef<[u8]> + ToOwned<Owned: AsRef<[u8]>> + ?Sized,
+{
+    let plain = statements(plain.as_ref(), false)?;
+    let expanded = statements(expanded.as_ref(), true)?;
     let total = (plain.len(), expanded.len());
     let (plain, expanded) = (rules_of(plain), rules_of(expanded));
     // The total too, so that a rule that looks like a `Defaults` line cannot hide another one.
     if total.0 != total.1 || plain.len() != expanded.len() {
         return Err(COUNT);
     }
-    let mut unclaimed: HashMap<&str, VecDeque<usize>> = HashMap::new();
+    let mut unclaimed: HashMap<&[u8], VecDeque<usize>> = HashMap::new();
     for (i, rule) in plain.iter().enumerate() {
         unclaimed.entry(&rule.text).or_default().push_back(i);
     }
     let mut files: Vec<Option<&str>> = vec![None; plain.len()];
     for (name, output) in drop_ins {
-        for rule in rules_of(statements(output, false)?) {
+        for rule in rules_of(statements(output.as_ref(), false)?) {
             if let Some(i) = unclaimed
-                .get_mut(rule.text.as_str())
+                .get_mut(rule.text.as_slice())
                 .and_then(VecDeque::pop_front)
             {
                 files[i] = Some(name);
@@ -142,7 +148,7 @@ pub fn rules(
         .zip(files)
     {
         let file = match file {
-            Some(OWN_DROP_IN) if OWN_RULES.contains(&text.as_str()) => continue,
+            Some(OWN_DROP_IN) if OWN_RULES.iter().any(|own| own.as_bytes() == text) => continue,
             Some(name) => format!("{DROP_IN_DIR}{}", escape(name.as_bytes())),
             None => MAIN_FILE.to_string(),
         };
@@ -280,7 +286,7 @@ struct Setting {
 
 struct Rule {
     /// The rule as `cvtsudoers` prints it, unfolded.
-    text: String,
+    text: Vec<u8>,
     /// Fields 2 to 5 of each of its commands.
     commands: Vec<String>,
 }
@@ -299,18 +305,18 @@ fn rules_of(statements: Vec<Statement>) -> Vec<Rule> {
 /// definition, so a line that looks like one is the rule of a user with that name. Its `Defaults`
 /// lines are not read further, because the commands of a `Defaults!` line can have arguments there,
 /// with nothing between them and the settings. The plain output has the same lines.
-fn statements(output: &str, expanded: bool) -> Result<Vec<Statement>, ParseError> {
+fn statements(output: &[u8], expanded: bool) -> Result<Vec<Statement>, ParseError> {
     let mut statements = Vec::new();
     for line in unfold(output) {
         if line.is_empty() || (!expanded && is_alias_definition(&line)) {
             continue;
         }
-        let scope = line.strip_prefix("Defaults").and_then(|rest| {
-            let first = rest.bytes().next()?;
-            SCOPES.iter().find(|(_, c)| *c == first)
+        let scope = line.strip_prefix(b"Defaults").and_then(|rest| {
+            let first = rest.first()?;
+            SCOPES.iter().find(|(_, c)| c == first)
         });
         let mut cursor = Cursor {
-            bytes: line.as_bytes(),
+            bytes: &line,
             at: 0,
         };
         statements.push(match scope {
@@ -337,28 +343,29 @@ fn statements(output: &str, expanded: bool) -> Result<Vec<Statement>, ParseError
     Ok(statements)
 }
 
-fn is_alias_definition(line: &str) -> bool {
-    ALIASES
-        .iter()
-        .find_map(|kind| line.strip_prefix(kind))
-        .and_then(|rest| rest.split_once(" = "))
-        .is_some_and(|(name, _)| valid_alias(name))
+fn is_alias_definition(line: &[u8]) -> bool {
+    let name = ALIASES.iter().find_map(|kind| {
+        let rest = line.strip_prefix(kind.as_bytes())?;
+        let end = rest.windows(3).position(|text| text == b" = ")?;
+        std::str::from_utf8(&rest[..end]).ok()
+    });
+    name.is_some_and(valid_alias)
 }
 
 /// The lines of the output, each folded line joined. `cvtsudoers` folds a long line at a blank,
 /// also inside quotes: a backslash, a line feed and four blanks. A value can end in a backslash at
 /// the end of a line, so the four blanks of the next line decide.
-fn unfold(output: &str) -> Vec<String> {
-    let mut lines: Vec<String> = Vec::new();
-    for line in output.split('\n') {
-        if let (Some(rest), Some(last)) = (line.strip_prefix("    "), lines.last_mut())
-            && last.ends_with('\\')
+fn unfold(output: &[u8]) -> Vec<Vec<u8>> {
+    let mut lines: Vec<Vec<u8>> = Vec::new();
+    for line in output.split(|&byte| byte == b'\n') {
+        if let (Some(rest), Some(last)) = (line.strip_prefix(b"    "), lines.last_mut())
+            && last.ends_with(b"\\")
         {
             last.pop();
-            last.push(' ');
-            last.push_str(rest);
+            last.push(b' ');
+            last.extend_from_slice(rest);
         } else {
-            lines.push(line.to_string());
+            lines.push(line.to_vec());
         }
     }
     lines

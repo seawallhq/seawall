@@ -357,6 +357,75 @@ fn pam_arguments_that_are_printed() {
     assert_eq!(arguments("pam_unix2.so", "nullok_secure"), "<blanked>");
 }
 
+/// `pam_unix.so` compares only the start of a hash word, so each prints as the module reads it.
+#[test]
+fn pam_unix_hash_words_print_as_the_module_reads_them() {
+    for word in [
+        "md5",
+        "bigcrypt",
+        "sha256",
+        "sha512",
+        "blowfish",
+        "des",
+        "gost_yescrypt",
+        "yescrypt",
+    ] {
+        for given in [word.to_string(), format!("{word}X"), format!("{word}=1")] {
+            assert_eq!(arguments("pam_unix.so", &given), word, "{given}");
+        }
+        // Another module does not know the longer word.
+        assert_eq!(arguments("m.so", &format!("{word}_x")), "<blanked>");
+        assert_eq!(arguments("pam_unix.so", &format!("x{word}")), "<blanked>");
+    }
+    for (given, want) in [
+        ("yescrypt des", "yescrypt,des"),
+        ("obscure desX", "obscure,des"),
+        ("md5_x", "md5"),
+        ("DES", "<blanked>"),
+        ("de", "<blanked>"),
+    ] {
+        assert_eq!(arguments("/lib/security/pam_unix.so", given), want);
+    }
+}
+
+/// A number of `pam_faillock.so` prints as the module reads it, whatever follows it.
+#[test]
+fn pam_faillock_numbers_print_as_the_module_reads_them() {
+    for (given, want) in [
+        ("fail_interval=60s", "fail_interval=60"),
+        ("fail_interval=+60", "fail_interval=60"),
+        ("[fail_interval= 60]", "fail_interval=60"),
+        ("[fail_interval=\t\u{b}\u{c}\r60 s]", "fail_interval=60"),
+        ("fail_interval=-1s", "fail_interval=-1"),
+        ("fail_interval=0x10", "fail_interval=0"),
+        ("unlock_time=never", "unlock_time=0"),
+        ("unlock_time=2592000s", "unlock_time=2592000"),
+        ("deny=5", "deny=5"),
+        ("deny=05", "deny=05"),
+        ("deny=-1x", "deny=-1"),
+        ("deny=70000x", "deny=70000"),
+        ("[deny= 100]", "deny=100"),
+        // No number: the module keeps the earlier value.
+        ("deny=abc", "<blanked>"),
+        ("deny=", "<blanked>"),
+        ("deny=-", "<blanked>"),
+        ("deny=+-5", "<blanked>"),
+        ("[deny=- 5]", "<blanked>"),
+        ("deny=never", "<blanked>"),
+        ("unlock_time=never1", "<blanked>"),
+        ("[unlock_time= never]", "<blanked>"),
+        ("fail_interval=never", "<blanked>"),
+        ("unlock_time", "<blanked>"),
+    ] {
+        for module in ["pam_faillock.so", "/lib/security/pam_faillock.so"] {
+            assert_eq!(arguments(module, given), want, "{given}");
+        }
+    }
+    // The numbers of another module keep their one form.
+    assert_eq!(arguments("pam_wheel.so", "deny=5x"), "<blanked>");
+    assert_eq!(arguments("pam_faillock.so", "minlen=5x"), "<blanked>");
+}
+
 /// The options that the catalogue's rows on `pam_stack` name are printed, so that a check can find
 /// them. `groups` is the other fact that one of these rows reads.
 #[test]

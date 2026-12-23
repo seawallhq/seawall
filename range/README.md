@@ -430,7 +430,7 @@ The checks of the SSH files and of the SSH client have these plants:
 | --- | --- | --- | --- |
 | `ssh-config-perms` | `/etc/ssh/sshd_config` with mode 0666 | `file_meta sshd_config`: `file 0666 root root` | Mode 0600 |
 | `ssh-dropin-perms` | `/etc/ssh/sshd_config.d/11-seawall-range-perms.conf`, a comment only, with mode 0666 | A line of `glob_meta sshd_dropins`: that path with `file 0666 root root` | Every drop-in has mode 0600, also `60-cloudimg-settings.conf` of the Ubuntu images |
-| `ssh-host-private-keys` | `/etc/ssh/ssh_host_seawall_range_key`, a comment and no key, with mode 0644 | A line of `glob_meta ssh_host_private_keys`: that path with `file 0644 root root` | The same file with mode 0600 |
+| `ssh-host-private-keys` | `/etc/ssh/ssh_host_seawall_range_key`, a comment and no key, with mode 0644 | A line of `glob_meta ssh_host_private_keys`: that path with `file 0644 root root`. `sshd_host_keys` gives `/etc/ssh/ssh_host_ed25519_key file 0600 root root` on both machines, because no `HostKey` line names the planted file | The same file with mode 0600 |
 | `ssh-host-public-keys` | `/etc/ssh/ssh_host_ed25519_key.pub` with mode 0666 | `glob_meta ssh_host_public_keys`: that path with `file 0666 root root` | Mode 0644 |
 | `ssh-client-ciphers-fips` | `/etc/ssh/ssh_config.d/10-seawall-range-ciphers.conf`, a comment only | `config_value ssh_client Ciphers`: `unset` | The same file with the FIPS list: that list |
 | `ssh-client-macs-fips` | `/etc/ssh/ssh_config.d/10-seawall-range-macs.conf`, a comment only | `config_value ssh_client MACs`: `unset` | The same file with the FIPS list: that list |

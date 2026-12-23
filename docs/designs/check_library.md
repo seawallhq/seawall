@@ -372,6 +372,7 @@ The binary is installed at `/usr/local/sbin/seawall-helper`, so the `authorized_
     In `inspect`, the gateway records it as `helper_failed`.
     In `apply`, a panic after the saved state and the reverse timer exist leaves them, so the timer reverses the step, and the executor records `no_result`, as the base design does for a lost result.
 *   External programs run with `std::process::Command`, by absolute path, with the environment cleared except `PATH=/usr/sbin:/usr/bin:/sbin:/bin` and `LC_ALL=C`.
+    Each runs in the folder `/`, as the SSH service does, so `sshd -T` gives the path that the server uses for a relative `HostKey`.
     No shell runs.
     The programs are `sshd`, `systemctl`, `systemd-run`, `nft`, `ss`, `usermod`, `chage`, `passwd`, `sysctl`, `modprobe`, `auditctl`, `augenrules`, `visudo`, `cvtsudoers`, `findmnt`, `mount`, `timedatectl`, `apt-config`, `aa-status`, `dpkg`, `dpkg-query` and `getent`.
     Each is a table entry of `crates/protocol` with its path.
@@ -792,6 +793,7 @@ The facts `package_versions` and `apt_sources` are in [check_library_advisories.
 | Fact | Argument | Prints |
 | --- | --- | --- |
 | `sshd_option` | Free: `^[a-z][a-z0-9]{1,40}$` | The keyword's value in `sshd -T`, one value per line in its order when it prints several lines, or `unset` when it prints none. For the five keywords of rule 3 of "Rules of the helper": `set`, `unset` or `none`. An output of `sshd -T` with no `port` line, a line of the keyword with no value, and, for every keyword but these five, a value that is the word `unset`, `absent` or `not-found` cannot be read. The word `none` cannot be read for `allowusers`, `allowgroups`, `denyusers` and `denygroups`, where it is a name |
+| `sshd_host_keys` | None | `absent`, or one line `<path> <type> <mode> <owner> <group>` for each file that a `hostkey` line of `sshd -T` names, sorted by the path, no path twice ("File metadata"). `sshd -T` lists the default keys also when they do not exist, so a missing file is left out, and so is the `(null)` of `HostKey none`. An output with no `port` line, or with another value that does not start with `/`, cannot be read |
 | `sshd_match_keywords` | None | The keywords that a `Match` block of `sshd_config` or its `Include` files sets, in lower case, one per line, sorted, each once, or `none`. An old name gives the name of newer OpenSSH releases, on every release: `challengeresponseauthentication` and `skeyauthentication` give `kbdinteractiveauthentication`, `pubkeyacceptedkeytypes` gives `pubkeyacceptedalgorithms`, and `hostbasedacceptedkeytypes` gives `hostbasedacceptedalgorithms`. `sshd -T` of Ubuntu 20.04 and Debian 11 still prints the old names of the last two, so `sshd_option` gives `unset` for their new names there. An `Include` inside a `Match` block cannot be read |
 | `sysctl` | Free: `^[a-z0-9_]+(\.[a-z0-9_-]+){1,6}$` | The running value, blanks collapsed, or `absent` |
 | `sysctl_persisted` | Same | The value that `systemd-sysctl` sets at boot, from `/etc/sysctl.conf` and the `sysctl.d` folders in its order with globs, where an exact key wins over a glob in either file order, or `unset` |
@@ -926,13 +928,18 @@ A missing include, a target with a `/`, a chain of more than 16 files, more than
 The arguments of a PAM module are free text and can hold a password.
 So the fourth field holds only the arguments of the table `PAM_ARGUMENTS`, in their order, with a comma between them: flags such as `nullok`, numbers such as `remember=5`, and `group=`.
 Any other argument prints as `<blanked>`, with its name.
-An argument that holds a comma or a blank is blanked too, so `word_present`, `word_missing`, `list_has_any` and `word_int_above` find an argument at any place in the field.
-For `pam_unix.so`, a word that starts with `nullok`, such as `nullok_secure`, prints `nullok`, because the module compares only those letters.
+An argument that holds a comma or a blank is blanked too, except a word or a number that prints as the module reads it, so `word_present`, `word_missing`, `list_has_any` and `word_int_above` find an argument at any place in the field.
+For `pam_unix.so`, a word that starts with `nullok` or with a hash word prints as that word, because the module compares only those letters: `nullok_secure` prints `nullok`, and `desX` prints `des`.
+The hash words are `md5`, `bigcrypt`, `sha256`, `sha512`, `blowfish`, `des`, `gost_yescrypt` and `yescrypt`.
+For `deny`, `unlock_time` and `fail_interval` of `pam_faillock.so`, the number that the module reads prints: the one at the start of the value, after white space, whatever follows it.
+So `fail_interval=60s` prints `fail_interval=60`.
+`unlock_time=never` prints `unlock_time=0`, as in `faillock.conf`.
+A value with no number prints as `<blanked>`, because the module then keeps the earlier value.
 
 `limits` reads `/etc/security/limits.conf`, then the `*.conf` files of `/etc/security/limits.d` by name, and the last line for `*` wins.
 A line for a user or a group does not count.
 
-**File metadata.** The values of `file_meta` and `glob_meta` have these rules:
+**File metadata.** The values of `file_meta`, `glob_meta` and `sshd_host_keys` have these rules:
 
 *   **Type.** `file`, `directory`, `link`, `fifo`, `socket`, `char-device`, `block-device` or `unknown`.
     The last name of a path is never followed, so a link prints as `link` with mode `0777`.
@@ -952,9 +959,9 @@ A line for a user or a group does not count.
     A match that is gone before its `lstat` is left out.
 *   **Patterns.** `*` does not match a name that starts with `.`.
 
-The comparisons `equals`, `not_equals`, `in`, `not_in`, `any_line` and `no_line` fit both facts, and `has_line` and `lacks_line` fit `glob_meta`.
+The comparisons `equals`, `not_equals`, `in`, `not_in`, `any_line` and `no_line` fit all three facts, and `has_line` and `lacks_line` fit `glob_meta` and `sshd_host_keys`.
 The fields of `file_meta` are the type, the mode, the owner and the group.
-`glob_meta` has the path as field 1 before them.
+`glob_meta` and `sshd_host_keys` have the path as field 1 before them.
 The value `absent` has no fields.
 All field comparisons of one `any_line` must match one line, so a check reads the mode, the owner and the group in reads of their own.
 A link always has the mode `0777`, so a check that covers `/bin`, `/sbin`, `/lib` or `/lib64` leaves out the mode of these paths while they are links.
@@ -963,6 +970,7 @@ A link always has the mode `0777`, so a check that covers `/bin`, `/sbin`, `/lib
 A word has the escapes of "File metadata": each byte outside `!` to `~`, and the backslash, prints as a backslash and three octal digits.
 In a list, a comma inside a member prints as `\054`.
 So a name or a path never splits a field or a list.
+A byte that is not valid UTF-8 prints as its own escape, such as `\377`, so two rules that differ only in such a byte are two lines.
 
 A line of `sudo_defaults` has three fields, and the lines are sorted:
 
@@ -1003,6 +1011,7 @@ Each new fact has a parser module in `crates/protocol/src/parse/` with fixtures 
 | `approver_keys` | `/etc/seawall-target/approvers` | `approvers` | built |
 | `nonce` | The folder `/var/lib/seawall-target/signed/` and the lock file `.lock` beside it | None: the helper parses no text | built |
 | `sshd_option`, `sshd_match_keywords` | `sshd -T`, `sshd_config` and its `Include` files | `sshd` | built |
+| `sshd_host_keys` | `sshd -T`, then as `file_meta` for each path | `sshd` | built |
 | `sysctl`, `sysctl_persisted` | `/proc/sys`, `/etc/sysctl.conf`, `/etc/sysctl.d`, `/run/sysctl.d`, `/usr/lib/sysctl.d` | `sysctl_d` | not built yet |
 | `config_value`, `limits` | The files of `config_files` | `config`, `limits` | built |
 | `pam_stack` | `/etc/pam.d`, `/usr/lib/pam.d` | `pam` | built |
@@ -1399,8 +1408,10 @@ The keys:
     A read of `config_value` for `faillock` or `pwquality` can have `module_line`, a service of `pam_stack` such as `"common-auth"`.
     An argument on the line of a PAM module beats the file of the module, so the check then reads the stack too and gives each line of `pam_faillock.so` or `pam_pwquality.so` its own value.
     That value is the last argument of the key on that line that the helper prints and the module takes, or without one the value of the file.
-    For an argument with a number, the helper prints only a plain number, and prints any other value, such as `unlock_time=never`, as `<blanked>`.
-    So the check does not see such a value, and an earlier argument of the same key on that line counts, or the value of the file.
+    For `pam_faillock.so`, the helper prints the number that the module reads, so `fail_interval=60s` counts as 60 and `unlock_time=never` as 0.
+    For `pam_pwquality.so`, it prints only a plain number.
+    It prints any other value as `<blanked>`.
+    The check does not see such a value, and an earlier argument of the same key on that line counts, or the value of the file.
     `pam_faillock.so` ignores a time above 604800 seconds, so such an argument is skipped.
     A negative number, a `deny` above 65535 and a time above 4294967295 turn into another number in that module, so they give `unexpected_value`.
     The read is a finding when one line is, and its item has the argument, such as `deny=100`, as its field.
@@ -1506,7 +1517,7 @@ A finding of `any_line` has one item per matching line, with the fields of the l
 The item's key is field 1 of the line, such as the service of `active_units`.
 For `unit`, whose field 1 is the unit file state, the key is the argument of the read, the unit.
 For `file_meta`, whose field 1 is the file type, it is the argument of the read too, such as `passwd`.
-For `glob_meta`, field 1 is the path of the file.
+For `glob_meta` and `sshd_host_keys`, field 1 is the path of the file.
 For `package_versions`, the key is `<name>:<architecture>`, such as `libc6:amd64`, because a package can be installed for several architectures.
 For `sudo_rules` and `apt_sources`, the key is the whole line, because many rules share the file in field 1, and many sources the type.
 Equal lines of `apt_sources` are one item.
@@ -1538,7 +1549,7 @@ For each area: the number of checks, the facts, the reversible steps, the human-
 
 | Area | Checks | Facts | Reversible steps | Human-only, and why |
 | --- | --- | --- | --- | --- |
-| `ssh` | 34 | `sshd_option`, `sshd_match_keywords`, `file_meta`, `glob_meta`, `config_value`, `ssh_password_login` | `sshd_set`, `ssh_disable_password_login`, `file_restrict`, `glob_restrict` | `AllowUsers` and `AllowGroups`: the people are the site's, and a wrong list locks out its administrators. A setting that a `Match` block overrides: the steps write global drop-ins only |
+| `ssh` | 34 | `sshd_option`, `sshd_host_keys`, `sshd_match_keywords`, `file_meta`, `glob_meta`, `config_value`, `ssh_password_login` | `sshd_set`, `ssh_disable_password_login`, `file_restrict`, `glob_restrict` | `AllowUsers` and `AllowGroups`: the people are the site's, and a wrong list locks out its administrators. A setting that a `Match` block overrides: the steps write global drop-ins only |
 | `sudo` | 10 | `sudo_defaults`, `sudo_rules`, `file_meta`, `glob_meta`, `pam_stack`, `groups`, `package_version` | `sudo_default_set` (`use_pty`, `logfile`, `timestamp_timeout`) | `NOPASSWD` rules, `!authenticate` and `exempt_group` settings: removing one can break automation the tool cannot see. Who can use `su`: the site's choice |
 | `accounts` | 32 | `accounts`, `groups`, `shells`, `root_path`, `shell_settings`, `config_value`, `account_state` | `config_set` (`PASS_MAX_DAYS`, `PASS_MIN_DAYS`, `PASS_WARN_AGE`, `ENCRYPT_METHOD`, `UMASK`, `INACTIVE`), `account_lock`, `account_lock_empty`, `account_nologin` | Aging of existing accounts: a maximum age on an old password expires it at once. UID 0 other than root, duplicate UIDs, GIDs and names, members of `shadow`: a person decides which account is wrong. The root password |
 | `pam` | 21 | `pam_stack`, `config_value` | `config_set` of `pwquality` (drop-in) and `faillock` (line) | Adding or removing a PAM module, or removing `nullok`: PAM governs every login path, the console included, and `ssh_reconnect` tests only the tool's key login. Debian's `pam-auth-update` also rewrites the files. The `config_set` checks require the module check |

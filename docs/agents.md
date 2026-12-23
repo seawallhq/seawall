@@ -1458,7 +1458,8 @@ With `any_line`, the key is the first field of the matching line, such as a keyw
 For `unit`, the key is the unit, the argument of the read.
 For `config_value`, it is the file id and the key in the file, such as `journald Compress` or `rsyslog $FileCreateMode`.
 For `file_meta`, it is the path id, also the argument of the read, such as `passwd`.
-For `glob_meta`, it is the path of the file.
+For `glob_meta` and `sshd_host_keys`, it is the path of the file.
+For `sudo_defaults`, it is the setting, such as `!use_pty`.
 For `package_versions`, it is the name and the architecture of the package, such as `libc6:amd64`.
 For `sudo_rules` and `apt_sources`, it is the whole line.
 For `listening_ports`, the key is the protocol and the port, such as `tcp/8081`.
@@ -1620,7 +1621,7 @@ So does another record in its place.
 ### The fix_plan operation
 
 `{"op":"fix_plan","target":"<name>","check":"<check id>","argument":"<argument>"}` plans the fix of one finding on one target.
-`argument` is the `key` of the finding item, such as an account name, a port, a keyword of `sshd_match_keywords`, a service of `active_units`, a path id of `file_meta`, a path of `glob_meta` or a socket such as `tcp/8081`.
+`argument` is the `key` of the finding item, such as an account name, a port, a keyword of `sshd_match_keywords`, a service of `active_units`, a path id of `file_meta`, a path of `glob_meta` or `sshd_host_keys`, a setting of `sudo_defaults` or a socket such as `tcp/8081`.
 When the key is the name of the fact, as for `ssh-password-login`, leave `argument` out or give `null`.
 An operator and an approver can run it.
 
@@ -1634,7 +1635,7 @@ It refuses the request before any connection, with the refusal form, for these r
 | `scope_file_invalid` | The scope file is missing, unreadable or invalid. |
 | `not_in_scope` | The scope file has no target of that name. |
 | `unknown_check` | No built-in check has that id. |
-| `argument_not_in_file` | No item of the check can have that key, or the check needs an argument and the request has none. For `package-below-fixed`, the argument is the package that its read takes. For `ssh-match-overrides`, it is a keyword of the SSH server, such as `permitrootlogin`. For `ssh-config-perms`, it is the path id `sshd_config`. For `ssh-dropin-perms`, `ssh-host-private-keys` and `ssh-host-public-keys`, it is the full path of one file, as the finding gives it. When `ssh-host-private-keys` finds no key file, it is `ssh_host_private_keys`. For `ssh-client-ciphers-fips`, it is `ssh_client Ciphers`. For `ssh-client-macs-fips`, it is `ssh_client MACs`. Put quotation marks around these two on the command line, because each is one argument. The argument of every other check of `config_value` also has two words, such as `journald Compress`. |
+| `argument_not_in_file` | No item of the check can have that key, or the check needs an argument and the request has none. For `package-below-fixed`, the argument is the package that its read takes. For `ssh-match-overrides`, it is a keyword of the SSH server, such as `permitrootlogin`. For `ssh-config-perms`, it is the path id `sshd_config`. For `ssh-dropin-perms`, `ssh-host-private-keys` and `ssh-host-public-keys`, it is the full path of one file, as the finding gives it. When `ssh-host-private-keys` finds no key file at the standard paths, it is `ssh_host_private_keys`. When none of the key files that the SSH server names exists, leave the argument out. When a line turns the setting off for a narrower scope, such as one user, it is `!use_pty` for `sudo-use-pty` and `!logfile` for `sudo-logfile`. When the setting is missing or turned off for everyone, leave the argument out. For `ssh-client-ciphers-fips`, it is `ssh_client Ciphers`. For `ssh-client-macs-fips`, it is `ssh_client MACs`. Put quotation marks around these two on the command line, because each is one argument. The argument of every other check of `config_value` also has two words, such as `journald Compress`. |
 | `target_busy` | Only for a check whose fix the helper performs. The target has another plan that is pending and not expired, that runs, or that ended `reverse_failed` or `unknown`. Another `fix_plan` of the target can also run now. One plan per target at a time. |
 | `plan_id_failed` | Only for a check whose fix the helper performs. The gateway cannot read `/dev/urandom` for the plan id or the nonce of the plan block. |
 
