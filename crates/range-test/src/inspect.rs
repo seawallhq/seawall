@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::tools::{Distribution, Machine};
 
 /// The checks of the library. A full check must give a line for each of them, no more.
-pub const CHECKS: [&str; 178] = [
+pub const CHECKS: [&str; 189] = [
     "accounts-duplicate-name",
     "accounts-duplicate-uid",
     "accounts-empty-password",
@@ -43,7 +43,18 @@ pub const CHECKS: [&str; 178] = [
     "accounts-system-no-shell",
     "accounts-uid0-only-root",
     "accounts-umask-login-defs",
+    "at-allow-exists",
+    "at-files-perms",
     "boot-os-supported",
+    "cron-active",
+    "cron-allow-exists",
+    "cron-allow-perms",
+    "cron-crontab-perms",
+    "cron-d-perms",
+    "cron-daily-perms",
+    "cron-hourly-perms",
+    "cron-monthly-perms",
+    "cron-weekly-perms",
     "default-account-unlocked",
     "files-auth-log",
     "files-bin-dirs",
@@ -209,8 +220,9 @@ pub const NOT_PLANTED: [&str; 7] = [
 
 /// The checks that only a variant of `range/plants.toml` plants. They are `clean` on a planted
 /// machine that runs no variant.
-pub const VARIANT_ONLY: [&str; 5] = [
+pub const VARIANT_ONLY: [&str; 6] = [
     "boot-os-supported",
+    "cron-allow-exists",
     "firewall-one-manager",
     "firewall-ufw-rate-limit",
     "pam-faillock-present",
@@ -921,7 +933,7 @@ mod tests {
         assert!(
             full_check(&response(lines), &p, &c)
                 .unwrap_err()
-                .contains("711 lines, not 712")
+                .contains("755 lines, not 756")
         );
         let mut lines = full(&p, &c);
         lines[0]["state"] = json!("clean");

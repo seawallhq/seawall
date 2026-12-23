@@ -20,9 +20,8 @@ use crate::library::{Check, Library, ReadKey};
 
 /// The actions of the closed list of "Range formats" that the loader does not build yet. Each
 /// is refused with "not built yet".
-const NOT_BUILT: [&str; 9] = [
+const NOT_BUILT: [&str; 8] = [
     "chown",
-    "remove",
     "sysctl",
     "modprobe",
     "second_disk",
@@ -181,6 +180,11 @@ pub enum Action {
         field: usize,
         /// The new value, which can be empty.
         value: String,
+    },
+    /// Removes a file, when it is there.
+    Remove {
+        /// The absolute path.
+        path: String,
     },
     /// Runs `systemctl daemon-reload`, then the verb on the unit.
     Systemctl {
@@ -359,6 +363,12 @@ struct RawGroupadd {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RawRemove {
+    path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawSystemctl {
     verb: String,
     unit: String,
@@ -416,7 +426,7 @@ fn valid_path(s: &str) -> bool {
     s.starts_with('/') && !s.split('/').any(|p| p == "..") && !s.chars().any(char::is_control)
 }
 
-/// The path of a file: a valid path that is not `/` and does not end in `/`.
+/// The path of a file or folder: a valid path that is not `/` and does not end in `/`.
 fn valid_file_path(s: &str) -> bool {
     valid_path(s) && !s.ends_with('/')
 }
@@ -815,6 +825,13 @@ fn parse_action(at: &At<'_>, key: &str, mut table: toml::Table) -> Result<Action
                 return refused("name", "does not match ^[a-z_][a-z0-9_-]{0,31}$");
             }
             Ok(Action::Groupadd { name: f.name })
+        }
+        "remove" => {
+            let f: RawRemove = fields(at, key, table)?;
+            if !valid_file_path(&f.path) {
+                return refused("path", file_rule);
+            }
+            Ok(Action::Remove { path: f.path })
         }
         "systemctl" => {
             let f: RawSystemctl = fields(at, key, table)?;

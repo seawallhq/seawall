@@ -830,6 +830,46 @@ apt-mark hold 'logrotate'
 systemctl daemon-reload
 systemctl disable --now -- 'logrotate.timer'
 
+# cron-active
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'cron=3.0pl1-197'
+apt-mark hold 'cron'
+systemctl daemon-reload
+systemctl disable --now -- 'cron.service'
+
+# at-allow-exists
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'at=3.2.5-2.2'
+apt-mark hold 'at'
+
+# at-files-perms
+mkdir -p '/etc'
+install -o 'root' -g 'daemon' -m '0666' /dev/null '/etc/at.deny'
+printf '%s' 'nobody
+' >'/etc/at.deny'
+
+# cron-allow-perms
+mkdir -p '/etc'
+install -o 'root' -g 'root' -m '0666' /dev/null '/etc/cron.allow'
+printf '%s' 'root
+' >'/etc/cron.allow'
+
+# cron-crontab-perms
+chmod '0644' '/etc/crontab'
+
+# cron-d-perms
+chmod '0755' '/etc/cron.d'
+
+# cron-daily-perms
+chmod '0755' '/etc/cron.daily'
+
+# cron-hourly-perms
+chmod '0755' '/etc/cron.hourly'
+
+# cron-monthly-perms
+chmod '0755' '/etc/cron.monthly'
+
+# cron-weekly-perms
+chmod '0755' '/etc/cron.weekly'
+
 # accounts-empty-password
 useradd --create-home --uid '2002' --shell '/bin/bash' 'guest2'
 passwd -d 'guest2'

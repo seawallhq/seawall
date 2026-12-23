@@ -1073,6 +1073,15 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
                 "config_value login_defs PASS_WARN_AGE",
                 "root_path",
                 "groups",
+                "glob_meta at_files",
+                "unit cron.service",
+                "file_meta cron_allow",
+                "file_meta crontab",
+                "file_meta cron_d",
+                "file_meta cron_daily",
+                "file_meta cron_hourly",
+                "file_meta cron_monthly",
+                "file_meta cron_weekly",
             ]
             .map(String::from),
         );

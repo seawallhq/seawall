@@ -311,7 +311,7 @@ The change that builds a part of this table deletes its row.
 | `xtask release-check` | "Testing" | not built yet |
 | The tests of the area files | "Testing" | not built yet |
 | The Cargo feature `test-faults` with its switches | "Testing" | not built yet |
-| The plant actions that `crates/checks/src/plants.rs` refuses, the password `locked`, and variants other than `dpkg-unreadable`, `ufw-allow-ssh`, `two-managers`, `os-release-old` and `pam-modules-off` | "Range formats" | not built yet |
+| The plant actions that `crates/checks/src/plants.rs` refuses, the password `locked`, and variants other than `dpkg-unreadable`, `ufw-allow-ssh`, `two-managers`, `no-cron-allow`, `os-release-old` and `pam-modules-off` | "Range formats" | not built yet |
 | The drift image, `up.sh --drift`, the weekly drift job and the advisory feed job | "Keeping checks true to the distribution", "Range formats", "Verification Plan" | not built yet |
 
 The changes against the base design:
@@ -1269,7 +1269,8 @@ The keys:
     `sudo_default_set` takes `setting`, an entry of `sudo_settings`, and the check must read `sudo_defaults`.
     `account_lock_empty` and `account_nologin` take no key, and the check must read `accounts`.
     `service_disable` takes `unit`, an entry of `units_disable`, and the check must read the fact `unit`.
-    `service_enable` takes `unit` too, an entry of `units_enable`, and the check must read the fact `unit`.
+    `service_enable` takes `unit`, an entry of `units_enable`, and the check must read the unit that the entry stands for.
+    That unit is `dailyaidecheck.timer` for `aide-timer`, `logrotate.timer` for `logrotate-timer`, and `<entry>.service` for each other entry.
     `file_restrict` takes `path`, an entry of `paths`, and `glob_restrict` takes `glob`, an entry of `globs`.
     That entry is the argument of a `file_meta` or `glob_meta` read of the check.
     `firewall_restrict_port` takes `allowed`, its allowed addresses in the helper's comma-separated form, and the other two step types of the base design take no key.
@@ -1388,7 +1389,7 @@ For each area: the number of checks, the facts, the reversible steps, the human-
 | `time` | 7 | `time_sync`, `unit`, `config_value` | `service_enable`, `service_disable` of a second daemon | The time servers: they are the site's |
 | `logging` | 10 | `config_value`, `unit` | `config_set` of `journald` (`Storage`, `Compress`, `ForwardToSyslog`), `service_enable` of `rsyslog` and `logrotate-timer`, `service_disable` of `journal-remote` | The remote log host: the site's |
 | `audit` | 36 | `audit_status`, `audit_ruleset`, `audit_ruleset_persisted`, `config_value`, `kernel_cmdline`, `unit` | `audit_rules_add`, `config_set` of `auditd` (`max_log_file`, `max_log_file_action`), `service_enable` | Installing `auditd`: a package change. Immutable rules: only a reboot reverses them. Rules for privileged commands: per target, from its setuid files. Actions that halt the system or mail an administrator: an availability decision and the site's mail. `audit=1` and `audit_backlog_limit` at boot: they need a reboot |
-| `cron` | 11 | `file_meta`, `unit` | `file_restrict`, `service_enable` of `cron` | `cron.allow` and `at.allow`: creating them stops the jobs of every user not listed |
+| `cron` | 11 | `file_meta`, `glob_meta`, `unit`, `package_version` | `file_restrict`, `glob_restrict`, `service_enable` of `cron` | `cron.allow` and `at.allow`: the people are the site's. A user who is not listed can no longer change their cron jobs or schedule an `at` job |
 | `mounts` | 26 | `mount`, `mount_persisted` | `mount_option_add`, if A2 holds | A separate partition for `/tmp`, `/var`, `/var/tmp`, `/var/log`, `/var/log/audit` or `/home`: no reverse. Until A2 is checked, the option checks are human-only too |
 | `firewall` | 8 | `firewall_input`, `listening_ports`, `listening`, `seawall_tables` | `firewall_default_drop`, `firewall_restrict_port` | A target with ufw or firewalld active: advice in that tool's terms |
 | `boot` | 18 | `os_release`, `file_meta`, `grub_password`, `kernel_cmdline`, `banner`, `apparmor`, `limits`, `config_value`, `apt_setting` | `file_restrict` of `grub.cfg`, `config_set` of `coredump` and a `limits.d` drop-in, `sysctl_set` of `fs.suid_dumpable` | The upgrade of a release without security updates: a person's project. The bootloader password: a secret. AppArmor at boot and enforce mode: a reboot, and enforce mode can stop a program. Banner text: the site's legal text. Automatic security updates: they upgrade packages |
@@ -1696,12 +1697,12 @@ Ubuntu 26.04 LTS adds three machines.
     `range/up.sh` adds a `virtio-serial` port `org.qemu.guest_agent.0`, and cloud-init installs `qemu-guest-agent` from the apt snapshot [Assumption A15].
     `crates/range-test/src/agent.rs` speaks the agent's JSON (`guest-exec`, `guest-exec-status`, `guest-file-open`, `guest-file-read`, `guest-file-write`, `guest-file-close`), after a `guest-sync` with a random id.
 *   **`range/plants.toml`.** One `[[plant]]` per check id, with optional `distributions` and `variant`, `planted` and `clean` (lists of actions) and `values` (per read, `planted_value` and `clean_value`, which `plant_tests.rs` evaluates), or `not_on_range` with its reason and `values` only.
-    The actions are a closed list: `write_file` (path, content, mode, owner, group), `append_line` (path, line), `chmod` (path, mode), `set_field` (path, name, field, value), `chown`, `remove`, `sysctl` (key, value), `systemctl` (verb `enable-now`, `disable`, `disable-now`, `try-reload-or-restart`, `mask-now` or `unmask`, unit), `useradd` (name, uid, shell, password `empty` or `locked`), `groupadd` (name), `install_package` (name, snapshot version), `remove_package` (name), which purges a package that the image has, `modprobe`, `second_disk` (mount point, file system, options), `boot_kernel` (version), `create_files` (folder, count), `move_aside` (path), `crash_unit` (name, seconds).
+    The actions are a closed list: `write_file` (path, content, mode, owner, group), `append_line` (path, line), `chmod` (path, mode), `set_field` (path, name, field, value), `chown`, `remove` (path), `sysctl` (key, value), `systemctl` (verb `enable-now`, `disable`, `disable-now`, `try-reload-or-restart`, `mask-now` or `unmask`, unit), `useradd` (name, uid, shell, password `empty` or `locked`), `groupadd` (name), `install_package` (name, snapshot version), `remove_package` (name), which purges a package that the image has, `modprobe`, `second_disk` (mount point, file system, options), `boot_kernel` (version), `create_files` (folder, count), `move_aside` (path), `crash_unit` (name, seconds).
     Its loader is `crates/checks/src/plants.rs`.
     The loader refuses by name the actions of its list `NOT_BUILT` and the password `locked`.
     It also refuses an unknown key at any level and a value that the fact cannot print.
     A plant without a variant or `not_on_range` needs one or more `planted` actions.
-    The loader refuses `/` and any path that ends in `/` as the path of `write_file`, `append_line` and `chmod`.
+    The loader refuses `/` and any path that ends in `/` as the path of `write_file`, `append_line`, `chmod` and `remove`.
     `set_field` changes one field of each entry of a name in `/etc/passwd`, `/etc/shadow` or `/etc/group`, such as the password of `root`, and the file keeps its owner and mode.
     The loader refuses another file, field 1, which is the name, a field that the file does not have, and a value with a colon, a backslash or a control character.
     The plant script fails when no entry has the name.
@@ -1713,6 +1714,9 @@ Ubuntu 26.04 LTS adds three machines.
     The variant `ufw-allow-ssh` plants `firewall-ufw-rate-limit`: ufw is on, with the rules files that `ufw allow 22/tcp` writes.
     The variant `two-managers` plants `firewall-one-manager`: the same ufw beside the table of a clean machine.
     Both checks are `not_on_range` on the base planted machines, because ufw changes the state of the other firewall plants.
+    The variant `no-cron-allow` plants `cron-allow-exists`: it removes `/etc/cron.allow`.
+    That check is `not_on_range` on the base planted machines, because the plant of `cron-allow-perms` needs the file there.
+    On this variant, `cron-allow-perms` is clean, because the file is absent.
     The variant `os-release-old` plants `boot-os-supported`: it writes `/etc/os-release` with a release past its free support.
     That check is `not_on_range` on the base planted machines, because every other check stops on another release.
     The variant `pam-modules-off` plants `pam-faillock-present` and `pam-pwquality-present`: it writes the stock `common-auth` and `common-password`, which have neither module.
@@ -1753,8 +1757,9 @@ Ubuntu 26.04 LTS adds three machines.
 *   **Tests over every check, with no code per check**, as above.
 *   **Area files and defaults.** An area's shared distributions, profiles and exposure are written once.
 *   **Shared reads.** The cost on a target grows with distinct facts, not with checks.
-*   **A cap on untested checks.** At most 5% of the catalogue's 342 checks carry `not_on_range`.
-    Today the catalogue marks 17 of them, 4.97%.
+*   **A cap on untested checks.** At most 5% of the catalogue's 342 checks carry `not_on_range` and have no variant that plants them.
+    Today the catalogue marks 18 checks, and a variant plants 6 of them.
+    The other 12 are 3.51%.
     A test of `plant_tests.rs` fails when more than 5% of the checks of the library have `not_on_range` and no variant that plants them.
 
 ## Alternatives Considered

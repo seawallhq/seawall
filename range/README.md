@@ -30,7 +30,7 @@ Each forward on `127.0.0.1` goes to port 22 of its machine. Each planted machine
 The files:
 
 *   `machines.toml`: the cloud images, the planted package and the machines. Each machine has a distribution and a role, and each planted machine has an address. The header comment lists the keys of a machine. "How a machine is provisioned" describes the optional keys `second_disk` and `boot_kernel`, and "Move a pin" describes the keys of an image. The advisory pins of an image are for `seawall-library advisories-fixture` ([crates/library-tool](../crates/library-tool/README.md)), which writes a fixed set of advisory data. No case of the range test reads that data (not built yet).
-*   `plants.toml`: the plants of "What is planted where" in the check library's format, for each check and distribution, and the variants `dpkg-unreadable`, `ufw-allow-ssh`, `two-managers`, `os-release-old` and `pam-modules-off`. `seawall-library plants` ([crates/library-tool](../crates/library-tool/README.md)) writes them as the plant script of a machine, and `provision.sh` runs that script.
+*   `plants.toml`: the plants of "What is planted where" in the check library's format, for each check and distribution, and the variants `dpkg-unreadable`, `ufw-allow-ssh`, `two-managers`, `no-cron-allow`, `os-release-old` and `pam-modules-off`. `seawall-library plants` ([crates/library-tool](../crates/library-tool/README.md)) writes them as the plant script of a machine, and `provision.sh` runs that script.
 *   `up.sh` and `down.sh`: start and stop the range, a part of it, or one machine.
 *   The range test `seawall-range-test` is not in this folder. It is the crate [crates/range-test](../crates/range-test/README.md), and "The range test" describes it.
 *   `package-lists.sh`: gets the apt package lists of a release at the dated snapshot, once for all machines of the release. `up.sh` runs it.
@@ -327,7 +327,7 @@ Each machine is one `qemu-kvm` process of the account that runs the range, with 
 
 ## What is planted where
 
-Each planted machine has one weakness for each check of `checks-library/`, except twelve checks, which are `clean` there. Only a variant plants five of them. The range cannot plant the other seven:
+Each planted machine has one weakness for each check of `checks-library/`, except 13 checks, which are `clean` there. Only a variant plants six of them. The range cannot plant the other seven:
 
 *   `ssh-pubkey-auth` and `service-ssh-active`: the tool signs in with a key through `ssh.service`, so a machine without either refuses every read.
 *   `accounts-root-locked-or-set`: an empty root password opens the machine to the whole range network.
@@ -578,9 +578,26 @@ rsyslog writes `/var/log/auth.log` and `/var/log/syslog` on a planted Debian mac
 
 A reboot stops the disabled rsyslog, and then `logging-forward-to-syslog` is `clean` on the machine. After `firewall-persist`, start a new range with `down.sh` and `up.sh` before you run `full-check` or `detect` again.
 
+The checks of `cron` read the files, the folders and the unit of scheduled jobs:
+
+| Check | Planted machine | Fact and value on a planted machine | Value on a clean machine |
+| --- | --- | --- | --- |
+| `cron-active` | `cron.service` disabled and stopped. On Debian, the plant installs the package `cron` first | `unit cron.service`: `disabled inactive` | `not-found` (Debian), `enabled active` (Ubuntu) |
+| `at-allow-exists` | The package `at`, which brings `/etc/at.deny`. Debian: no `/etc/at.allow`. Ubuntu: `/etc/at.allow` with the group `root`, so `at` cannot read it | `file_meta at_allow`: `absent` (Debian), `file 0640 root root` (Ubuntu), `package_version at`: the version, and `glob_meta at_files` as in the next row | `file 0640 root daemon`, `not-installed`, and `glob_meta at_files` as in the next row |
+| `at-files-perms` | `/etc/at.deny` with mode 0666 | `glob_meta at_files`: `/etc/at.deny file 0666 root daemon`. On Ubuntu, the line `/etc/at.allow file 0640 root root` comes before it | The lines `/etc/at.allow file 0640 root daemon` and `/etc/at.deny file 0640 root daemon` |
+| `cron-allow-perms` | `/etc/cron.allow` with mode 0666 | `file_meta cron_allow`: `file 0666 root root` | `file 0640 root root` |
+| `cron-crontab-perms` | `/etc/crontab` with mode 0644 | `file_meta crontab`: `file 0644 root root` | `absent` (Debian), `file 0600 root root` (Ubuntu) |
+| `cron-d-perms` | `/etc/cron.d` with mode 0755 | `file_meta cron_d`: `directory 0755 root root` | `directory 0700 root root` |
+| `cron-daily-perms` | `/etc/cron.daily` with mode 0755 | `file_meta cron_daily`: `directory 0755 root root` | `directory 0700 root root` |
+| `cron-hourly-perms` | `/etc/cron.hourly` with mode 0755 | `file_meta cron_hourly`: `directory 0755 root root` | `absent` (Debian), `directory 0700 root root` (Ubuntu) |
+| `cron-monthly-perms` | `/etc/cron.monthly` with mode 0755 | `file_meta cron_monthly`: `directory 0755 root root` | `absent` (Debian), `directory 0700 root root` (Ubuntu) |
+| `cron-weekly-perms` | `/etc/cron.weekly` with mode 0755 | `file_meta cron_weekly`: `directory 0755 root root` | `directory 0700 root root` |
+
+The Debian images have no `cron`. So a clean Debian machine has no `/etc/crontab`, `/etc/cron.hourly` or `/etc/cron.monthly`. On a planted Debian machine, the package `cron` brings them with its dependency `cron-daemon-common`.
+
 The planted package of `package-below-fixed` is `libde265-0`, the HEVC decoder library. It is in none of the cloud images. It has a security update after the release on each distribution. It depends only on libraries that the images have. Only a planted machine holds it, as it holds each package that a plant installs. A held package is state that a later package check can read. A clean machine needs no hold, because its apt jobs are masked.
 
-The variant `dpkg-unreadable` replaces the plant of `package-below-fixed` on each planted machine. It installs the planted version and then appends a line that is not a `dpkg` field to `/var/lib/dpkg/status`. `dpkg-query` then fails, so the check is `check_failed` with `read_failed`. So is each `package-*` check of `services`, because it reads `package_version` too. No apt or `dpkg` command runs on the machine after it.
+The variant `dpkg-unreadable` replaces the plant of `package-below-fixed` on each planted machine. It installs the planted version and then appends a line that is not a `dpkg` field to `/var/lib/dpkg/status`. `dpkg-query` then fails, so the check is `check_failed` with `read_failed`. So is each `package-*` check of `services`, because it reads `package_version` too. `at-allow-exists` reads it for the package `at`, so it is `check_failed` as well. No apt or `dpkg` command runs on the machine after it.
 
 ufw changes the state that the other firewall plants need. So two variants plant the last two firewall checks, on each planted machine:
 
@@ -588,6 +605,8 @@ ufw changes the state that the other firewall plants need. So two variants plant
 *   `two-managers` plants `firewall-one-manager`. ufw is on as in `ufw-allow-ssh`, beside the table of a clean machine. `firewall_input` is `mixed drop yes no`, so `firewall-ufw-rate-limit` is a finding too.
 
 The Ubuntu images have ufw, and a variant installs it on Debian.
+
+The variant `no-cron-allow` plants `cron-allow-exists` on each planted machine. It removes `/etc/cron.allow`, which the base plant of `cron-allow-perms` writes. So `cron-allow-perms` is clean there.
 
 The variant `os-release-old` plants `boot-os-supported` on each planted machine. It writes `/etc/os-release` with a release past its free support, Debian 10 or Ubuntu 18.04. The checks that name exact releases then write no line, so the target line comes before the finding.
 
@@ -620,4 +639,4 @@ The images and the package versions are pins in `machines.toml`.
 *   `kernel_fixed_version` is a fixed version of the source `linux`. It is above the package version of `boot_kernel_old` and at most the kernel version of the image. `kernel_advisory_ids` are the ids that the data gives for it.
 *   The kernel table of `crates/library-tool/tests/advisories_fixture_tests.rs` holds the package version of `boot_kernel_old` and the kernel version of the image. Change it with the pins.
 *   The packages `libpam-pwquality` and `libpam-lastlog2` have their versions in `plants.toml` only. When `apt_snapshot` moves, read both from the new `Packages` indexes.
-*   A machine installs the package versions of `plants.toml`, not those of `machines.toml`. So the versions in `plants.toml` move with `planted_version` and `fixed_version`. These are the versions of the `install_package` actions and the `values` of `package-below-fixed`, in the base plants and in the variant `dpkg-unreadable`. The versions of the packages of `services` come from the same snapshot. Read each of them again from its `Packages` indexes. Then `SEAWALL_BLESS=1 cargo test --locked -p library-tool` rewrites the plant scripts in `crates/library-tool/tests/expected/`, which `SEAWALL_RANGE_PLANTS` copies.
+*   A machine installs the package versions of `plants.toml`, not those of `machines.toml`. So the versions in `plants.toml` move with `planted_version` and `fixed_version`. These are the versions of the `install_package` actions and the `values` of `package-below-fixed`, in the base plants and in the variant `dpkg-unreadable`. The versions of the packages of `services` and of `at` and `cron` come from the same snapshot. Read each of them again from its `Packages` indexes. Then `SEAWALL_BLESS=1 cargo test --locked -p library-tool` rewrites the plant scripts in `crates/library-tool/tests/expected/`, which `SEAWALL_RANGE_PLANTS` copies.

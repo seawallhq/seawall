@@ -286,6 +286,52 @@ fn at_most_one_check_in_twenty_is_not_on_the_range() {
     );
 }
 
+/// dpkg asks a question about a configuration file that is there before its package, and a mode
+/// can be set only on a file that exists. So a plant changes a file of a package only after the
+/// action that installs the package. The Ubuntu images have cron, and the Debian images have only
+/// some of its folders.
+#[test]
+fn a_package_comes_before_the_plants_of_its_files() {
+    let library = built_in();
+    let plants = range_plants(&library);
+    let at: &[&str] = &["/etc/at.deny"];
+    let cron: &[&str] = &["/etc/crontab", "/etc/cron.hourly", "/etc/cron.monthly"];
+    let mut changes = 0;
+    for distribution in RELEASES {
+        for role in [Role::Planted, Role::Clean] {
+            let actions = plants.actions(role, distribution, None).unwrap();
+            let installs = |package: &str| {
+                actions.iter().position(
+                    |a| matches!(a, Action::InstallPackage { name, .. } if name == package),
+                )
+            };
+            for (i, action) in actions.iter().enumerate() {
+                let (path, chmod) = match action {
+                    Action::WriteFile { path, .. } | Action::AppendLine { path, .. } => {
+                        (path, false)
+                    }
+                    Action::Chmod { path, .. } => (path, true),
+                    _ => continue,
+                };
+                let place = format!("{role:?} {distribution} {path}");
+                for (package, files) in [("at", at), ("cron", cron)] {
+                    if !files.contains(&path.as_str()) {
+                        continue;
+                    }
+                    changes += 1;
+                    let in_image = package == "cron" && distribution.starts_with("ubuntu");
+                    match installs(package) {
+                        Some(install) => assert!(install < i, "{place}"),
+                        None => assert!(!chmod || in_image, "{place}: nothing brings the file"),
+                    }
+                }
+            }
+        }
+    }
+    // /etc/at.deny on each of the eight machines, and the three files of cron on six of them.
+    assert_eq!(changes, 8 + 6 * 3);
+}
+
 #[test]
 fn machine_selection() {
     let library = built_in();
@@ -412,6 +458,16 @@ fn machine_selection() {
         "logging-rsyslog-file-mode",
         "logging-journald-compress",
         "logging-logrotate-present",
+        "cron-active",
+        "at-allow-exists",
+        "at-files-perms",
+        "cron-allow-perms",
+        "cron-crontab-perms",
+        "cron-d-perms",
+        "cron-daily-perms",
+        "cron-hourly-perms",
+        "cron-monthly-perms",
+        "cron-weekly-perms",
         "accounts-empty-password",
         "accounts-password-shadowed",
         "accounts-root-locked",
@@ -490,6 +546,7 @@ fn machine_selection() {
     for (variant, planted) in [
         ("ufw-allow-ssh", &["firewall-ufw-rate-limit"][..]),
         ("two-managers", &["firewall-one-manager"]),
+        ("no-cron-allow", &["cron-allow-exists"]),
         ("os-release-old", &["boot-os-supported"]),
         (
             "pam-modules-off",
@@ -547,7 +604,7 @@ fn no_package_or_service_action_follows_an_odd_account_entry() {
     let library = built_in();
     let plants = range_plants(&library);
     let variants: BTreeSet<&str> = plants.plants().iter().filter_map(Plant::variant).collect();
-    assert_eq!(variants.len(), 5);
+    assert_eq!(variants.len(), 6);
     let machines = [(Role::Clean, None), (Role::Planted, None)]
         .into_iter()
         .chain(variants.iter().map(|v| (Role::Planted, Some(*v))));
@@ -933,7 +990,6 @@ fn format_refusals() {
     };
     for name in [
         "chown",
-        "remove",
         "sysctl",
         "modprobe",
         "second_disk",
@@ -1081,6 +1137,16 @@ fn format_refusals() {
         "{ action = \"set_field\", path = \"/etc/shadow\", name = \"root\", field = 2 }",
         "missing field",
     );
+    for path in ["/", "/etc/x/", "etc/x", "/etc/../x", "/etc/x\\n"] {
+        action(
+            &format!("{{ action = \"remove\", path = \"{path}\" }}"),
+            "planted[0].path",
+        );
+    }
+    action(
+        "{ action = \"remove\", path = \"/etc/x\", mode = \"0755\" }",
+        "unknown field",
+    );
     let useradd = |name: &str, uid: u32, shell: &str, password: &str| {
         format!(
             "{{ action = \"useradd\", name = \"{name}\", uid = {uid}, shell = \"{shell}\", password = \"{password}\" }}"
@@ -1122,13 +1188,13 @@ fn format_refusals() {
     );
     // Each built action loads.
     let all = format!(
-        "planted = [{}, {{ action = \"append_line\", path = \"/etc/x\", line = \"it's 100% $HOME\" }}, {{ action = \"systemctl\", verb = \"enable-now\", unit = \"a@b.service\" }}, {}, {{ action = \"install_package\", name = \"libde265-0\", version = \"1:1.0-1\" }}, {{ action = \"systemctl\", verb = \"mask-now\", unit = \"a.target\" }}, {{ action = \"systemctl\", verb = \"unmask\", unit = \"a.target\" }}, {{ action = \"remove_package\", name = \"ftp\" }}, {{ action = \"chmod\", path = \"/home/guest\", mode = \"1777\" }}, {}, {{ action = \"groupadd\", name = \"sugroup\" }}]\n{SSH_VALUES}",
+        "planted = [{}, {{ action = \"append_line\", path = \"/etc/x\", line = \"it's 100% $HOME\" }}, {{ action = \"systemctl\", verb = \"enable-now\", unit = \"a@b.service\" }}, {}, {{ action = \"install_package\", name = \"libde265-0\", version = \"1:1.0-1\" }}, {{ action = \"systemctl\", verb = \"mask-now\", unit = \"a.target\" }}, {{ action = \"systemctl\", verb = \"unmask\", unit = \"a.target\" }}, {{ action = \"remove_package\", name = \"ftp\" }}, {{ action = \"chmod\", path = \"/home/guest\", mode = \"1777\" }}, {}, {{ action = \"groupadd\", name = \"sugroup\" }}, {{ action = \"systemctl\", verb = \"disable-now\", unit = \"a.service\" }}, {{ action = \"remove\", path = \"/etc/x\" }}]\n{SSH_VALUES}",
         write("/etc/x", "0644", "root", "a"),
         useradd("guest", 2000, "/bin/sh", "empty"),
         set_field("/etc/shadow", "root", 2, "it's a $1 & text"),
     );
     let loaded = Plants::parse(&ssh_plant(&all), lib).unwrap();
-    assert_eq!(loaded.plants()[0].planted().len(), 11);
+    assert_eq!(loaded.plants()[0].planted().len(), 13);
     assert!(matches!(
         &loaded.plants()[0].planted()[9],
         Action::SetField { path, name, field: 2, value }

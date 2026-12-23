@@ -16,6 +16,7 @@ A check file that a person approves is separate from the files of this folder. I
     *   The range plants each of them except `ssh-pubkey-auth`, because the tool signs in with a key.
 *   [accounts.toml](accounts.toml): the 32 checks of "The accounts checks" below.
 *   [pam.toml](pam.toml): the 21 checks of "The login stack checks" below.
+*   [cron.toml](cron.toml): the checks of "The cron checks" below.
 *   [firewall.toml](firewall.toml): the eight checks of "The firewall checks" below.
 *   [files.toml](files.toml): the 25 checks of "The files checks" below.
 *   [packages.toml](packages.toml): `package-below-fixed` finds `libde265-0` below its fixed version, with one fixed version for each distribution. Human-only: the tool gives advice and changes nothing. It has `retest = "always"`, so each re-test runs it on every target. The range plants the release version of `libde265-0`.
@@ -28,7 +29,7 @@ A check file that a person approves is separate from the files of this folder. I
 *   [logging.toml](logging.toml): the ten checks of "The logging checks" below.
 *   [boot.toml](boot.toml): the check of "The release check" below.
 
-Each check runs on Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04, and `boot-os-supported` on every Debian and Ubuntu release. All 178 checks are in the profile `strict`, and 134 are also in `baseline`. The other 44 are in `strict` only. Thirteen of them are checks of accounts, which "The accounts checks" marks. Another 11 are checks of the login stack, which "The login stack checks" marks. The other 20 are `firewall-open-ports-ruled`, `firewall-ufw-rate-limit`, `logging-remote-host`, `package-ldap-client-absent`, `service-autofs-off`, `service-kdump-off`, `service-restart-loop`, `service-web-server-off`, `ssh-ciphers-fips`, `ssh-client-alive-count`, `ssh-client-ciphers-fips`, `ssh-client-macs-fips`, `ssh-gssapi-off`, `ssh-kex-fips`, `ssh-macs-fips`, `ssh-match-overrides`, `ssh-tcp-forwarding-off`, `ssh-x11-localhost`, `su-restricted` and `sudo-all-rules-listed`. On a target of another distribution, a check writes no line.
+Each check runs on Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04, and `boot-os-supported` on every Debian and Ubuntu release. All 189 checks are in the profile `strict`, and 143 are also in `baseline`. The other 46 are in `strict` only. Thirteen of them are checks of accounts, which "The accounts checks" marks. Another 11 are checks of the login stack, which "The login stack checks" marks. The other 22 are `at-allow-exists`, `cron-allow-exists`, `firewall-open-ports-ruled`, `firewall-ufw-rate-limit`, `logging-remote-host`, `package-ldap-client-absent`, `service-autofs-off`, `service-kdump-off`, `service-restart-loop`, `service-web-server-off`, `ssh-ciphers-fips`, `ssh-client-alive-count`, `ssh-client-ciphers-fips`, `ssh-client-macs-fips`, `ssh-gssapi-off`, `ssh-kex-fips`, `ssh-macs-fips`, `ssh-match-overrides`, `ssh-tcp-forwarding-off`, `ssh-x11-localhost`, `su-restricted` and `sudo-all-rules-listed`. On a target of another distribution, a check writes no line.
 
 The `[defaults]` table of each area file but `boot.toml` lists the four releases. A check that cannot hold on one of them leaves it out with a `distributions` list of its own. No check does so today. The reason for such a gap goes into this section, and the check and the release go into the list `LEFT_OUT` of [crates/checks/src/tables.rs](../crates/checks/src/tables.rs). A test there fails on a gap that the list does not have.
 
@@ -236,6 +237,29 @@ The checks of this table read the metadata of one file, or of each file that mat
 *   The service `systemd-journal-remote` keeps the journals of other servers in `/var/log/journal/remote`. So `files-journal-dirs` also accepts the user and the group of the service on that folder. `files-journal-files` accepts that user as the owner of any journal file, because no comparison reads the folder of a path. It accepts that group only on a file that the user owns.
 *   A stock Debian 12 image has the finding `files-cloud-init-log`, because its cloud-init leaves the log at `0644`. The other three images have no finding of these checks.
 *   The range plants all 25 checks on each planted machine.
+
+### The cron checks
+
+| Check | A finding when | Class |
+| --- | --- | --- |
+| `at-allow-exists` | The package `at` and one of its lists exist, but `/etc/at.allow` is not a file that the group `daemon` can read, within mode 0640 | Human-only |
+| `at-files-perms` | `/etc/at.allow` or `/etc/at.deny` has a mode over 0640, or root does not own it | Reversible, the fix is not built yet |
+| `cron-active` | `cron.service` is not both enabled and active | Reversible, the fix is not built yet |
+| `cron-allow-exists` | `/etc/cron.allow` does not exist | Human-only |
+| `cron-allow-perms` | `/etc/cron.allow` has a mode over 0640, or root does not own it | Reversible, the fix is not built yet |
+| `cron-crontab-perms` | `/etc/crontab` has a mode over 0600, or its owner or group is not root | Reversible, the fix is not built yet |
+| `cron-d-perms`, `cron-hourly-perms`, `cron-daily-perms`, `cron-weekly-perms`, `cron-monthly-perms` | The folder `/etc/cron.d`, `/etc/cron.hourly`, `/etc/cron.daily`, `/etc/cron.weekly` or `/etc/cron.monthly` has a mode over 0700, or its owner or group is not root | Reversible, the fix is not built yet |
+
+*   A mode is over a limit when it sets a bit that the limit does not have. A file or folder that does not exist is clean, except for the two lists of the `-allow-exists` checks.
+*   The steps of these fixes are `file_restrict`, `glob_restrict` and `service_enable`, which the helper does not perform yet. `seawall fix plan` gives the advice of the check and makes no plan.
+*   `cron-active` is clean on a target where systemd finds no `cron.service`, such as a stock Debian image. So it does not find a `cron` that was removed by mistake. On Ubuntu 22.04, a removal of the package without a purge leaves the unit masked, which is a finding.
+*   `cron-allow-exists` is a finding also on a target without `cron`. The group `crontab` comes with the package, so the advice gives the file the group `root` until then.
+*   A link always has the mode `0777`, and Seawall does not read what is behind it. So a link in place of a file or folder of this table is a finding, also when the target of the link is closed. To clear the finding, put a real file or folder in place of the link.
+*   `at` ignores an `at.allow` that the group `daemon` cannot read, and follows `at.deny`. It then lets in every user that `at.deny` does not name. So `at-allow-exists` is a finding for an `at.allow` with mode 0640 and the group `root`. It is also a finding for a list with mode 0644 and the group `root`, which `at` can read.
+*   `at-files-perms` and `cron-allow-perms` do not judge the group of the lists.
+*   When `at` can read neither file, only root can schedule an `at` job. So `at-allow-exists` is clean when neither file exists. It is still a finding when one of them exists and the group `daemon` can read neither.
+*   A stock cloud image has job folders with mode 0755 and no `/etc/cron.allow`. So `cron-allow-exists`, `cron-d-perms`, `cron-daily-perms` and `cron-weekly-perms` are findings on each of the four releases. The Debian images have no `cron`. On the Ubuntu images, `cron-crontab-perms`, `cron-hourly-perms` and `cron-monthly-perms` are findings too.
+*   The range plants `cron-allow-exists` with the variant `no-cron-allow`, and the others on each planted machine.
 
 ## Expected files
 
