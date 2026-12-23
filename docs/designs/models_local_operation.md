@@ -8,7 +8,7 @@
 
 ## Overview
 
-This document designs models and local operation for Seawall. Two pieces of it are built. Record version 4 is one: the `evidence` crate and `scripts/verify_chain.py` accept its kinds and states ("Record"), and no part of the tool writes them. The other is in `crates/checks`: the rendering of a draft with its marks, and the conversion of an OSV record ("The draft form and its rendering", "Structured import (OSV)"). No command uses it. The rest of this document is not built yet. It builds on the base design, [seawall.md](seawall.md), and reuses its gateway, record, scope file, roles and approval rules. Each section says what changes in them.
+This document designs models and local operation for Seawall. Three pieces of it are built. Record version 4 is one: the `evidence` crate and `scripts/verify_chain.py` accept its kinds and states ("Record"), and no part of the tool writes them. The second is in `crates/checks`: the rendering of a draft with its marks, and the conversion of an OSV record ("The draft form and its rendering", "Structured import (OSV)"). No command uses it. The third is the library `crates/model`: the settings file with the modes off and local, the messages between the gateway and the model service, the check of the request fields and the list of open-weight models ("Configuration", "Wire protocol between the gateway and the model service"). No program uses it. The hosted route is not built yet, and every setting of it is refused. The rest of this document is not built yet. It builds on the base design, [seawall.md](seawall.md), and reuses its gateway, record, scope file, roles and approval rules. Each section says what changes in them.
 
 The owner set the scope on 2026-12-18. This design does five things:
 
@@ -285,17 +285,19 @@ The `model_call` object of a response holds `state`, `reason`, `route`, `endpoin
 
 The model service reads `/etc/seawall/model.toml` at start and at each request, as the gateway reads the scope file. The file is owned by root with mode 0644 and holds no secret. A missing file means models are off.
 
-*   `mode`: `"off"`, `"local"` (strict local mode) or `"hosted-and-local"`. Default `"off"`.
-*   `default_route`: `"local"` or `"hosted"`. Required in `hosted-and-local` mode, and `"local"` only when a `[local]` table exists. In `local` mode it is absent or `"local"`. Any other value makes the file invalid (`config_invalid`).
+`crates/model/src/config.rs` reads the file. The file is at most 64 KiB of UTF-8 TOML. A file that exists and cannot be read, is not TOML or breaks a rule below is invalid (`config_invalid`), and never means off. An unknown key makes the file invalid too, at the top and in a table. The error names the key, such as `local.url`, and never repeats the value. The error of a file that cannot be read or is not TOML has no key, and gives at most the line number.
+
+*   `mode`: `"off"`, `"local"` (strict local mode) or `"hosted-and-local"`. Default `"off"`. `"hosted-and-local"` is not built yet: today it makes the file invalid, and the error says that the hosted route is not built yet.
+*   `default_route`: `"local"` or `"hosted"`. Required in `hosted-and-local` mode, and `"local"` only when a `[local]` table exists. In `local` mode it is absent or `"local"`, and the default route is `local` either way. In `off` mode it is also absent or `"local"`, and there is no default route. Today `"hosted"` is refused in every mode. Any other value makes the file invalid (`config_invalid`).
 *   Every route's URL is a base that ends in `/v1`. The service sends to `<url>/chat/completions`, on both routes.
-*   `[local]`: required in `local` mode, optional in `hosted-and-local` mode.
-    *   `url`: an `http` URL whose host is an IPv4 or IPv6 loopback address literal and whose path ends in `/v1`, such as `http://127.0.0.1:8080/v1`. A host name, `https`, another address or another path ending makes the file invalid (`config_invalid`).
-    *   `model`: the name that the runtime serves.
-    *   `model_sha256`: the digest of the model file.
-    *   `model_path` (optional): the file to check against `model_sha256`. It must be readable by `seawall-model` and outside the home folders, which the unit hides.
-    *   `api_key_file` (optional): a file that holds the runtime key, sent as `Authorization: Bearer <key>`. Owned by root, group `seawall-model`, mode 0640.
+*   `[local]`: required in `local` mode, optional in `hosted-and-local` mode. Optional in `off` mode too, where its rules still hold, so that `mode = "off"` alone turns models off and the table can stay.
+    *   `url`: an `http` URL whose host is an IPv4 or IPv6 loopback address literal and whose path ends in `/v1`, such as `http://127.0.0.1:8080/v1`. A host name, `https`, another address or another path ending makes the file invalid (`config_invalid`). The scheme is in lower case, and an IPv6 address is in square brackets. The port is optional, from 1 to 65535. Each path segment is 1 or more of `A-Z`, `a-z`, `0-9`, `.`, `_`, `~` and `-`, and is not `.` or `..`. So the URL has no user name, query, fragment, percent sign or trailing slash. It has at most 256 bytes.
+    *   `model`: the name that the runtime serves, 1 to 256 bytes with no control character. The built-in list of open-weight models does not apply here.
+    *   `model_sha256`: the digest of the model file, 64 lower-case hex digits.
+    *   `model_path` (optional): the absolute path of the file to check against `model_sha256`. It must be readable by `seawall-model` and outside the home folders, which the unit hides.
+    *   `api_key_file` (optional): the absolute path of a file that holds the runtime key, sent as `Authorization: Bearer <key>`. Owned by root, group `seawall-model`, mode 0640.
     *   `timeout_seconds`: 1 to 900, default 600. `max_output_tokens`: 1 to 16384, default 4096.
-*   `[hosted]`: required in `hosted-and-local` mode. In `local` mode, a `[hosted]` table makes the file invalid.
+*   `[hosted]`: not built yet. Today the table makes the file invalid in every mode, and the error says so. Required in `hosted-and-local` mode. In `local` mode, a `[hosted]` table makes the file invalid.
     *   `kind`: `"openrouter"`, `"nous_portal"`, `"provider"` or `"own"`.
     *   `url`: required for kind `own`, and an `https` URL whose path ends in `/v1`. For the other kinds Seawall has the URL built in, and a `url` key makes the file invalid: `https://openrouter.ai/api/v1` for `openrouter`, `https://inference-api.nousresearch.com/v1` for `nous_portal`, and the URL of the list entry for `provider` (see "The list of direct providers").
     *   `model`: an id from the built-in list of open-weight models (`crates/model/src/open_models.rs`), spelled as OpenRouter spells it, such as `openai/gpt-oss-120b`. Nous Portal accepts the same ids. A runtime of kind `own` serves the model under that id. An id that is not on the list makes the file invalid. The list grows only through a reviewed change.
@@ -357,10 +359,12 @@ The operator also sets a spend limit at the endpoint's account. Seawall's cap co
 
 #### Wire protocol between the gateway and the model service
 
-The socket is `/run/seawall-model/model.sock`, mode 0666, so that the gateway's user can connect. The service reads the peer's user id from the socket, with the base design's `peer_uid`. The model crate holds a copy in `crates/model/src/wire.rs`, and the gateway drops its own copy when the gateway starts to depend on `model`. A peer whose user id is not the user id of `--gateway-user` gets `{"ok":false,"error":"not_gateway"}` and the connection closes before the service reads anything.
+The socket is `/run/seawall-model/model.sock`, mode 0666, so that the gateway's user can connect. The service reads the peer's user id from the socket, with the base design's `peer_uid`. The model crate gets a copy in `crates/model/src/wire.rs` together with the service, and it is not built yet. The gateway drops its own copy when the gateway starts to depend on `model`. A peer whose user id is not the user id of `--gateway-user` gets `{"ok":false,"error":"not_gateway","detail":null}` and the connection closes before the service reads anything.
 
-*   **Framing.** A request is a header line of at most 4096 bytes: one JSON object and a line feed. A `call` request is followed by exactly `body_bytes` raw bytes. A response is a header line, followed by exactly `body_bytes` raw bytes when the header has that field. Raw bytes need no escaping, so the digest of the prompt is the digest of the bytes that reach the route.
-*   **Time limits.** The header and the body must arrive within 60 seconds of the connect. After the service has its response ready, it closes a connection that does not read it within 60 seconds. The time of the call to the route is not part of these limits. It serves at most 4 connections at once and closes any more before it reads.
+*   **Framing.** A request is a header line of at most 4096 bytes: one JSON object and a line feed. The line feed counts. A `call` request is followed by exactly `body_bytes` raw bytes. A response is a header line, followed by exactly `body_bytes` raw bytes when the header has that field. Raw bytes need no escaping, so the digest of the prompt is the digest of the bytes that reach the route.
+*   **Strict headers.** Every key is required, and an unknown or doubled key is refused. A value that is not there is null, never an absent key. The gateway checks each value of a response by the rules of "Configuration": the digests, the local URL, the model name and both limits. It also refuses an HTTP status outside 100 to 599 and a `body_bytes` over 262144. A `detail` has at most 256 characters.
+*   **Cut messages.** A header or a body that ends early is `malformed_request`. A connection that closes before its first byte gets no answer. A side refuses to write a header or a body over its limit, and then writes nothing.
+*   **Time limits.** The service sets them, because `crates/model/src/wire.rs` reads and writes with no time limit of its own. The header and the body must arrive within 60 seconds of the connect. After the service has its response ready, it closes a connection that does not read it within 60 seconds. The time of the call to the route is not part of these limits. It serves at most 4 connections at once and closes any more before it reads.
 *   **One call at a time for each route.** A `call` while another call on the same route runs is refused at once with `busy`. It does not wait.
 
 Requests:
@@ -379,22 +383,30 @@ Responses:
 {"ok":false,"error":"<reason>","detail":"<text or null>"}
 ```
 
-In a `status` response, a route that is not configured is null. When `model.toml` is unreadable or invalid, `status` returns `{"ok":false,"error":"config_invalid","detail":<the key>}`. `cost_source` is `none` on the local route, and `reported` or `reserved` on the hosted route.
+The first line is the form with the hosted route, which is not built yet. Today a `status` response in `local` mode is this line, and `crates/model` refuses another `hosted` value than null:
+
+```json
+{"ok":true,"mode":"local","default_route":"local","config_sha256":"<hex>","local":{"url":"http://127.0.0.1:8080/v1","model":"gpt-oss-120b","model_sha256":"<hex>","model_file":"matched","max_output_tokens":4096,"timeout_seconds":600,"busy":false},"hosted":null}
+```
+
+In a `status` response, a route that is not configured is null. The `model_file` of the local route is `matched`, `not_checked`, or null while no check result holds, because the check runs or failed. When `model.toml` is unreadable or invalid, `status` returns `{"ok":false,"error":"config_invalid","detail":<the key>}`, with a null `detail` when the error has no key. `cost_source` is `none` on the local route, with `cost_microusd` 0, and `reported` or `reserved` on the hosted route.
 
 The service checks a `call` in this order and refuses with the first reason that holds:
 
 1.  `line_too_long`: the header is over 4096 bytes.
-2.  `malformed_request`: the header is not a JSON object, `op` is missing, or a `call` has no `route` or no `body_bytes` that is an integer from 1.
-3.  `unknown_operation`: `op` is not `status` or `call`.
+2.  `malformed_request`: the header is not a JSON object, or `op` is missing or is not text.
+3.  `unknown_operation`: `op` is not `status` or `call`. Then `malformed_request` for the other keys: one is missing, unknown or doubled, `route` is not `local` or `hosted`, `config_sha256` is not 64 lower-case hex digits, or `body_bytes` is not an integer from 1.
 4.  `config_invalid`: `model.toml` is unreadable or invalid. `detail` names the key.
 5.  `model_off`: `mode = "off"` or the file is missing.
 6.  `route_off`: the route is not configured, or it is `hosted` in strict local mode.
 7.  `config_changed`: `config_sha256` differs from the digest of the file as read now.
 8.  `body_too_large`: `body_bytes` is over 65536.
-9.  `request_fields_invalid`: the body is not a JSON object, its `model` is not the route's model, its `max_tokens` is not the route's `max_output_tokens`, or, on the hosted route, it lacks the kind's request fields with exactly the configured values. Then, hosted only: `no_spend_cap`, then `privacy_not_confirmed` (`confirmed` lacks a setting that the kind requires).
+9.  `request_fields_invalid`: the body is not UTF-8 or not one JSON object, one of the keys named here is there twice, its `model` is not the route's model, its `max_tokens` is not the integer `max_output_tokens` of the route, it has the key `max_completion_tokens`, `n_predict`, `n_cmpl` or `n` with any value, or, on the hosted route, it lacks the kind's request fields with exactly the configured values. Then, hosted only: `no_spend_cap`, then `privacy_not_confirmed` (`confirmed` lacks a setting that the kind requires). `llama-server` reads `max_completion_tokens` and `n_predict` as other names of the output limit, and `n_cmpl` and `n` as a number of answers, so each one changes the output limit past the check. Every other key passes.
 10. `busy`: another call on the route runs, or the service is hashing the model file.
 11. Local only: `model_digest_mismatch`.
 12. Hosted only: `spend_unreadable`, then `spend_cap_reached`.
+
+The reasons that only the hosted route gives, `no_spend_cap`, `privacy_not_confirmed`, `spend_unreadable` and `spend_cap_reached`, are not built yet, and `crates/model` refuses them as unknown.
 
 Then the service sends `POST <url>/chat/completions` with `Content-Type: application/json`, the route's key when set, and the body. The hosted route uses TLS with the system's root certificates. The service uses no proxy, so an `http_proxy` variable cannot send the call elsewhere. It returns the route's status and body. A body over 262144 bytes (256 KiB) is cut there and `truncated` is true. Failures after the connect starts:
 
@@ -873,10 +885,10 @@ Checked on 2026-12-18 with `cargo info`, `cargo tree` and `cargo metadata`. Each
 | --- | --- | --- | --- | --- | --- |
 | HTTP client of the model service | `ureq` | 3.6.0 | `default-features = false`. The hosted route adds `rustls-no-provider` and `platform-verifier` | `modeld` | MIT OR Apache-2.0 |
 | TLS of the hosted route | `rustls` | 0.23.49 | `default-features = false`, `ring`, `std`, `tls12` | `modeld` | Apache-2.0 OR ISC OR MIT |
-| Peer user id, user lookup | `nix` | 0.32.0 | `socket`, `user` | `model`, `modeld` | MIT |
-| JSON | `serde`, `serde_json` | 1.0.230, 1.0.157 | `derive`, `float_roundtrip` | `checks` (default features, no `float_roundtrip`), `model`, `modeld`, `systemtests`, `rangetest` | MIT OR Apache-2.0 |
+| Peer user id, user lookup | `nix` | 0.32.0 | `socket`, `user` | `modeld`, and `model` with its copy of `peer_uid`, not built yet | MIT |
+| JSON | `serde`, `serde_json` | 1.0.230, 1.0.157 | `derive`, `float_roundtrip` | `checks` and `model` (default features, no `float_roundtrip`), `modeld`, `systemtests`, `rangetest` | MIT OR Apache-2.0 |
 | Digests | `sha2` | 0.11.3 | Default | `model`, `modeld`, `cli` (new), `systemtests` | MIT OR Apache-2.0 |
-| TOML | `toml` | 1.2.3 | As in the gateway | `model` | MIT OR Apache-2.0 |
+| TOML | `toml` | 1.2.3 | `default-features = false`, `std`, `parse`, `serde`, as in the gateway | `model` | MIT OR Apache-2.0 |
 
 `ureq` with no default features pulls `base64` 0.23.1, `bytes` 1.12.2, `http` 1.6.0, `httparse` 1.10.1, `itoa` 1.0.19, `log` 0.4.35, `percent-encoding` 2.3.2, `ureq-proto` 0.7.2 and `utf8-zero` 0.8.1. The TLS features of the hosted route add `rustls-platform-verifier` 0.7.1, `rustls-native-certs` 0.8.5 (the system's root certificates on Linux), `openssl-probe` 0.2.2, `rustls-pki-types` 1.16.0, `rustls-webpki` 0.103.17, `subtle` 2.6.1, `untrusted` 0.9.0 and `zeroize` 1.9.2. `rustls` is new to the workspace. `ring` 0.17.14 is already in it, through `russh`. Their licenses are MIT, Apache-2.0, ISC, BSD-3-Clause or a choice among them, which `deny.toml` allows. The crates that `Cargo.lock` already has come at the same versions. `cc`, a build dependency of `ring`, wants a newer patch version than the locked one, and Cargo resolves one version for the workspace, so no duplicate appears. **`deny.toml` does not change.** A change whose `cargo deny check` asks for a change stops and reports to the owner. The stub uses `std::net` only. No new binary uses `tokio`.
 
@@ -886,7 +898,7 @@ Checked on 2026-12-18 with `cargo info`, `cargo tree` and `cargo metadata`. Each
 | `gpt-oss-120b` MXFP4 GGUF | The file's digest goes into `docs/model.md` | Downloaded by the operator |
 | OpenRouter, Nous Portal, direct providers | Their documentation and terms on the day of the build, linked in `docs/model.md` | The operator's account and key |
 
-Crate order, each depending only on those before it: `evidence`. `protocol`. `advisories` (uses `protocol`). `checks` (uses `advisories` and `protocol`). `model`, new (uses `checks`). `gateway` (uses `checks`, `evidence` and `protocol`, and the new `model`). `modeld`, new (uses `model`). `cli` (uses `evidence`, `gateway` and `protocol`, and the new `model`). `systemtests`, `rangetest` and `release` (tools, `publish = false`, use `evidence` and `model`, and run the binaries of the others).
+Crate order, each depending only on those before it: `evidence`. `protocol`. `advisories` (uses `protocol`). `checks` (uses `advisories` and `protocol`). `model` (uses no crate of the workspace, and `checks` once it builds prompts, not built yet). `gateway` (uses `checks`, `evidence` and `protocol`, and the new `model`). `modeld`, new (uses `model`). `cli` (uses `evidence`, `gateway` and `protocol`, and the new `model`). `systemtests`, `rangetest` and `release` (tools, `publish = false`, use `evidence` and `model`, and run the binaries of the others).
 
 ### Target Files to Create/Modify
 
@@ -924,13 +936,15 @@ Crate order, each depending only on those before it: `evidence`. `protocol`. `ad
 
 #### 4. `crates/model/`
 
-*   `Cargo.toml` (Create): no network dependency. `checks`, `nix`, `serde`, `serde_json`, `sha2`, `toml`.
-*   `src/lib.rs` (Create): `Task` (`draft_check`), `Route`, `EndpointKind`, the reasons of the model service and of the gateway's model flow as constants.
-*   `src/wire.rs` (Create): the request and response headers, `read_header` (at most 4096 bytes), `read_body` (exactly `n` bytes), `write_response`, and a copy of `peer_uid` from `crates/gateway/src/main.rs` with its two platform forms.
-*   `src/config.rs` (Create, and the hosted route adds hosted table): `model.toml` and its rules.
-*   `src/open_models.rs` (Create): the built-in list of open-weight model ids, each with its license and a link to its card.
+Built today: `Cargo.toml`, `src/lib.rs`, `src/wire.rs`, `src/config.rs`, `src/open_models.rs`, `check_request_fields` of `src/chat.rs`, `tests/wire_tests.rs`, `tests/config_tests.rs`, `tests/chat_tests.rs` and `README.md`, each without its hosted part. The other files are not built yet.
+
+*   `Cargo.toml`: no network dependency. `serde`, `serde_json`, `sha2`, `toml`. The parts that are not built yet add `checks` and `nix`.
+*   `src/lib.rs`: `Route` and `Reason`, the closed list of the reasons of the model service. Not built yet: `Task` (`draft_check`), `EndpointKind` and the reasons of the gateway's model flow.
+*   `src/wire.rs`: the request and response headers, `read_header` (at most 4096 bytes), `read_body` (exactly `n` bytes), `write_request` and `write_response`. Not built yet: a copy of `peer_uid` from `crates/gateway/src/main.rs` with its two platform forms, which comes with the service that reads the caller.
+*   `src/config.rs` (the hosted route adds hosted table): `model.toml` and its rules.
+*   `src/open_models.rs`: the built-in list of open-weight model ids, each with its license and a link to its card. It holds `openai/gpt-oss-120b`, the only model of "Choosing the model" that OpenRouter lists, since an id is spelled as OpenRouter spells it. The hosted route's `model` key uses the list, and the local route does not.
 *   `providers.toml` and `src/providers.rs` (Create): the list of direct providers, whose first comment says why Together AI is not on it, and its parser, with the closed lists of `confirmed` values and `request_fields` keys.
-*   `src/chat.rs` (Create, and the hosted route adds the hosted part of `check_request_fields`): `build(model, max_output_tokens, request_fields, pseudonyms, template, schema, advisory) -> Vec<u8>`, `check_request_fields(body, route_config) -> Result<(), Reason>` and `parse(bytes) -> Result<Reply, Reason>` for the chat completions format with `response_format` of type `json_schema`.
+*   `src/chat.rs` (the hosted route adds the hosted part of `check_request_fields`): `check_request_fields(body, route_config) -> Result<(), Reason>`. Not built yet: `build(model, max_output_tokens, request_fields, pseudonyms, template, schema, advisory) -> Vec<u8>` and `parse(bytes) -> Result<Reply, Reason>` for the chat completions format with `response_format` of type `json_schema`.
 *   `src/schema.rs` (Create): the schema of `draft_check`.
 *   `src/templates.rs` (Create): the template and its digest, through `include_bytes!` and a `OnceLock`, as `scope::expected_helper_checksum` does.
 *   `templates/draft_check.txt` (Create): the instructions. Plain text, outside the reach of `scripts/check_docs.py`, so its digest changes only when the template changes.
