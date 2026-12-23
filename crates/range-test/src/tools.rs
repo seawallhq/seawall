@@ -1478,8 +1478,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_text_call_notes_when_its_first_line_came() {
-        let text = sh("echo first; sleep 1; echo last; exit 1");
-        assert_eq!(text.out.stdout, b"first\nlast\n");
+        // The zeros do not fit in the pipe, so the `sleep` starts after the read of the first line.
+        let text = sh("echo first; head -c 2000000 /dev/zero; sleep 1; echo last; exit 1");
+        assert!(text.out.stdout.starts_with(b"first\n"));
+        assert!(text.out.stdout.ends_with(b"\0last\n"));
         assert_eq!(text.out.json, serde_json::Value::Null);
         assert!(text.out.expect_exit(&[1]).is_ok());
         assert!(text.out.expect_exit(&[0]).is_err());

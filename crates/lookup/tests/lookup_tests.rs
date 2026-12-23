@@ -35,9 +35,6 @@ const RUN_B: Option<&str> = Some("r000000000000000b");
 
 const TOKEN: &str = "abababababababababababababababababababababababababababababababab";
 
-/// The round trip of a query for a name that ends in `late.test`.
-const LATE: Duration = Duration::from_millis(500);
-
 /// The size of the TXT records of `big.test`. Each byte is six in JSON.
 const BIG: usize = 15 * 16 * 255;
 
@@ -49,13 +46,19 @@ struct World {
     folder: Folder,
     /// The queries, as `<server> <name>`, without the TCP ones.
     log: Arc<Mutex<Vec<String>>>,
-    /// Lets one query for `slow.test` have its reply.
+    /// Lets one query for `slow.test`, or for a name below `late.test`, have its reply.
     release: Arc<Semaphore>,
 }
 
 impl World {
     async fn new() -> Self {
         World::with(|config| config, Policy::loopback_for_tests()).await
+    }
+
+    /// A world where a query without a reply holds its run for longer than `PATIENCE`.
+    async fn patient() -> Self {
+        let times = |config: ResolverConfig| config.with_times(3 * PATIENCE, 4 * PATIENCE);
+        World::with(times, Policy::loopback_for_tests()).await
     }
 
     async fn with(change: impl Fn(ResolverConfig) -> ResolverConfig, policy: Policy) -> Self {
@@ -95,11 +98,8 @@ impl World {
                 log.lock().expect("log").push(format!("{address} {name}"));
                 let (udp, release) = (udp.clone(), release.clone());
                 tokio::spawn(async move {
-                    if name == "slow.test" && address == ZONE {
+                    if (name == "slow.test" || name.ends_with(".late.test")) && address == ZONE {
                         release.acquire().await.expect("release").forget();
-                    }
-                    if name.ends_with("late.test") {
-                        sleep(LATE).await;
                     }
                     if let Some(bytes) = reply(address, &query, &name, false) {
                         udp.send_to(&bytes, from).await.expect("send");
@@ -167,9 +167,9 @@ impl World {
         self.ask(&resolve(run, name, &[RecordType::A])).await
     }
 
-    /// The same `resolve` until it is not `busy`, for at most 2 seconds. The limit of a query is 5
-    /// seconds, so a run that waits for its silent server does not end in this time.
-    async fn resolve_when_free(&self, run: Option<&str>, name: &str) -> Response {
+    /// The same `resolve` until it is not `busy`, for at most `time`. It must be shorter than what
+    /// would free the service without the behavior under test.
+    async fn resolve_when_free(&self, run: Option<&str>, name: &str, time: Duration) -> Response {
         let free = async {
             loop {
                 let response = self.resolve(run, name).await;
@@ -179,7 +179,7 @@ impl World {
                 sleep(Duration::from_millis(10)).await;
             }
         };
-        timeout(Duration::from_secs(2), free).await.expect("free")
+        timeout(time, free).await.expect("free")
     }
 
     async fn end_run(&self, run: Option<&str>) {
@@ -353,7 +353,7 @@ async fn a_run_keeps_its_cache_until_it_ends() {
 
 #[tokio::test]
 async fn a_second_run_is_busy_while_the_first_has_an_open_request() {
-    let world = World::new().await;
+    let world = World::patient().await;
     let request = resolve(RUN_A, "slow.test", &[RecordType::A]);
     let first = world.send(&request).await;
     world.wait_for("slow.test").await;
@@ -374,7 +374,7 @@ async fn a_second_run_is_busy_while_the_first_has_an_open_request() {
 
 #[tokio::test]
 async fn end_run_during_an_open_request_drops_the_cache_and_not_the_request() {
-    let world = World::new().await;
+    let world = World::patient().await;
     let request = resolve(RUN_A, "slow.test", &[RecordType::A]);
     let first = world.send(&request).await;
     world.wait_for("slow.test").await;
@@ -394,7 +394,7 @@ async fn end_run_during_an_open_request_drops_the_cache_and_not_the_request() {
 #[tokio::test]
 async fn a_caller_that_closes_or_sends_more_ends_its_request() {
     for more in [None, Some(&b"\n"[..])] {
-        let world = World::new().await;
+        let world = World::patient().await;
         let request = resolve(RUN_A, "silent.test", &[RecordType::A]);
         let mut first = world.send(&request).await;
         world.wait_for("silent.test").await;
@@ -406,7 +406,7 @@ async fn a_caller_that_closes_or_sends_more_ends_its_request() {
                 assert_eq!(first.line().await, Line::End);
             }
         }
-        assert_answered(world.resolve_when_free(RUN_B, "www.test").await);
+        assert_answered(world.resolve_when_free(RUN_B, "www.test", PATIENCE).await);
     }
 }
 
@@ -429,7 +429,7 @@ async fn two_requests_of_one_run_both_get_their_answer() {
 /// The caller gives up after 90 seconds, so a request cannot wait for the 80 seconds of another.
 #[tokio::test]
 async fn a_request_does_not_wait_for_a_slow_one_of_its_run() {
-    let world = World::new().await;
+    let world = World::patient().await;
     let request = resolve(RUN_A, "slow.test", &[RecordType::A]);
     let slow = world.send(&request).await;
     world.wait_for("slow.test").await;
@@ -448,34 +448,39 @@ async fn a_request_does_not_wait_for_a_slow_one_of_its_run() {
 #[tokio::test]
 async fn requests_of_one_run_have_queries_in_flight_together() {
     const NAMES: u32 = 10;
-    let world = Arc::new(World::new().await);
+    let long = |config: ResolverConfig| config.with_times(PATIENCE, 2 * PATIENCE);
+    let world = World::with(long, Policy::loopback_for_tests()).await;
     assert_answered(world.resolve(RUN_A, "www.test").await);
     let start = Instant::now();
-    let requests: Vec<_> = (0..NAMES)
-        .map(|n| {
-            let world = world.clone();
-            tokio::spawn(async move { world.resolve(RUN_A, &format!("n{n}.late.test")).await })
-        })
-        .collect();
-    for request in requests {
-        assert_answered(request.await.expect("a response"));
+    let mut open = Vec::new();
+    for n in 0..NAMES {
+        let request = resolve(RUN_A, &format!("n{n}.late.test"), &[RecordType::A]);
+        open.push((world.send(&request).await, request));
     }
-    let elapsed = start.elapsed();
-    assert!(elapsed >= (NAMES - 1) * QUERY_GAP, "{elapsed:?}");
-    // One after the other, they would take ten round trips.
-    assert!(elapsed < NAMES * LATE / 2, "{elapsed:?}");
+    // Every query is out before the first reply.
+    for n in 0..NAMES {
+        world.wait_for(&format!("n{n}.late.test")).await;
+    }
+    assert!(start.elapsed() >= (NAMES - 1) * QUERY_GAP);
+    world.release.add_permits(Semaphore::MAX_PERMITS);
+    for (caller, request) in open {
+        assert_answered(caller.response(&request).await);
+    }
 }
 
 #[tokio::test]
 async fn a_failed_lookup_is_a_response() {
-    let short = |config: ResolverConfig| {
-        config.with_times(Duration::from_millis(300), Duration::from_secs(20))
-    };
-    let world = World::with(short, Policy::loopback_for_tests()).await;
-    for (name, error) in [
-        ("broken.test", ResolveError::Malformed),
-        ("silent.test", ResolveError::Timeout),
+    // Only the silent server costs the whole time of a query.
+    for (name, time, error) in [
+        ("broken.test", PATIENCE, ResolveError::Malformed),
+        (
+            "silent.test",
+            Duration::from_millis(300),
+            ResolveError::Timeout,
+        ),
     ] {
+        let times = |config: ResolverConfig| config.with_times(time, 2 * PATIENCE);
+        let world = World::with(times, Policy::loopback_for_tests()).await;
         let resolved = resolved(world.resolve(RUN_A, name).await);
         assert_eq!(
             (resolved.rcode, resolved.error),
@@ -544,7 +549,7 @@ async fn an_open_proof_and_an_open_resolve_hold_the_run() {
         resolve(RUN_A, "slow.test", &[RecordType::A]),
     ];
     for request in open {
-        let world = World::new().await;
+        let world = World::patient().await;
         let first = world.send(&request).await;
         world.wait_for("slow.test").await;
         assert!(is_busy(&world.resolve(RUN_B, "www.test").await));
@@ -558,12 +563,12 @@ async fn an_open_proof_and_an_open_resolve_hold_the_run() {
 
 #[tokio::test]
 async fn a_caller_that_closes_ends_its_proof() {
-    let world = World::new().await;
+    let world = World::patient().await;
     let first = world.send(&prove(RUN_A, "silent.test")).await;
     world.wait_for("silent.test").await;
     assert!(is_busy(&world.resolve(RUN_B, "www.test").await));
     drop(first);
-    assert_answered(world.resolve_when_free(RUN_B, "www.test").await);
+    assert_answered(world.resolve_when_free(RUN_B, "www.test", PATIENCE).await);
 }
 
 #[tokio::test]
@@ -659,7 +664,9 @@ async fn a_response_that_waits_for_its_caller_does_not_hold_the_run() {
     let request = resolve(RUN_A, "big.test", &[RecordType::Txt]);
     let mut slow = world.send(&request).await;
     world.wait_for("big.test").await;
-    assert_answered(world.resolve_when_free(RUN_B, "www.test").await);
+    // The service gives up the write after `LINE_TIME`.
+    let time = LINE_TIME * 4 / 5;
+    assert_answered(world.resolve_when_free(RUN_B, "www.test", time).await);
     let Line::Whole(line) = slow.line().await else {
         panic!("no response");
     };

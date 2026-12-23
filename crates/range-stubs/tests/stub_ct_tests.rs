@@ -309,12 +309,17 @@ async fn other_requests_are_refused() {
 
 #[tokio::test]
 async fn a_silent_client_is_closed_at_the_limit() {
-    let address = start(Kind::Crtsh, Duration::from_millis(300)).await;
+    const LIMIT: Duration = Duration::from_secs(60 * 60);
+    let address = start(Kind::Crtsh, LIMIT).await;
     // One that never starts the handshake, and one that stops after it.
     let mut silent = TcpStream::connect(address).await.expect("connect");
+    let mut stream = connect(address).await;
+    // The stub took both connections, the silent one first. Now their time is over.
+    tokio::time::pause();
+    tokio::time::advance(LIMIT).await;
+    tokio::time::resume();
     let read = timeout(PATIENCE, silent.read(&mut [0; 1])).await;
     assert_eq!(read.expect("closed in time").unwrap_or(0), 0);
-    let mut stream = connect(address).await;
     let read = timeout(PATIENCE, stream.read(&mut [0; 1])).await;
     assert_eq!(read.expect("closed in time").unwrap_or(0), 0);
 }

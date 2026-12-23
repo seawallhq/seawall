@@ -76,11 +76,11 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::UnixListener;
 
-    use super::super::tests::Folder;
+    use super::super::tests::{Folder, PATIENCE};
     use super::*;
 
     /// Serves one connection: reads the request line, sends the bytes, and closes or holds.
-    async fn against(reply: &'static [u8], hold: bool) -> Result<Vec<u8>, String> {
+    async fn against(reply: &'static [u8], hold: bool, time: Duration) -> Result<Vec<u8>, String> {
         let folder = Folder::new();
         let socket = folder.0.join("s");
         let listener = UnixListener::bind(&socket).expect("bind");
@@ -94,35 +94,39 @@ mod tests {
                 std::future::pending::<()>().await;
             }
         });
-        let answer = ask(&socket, b"ask", Duration::from_secs(2)).await;
+        let answer = tokio::time::timeout(PATIENCE, ask(&socket, b"ask", time)).await;
         server.abort();
-        answer
+        answer.expect("an end in time")
     }
 
     #[tokio::test]
     async fn one_line_goes_each_way() {
         // Twice: the caller can ask again.
         for _ in 0..2 {
-            assert_eq!(against(b"answer\n", true).await, Ok(b"answer".to_vec()));
+            assert_eq!(
+                against(b"answer\n", true, PATIENCE).await,
+                Ok(b"answer".to_vec())
+            );
         }
     }
 
     #[tokio::test]
     async fn every_other_end_is_an_error() {
-        for (reply, hold, message) in [
-            (&b""[..], true, "no answer within 2s"),
-            (b"", false, "closed with no answer"),
-            (b"half", false, "no line feed"),
+        let short = Duration::from_millis(300);
+        for (reply, hold, time, message) in [
+            (&b""[..], true, short, "no answer within 300ms"),
+            (b"", false, PATIENCE, "closed with no answer"),
+            (b"half", false, PATIENCE, "no line feed"),
         ] {
-            let error = against(reply, hold).await.expect_err("an error");
+            let error = against(reply, hold, time).await.expect_err("an error");
             assert!(error.contains(message), "{error}");
         }
         let long: &'static [u8] = vec![b'a'; MAX_RESPONSE + 1].leak();
-        let error = against(long, true).await.expect_err("an error");
+        let error = against(long, true, PATIENCE).await.expect_err("an error");
         assert!(error.contains("over the limit"), "{error}");
 
         let folder = Folder::new();
-        let time = Duration::from_secs(2);
+        let time = PATIENCE;
         assert!(ask(&folder.0.join("none"), b"ask", time).await.is_err());
         let refused = folder.0.join("refused");
         drop(UnixListener::bind(&refused).expect("bind"));
