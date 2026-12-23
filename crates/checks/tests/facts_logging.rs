@@ -82,11 +82,30 @@ fn the_edge_values_of_the_logging_checks() {
         ),
         (
             "logging-rsyslog-no-listen",
-            &[&["unset", "unset"]],
+            &[&["unset"; 7]],
             &[
-                &["present", "unset"],
-                &["unset", "present"],
-                &["present", "present"],
+                &[
+                    "present", "unset", "unset", "unset", "unset", "unset", "unset",
+                ],
+                &[
+                    "unset", "present", "unset", "unset", "unset", "unset", "unset",
+                ],
+                &[
+                    "unset", "unset", "present", "unset", "unset", "unset", "unset",
+                ],
+                &[
+                    "unset", "unset", "unset", "present", "unset", "unset", "unset",
+                ],
+                &[
+                    "unset", "unset", "unset", "unset", "present", "unset", "unset",
+                ],
+                &[
+                    "unset", "unset", "unset", "unset", "unset", "present", "unset",
+                ],
+                &[
+                    "unset", "unset", "unset", "unset", "unset", "unset", "present",
+                ],
+                &["present"; 7],
             ],
         ),
         // Without a running rsyslog, nothing is missing.

@@ -176,23 +176,27 @@ The `[defaults]` table of each area file but `boot.toml` lists the four releases
 | Check | A finding when | Class |
 | --- | --- | --- |
 | `logging-journal-remote-off` | The socket that takes journal entries from other machines is active or starts at boot | Reversible, the fix is not built yet |
-| `logging-rsyslog-no-listen` | rsyslog has an `imtcp` or `imudp` input for the network | Human-only |
+| `logging-rsyslog-no-listen` | rsyslog has a network input of `imtcp`, `imudp`, `imptcp`, `imrelp`, `imgssapi`, `imdtls` or `imczmq` | Human-only |
 | `logging-forward-to-syslog` | rsyslog runs, and the journal does not forward its entries to it | Reversible, the fix is not built yet |
 | `logging-journald-active` | The journal service is not active | Human-only |
 | `logging-journald-persistent` | `Storage` of the journal is set to a value other than `persistent` and `auto` | Reversible, the fix is not built yet |
-| `logging-remote-host` | Neither an `omfwd` action of rsyslog nor the `URL` of the journal upload names another host | Human-only |
+| `logging-remote-host` | Neither an `omfwd` or `omrelp` action of rsyslog nor the `URL` of the journal upload names another host | Human-only |
 | `logging-rsyslog-active` | rsyslog is installed, and it does not run or does not start at boot. A mask that stays after the package is removed is a finding too | Reversible, the fix is not built yet |
-| `logging-rsyslog-file-mode` | A `$FileCreateMode` line of rsyslog is wider than `0640`, or an action of the old syntax that no such line covers writes a file | Reversible, the fix is not built yet |
+| `logging-rsyslog-file-mode` | rsyslog can create a log file with a mode wider than `0640`, also when no line sets a mode and the default `0644` applies | Reversible, the fix is not built yet |
 | `logging-journald-compress` | `Compress` of the journal is `no` | Reversible, the fix is not built yet |
 | `logging-logrotate-present` | `logrotate.timer` is missing or not active | Reversible, the fix is not built yet |
 
 *   The steps of these checks are `config_set`, `service_disable` and `service_enable`, which the helper does not perform yet. `seawall fix plan` gives the advice of the check and makes no plan.
 *   When `ForwardToSyslog` is not set, journald uses the default that it was built with. That default is no on Debian 13 and Ubuntu 24.04, and yes on Debian 12 and Ubuntu 22.04. So `logging-forward-to-syslog` finds a missing value only on the first two. Their images set `yes` in a drop-in file.
 *   `logging-journald-persistent` reads the setting only. With `auto` or no value, the journal is on disk only when the folder `/var/log/journal` exists. The check does not read that folder, so it is clean without it.
-*   `logging-rsyslog-no-listen` does not read the inputs of other modules, such as `imptcp` and `imrelp`. It is clean when rsyslog listens through one of them.
-*   `logging-remote-host` does not read the actions of other modules, such as `omrelp`. It stays a finding on a server that sends its logs through one of them.
+*   `logging-rsyslog-no-listen` reads each module that the four releases package and that listens on the network. It does not read a module from elsewhere, such as `imhttp`. An `imptcp` input with a `path` is clean, because it listens on a Unix socket only. An input that `config.enabled` turns off is still a finding.
+*   `logging-remote-host` does not read the actions of other modules, such as `omkafka`. It stays a finding on a server that sends its logs through one of them.
+*   `logging-remote-host` does not read whether a line loads the module `omrelp`. Without `module(load="omrelp")`, rsyslog drops the action, and the check can be clean on a server that sends no logs.
 *   `logging-remote-host` reads the settings only. It does not read whether `rsyslog.service` or `systemd-journal-upload.service` runs, and it does not test whether the other host answers. So it can be clean on a server that sends no logs.
-*   `logging-rsyslog-file-mode` is clean when rsyslog has no `$FileCreateMode` line, although the default mode is `0644`. It does not see a mode that an `omfile` action sets.
+*   `logging-rsyslog-file-mode` reads the configuration, so it does not see the mode of existing files. It does not read `$Umask`: with a closed umask, the check can be a finding although new files are closed. An action that writes to a device, such as `/dev/console`, counts too.
+*   For `logging-rsyslog-file-mode`, a file that rsyslog rotates by size also needs a `$FileCreateMode` line, because the next file does not take the mode of its action. The check counts such an action whatever its size limit is.
+*   `logging-rsyslog-file-mode` does not read the `fileCreateMode` of an `omprog` action. The default of that mode is `0600`, and the check does not see a wider one.
+*   When `logging-rsyslog-file-mode` cannot read the mode of an `omfile` action, such as a value in backticks, its state is `check_failed`, also when another line sets a wide mode.
 *   After `apt remove rsyslog`, the configuration files stay, and the checks still read them. After `apt purge rsyslog`, `/etc/rsyslog.conf` is gone, and the checks find nothing in rsyslog.
 *   `logging-remote-host` is a finding on a stock cloud image of each of the four releases. `logging-logrotate-present` is a finding on the two Debian images, which have no logrotate.
 *   The range plants each of them except `logging-journald-active`, because a stopped journal hides the logs of the range.

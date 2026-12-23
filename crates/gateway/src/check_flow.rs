@@ -1131,6 +1131,11 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
                 "config_value rsyslog $FileCreateMode",
                 "config_value rsyslog input_imtcp",
                 "config_value rsyslog input_imudp",
+                "config_value rsyslog input_imptcp",
+                "config_value rsyslog input_imrelp",
+                "config_value rsyslog input_imgssapi",
+                "config_value rsyslog input_imdtls",
+                "config_value rsyslog input_imczmq",
             ]
             .map(String::from),
         );

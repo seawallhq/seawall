@@ -1,5 +1,5 @@
-//! `rsyslog.conf`: the mode of new log files, and whether a file has a network input or an action
-//! that forwards.
+//! `rsyslog.conf`: the widest mode of new log files, and whether a file has a network input or an
+//! action that forwards.
 //!
 //! The scanner follows the lexer of rsyslog, because its comments cannot be found by a search: the
 //! `/*` of `$IncludeConfig /etc/rsyslog.d/*.conf` starts none. Where a statement, a selector or an
@@ -10,8 +10,20 @@
 use super::{Include, Includes, PRESENT, REFUSED_LINE};
 use crate::parse::ParseError;
 
-/// The mode of a new log file before the first `$FileCreateMode`.
+/// The mode of a new log file that no setting names.
 const DEFAULT_MODE: u32 = 0o644;
+
+/// The modules that can listen on the network: the key, the module, and the directive of the old
+/// syntax that starts a listener, in lower case.
+const LISTENERS: [(&str, &str, Option<&str>); 7] = [
+    ("input_imtcp", "imtcp", Some("$inputtcpserverrun")),
+    ("input_imudp", "imudp", Some("$udpserverrun")),
+    ("input_imptcp", "imptcp", Some("$inputptcpserverrun")),
+    ("input_imrelp", "imrelp", Some("$inputrelpserverrun")),
+    ("input_imgssapi", "imgssapi", Some("$inputgssserverrun")),
+    ("input_imdtls", "imdtls", None),
+    ("input_imczmq", "imczmq", None),
+];
 
 /// The statements that take `name(...)`.
 const OBJECTS: [&str; 15] = [
@@ -34,22 +46,49 @@ const OBJECTS: [&str; 15] = [
 
 #[derive(Default)]
 struct State {
-    /// The bits of every mode that a log file can be created with.
-    modes: u32,
-    /// Whether a `$FileCreateMode` line was read.
-    mode_set: bool,
+    /// The bits of every mode that a log file can be created with, or `None` without a mode.
+    modes: Option<u32>,
+    /// Why the mode of an action is not known. It says nothing about the other keys.
+    mode_error: Option<ParseError>,
     /// Whether a `$FileCreateMode` holds at this place, so that the default does not.
     mode_holds: bool,
-    /// Whether an action creates its file with the default mode.
-    default_used: bool,
-    imtcp: bool,
-    imudp: bool,
-    omfwd: bool,
-    /// Whether an action forwards only when text that is not in the files turns it on.
-    omfwd_unknown: bool,
+    /// The mode that `module(load="builtin:omfile")` gives the `action()` lines after it.
+    module_mode: Option<Result<u32, ParseError>>,
+    /// Whether a `module()` line that gives no mode can be the first one for omfile, because its
+    /// `load` is not in the files.
+    module_unknown: bool,
+    /// Whether an action rotates its file by size.
+    rotates: bool,
+    /// Whether each module of `LISTENERS` has an input.
+    inputs: [bool; LISTENERS.len()],
+    forward: Forward,
 }
 
-/// The value of `$FileCreateMode`, `input_imtcp`, `input_imudp` or `action_omfwd`.
+/// The actions of the modules that forward, `omfwd` and `omrelp`.
+#[derive(Default)]
+struct Forward {
+    on: bool,
+    /// Whether text that is not in the files decides if an action is on.
+    unknown: bool,
+}
+
+impl Forward {
+    fn add(&mut self, enabled: Option<bool>) {
+        match enabled {
+            Some(on) => self.on |= on,
+            None => self.unknown = true,
+        }
+    }
+
+    fn present(&self) -> Result<bool, ParseError> {
+        if self.unknown && !self.on {
+            return Err(UNKNOWN_TEXT);
+        }
+        Ok(self.on)
+    }
+}
+
+/// The value of `$FileCreateMode`, of an input key of `LISTENERS` or of `action_forward`.
 pub(super) fn value(
     key: &str,
     main: &str,
@@ -58,17 +97,11 @@ pub(super) fn value(
     let mut state = State::default();
     read(main, 0, &mut state, includes)?;
     let present = match key {
-        "input_imtcp" => state.imtcp,
-        "input_imudp" => state.imudp,
-        "action_omfwd" if state.omfwd_unknown && !state.omfwd => return Err(UNKNOWN_TEXT),
-        "action_omfwd" => state.omfwd,
-        // Each value holds for the actions after it only, so all of them count.
-        _ => {
-            let default = if state.default_used { DEFAULT_MODE } else { 0 };
-            return Ok(state
-                .mode_set
-                .then(|| format!("{:04o}", state.modes | default)));
-        }
+        "action_forward" => state.forward.present()?,
+        _ => match LISTENERS.iter().position(|(name, ..)| *name == key) {
+            Some(listener) => state.inputs[listener],
+            None => return state.file_mode(),
+        },
     };
     Ok(present.then(|| PRESENT.to_string()))
 }
@@ -123,21 +156,47 @@ impl State {
         let (name, value) = line.split_at(end);
         match name.to_ascii_lowercase().as_str() {
             "$filecreatemode" => {
-                self.modes |= file_mode(value.trim())?;
-                self.mode_set = true;
+                self.add_mode(file_mode(value.trim())?);
                 self.mode_holds = true;
             }
             "$resetconfigvariables" => self.mode_holds = false,
-            "$inputtcpserverrun" => self.imtcp = true,
-            "$udpserverrun" => self.imudp = true,
-            _ => {}
+            name => self.add_input(|(_, _, directive)| *directive == Some(name)),
         }
         Ok(())
     }
 
+    fn add_input(&mut self, is: impl Fn(&(&str, &str, Option<&str>)) -> bool) {
+        if let Some(listener) = LISTENERS.iter().position(is) {
+            self.inputs[listener] = true;
+        }
+    }
+
+    fn add_mode(&mut self, mode: u32) {
+        self.modes = Some(self.modes.unwrap_or(0) | mode);
+    }
+
+    /// The value of `$FileCreateMode` after the whole configuration. Each mode holds for some of
+    /// the files only, so all of them count.
+    fn file_mode(mut self) -> Result<Option<String>, ParseError> {
+        if let Some(error) = self.mode_error {
+            return Err(error);
+        }
+        // The file after a rotation by size gets the mode that the old syntax has at the end,
+        // whatever the action says.
+        if self.rotates && !self.mode_holds {
+            self.add_mode(DEFAULT_MODE);
+        }
+        Ok(self.modes.map(|modes| format!("{modes:04o}")))
+    }
+
     fn legacy_action(&mut self, action: &str) {
         if let Some(target) = action.strip_prefix('@') {
-            self.omfwd |= names_a_host(target.strip_prefix('@').unwrap_or(target));
+            self.forward.on |= names_a_host(target.strip_prefix('@').unwrap_or(target));
+            return;
+        }
+        // rsyslog compares this name in exact letters, and reads no options in brackets after it.
+        if let Some(target) = action.strip_prefix(":omrelp:") {
+            self.forward.on |= starts_a_host(target);
             return;
         }
         let file = match action.get(..8) {
@@ -145,12 +204,18 @@ impl State {
             _ => action,
         };
         let file = file.strip_prefix('-').unwrap_or(file);
+        // An output channel, `$name`, has a size limit.
+        self.rotates |= file.starts_with('$');
         if file.starts_with(['/', '.', '?', '$']) && !self.mode_holds {
-            self.default_used = true;
+            self.add_mode(DEFAULT_MODE);
         }
     }
 
     fn object(&mut self, name: &str, parameters: &[Parameter]) -> Result<(), ParseError> {
+        if name == "module" {
+            self.module(parameters);
+            return Ok(());
+        }
         if !matches!(name, "input" | "action") {
             return Ok(());
         }
@@ -159,18 +224,86 @@ impl State {
         };
         // Text in backticks comes from the environment of rsyslog.
         let kind = kind.value.as_ref().ok_or(UNKNOWN_TEXT)?;
-        if name == "input" {
-            // Any argument counts, so a listener that is turned off is still reported.
-            self.imtcp |= kind.eq_ignore_ascii_case("imtcp");
-            self.imudp |= kind.eq_ignore_ascii_case("imudp");
-        } else if kind.eq_ignore_ascii_case("omfwd") {
-            match enabled(parameters) {
-                Some(on) => self.omfwd |= on,
-                None => self.omfwd_unknown = true,
-            }
+        let kind = kind.to_ascii_lowercase();
+        match (name, kind.as_str()) {
+            // An imptcp input with a path listens on a Unix socket only.
+            ("input", "imptcp") if parameters.iter().any(|p| p.name == "path") => {}
+            // Any other argument counts, so a listener that is turned off is still reported.
+            ("input", kind) => self.add_input(|(_, module, _)| *module == kind),
+            (_, "omfwd" | "omrelp") => self.forward.add(enabled(parameters)),
+            (_, "omfile") => self.omfile(parameters),
+            _ => {}
         }
         Ok(())
     }
+
+    /// Reads the mode that a `module()` line gives the `omfile` actions after it. rsyslog takes
+    /// the first line for the module, and compares its name in exact letters.
+    fn module(&mut self, parameters: &[Parameter]) {
+        let Some(load) = parameters.iter().find(|p| p.name == "load") else {
+            return;
+        };
+        let on = enabled(parameters);
+        if on == Some(false) || self.module_mode.is_some() {
+            return;
+        }
+        match &load.value {
+            Some(load) if load != "builtin:omfile" => return,
+            // This line can be the one for omfile, whose files then have the default mode.
+            None if !parameters.iter().any(|p| p.name == CREATE_MODE) => {
+                self.module_unknown = true;
+                return;
+            }
+            _ => {}
+        }
+        self.module_mode = Some(if load.value.is_none() || on.is_none() {
+            Err(UNKNOWN_TEXT)
+        } else {
+            match create_mode(parameters).map(|mode| mode.unwrap_or(DEFAULT_MODE)) {
+                // The earlier line gives the default, so only that mode is sure.
+                Ok(mode) if self.module_unknown && mode != DEFAULT_MODE => Err(UNKNOWN_TEXT),
+                mode => mode,
+            }
+        });
+    }
+
+    /// Reads the mode of an `action(type="omfile")`, which never takes `$FileCreateMode`.
+    fn omfile(&mut self, parameters: &[Parameter]) {
+        // An action that text outside the files turns on or off counts as on.
+        if enabled(parameters) == Some(false) {
+            return;
+        }
+        self.rotates |= parameters.iter().any(|p| p.name == "rotation.sizelimit");
+        let mode = match create_mode(parameters) {
+            Ok(None) => self.module_mode.unwrap_or(Ok(DEFAULT_MODE)),
+            Ok(Some(mode)) => Ok(mode),
+            Err(error) => Err(error),
+        };
+        match mode {
+            Ok(mode) => self.add_mode(mode),
+            Err(error) => self.mode_error = Some(error),
+        }
+    }
+}
+
+/// The parameter for the mode of new files, in lower case.
+const CREATE_MODE: &str = "filecreatemode";
+
+/// The bits of every `fileCreateMode` of one statement, or `None` when it has none. A mode is a
+/// `0` and three or four octal digits.
+fn create_mode(parameters: &[Parameter]) -> Result<Option<u32>, ParseError> {
+    const NOT_A_MODE: ParseError = ParseError("a fileCreateMode is not a mode");
+    let mut modes = None;
+    for parameter in parameters.iter().filter(|p| p.name == CREATE_MODE) {
+        let digits = parameter.value.as_ref().ok_or(UNKNOWN_TEXT)?;
+        let octal = digits.starts_with('0') && digits.bytes().all(|c| matches!(c, b'0'..=b'7'));
+        if !octal || !matches!(digits.len(), 4 | 5) {
+            return Err(NOT_A_MODE);
+        }
+        let mode = u32::from_str_radix(digits, 8).map_err(|_| NOT_A_MODE)?;
+        modes = Some(modes.unwrap_or(0) | mode);
+    }
+    Ok(modes)
 }
 
 const UNKNOWN_TEXT: ParseError =
@@ -226,6 +359,10 @@ fn names_a_host(target: &str) -> bool {
         },
         None => target,
     };
+    starts_a_host(target)
+}
+
+fn starts_a_host(target: &str) -> bool {
     target.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '[')
 }
 

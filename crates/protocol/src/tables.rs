@@ -920,9 +920,9 @@ pub const CONFIG_FILES: [ConfigFile; 15] = [
 ];
 
 /// The keys that `config_value` can read, table `config_keys`: the file id, then the key. A key
-/// that can hold a secret is never in it. `input_imtcp`, `input_imudp`, `action_omfwd` and
-/// `/usr/sbin/auditctl` name something that is `present` in the file or not.
-pub const CONFIG_KEYS: [(&str, &str); 46] = [
+/// that can hold a secret is never in it. The `input_` keys and `action_forward` of `rsyslog`
+/// and `/usr/sbin/auditctl` name something that is `present` in the file or not.
+pub const CONFIG_KEYS: [(&str, &str); 51] = [
     ("login_defs", "ENCRYPT_METHOD"),
     ("login_defs", "PASS_MAX_DAYS"),
     ("login_defs", "PASS_MIN_DAYS"),
@@ -964,7 +964,12 @@ pub const CONFIG_KEYS: [(&str, &str); 46] = [
     ("rsyslog", "$FileCreateMode"),
     ("rsyslog", "input_imtcp"),
     ("rsyslog", "input_imudp"),
-    ("rsyslog", "action_omfwd"),
+    ("rsyslog", "input_imptcp"),
+    ("rsyslog", "input_imrelp"),
+    ("rsyslog", "input_imgssapi"),
+    ("rsyslog", "input_imdtls"),
+    ("rsyslog", "input_imczmq"),
+    ("rsyslog", "action_forward"),
     ("ssh_client", "Ciphers"),
     ("ssh_client", "MACs"),
     ("aide", "/usr/sbin/auditctl"),
