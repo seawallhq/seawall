@@ -83,7 +83,7 @@ If it prints anything but `none`, confirm or reverse each plan with the shell he
 
 ### Install the firewall boot unit
 
-The unit `seawall-firewall.service` loads the tables of the confirmed firewall steps again when the target boots, before the network starts. The drop-in `nftables-seawall.conf` loads the tables after each start and reload of `nftables.service`, whose configuration flushes every table. Install both files and enable the unit:
+The unit `seawall-firewall.service` loads the tables of the confirmed firewall steps again when the target boots, before the network starts. The drop-in `nftables-seawall.conf` loads the tables after each start, reload and stop of `nftables.service`, which flush every table. Install both files and enable the unit:
 
 ```sh
 install -o root -g root -m 0644 seawall-firewall.service /etc/systemd/system/seawall-firewall.service
@@ -768,15 +768,20 @@ journalctl -u seawall-firewall.service -u nftables.service
 
 A restart of the unit can load a rule that somebody reversed. So read "A table with a file that is not loaded" below first. After you repair the cause, run `systemctl restart seawall-firewall.service`.
 
-`load-tables` waits up to 5 minutes for another run of the helper that changes the table files. A start or reload of `nftables.service` waits with it, and the confirmed tables are not loaded during that time. The unit and the drop-in stop a load that takes longer than 7 minutes. After a start or a restart, that service is then `failed`. After a reload, only the reload job fails and the service stays `active`.
+`load-tables` waits up to 5 minutes for another run of the helper that changes the table files. A start, reload or stop of `nftables.service` waits with it, and the confirmed tables are not loaded during that time. After a start or a reload, the unit and the drop-in end a load that takes longer than 7 minutes. After a start, that service is then `failed`. After a reload, only the reload job fails and the service stays `active`. systemd ends a load after a stop when the stop timeout is over, by default 90 seconds. `nftables.service` is then `failed`. A restart loads the tables after its stop and again after its start.
 
-If the other run takes longer than 5 minutes, `load-tables` loads nothing. After a reload or a restart of `nftables.service`, an active `seawall-firewall.service` then runs its own load. That load also waits up to 5 minutes. After any other load, nothing tries again. For each load that gave up, the journal has a line that starts with `seawall-helper: another run of the helper held`. When the other run has ended, restart the unit with the command above.
+If the other run takes longer than 5 minutes, `load-tables` loads nothing. After a reload of `nftables.service`, an active `seawall-firewall.service` then runs its own load. That load also waits up to 5 minutes. After any other load, nothing tries again. For each load that gave up, the journal has a line that starts with `seawall-helper: another run of the helper held`. When the other run has ended, restart the unit with the command above.
 
-The unit works beside `ufw` and `firewalld`. A reload, a restart or a stop of either one leaves the tables alone. These actions remove the tables until the next restart of the unit or the next reboot:
+The unit works beside `ufw` and `firewalld`. A reload, a restart or a stop of either one leaves the tables alone. The confirmed tables also come back after each of these actions of `nftables.service`:
 
-*   A stop of `nftables.service`, which flushes every table.
-*   A `flush ruleset` by hand, such as `nft -f /etc/nftables.conf`.
-*   On Ubuntu 24.04, a start of `firewalld.service` while `nftables.service` runs. systemd then stops `nftables.service`.
+| Action | The tables of the operator | The confirmed tables |
+| --- | --- | --- |
+| Start, restart or reload | Load from `/etc/nftables.conf` | Load again right after them |
+| Stop | Are gone | Load again right after the flush |
+
+A `flush ruleset` by hand, such as `nft -f /etc/nftables.conf`, removes the confirmed tables until the next load. Each action in the table, a restart of the unit and a reboot run a load. To open the port again, reverse the plan. A stop of `nftables.service` does not open it.
+
+A server can have `firewalld.service` and `nftables.service` both enabled. On Debian 12, Ubuntu 22.04 and Ubuntu 24.04, `firewalld.service` conflicts with `nftables.service`. At boot, systemd then starts `firewalld.service` and not `nftables.service`, so the rules in `/etc/nftables.conf` do not load. Later, a start of one stops the other. The confirmed tables stay loaded in each case.
 
 ### The start order and its limits
 
@@ -810,7 +815,7 @@ If the answer to the `reverse` is `no applied step for <plan id>`, read "A plan 
 
 If the mark is `confirmed` or `stopping-timer`, there are two causes, and they need opposite steps:
 
-*   Something removed the table of a confirmed fix, such as a stop of `nftables.service`, or the table did not load. A restart of the unit loads it again.
+*   Something removed the table of a confirmed fix, such as a `flush ruleset` by hand, or the table did not load. A restart of the unit loads it again.
 *   A reverse removed the table, but its file and its mark are both left. A restart of the unit then loads the reversed rule again, so do not restart it. Repair the cause, then run `seawall fix reverse <plan id>` again.
 
 To tell them apart, look at the target first:

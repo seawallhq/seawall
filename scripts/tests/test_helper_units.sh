@@ -33,7 +33,6 @@ DefaultDependencies=no
 After=nftables.service
 Before=systemd-networkd.service NetworkManager.service networking.service connman.service dhcpcd.service wicked.service shutdown.target
 Conflicts=shutdown.target
-PartOf=nftables.service
 ReloadPropagatedFrom=nftables.service
 StartLimitIntervalSec=0
 Type=oneshot
@@ -65,9 +64,10 @@ got="$(lines "$unit" | LC_ALL=C sort)"
 [ "$got" = "$want" ] ||
   fail "the directives of the boot unit differ: $(diff <(echo "$want") <(echo "$got"))"
 
-# The drop-in runs the loader after each start and reload of nftables.service. The leading - keeps
-# a failure of the helper away from that service.
-want="$(printf '%s\n' TimeoutStartSec=420 "ExecStartPost=-$loader" "ExecReload=-$loader")"
+# The drop-in runs the loader after each start, reload and stop of nftables.service. The leading -
+# keeps a failure of the helper away from that service.
+want="$(printf '%s\n' TimeoutStartSec=420 "ExecStartPost=-$loader" "ExecReload=-$loader" \
+  "ExecStopPost=-$loader")"
 got="$(lines "$drop_in")"
 [ "$got" = "$want" ] ||
   fail "the directives of the drop-in differ: $(diff <(echo "$want") <(echo "$got"))"
@@ -84,7 +84,8 @@ values() {
 
 # bad_order <unit|drop-in> <file>: prints the reason and succeeds when the file has an order that can
 # make a cycle at boot. A mount can need the network. So what the network waits for must not wait for
-# a mount, or for a unit that waits for one.
+# a mount, or for a unit that waits for one. It also refuses what keeps another unit or the boot unit
+# itself from starting at boot.
 bad_order() {
   local kind="$1" file="$2" name word
   case "$kind" in
@@ -99,6 +100,13 @@ bad_order() {
             ;;
         esac
       done < <(values "$file" After Requires Requisite BindsTo Wants)
+      # firewalld.service can conflict with nftables.service. A dependency on that service then keeps
+      # firewalld.service from starting.
+      if grep -qxF nftables.service < <(values "$file" PartOf BindsTo Requires Requisite Wants \
+        Upholds StopPropagatedFrom); then
+        echo "the boot unit depends on the state of nftables.service"
+        return 0
+      fi
       while read -r word; do
         case "$word" in
           network-pre.target | network.target | network-online.target)
@@ -175,6 +183,9 @@ for line in RequiresMountsFor=/var/lib/seawall-target RequiresMountsFor=/usr/loc
   Wants=network-pre.target "After=nftables.service var.mount" "After = var.mount" \
   ConditionPathExists=/var/lib/seawall-target; do
   refuse unit "$line" < <(with_line "$unit" Unit "$line")
+done
+for name in PartOf BindsTo Requires Requisite Wants Upholds StopPropagatedFrom; do
+  refuse unit "$name=nftables.service" < <(with_line "$unit" Unit "$name=nftables.service")
 done
 for line in PrivateTmp=yes PrivateDevices=yes BindReadOnlyPaths=/usr/local/sbin \
   BindPaths=/etc/seawall-target StateDirectory=seawall-target ReadWritePaths=-/var/lib/seawall-target \

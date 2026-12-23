@@ -67,8 +67,8 @@ const DROP_IN_TEXT: &str = "PasswordAuthentication no\nKbdInteractiveAuthenticat
 pub const BOOT_UNIT: &str = "seawall-firewall.service";
 /// The unit whose start and stop remove every table, and so the tables of Seawall too.
 const NFTABLES_UNIT: &str = "nftables.service";
-/// The drop-in of [`NFTABLES_UNIT`] that loads the table files again after it starts or reloads,
-/// `helper/nftables-seawall.conf`.
+/// The drop-in of [`NFTABLES_UNIT`] that loads the table files again after it starts, reloads or
+/// stops, `helper/nftables-seawall.conf`.
 const NFTABLES_DROP_IN: &str = "/etc/systemd/system/nftables.service.d/seawall.conf";
 /// The mark of a table file from right before the stop of the timer. Every check of `confirm` has
 /// passed by then, and the timer can be gone from then on. The table loads.
@@ -329,11 +329,11 @@ fn take_tables_lock(
 }
 
 /// The end of the 60-second lock wait of `apply`, for either lock. A lock is per target, so its
-/// holder can be a run of another plan, or a load. Only a run that claimed this block's nonce can apply this plan's step, so
-/// the wait ends by claiming the nonce, without the lock (`O_EXCL` decides between two runs). A
-/// claim that succeeds exits 1: no run applied the step, and a later copy of the block gets
-/// `plan_replayed`. A nonce that another run claimed exits [`EXIT_IN_USE`]: that run can apply
-/// the step. An unsigned plan has no nonce and exits 1.
+/// holder can be a run of another plan, or a load. Only a run that claimed this block's nonce can
+/// apply this plan's step, so the wait ends by claiming the nonce, without the lock (`O_EXCL`
+/// decides between two runs). A claim that succeeds exits 1: no run applied the step, and a later
+/// copy of the block gets `plan_replayed`. A nonce that another run claimed exits
+/// [`EXIT_IN_USE`]: that run can apply the step. An unsigned plan has no nonce and exits 1.
 fn lock_wait_ended(
     state_dir: &Path,
     signed: Option<&signature::Signed>,

@@ -16,6 +16,10 @@
 # makes systemd drop them more often on a target whose own units already make a cycle. A network
 # service that Before= does not name can start before the tables are loaded. A drop-in of this
 # unit adds it.
+#
+# After=nftables.service is only an order. A dependency on that service, such as PartOf=, can keep a
+# unit that conflicts with it from starting at boot, and firewalld.service is one. The drop-in loads
+# the tables again after each start, reload and stop of nftables.service.
 [Unit]
 Description=Seawall firewall tables
 Documentation=https://github.com/seawallhq/seawall/blob/main/helper/install.md
@@ -23,7 +27,6 @@ DefaultDependencies=no
 After=nftables.service
 Before=systemd-networkd.service NetworkManager.service networking.service connman.service dhcpcd.service wicked.service shutdown.target
 Conflicts=shutdown.target
-PartOf=nftables.service
 ReloadPropagatedFrom=nftables.service
 StartLimitIntervalSec=0
 

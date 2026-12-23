@@ -189,10 +189,9 @@ A part that relies on an assumption is built only after a run on the range check
 *   **A8.** `cvtsudoers -f sudoers` ships with `sudo` on both distributions and expands `@include` and `@includedir`.
     Runs on Debian 13 (sudo 1.9.16p2) and Ubuntu 24.04 (sudo 1.9.15p5) confirmed it.
     Its output does not name the file of a rule, so the helper also converts each drop-in alone ("Sudo values").
-*   **A9.** `ReloadPropagatedFrom=nftables.service` and `PartOf=nftables.service` on `seawall-firewall.service` load Seawall's tables again after a reload or restart of `nftables.service`.
-    Container runs on both distributions confirmed it.
-    They also showed two cases that these directives do not cover: a first start of `nftables.service` while the unit is active, and a reload of `nftables.service` while the unit is failed.
-    The drop-in of "The firewall boot unit" covers both.
+*   **A9.** The drop-in of `nftables.service` ("The firewall boot unit") loads Seawall's tables again after a start, a restart, a reload and a stop of that service, whatever the state of `seawall-firewall.service` is.
+    Container runs on Debian 12 and 13 and on Ubuntu 22.04 and 24.04 confirmed it, also for a start of `nftables.service` that fails.
+    `ReloadPropagatedFrom=nftables.service` on the unit adds a second load after a reload while the unit is active.
 *   **A10.** `rustix` exposes `ioprio_set`.
     If not, the scan runs at the normal I/O class with the lowest CPU priority.
 *   **A11.** `/usr/bin/getent` resolves names from directory services and `DynamicUser` units on both distributions.
@@ -1126,7 +1125,7 @@ For the others:
 ### The firewall boot unit
 
 `helper/seawall-firewall.service` (Q5), installed with the helper, loads the file of each confirmed plan in `/etc/seawall-target/nftables/` at boot.
-It has `After=nftables.service`, so it loads after `nftables.service` flushes the ruleset at boot, `ReloadPropagatedFrom=nftables.service` with an `ExecReload=` that loads the files again, and `PartOf=nftables.service`, so a restart of `nftables.service` restarts it and loads them again [Assumption A9].
+It has `After=nftables.service`, so it loads after `nftables.service` flushes the ruleset at boot, and `ReloadPropagatedFrom=nftables.service` with an `ExecReload=` that loads the files again [Assumption A9].
 It is a oneshot unit with `RemainAfterExit=yes` and `DefaultDependencies=no`.
 It starts before the network services, waits for no mount, and holds only `CAP_NET_ADMIN`.
 A system call outside `SystemCallFilter=@system-service` gets `ENOSYS` (`SystemCallErrorNumber=`) and does not kill the helper.
@@ -1141,6 +1140,11 @@ The first libseccomp of Ubuntu 20.04 does not know `openat2`, so the filter refu
     ufw and firewalld come before that target and wait for the local mounts, so they make a cycle with a local bind mount of a network folder, with no Seawall unit too.
     With the unit before `network-pre.target`, systemd dropped `ufw.service` more often in that cycle.
     A network service outside the list can start before the load, and the operator adds it with a drop-in.
+*   **No dependency on `nftables.service`.** `After=` is only an order.
+    On Debian 12, Ubuntu 22.04 and Ubuntu 24.04, `firewalld.service` has `Conflicts=nftables.service`.
+    With `PartOf=nftables.service` on the unit and both services enabled, systemd did not start `firewalld.service` at boot there, in none of 15 container boots.
+    Without it, `firewalld.service` started in each boot, and the confirmed tables were there before it.
+    So the drop-in loads the tables after a restart, and the unit has no `PartOf=`, `BindsTo=` or `Requires=` on that service.
 *   **No `PrivateDevices=`.** systemd makes a `/dev` of its own for it, and so early in the boot that failed in some boots, with status 226.
     The helper then did not run.
     `DevicePolicy=closed`, `BindReadOnlyPaths=/dev` and `NoExecPaths=/dev` refuse the devices and make `/dev` read-only and without programs.
@@ -1157,18 +1161,21 @@ The first libseccomp of Ubuntu 20.04 does not know `openat2`, so the filter refu
     A file that fails does not stop the others.
     The mode then exits 1 with one line that names each table that is not loaded.
     It writes nothing and opens its lock read-only, because the root file system can be read-only at that point of the boot.
-*   **A drop-in of `nftables.service`.** `helper/nftables-seawall.conf`, installed as `/etc/systemd/system/nftables.service.d/seawall.conf`, adds `ExecStartPost=` and `ExecReload=` lines that run `load-tables`.
-    The unit's own directives lose the tables in the two cases that A9 names.
+*   **A drop-in of `nftables.service`.** `helper/nftables-seawall.conf`, installed as `/etc/systemd/system/nftables.service.d/seawall.conf`, adds `ExecStartPost=`, `ExecReload=` and `ExecStopPost=` lines that run `load-tables`.
+    A stop of the service flushes every table, and so does the stop that a start of `firewalld.service` causes.
+    `ExecStopPost=` also runs after a start that failed, such as one with a mistake in `/etc/nftables.conf`.
     The lines start with `-`, so an exit code of the helper never fails `nftables.service`.
     The drop-in has no `[Unit]` section.
     `nftables.service` comes before the network, so an order after a mount can make systemd drop its start, and the target then boots without the operator's rules.
     The unit and the drop-in set `TimeoutStartSec=420`, which covers the 5 minutes that `load-tables` waits for the lock.
     `nftables.service` is a oneshot unit, which has no start timeout by default, so this also ends a load that hangs.
-    After such a timeout, a start or a restart of `nftables.service` ends `failed`.
+    After such a timeout, a start of `nftables.service` ends `failed`.
     On a reload, only the reload job fails and the service stays `active`.
+    A load after a stop has the stop timeout of systemd, 90 seconds by default, so that a held lock does not delay a shutdown for longer.
+    After that timeout, the service is `failed` and the tables are not loaded.
     A run whose wait for the lock ends loads no table.
-    After a reload or a restart of `nftables.service`, the active unit then runs its own load, with a wait of its own.
-    Otherwise, no table is loaded until the next restart of the unit, reload or reboot.
+    After a reload of `nftables.service`, the active unit then runs its own load, with a wait of its own.
+    Otherwise, no table is loaded until the next restart of the unit, the next start, reload or stop of `nftables.service`, or the next reboot.
 *   **The file.** It starts with `table inet <table>` and `delete table inet <table>`, then holds the rules that `apply` loaded.
     So a load replaces the table in one transaction.
     "The helper" in [seawall.md](seawall.md) gives who writes and removes it, in which order, and how the mark tells a file of a `confirm` that failed from the file of a confirmed plan.
@@ -1176,9 +1183,9 @@ The first libseccomp of Ubuntu 20.04 does not know `openat2`, so the filter refu
     They ask systemd, because a drop-in file that systemd has not loaded protects nothing.
     A file that somebody deletes stays in the list until the next `daemon-reload` or reboot, so the check does not see that loss before.
 *   **Beside ufw and firewalld.** The tables stay through a reload, a restart and a stop of either one.
-    On Ubuntu 24.04, a start of `firewalld.service` stops a running `nftables.service`, which removes them.
+    On Debian 12, Ubuntu 22.04 and Ubuntu 24.04, a start of `firewalld.service` stops a running `nftables.service`, and the drop-in loads the tables again.
 
-A stop of `nftables.service`, or a flush by any other means, removes the tables until the next restart of the unit or the next reboot.
+A `flush ruleset` by hand removes the tables until the next load.
 The check `firewall-seawall-tables-loaded` reads `seawall_tables`, is a finding while a file's table is missing, and has `retest = "always"`.
 So it covers a confirmed `firewall_restrict_port` step, which has a file.
 A step that no `confirm` reached has no file, so the check does not see its table, and a reboot removes that table for good.
@@ -1977,7 +1984,7 @@ Ubuntu 26.04 LTS adds three machines.
 | A fix breaks something after its watch period | Outage at a later event: `noexec` on `/tmp` at the next upgrade, `account_nologin` and a service account's monthly job | Fix card advice per setting. `account_nologin`, `noexec`, `squashfs` and `udf` are `strict` only | Depends on the approver |
 | An in-place edit of a package's configuration file | The package's next update keeps the edited file and does not install its new defaults (dpkg's conffile rule), and an interactive upgrade asks a question | Drop-ins wherever a folder exists. Line edits only for `login.defs`, `faillock.conf`, `auditd.conf` and `/etc/default/useradd`, named on the fix card | The four files |
 | A reboot inside a guard delay | A change that locks the tool out survives the reboot | `seawall-guard.service` reverses every unconfirmed change before the services start. The `guard-reboot` case | [Assumption A1] |
-| A stop or flush of the firewall | The port is open again | The boot unit, `PartOf`, the drop-in of `nftables.service`, and the `always` re-test of `firewall-seawall-tables-loaded`, which finds a table whose file is there and that is not loaded. `apply` and `confirm` refuse a target without the boot unit or the drop-in | Until the next restart of the unit or the next reboot |
+| A flush of the firewall | The port is open again | The boot unit, the drop-in of `nftables.service`, and the `always` re-test of `firewall-seawall-tables-loaded`, which finds a table whose file is there and that is not loaded. `apply` and `confirm` refuse a target without the boot unit or the drop-in | Until the next restart of the unit or the next reboot |
 | A helper change | Every target refused until reinstalled | The previous helper serves reads. `scope check` lists the targets on it | No fixes until the new helper is installed |
 | A secret reaches the record | It stays in the chained record and its exports, which cannot be edited | Table-keyed reads only, fixture tests with secrets | The operator rotates the secret and records the line's `seq` in an exception note. The record keeps the old value |
 | An approver key is stolen or lost | Signed changes on every target that enrolled it | Passphrase or hardware key, offline signing, revocation, plan expiry of at most 7 days | Until the line is removed from each target |
