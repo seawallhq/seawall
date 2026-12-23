@@ -997,7 +997,9 @@ A hardware key there stops only the theft of the key.
         When the time ends, the plans that are not settled stay open with `recovery_timeout`, and the next target starts.
         One deadline covers the connect, the write and the read of a `cancel`.
         The gateway starts right after the executor, whose socket can be missing for a moment.
+        The executor sets the mode of the socket after it binds it, so the socket can also refuse the gateway for a moment.
         So the connect of a `cancel` is tried again every 250 milliseconds, for at most 10 seconds in one start, all targets together.
+        That covers a missing socket, a refused connection, a full backlog and a denied permission, and no other error.
         Once connected, the request is sent once.
     *   Restored plans.
         A plan that recovery leaves `unknown` goes back into the plan table in plan state `unknown`, from the plan in the `outputs` of its apply intent and the line's `target`, with `expires` 0, because a plan in state `unknown` or `reverse_failed` never expires.

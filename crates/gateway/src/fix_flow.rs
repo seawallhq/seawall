@@ -646,9 +646,10 @@ const RESPONSE_BYTES: u64 = MAX_RESPONSE as u64 + 1;
 /// no connection, takes no request or sends its answer one byte at a time.
 ///
 /// The connect does not wait for a place in the backlog. A socket that is missing, refuses the
-/// connection or has a full backlog is tried again every [`CONNECT_PAUSE`], and each new try takes
-/// that pause from `retry`, which the caller can keep for its next call. With nothing left in
-/// `retry` the connect is tried once. Once a connection exists, the request is sent once.
+/// connection, has a full backlog or has a mode that keeps the gateway out is tried again every
+/// [`CONNECT_PAUSE`], and each new try takes that pause from `retry`, which the caller can keep for
+/// its next call. With nothing left in `retry` the connect is tried once. Once a connection exists,
+/// the request is sent once.
 pub fn call(socket: &Path, request: &Value, limit: Duration, retry: &mut Duration) -> Reply {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_io()
@@ -685,10 +686,15 @@ async fn connect(socket: &Path, retry: &mut Duration) -> Result<tokio::net::Unix
             Ok(stream) => return Ok(stream),
             Err(e) => e,
         };
-        // A full backlog is `WouldBlock` on Linux and `ConnectionRefused` on macOS.
+        // A full backlog is `WouldBlock` on Linux and `ConnectionRefused` on macOS. The executor
+        // opens the mode of its socket after the bind, so a connect in between is
+        // `PermissionDenied`.
         let again = matches!(
             error.kind(),
-            ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::WouldBlock
+            ErrorKind::NotFound
+                | ErrorKind::ConnectionRefused
+                | ErrorKind::WouldBlock
+                | ErrorKind::PermissionDenied
         );
         match retry.checked_sub(CONNECT_PAUSE) {
             Some(left) if again => *retry = left,
@@ -1070,6 +1076,7 @@ mod tests {
 
     use std::collections::VecDeque;
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
     use std::thread;
     use std::time::Instant;
@@ -2208,6 +2215,45 @@ mod tests {
         assert_eq!(reply, Reply::Response(json!({ "ok": true })));
         assert!(retry <= Duration::from_secs(9), "{retry:?}");
         server.join().unwrap();
+    }
+
+    /// The executor binds its socket first and opens its mode after that.
+    #[test]
+    fn the_connect_waits_for_a_socket_that_opens_late() {
+        if nix::unistd::geteuid().is_root() {
+            eprintln!("skipped: root connects to a socket of any mode");
+            return;
+        }
+        let folder = peers::Folder::new("mode");
+        let socket = folder.path("x.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o000)).unwrap();
+
+        // A socket that stays closed ends the wait.
+        let mut retry = CONNECT_PAUSE * 3;
+        let start = Instant::now();
+        let reply = call(&socket, &json!({}), SOON * 2, &mut retry);
+        assert!(matches!(reply, Reply::NotSent(_)), "{reply:?}");
+        assert_eq!(retry, Duration::ZERO);
+        assert!(start.elapsed() >= CONNECT_PAUSE * 3);
+        assert!(start.elapsed() < SOON);
+
+        let late = socket.clone();
+        let server = thread::spawn(move || {
+            thread::sleep(SHORT);
+            fs::set_permissions(&late, fs::Permissions::from_mode(0o666)).unwrap();
+            let (stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            (&stream).write_all(b"{\"ok\":true}\n").unwrap();
+            line
+        });
+        let request = json!({ "op": "cancel" });
+        let mut retry = Duration::from_secs(10);
+        let reply = call(&socket, &request, Duration::from_secs(20), &mut retry);
+        assert_eq!(reply, Reply::Response(json!({ "ok": true })));
+        assert!(retry < Duration::from_secs(10), "{retry:?}");
+        assert_eq!(server.join().unwrap(), format!("{request}\n"));
     }
 
     #[test]
