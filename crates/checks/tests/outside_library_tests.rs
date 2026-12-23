@@ -186,6 +186,58 @@ fn the_mta_sts_policy_file_comes_before_its_record() {
 }
 
 #[test]
+fn the_spf_card_has_its_own_instruction_for_a_redirect() {
+    let outside = outside();
+    let guidance = outside
+        .check("spf-permissive")
+        .expect("the check")
+        .guidance();
+    // Receivers ignore redirect= in a record that has an all term (RFC 7208, section 6.1).
+    for text in [
+        "For a record with an all term, or with no redirect=, publish {suggested}",
+        "with include: in place of redirect=",
+        "Never add -all after redirect=",
+    ] {
+        assert!(guidance.change.contains(text), "{text}");
+    }
+    assert!(guidance.verify.contains("redirect="));
+}
+
+#[test]
+fn the_dkim_card_adds_the_new_selector_to_the_scope_file() {
+    let outside = outside();
+    let change = &outside
+        .check("dkim-weak")
+        .expect("the check")
+        .guidance()
+        .change;
+    let scope_file = change.find("dkim_selectors").expect("the scope file key");
+    let removal = change.find("remove the record").expect("the removal");
+    assert!(scope_file < removal, "{change}");
+}
+
+#[test]
+fn the_dmarc_and_caa_cards_read_the_parent_domains_before_a_record_is_published() {
+    let outside = outside();
+    for id in ["dmarc-missing", "caa-missing"] {
+        let change = &outside.check(id).expect("the check").guidance().change;
+        let parent = change.find("parent domains").expect("the parent domains");
+        let publish = change
+            .find("ublish one TXT record")
+            .or_else(|| change.find("Publish a CAA record"))
+            .expect("the record to publish");
+        assert!(parent < publish, "{id}: {change}");
+    }
+    let dmarc = outside.check("dmarc-missing").expect("the check");
+    assert!(
+        dmarc
+            .guidance()
+            .change
+            .contains("never publish a weaker policy")
+    );
+}
+
+#[test]
 fn the_inside_library_lists_its_ids_in_order() {
     let library = Library::built_in().expect("the inside library");
     let ids: Vec<&str> = library.ids().collect();

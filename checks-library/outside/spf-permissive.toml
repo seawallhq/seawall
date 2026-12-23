@@ -6,7 +6,7 @@ finding = ["pass", "neutral", "no_all"]
 
 [guidance]
 title = "The SPF record does not refuse other senders"
-change = "Replace the SPF record of {domain} with {suggested}. It keeps the senders of the record and ends in -all, so that mail from any other server fails SPF."
-breaks = "Mail from a server or service that the record does not name fails SPF, and a receiver can refuse it. Add every service that sends mail for the domain before you change the end of the record."
-verify = "The next daily passive run reads the SPF record of {domain} again. The finding closes when the record ends in -all or ~all."
+change = "For a record with an all term, or with no redirect=, publish {suggested} in place of the SPF record of {domain}. It keeps the senders of the record and ends in -all, so that mail from any other server fails SPF. A record with redirect= and no all term ends as the record that redirect= names. Change the end of that record to -all when you control it. When you do not, and that record does not end in +all or all, publish {suggested}, which names it with include: in place of redirect=. Never add -all after redirect=, because receivers then ignore redirect= and refuse the senders that it names. An include: of a record that ends in +all or all lets every server pass, so name your own senders instead."
+breaks = "Mail from a server or service that the record does not name fails SPF, and a receiver can refuse it. Add every service that sends mail for the domain before you change the end of the record. A record that redirect= names can serve other domains too, and a change to it applies to all of them."
+verify = "The next daily passive run reads the SPF record of {domain} again. The finding closes when the record, or the record that its redirect= names, ends in -all or ~all."
 not_checked = "Seawall did not check how the SPF record of {domain} ends: {reason}. The reason no_spf means that there is no SPF record, which the check spf-missing reports. The reason file_proof_only means that the domain is proved by a file. Prove it by DNS to run this check."

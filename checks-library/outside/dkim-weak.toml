@@ -6,7 +6,7 @@ finding = ["weak_rsa"]
 
 [guidance]
 title = "A DKIM key is shorter than 2048 bits"
-change = "Make a new DKIM key of 2048 bits in the mail service that signs with the short key. Publish its public key under a new selector of {domain}, switch the service to the new selector, then remove the record of the old key. The short key was read here: {evidence}."
+change = "Make a new DKIM key of 2048 bits in the mail service that signs with the short key. Publish its public key under a new selector of {domain}, and add that selector to dkim_selectors of the domain in the scope file, because Seawall reads only the selectors that it knows. Then switch the service to the new selector and remove the record of the old key. The short key was read here: {evidence}."
 breaks = "Mail that is signed with the new key fails DKIM until its record is visible in DNS. Mail that is still on its way fails DKIM when you remove the old record too early, so wait a few days before you remove it."
-verify = "The next daily passive run reads the DKIM selectors of {domain} again. The finding closes when no selector that it reads holds an RSA key below 2048 bits."
+verify = "The next daily passive run reads the DKIM selectors of {domain} again. The finding closes when it finds a key and no selector that it reads holds an RSA key below 2048 bits. When it finds no key at any selector, the state is not_checked and the finding stays open."
 not_checked = "Seawall did not check a DKIM key of {domain}: {reason}. The reason no_selector means that no selector that Seawall tries holds a key. Add the selectors of your mail services to dkim_selectors of the domain in the scope file. The reason file_proof_only means that the domain is proved by a file. Prove it by DNS to run this check."

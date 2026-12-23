@@ -6,7 +6,7 @@ finding = ["missing", "multiple"]
 
 [guidance]
 title = "The domain does not have exactly one DMARC record"
-change = "For the value missing, publish one TXT record at _dmarc.{domain}: {suggested}. For the value multiple, keep one record. Merge into it the settings that you need from the other records, such as the report addresses in rua, then remove the other records. Never add another DMARC record."
+change = "When {domain} is a subdomain, first read the DMARC record of its parent domains, up to the registered domain. The policy there, in the tag sp or else in p, can already apply to {domain}. A record at _dmarc.{domain} replaces it, so never publish a weaker policy. For the value missing, publish one TXT record at _dmarc.{domain}: {suggested}. When the policy of the parent domain is reject, write p=reject in it instead of p=quarantine. For the value multiple, keep one record. Merge into it the settings that you need from the other records, such as the report addresses in rua, then remove the other records. Never add another DMARC record."
 breaks = "Receivers put mail into spam when a service sends it for the domain without SPF or DKIM alignment. Set up SPF or DKIM for every such service first."
 verify = "The next daily passive run reads the TXT records of _dmarc.{domain} again. The finding closes when it reads exactly one DMARC record."
 not_checked = "Seawall did not check the DMARC record of {domain}: {reason}. The reason file_proof_only means that the domain is proved by a file. Prove it by DNS to run this check."
