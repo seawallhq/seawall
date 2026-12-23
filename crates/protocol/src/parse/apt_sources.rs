@@ -25,10 +25,9 @@
 //! **No credential leaves the target.** [`hide`] replaces a user and password with `***@`. A path can
 //! hold a token, so it prints only for the public archives of Debian and Ubuntu ([`is_public`]) and
 //! for the schemes of [`LOCAL`]. A query and a fragment never print, except for those schemes, where
-//! they are a part of the path. A password
-//! with a blank in it splits, and its rest lands in another URI or in another field. So an `@` or
-//! `%40` in a URI after the first one, in a suite or in a component is refused, and so is a URI that
-//! looks like the first part of such a password.
+//! they are a part of the path. A password with a blank in it splits, and its rest lands in another
+//! URI or in another field. So an `@` or `%40` in a URI after the first one, in a suite or in a
+//! component is refused, and so is a URI that looks like the first part of such a password.
 
 use super::{ParseError, is_space};
 use crate::facts::{MAX_OUTPUT, escape, escape_with, valid_escaped};

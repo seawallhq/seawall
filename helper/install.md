@@ -542,7 +542,7 @@ A missing file or folder counts as empty, as for apt. The fact exits 1 in these 
 *   A suite or a component is empty, or a quote or a bracket stays open after the last component. apt accepts some of these.
 *   A line in an entry of a `.sources` file has no colon and does not continue a field. apt accepts some of these.
 *   A line of a `.sources` file starts with a carriage return and holds anything else. apt accepts some of these.
-*   `Enabled` in a `.sources` file is a single word that starts with a digit, other than `1` or a zero in decimal, octal or hexadecimal form. An example is `2`. A sign in front of the digit changes nothing. apt accepts these words, but reads some of them as no.
+*   `Enabled` in a `.sources` file is a single word that starts with a digit, such as `2`. The fact accepts only `1` and a zero in decimal, octal or hexadecimal form. A sign in front of the digit changes nothing. apt accepts all these words, but reads some of them as no.
 *   A user or password seems to continue in another field, because it has a blank in it. The reason on stderr does not quote it.
 *   The files have more than 1 MiB together, or the folder has more than 1,024 source files.
 *   The value has more than 64 KiB.
