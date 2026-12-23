@@ -59,7 +59,7 @@ It has twenty commands:
 | `seawall check` | Asks the gateway to run its checks against each target, or one, and follows the run until it ends |
 | `seawall status` | Prints the latest state of each check and target from the record, or the state of one run |
 | `seawall report` | Asks the gateway for the state of each target, or one, from its latest complete run of `check` with its own profile: the findings by rank, and the counts by exposure and area |
-| `seawall evidence verify` | Checks the chain of the record |
+| `seawall evidence verify [<record>]` | Checks the chain of the record, or a copy of a record or a whole audit folder |
 | `seawall evidence export <dir>` | Copies the record files to a new folder and checks the copy |
 | `seawall evidence anchor <file>` | Writes the last fingerprint of the record to a file |
 | `seawall fix plan <target> <check> [<argument>]` | Asks the gateway to plan the fix of one finding, and prints the fix card |
@@ -105,6 +105,7 @@ The reasons of the record, which every command that reads the record can give, `
 
 `status`, the evidence commands and the fingerprint of `init` read the record folder themselves.
 When the first check fails, they check once more after 100 ms, because the gateway can be in the middle of an append.
+This second try holds for `evidence verify` on the record of the installation, and not for its check of a copy.
 
 ### seawall init
 
@@ -423,13 +424,58 @@ With `--json`, the output is the gateway's answer, with any missing `error`, `de
 
 ```text
 seawall evidence verify [--record <dir>]
+seawall evidence verify [--anchor <file>] [--content <dir> --manifest <file>] <record>
 ```
 
+The first form checks the record of the installation.
 `--record` is the record folder, by default `/var/lib/seawall/record`.
 The command checks the chain and prints `record: whole` and the last fingerprint.
-It has no JSON field of its own.
-Its reasons are those of the record.
-It does not compare with an anchor: `scripts/verify_chain.py --anchor` does that.
+This form has no JSON field of its own, and its reasons are those of the record.
+
+The second form checks a copy of a record.
+It reads only the files that it is given, so it needs no installation and no gateway, and it writes nothing.
+
+| Argument | Meaning |
+| --- | --- |
+| `<record>` | The folder that holds the record files of the copy, `record` in an audit folder. It cannot go with `--record` |
+| `--anchor` | A file with the fingerprint that the copy must end at, as `evidence anchor` writes it |
+| `--content` | The folder `content` of an audit folder. It goes with `--manifest`, also when the folder has no stored content |
+| `--manifest` | The file list `manifest.json` of an audit folder |
+
+With `--manifest`, the command checks the whole audit folder around the file list: every listed file, and every stored prompt, answer and draft that the record names.
+[evidence-schema.md](evidence-schema.md), "Verifying an audit folder", gives the order of the checks and what they cannot show.
+Keep the anchor outside the folder, because an added file fails the check.
+An anchor that is a file of the folder fails with `anchor_inside`, also under another path of that file.
+The command cannot find a copy of such an anchor, so take the anchor from where the operator stored it.
+Without `--manifest`, a folder with no record file fails with `record_missing`.
+So does a folder with an entry named `manifest.json` or `record`, such as the audit folder itself.
+
+When every check passes, the text output is:
+
+```text
+chain: ok <fp>
+anchor: ok|not given
+manifest: ok <n> files|not given
+content: ok <n> files|not included|not given
+fingerprint: <fp>
+```
+
+`not included` means that the file list says that the stored content is left out.
+The JSON fields `chain`, `anchor`, `manifest` and `content` have the same words, without the fingerprint and the counts.
+The JSON fields `manifest_files` and `content_files` have the counts, each a number or null.
+
+When a check fails, standard output has `<check>: <reason>` and the fingerprint line.
+The JSON has `check` beside `error` and `detail`, and none of the fields above.
+The fingerprint is known when the chain check passed.
+
+| Check | Reasons, each with exit 1 |
+| --- | --- |
+| `chain` | `record_io`, `record_missing`, `record_malformed`, `record_broken`, `link_refused`, `special_refused` |
+| `anchor` | `anchor_inside`, `anchor_invalid`, `anchor_mismatch` |
+| `manifest` | `manifest_unreadable`, `manifest_too_large`, `manifest_invalid`, `path_refused`, `folder_mismatch`, `link_refused`, `special_refused`, `file_unlisted`, `file_missing`, `file_unreadable`, `fingerprint_mismatch`, `installation_mismatch`, `size_mismatch`, `digest_mismatch`, `entry_mismatch` |
+| `content` | `content_field_invalid`, `content_name_mismatch`, `content_missing`, `content_unnamed` |
+
+[evidence-schema.md](evidence-schema.md) says when each reason comes.
 
 ### seawall evidence export
 

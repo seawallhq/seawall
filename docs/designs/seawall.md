@@ -1235,16 +1235,20 @@ Crate order, each depending only on those before it: `evidence`.
     The design's `append` is `Writer::append` in `writer.rs`.
 *   `crates/evidence/src/event.rs` (Create): kinds, states and key order.
 *   `crates/evidence/src/writer.rs` (Create): `Writer::open` and `Writer::append`: serialise, append, flush, rotate by size.
+*   `crates/evidence/src/audit.rs` (Create): the check of a folder made for an auditor: the chain, the anchor, the file list and the stored content.
+    [models_local_operation.md](models_local_operation.md), "Audit export", describes the folder.
+*   `crates/evidence/tests/audit_tests.rs` (Create): writes the sample audit folder, and checks it and changed copies of it.
 *   `crates/evidence/tests/chain_tests.rs` (Create): cases: edited line, removed line, swapped lines, continuation across two files.
     It also writes each fixed sample with the crate, compares it byte for byte, and verifies it with `verify_chain`.
     With `scripts/tests/test_verify_chain.sh`, which runs `scripts/verify_chain.py` on the same samples, it shows that the crate and the verifier agree byte for byte.
 *   `crates/evidence/tests/sample/` (Create): the fixed samples, each a record and its last fingerprint in the anchor file format.
     `v1/` holds seven version 1 lines in two files.
     `mixed/` continues it with version 2 lines, `v3/` continues `mixed/` with version 3 lines, and `v4/` continues `v3/` with version 4 lines.
+    `audit/` holds a small audit folder and its last fingerprint.
 *   `scripts/verify_chain.py` (Create): standalone verification, standard library only.
 *   `docs/evidence-schema.md` (Create): the format.
 *   `scripts/tests/test_verify_chain.sh` (Create): CUJ 6 as a scripted test.
-    It runs `scripts/verify_chain.py` on the samples and on edited copies of them.
+    It runs `scripts/verify_chain.py` on the samples, on edited copies of them and on the record of the sample audit folder.
 
 #### 4. `crates/checks/` and `checks-library/`
 
@@ -1372,7 +1376,12 @@ Crate order, each depending only on those before it: `evidence`.
         A failed connection or a timeout is `gateway_unreachable`, and a response that is not of the gateway's form is `bad_response`.
         With `--json`, the output is the gateway's response with any missing `error`, `detail` and `fingerprint` set to null.
     *   `evidence verify [--record <dir>]` checks the chain and prints `record: whole`, or the reason `record_io`, `record_malformed` or `record_broken` with the file and line.
-        Comparing with an anchor stays with `scripts/verify_chain.py --anchor`.
+        `evidence verify [--anchor <file>] [--content <dir> --manifest <file>] <record>` checks a copy of a record, or a whole audit folder, and reads nothing else.
+        It prints one line for each of the checks `chain`, `anchor`, `manifest` and `content`, or the first that failed as `<check>: <reason>`.
+        Without `--manifest`, a folder with no record file, or with an entry `manifest.json` or `record`, fails with `record_missing`, so the audit folder given as `<record>` never passes.
+        With `--manifest`, an anchor that is a file of the audit folder fails with `anchor_inside`, also under another path, because it proves nothing.
+        A copy of such an anchor cannot be found.
+        `scripts/verify_chain.py --anchor` checks the chain and the anchor with Python alone.
     *   `evidence export <dir> [--record <dir>]` creates `<dir>` (0700), which must not exist (`export_exists`), copies the record files byte for byte and checks the copy.
         It prints `exported <n> files to <dir>` (JSON `dir`, `files`) and the fingerprint of the copy.
         A copy that does not verify is removed.
@@ -1380,6 +1389,7 @@ Crate order, each depending only on those before it: `evidence`.
         A record that does not verify writes nothing.
         It prints `anchor: <file>` (JSON `anchor`).
     *   The evidence commands and the fingerprint of `init` read the record folder themselves and check it once more after 100 ms when the first check fails, since the gateway can be in the middle of an append.
+        `evidence verify <record>` reads a copy, which nobody appends to, and checks it once.
         The gateway operation `evidence_export` stays `not_available` until a later task.
     *   `check [--target <name>] [--profile <name>] [--socket <path>]`, default `/run/seawall/gateway.sock`, sends `{"op":"check"}`, with `target` and `profile` when given.
         The gateway answers at once, within a read timeout of 60 seconds and a response line of at most 1 MiB, and the command prints `run: <corr>`.
@@ -1503,6 +1513,7 @@ Crate order, each depending only on those before it: `evidence`.
 *   `crates/cli/tests/cli_tests.rs` (Create): runs `seawall` in a temporary folder against a record written with the evidence crate and a fake gateway socket: the files, modes and owners of `init`, a second `init`, an unknown user, the rollback and a broken record.
     The `scope check` responses of the gateway, with a missing and a revoked approver key, no gateway and a bad response.
     A whole, broken, missing and empty record for `evidence verify`, the copy and its refusals for `evidence export`, and `evidence anchor` checked with `scripts/verify_chain.py --anchor`.
+    `evidence verify` on the sample audit folder: whole, without content, with a failure of each check, given as the record itself, and from inside the folder with an empty environment.
     Checks: the `check` responses of the gateway with all lines clean, a finding and a gate entry, `--target`, a refusal, no gateway, a bad response and a response over 1 MiB.
     `report` of several targets in text and `--json`, `--target`, a refusal, no gateway and malformed answers.
     `status` on a record from the evidence crate where a later run changes a state, with lines that do not count, all clean, empty, broken and missing, each in text and `--json`.

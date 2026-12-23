@@ -12,13 +12,7 @@ pub(crate) const RETRY_DELAY: Duration = Duration::from_millis(100);
 
 /// The reason for an error of the record.
 pub(crate) fn record_reason(e: &evidence::Error) -> &'static str {
-    match e {
-        evidence::Error::Io(_) => "record_io",
-        evidence::Error::BrokenChain { .. } => "record_broken",
-        evidence::Error::Malformed { .. }
-        | evidence::Error::StateNotAllowed { .. }
-        | evidence::Error::VersionLowered { .. } => "record_malformed",
-    }
+    e.reason()
 }
 
 pub(crate) fn record_failure(e: &evidence::Error) -> Outcome {
