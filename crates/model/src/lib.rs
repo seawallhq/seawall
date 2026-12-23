@@ -1,8 +1,8 @@
 //! What the gateway and the model service share.
 //!
 //! [`config`] reads the settings file, which turns models off or allows a model on the same machine
-//! only. [`wire`] holds the messages between the gateway and the model service. [`open_models`] is
-//! the built-in list of open-weight models.
+//! only. [`wire`] holds the messages between the gateway and the model service, and tells the service
+//! the user of a caller. [`open_models`] is the built-in list of open-weight models.
 //!
 //! [`filter`] refuses an advisory that holds a secret or a value of the scope file. [`chat`] builds
 //! the body of a call from a filtered advisory, checks a body against the settings and reads the
