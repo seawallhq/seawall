@@ -4,7 +4,7 @@ This crate is the helper `seawall-helper`, the static binary that runs on each t
 It answers `inspect <fact> [<argument>...]` for one fact, and `inspect batch` for a list of facts on its standard input.
 It also answers `apply`, `confirm` and `reverse` for the step types that `IMPLEMENTED_STEPS` of [crates/protocol](../protocol/README.md) lists.
 `apply` runs a plan only with an approver's signature over it on its standard input.
-`load-tables` loads the tables of the confirmed firewall steps, for the boot unit [helper/seawall-firewall.service](../../helper/seawall-firewall.service).
+`load-tables` loads the tables of the confirmed firewall steps, for the boot units [helper/seawall-firewall.service](../../helper/seawall-firewall.service) and [helper/seawall-firewall-early.service](../../helper/seawall-firewall-early.service).
 
 It replaced an earlier POSIX shell helper, and it keeps that helper's interface.
 It takes the same argument words and refuses with the same reasons.
@@ -208,6 +208,8 @@ So each load replaces the table in one transaction.
 *   With a guard delay, `confirm` writes the file.
     It builds the rules from the saved `step` line, never from the running ruleset.
     It requires the loaded table, the enabled unit and the loaded drop-in, writes the file, and only then stops the timer and the service.
+    Before it writes the file, `fsops::ensure_owned_dir` syncs the table folder and its parent, also when the folder exists.
+    The run that created the folder can have ended before its own sync.
     So a failed write leaves the timer running.
     Without a guard delay, `apply` writes the file after its checks.
 *   Before `confirm` writes a new table file, it writes the empty marker `unconfirmed-table` in the saved state and syncs it.
@@ -235,12 +237,21 @@ So each load replaces the table in one transaction.
     When the file cannot be removed, the table is still deleted, because the timer runs its reverse only once.
     The mode then exits 2 with a reason that names the file.
     When the folder is missing, is a link or is not a folder, there is no file to remove, because `load-tables` loads nothing from it.
-*   `load-tables` loads each file with a valid table name, sorted, with `nft -f -`.
+*   `load-tables` first looks for the state folder, once.
+    When table files exist and the folder does not, `/var` is not mounted or somebody removed the folder.
+    The mode then loads nothing and exits 1.
+*   For each file with a valid table name, `load-tables` reads the saved state of the plan (`table_state`).
+    With no folder of the plan, or a link in its place, the table does not load, because nothing shows a confirmed plan.
+    With no marker, the table loads.
+    With `stopping-timer` in the marker, it loads too, because the timer can be gone.
+    With any other marker, no `confirm` passed its checks, and the table does not load.
+*   `load-tables` loads the files of the confirmed plans, sorted, with `nft -f -`.
     It then requires the table in `nft list table`, because `nft` accepts an empty file.
-    It goes on after a file that fails, then exits 1 with one line that names each failed table.
+    A table that it does not load does not stop the others.
+    It then exits 1 with one line that names each such table by its cause.
     It takes the lock of the write modes, so it never loads a file between the two removals of a reverse.
 
-[helper/install.md](../../helper/install.md), "The firewall boot unit", describes the unit for the operator.
+[helper/install.md](../../helper/install.md), "The firewall boot unit", describes the units for the operator.
 
 ## Files
 

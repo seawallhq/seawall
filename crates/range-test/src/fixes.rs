@@ -216,6 +216,55 @@ pub fn boot_id(text: &[u8]) -> Result<String, String> {
     Ok(id)
 }
 
+/// The value of a property in the output of `systemctl show` for one unit.
+pub fn property<'a>(shown: &'a str, name: &str) -> Option<&'a str> {
+    shown
+        .lines()
+        .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
+}
+
+/// The services among the units of the property `Before` of the early boot unit.
+pub fn network_services(before: &str) -> Vec<&str> {
+    before
+        .split_whitespace()
+        .filter(|unit| unit.ends_with(".service"))
+        .collect()
+}
+
+/// Whether the early boot unit had ended before the network started. `early` is `systemctl show` of
+/// that unit, and `network` the one of the services that it names, with one block for each. At least
+/// one of them is active, and none of the active ones started before the unit was active.
+pub fn came_first(early: &str, network: &str) -> Result<(), String> {
+    let time = |shown: &str, name: &str| -> Result<u64, String> {
+        property(shown, name)
+            .and_then(|v| v.parse().ok())
+            .filter(|&t| t > 0)
+            .ok_or_else(|| format!("has no {name}: {shown:?}"))
+    };
+    if property(early, "ActiveState") != Some("active") {
+        return Err(format!("is not active: {early:?}"));
+    }
+    let loaded = time(early, "ActiveEnterTimestampMonotonic")?;
+    let mut active = 0;
+    for service in network.split("\n\n") {
+        if property(service, "ActiveState") != Some("active") {
+            continue;
+        }
+        active += 1;
+        let started = time(service, "ExecMainStartTimestampMonotonic")?;
+        if loaded > started {
+            return Err(format!(
+                "was active at {loaded}, after {} started at {started}",
+                property(service, "Id").unwrap_or("a network service")
+            ));
+        }
+    }
+    if active == 0 {
+        return Err(format!("names no active network service: {network:?}"));
+    }
+    Ok(())
+}
+
 /// The `apply` command of a block: the step, its words, the plan id and the guard delay.
 pub fn apply_words(block: &PlanBlock) -> String {
     let mut words = vec!["apply".to_string(), block.step.name().to_string()];
@@ -244,8 +293,9 @@ pub mod linux {
     use russh::keys::PrivateKey;
 
     use super::{
-        REVERSIBLE, apply_words, boot_id, ended, fact_of, guard_blocks, guard_ids, health_timeout,
-        line_state, lists, persist_block, plan_id_of, restricted, shown,
+        REVERSIBLE, apply_words, boot_id, came_first, ended, fact_of, guard_blocks, guard_ids,
+        health_timeout, line_state, lists, network_services, persist_block, plan_id_of, property,
+        restricted, shown,
     };
     use crate::agent::{Agent, Exec};
     use crate::linux::{Output, Session, inspect, load_key, read_scope};
@@ -579,9 +629,15 @@ pub mod linux {
     const BOOT_UNIT: &str = "seawall-firewall.service";
     const NFTABLES: &str = "nftables.service";
     const TABLES_DIR: &str = "/etc/seawall-target/nftables";
+    /// The unit that loads the tables before the network, enabled with [`BOOT_UNIT`].
+    const EARLY_UNIT: &str = "seawall-firewall-early.service";
     /// A table file that nft refuses. Its name sorts before the file of the plan.
     const BAD_FILE: &str = "/etc/seawall-target/nftables/seawall-a0.nft";
-    /// The planted table file of `firewall-seawall-tables-loaded`, which a boot would load.
+    /// The saved state of [`BAD_FILE`]. Without it, `load-tables` leaves the file out, and nft
+    /// never sees it.
+    const BAD_STATE: &str = "/var/lib/seawall-target/a0";
+    /// The planted table file of `firewall-seawall-tables-loaded`. It has no saved state, so a load
+    /// leaves it out and ends the boot unit failed.
     const PLANTED_FILE: &str = "/etc/seawall-target/nftables/seawall-range.nft";
     /// Where the case keeps [`PLANTED_FILE`] while it runs.
     const ASIDE_FILE: &str = "/var/lib/seawall-range/seawall-range.nft";
@@ -638,6 +694,35 @@ pub mod linux {
             Ok(())
         }
 
+        /// The properties of units, as `systemctl show` prints them: one block for each unit.
+        async fn show(&self, properties: &str, units: &[&str]) -> Result<String, String> {
+            let args = [&["show", "-p", properties][..], units].concat();
+            let out = self.root("/usr/bin/systemctl", &args).await?;
+            Ok(String::from_utf8_lossy(&out).into_owned())
+        }
+
+        /// The early unit has loaded the tables before each network service that it names started.
+        async fn early_unit_came_first(&self) -> Result<(), String> {
+            let early = self
+                .show(
+                    "ActiveState,ActiveEnterTimestampMonotonic,Before",
+                    &[EARLY_UNIT],
+                )
+                .await?;
+            let before = property(&early, "Before").unwrap_or_default();
+            let services = network_services(before);
+            if services.is_empty() {
+                return Err(format!(
+                    "{}: {EARLY_UNIT} names no network service: {early:?}",
+                    self.machine
+                ));
+            }
+            let network = self
+                .show("Id,ActiveState,ExecMainStartTimestampMonotonic", &services)
+                .await?;
+            came_first(&early, &network).map_err(|e| format!("{}: {EARLY_UNIT} {e}", self.machine))
+        }
+
         /// The word that `systemctl is-active` prints for the boot unit must be `want`.
         async fn boot_unit_is(&self, want: &str) -> Result<(), String> {
             let run = self
@@ -664,8 +749,8 @@ pub mod linux {
             Ok(before)
         }
 
-        /// Puts the plants back. The file comes last, because a start of `nftables.service` loads
-        /// every table file, and the planted table must not be loaded.
+        /// Puts the plants back. The file comes last, so that no load of this case sees it. A load
+        /// leaves it out, because it has no saved state, and the planted table must not be loaded.
         async fn put_plants_back(&self, before: &[u8]) -> Result<(), String> {
             self.systemctl("enable", NFTABLES).await?;
             self.systemctl("start", NFTABLES).await?;
@@ -684,6 +769,8 @@ pub mod linux {
         }
 
         async fn put_bad_file(&self) -> Result<(), String> {
+            self.root("/usr/bin/mkdir", &["-p", "-m", "0700", BAD_STATE])
+                .await?;
             Agent::connect(&self.socket, self.machine)
                 .await?
                 .write_file(BAD_FILE, b"not a table\n")
@@ -695,6 +782,8 @@ pub mod linux {
 
         async fn remove_bad_file(&self) -> Result<(), String> {
             self.root("/usr/bin/rm", &[BAD_FILE]).await?;
+            // In the order of a reverse: the file, then its saved state.
+            self.root("/usr/bin/rmdir", &[BAD_STATE]).await?;
             Ok(())
         }
 
@@ -878,6 +967,7 @@ pub mod linux {
             }
             self.restart().await?;
             self.boot_unit_is("active").await?;
+            self.early_unit_came_first().await?;
             self.is_restricted(id, "after a restart").await?;
 
             for verb in ["start", "reload", "restart"] {
@@ -937,7 +1027,8 @@ pub mod linux {
     /// `firewall-persist`: on each planted machine, `firewall_restrict_port 8080 10.0.0.0/8`,
     /// signed with the range's approver key and applied as `seawall-write` with a guard delay of
     /// 600 seconds. A restart before `confirm` removes the rule. After `confirm`, the rule
-    /// outlasts a restart, and a start, a reload and a restart of `nftables.service`. After
+    /// outlasts a restart, where the early boot unit loads it before the network services start, and
+    /// a start, a reload and a restart of `nftables.service`. After
     /// `reverse` and a restart, neither the table nor its file is left. The case sets the firewall
     /// plants of the machine aside and puts them back at its end. The record holds no line of this
     /// case.
@@ -1131,6 +1222,54 @@ mod tests {
         assert!(!restricted(b"non-local firewall=allowed\n"));
         assert!(!restricted(b"not-listening\n"));
         assert!(!restricted(b""));
+    }
+
+    #[test]
+    fn the_early_unit_came_first() {
+        let early = |state: &str, at: u64| {
+            format!(
+                "ActiveState={state}\nActiveEnterTimestampMonotonic={at}\nBefore=shutdown.target \
+                 systemd-networkd.service networking.service\n"
+            )
+        };
+        let service = |id: &str, state: &str, at: u64| {
+            format!("Id={id}\nActiveState={state}\nExecMainStartTimestampMonotonic={at}\n")
+        };
+        let unit = early("active", 50);
+        assert_eq!(
+            network_services(property(&unit, "Before").unwrap()),
+            ["systemd-networkd.service", "networking.service"]
+        );
+        assert_eq!(property(&unit, "Active"), None);
+        let both = |networkd: u64, networking: &str, at: u64| {
+            [
+                service("systemd-networkd.service", "active", networkd),
+                service("networking.service", networking, at),
+            ]
+            .join("\n")
+        };
+        for network in [
+            both(60, "inactive", 0),
+            both(50, "inactive", 0),
+            both(60, "active", 70),
+            // A service that is not active says nothing about the network.
+            both(60, "inactive", 40),
+        ] {
+            assert_eq!(came_first(&unit, &network), Ok(()), "{network}");
+        }
+        for network in [
+            both(49, "inactive", 0),
+            both(60, "active", 40),
+            both(0, "inactive", 0),
+            service("systemd-networkd.service", "inactive", 0),
+            String::new(),
+        ] {
+            assert!(came_first(&unit, &network).is_err(), "{network}");
+        }
+        let network = both(60, "inactive", 0);
+        assert!(came_first(&early("inactive", 50), &network).is_err());
+        assert!(came_first(&early("active", 0), &network).is_err());
+        assert!(came_first("", &network).is_err());
     }
 
     #[test]

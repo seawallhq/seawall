@@ -1,0 +1,57 @@
+# The early Seawall firewall boot unit of a target. Install as
+# /etc/systemd/system/seawall-firewall-early.service. An enable or a disable of
+# seawall-firewall.service acts on this unit too.
+#
+# It loads the confirmed tables in /etc/seawall-target/nftables/ before the network services that
+# Before= names. It waits for no mount, because a mount can need the network, and systemd then
+# drops a start job to break the cycle. So on a target whose /var is a mount of its own, it can
+# run before /var is there. load-tables then finds no saved state, loads nothing and says so in
+# the journal, and seawall-firewall.service loads the tables after the mount. The network can
+# start before that.
+#
+# Before= names the services and not network-pre.target. ufw.service and firewalld.service wait
+# for mounts or for basic.target and come before that target. An order of this unit before it
+# makes systemd drop them more often on a target whose own units already make a cycle. A network
+# service that Before= does not name can start before the tables are loaded. A drop-in of this
+# unit adds it.
+[Unit]
+Description=Seawall firewall tables before the network
+Documentation=https://github.com/seawallhq/seawall/blob/main/helper/install.md
+DefaultDependencies=no
+# systemd-remount-fs.service makes the root file system writable for the lock file.
+After=systemd-remount-fs.service nftables.service
+Before=systemd-networkd.service NetworkManager.service networking.service connman.service dhcpcd.service wicked.service shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+UMask=0077
+# The leading - keeps the unit from failing when /var is not there yet. seawall-firewall.service
+# loads again and reports.
+ExecStart=-/usr/local/sbin/seawall-helper load-tables
+# load-tables waits at most 5 minutes for the helper's lock.
+TimeoutStartSec=420
+# No PrivateTmp=: it adds an order after local-fs.target, and so after every local mount.
+NoNewPrivileges=yes
+ProtectSystem=strict
+# The helper opens its lock file for writing. The folder can be missing.
+ReadWritePaths=-/var/lib/seawall-target
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+# A libseccomp that does not know openat2, such as the first one of Ubuntu 20.04, filters it. The
+# helper then opens files in another way when the answer is ENOSYS. A filtered call without this
+# line kills it.
+SystemCallErrorNumber=ENOSYS
+CapabilityBoundingSet=CAP_NET_ADMIN
+
+[Install]
+WantedBy=multi-user.target

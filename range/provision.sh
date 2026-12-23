@@ -1,12 +1,12 @@
 #!/bin/sh
 # range/provision.sh: provisions one range machine. It runs as root, inside the machine, from the
 # cloud-init runcmd that range/up.sh writes. up.sh puts this script, the file provision.env and
-# staging copies of the permission rule, of the approvers file, of the boot unit
-# seawall-firewall.service and of its nftables.service drop-in in /var/lib/seawall-range/, and the
-# amd64 helper binary and the machine's plant script plants.sh on the cloud-init seed, the
-# vfat disk with the label CIDATA. The steps follow helper/install.md. Beyond them, it installs
-# and starts qemu-guest-agent, the admin channel of the range (range/README.md), and adds no
-# account, sudo rule or SSH setting for it.
+# staging copies of the permission rule, of the approvers file, of the boot units
+# seawall-firewall.service and seawall-firewall-early.service and of the nftables.service drop-in
+# in /var/lib/seawall-range/, and the amd64 helper binary and the machine's plant script
+# plants.sh on the cloud-init seed, the vfat disk with the label CIDATA. The steps follow
+# helper/install.md. Beyond them, it installs and starts qemu-guest-agent, the admin channel of
+# the range (range/README.md), and adds no account, sudo rule or SSH setting for it.
 #
 # The role of the machine (range/machines.toml) sets the apt sources:
 #   clean, planted  the sources become the dated snapshot of the image, and python3 is installed
@@ -363,11 +363,13 @@ step helper
 install -d -o root -g root -m 0755 /etc/seawall-target
 install -o root -g root -m 0644 "$stage/approvers" /etc/seawall-target/approvers
 
-# The boot unit of the firewall tables and the drop-in of nftables.service. The unit is only
-# enabled, not started: it runs the helper, which comes last, and the table file of a planted
-# machine must stay unloaded.
+# The two boot units of the firewall tables and the drop-in of nftables.service. The units are only
+# enabled, not started: they run the helper, which comes last, and the table file of a planted
+# machine must stay unloaded. The enable of seawall-firewall.service enables the early unit too.
 install -o root -g root -m 0644 "$stage/seawall-firewall.service" \
   /etc/systemd/system/seawall-firewall.service
+install -o root -g root -m 0644 "$stage/seawall-firewall-early.service" \
+  /etc/systemd/system/seawall-firewall-early.service
 install -d -o root -g root -m 0755 /etc/systemd/system/nftables.service.d
 install -o root -g root -m 0644 "$stage/nftables-seawall.conf" \
   /etc/systemd/system/nftables.service.d/seawall.conf

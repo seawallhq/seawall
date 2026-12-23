@@ -275,15 +275,18 @@ For each reboot, the case reads `/proc/sys/kernel/random/boot_id` through the ad
 It then waits up to 180 seconds for a new boot id and for the planted listener.
 A machine that does not come back fails the case with its name.
 
-A planted machine has `nftables.service` enabled and the table file `seawall-range.nft`, which a boot loads.
+A planted machine has `nftables.service` enabled and the table file `seawall-range.nft`.
+That file has no saved state, so a boot does not load it and `seawall-firewall.service` ends `failed`.
 Before the first reboot, the case disables the service and moves the file out of the folder.
 At its end, it enables and starts the service, then moves the file back.
 The fact `seawall_tables` must then have its first value again.
 
 After the second reboot, the case first checks that `seawall-firewall.service` is `active` and that the fact `seawall_tables` gives `loaded`.
-`nftables.service` is disabled and did not start yet, so the boot unit alone loaded the table.
+`nftables.service` is disabled and did not start yet, so the boot units alone loaded the table.
+The case then compares the times of systemd: `seawall-firewall-early.service` must be `active` before each active network service in its `Before=` started, and at least one of them must be active.
 The case then starts, reloads and restarts `nftables.service`.
-After that, it puts a bad table file beside the good one:
+After that, it puts a bad table file and an empty saved state beside those of the good one.
+Without the saved state, `load-tables` leaves the file out:
 
 *   A restart of `seawall-firewall.service` fails, the unit is `failed`, and the port stays restricted.
 *   A reload fails, the unit stays `active`, and the good table is loaded again after the case deleted it.

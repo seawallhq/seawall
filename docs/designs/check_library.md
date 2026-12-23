@@ -275,7 +275,7 @@ The journeys of custom profiles, exceptions, benchmarks and packages are in the 
 | Library layout | One area file per area | Q2 |
 | Profiles | `baseline` and `strict` built in, and custom profiles. `crates/checks` gives the checks of `baseline`, `strict` and a custom profile, and `check` runs the checks of each target's profile, from the scope key or `--profile` | Review |
 | Staged step types | Declared in `crates/protocol` with their tables before the helper implements them | Review |
-| Firewall after a reboot | `seawall-firewall.service` and a drop-in of `nftables.service` on the target. They work beside ufw and firewalld. A check gives advice only where ufw or firewalld is active | Q5 |
+| Firewall after a reboot | `seawall-firewall.service`, `seawall-firewall-early.service` and a drop-in of `nftables.service` on the target. They load only confirmed tables. They work beside ufw and firewalld. A check gives advice only where ufw or firewalld is active | Q5 |
 | Target allow file | Optional `/etc/seawall-target/allow` | Q6 |
 | Exceptions | The finding stays a finding, with the exception attached, bound to the finding's items | Q8 |
 | Record | Version 2, whose kinds and states stay valid in later versions. Each `Event` carries its own version. Readers accept every version from 1 to their own | Owner |
@@ -1125,23 +1125,46 @@ For the others:
 
 ### The firewall boot unit
 
-`helper/seawall-firewall.service` (Q5), installed with the helper, loads each file in `/etc/seawall-target/nftables/` at boot.
+`helper/seawall-firewall.service` (Q5), installed with the helper, loads the file of each confirmed plan in `/etc/seawall-target/nftables/` at boot.
 It has `After=nftables.service`, so it loads after `nftables.service` flushes the ruleset at boot, `ReloadPropagatedFrom=nftables.service` with an `ExecReload=` that loads the files again, and `PartOf=nftables.service`, so a restart of `nftables.service` restarts it and loads them again [Assumption A9].
 It is a oneshot unit with `RemainAfterExit=yes` and `DefaultDependencies=no`.
-It starts before `network-pre.target` and after `ufw.service` and `firewalld.service`, and holds only `CAP_NET_ADMIN`.
+It starts after `ufw.service` and `firewalld.service`, and holds only `CAP_NET_ADMIN`.
+It waits for the mount of `/var` (`RequiresMountsFor=`), which holds the saved states.
+`helper/seawall-firewall-early.service` runs the same load before the network services.
 A system call outside `SystemCallFilter=@system-service` gets `ENOSYS` (`SystemCallErrorNumber=`) and does not kill the helper.
 The first libseccomp of Ubuntu 20.04 does not know `openat2`, so the filter refuses it there, and the helper then opens files the second way ("The Rust helper").
 
-*   **The loader is a mode of the helper.** The unit runs `seawall-helper load-tables`, not `nft -f` in a shell line.
+*   **Two units, because `/var` can need the network.** A unit that waits for a `/var` on the network and comes before the network is an ordering cycle.
+    systemd breaks a cycle by dropping a start job, such as the one of `network.target`.
+    So nothing in the boot waits for `seawall-firewall.service`: its only `Before=` is `shutdown.target`.
+    The early unit waits for no mount, for no target that waits for one, and not for ufw or firewalld, which wait for the local mounts.
+    When `/var` is not mounted yet, it loads nothing, its exit code is ignored, and `seawall-firewall.service` loads the tables after the mount.
+    `Also=` in `seawall-firewall.service` makes an enable or a disable act on both units.
+*   **The early unit names the network services.** Its `Before=` lists `systemd-networkd`, `NetworkManager`, `networking`, `connman`, `dhcpcd` and `wicked`, and not `network-pre.target`.
+    ufw and firewalld come before that target and wait for the local mounts, so they make a cycle with a local bind mount of a network folder, with no Seawall unit too.
+    With the early unit before `network-pre.target`, systemd dropped `ufw.service` more often in that cycle.
+    A network service outside the list can start before the load, and the operator adds it with a drop-in.
+*   **No `PrivateTmp=`.** It adds an order after `local-fs.target`, and so after every local mount.
+    `ProtectSystem=strict` keeps `/tmp` read-only for both units.
+*   **Only a confirmed table loads.** `load-tables` reads the saved state of each plan, and "The helper" in [seawall.md](seawall.md) gives the rule.
+    When table files exist and the state folder does not, it loads nothing and exits 1.
+    A state folder that somebody removed looks the same as a `/var` that is not mounted, so its tables do not load either.
+    `helper/install.md` gives the way back.
+*   **Limits.** With `/var` on a mount of its own, also on a local disk, the tables can load after the network starts, because a unit file cannot tell whether a mount needs the network.
+    When the mount of `/var` fails, `seawall-firewall.service` does not start and no table loads.
+    An old state folder below the mount point of `/var` can show a plan id as confirmed that somebody used again.
+*   **The loader is a mode of the helper.** The units run `seawall-helper load-tables`, not `nft -f` in a shell line.
     So the load uses the helper's file access with no link on the path, its owner and mode checks, its table names and its lock.
     Each file goes to `nft -f -`, and the table must then be loaded, because `nft` accepts an empty file.
     A file that fails does not stop the others.
-    The mode then exits 1 with one line that names each failed table.
-    The unit opens the lock for writing, so it has `ReadWritePaths=-/var/lib/seawall-target`.
+    The mode then exits 1 with one line that names each table that is not loaded.
+    The helper opens the lock for writing, so the units have `ReadWritePaths=-/var/lib/seawall-target`.
 *   **A drop-in of `nftables.service`.** `helper/nftables-seawall.conf`, installed as `/etc/systemd/system/nftables.service.d/seawall.conf`, adds `ExecStartPost=` and `ExecReload=` lines that run `load-tables`.
     The unit's own directives lose the tables in the two cases that A9 names.
     The lines start with `-`, so an exit code of the helper never fails `nftables.service`.
-    Both the unit and the drop-in set `TimeoutStartSec=420`, which covers the 5 minutes that `load-tables` waits for the lock.
+    The drop-in has no `[Unit]` section.
+    `nftables.service` comes before the network, so an order after a mount can make systemd drop its start, and the target then boots without the operator's rules.
+    Both units and the drop-in set `TimeoutStartSec=420`, which covers the 5 minutes that `load-tables` waits for the lock.
     `nftables.service` is a oneshot unit, which has no start timeout by default, so this also ends a load that hangs.
     After such a timeout, a start or a restart of `nftables.service` ends `failed`.
     On a reload, only the reload job fails and the service stays `active`.
@@ -1152,6 +1175,7 @@ The first libseccomp of Ubuntu 20.04 does not know `openat2`, so the filter refu
     So a load replaces the table in one transaction.
     "The helper" in [seawall.md](seawall.md) gives who writes and removes it, in which order, and how the marker `unconfirmed-table` tells a file of a `confirm` that failed from the file of a confirmed plan.
 *   **Both parts are required.** `apply` and `confirm` of a firewall step check that the unit is enabled and that systemd has loaded the drop-in (`systemctl show -p DropInPaths`).
+    They do not ask for the early unit: without it, a table still lasts and only loads later at boot.
     They ask systemd, because a drop-in file that systemd has not loaded protects nothing.
     A file that somebody deletes stays in the list until the next `daemon-reload` or reboot, so the check does not see that loss before.
 *   **Beside ufw and firewalld.** The tables stay through a reload, a restart and a stop of either one.
@@ -1161,9 +1185,11 @@ A stop of `nftables.service`, or a flush by any other means, removes the tables 
 The check `firewall-seawall-tables-loaded` reads `seawall_tables`, is a finding while a file's table is missing, and has `retest = "always"`.
 So it covers a confirmed `firewall_restrict_port` step, which has a file.
 A step that no `confirm` reached has no file, so the check does not see its table, and a reboot removes that table for good.
-A `confirm` that was cut off can leave a file, and `load-tables` loads its table at the next boot.
+A `confirm` that was cut off can leave a file.
+`load-tables` leaves its table out at the next boot, unless that `confirm` had passed every check, and the check is then a finding.
 A table whose reverse failed to remove the file is a finding too.
 A restart of the unit then loads the reversed rule, so the advice of the check gives the signs that tell the two cases apart.
+A table whose plan has no saved state is a finding that no restart clears, so the advice names that case first.
 
 ### Health types
 
