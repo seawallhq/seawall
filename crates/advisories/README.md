@@ -45,7 +45,7 @@ Data that is missing, too old, too large, malformed or of an unknown form is a `
 *   For a source with a `signed_kernel` alias, the caller passes the version of the binary package. The version of the signed source can sort above the feed's version of the same kernel.
 *   Two empty lists mean that the data lists no fix above the installed version. They do not say that the package has no known weakness.
 *   On Ubuntu, a FIPS version is compared with FIPS versions only. When the data has none for the package, the answer is `Missing`. The answer is also `Missing` for any version of a `-fips` source with no entry. The error is for that package, and the caller can go on with the others.
-*   On Ubuntu, the answer for a kernel can also be `Missing`, when the data has no entry to compare it with. "Limits of the data" says for which names. This error is also for that package only.
+*   On Ubuntu, the answer can also be `Missing` for a kernel or for a source of kernel modules. This happens when the data has no entry to compare it with. "Limits of the data" says for which names. This error is also for that package only.
 *   `AdvisoryIndex::build` does not compare `file_sha256` with the file. The program that reads the file does.
 
 ## Limits of the data
@@ -55,11 +55,16 @@ Data that is missing, too old, too large, malformed or of an unknown form is a `
 **Kernels without a fix in the feed.** The archive has kernels for which the feed lists no fix. While the data has no entry for such a kernel, the answer is `Missing` in these two cases:
 
 *   **The signed name, on every Ubuntu release.** This covers every source with a `signed_kernel` alias, such as `linux-signed-hwe-7.3`.
-*   **The kernel's own name, on Ubuntu 26.04 only.** This covers `linux-aws-7.3`, `linux-aws-nvidia`, `linux-azure-7.3`, `linux-gcp-nvidia`, `linux-hwe-7.3`, `linux-nvidia-7.3` and `linux-nvidia-tegra`. On the other releases, such a kernel gets two empty lists under its own name.
+*   **The kernel's own name, on Ubuntu 22.04, 24.04 and 26.04.** A list in [src/index.rs](src/index.rs) names these kernels:
+    *   Ubuntu 22.04: `linux-allwinner-5.17`, `linux-azure-fde-5.19`, `linux-mtk`, `linux-nvidia-5.19`, `linux-oracle-5.19`, `linux-oracle-6.2`, `linux-starfive-5.17` and `linux-vmware-6.8`.
+    *   Ubuntu 24.04: `linux-aws-6.11`, `linux-azure-fde-6.14`, `linux-azure-nvidia-6.17`, `linux-nvidia-6.14`, `linux-nvidia-bos-7.0`, `linux-qcom`, `linux-realtime-6.11`, `linux-renesas` and `linux-vmware-6.17`.
+    *   Ubuntu 26.04: `linux-aws-7.3`, `linux-aws-nvidia`, `linux-azure-7.3`, `linux-gcp-nvidia`, `linux-hwe-7.3`, `linux-nvidia-7.3` and `linux-nvidia-tegra`.
+
+Any other kernel without a fix gets two empty lists under its own name. On Ubuntu 20.04, the feed of 2026-12-23 lists no fix for `linux-azure-cvm`, `linux-raspi2`, `linux-raspi2-5.4` and `linux-riscv-5.13`.
 
 **FIPS on Ubuntu 26.04.** The feed has no FIPS ecosystem for this release, so the answer for a FIPS version is `Missing`.
 
-**Kernel modules on Ubuntu 26.04.** The feed does not list the `linux-main-modules*` and `linux-main-signed*` sources, so an empty answer for them says nothing about their modules.
+**Kernel modules.** The feed does not list the sources `linux-main-modules*`, `linux-main-signed*`, `linux-restricted-modules*` and `linux-restricted-signatures*`. On Ubuntu 26.04, the answer for such a source is `Missing` while the data has no entry for it. On the older releases, the answer is two empty lists, which say nothing about the modules. Only a `-fips` source is `Missing` there.
 
 **Ubuntu Pro packages on Ubuntu 26.04.** The feed lists no Pro fix for 143 of the 321 sources in the archive `resolute-apps-security` (2026-12-23). An empty answer for them does not mean that Ubuntu Pro has no fix.
 

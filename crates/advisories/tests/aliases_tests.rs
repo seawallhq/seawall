@@ -91,6 +91,7 @@ fn a_signed_kernel_has_the_name_of_the_feed() {
             ("linux-signed-nvidia", "linux-nvidia"),
             ("linux-signed-nvidia-7.3", "linux-nvidia-7.3"),
             ("linux-signed-nvidia-bos", "linux-nvidia-bos"),
+            ("linux-signed-nvidia-tegra", "linux-nvidia-tegra"),
             ("linux-signed-oem-7.0", "linux-oem-7.0"),
             ("linux-signed-oem-7.3", "linux-oem-7.3"),
             ("linux-signed-oracle", "linux-oracle"),

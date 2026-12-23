@@ -419,6 +419,8 @@ fn missing_signed(index: &AdvisoryIndex, kernel: &str, installed: &str) {
     assert!(matches!(error, DataError::Missing(_)), "{error:?}");
     let message = error.to_string();
     assert!(message.contains(index.release().id), "{message}");
+    // The message does not say that the data has no fix: it can have one of the FIPS line.
+    assert!(message.contains("no entry to compare"), "{message}");
     assert!(message.ends_with(&format!(" {kernel}")), "{message}");
 }
 
@@ -461,31 +463,107 @@ fn a_signed_kernel_with_no_entry_is_missing_on_ubuntu() {
 #[test]
 fn a_kernel_for_which_the_feed_lists_no_fix_is_missing_until_it_has_an_entry() {
     let other = ("alpha", "1.0-1", Free);
-    let without = index("ubuntu-26.04", &[other]);
-    for kernel in [
-        "linux-aws-7.3",
-        "linux-aws-nvidia",
-        "linux-azure-7.3",
-        "linux-gcp-nvidia",
-        "linux-hwe-7.3",
-        "linux-nvidia-7.3",
-        "linux-nvidia-tegra",
+    for (release, kernels) in [
+        (
+            "ubuntu-22.04",
+            &[
+                "linux-allwinner-5.17",
+                "linux-azure-fde-5.19",
+                "linux-mtk",
+                "linux-nvidia-5.19",
+                "linux-oracle-5.19",
+                "linux-oracle-6.2",
+                "linux-starfive-5.17",
+                "linux-vmware-6.8",
+            ][..],
+        ),
+        (
+            "ubuntu-24.04",
+            &[
+                "linux-aws-6.11",
+                "linux-azure-fde-6.14",
+                "linux-azure-nvidia-6.17",
+                "linux-nvidia-6.14",
+                "linux-nvidia-bos-7.0",
+                "linux-qcom",
+                "linux-realtime-6.11",
+                "linux-renesas",
+                "linux-vmware-6.17",
+            ][..],
+        ),
+        (
+            "ubuntu-26.04",
+            &[
+                "linux-aws-7.3",
+                "linux-aws-nvidia",
+                "linux-azure-7.3",
+                "linux-gcp-nvidia",
+                "linux-hwe-7.3",
+                "linux-nvidia-7.3",
+                "linux-nvidia-tegra",
+            ][..],
+        ),
     ] {
-        missing(&without, kernel, "7.3.0-1.1");
-        missing_signed(&without, kernel, "7.3.0-1.1");
-        let with = index("ubuntu-26.04", &[other, (kernel, "7.3.0-2.2", Free)]);
-        assert_eq!(
-            fixes(&with, kernel, "7.3.0-1.1"),
-            (vec!["7.3.0-2.2"], vec![])
-        );
-        assert_eq!(fixes(&with, kernel, "7.3.0-2.2"), (vec![], vec![]));
+        let without = index(release, &[other]);
+        for kernel in kernels {
+            missing(&without, kernel, "7.3.0-1.1");
+            missing_signed(&without, kernel, "7.3.0-1.1");
+            let with = index(release, &[other, (kernel, "7.3.0-2.2", Free)]);
+            assert_eq!(
+                fixes(&with, kernel, "7.3.0-1.1"),
+                (vec!["7.3.0-2.2"], vec![])
+            );
+            assert_eq!(fixes(&with, kernel, "7.3.0-2.2"), (vec![], vec![]));
+        }
+        // A source with a similar name that is no kernel.
+        assert_eq!(fixes(&without, "linux-base", "4.5"), (vec![], vec![]));
     }
-    // A source with a similar name that is no kernel.
-    assert_eq!(fixes(&without, "linux-base", "4.5"), (vec![], vec![]));
     // The list is by release.
+    for (release, kernel) in [
+        ("ubuntu-22.04", "linux-vmware-6.17"),
+        ("ubuntu-24.04", "linux-hwe-7.3"),
+        ("ubuntu-26.04", "linux-oracle-6.2"),
+    ] {
+        let index = index(release, &[other]);
+        assert_eq!(fixes(&index, kernel, "7.3.0-1.1"), (vec![], vec![]));
+    }
+}
+
+#[test]
+fn a_kernel_module_source_of_ubuntu_26_04_is_missing_until_it_has_an_entry() {
+    let other = ("alpha", "1.0-1", Free);
+    let without = index("ubuntu-26.04", &[other]);
+    for source in [
+        "linux-main-modules",
+        "linux-main-modules-hwe-7.3",
+        "linux-main-signed",
+        "linux-main-signed-aws",
+        "linux-restricted-modules",
+        "linux-restricted-modules-nvidia-bos",
+        "linux-restricted-signatures",
+        "linux-restricted-signatures-oem-7.3",
+        // In no archive on 2026-12-23: the rule covers later kernel lines too.
+        "linux-main-modules-later-9.9",
+    ] {
+        missing(&without, source, "7.0.0-1.1");
+        let with = index("ubuntu-26.04", &[other, (source, "7.0.0-2.2", Free)]);
+        assert_eq!(
+            fixes(&with, source, "7.0.0-1.1"),
+            (vec!["7.0.0-2.2"], vec![])
+        );
+        assert_eq!(fixes(&with, source, "7.0.0-2.2"), (vec![], vec![]));
+    }
+    // An entry of one source is no entry of another one.
+    let one = index("ubuntu-26.04", &[("linux-main-modules", "7.0.0-2.2", Free)]);
+    missing(&one, "linux-main-modules-aws", "7.0.0-1.1");
+    // Only the whole name, or a name that goes on with `-`, is a module source.
+    for source in ["linux-main", "linux-main-modulesx", "linux-restricted"] {
+        assert_eq!(fixes(&without, source, "7.0.0-1.1"), (vec![], vec![]));
+    }
+    // The rule is for Ubuntu 26.04 only.
     let noble = index("ubuntu-24.04", &[other]);
     assert_eq!(
-        fixes(&noble, "linux-hwe-7.3", "7.3.0-1.1"),
+        fixes(&noble, "linux-restricted-modules", "6.8.0-1.1"),
         (vec![], vec![])
     );
 }
