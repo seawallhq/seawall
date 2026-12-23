@@ -32,9 +32,9 @@ The links are relative to the repository root. The specs in docs/designs/ descri
 - [crates/README.md](crates/README.md): the Rust workspace and its twenty crates
 - [crates/advisories/README.md](crates/advisories/README.md): the security advisories of each distribution: the converters of the feeds, the form of the data, the releases and the index
 - [crates/checks/README.md](crates/checks/README.md): the check library: the area-file format, the library API and draft checks from OSV advisory records
-- [checks-library/README.md](checks-library/README.md): the area files and their checks that ship with Seawall, and the outside check files and the provider list of domain assessment
+- [checks-library/README.md](checks-library/README.md): the area files and their checks that ship with Seawall, and the outside check files, the provider list and the nuclei template set of domain assessment
 - [crates/cli/README.md](crates/cli/README.md): the command line seawall
-- [crates/data-tool/README.md](crates/data-tool/README.md): the build-time tool seawall-data, which writes the provider list from the files that providers publish
+- [crates/data-tool/README.md](crates/data-tool/README.md): the maintainer tool seawall-data, which writes the provider list from the files that providers publish, and fills in and checks the hashes of the nuclei template set
 - [crates/domain/README.md](crates/domain/README.md): the shared library of domain assessment: the address policy, the DNS resolver, the messages of the lookup socket, the DNS proof of a domain and its state, the signed decisions about a domain, the probe allowlist, the messages between the gateway and the probe, and the class of an address
 - [crates/evidence/README.md](crates/evidence/README.md): the library of the record
 - [crates/executor/README.md](crates/executor/README.md): the executor service seawall-executord

@@ -1,0 +1,9 @@
+# The nuclei templates that a person reviewed and allowed. checks-library/README.md gives the rules.
+# `seawall-data nuclei-templates` writes this file and keeps no other comment.
+version = 1
+nuclei = "3.11.1"
+templates = "v10.5.4"
+
+[binary]
+x86_64 = "c49588140f357cbdddd5436dec11201953a4c5390faeec90777f9ee2cfd70251"
+aarch64 = "f27098e0be0cc370af52274611608ad61896d7f0a024e35b136327d39e725477"

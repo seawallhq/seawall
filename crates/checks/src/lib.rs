@@ -27,6 +27,8 @@
 //!
 //! [`outside`] loads the second kind of check file, for weaknesses of a domain that are seen from
 //! outside a server.
+//!
+//! [`nuclei`] holds the form and the safety rules of the nuclei template set.
 
 pub use protocol::facts::Fact;
 pub use protocol::steps::{HEALTH_TYPES, HealthType as Health, STEP_TYPES, StepType};
@@ -37,6 +39,7 @@ pub mod draft;
 mod format;
 pub mod library;
 pub mod mapping;
+pub mod nuclei;
 pub mod osv;
 pub mod outside;
 pub mod plants;

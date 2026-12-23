@@ -1,10 +1,12 @@
-//! The logic of `seawall-data`, which builds the data files of domain assessment.
+//! The logic of `seawall-data`, the maintainer tool of the data files of domain assessment.
 //!
 //! [`providers`] reads every published file, checks it, and only then writes the provider list.
+//! [`nuclei_templates`] fills in and checks the hashes of the nuclei template set.
 //! crates/data-tool/README.md gives the files, the addresses and the exit codes.
 
 #![forbid(unsafe_code)]
 
+mod nuclei_templates;
 pub mod sources;
 mod store;
 
@@ -20,6 +22,7 @@ use domain::net::ipnet::IpNet;
 use https::{Checked, Client, Limits};
 use tokio::runtime::Runtime;
 
+pub use nuclei_templates::{nuclei_templates, replace};
 use sources::{AZURE_PAGE, NAMED_ROOT, PROVIDERS, RDAP_IPV4, RDAP_IPV6, Source};
 
 /// The most bytes of one published file.
