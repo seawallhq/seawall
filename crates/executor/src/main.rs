@@ -12,6 +12,12 @@
 //! `helper/SHA256SUMS.previous` does not pass. A gate that fails runs no mode. The executor
 //! writes no record: the gateway is the only writer of the record.
 //!
+//! The target can refuse, reset or close the connection before it shows its host key, as sshd does
+//! while it reloads. For `confirm` and `reverse`, the executor then connects again, until the gate's
+//! time limit ends. For `apply` it connects once, so a change that the operator stopped does not
+//! reach the target on a later attempt. It sends no command before the connection is open, and it
+//! sends each command once.
+//!
 //! An `apply` request carries the plan block and the approver's armored signature over it. The
 //! executor writes both to the helper's standard input, which checks them before any change
 //! ("Approver-signed plans" of docs/designs/check_library.md). `confirm` and `reverse` send no
@@ -27,7 +33,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gateway::read::{self, Output, ReadError, RunError};
+use gateway::read::{self, Attempts, Output, ReadError, RunError};
 use gateway::scope::{self, Target};
 use nix::unistd::User;
 use protocol::args::valid_plan_id;
@@ -401,16 +407,41 @@ fn gate_failure(error: ReadError, target: &Target) -> Failure {
     failure
 }
 
-/// Runs the gate and then the mode command on one SSH session, with `input` on the mode's
-/// standard input. It returns the installed helper checksum.
+/// Runs the gate and then the mode command of `request` on one SSH session. The gate has
+/// `gate_limit`, the attempts to connect included. It returns the installed helper checksum. The
+/// detail of a failure says how many attempts to connect there were when there was more than one.
 async fn execute(
     target: &Target,
     key: Arc<PrivateKey>,
-    command: &str,
-    input: Option<&[u8]>,
+    request: &Request,
+    gate_limit: Duration,
+) -> Result<String, Failure> {
+    let mut attempts = Attempts::default();
+    let result = gate_and_mode(target, key, request, gate_limit, &mut attempts).await;
+    result.map_err(|mut failure| {
+        failure.detail = failure.detail.map(|detail| attempts.describe(detail));
+        failure
+    })
+}
+
+/// The gate and the mode command of `execute`. Only the connect is tried again, so each command is
+/// sent at most once. The connect of an `apply` is not tried again: the gateway reads its stop flag
+/// before it sends the request, and the executor does not know the flag. `confirm` and `reverse` end
+/// a change that is already on the target.
+async fn gate_and_mode(
+    target: &Target,
+    key: Arc<PrivateKey>,
+    request: &Request,
+    gate_limit: Duration,
+    attempts: &mut Attempts,
 ) -> Result<String, Failure> {
     let gate = async {
-        let mut connection = read::connect(target, WRITE_USER, key, session_config()).await?;
+        let config = session_config();
+        let mut connection = if request.op == "apply" {
+            read::connect(target, WRITE_USER, key, config).await?
+        } else {
+            read::connect_again(target, WRITE_USER, key, config, attempts).await?
+        };
         match read::gate_checksum(&mut connection).await {
             Ok(installed) => Ok((connection, installed)),
             Err(e) => {
@@ -419,16 +450,13 @@ async fn execute(
             }
         }
     };
-    let (mut connection, installed) = match tokio::time::timeout(read::CALL_TIMEOUT, gate).await {
+    let (mut connection, installed) = match tokio::time::timeout(gate_limit, gate).await {
         Ok(Ok(gate)) => gate,
         Ok(Err(e)) => return Err(gate_failure(e, target)),
         Err(_) => {
             return Err(Failure::new(
                 "unreachable",
-                Some(format!(
-                    "no result within {} seconds",
-                    read::CALL_TIMEOUT.as_secs()
-                )),
+                Some(format!("no result within {} seconds", gate_limit.as_secs())),
             ));
         }
     };
@@ -442,7 +470,9 @@ async fn execute(
             helper_checksum: Some(installed),
         });
     }
-    let result = read::run_command(&mut connection, command, input, MODE_TIMEOUT).await;
+    let command = request.command();
+    let input = request.input.as_deref();
+    let result = read::run_command(&mut connection, &command, input, MODE_TIMEOUT).await;
     connection.disconnect().await;
     mode_outcome(result).map_err(|(reason, detail)| Failure {
         reason,
@@ -485,12 +515,7 @@ fn run(config: &Config, request: &Request) -> Result<Value, Failure> {
                 Some(format!("starting the SSH runtime: {e}")),
             )
         })?;
-    let result = runtime.block_on(execute(
-        target,
-        key,
-        &request.command(),
-        request.input.as_deref(),
-    ));
+    let result = runtime.block_on(execute(target, key, request, read::CALL_TIMEOUT));
     // A DNS lookup can still run in a blocking task after a timeout, so the runtime ends
     // without waiting for it.
     runtime.shutdown_background();
@@ -1061,20 +1086,52 @@ mod tests {
         assert!(MODE_TIMEOUT >= read::CALL_TIMEOUT + Duration::from_secs(60));
     }
 
-    #[test]
-    fn a_missing_write_key_is_write_key_invalid() {
-        let error = read::load_key(Path::new("/nonexistent/seawall-write-key")).unwrap_err();
-        let target = Target {
+    fn target(host: &str, port: u16) -> Target {
+        Target {
             name: "a".into(),
-            host: "h".into(),
-            port: 22,
+            host: host.into(),
+            port,
             host_key: russh::keys::PublicKey::from_openssh(
                 "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJJMxwkNMB5ymiGms7byjP5enLOf1/+LHWnDXBMI/E8S",
             )
             .unwrap(),
             profile: "baseline".into(),
-        };
-        let failure = gate_failure(error, &target);
+        }
+    }
+
+    #[test]
+    fn a_target_that_closes_every_connection_is_unreachable_at_the_limit() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let target = target("127.0.0.1", listener.local_addr().unwrap().port());
+        // Closes each connection as soon as it opens, so no command can run.
+        thread::spawn(move || listener.incoming().for_each(drop));
+        let key = PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
+        let request = parse(r#"{"op":"confirm","target":"a","plan_id":"p1"}"#).unwrap();
+        let limit = Duration::from_secs(1);
+        let start = Instant::now();
+        let failure = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(execute(&target, Arc::new(key), &request, limit))
+            .unwrap_err();
+        assert!(start.elapsed() >= limit);
+        assert_eq!(failure.reason, "unreachable");
+        let detail = failure.detail.unwrap();
+        assert!(
+            detail.starts_with("no result within 1 seconds, last failure: connecting: "),
+            "{detail}"
+        );
+        assert!(detail.ends_with(" attempts to connect"), "{detail}");
+        assert_eq!(failure.host_key, None);
+        assert_eq!(failure.helper_checksum, None);
+    }
+
+    #[test]
+    fn a_missing_write_key_is_write_key_invalid() {
+        let error = read::load_key(Path::new("/nonexistent/seawall-write-key")).unwrap_err();
+        let failure = gate_failure(error, &target("h", 22));
         assert_eq!(failure.reason, "write_key_invalid");
         assert_eq!(failure.host_key, None);
     }

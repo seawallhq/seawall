@@ -36,8 +36,9 @@
 //!
 //! The argument parsing, the case order, the sendable filter, the expected outcome, the scope
 //! loader, the signed plans, the call lines, the object checks and the assertions of each case
-//! are portable and have unit tests on every host. The SSH and agent parts and the cases are
-//! Linux only, as the range is.
+//! are portable and have unit tests on every host. So is the SSH connection of `connect`, which a
+//! build off Linux holds only for its tests. The SSH sessions, the agent part and the cases are Linux
+//! only, as the range is.
 
 // Off Linux, `main` stops before the portable parts, so the compiler sees them as unused.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -55,6 +56,8 @@ use russh::keys::{HashAlg, PrivateKey, PublicKey};
 use serde::Deserialize;
 
 mod agent;
+#[cfg(any(target_os = "linux", test))]
+mod connect;
 mod domain;
 mod expected;
 mod fixes;
@@ -991,22 +994,23 @@ const KEX_ORDER: &[kex::Name] = &[
     kex::EXTENSION_OPENSSH_STRICT_KEX_AS_SERVER,
 ];
 
-/// The SSH client and the cases that use it. It follows `connect` and `run_command` of
-/// `crates/gateway/src/read.rs` without linking the gateway, which later cases test.
+/// The SSH session and the cases that use it. The session connects through [`connect`] and follows
+/// `run_command` of `crates/gateway/src/read.rs` without linking the gateway, which later cases test.
 #[cfg(target_os = "linux")]
 mod linux {
     use std::path::Path;
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::Arc;
     use std::time::Duration;
 
     use russh::client::{self, Handle};
-    use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
+    use russh::keys::PrivateKey;
     use russh::{ChannelMsg, Disconnect, Preferred};
 
     use std::os::unix::fs::FileTypeExt;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::agent::Agent;
+    use super::connect::{self, Pin};
     use super::tools::{Ctx, Outcome, Role};
     use super::{
         APT_UNITS, Account, Args, CallRecord, KEX_ORDER, LOCKED, OBJECT, ObjectState, Refuser,
@@ -1015,42 +1019,10 @@ mod linux {
         new_plan_id, refused_plans, sent_cases, signed_input,
     };
 
-    /// How long the TCP connect, the SSH handshake and the sign-in may take.
-    const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
     /// How long one call may take.
     const CALL_TIMEOUT: Duration = Duration::from_secs(120);
     /// The most bytes of standard output, and of standard error, that a call keeps.
     const MAX_OUTPUT: usize = 64 * 1024;
-
-    /// Accepts only the pinned host key, and keeps the fingerprint of any other key offered.
-    struct Pin {
-        host_key: russh::keys::PublicKey,
-        offered: Arc<Mutex<Option<String>>>,
-    }
-
-    impl client::Handler for Pin {
-        type Error = russh::Error;
-
-        async fn check_server_key(
-            &mut self,
-            key: &PublicKeyOrCertificate,
-        ) -> Result<bool, Self::Error> {
-            let fingerprint = match key {
-                PublicKeyOrCertificate::PublicKey { key, .. } => {
-                    if key.key_data() == self.host_key.key_data() {
-                        return Ok(true);
-                    }
-                    key.fingerprint(HashAlg::Sha256).to_string()
-                }
-                // The client sends no certificate types, so this arm fails closed.
-                PublicKeyOrCertificate::Certificate(cert) => {
-                    cert.public_key().fingerprint(HashAlg::Sha256).to_string()
-                }
-            };
-            *self.offered.lock().unwrap_or_else(PoisonError::into_inner) = Some(fingerprint);
-            Ok(false)
-        }
-    }
 
     /// A signed-in session to one machine as one account.
     pub(crate) struct Session {
@@ -1066,17 +1038,13 @@ mod linux {
     }
 
     impl Session {
+        /// Connects as `connect::connect` does, and prints one line when it took more than one try.
         pub(crate) async fn connect(
             target: &Target,
             account: Account,
             key: Arc<PrivateKey>,
         ) -> Result<Session, String> {
             let what = format!("{} as {}", target.name, account.user());
-            let offered = Arc::new(Mutex::new(None));
-            let handler = Pin {
-                host_key: target.host_key.clone(),
-                offered: Arc::clone(&offered),
-            };
             let config = Arc::new(client::Config {
                 preferred: Preferred {
                     kex: KEX_ORDER.into(),
@@ -1085,38 +1053,14 @@ mod linux {
                 inactivity_timeout: Some(CALL_TIMEOUT),
                 ..Default::default()
             });
-            let sign_in = async {
-                let mut handle =
-                    client::connect(config, (target.host.as_str(), target.port), handler)
-                        .await
-                        .map_err(|e| format!("connecting: {e}"))?;
-                let auth = handle
-                    .authenticate_publickey(account.user(), PrivateKeyWithHashAlg::new(key, None))
+            let (handle, attempts) =
+                connect::connect(target, account.user(), key, config, connect::RETRY_LIMIT)
                     .await
-                    .map_err(|e| format!("signing in: {e}"))?;
-                if !auth.success() {
-                    return Err("the machine refused the sign-in".to_string());
-                }
-                Ok(handle)
-            };
-            let result = tokio::time::timeout(CONNECT_TIMEOUT, sign_in).await;
-            if let Some(offered) = offered
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take()
-            {
-                return Err(format!(
-                    "{what}: the machine offered the host key {offered}, not the host_key of scope.toml"
-                ));
+                    .map_err(|e| format!("{what}: {e}"))?;
+            if attempts > 1 {
+                println!("range-test: {what}: connected after {attempts} attempts");
             }
-            match result {
-                Ok(Ok(handle)) => Ok(Session { handle, what }),
-                Ok(Err(e)) => Err(format!("{what}: {e}")),
-                Err(_) => Err(format!(
-                    "{what}: no session within {} seconds",
-                    CONNECT_TIMEOUT.as_secs()
-                )),
-            }
+            Ok(Session { handle, what })
         }
 
         /// Runs one command on its own channel and reads it until the channel closes. The bytes of

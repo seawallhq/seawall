@@ -3213,6 +3213,32 @@ fn failed_health_check_reverses() {
 }
 
 #[test]
+fn a_reload_after_the_apply_does_not_reverse_the_fix() {
+    let (gw, server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
+    let reloading = Arc::clone(&server);
+    // The apply makes the target reset its next connections, as an sshd that reloads can do.
+    let answer: Answer = Box::new(move |request| {
+        if request["op"] == "apply" {
+            reloading.reset_next(2);
+        }
+        ok_answer(request)
+    });
+    let executor = FakeExecutor::start(&gw, answer);
+    let mut client = gw.connect();
+    let id = plan_id(&mut client);
+    let response = approve(&mut client, &id);
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(response["state"], "applied", "{response}");
+    assert_eq!(response["health"][0]["passed"], true, "{response}");
+    let detail = response["health"][0]["detail"].as_str().unwrap();
+    assert!(
+        detail.ends_with(", after 3 attempts to connect"),
+        "{response}"
+    );
+    assert_eq!(executor.ops(), ["apply", "confirm"]);
+}
+
+#[test]
 fn health_checks_pass_then_the_fix_reverses() {
     let (gw, _server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
     let executor = FakeExecutor::ok(&gw);

@@ -4,7 +4,9 @@
 //! record line.
 //!
 //! Each check runs under a time limit that the caller gives and ends in a pass or a fail with a
-//! reason. Neither holds a lock or writes the record. See docs/designs/seawall.md, "Closed lists"
+//! reason. `ssh_reconnect` tries again, inside its limit, while the target refuses, resets or closes
+//! the connection before it shows its host key, because the step before it can reload sshd. Neither
+//! check holds a lock or writes the record. See docs/designs/seawall.md, "Closed lists"
 //! (the Health types), "Check files" (the health checks of each step), "Processes on the tool's
 //! machine" (the gateway service) and "Detailed Implementation Plan", "5. `crates/gateway/`".
 
@@ -18,7 +20,7 @@ use russh::keys::PrivateKey;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 
-use crate::read;
+use crate::read::{self, Attempts};
 use crate::scope::{self, Target};
 
 /// The production limit of `ssh_reconnect`. It is below `read::CALL_TIMEOUT`, so this limit
@@ -81,6 +83,10 @@ impl Outcome {
 /// checksum is a current line of `helper/SHA256SUMS`, the helper that ships with the tool. A
 /// helper of `helper/SHA256SUMS.previous` fails: the executor refuses it, and a fix flow needs a
 /// target that the executor accepts.
+///
+/// A connection that fails before the host key is seen is tried again until `limit` ends, as
+/// `read::connect_again` says, and the check then fails with `timeout`. Every other failure ends the
+/// check at once. The detail says how many attempts there were when there was more than one.
 pub async fn ssh_reconnect(target: &Target, key: Arc<PrivateKey>, limit: Duration) -> Outcome {
     reconnect_with(target, key, limit, scope::expected_helper_checksums()).await
 }
@@ -92,8 +98,17 @@ async fn reconnect_with(
     limit: Duration,
     sums: &HelperSums,
 ) -> Outcome {
-    let read = read::inspect(target, key, "helper_checksum", None);
-    match tokio::time::timeout(limit, read).await {
+    let mut attempts = Attempts::default();
+    let read = async {
+        let config = read::call_config();
+        let mut connection =
+            read::connect_again(target, read::READ_USER, key, config, &mut attempts).await?;
+        let result = read::gate_checksum(&mut connection).await;
+        connection.disconnect().await;
+        result
+    };
+    let result = tokio::time::timeout(limit, read).await;
+    let mut outcome = match result {
         Err(_) => Outcome::timeout(limit),
         Ok(Err(e)) => Outcome::fail(e.reason(), e.detail()),
         Ok(Ok(installed)) => {
@@ -113,7 +128,9 @@ async fn reconnect_with(
                 SumMatch::Unknown => Outcome::fail("helper_checksum_mismatch", expected),
             }
         }
-    }
+    };
+    outcome.detail = attempts.describe(outcome.detail);
+    outcome
 }
 
 /// The end of the fail detail of `ssh_reconnect` for a helper of `helper/SHA256SUMS.previous`.
@@ -235,6 +252,8 @@ mod tests {
         assert!(outcome.detail.contains(&helper_checksum()), "{outcome:?}");
         assert!(outcome.detail.contains(&wrong), "{outcome:?}");
         assert!(!outcome.detail.contains(PREVIOUS_HELPER), "{outcome:?}");
+        assert!(!outcome.detail.contains("attempts"), "{outcome:?}");
+        assert_eq!(server.connections(), 1);
     }
 
     /// The previous `x86_64` line of `previous_sums`.
@@ -309,6 +328,104 @@ mod tests {
         assert!(!outcome.passed);
         assert_eq!(outcome.reason, Some("cannot_read"));
         assert_eq!(outcome.detail, "seawall-helper: cannot read the helper");
+        assert_eq!(server.connections(), 1);
+    }
+
+    #[test]
+    fn ssh_reconnect_passes_after_two_resets() {
+        let key = random_key();
+        let server = SshServer::start(&key, Reply::checksum(&helper_checksum()));
+        server.reset_next(2);
+        let target = target(server.port, &server.host_key);
+        let outcome = block_on(ssh_reconnect(&target, Arc::new(key), LONG));
+        assert!(outcome.passed, "{outcome:?}");
+        assert!(
+            outcome.detail.ends_with(&format!(
+                "{}, after 3 attempts to connect",
+                helper_checksum()
+            )),
+            "{outcome:?}"
+        );
+        assert_eq!(server.connections(), 3);
+        assert_eq!(server.commands(), ["inspect helper_checksum"]);
+    }
+
+    #[test]
+    fn ssh_reconnect_times_out_when_every_connection_is_reset() {
+        let key = random_key();
+        let server = SshServer::start(&key, Reply::checksum(&helper_checksum()));
+        server.reset_always();
+        let target = target(server.port, &server.host_key);
+        let limit = Duration::from_secs(1);
+        let start = Instant::now();
+        let outcome = block_on(ssh_reconnect(&target, Arc::new(key), limit));
+        let elapsed = start.elapsed();
+        assert!(!outcome.passed);
+        assert_eq!(outcome.reason, Some("timeout"), "{outcome:?}");
+        assert!(
+            elapsed >= limit && elapsed < Duration::from_secs(5),
+            "{elapsed:?}"
+        );
+        assert!(
+            outcome
+                .detail
+                .starts_with("no result within 1 seconds, last failure: connecting: "),
+            "{outcome:?}"
+        );
+        assert!(
+            outcome.detail.ends_with(" attempts to connect"),
+            "{outcome:?}"
+        );
+        assert!(server.connections() > 1);
+        assert!(server.commands().is_empty());
+    }
+
+    #[test]
+    fn ssh_reconnect_fails_at_once_on_another_host_key_after_a_reset() {
+        let key = random_key();
+        let server = SshServer::start(&key, Reply::checksum(&helper_checksum()));
+        server.reset_next(1);
+        let target = target(server.port, random_key().public_key());
+        let outcome = block_on(ssh_reconnect(&target, Arc::new(key), LONG));
+        assert_eq!(outcome.reason, Some("host_key_mismatch"), "{outcome:?}");
+        assert!(
+            outcome.detail.ends_with(", after 2 attempts to connect"),
+            "{outcome:?}"
+        );
+        assert!(!outcome.detail.contains("last failure"), "{outcome:?}");
+        assert_eq!(server.connections(), 2);
+        assert!(server.commands().is_empty());
+    }
+
+    #[test]
+    fn ssh_reconnect_tries_a_refused_sign_in_once() {
+        let server = SshServer::start(&random_key(), Reply::checksum(&helper_checksum()));
+        let target = target(server.port, &server.host_key);
+        let outcome = block_on(ssh_reconnect(&target, Arc::new(random_key()), LONG));
+        assert_eq!(outcome.reason, Some("unreachable"), "{outcome:?}");
+        assert_eq!(
+            outcome.detail,
+            "the target refused the sign-in as seawall-read"
+        );
+        assert_eq!(server.connections(), 1);
+    }
+
+    #[test]
+    fn ssh_reconnect_times_out_on_a_closed_port() {
+        // The port of the client's own socket: nothing listens on it, and the open connection keeps
+        // it from the servers of the other tests.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let port = client.local_addr().unwrap().port();
+        let target = target(port, random_key().public_key());
+        let limit = Duration::from_secs(1);
+        let outcome = block_on(ssh_reconnect(&target, Arc::new(random_key()), limit));
+        drop(client);
+        assert_eq!(outcome.reason, Some("timeout"), "{outcome:?}");
+        assert!(
+            outcome.detail.ends_with(" attempts to connect"),
+            "{outcome:?}"
+        );
     }
 
     #[test]

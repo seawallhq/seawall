@@ -381,6 +381,8 @@ struct SshServer {
     host_key: PublicKey,
     commands: Arc<Mutex<Vec<String>>>,
     inputs: Arc<Mutex<Vec<Vec<u8>>>>,
+    /// How many of the next connections the server resets.
+    resets: Arc<AtomicUsize>,
 }
 
 impl SshServer {
@@ -412,6 +414,8 @@ impl SshServer {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let port = listener.local_addr().unwrap().port();
+        let resets = Arc::new(AtomicUsize::new(0));
+        let to_reset = Arc::clone(&resets);
         thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_io()
@@ -424,6 +428,13 @@ impl SshServer {
                     let Ok((socket, _)) = listener.accept().await else {
                         continue;
                     };
+                    let left = to_reset.load(Ordering::SeqCst);
+                    if left > 0 {
+                        to_reset.store(left - 1, Ordering::SeqCst);
+                        // With a linger time of zero, the close sends a reset.
+                        let _ = socket.set_zero_linger();
+                        continue;
+                    }
                     let config = Arc::clone(&config);
                     let handler = handler.clone();
                     tokio::spawn(async move {
@@ -439,7 +450,13 @@ impl SshServer {
             host_key,
             commands,
             inputs,
+            resets,
         }
+    }
+
+    /// Resets the next `n` connections before any byte, as a target whose sshd reloads can do.
+    fn reset_next(&self, n: usize) {
+        self.resets.store(n, Ordering::SeqCst);
     }
 
     /// The commands run so far, and none from now on.
@@ -667,6 +684,67 @@ fn apply_confirm_and_reverse_run_the_gate_then_the_mode() {
             [(GATE.to_string(), Vec::new()), (command.to_string(), input)]
         );
     }
+}
+
+#[test]
+fn a_connection_reset_before_the_host_key_is_tried_again_and_each_command_runs_once() {
+    let (server, executor) = setup(HashMap::new());
+    let mut client = executor.connect();
+    for (request, command) in [
+        (CONFIRM, "confirm p1"),
+        (
+            r#"{"op":"reverse","target":"web-1","plan_id":"p1"}"#,
+            "reverse p1",
+        ),
+    ] {
+        server.reset_next(2);
+        let response = client.send(request);
+        assert_eq!(response["ok"], true, "{response}");
+        assert_eq!(response["detail"], Value::Null, "{response}");
+        assert_eq!(server.resets.load(Ordering::SeqCst), 0);
+        assert_eq!(server.take_commands(), [GATE, command]);
+    }
+}
+
+#[test]
+fn an_apply_connects_once() {
+    let (server, executor) = setup(HashMap::new());
+    let mut client = executor.connect();
+    let request = apply_request("p1", "ssh_disable_password_login", &[], Some(300));
+    server.reset_next(2);
+    let response = client.send(&request);
+    refused(&response, "unreachable");
+    let detail = response["detail"].as_str().unwrap();
+    assert!(detail.starts_with("connecting: "), "{detail}");
+    assert!(!detail.contains("attempts"), "{detail}");
+    // The server resets one connection, so one more reset is left.
+    assert_eq!(server.resets.load(Ordering::SeqCst), 1);
+    assert!(server.take_commands().is_empty());
+    // Nothing was sent, so the same request can still run.
+    server.reset_next(0);
+    assert_eq!(client.send(&request)["ok"], true);
+    assert_eq!(
+        server.take_commands(),
+        [GATE, "apply ssh_disable_password_login p1 300"]
+    );
+}
+
+#[test]
+fn a_mode_failure_after_resets_counts_the_attempts_to_connect() {
+    let reply = Reply {
+        exit: None,
+        stdout: String::new(),
+        stderr: String::new(),
+    };
+    let (server, executor) = setup(HashMap::from([("confirm p1".to_string(), reply)]));
+    server.reset_next(2);
+    let response = executor.connect().send(CONFIRM);
+    refused(&response, "no_result");
+    assert_eq!(
+        response["detail"], "no exit status, after 3 attempts to connect",
+        "{response}"
+    );
+    assert_eq!(server.take_commands(), [GATE, "confirm p1"]);
 }
 
 #[test]

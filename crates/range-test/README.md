@@ -236,6 +236,14 @@ Before the first case, the case reads `inspect pending` as `seawall-read` on eac
 
 The SSH client accepts only the `host_key` of the target in `scope.toml`. It signs in with `read_key` or `write_key`, with no agent and no other key. It opens one session for each machine and account, and one channel for each call. A connection has 10 seconds, and a call has 120 seconds.
 
+sshd takes no connection for a moment while it reloads, and a fix, its reverse or a guard timer reloads it. When the machine refuses, resets or closes the connection before it shows its host key, the client connects again after 250 milliseconds. No attempt starts later than 20 seconds after the first one began. When the last one fails, the case fails with its error and the number of attempts. A connection that needed more than one attempt prints a line. So the log shows a machine that was slow to come back:
+
+```text
+range-test: debian-planted as seawall-read: connected after 3 attempts
+```
+
+After any other failure, the client does not connect again. It never sends a call twice.
+
 A different host key, a timeout, a lost session or a call with no exit status fails the case. The message names the machine, the account and the words.
 
 ## The case signed-plans
@@ -306,7 +314,8 @@ An empty answer prints as `unknown`. The read has 15 seconds for each machine. W
 
 ## Files
 
-*   [src/main.rs](src/main.rs): the program: the arguments, the case order, `refused-forced`, `signed-plans` and `verify-chain`, and the SSH client. These parts run on every host: the argument parsing, the case order, the filter of the cases that the forced command can carry, and the expected refusal. So do the loader of `scope.toml`, the plan blocks, signed inputs and call lines of `signed-plans`, and the object checks. The SSH client and the cases are Linux only.
+*   [src/main.rs](src/main.rs): the program: the arguments, the case order, `refused-forced`, `signed-plans` and `verify-chain`, and the SSH sessions and their calls. These parts run on every host: the argument parsing, the case order, the filter of the cases that the forced command can carry, and the expected refusal. So do the loader of `scope.toml`, the plan blocks, signed inputs and call lines of `signed-plans`, and the object checks. The SSH sessions and the cases are Linux only.
+*   [src/connect.rs](src/connect.rs): the SSH connection: the pinned host key, the sign-in and the attempts after a failed connection. It has unit tests on every host. The program itself uses it on Linux only.
 *   [src/domain/mod.rs](src/domain/mod.rs): the domain suite: its arguments, the run of the scripts and the cases, the time limits and the signals. [src/domain/tests.rs](src/domain/tests.rs) runs it with stub scripts.
 *   [src/domain/lookup.rs](src/domain/lookup.rs): the cases of the stage `lookup`.
 *   [src/domain/capture.rs](src/domain/capture.rs): the reader of the capture and the rule for where a packet can go.
@@ -324,9 +333,11 @@ That module uses only `protocol` and the standard library. A dev-dependency of `
 
 `src/domain/tests.rs` writes its stub scripts with [crates/cli/tests/support/script.rs](../cli/tests/support/script.rs), also with `#[path]`. That file uses only the standard library. On Linux, one test writes and starts scripts in four threads at the same time. It fails when a script start gives "Text file busy".
 
+The unit tests of `src/connect.rs` use the test SSH server of the gateway, `crates/gateway/tests/support/ssh_server.rs`, also with `#[path]`. It holds no code of the gateway.
+
 The unit tests of every file run in `scripts/check.sh`.
 
-The SSH client follows `connect` and `run_command` of [crates/gateway/src/read.rs](../gateway/src/read.rs), but does not link `gateway`. The cases test the gateway from this program, through the binaries that `build` makes, so the test does not link the code it tests.
+The SSH client follows `connect_again` and `run_command` of [crates/gateway/src/read.rs](../gateway/src/read.rs), but does not link `gateway`. The cases test the gateway from this program, through the binaries that `build` makes, so the test does not link the code it tests.
 
 ## Test
 
