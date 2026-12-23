@@ -216,6 +216,75 @@ pub fn boot_id(text: &[u8]) -> Result<String, String> {
     Ok(id)
 }
 
+/// The network services in the `Before=` line of `helper/seawall-firewall.service`.
+pub const NETWORK_SERVICES: [&str; 6] = [
+    "systemd-networkd.service",
+    "NetworkManager.service",
+    "networking.service",
+    "connman.service",
+    "dhcpcd.service",
+    "wicked.service",
+];
+
+/// The file in which a network service notes the nft tables of its first start of the boot. `/run`
+/// is empty at each boot.
+pub fn first_start_file(service: &str) -> String {
+    format!("/run/seawall-range-first-{service}")
+}
+
+/// The drop-in of a network service that writes [`first_start_file`] before the service starts, and
+/// only at its first start: cloud-init can start one again later in the boot. The systemd properties
+/// tell the last start only, and the journal can miss the first lines of a boot.
+pub fn first_start_drop_in(service: &str) -> String {
+    let file = first_start_file(service);
+    format!(
+        "[Service]\nExecStartPre=+-/bin/sh -c '[ -e {file} ] || /usr/sbin/nft list tables > {file}'\n"
+    )
+}
+
+/// The unit that stands in for a firewall whose unit conflicts with `nftables.service`, as the one of
+/// firewalld does on some releases. The range installs no such firewall.
+pub const STAND_IN: &str = "seawall-range-firewall.service";
+
+/// The unit file of [`STAND_IN`], with the order and the conflict of `firewalld.service`.
+pub const STAND_IN_UNIT: &str = "[Unit]
+Conflicts=nftables.service
+Before=network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/true
+
+[Install]
+WantedBy=multi-user.target
+";
+
+/// Whether the table was in the kernel before the network started. `starts` has each network
+/// service with the text of its [`first_start_file`], or `None` when it did not start. At least one
+/// started, and each one found the table.
+pub fn came_before_the_network(
+    starts: &[(&str, Option<String>)],
+    table: &str,
+) -> Result<(), String> {
+    let line = format!("table inet {table}");
+    let mut started = 0;
+    for (service, tables) in starts {
+        let Some(tables) = tables else { continue };
+        started += 1;
+        if !tables.lines().any(|l| l.trim_end() == line) {
+            return Err(format!(
+                "{service} started before {table} was loaded, with the tables {tables:?}"
+            ));
+        }
+    }
+    if started == 0 {
+        return Err("no network service noted its first start".to_string());
+    }
+    Ok(())
+}
+
 /// The `apply` command of a block: the step, its words, the plan id and the guard delay.
 pub fn apply_words(block: &PlanBlock) -> String {
     let mut words = vec!["apply".to_string(), block.step.name().to_string()];
@@ -244,8 +313,10 @@ pub mod linux {
     use russh::keys::PrivateKey;
 
     use super::{
-        REVERSIBLE, apply_words, boot_id, ended, fact_of, guard_blocks, guard_ids, health_timeout,
-        line_state, lists, persist_block, plan_id_of, restricted, shown,
+        NETWORK_SERVICES, REVERSIBLE, STAND_IN, STAND_IN_UNIT, apply_words, boot_id,
+        came_before_the_network, ended, fact_of, first_start_drop_in, first_start_file,
+        guard_blocks, guard_ids, health_timeout, line_state, lists, persist_block, plan_id_of,
+        restricted, shown,
     };
     use crate::agent::{Agent, Exec};
     use crate::linux::{Output, Session, inspect, load_key, read_scope};
@@ -581,10 +652,21 @@ pub mod linux {
     const TABLES_DIR: &str = "/etc/seawall-target/nftables";
     /// A table file that nft refuses. Its name sorts before the file of the plan.
     const BAD_FILE: &str = "/etc/seawall-target/nftables/seawall-a0.nft";
-    /// The planted table file of `firewall-seawall-tables-loaded`, which a boot would load.
+    /// The mark of [`BAD_FILE`]. Without it, `load-tables` leaves the file out, and nft never sees
+    /// it.
+    const BAD_MARK: &str = "/etc/seawall-target/nftables/seawall-a0.mark";
+    /// The planted table file of `firewall-seawall-tables-loaded`. It has no mark, so a load leaves
+    /// it out and ends the boot unit failed.
     const PLANTED_FILE: &str = "/etc/seawall-target/nftables/seawall-range.nft";
     /// Where the case keeps [`PLANTED_FILE`] while it runs.
     const ASIDE_FILE: &str = "/var/lib/seawall-range/seawall-range.nft";
+
+    /// The name of the drop-in of [`first_start_drop_in`].
+    const WATCH_NAME: &str = "seawall-range.conf";
+
+    fn watch_dir(service: &str) -> String {
+        format!("/etc/systemd/system/{service}.d")
+    }
 
     /// One planted machine of `firewall-persist`.
     struct Persist<'a> {
@@ -638,18 +720,86 @@ pub mod linux {
             Ok(())
         }
 
-        /// The word that `systemctl is-active` prints for the boot unit must be `want`.
-        async fn boot_unit_is(&self, want: &str) -> Result<(), String> {
+        /// Writes a file as root with mode 0644. The agent makes a file that everyone can write.
+        async fn write(&self, path: &str, text: &[u8]) -> Result<(), String> {
+            Agent::connect(&self.socket, self.machine)
+                .await?
+                .write_file(path, text)
+                .await?;
+            self.root("/usr/bin/chmod", &["0644", path]).await?;
+            Ok(())
+        }
+
+        /// Makes each network service that the boot unit names note the tables of its first start.
+        async fn watch_the_network(&self) -> Result<(), String> {
+            for service in NETWORK_SERVICES {
+                let dir = watch_dir(service);
+                self.root("/usr/bin/mkdir", &["-p", &dir]).await?;
+                let path = format!("{dir}/{WATCH_NAME}");
+                self.write(&path, first_start_drop_in(service).as_bytes())
+                    .await?;
+            }
+            self.root("/usr/bin/systemctl", &["daemon-reload"]).await?;
+            Ok(())
+        }
+
+        /// The boot unit had loaded the table before each network service that it names started.
+        /// Then it removes what [`Persist::watch_the_network`] wrote.
+        async fn table_came_before_the_network(&self, plan_id: &str) -> Result<(), String> {
+            let mut starts = Vec::new();
+            for service in NETWORK_SERVICES {
+                let file = first_start_file(service);
+                let run = self.exec("/usr/bin/cat", &[&file]).await?;
+                let tables =
+                    (run.exit == 0).then(|| String::from_utf8_lossy(&run.stdout).into_owned());
+                starts.push((service, tables));
+                self.root("/usr/bin/rm", &["-f", &file]).await?;
+                let dir = watch_dir(service);
+                self.root("/usr/bin/rm", &[&format!("{dir}/{WATCH_NAME}")])
+                    .await?;
+                // The folder stays when the image has a drop-in of its own in it.
+                self.exec("/usr/bin/rmdir", &[&dir]).await?;
+            }
+            self.root("/usr/bin/systemctl", &["daemon-reload"]).await?;
+            came_before_the_network(&starts, &format!("seawall-{plan_id}"))
+                .map_err(|e| format!("{}: {e}", self.machine))
+        }
+
+        /// The word that `systemctl is-active` prints for the unit must be `want`.
+        async fn unit_is(&self, unit: &str, want: &str) -> Result<(), String> {
             let run = self
-                .exec("/usr/bin/systemctl", &["is-active", BOOT_UNIT])
+                .exec("/usr/bin/systemctl", &["is-active", unit])
                 .await?;
             let state = shown(&run.stdout);
             if state != want {
-                return Err(format!(
-                    "{}: {BOOT_UNIT} is {state}, not {want}",
-                    self.machine
-                ));
+                return Err(format!("{}: {unit} is {state}, not {want}", self.machine));
             }
+            Ok(())
+        }
+
+        async fn boot_unit_is(&self, want: &str) -> Result<(), String> {
+            self.unit_is(BOOT_UNIT, want).await
+        }
+
+        /// A restart with `nftables.service` and [`STAND_IN`] enabled. The boot unit must not keep
+        /// that firewall from starting, and must load the table. Then it removes the stand-in and
+        /// disables `nftables.service` again.
+        async fn starts_beside_a_conflict(&self, plan_id: &str) -> Result<(), String> {
+            let path = format!("/etc/systemd/system/{STAND_IN}");
+            self.write(&path, STAND_IN_UNIT.as_bytes()).await?;
+            self.root("/usr/bin/systemctl", &["daemon-reload"]).await?;
+            self.root("/usr/bin/systemctl", &["enable", STAND_IN, NFTABLES])
+                .await?;
+            self.restart().await?;
+            self.unit_is(STAND_IN, "active").await?;
+            self.boot_unit_is("active").await?;
+            self.is_restricted(plan_id, "after a restart beside a conflicting firewall")
+                .await?;
+            self.root("/usr/bin/systemctl", &["disable", STAND_IN, NFTABLES])
+                .await?;
+            self.systemctl("stop", STAND_IN).await?;
+            self.root("/usr/bin/rm", &[&path]).await?;
+            self.root("/usr/bin/systemctl", &["daemon-reload"]).await?;
             Ok(())
         }
 
@@ -664,8 +814,8 @@ pub mod linux {
             Ok(before)
         }
 
-        /// Puts the plants back. The file comes last, because a start of `nftables.service` loads
-        /// every table file, and the planted table must not be loaded.
+        /// Puts the plants back. The file comes last, so that no load of this case sees it. A load
+        /// leaves it out, because it has no mark, and the planted table must not be loaded.
         async fn put_plants_back(&self, before: &[u8]) -> Result<(), String> {
             self.systemctl("enable", NFTABLES).await?;
             self.systemctl("start", NFTABLES).await?;
@@ -684,17 +834,13 @@ pub mod linux {
         }
 
         async fn put_bad_file(&self) -> Result<(), String> {
-            Agent::connect(&self.socket, self.machine)
-                .await?
-                .write_file(BAD_FILE, b"not a table\n")
-                .await?;
-            // The agent creates a file that everyone can write, which the helper never reads.
-            self.root("/usr/bin/chmod", &["0644", BAD_FILE]).await?;
-            Ok(())
+            self.write(BAD_FILE, b"not a table\n").await?;
+            self.write(BAD_MARK, b"confirmed").await
         }
 
         async fn remove_bad_file(&self) -> Result<(), String> {
-            self.root("/usr/bin/rm", &[BAD_FILE]).await?;
+            // In the order of a reverse: the mark, then the file.
+            self.root("/usr/bin/rm", &[BAD_MARK, BAD_FILE]).await?;
             Ok(())
         }
 
@@ -876,15 +1022,18 @@ pub mod linux {
                     self.machine
                 ));
             }
+            self.watch_the_network().await?;
             self.restart().await?;
             self.boot_unit_is("active").await?;
+            self.table_came_before_the_network(id).await?;
             self.is_restricted(id, "after a restart").await?;
 
-            for verb in ["start", "reload", "restart"] {
+            for verb in ["start", "reload", "restart", "stop"] {
                 self.systemctl(verb, NFTABLES).await?;
                 self.is_restricted(id, &format!("after a {verb} of {NFTABLES}"))
                     .await?;
             }
+            self.starts_beside_a_conflict(id).await?;
 
             self.put_bad_file().await?;
             self.boot_unit_fails("restart").await?;
@@ -903,8 +1052,9 @@ pub mod linux {
             self.is_restricted(id, "after a reload of the unit with a bad file")
                 .await?;
             self.remove_bad_file().await?;
-            // The state of a machine whose nftables.service is not started.
-            self.systemctl("stop", NFTABLES).await?;
+            // The restart must load the table itself.
+            self.root("/usr/sbin/nft", &["delete", "table", "inet", &table])
+                .await?;
             self.systemctl("restart", BOOT_UNIT).await?;
             self.is_restricted(id, "after a restart of the unit")
                 .await?;
@@ -936,11 +1086,13 @@ pub mod linux {
 
     /// `firewall-persist`: on each planted machine, `firewall_restrict_port 8080 10.0.0.0/8`,
     /// signed with the range's approver key and applied as `seawall-write` with a guard delay of
-    /// 600 seconds. A restart before `confirm` removes the rule. After `confirm`, the rule
-    /// outlasts a restart, and a start, a reload and a restart of `nftables.service`. After
-    /// `reverse` and a restart, neither the table nor its file is left. The case sets the firewall
-    /// plants of the machine aside and puts them back at its end. The record holds no line of this
-    /// case.
+    /// 600 seconds. A restart before `confirm` removes the rule. After `confirm`, the rule outlasts a
+    /// restart, where the boot unit loads it before the network services start, and a start, a
+    /// reload, a restart and a stop of `nftables.service`. It also outlasts a restart with
+    /// `nftables.service` and a firewall that conflicts with it enabled, and that firewall starts.
+    /// After `reverse` and a restart, neither the table nor its file nor its mark is left. The case
+    /// sets the firewall plants of the machine aside and puts them back at its end. The record holds
+    /// no line of this case.
     pub async fn firewall_persist(ctx: &mut Ctx) -> Result<Outcome, String> {
         let reader = Reader::new(ctx)?;
         let write_key = load_key(&ctx.run, Account::Write)?;
@@ -1131,6 +1283,68 @@ mod tests {
         assert!(!restricted(b"non-local firewall=allowed\n"));
         assert!(!restricted(b"not-listening\n"));
         assert!(!restricted(b""));
+    }
+
+    #[test]
+    fn the_network_services_of_the_boot_unit() {
+        let unit = include_str!("../../../helper/seawall-firewall.service");
+        let named: Vec<&str> = unit
+            .lines()
+            .find_map(|line| line.strip_prefix("Before="))
+            .unwrap()
+            .split_whitespace()
+            .filter(|unit| *unit != "shutdown.target")
+            .collect();
+        assert_eq!(named, NETWORK_SERVICES);
+    }
+
+    #[test]
+    fn the_stand_in_conflicts_with_nftables() {
+        for line in [
+            "Conflicts=nftables.service",
+            "Before=network-pre.target",
+            "WantedBy=multi-user.target",
+        ] {
+            assert!(STAND_IN_UNIT.lines().any(|l| l == line), "{line}");
+        }
+        assert!(!NETWORK_SERVICES.contains(&STAND_IN));
+    }
+
+    #[test]
+    fn a_table_that_came_before_the_network() {
+        let check = |starts: [Option<&str>; 2]| {
+            let [networkd, networking] = starts.map(|t| t.map(str::to_string));
+            let starts = [
+                ("systemd-networkd.service", networkd),
+                ("networking.service", networking),
+            ];
+            came_before_the_network(&starts, "seawall-p1")
+        };
+        let there = "table inet filter\ntable inet seawall-p1\n";
+        assert_eq!(check([Some(there), None]), Ok(()));
+        assert_eq!(
+            check([Some(there), Some("table inet seawall-p1\n")]),
+            Ok(())
+        );
+        for starts in [
+            // No service started, or the drop-ins did not work.
+            [None, None],
+            [Some(""), None],
+            [Some(there), Some("")],
+            [Some("table inet seawall-p10\n"), None],
+            [Some("table ip seawall-p1\n"), None],
+        ] {
+            assert!(check(starts).is_err(), "{starts:?}");
+        }
+    }
+
+    #[test]
+    fn the_drop_in_of_the_first_start() {
+        assert_eq!(
+            first_start_drop_in("dhcpcd.service"),
+            "[Service]\nExecStartPre=+-/bin/sh -c '[ -e /run/seawall-range-first-dhcpcd.service ] \
+             || /usr/sbin/nft list tables > /run/seawall-range-first-dhcpcd.service'\n"
+        );
     }
 
     #[test]

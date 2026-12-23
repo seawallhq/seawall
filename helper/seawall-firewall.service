@@ -1,18 +1,32 @@
 # The Seawall firewall boot unit of a target. Install as
 # /etc/systemd/system/seawall-firewall.service, with the drop-in nftables-seawall.conf of
-# nftables.service, then enable it. It loads each table file in /etc/seawall-target/nftables/, so
-# that a confirmed firewall fix is in force again after a restart of the target. A file that does
-# not load does not stop the others, and the unit then ends failed. The journal names the tables.
+# nftables.service, then enable it. It loads each table file in /etc/seawall-target/nftables/ whose
+# mark beside it says that the plan is confirmed, so that a confirmed firewall fix is in force again
+# after a restart of the target, before the network services start. A table that does not load does
+# not stop the others, and the unit then ends failed. The journal names the tables.
+#
+# It waits for no mount, because a mount can need the network, and this unit comes before the
+# network. That is a cycle, and systemd breaks it by dropping a start job. So it needs nothing of
+# /var, and the helper refuses a firewall fix on a target whose /usr/local/sbin or
+# /etc/seawall-target is on a mount of its own. Never add an order after a mount here, and no path
+# in RequiresMountsFor= or ReadWritePaths=.
+#
+# Before= names the services and not network-pre.target. ufw.service and firewalld.service wait
+# for mounts or for basic.target and come before that target. An order of this unit before it
+# makes systemd drop them more often on a target whose own units already make a cycle. A network
+# service that Before= does not name can start before the tables are loaded. A drop-in of this
+# unit adds it.
+#
+# After=nftables.service is only an order. A dependency on that service, such as PartOf=, can keep a
+# unit that conflicts with it from starting at boot, and firewalld.service is one. The drop-in loads
+# the tables again after each start, reload and stop of nftables.service.
 [Unit]
 Description=Seawall firewall tables
 Documentation=https://github.com/seawallhq/seawall/blob/main/helper/install.md
 DefaultDependencies=no
-RequiresMountsFor=/usr/local/sbin /etc/seawall-target /var/lib/seawall-target
-After=local-fs.target nftables.service ufw.service firewalld.service
-Before=network-pre.target shutdown.target
-Wants=network-pre.target
+After=nftables.service
+Before=systemd-networkd.service NetworkManager.service networking.service connman.service dhcpcd.service wicked.service shutdown.target
 Conflicts=shutdown.target
-PartOf=nftables.service
 ReloadPropagatedFrom=nftables.service
 StartLimitIntervalSec=0
 
@@ -22,15 +36,19 @@ RemainAfterExit=yes
 UMask=0077
 ExecStart=/usr/local/sbin/seawall-helper load-tables
 ExecReload=/usr/local/sbin/seawall-helper load-tables
-# load-tables waits at most 5 minutes for the helper's lock.
+# load-tables waits at most 5 minutes for the lock of the table files.
 TimeoutStartSec=420
+# No PrivateTmp=: it adds an order after local-fs.target, and so after every local mount.
+# ProtectSystem=strict keeps /tmp read-only for this unit. load-tables writes no file.
 NoNewPrivileges=yes
 ProtectSystem=strict
-# The helper opens its lock file for writing. The folder can be missing.
-ReadWritePaths=-/var/lib/seawall-target
 ProtectHome=yes
-PrivateTmp=yes
-PrivateDevices=yes
+# No PrivateDevices=: systemd makes a /dev of its own for it, and this early in the boot that can
+# fail. The unit then does not run. The next three lines refuse the devices and keep /dev read-only
+# and without programs. Only the names of the devices stay visible.
+DevicePolicy=closed
+BindReadOnlyPaths=/dev
+NoExecPaths=/dev
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes

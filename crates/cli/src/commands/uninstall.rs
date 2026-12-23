@@ -93,7 +93,7 @@ pub(crate) const TARGET_COMMANDS: [&str; 8] = [
     "systemctl disable seawall-firewall.service",
     "userdel -r seawall-read",
     "userdel -r seawall-write",
-    "rm -f /usr/local/sbin/seawall-helper /etc/sudoers.d/seawall /etc/systemd/system/seawall-firewall.service /etc/systemd/system/nftables.service.d/seawall.conf",
+    "rm -f /usr/local/sbin/seawall-helper /etc/sudoers.d/seawall /etc/systemd/system/seawall-firewall.service /etc/systemd/system/nftables.service.d/seawall.conf /etc/seawall-target/.lock",
     "systemctl daemon-reload",
     "rm -rf /etc/seawall-target/nftables",
     "rm -rf /var/lib/seawall-target",

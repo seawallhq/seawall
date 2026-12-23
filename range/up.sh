@@ -715,7 +715,8 @@ start_machine() {
     # their own, below.
     for entry in "provision.sh:0700:$provision" "provision.env:0600:$run/$name.provision.env" \
       "sudoers.d/seawall:0440:$sudoers" "approvers:0644:$run/approvers.target" \
-      "seawall-firewall.service:0644:$boot_unit" "nftables-seawall.conf:0644:$boot_drop_in"; do
+      "seawall-firewall.service:0644:$boot_unit" \
+      "nftables-seawall.conf:0644:$boot_drop_in"; do
       target=${entry%%:*}
       rest=${entry#*:}
       echo "  - path: /var/lib/seawall-range/$target"

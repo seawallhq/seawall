@@ -4,7 +4,7 @@ The operator installs the Seawall helper on each target server with their own ad
 
 *   Two accounts.
 *   The helper binary.
-*   The firewall boot unit with its drop-in.
+*   The firewall boot unit and the drop-in of `nftables.service`.
 *   The permission rule.
 *   The tool's two public keys.
 *   The approvers file.
@@ -83,7 +83,7 @@ If it prints anything but `none`, confirm or reverse each plan with the shell he
 
 ### Install the firewall boot unit
 
-The unit `seawall-firewall.service` loads the tables of the confirmed firewall steps again when the target boots. The drop-in `nftables-seawall.conf` does the same after each start and reload of `nftables.service`, whose configuration flushes every table. Install both files and enable the unit:
+The unit `seawall-firewall.service` loads the tables of the confirmed firewall steps again when the target boots, before the network starts. The drop-in `nftables-seawall.conf` loads the tables after each start, reload and stop of `nftables.service`, which flush every table. Install both files and enable the unit:
 
 ```sh
 install -o root -g root -m 0644 seawall-firewall.service /etc/systemd/system/seawall-firewall.service
@@ -100,16 +100,27 @@ The last two commands show whether the install worked:
 *   `is-enabled` prints `enabled`. Without the unit, the rule does not last over a reboot.
 *   `show` prints a list that holds `/etc/systemd/system/nftables.service.d/seawall.conf`. Without the drop-in, a start of `nftables.service` removes the rule.
 
-If either one prints something else, `apply firewall_restrict_port` refuses each plan on this target with exit 1. `confirm` of such a plan exits 2. The helper asks systemd for the drop-in and does not look for the file, so this check has two limits:
+`apply firewall_restrict_port` needs both. Without one of them, it refuses each plan on this target with exit 1. `confirm` of such a plan exits 2. The helper asks systemd for the drop-in and does not look for the file, so this check has two limits:
 
 *   On Debian 13, systemd lists no drop-in for a masked `nftables.service`. The helper then refuses the plan. Run `systemctl unmask nftables.service` first.
 *   After somebody deletes the drop-in file, systemd still lists it until the next `systemctl daemon-reload` or reboot. The helper does not see the loss before that.
+
+The unit starts before any mount that needs the network. So `apply firewall_restrict_port` also refuses a target on which `/usr/local`, `/usr/local/sbin`, `/etc/seawall-target` or its folder `nftables` is a mount of its own. On such a target, the helper or the table files are not there when the unit starts. This holds for a local disk too. The reason names the mount. To see the mounts, run:
+
+```sh
+findmnt -T /usr/local/sbin/seawall-helper
+findmnt -T /etc/seawall-target
+```
+
+The column `TARGET` must show `/`, `/usr` or `/etc`. If it shows another folder, move that folder to the root file system. If you cannot move it, restrict the port by hand, with your own firewall rules. Every other step type works on such a target.
+
+On a target that has the boot unit of an earlier version, run the same commands again. They replace the unit file and the drop-in. The earlier unit file can upset the start order of a target with a mount on the network. Install the new helper too: an earlier one loads a table that nobody confirmed.
 
 "The firewall boot unit" below describes what the unit does.
 
 ### Keep the firewall fixes of an earlier helper
 
-An earlier helper did not write a table file when it confirmed a firewall fix. The next reboot removes the rule of such a fix. Do these steps before that reboot, while the table is still loaded. Run them as root:
+An earlier helper wrote no table file when it confirmed a firewall fix, or a table file with no mark. The next reboot removes the rule of such a fix. Do these steps before that reboot, while the table is still loaded. Run them as root:
 
 1.  Install the new helper, the boot unit and the drop-in as above, with `systemctl daemon-reload`.
 2.  List the firewall plans of the target:
@@ -125,7 +136,7 @@ An earlier helper did not write a table file when it confirmed a firewall fix. T
     systemctl list-timers --all 'seawall-reverse-*'
     ```
 
-4.  For each other plan, run `/usr/local/sbin/seawall-helper confirm <plan id>`. It writes the table file. You can run it again for a plan that has the file already.
+4.  For each other plan, run `/usr/local/sbin/seawall-helper confirm <plan id>`. It writes the table file and its mark. You can run it again for a plan that has both already.
 5.  Run `/usr/local/sbin/seawall-helper inspect seawall_tables`. It prints `seawall-<plan id> loaded` for each of these plans.
 
 Two answers of `confirm` need another step:
@@ -672,16 +683,17 @@ What each step type does:
 | --- | --- | --- | --- |
 | `ssh_disable_password_login` | Writes `/etc/ssh/sshd_config.d/00-seawall.conf` with the lines `PasswordAuthentication no`, `KbdInteractiveAuthentication no` and `ChallengeResponseAuthentication no`, checks it with `sshd -t` and `ssh_password_login`, then runs `systemctl try-reload-or-restart ssh.service`. Open sessions stay | A copy of the file, when it existed | Puts the copy back or removes the file, runs `sshd -t` and reloads `ssh` the same way |
 | `account_lock <name>` | Runs `usermod -L -e 1 <name>`, which locks the password and expires the account. sshd then refuses a password login and a key login to the account. Open sessions stay | The status letter of `passwd -S` (`L`, `P` or `NP`) and the prior expiry date, field 8 of `getent shadow <name>`, which is empty for never | `L` changes nothing, `P` runs `usermod -U`, `NP` runs `passwd -d`. Then `chage -E -1 <name>` puts back an empty expiry date, and `chage -E <days> <name>` any other |
-| `firewall_restrict_port <port> <allowed addresses>` | Adds the nftables table `inet seawall-<plan id>`, which drops new TCP connections to the port from addresses outside the list and accepts every other packet. Then checks that `listening <port>` gives `non-local firewall=restricted` or `non-local firewall=blocked`. It gives `blocked` when the list holds no entry of any family that the listener serves. The confirmed step also has the table file `/etc/seawall-target/nftables/seawall-<plan id>.nft`, which a reboot loads | The table name | Removes the table file, then deletes the table |
+| `firewall_restrict_port <port> <allowed addresses>` | Adds the nftables table `inet seawall-<plan id>`, which drops new TCP connections to the port from addresses outside the list and accepts every other packet. Then checks that `listening <port>` gives `non-local firewall=restricted` or `non-local firewall=blocked`. It gives `blocked` when the list holds no entry of any family that the listener serves. The confirmed step also has the table file `/etc/seawall-target/nftables/seawall-<plan id>.nft` and beside it the mark `seawall-<plan id>.mark`. A reboot loads the table | The table name | Removes the mark and the table file, then deletes the table |
 
-With a guard delay, `apply` changes the running ruleset only, and `confirm` writes the table file. So a reboot before `confirm` removes the rule, and a reboot after it loads the rule again. Without a guard delay, `apply` writes the file itself, after its checks passed.
+With a guard delay, `apply` changes the running ruleset only, and `confirm` writes the table file and its mark. So a reboot before `confirm` removes the rule, and a reboot after it loads the rule again. Without a guard delay, `apply` writes both files itself, after its checks passed.
 
 `apply firewall_restrict_port` exits 1 before it changes anything in these cases:
 
 *   `seawall-firewall.service` is not enabled.
 *   systemd has not loaded the drop-in `/etc/systemd/system/nftables.service.d/seawall.conf`. When systemd does not answer, the call ends after 90 seconds and counts as not loaded.
 *   `/etc/seawall-target/nftables/` is a link or not a folder, or another account than root owns it. The same holds when its group or others can write to it. If the folder is missing, the helper creates it.
-*   The table or the table file of the plan id exists already.
+*   The table, the table file or the mark of the plan id exists already.
+*   `/usr/local/sbin` or `/etc/seawall-target/nftables` is on a mount of its own ("Install the firewall boot unit").
 
 When a step does not take effect, `apply` restores the prior state and exits 1. A `Match` block that sets `PasswordAuthentication yes` is such a case for `ssh_disable_password_login`.
 
@@ -721,11 +733,27 @@ Then `apply` creates the nonce file `/var/lib/seawall-target/signed/<nonce>` and
 
 ## The firewall boot unit
 
-`seawall-firewall.service` runs `seawall-helper load-tables`, before the network starts and after `nftables.service`, `ufw.service` and `firewalld.service`. This mode takes no argument. It loads each file `seawall-<plan id>.nft` in `/etc/seawall-target/nftables/`, in the order of the names, and leaves out every other name. Each file replaces its own table, so a second load never doubles a rule. With no folder or no table file, it loads nothing and exits 0.
+Two units run `seawall-helper load-tables` at boot:
 
-A file that does not load does not stop the others. `load-tables` then exits 1, and its one line in the journal names each table that failed. What systemd shows depends on the job:
+*   `nftables.service` runs it through the drop-in, when that service is enabled.
+*   `seawall-firewall.service` runs it after `nftables.service` and before the network services start. It waits for no mount.
 
-*   After a boot, a start or a restart of the unit, the unit is `failed`.
+`load-tables` takes no argument. It reads the files `seawall-<plan id>.nft` in `/etc/seawall-target/nftables/`, in the order of the names. It loads the file of each confirmed plan. Each file replaces its own table, so a second load never doubles a rule. With no folder or no table file, it loads nothing and exits 0.
+
+The mark `seawall-<plan id>.mark` in the same folder shows whether a plan is confirmed. It holds one word with no line feed:
+
+| The mark | The table |
+| --- | --- |
+| `confirmed` | Loads |
+| `stopping-timer` | Loads. A `confirm` had passed every check, and no timer guards the step after a reboot |
+| Is missing | Does not load, because no `confirm` passed its checks |
+| Holds another text, cannot be read, is a link, or can be changed by another account than root | Does not load, because it proves nothing |
+
+`load-tables` needs nothing in `/var`. The tables also load when `/var` is not mounted yet or when `/var/lib/seawall-target` is gone.
+
+A table that does not load does not stop the others. `load-tables` then exits 1, and its one line in the journal names each table that is not loaded, with the reason. What systemd shows depends on the job:
+
+*   After a boot, a start or a restart of `seawall-firewall.service`, the unit is `failed`.
 *   After a reload, only the reload job fails. The unit stays `active`, so read the journal.
 *   `nftables.service` does not fail, because its drop-in ignores the exit code of the helper.
 
@@ -740,22 +768,55 @@ journalctl -u seawall-firewall.service -u nftables.service
 
 A restart of the unit can load a rule that somebody reversed. So read "A table with a file that is not loaded" below first. After you repair the cause, run `systemctl restart seawall-firewall.service`.
 
-`load-tables` waits up to 5 minutes for another run of the helper to end. A start or reload of `nftables.service` waits with it, and the confirmed tables are not loaded during that time. The unit and the drop-in stop a load that takes longer than 7 minutes. After a start or a restart, that service is then `failed`. After a reload, only the reload job fails and the service stays `active`.
+`load-tables` waits up to 5 minutes for another run of the helper that changes the table files. A start, reload or stop of `nftables.service` waits with it, and the confirmed tables are not loaded during that time. After a start or a reload, the unit and the drop-in end a load that takes longer than 7 minutes. After a start, that service is then `failed`. After a reload, only the reload job fails and the service stays `active`. systemd ends a load after a stop when the stop timeout is over, by default 90 seconds. `nftables.service` is then `failed`. A restart loads the tables after its stop and again after its start.
 
-If the other run takes longer than 5 minutes, `load-tables` loads nothing. After a reload or a restart of `nftables.service`, an active `seawall-firewall.service` then runs its own load. That load also waits up to 5 minutes. After any other load, nothing tries again. For each load that gave up, the journal has a line that starts with `seawall-helper: another run of the helper held`. When the other run has ended, restart the unit with the command above.
+If the other run takes longer than 5 minutes, `load-tables` loads nothing. After a reload of `nftables.service`, an active `seawall-firewall.service` then runs its own load. That load also waits up to 5 minutes. After any other load, nothing tries again. For each load that gave up, the journal has a line that starts with `seawall-helper: another run of the helper held`. When the other run has ended, restart the unit with the command above.
 
-The unit works beside `ufw` and `firewalld`. A reload, a restart or a stop of either one leaves the tables alone. These actions remove the tables until the next restart of the unit or the next reboot:
+The unit works beside `ufw` and `firewalld`. A reload, a restart or a stop of either one leaves the tables alone. The confirmed tables also come back after each of these actions of `nftables.service`:
 
-*   A stop of `nftables.service`, which flushes every table.
-*   A `flush ruleset` by hand, such as `nft -f /etc/nftables.conf`.
-*   On Ubuntu 24.04, a start of `firewalld.service` while `nftables.service` runs. systemd then stops `nftables.service`.
+| Action | The tables of the operator | The confirmed tables |
+| --- | --- | --- |
+| Start, restart or reload | Load from `/etc/nftables.conf` | Load again right after them |
+| Stop | Are gone | Load again right after the flush |
+
+A `flush ruleset` by hand, such as `nft -f /etc/nftables.conf`, removes the confirmed tables until the next load. Each action in the table, a restart of the unit and a reboot run a load. To remove a confirmed table for good, reverse its plan with `seawall fix reverse <plan id>`. A stop of `nftables.service` does not remove it.
+
+A server can have `firewalld.service` and `nftables.service` both enabled. On Debian 12, Ubuntu 22.04 and Ubuntu 24.04, `firewalld.service` conflicts with `nftables.service`. At boot, systemd then starts `firewalld.service` and not `nftables.service`, so the rules in `/etc/nftables.conf` do not load. Later, a start of one stops the other. The confirmed tables stay loaded in each case.
+
+### The start order and its limits
+
+The unit starts before the network, and a mount can need the network. A unit that waits for such a mount and comes before the network makes a cycle. systemd drops a start job to break it. So the unit waits for no mount. This order has these limits:
+
+*   The helper and the table files must be on a file system that is there before any unit starts. The helper refuses a firewall step on another target, as "Install the firewall boot unit" says. If you move `/usr/local` to a mount of its own after a fix, the unit can fail at the next boot. The confirmed tables then do not load.
+*   The unit comes before `systemd-networkd`, `NetworkManager`, `networking`, `connman`, `dhcpcd` and `wicked`. Another network service can start before the tables load. To add one, run `systemctl edit seawall-firewall.service` and write its name:
+
+    ```ini
+    [Unit]
+    Before=<name>.service
+    ```
+
+*   A target can have a cycle without Seawall. `ufw.service` and `firewalld.service` wait for the local mounts and come before the network. A bind mount of a folder on a network mount is a local mount for systemd. With both, systemd drops a start job at each boot, and it can be the one of `ufw` or `firewalld`. The target then boots without the rules of that firewall. To prevent this, add the option `_netdev` to the bind mount in `/etc/fstab`. On Ubuntu 22.04, a `/var` or a bind mount on the network makes a cycle also without `ufw` and `firewalld`.
+
+To look for a cycle after a boot, run `journalctl -b | grep 'ordering cycle'`.
 
 ### A table with a file that is not loaded
 
-The check `firewall-seawall-tables-loaded` finds a table that has a file and is not loaded, `missing` in `inspect seawall_tables`. There are two cases, and they need opposite steps:
+The check `firewall-seawall-tables-loaded` finds a table that has a file and is not loaded, `missing` in `inspect seawall_tables`. Look at the mark of the plan first, as root:
 
-*   Something removed the table of a confirmed fix, such as a stop of `nftables.service`, or the table did not load. A restart of the unit loads it again.
-*   A reverse removed the table but failed to remove its file. A restart of the unit then loads the reversed rule again, so do not restart it. Repair the cause, then run `seawall fix reverse <plan id>` again.
+```sh
+cat /etc/seawall-target/nftables/seawall-<plan id>.mark
+```
+
+If the file does not exist, no restart loads the table. There are two causes. A power loss cut off a `confirm`, and the reboot removed the rule. Or a `reverse` removed the mark and was not able to remove the table file. In both cases, run `/usr/local/sbin/seawall-helper reverse <plan id>`, which removes the table file. If you still want the fix, make a new plan.
+
+If `cat` prints another word than `confirmed` or `stopping-timer`, prints nothing or fails, no restart loads the table either. The helper never writes such a file, so find out what changed it. Then run the same `reverse` and make a new plan.
+
+If the answer to the `reverse` is `no applied step for <plan id>`, read "A plan with no saved state" below.
+
+If the mark is `confirmed` or `stopping-timer`, there are two causes, and they need opposite steps:
+
+*   Something removed the table of a confirmed fix, such as a `flush ruleset` by hand, or the table did not load. A restart of the unit loads it again.
+*   A reverse removed the table, but its file and its mark are both left. A restart of the unit then loads the reversed rule again, so do not restart it. Repair the cause, then run `seawall fix reverse <plan id>` again.
 
 To tell them apart, look at the target first:
 
@@ -789,6 +850,23 @@ In every other case, reverse the plan again with `seawall fix reverse <plan id>`
 The record does not show two kinds of reverse. One is a `seawall-helper reverse` that somebody ran by hand on the target. The other is a reverse that ended with `record_failed`. After either one, reverse the plan again too. The journal of `seawall-reverse-<plan id>.service` holds only the reverse of the timer, not one that a person sent.
 
 On a read-only file system, `reverse` cannot open the lock. It then exits 1 and leaves the table loaded. The check does not find that table.
+
+### A plan with no saved state
+
+If somebody removed `/var/lib/seawall-target` or the folder of a plan, the confirmed tables of those plans still load at each boot. `confirm` and `reverse` need the saved state, and both exit 1 with `no applied step for <plan id>`.
+
+If `/var` is a mount of its own, run `findmnt /var` first. If it shows nothing, repair the mount and send the `reverse` again. If you have a backup of the folder, restore it. Then `reverse` works again.
+
+If you have neither, and you want to undo the rule, remove its files and its table by hand. Run as root, in this order:
+
+```sh
+rm -f /etc/seawall-target/nftables/seawall-<plan id>.mark
+rm -f /etc/seawall-target/nftables/seawall-<plan id>.nft
+sync /etc/seawall-target/nftables
+nft delete table inet seawall-<plan id>
+```
+
+The last command fails when the table is not loaded. Then there is nothing to delete.
 
 ## Close the ufw findings
 
@@ -854,7 +932,8 @@ The limits on Debian 11 and Ubuntu 20.04 are:
 
 *   `apply` saves the prior state in `/var/lib/seawall-target/<plan id>/` before it changes anything. The directory is mode 0700 and owned by root. The whole saved state is on the disk before the first change, so `reverse` still works after a power loss. `reverse` removes it when the restored state is on the disk, and `confirm` keeps it. When a power loss cuts `reverse` off and `pending` still lists the plan id, run `reverse` again. After a signed plan, it also holds the file `signature`, with the lines `nonce <nonce>`, `key <key id>` and `block-sha256 <SHA-256 of the block>`.
 *   The folder `/var/lib/seawall-target/signed/` holds one file for each nonce of a signed plan that `apply` used, with the line `not-after <time>`. `apply` removes the files whose `not-after` passed more than a day ago. The plan id `signed` is reserved for this folder: `apply`, `confirm` and `reverse` refuse it with exit 1, and `pending` does not list it.
-*   `apply`, `confirm`, `reverse` and `load-tables` take a lock on `/var/lib/seawall-target/.lock`. A reverse that the timer starts waits for the lock with no time limit. `load-tables` waits at most 5 minutes, and every other run at most 60 seconds. After that wait, `apply` claims the nonce of its plan without the lock and exits 1. It exits 3 when another run claimed the nonce first. `confirm` and `reverse` exit 1. `load-tables` loads nothing and exits 1.
+*   `apply`, `confirm` and `reverse` take a lock on `/var/lib/seawall-target/.lock`. For `firewall_restrict_port`, they then take a second lock on `/etc/seawall-target/.lock`. `load-tables` takes only the second one, so it needs nothing in `/var`. A reverse that the timer starts waits for each lock with no time limit. `load-tables` waits at most 5 minutes, and every other run at most 60 seconds for both locks together. After that wait, `apply` claims the nonce of its plan without the lock and exits 1. It exits 3 when another run claimed the nonce first. `confirm` and `reverse` exit 1. `load-tables` loads nothing and exits 1.
+*   When the second lock file cannot be opened, `apply` exits 1, `confirm` exits 2 and `load-tables` exits 1. None of them changes anything. `reverse` goes on without the lock. When the file is missing, `load-tables` loads the tables without the lock, and the other modes make it.
 *   With a guard delay, `apply` starts a transient timer `seawall-reverse-<plan id>.timer` with `systemd-run` before it does the step:
 
     ```text
@@ -862,17 +941,18 @@ The limits on Debian 11 and Ubuntu 20.04 are:
     ```
 
     When the delay ends, the timer runs `seawall-helper reverse <plan id>`, and the journal of `seawall-reverse-<plan id>.service` keeps its output. `confirm` stops the timer and the service. Both units unload once they ran or stopped.
-*   `confirm` takes the lock first. A `confirm` that gets the lock after a waiting reverse of the timer exits 1, because the reverse ran. A manual `reverse` also stops the timer and the service of its plan id. That ends a waiting reverse of the timer.
-*   For `firewall_restrict_port`, `confirm` writes the table file before it stops the timer. When it cannot write the file, it exits 2 and leaves the timer running. It does the same when `seawall-firewall.service` is not enabled or the drop-in of `nftables.service` is not loaded. The target then reverses the step by itself. When it wrote the file but the timer still runs after the stop, it removes the file and exits 2. If that removal fails too, the reason names the file that is left. The reverse of the timer or a manual `reverse` then removes it. You can send `confirm` again after each of these failures.
-*   Before `confirm` writes a new table file, it writes the empty file `unconfirmed-table` in the saved state. Right before it stops the timer, it writes `stopping-timer` into that file. It removes the file when the timer is stopped. If `confirm` cannot remove the file, it still stops the service and then exits 2. The timer is stopped and the table file stays. Send `confirm` again.
+*   `confirm` takes its locks first. A `confirm` that gets the lock after a waiting reverse of the timer exits 1, because the reverse ran. A manual `reverse` also stops the timer and the service of its plan id. That ends a waiting reverse of the timer.
+*   For `firewall_restrict_port`, `confirm` writes the table file, then the mark `stopping-timer`, and only then it stops the timer. After the stop, it writes the mark `confirmed`. When it cannot write the table file or the first mark, it exits 2 and leaves the timer running. It does the same when the unit or the drop-in is missing, or when a mount is in the way, as "Install the firewall boot unit" says. The target then reverses the step by itself. When the timer still runs after the stop, `confirm` removes the mark and the table file and exits 2. If a removal fails too, the reason names the file that is left. The reverse of the timer or a manual `reverse` then removes it. You can send `confirm` again after each of these failures.
+*   When `confirm` stopped the timer and cannot write `confirmed`, it still stops the service and then exits 2. The mark holds `stopping-timer`, so the table loads at a reboot. Send `confirm` again.
 *   When `confirm` of a firewall step stopped the timer but cannot stop the service, it exits 2 and keeps the file. No timer is left to reverse the step, so the step lasts, also after a reboot. If a reverse of the timer already waits for the lock, it still removes the file and the table. To finish the `confirm`, send it again. To undo the step, run `reverse`.
-*   `unconfirmed-table` tells `confirm` what to do with a table file when it fails before the timer is stopped. A table file without it belongs to a confirmed plan, and no failed `confirm` removes it. So a failed second `confirm` cannot undo a fix that already lasts. A table file with it comes from a `confirm` that failed or was cut off. If no `confirm` has stopped the timer, the next `confirm` that fails removes both files.
-*   `load-tables` loads each table file and does not read `unconfirmed-table`. A restart can cut off a `confirm` after it wrote the table file and before it stopped the timer. The table then loads, and no timer is left. To finish the `confirm`, send it again. To undo the step, run `reverse`.
-*   When `unconfirmed-table` holds `stopping-timer`, an earlier `confirm` can have stopped the timer. A `confirm` that fails then asks systemd for the timer. If the timer is loaded, `confirm` removes both files, and the timer reverses the step. If the timer is gone or systemd does not answer, `confirm` keeps both files, and its reason says that no table file is removed. A timer that still runs then reverses the step. If the target restarts before that, the table loads and no timer is left. Repair the cause, then send `confirm` again. To undo the step, run `reverse`.
-*   When `confirm` removes the two files, `/etc/seawall-target/nftables/` can be missing or a link. `confirm` then keeps `unconfirmed-table`, and its reason says that an unconfirmed table file can be left. Put the folder back, then send `confirm` again or run `reverse`.
-*   An earlier helper wrote no `unconfirmed-table`. So a table file that its failed `confirm` left behind counts as confirmed. To remove such a file, run `reverse`.
-*   `reverse` of a `firewall_restrict_port` step removes the table file first, then the table. A file or a table that is already gone counts as removed. When `reverse` cannot remove the file, it still deletes the table, so the port is open again. It then exits 2, and the reason names the file. The next load of the table files, such as at a reboot, brings the table back. Repair the cause, then run `reverse` again.
-*   A transient timer does not survive a reboot. After a reboot inside the guard delay, the saved state stays and `pending` lists the plan id. The step stays too, except the table of `firewall_restrict_port`. That table is gone, unless a `confirm` had written its file before the reboot. When the table is gone, `confirm` fails for that plan, and `reverse` clears its saved state.
+*   The mark tells `confirm` what to do with a table file when it fails before the timer is stopped. The mark `confirmed` belongs to a confirmed plan, and no failed `confirm` removes its files. So a failed second `confirm` cannot undo a fix that already lasts. A table file with no mark comes from a `confirm` that failed or was cut off. The next `confirm` that fails removes it.
+*   A power loss can cut off a `confirm` after it wrote the table file and before it wrote the mark. The table then does not load at the next boot, so the reboot removes the rule. The next `confirm` fails and removes the table file. `reverse` clears the plan.
+*   When the mark holds `stopping-timer` at a reboot, the table loads, and no timer guards it. The `confirm` had passed every check by then. To finish the `confirm`, send it again. To undo the step, run `reverse`.
+*   Every `confirm` of a firewall step writes `/etc/seawall-target/nftables/` and its parent folder to the disk before it stops the timer. If that fails, it exits 2 with `cannot be synced` in the reason, and the timer keeps running. Repair the disk, then send `confirm` again.
+*   When the mark holds `stopping-timer` or cannot be read, an earlier `confirm` can have stopped the timer. A `confirm` that fails then asks systemd for the timer. If the timer is loaded, `confirm` removes the mark and the table file, and the timer reverses the step. If the timer is gone or systemd does not answer, `confirm` keeps both files. Its reason says that no table file is removed. A timer that still runs then reverses the step. If the target restarts before that, a table with the mark `stopping-timer` loads and no timer guards it. Repair the cause, then send `confirm` again. To undo the step, run `reverse`.
+*   When `confirm` removes the two files, `/etc/seawall-target/nftables/` can be missing or a link. Its reason then says that an unconfirmed table file can be left. Put the folder back, then send `confirm` again or run `reverse`.
+*   `reverse` of a `firewall_restrict_port` step removes the mark, then the table file, then the table. A file or a table that is already gone counts as removed. When `reverse` cannot remove one of the files, it still deletes the table, so the port is open again. It then exits 2, and the reason names the file. If only one of the two files is left, no reboot loads the table. If both are left, the next load brings the table back, and the reason says so. Repair the cause, then run `reverse` again.
+*   A transient timer does not survive a reboot. After a reboot inside the guard delay, the saved state stays and `pending` lists the plan id. The step stays too, except the table of `firewall_restrict_port`. That table is gone, unless a `confirm` had passed all its checks before the reboot. When the table is gone, `confirm` fails for that plan, and `reverse` clears its saved state.
 *   When a reverse exits 2, or `apply` exits 2, the helper leaves the file `reverse-failed` in the saved state. It leaves none when it cannot write there. `confirm` then exits 2 and leaves the timer and the service as they are. A later `reverse` that succeeds removes the saved state with the file.
 
 To list the applied steps and reverse one by hand, run as root:

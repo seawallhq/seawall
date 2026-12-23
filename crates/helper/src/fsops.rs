@@ -549,6 +549,8 @@ pub enum OwnedDirError {
     BadOwner,
     /// The folder is writable by its group or by others.
     BadMode,
+    /// The folder passes the checks, but it or its parent cannot be written to the disk.
+    Sync(io::Error),
     /// Another system call failed.
     Io(io::Error),
 }
@@ -560,6 +562,7 @@ impl fmt::Display for OwnedDirError {
             Self::NotDirectory => f.write_str("is not a folder, or has a link on its path"),
             Self::BadOwner => f.write_str("has another owner"),
             Self::BadMode => f.write_str("is writable by its group or by others"),
+            Self::Sync(e) => write!(f, "cannot be synced: {e}"),
             Self::Io(e) => write!(f, "cannot be opened: {e}"),
         }
     }
@@ -606,8 +609,11 @@ pub fn check_owned_dir(path: &Path, owner: u32) -> Result<(), OwnedDirError> {
 
 /// Makes sure that the folder `path` exists and that only its owner may change it. A missing
 /// folder is created with the owner `uid`:`gid` and `mode`, set on its descriptor because the
-/// mask of the write modes is 0077, and its parent is synced. A folder that exists is only
+/// mask of the write modes is 0077. A folder that exists keeps its owner and mode, and is only
 /// checked.
+///
+/// Every call then syncs the folder and its parent, also when the folder exists: the run that
+/// created it can have failed or lost power before its own sync, and nothing shows that later.
 pub fn ensure_owned_dir(path: &Path, owner: (u32, u32), mode: u32) -> Result<(), OwnedDirError> {
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(OwnedDirError::NotDirectory);
@@ -622,13 +628,14 @@ pub fn ensure_owned_dir(path: &Path, owner: (u32, u32), mode: u32) -> Result<(),
                 Some(Gid::from_raw(owner.1)),
             )?;
             rustix::fs::fchmod(&dir, Mode::from_raw_mode(mode))?;
-            sync(&dir)?;
-            sync(&parent)?;
         }
         Err(rustix::io::Errno::EXIST) => {}
         Err(e) => return Err(e.into()),
     }
-    open_owned_dir(path, owner.0).map(|_| ())
+    let dir = open_owned_dir(path, owner.0)?;
+    sync(&dir)
+        .and_then(|()| sync(&parent))
+        .map_err(|e| OwnedDirError::Sync(e.into()))
 }
 
 /// The names in a folder that only its owner may change, as [`list_names`] gives them.
@@ -930,6 +937,12 @@ pub fn read_text(path: &Path) -> Result<String, FsError> {
 /// it.
 pub fn read_self_cgroup() -> Result<String, FsError> {
     let bytes = std::fs::read("/proc/self/cgroup")?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The text of `/proc/self/mountinfo`, read through the link `/proc/self`.
+pub fn read_self_mounts() -> Result<String, FsError> {
+    let bytes = std::fs::read("/proc/self/mountinfo")?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -1816,7 +1829,7 @@ mod tests {
         ));
         ensure_owned_dir(&dir, me(), 0o755).unwrap();
         assert_eq!(mode(&dir), 0o755);
-        // An existing folder is only checked.
+        // An existing folder keeps its mode.
         chmod(&dir, 0o700);
         ensure_owned_dir(&dir, me(), 0o755).unwrap();
         assert_eq!(mode(&dir), 0o700);
@@ -2228,6 +2241,42 @@ mod tests {
         assert!(s.0.join("d/e/h").exists());
     }
 
+    /// Each call syncs the folder and then its parent, whichever call created the folder, and a
+    /// sync that fails fails the call.
+    #[test]
+    fn ensure_owned_dir_syncs_in_each_call() {
+        let s = Scratch::new("ensure-sync");
+        let (dir, parent) = (s.0.join("d"), s.0.canonicalize().unwrap());
+        for fail in [Some(0), Some(1), Some(0), Some(1), None, None] {
+            sync_log::start(fail.map_or(0..0, |at| at..at + 1));
+            let result = ensure_owned_dir(&dir, me(), 0o755);
+            let synced = sync_log::paths();
+            sync_log::start(0..0);
+            match fail {
+                Some(at) => {
+                    let e = result.unwrap_err();
+                    assert!(matches!(e, OwnedDirError::Sync(_)), "{e}");
+                    assert!(e.to_string().starts_with("cannot be synced: "), "{e}");
+                    assert_eq!(synced.len(), at + 1);
+                }
+                None => {
+                    result.unwrap();
+                    assert_eq!(synced, [parent.join("d"), parent.clone()]);
+                }
+            }
+            // The failed call leaves a folder that the next one accepts.
+            assert_eq!(mode(&dir), 0o755);
+        }
+        // A folder that fails the checks is not synced.
+        chmod(&dir, 0o775);
+        sync_log::start(0..0);
+        assert!(matches!(
+            ensure_owned_dir(&dir, me(), 0o755),
+            Err(OwnedDirError::BadMode)
+        ));
+        assert!(sync_log::paths().is_empty());
+    }
+
     /// The tests of the functions that open with no link, on a kernel with no `openat2`.
     #[test]
     fn the_functions_work_with_the_second_way() {
@@ -2237,6 +2286,7 @@ mod tests {
         write_replace_uses_a_temporary_name_of_its_own();
         write_replace_keep_leaves_the_old_file_after_a_failure();
         ensure_owned_dir_creates_or_checks();
+        ensure_owned_dir_syncs_in_each_call();
         remove_synced_fails_only_when_the_file_can_be_there();
         list_names_and_read_no_follow_max();
         files_are_created_copied_and_removed();

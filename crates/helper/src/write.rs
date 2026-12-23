@@ -7,10 +7,23 @@
 //! reverse the firewall steps with this helper before you install an earlier one.
 //!
 //! The table of `firewall_restrict_port` also has a file in [`TABLES_DIR`], which the boot unit
-//! [`BOOT_UNIT`] loads through `load-tables`. With a guard delay, `confirm` writes the file,
-//! because the guard timer does not survive a restart: a restart before `confirm` then removes
-//! the table. Without a guard delay, `apply` writes it. `reverse` removes the file before the
-//! table, and the table also when the file cannot be removed.
+//! [`BOOT_UNIT`] and the drop-in of `nftables.service` load through `load-tables`. A mark beside the
+//! file ([`STOPPING`], [`CONFIRMED`]) says that the plan is confirmed, and only then the table loads.
+//! With a guard delay, `confirm` writes the file and the mark, because the guard timer does not
+//! survive a restart: a restart before `confirm` then removes the table. Without a guard delay,
+//! `apply` writes both. The mark always comes last and goes first. `reverse` removes both before the
+//! table, and the table also when they cannot be removed. Nothing in the state folder decides what
+//! loads, because `/var` can be mounted late or not at all.
+//!
+//! The two locks, always in this order:
+//!
+//! 1. [`lock_path`] in the state folder, which `apply`, `confirm` and `reverse` of every step type
+//!    hold for their whole run. It keeps these modes apart from each other.
+//! 2. [`tables_lock_path`] in the parent of the table folder. The same three modes take it second,
+//!    for `firewall_restrict_port` only, before their first look at a table file. `load-tables` takes
+//!    only this one. It keeps a load apart from the three modes.
+//!
+//! No run takes the first lock while it holds the second, so no two runs wait for each other.
 //!
 //! `apply` first checks the signed plan block of its standard input, when one comes
 //! ([`crate::signature`]), and claims the block's nonce under the lock before its first change.
@@ -19,8 +32,9 @@
 //! with a temporary folder, a fake program runner and a fixed clock in the unit tests. Every file
 //! change goes through [`crate::fsops`], and every program through [`crate::run`].
 
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use protocol::args::valid_seawall_table;
 use protocol::facts::Fact;
@@ -48,29 +62,26 @@ pub const DROP_IN_NAME: &str = "00-seawall.conf";
 /// `KbdInteractiveAuthentication`.
 const DROP_IN_TEXT: &str = "PasswordAuthentication no\nKbdInteractiveAuthentication no\n\
     ChallengeResponseAuthentication no\n";
-/// The unit that loads the table files after a restart, `helper/seawall-firewall.service`.
+/// The unit that loads the table files after a restart, before the network services start:
+/// `helper/seawall-firewall.service`. It waits for no mount.
 pub const BOOT_UNIT: &str = "seawall-firewall.service";
 /// The unit whose start and stop remove every table, and so the tables of Seawall too.
 const NFTABLES_UNIT: &str = "nftables.service";
-/// The drop-in of [`NFTABLES_UNIT`] that loads the table files again after it starts or reloads,
-/// `helper/nftables-seawall.conf`.
+/// The drop-in of [`NFTABLES_UNIT`] that loads the table files again after it starts, reloads or
+/// stops, `helper/nftables-seawall.conf`.
 const NFTABLES_DROP_IN: &str = "/etc/systemd/system/nftables.service.d/seawall.conf";
-/// The file in the saved state that says that the table file comes from a `confirm` that has not
-/// ended. It says what is not confirmed, because a table file of an earlier helper has no such
-/// file beside it and counts as confirmed.
-///
-/// It is empty until `confirm` is about to stop the timer, and then holds [`STOPPING`].
-const UNCONFIRMED: &str = "unconfirmed-table";
-/// The text of [`UNCONFIRMED`] from right before the stop of the timer. Every check of `confirm`
-/// has passed by then, and the timer can be gone from then on.
+/// The mark of a table file from right before the stop of the timer. Every check of `confirm` has
+/// passed by then, and the timer can be gone from then on. The table loads.
 const STOPPING: &str = "stopping-timer";
+/// The mark of a table file whose timer is stopped, or whose `apply` had no guard. The table loads.
+const CONFIRMED: &str = "confirmed";
 /// The most bytes that [`load_tables`] reads of a table file. A file of this helper has under
 /// 2 KiB: one port and at most 16 addresses.
 const MAX_TABLE_FILE: usize = 64 * 1024;
-/// The longest wait for the lock of `apply`, `confirm` and a `reverse` that the timer did not
-/// start.
+/// The longest wait of `apply`, `confirm` and a `reverse` that the timer did not start, for both of
+/// their locks together. The executor ends its call 30 seconds later.
 pub const LOCK_WAIT: Duration = Duration::from_secs(60);
-/// The longest wait for the lock of `load-tables`. Nothing retries a load after a flush of the
+/// The longest wait of `load-tables` for its lock. Nothing retries a load after a flush of the
 /// ruleset, so it outlasts a slow run of another mode. It has an end, because `nftables.service`
 /// waits for the load. `TimeoutStartSec=` of the boot unit and of the drop-in is longer.
 pub const LOAD_LOCK_WAIT: Duration = Duration::from_secs(300);
@@ -133,9 +144,11 @@ pub trait Target: SigEnv {
     fn read_fact(&self, fact: Fact, argument: Option<&str>) -> String;
     /// The text of `/proc/self/cgroup`, or `None` when it cannot be read.
     fn self_cgroup(&self) -> Option<String>;
-    /// The longest wait for the lock of [`LockWait::Mode`], [`LOCK_WAIT`].
+    /// The text of `/proc/self/mountinfo`, or `None` when it cannot be read.
+    fn mounts(&self) -> Option<String>;
+    /// The longest wait for the locks of [`LockWait::Mode`], [`LOCK_WAIT`].
     fn lock_wait(&self) -> Duration;
-    /// The longest wait for the lock of [`LockWait::Load`], [`LOAD_LOCK_WAIT`].
+    /// The longest wait of `load-tables` for its lock, [`LOAD_LOCK_WAIT`].
     fn load_lock_wait(&self) -> Duration;
 }
 
@@ -202,6 +215,10 @@ impl Target for RealTarget {
         fsops::read_self_cgroup().ok()
     }
 
+    fn mounts(&self) -> Option<String> {
+        fsops::read_self_mounts().ok()
+    }
+
     fn lock_wait(&self) -> Duration {
         LOCK_WAIT
     }
@@ -235,62 +252,88 @@ fn enter_write_mode() {
     fsops::private_umask();
 }
 
-/// The lock file in the state folder.
+/// The lock file in the state folder, which each write mode takes first.
 fn lock_path(target: &dyn Target) -> PathBuf {
     target.state_dir().join(".lock")
 }
 
-/// How long a run waits for the lock.
+/// The lock file of the table files, beside their folder. It is a file of root with mode 0600 and not
+/// the folder itself, because every user can open and so lock a folder with mode 0755.
+fn tables_lock_path(target: &dyn Target) -> PathBuf {
+    target.tables_dir().with_file_name(".lock")
+}
+
+/// How long a write mode waits for its locks.
 #[derive(Clone, Copy)]
 enum LockWait {
     /// The timer's own reverse: no limit, because nothing retries it.
     Timer,
-    /// `apply`, `confirm` and every other `reverse`: [`Target::lock_wait`].
-    Mode,
-    /// `load-tables`: [`Target::load_lock_wait`].
-    Load,
+    /// `apply`, `confirm` and every other `reverse`: [`Target::lock_wait`] from this moment on, for
+    /// both locks together.
+    Mode(Instant),
 }
 
-/// Takes the exclusive lock of the write modes, so that a reverse started by the timer and a
-/// confirm or a manual reverse never run at the same time: the shell's `take_lock`. A run whose
-/// wait ends exits `busy_code`: [`EXIT_IN_USE`] for `apply`, which [`lock_wait_ended`] then
-/// settles, [`EXIT_CANNOT`] for every other mode. The caller keeps the descriptor, and with it the
-/// lock, until it returns to `main`, which exits.
-fn take_lock(
+/// Takes an exclusive lock on `fd`, the open file `path`. A run whose wait ends exits `busy_code`:
+/// [`EXIT_IN_USE`] for `apply`, which [`lock_wait_ended`] then settles, [`EXIT_CANNOT`] for every
+/// other mode.
+fn wait_for_lock(
     target: &dyn Target,
+    fd: &OwnedFd,
+    path: &Path,
     wait: LockWait,
     busy_code: i32,
-) -> Result<std::os::fd::OwnedFd, Failure> {
-    let path = lock_path(target);
+) -> Result<(), Failure> {
     let shown = path.display();
-    let Ok(fd) = fsops::open_lock(&path) else {
-        return quit(EXIT_CANNOT, format!("cannot open {shown}"));
+    let LockWait::Mode(start) = wait else {
+        return fsops::lock(fd)
+            .or_else(|_| quit(EXIT_CANNOT, format!("cannot take the lock {shown}")));
     };
-    let (limit, words) = match wait {
-        LockWait::Timer => {
-            return match fsops::lock(&fd) {
-                Ok(()) => Ok(fd),
-                Err(_) => quit(EXIT_CANNOT, format!("cannot take the lock {shown}")),
-            };
-        }
-        LockWait::Mode => (target.lock_wait(), "60 seconds"),
-        LockWait::Load => (target.load_lock_wait(), "5 minutes, so no table is loaded"),
-    };
-    if !matches!(fsops::lock_within(&fd, limit), Ok(true)) {
+    let limit = target.lock_wait().saturating_sub(start.elapsed());
+    if !matches!(fsops::lock_within(fd, limit), Ok(true)) {
         return quit(
             busy_code,
-            format!("another run of the helper held {shown} for {words}"),
+            format!(
+                "another run of the helper held {shown} until the 60 seconds of the wait ended"
+            ),
         );
     }
+    Ok(())
+}
+
+/// Takes the first lock ([`lock_path`]), so that a reverse started by the timer and a confirm or a
+/// manual reverse never run at the same time: the shell's `take_lock`. The caller keeps the
+/// descriptor, and with it the lock, until it returns to `main`, which exits.
+fn take_lock(target: &dyn Target, wait: LockWait, busy_code: i32) -> Result<OwnedFd, Failure> {
+    let path = lock_path(target);
+    let Ok(fd) = fsops::open_lock(&path) else {
+        return quit(EXIT_CANNOT, format!("cannot open {}", path.display()));
+    };
+    wait_for_lock(target, &fd, &path, wait, busy_code)?;
     Ok(fd)
 }
 
-/// The end of the 60-second lock wait of `apply`. The lock is per target, so its holder can be a
-/// run of another plan. Only a run that claimed this block's nonce can apply this plan's step, so
-/// the wait ends by claiming the nonce, without the lock (`O_EXCL` decides between two runs). A
-/// claim that succeeds exits 1: no run applied the step, and a later copy of the block gets
-/// `plan_replayed`. A nonce that another run claimed exits [`EXIT_IN_USE`]: that run can apply
-/// the step. An unsigned plan has no nonce and exits 1.
+/// Takes the second lock ([`tables_lock_path`]) of a write mode that holds the first one. It makes
+/// the file when it is missing. A file that cannot be opened exits `cannot_code`.
+fn take_tables_lock(
+    target: &dyn Target,
+    wait: LockWait,
+    busy_code: i32,
+    cannot_code: i32,
+) -> Result<OwnedFd, Failure> {
+    let path = tables_lock_path(target);
+    let Ok(fd) = fsops::open_lock(&path) else {
+        return quit(cannot_code, format!("cannot open {}", path.display()));
+    };
+    wait_for_lock(target, &fd, &path, wait, busy_code)?;
+    Ok(fd)
+}
+
+/// The end of the 60-second lock wait of `apply`, for either lock. A lock is per target, so its
+/// holder can be a run of another plan, or a load. Only a run that claimed this block's nonce can
+/// apply this plan's step, so the wait ends by claiming the nonce, without the lock (`O_EXCL`
+/// decides between two runs). A claim that succeeds exits 1: no run applied the step, and a later
+/// copy of the block gets `plan_replayed`. A nonce that another run claimed exits
+/// [`EXIT_IN_USE`]: that run can apply the step. An unsigned plan has no nonce and exits 1.
 fn lock_wait_ended(
     state_dir: &Path,
     signed: Option<&signature::Signed>,
@@ -454,9 +497,13 @@ impl Plan<'_> {
         self.target.tables_dir().join(self.table_file_name())
     }
 
-    /// The marker of a table file that no `confirm` has confirmed ([`UNCONFIRMED`]).
-    fn unconfirmed(&self) -> PathBuf {
-        self.saved.join(UNCONFIRMED)
+    /// The mark of the table file. A plan id has no dot, so it is never the name of a table file.
+    fn mark_file(&self) -> PathBuf {
+        self.target.tables_dir().join(mark_name(&self.table()))
+    }
+
+    fn mark(&self) -> Mark {
+        read_mark(self.target, &self.table())
     }
 
     fn timer(&self) -> String {
@@ -726,6 +773,33 @@ fn drop_in_loaded(target: &dyn Target) -> bool {
     .is_some_and(|paths| paths.split_whitespace().any(|p| p == NFTABLES_DROP_IN))
 }
 
+/// The mount of its own that holds `dir`, from the text of `/proc/self/mountinfo`. The mounts at
+/// `/`, `/usr` and `/etc` do not count: the system has them before it starts any unit.
+fn own_mount<'a>(mounts: &'a str, dir: &str) -> Option<&'a str> {
+    mounts
+        .lines()
+        .filter_map(|line| line.split(' ').nth(4))
+        .filter(|at| !matches!(*at, "/" | "/usr" | "/etc") && Path::new(dir).starts_with(at))
+        .max_by_key(|at| at.len())
+}
+
+/// The reason of a target whose boot unit would start before the helper or the table files are there.
+/// The unit waits for no mount, because a mount can need the network, and the unit comes before it.
+fn mount_reason(target: &dyn Target) -> Option<String> {
+    let Some(mounts) = target.mounts() else {
+        return Some("cannot read /proc/self/mountinfo".to_string());
+    };
+    [HELPER_PATH, TABLES_DIR].into_iter().find_map(|path| {
+        own_mount(&mounts, path).map(|at| {
+            format!(
+                "{at} is a mount of its own and {BOOT_UNIT} waits for no mount, so the table would \
+                 not survive a restart. Move {at} to the root file system, or restrict the port by \
+                 hand"
+            )
+        })
+    })
+}
+
 /// The reason of a target on which the table would not last, or `None`.
 fn would_not_last(target: &dyn Target) -> Option<String> {
     if !boot_unit_enabled(target) {
@@ -737,67 +811,100 @@ fn would_not_last(target: &dyn Target) -> Option<String> {
              would remove the table"
         ));
     }
-    None
+    mount_reason(target)
 }
 
-/// Removes the table file, and a temporary file that a killed run left. Only the first can fail
-/// the removal, because nothing loads the temporary name.
-fn remove_table_file(plan: &Plan<'_>) -> Result<(), String> {
-    let temporary = fsops::temporary_name(&plan.table_file_name());
-    let _ = fsops::remove_file(&plan.target.tables_dir().join(temporary));
-    let file = plan.table_file();
-    fsops::remove_synced(&file)
-        .map_err(|_| format!("cannot remove {} or sync its folder", file.display()))
+/// What the mark of a table file says.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    /// No mark: no `confirm` came to the stop of the timer, and no `apply` without a guard ended. The
+    /// table does not load, so a restart undoes the step, as it does for a step with no file.
+    Missing,
+    /// [`STOPPING`]: a `confirm` had passed every check, and it can have stopped the timer. The table
+    /// loads, although no guard is left after a restart. Else the step would neither last nor
+    /// reverse itself.
+    Stopping,
+    /// [`CONFIRMED`]. The table loads.
+    Confirmed,
+    /// Another text, a link, not a regular file, one that another account can change, or one that
+    /// cannot be read. It proves no passed check, so the table does not load.
+    Other,
 }
 
-/// Whether the guard of an unconfirmed table file can be gone because a `confirm` stopped the
-/// timer. The timer alone cannot tell: a restart ends it too, with no `confirm`. So the marker
-/// decides first. An empty one says that no `confirm` tried to stop it. With any other, the timer
-/// decides, and a `systemctl` that does not answer counts as a timer that is gone. If it still
-/// runs, its reverse removes the file that stays.
-fn timer_can_be_stopped(plan: &Plan<'_>) -> bool {
-    let empty = read(&plan.unconfirmed()).is_some_and(|text| text.is_empty());
-    !empty && !timer_loaded(plan.target, plan.plan_id).unwrap_or(false)
+/// The name of the mark of a table.
+fn mark_name(table: &str) -> String {
+    format!("{table}.mark")
 }
 
-/// Writes [`STOPPING`] into the marker, on the disk before the stop of the timer. A marker that
-/// holds it already stays as it is.
-fn mark_stopping(plan: &Plan<'_>) -> Result<(), String> {
-    let marker = plan.unconfirmed();
-    if read(&marker).is_some_and(|text| text == STOPPING) {
-        return Ok(());
+/// Reads the mark of a table, with no link on its path. Only the exact words count.
+fn read_mark(target: &dyn Target, table: &str) -> Mark {
+    let path = target.tables_dir().join(mark_name(table));
+    match fsops::read_owned_file(&path, target.file_owner().0, STOPPING.len()) {
+        Ok(text) if text == CONFIRMED.as_bytes() => Mark::Confirmed,
+        Ok(text) if text == STOPPING.as_bytes() => Mark::Stopping,
+        Err(fsops::OwnedFileError::Missing) => Mark::Missing,
+        _ => Mark::Other,
     }
-    let owner = plan.target.file_owner();
-    fsops::write_replace_keep(&plan.saved, UNCONFIRMED, STOPPING.as_bytes(), owner, 0o600)
-        .map_err(|_| format!("cannot write {}", marker.display()))
 }
 
-/// Takes back a table file that no `confirm` has confirmed, then its marker, and gives the failure
-/// with `reason`. No `confirm` has stopped the timer, so the marker is emptied first: if it stays,
-/// a later `confirm` takes the file back also when a restart has ended the timer. The marker goes
-/// only when the file is gone for sure: [`fsops::remove_synced`] removes nothing and succeeds when
-/// the table folder is missing or is not a real folder, and the file can come back with the folder.
-/// What is left behind is named in the reason.
+/// Writes the mark of the plan's table file, on the disk when it returns.
+fn write_mark(plan: &Plan<'_>, word: &str) -> Result<(), String> {
+    let target = plan.target;
+    let name = mark_name(&plan.table());
+    fsops::write_replace_keep(
+        &target.tables_dir(),
+        &name,
+        word.as_bytes(),
+        target.file_owner(),
+        0o644,
+    )
+    .map_err(|_| format!("cannot write {}", plan.mark_file().display()))
+}
+
+/// Removes a file of the table folder and syncs the folder, and before that a temporary file that a
+/// killed run left. Only the first can fail the removal, because nothing reads the temporary name.
+fn remove_from_tables(path: &Path) -> Result<(), String> {
+    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+        let _ = fsops::remove_file(&path.with_file_name(fsops::temporary_name(name)));
+    }
+    fsops::remove_synced(path)
+        .map_err(|_| format!("cannot remove {} or sync its folder", path.display()))
+}
+
+/// What [`remove_table_files`] left behind.
+enum Left {
+    Nothing,
+    /// One of the two, with its reason. No restart loads the table.
+    One(String),
+    /// Both, with their reasons. A restart can load the table.
+    Both(String),
+}
+
+/// Removes the mark, then the table file. The table does not load any more once one of the two
+/// removals is on the disk, so a failure of the first does not stop the second.
+fn remove_table_files(plan: &Plan<'_>) -> Left {
+    let mark = remove_from_tables(&plan.mark_file()).err();
+    let file = remove_from_tables(&plan.table_file()).err();
+    match (mark, file) {
+        (None, None) => Left::Nothing,
+        (Some(why), None) | (None, Some(why)) => Left::One(why),
+        (Some(mark), Some(file)) => Left::Both(format!("{mark}, and {file}")),
+    }
+}
+
+/// Takes back a table file that no `confirm` has confirmed, with its mark, and gives the failure with
+/// `reason`. What is left behind is named in the reason. [`fsops::remove_synced`] removes nothing and
+/// succeeds when the table folder is missing or is not a real folder, and the files can come back
+/// with the folder, so the reason says that too.
 fn take_back_table(plan: &Plan<'_>, reason: String) -> Failure {
     let dir = plan.target.tables_dir();
-    if read(&plan.unconfirmed()).is_some_and(|text| !text.is_empty()) {
-        let owner = plan.target.file_owner();
-        let _ = fsops::write_replace_keep(&plan.saved, UNCONFIRMED, b"", owner, 0o600);
-    }
-    let reason = if remove_table_file(plan).is_err() {
-        format!(
-            "{reason}, and {} is left and cannot be removed",
-            plan.table_file().display()
-        )
-    } else if fsops::sync_dir(&dir).is_err() {
-        format!(
+    let reason = match remove_table_files(plan) {
+        Left::One(why) | Left::Both(why) => format!("{reason}, and {why}"),
+        Left::Nothing if fsops::sync_dir(&dir).is_err() => format!(
             "{reason}, and {} is missing or is not a real folder, so an unconfirmed table file can be left",
             dir.display()
-        )
-    } else {
-        // A marker with no table file does no harm: the next confirm starts from it.
-        let _ = fsops::remove_synced(&plan.unconfirmed());
-        reason
+        ),
+        Left::Nothing => reason,
     };
     Failure {
         code: EXIT_CHANGED,
@@ -805,16 +912,13 @@ fn take_back_table(plan: &Plan<'_>, reason: String) -> Failure {
     }
 }
 
-/// Makes the step's table last over a restart: the boot unit is enabled, the drop-in of
-/// `nftables.service` is loaded, and the table file holds the rules that `apply` loaded. A file
-/// that already holds them stays as it is, and one with another text is replaced.
-///
-/// With `mark`, for a step whose guard still runs, a new table file gets its marker first
-/// ([`UNCONFIRMED`]), on the disk before the file. A file that is there already gets none: without
-/// a marker, it belongs to a confirmed plan.
+/// Makes the step's table file: the boot unit is enabled, the drop-in of `nftables.service` is
+/// loaded, and the file holds the rules that `apply` loaded. A file that already holds them stays as
+/// it is, and one with another text is replaced. The table lasts only with a mark, which the caller
+/// writes after this ([`write_mark`]).
 ///
 /// A failure never removes a table file. The caller does, when the file is not confirmed.
-fn keep_table(plan: &Plan<'_>, step: &Step, mark: bool) -> Result<(), String> {
+fn keep_table(plan: &Plan<'_>, step: &Step) -> Result<(), String> {
     let target = plan.target;
     let owner = target.file_owner();
     if let Some(why) = would_not_last(target) {
@@ -822,15 +926,12 @@ fn keep_table(plan: &Plan<'_>, step: &Step, mark: bool) -> Result<(), String> {
     }
     let text = table_file_text(&plan.table(), &step_rules(plan, step)?);
     let dir = target.tables_dir();
+    // This syncs the folder and its parent in every run. An earlier run can have failed or been
+    // killed before its own sync, also after the rename of a file below.
     fsops::ensure_owned_dir(&dir, owner, 0o755).map_err(|e| format!("{} {e}", dir.display()))?;
     let file = plan.table_file();
     if fsops::read_owned_file(&file, owner.0, text.len()).is_ok_and(|b| b == text.as_bytes()) {
-        // A run that was killed after its rename can have left the folder unsynced.
-        return fsops::sync_dir(&dir).map_err(|_| format!("cannot sync {}", dir.display()));
-    }
-    if mark && !fsops::exists_or_link(&file) {
-        fsops::write_replace(&plan.saved, UNCONFIRMED, b"", owner, 0o600)
-            .map_err(|_| format!("cannot write {}", plan.unconfirmed().display()))?;
+        return Ok(());
     }
     fsops::write_replace_keep(&dir, &plan.table_file_name(), text.as_bytes(), owner, 0o644)
         .map_err(|_| format!("cannot write {}", file.display()))
@@ -870,14 +971,14 @@ fn perform_firewall(plan: &Plan<'_>, step: &Step) -> Option<String> {
     }
 }
 
-/// Removes the table file, then the table, so that a run killed half way never leaves a file whose
-/// table is gone: a restart would bring that table back. A file that cannot be removed does not
-/// keep the table: the timer runs its reverse once, and a client that the rule locks out needs the
-/// port open now. The reason then names the file, and a later reverse removes it. A file or a
-/// table that is already gone counts as restored.
+/// Removes the mark and the table file, then the table, so that a run killed half way never leaves
+/// files that bring a removed table back at a restart. A file that cannot be removed does not keep
+/// the table: the timer runs its reverse once, and a client that the rule locks out needs the port
+/// open now. The reason then names the file, and a later reverse removes it. A file or a table that is
+/// already gone counts as restored.
 fn restore_firewall(plan: &Plan<'_>) -> Option<String> {
     let target = plan.target;
-    let file_left = remove_table_file(plan).err();
+    let left = remove_table_files(plan);
     let table = plan.table();
     let _ = target.status(Program::Nft, &["delete", "table", "inet", &table]);
     let table_left = match table_present(target, &table) {
@@ -885,12 +986,15 @@ fn restore_firewall(plan: &Plan<'_>) -> Option<String> {
         Table::Failed => Some("nft list tables failed"),
         Table::Absent => None,
     };
-    match (file_left, table_left) {
-        (Some(file), Some(table)) => Some(format!("{file}, and {table}")),
-        (Some(file), None) => Some(format!(
-            "{file}, so a restart can load the table again. The table is removed"
+    match (left, table_left) {
+        (Left::Nothing, table) => table.map(str::to_string),
+        (Left::One(why) | Left::Both(why), Some(table)) => Some(format!("{why}, and {table}")),
+        (Left::One(why), None) => Some(format!(
+            "{why}. The table is removed, and no restart loads it"
         )),
-        (None, table) => table.map(str::to_string),
+        (Left::Both(why), None) => Some(format!(
+            "{why}, so a restart can load the table again. The table is removed"
+        )),
     }
 }
 
@@ -965,13 +1069,15 @@ pub fn apply(
     }
     // From here on, a plan id that another run holds exits 3: that run, such as a copy of the same
     // signed block, can change the target.
-    let _lock = match take_lock(target, LockWait::Mode, EXIT_IN_USE) {
-        Ok(fd) => fd,
-        Err(failure) if failure.code == EXIT_IN_USE => {
-            return Err(lock_wait_ended(&state_dir, signed.as_ref(), failure.reason));
+    let settle = |failure: Failure| {
+        if failure.code == EXIT_IN_USE {
+            lock_wait_ended(&state_dir, signed.as_ref(), failure.reason)
+        } else {
+            failure
         }
-        Err(failure) => return Err(failure),
     };
+    let wait = LockWait::Mode(Instant::now());
+    let _lock = take_lock(target, wait, EXIT_IN_USE).map_err(settle)?;
     let plan = Plan {
         target,
         plan_id,
@@ -989,6 +1095,12 @@ pub fn apply(
             format!("plan {plan_id} already has a scheduled reverse"),
         );
     }
+
+    let _tables_lock = if step.step == StepType::FirewallRestrictPort {
+        Some(take_tables_lock(target, wait, EXIT_IN_USE, EXIT_CANNOT).map_err(settle)?)
+    } else {
+        None
+    };
 
     // The precondition of the step type.
     match step.step {
@@ -1012,8 +1124,8 @@ pub fn apply(
         }
         StepType::FirewallRestrictPort => match table_present(target, &plan.table()) {
             Table::Absent => {
-                // A table that a restart removes is no fix, and a file of the same name would
-                // bring a rule back after a restart before the confirm.
+                // A table that a restart removes is no fix. An old mark of the same name would
+                // confirm the new file, and an old file would load with the new mark.
                 if let Some(why) = would_not_last(target) {
                     return quit(EXIT_CANNOT, why);
                 }
@@ -1021,9 +1133,10 @@ pub fn apply(
                 if let Err(e) = fsops::check_owned_dir(&dir, target.file_owner().0) {
                     return quit(EXIT_CANNOT, format!("{} {e}", dir.display()));
                 }
-                let file = plan.table_file();
-                if fsops::exists_or_link(&file) {
-                    return quit(EXIT_CANNOT, format!("{} already exists", file.display()));
+                for file in [plan.table_file(), plan.mark_file()] {
+                    if fsops::exists_or_link(&file) {
+                        return quit(EXIT_CANNOT, format!("{} already exists", file.display()));
+                    }
                 }
             }
             Table::Present => {
@@ -1125,13 +1238,14 @@ pub fn apply(
         StepType::AccountLock => {
             perform_account(&plan, &step).or_else(|| sync_accounts(plan.target))
         }
-        // With a guard delay, confirm writes the table file.
+        // With a guard delay, confirm writes the table file and its mark.
         StepType::FirewallRestrictPort => perform_firewall(&plan, &step).or_else(|| {
-            if delay.is_none() {
-                keep_table(&plan, &step, false).err()
-            } else {
-                None
+            if delay.is_some() {
+                return None;
             }
+            keep_table(&plan, &step)
+                .and_then(|()| write_mark(&plan, CONFIRMED))
+                .err()
         }),
         _ => Some(NOT_PERFORMED.to_string()),
     };
@@ -1157,13 +1271,13 @@ pub fn apply(
 }
 
 /// The shell's `write_mode_plan` after the argument checks: tells the timer's own reverse, enters
-/// the write mode and takes the lock. Gives the plan, whose saved state is a folder, whether this
-/// is the timer's run, and the lock.
+/// the write mode and takes the first lock. Gives the plan, whose saved state is a folder, whether
+/// this is the timer's run, the wait that is left for the second lock, and the lock.
 fn write_mode_plan<'a>(
     target: &'a dyn Target,
     reverse: bool,
     plan_id: &'a str,
-) -> Result<(Plan<'a>, bool, std::os::fd::OwnedFd), Failure> {
+) -> Result<(Plan<'a>, bool, LockWait, OwnedFd), Failure> {
     if plan_id == SIGNED_DIR {
         return reserved_plan_id();
     }
@@ -1201,7 +1315,7 @@ fn write_mode_plan<'a>(
     let wait = if timer_run {
         LockWait::Timer
     } else {
-        LockWait::Mode
+        LockWait::Mode(Instant::now())
     };
     let lock = take_lock(target, wait, EXIT_CANNOT)?;
     let plan = Plan {
@@ -1212,7 +1326,7 @@ fn write_mode_plan<'a>(
     if !fsops::is_directory(&plan.saved) {
         return quit(EXIT_CANNOT, format!("no applied step for {plan_id}"));
     }
-    Ok((plan, timer_run, lock))
+    Ok((plan, timer_run, wait, lock))
 }
 
 /// Removes the saved state of a plan whose prior state is back and on the disk. The folder first
@@ -1268,24 +1382,23 @@ fn saved_step(plan: &Plan<'_>) -> Result<Step, String> {
 /// `confirm <plan id>`: stops the reverse timer and its service. The saved state stays, so that
 /// a later reverse can restore it.
 ///
-/// For `firewall_restrict_port`, it first writes the table file ([`keep_table`]), so a failed
-/// write leaves the timer armed and the target reverses the step by itself. A new file has the
-/// marker [`UNCONFIRMED`] until the timer is stopped. That tells the two files apart that a
-/// `confirm` can find:
+/// For `firewall_restrict_port`, it first writes the table file ([`keep_table`]), then the mark
+/// [`STOPPING`], so a failed write leaves the timer armed and the target reverses the step by
+/// itself. Then it stops the timer and writes the mark [`CONFIRMED`]. The mark tells a `confirm` that
+/// fails what it finds:
 ///
-/// - A file with no marker belongs to a confirmed plan. No failed `confirm` removes it, so a
-///   lasting fix stays lasting.
-/// - A file with the marker comes from a `confirm` that failed or was killed. Each `confirm` that
-///   fails while no `confirm` has stopped the timer takes it back, whichever run wrote it. A timer
-///   does not survive a restart, so a file that stays would load an unconfirmed rule with no guard.
+/// - [`Mark::Confirmed`]: a confirmed plan. Nothing is removed, so a lasting fix stays lasting.
+/// - [`Mark::Missing`]: no `confirm` came to the stop of the timer. The table file is taken back,
+///   whichever run wrote it. A timer does not survive a restart, but without a mark
+///   [`load_tables`] leaves the file out.
+/// - [`Mark::Stopping`] or [`Mark::Other`]: a `confirm` can have stopped the timer, so the timer
+///   decides. While it is loaded, file and mark are taken back. Else both stay: no guard is left, so
+///   without them the step would neither last nor reverse itself. A `systemctl` that does not answer
+///   counts as a timer that is gone. If it still runs, its reverse removes what stays.
 ///
-/// Once a `confirm` stopped the timer, the file stays, also when a later part or a later `confirm`
-/// fails: no guard is left, so without its file the step would neither last nor reverse itself.
-/// The marker says before the stop that it comes ([`STOPPING`]), so a run that is killed right
-/// after the stop leaves the sign too ([`timer_can_be_stopped`]). A failed `confirm` leaves no
-/// `reverse-failed` marker, so it can be sent again.
+/// A failed `confirm` leaves no `reverse-failed` marker, so it can be sent again.
 pub fn confirm(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
-    let (plan, _, _lock) = write_mode_plan(target, false, plan_id)?;
+    let (plan, _, wait, _lock) = write_mode_plan(target, false, plan_id)?;
     // After a failed reverse, the units stay as they are, so a loaded timer still runs. Here and
     // for a step file that cannot be read, only a reverse helps, so nothing is taken back.
     if fsops::exists(&plan.saved.join("reverse-failed")) {
@@ -1301,25 +1414,41 @@ pub fn confirm(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
         Err(why) => return quit(EXIT_CHANGED, why),
     };
     let firewall = step.step == StepType::FirewallRestrictPort;
-    let unconfirmed = || firewall && fsops::exists_or_link(&plan.unconfirmed());
+    let _tables_lock = if firewall {
+        Some(take_tables_lock(target, wait, EXIT_CANNOT, EXIT_CHANGED)?)
+    } else {
+        None
+    };
     if let Err(failure) = keep_and_stop_timer(&plan, &step) {
         // The one place that takes a file back, so no failure above can miss it.
-        return Err(if !unconfirmed() {
-            failure
-        } else if timer_can_be_stopped(&plan) {
-            Failure {
+        let mark = if firewall {
+            plan.mark()
+        } else {
+            Mark::Confirmed
+        };
+        return Err(match mark {
+            Mark::Confirmed => failure,
+            Mark::Missing if !fsops::exists_or_link(&plan.table_file()) => failure,
+            Mark::Missing => take_back_table(&plan, failure.reason),
+            Mark::Stopping | Mark::Other if timer_loaded(target, plan_id).unwrap_or(false) => {
+                take_back_table(&plan, failure.reason)
+            }
+            Mark::Stopping | Mark::Other => Failure {
                 code: failure.code,
                 reason: format!(
                     "{}. The timer can be stopped already, so no table file is removed",
                     failure.reason
                 ),
-            }
-        } else {
-            take_back_table(&plan, failure.reason)
+            },
         });
     }
-    // A marker that stays does not keep the service: a reverse that waits would undo the step.
-    let marker_left = unconfirmed() && fsops::remove_synced(&plan.unconfirmed()).is_err();
+    // A mark that cannot be changed does not keep the service: a reverse that waits would undo the
+    // step. The table loads with the mark that is there.
+    let mark_why = if firewall && plan.mark() != Mark::Confirmed {
+        write_mark(&plan, CONFIRMED).err()
+    } else {
+        None
+    };
     // Stopping the service ends a reverse that the timer started and that waits for the lock.
     if !stop_unit(target, &plan.service()) {
         let mut why = format!("cannot stop the reverse service of {plan_id}");
@@ -1331,22 +1460,18 @@ pub fn confirm(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
         }
         return quit(EXIT_CHANGED, why);
     }
-    if marker_left {
+    if let Some(why) = mark_why {
         return quit(
             EXIT_CHANGED,
-            format!(
-                "cannot remove {} or sync its folder. The timer is stopped and the table file \
-                 stays. Send confirm again",
-                plan.unconfirmed().display()
-            ),
+            format!("{why}. The timer is stopped and the table file stays. Send confirm again"),
         );
     }
     Ok(())
 }
 
 /// The part of `confirm` before the guard is gone: for `firewall_restrict_port`, the table is
-/// loaded and lasts ([`keep_table`]), and a marker says that the stop comes ([`mark_stopping`]).
-/// Then the timer is stopped.
+/// loaded, its file is there ([`keep_table`]), and the mark says that the stop comes ([`STOPPING`]).
+/// A plan that is confirmed already keeps its mark. Then the timer is stopped.
 fn keep_and_stop_timer(plan: &Plan<'_>, step: &Step) -> Result<(), Failure> {
     if step.step == StepType::FirewallRestrictPort {
         let table = plan.table();
@@ -1360,12 +1485,11 @@ fn keep_and_stop_timer(plan: &Plan<'_>, step: &Step) -> Result<(), Failure> {
             }
             Table::Failed => return quit(EXIT_CHANGED, "nft list tables failed"),
         }
-        if let Err(why) = keep_table(plan, step, true) {
-            return quit(EXIT_CHANGED, why);
-        }
-        if fsops::exists_or_link(&plan.unconfirmed())
-            && let Err(why) = mark_stopping(plan)
-        {
+        let marked = keep_table(plan, step).and_then(|()| match plan.mark() {
+            Mark::Confirmed | Mark::Stopping => Ok(()),
+            Mark::Missing | Mark::Other => write_mark(plan, STOPPING),
+        });
+        if let Err(why) = marked {
             return quit(EXIT_CHANGED, why);
         }
     }
@@ -1382,7 +1506,7 @@ fn keep_and_stop_timer(plan: &Plan<'_>, step: &Step) -> Result<(), Failure> {
 /// does not use the guard. When the timer runs it, the reason goes to the journal of
 /// `seawall-reverse-<plan id>.service`.
 pub fn reverse(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
-    let (plan, timer_run, _lock) = write_mode_plan(target, true, plan_id)?;
+    let (plan, timer_run, wait, _lock) = write_mode_plan(target, true, plan_id)?;
     let saved = &plan.saved;
     let step = match saved_step(&plan) {
         Ok(step) => step,
@@ -1424,6 +1548,16 @@ pub fn reverse(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
         StepType::SshDisablePasswordLogin => {}
         _ => return fail_reverse(saved, NOT_PERFORMED),
     }
+    // The undo does not depend on the second lock: without its file, it goes on. Only a wait that
+    // ended stops a reverse that can be sent again.
+    let _tables_lock = if step.step == StepType::FirewallRestrictPort {
+        match take_tables_lock(target, wait, EXIT_CANNOT, EXIT_CHANGED) {
+            Err(failure) if failure.code == EXIT_CANNOT && !timer_run => return Err(failure),
+            lock => lock.ok(),
+        }
+    } else {
+        None
+    };
     // Also when the timer started this reverse.
     if !stop_unit(target, &plan.timer()) {
         return fail_reverse(saved, format!("cannot stop the reverse timer of {plan_id}"));
@@ -1450,22 +1584,44 @@ pub fn reverse(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-/// `load-tables`: loads each table file of [`Target::tables_dir`], sorted by name, as the boot unit
-/// [`BOOT_UNIT`] and the drop-in of `nftables.service` run it. A name that is not a table of
-/// Seawall is left out. A file that fails does not stop the others, and the one reason names every
-/// table that failed. A missing folder, or a folder with no table file, is no failure. A folder
-/// or a file that someone else can change is never loaded.
+/// `load-tables`: loads the table file of each confirmed plan in [`Target::tables_dir`], sorted by
+/// name, as [`BOOT_UNIT`] and the drop-in of `nftables.service` run it. A name that is not a table of
+/// Seawall is left out. A table whose mark does not say that it is confirmed is not loaded
+/// ([`Mark`]). Neither such a table nor a file that fails stops the others. The one reason names every
+/// table that is not loaded, by its cause, and the mode then exits 1.
 ///
-/// It takes the lock of the write modes, so that it never loads a table between the two removals
-/// of a reverse. It waits longer than the other modes, because nothing retries it. When the wait
-/// ends, it loads nothing and exits 1. Only `apply` creates the folder of the lock, so without that
-/// folder no write mode runs, and the tables load without the lock.
+/// A missing folder, or a folder with no table file, is no failure. A folder or a file that someone
+/// else can change is never loaded.
+///
+/// It takes the lock of the table files only ([`tables_lock_path`]), so that it never loads a table
+/// between the removals of a reverse. It waits longer than the other modes, because nothing retries
+/// it. When the wait ends, it loads nothing and exits 1. It writes nothing and never looks at the
+/// state folder: at boot the root file system can be read-only, and `/var` can be missing. Every mode
+/// that writes a table file or a mark makes the lock file first, so without a lock file there is
+/// nothing to load, or somebody removed it. The tables load then too, because an open port is worse.
 pub fn load_tables(target: &dyn Target) -> Result<(), Failure> {
     enter_write_mode();
-    let _lock = if fsops::is_directory(&target.state_dir()) {
-        Some(take_lock(target, LockWait::Load, EXIT_CANNOT)?)
-    } else {
-        None
+    let path = tables_lock_path(target);
+    let shown = path.display();
+    let _lock = match fsops::open_no_follow(&path) {
+        Ok(fd) => {
+            if !matches!(fsops::lock_within(&fd, target.load_lock_wait()), Ok(true)) {
+                return quit(
+                    EXIT_CANNOT,
+                    format!(
+                        "another run of the helper held {shown} for 5 minutes, so no table is loaded"
+                    ),
+                );
+            }
+            Some(fd)
+        }
+        Err(e) if e.is_missing() => None,
+        Err(_) => {
+            return quit(
+                EXIT_CANNOT,
+                format!("cannot open {shown}, so no table is loaded"),
+            );
+        }
     };
     let dir = target.tables_dir();
     let owner = target.file_owner().0;
@@ -1495,14 +1651,26 @@ pub fn load_tables(target: &dyn Target) -> Result<(), Failure> {
             },
         )
     };
-    let failed: Vec<&str> = tables.into_iter().filter(|table| !load(table)).collect();
-    if failed.is_empty() {
+    let (mut failed, mut unconfirmed) = (Vec::new(), Vec::new());
+    for table in tables {
+        match read_mark(target, table) {
+            Mark::Missing | Mark::Other => unconfirmed.push(table),
+            Mark::Stopping | Mark::Confirmed if load(table) => {}
+            Mark::Stopping | Mark::Confirmed => failed.push(table),
+        }
+    }
+    let reasons: Vec<String> = [
+        ("cannot load the tables", failed),
+        ("did not load the unconfirmed tables", unconfirmed),
+    ]
+    .into_iter()
+    .filter(|(_, tables)| !tables.is_empty())
+    .map(|(what, tables)| format!("{what} {}", tables.join(", ")))
+    .collect();
+    if reasons.is_empty() {
         return Ok(());
     }
-    quit(
-        EXIT_CANNOT,
-        format!("cannot load the tables {}", failed.join(", ")),
-    )
+    quit(EXIT_CANNOT, reasons.join(", and "))
 }
 
 #[cfg(test)]
@@ -1543,6 +1711,7 @@ mod tests {
         cgroup: Option<String>,
         wait: Duration,
         load_wait: Duration,
+        mounts: Option<String>,
         hosts: Vec<Vec<u8>>,
         approvers: Result<Vec<u8>, ApproversError>,
         now: u64,
@@ -1584,6 +1753,7 @@ mod tests {
                 cgroup: Some("0::/user.slice/user-1000.slice/session-1.scope\n".to_string()),
                 wait: Duration::from_millis(300),
                 load_wait: Duration::from_millis(300),
+                mounts: Some(mounts(&["/", "/proc", "/var"])),
                 hosts: vec![testing::host_key_file(testing::HOST)],
                 approvers: Ok(testing::approvers("alice", testing::APPROVER)),
                 now: testing::NOW,
@@ -1606,9 +1776,17 @@ mod tests {
             self.tables().join("seawall-p1.nft")
         }
 
-        /// The marker of a table file that no confirm has confirmed.
-        fn unconfirmed(&self) -> PathBuf {
-            self.saved().join("unconfirmed-table")
+        fn mark(&self) -> PathBuf {
+            self.tables().join("seawall-p1.mark")
+        }
+
+        /// The text of the mark, or `None` without one.
+        fn mark_text(&self) -> Option<String> {
+            fsops::exists(&self.mark()).then(|| text(&self.mark()))
+        }
+
+        fn tables_lock(&self) -> PathBuf {
+            self.root.join(".lock")
         }
 
         /// The folder of the table files with these files.
@@ -1620,6 +1798,16 @@ mod tests {
                 chmod(&self.tables().join(name), 0o644);
             }
             self
+        }
+
+        /// A mark of a confirmed plan for each plan id.
+        fn with_marks(self, plan_ids: &[&str]) -> Self {
+            let marks: Vec<_> = plan_ids
+                .iter()
+                .map(|id| (format!("seawall-{id}.mark"), CONFIRMED))
+                .collect();
+            let marks: Vec<_> = marks.iter().map(|(n, t)| (n.as_str(), *t)).collect();
+            self.with_tables(&marks)
         }
 
         fn called(&self, command: &str) -> bool {
@@ -1812,6 +2000,10 @@ mod tests {
             self.cgroup.clone()
         }
 
+        fn mounts(&self) -> Option<String> {
+            self.mounts.clone()
+        }
+
         fn lock_wait(&self) -> Duration {
             self.wait
         }
@@ -1819,6 +2011,27 @@ mod tests {
         fn load_lock_wait(&self) -> Duration {
             self.load_wait
         }
+    }
+
+    /// A `/proc/self/mountinfo` with a mount at each of these paths.
+    fn mounts(at: &[&str]) -> String {
+        at.iter()
+            .map(|at| format!("36 35 98:0 / {at} rw,noatime master:1 - ext4 /dev/root rw\n"))
+            .collect()
+    }
+
+    /// Takes the lock file at `path`, as another run of the helper does.
+    fn hold(path: &Path) -> OwnedFd {
+        let fd = fsops::open_lock(path).unwrap();
+        fsops::lock(&fd).unwrap();
+        fd
+    }
+
+    fn lock_reason(path: &Path) -> String {
+        format!(
+            "another run of the helper held {} until the 60 seconds of the wait ended",
+            path.display()
+        )
     }
 
     fn words(w: &[&str]) -> Vec<String> {
@@ -2459,7 +2672,8 @@ mod tests {
         ),
         ("ssh-none", &["sshd_config.d", "state"]),
         ("account", &["accounts", "state"]),
-        ("firewall", &["nftables", "state"]),
+        // The mark, the table file and the saved state.
+        ("firewall", &["nftables", "nftables", "state"]),
     ];
 
     /// The syncs of an `apply` before its step: the claim, the saved files, and three folders.
@@ -2473,25 +2687,36 @@ mod tests {
         "",
     ];
 
-    /// The syncs of the step of each step type. "firewall" has no guard, so it writes its file.
+    /// The syncs of the step of each step type. "firewall" has no guard, so it writes its file and
+    /// its mark.
     const STEP: [(&str, &[&str]); 4] = [
         ("ssh-copy", &["sshd_config.d/<new>", "sshd_config.d"]),
         ("ssh-none", &["sshd_config.d/<new>", "sshd_config.d"]),
         ("account", &["accounts"]),
-        ("firewall", &["nftables", "", "nftables/<new>", "nftables"]),
+        (
+            "firewall",
+            &[
+                "nftables",
+                "",
+                "nftables/<new>",
+                "nftables",
+                "nftables/<new>",
+                "nftables",
+            ],
+        ),
     ];
 
-    /// The syncs of the first `confirm` of a firewall step. The timer is stopped before the last.
-    const CONFIRM: [&str; 9] = [
+    /// The syncs of the first `confirm` of a firewall step: the folder and its parent, the table file,
+    /// the mark before the stop of the timer, and the mark after it.
+    const CONFIRM: [&str; 8] = [
         "nftables",
         "",
-        "state/p1/<new>",
-        "state/p1",
         "nftables/<new>",
         "nftables",
-        "state/p1/<new>",
-        "state/p1",
-        "state/p1",
+        "nftables/<new>",
+        "nftables",
+        "nftables/<new>",
+        "nftables",
     ];
 
     /// The syncs since the last start, as the lists above name them. The saved files come in the
@@ -2571,7 +2796,8 @@ mod tests {
             }
             (_, true) => fake
                 .with_saved(&FW_SAVED)
-                .with_tables(&[("seawall-p1.nft", &file_text())]),
+                .with_tables(&[("seawall-p1.nft", &file_text())])
+                .with_marks(&[P]),
             (_, false) => fake
                 .with_tables(&[])
                 .fact("listening 22", &["non-local firewall=allowed"]),
@@ -2597,6 +2823,7 @@ mod tests {
             _ => {
                 assert!(last(DELETE) > last("nft -f -"), "{why}");
                 assert!(!fake.table_file().exists(), "{why}");
+                assert!(!fake.mark().exists(), "{why}");
             }
         }
     }
@@ -2754,13 +2981,14 @@ mod tests {
         for at in 0..CONFIRM.len() {
             let (fake, result, _) = run(at..at + 1);
             assert_eq!(result.unwrap_err().code, 2, "{at}");
-            let stopped = at == CONFIRM.len() - 1;
+            let stopped = at >= CONFIRM.len() - 2;
             assert_eq!(fake.called(STOP_TIMER), stopped, "{at}");
             assert_eq!(fake.called(STOP_SERVICE), stopped, "{at}");
             assert_eq!(fake.table_file().exists(), stopped, "{at}");
             assert!(!fake.called(DELETE), "{at}");
             assert_eq!(confirm(&fake, P), Ok(()), "{at}");
             assert_eq!(text(&fake.table_file()), file_text(), "{at}");
+            assert_eq!(fake.mark_text().as_deref(), Some(CONFIRMED), "{at}");
         }
     }
 
@@ -2786,7 +3014,8 @@ mod tests {
             .reply("getent shadow admin", &[(0, SHADOW_NEVER)]);
         let firewall = Fake::new(&format!("{name}-fw"))
             .with_saved(&FW_SAVED)
-            .with_tables(&[("seawall-p1.nft", "x")]);
+            .with_tables(&[("seawall-p1.nft", "x")])
+            .with_marks(&[P]);
         [
             (copy, vec!["sshd_conf", "step"], "sshd_config.d"),
             (none, vec!["step"], "sshd_config.d"),
@@ -2824,7 +3053,8 @@ mod tests {
     #[test]
     fn a_reverse_that_cannot_reach_the_disk_keeps_the_whole_saved_state() {
         // The file that is put back, the folder of the change, and the state folder.
-        for (at, syncs) in [3, 2, 2, 2].into_iter().enumerate() {
+        // The firewall has two removals in its folder.
+        for (at, syncs) in [3, 2, 2, 3].into_iter().enumerate() {
             for fail_at in 0..syncs {
                 let (fake, mut names, _) = each_saved("rev-no-disk").into_iter().nth(at).unwrap();
                 names.push("reverse-failed");
@@ -2889,13 +3119,9 @@ mod tests {
     fn a_held_lock_ends_the_wait_with_the_60_second_reason() {
         let fake = Fake::new("lock");
         std::fs::create_dir(fake.state()).unwrap();
-        let held = fsops::open_lock(&fake.state().join(".lock")).unwrap();
-        fsops::lock(&held).unwrap();
-        let start = std::time::Instant::now();
-        let reason = format!(
-            "another run of the helper held {} for 60 seconds",
-            fake.state().join(".lock").display()
-        );
+        let held = hold(&fake.state().join(".lock"));
+        let start = Instant::now();
+        let reason = lock_reason(&fake.state().join(".lock"));
         // Another plan's run can hold the lock: this run claims its nonce and exits 1.
         assert_eq!(apply_ssh(&fake, None), fail(1, &reason));
         assert!(start.elapsed() >= Duration::from_millis(300));
@@ -2907,12 +3133,8 @@ mod tests {
     #[test]
     fn confirm_and_reverse_end_the_lock_wait_with_exit_1() {
         let fake = Fake::new("lock-modes").with_saved(&[("step", &format!("{SSH}\n"))]);
-        let held = fsops::open_lock(&fake.state().join(".lock")).unwrap();
-        fsops::lock(&held).unwrap();
-        let reason = format!(
-            "another run of the helper held {} for 60 seconds",
-            fake.state().join(".lock").display()
-        );
+        let held = hold(&fake.state().join(".lock"));
+        let reason = lock_reason(&fake.state().join(".lock"));
         assert_eq!(confirm(&fake, P), fail(1, &reason));
         assert_eq!(reverse(&fake, P), fail(1, &reason));
         assert!(fake.saved().join("step").exists());
@@ -3097,6 +3319,10 @@ mod tests {
         reverse_removes_the_file_before_the_table();
         load_tables_loads_each_file_in_order();
         load_tables_loads_no_file_that_another_can_change();
+        load_tables_leaves_out_an_unconfirmed_table();
+        load_tables_never_looks_at_the_state_folder();
+        load_tables_waits_for_its_own_lock_only();
+        each_mode_waits_for_the_lock_of_the_tables();
         a_signed_apply_runs_and_records_its_signature();
         a_lock_wait_that_ends_claims_the_nonce();
     }
@@ -3436,13 +3662,14 @@ mod tests {
     const NO_DROP_IN: &str = "the drop-in /etc/systemd/system/nftables.service.d/seawall.conf is \
         not loaded, so a start or reload of nftables.service would remove the table";
 
-    /// A machine that a confirm left with its table file, and with `marker` before it ended.
-    fn kept(name: &str, marker: bool) -> Fake {
+    /// A machine with the step applied and its table loaded, whose table file has the text of the
+    /// step, with this text in its mark or with no mark.
+    fn kept(name: &str, mark: Option<&str>) -> Fake {
         let fake = guarded(name).with_tables(&[("seawall-p1.nft", &file_text())]);
-        if marker {
-            std::fs::write(fake.unconfirmed(), "").unwrap();
+        match mark {
+            Some(mark) => fake.with_tables(&[("seawall-p1.mark", mark)]),
+            None => fake,
         }
-        fake
     }
 
     /// Puts a link to a folder in the place of the table folder.
@@ -3474,15 +3701,21 @@ mod tests {
         let fake = fw("file-apply");
         assert_eq!(apply_fw(&fake, None), Ok(()));
         assert_eq!(text(&fake.table_file()), file_text());
+        assert_eq!(fake.mark_text().as_deref(), Some(CONFIRMED));
         // The file holds the text that nft loaded, after its two lines.
         assert!(file_text().ends_with(&fake.inputs.borrow()[0]));
         let owner = fake.file_owner();
-        for (path, mode) in [(fake.table_file(), 0o644), (fake.tables(), 0o755)] {
+        for (path, mode) in [
+            (fake.table_file(), 0o644),
+            (fake.mark(), 0o644),
+            (fake.tables(), 0o755),
+            (fake.tables_lock(), 0o600),
+        ] {
             let meta = std::fs::metadata(&path).unwrap();
             assert_eq!(meta.permissions().mode() & 0o7777, mode, "{path:?}");
             assert_eq!((meta.uid(), meta.gid()), owner, "{path:?}");
         }
-        assert_eq!(entries(&fake.tables()), 1);
+        assert_eq!(entries(&fake.tables()), 2);
     }
 
     #[test]
@@ -3579,6 +3812,10 @@ mod tests {
             &format!("{} already exists", fake.table_file().display()),
         );
         assert_eq!(text(&fake.table_file()), "old");
+        // An old mark would confirm the new file before its confirm.
+        let fake = fw("old-mark").with_marks(&[P]);
+        refused(&fake, &format!("{} already exists", fake.mark().display()));
+        assert_eq!(fake.mark_text().as_deref(), Some(CONFIRMED));
 
         let not_folder = "is not a folder, or has a link on its path";
         let fake = fw("folder-link");
@@ -3600,14 +3837,67 @@ mod tests {
         }
     }
 
+    /// The boot unit waits for no mount, so the helper and the table files must be there without one.
+    #[test]
+    fn a_mount_that_the_boot_unit_does_not_wait_for_is_refused() {
+        let reason = |at: &str| {
+            format!(
+                "{at} is a mount of its own and seawall-firewall.service waits for no mount, so the \
+                 table would not survive a restart. Move {at} to the root file system, or restrict \
+                 the port by hand"
+            )
+        };
+        let mut cases: Vec<(Option<String>, String)> = [
+            "/usr/local",
+            "/usr/local/sbin",
+            "/etc/seawall-target",
+            "/etc/seawall-target/nftables",
+        ]
+        .map(|at| (Some(mounts(&["/", "/usr", "/etc", at, "/var"])), reason(at)))
+        .into();
+        // The inner one of two mounts.
+        cases.push((
+            Some(mounts(&["/", "/usr/local", "/usr/local/sbin"])),
+            reason("/usr/local/sbin"),
+        ));
+        cases.push((None, "cannot read /proc/self/mountinfo".to_string()));
+        for (mounts, reason) in cases {
+            let mut fake = fw("mount-apply");
+            fake.mounts = mounts.clone();
+            for delay in [None, Some(300)] {
+                assert_eq!(apply_fw(&fake, delay), fail(1, &reason));
+            }
+            assert!(!fake.state().join("signed").exists(), "{reason}");
+            assert!(!fake.called("nft -f -"), "{reason}");
+            let mut fake = guarded("mount-confirm");
+            fake.mounts = mounts;
+            assert_eq!(confirm(&fake, P), fail(2, &reason));
+            assert!(!fake.called(STOP_TIMER), "{reason}");
+            assert!(!fake.table_file().exists(), "{reason}");
+        }
+        let mut fake = fw("mount-other");
+        fake.mounts = Some(mounts(&[
+            "/",
+            "/usr",
+            "/etc",
+            "/var",
+            "/usr/local/share",
+            "/usr/local/sbin2",
+            "/etc/seawall",
+        ]));
+        assert_eq!(apply_fw(&fake, None), Ok(()));
+    }
+
     #[test]
     fn confirm_writes_the_file_before_it_stops_the_timer() {
         let fake = guarded("keep")
             .on(STOP_TIMER, |f| {
                 assert_eq!(text(&f.table_file()), file_text());
-                assert_eq!(text(&f.unconfirmed()), STOPPING);
+                assert_eq!(f.mark_text().as_deref(), Some(STOPPING));
             })
-            .on(STOP_SERVICE, |f| assert!(!f.unconfirmed().exists()));
+            .on(STOP_SERVICE, |f| {
+                assert_eq!(f.mark_text().as_deref(), Some(CONFIRMED))
+            });
         assert_eq!(confirm(&fake, P), Ok(()));
         assert_eq!(
             fake.calls(),
@@ -3645,7 +3935,7 @@ mod tests {
             let calls = fake.calls();
             assert!(!calls.iter().any(|c| c.contains(" stop ")), "{calls:?}");
             assert!(!fake.table_file().exists(), "{reason}");
-            assert!(!fake.unconfirmed().exists(), "{reason}");
+            assert!(!fake.mark().exists(), "{reason}");
             no_marker(fake);
         };
         check(
@@ -3690,7 +3980,7 @@ mod tests {
         check(
             &fake,
             &format!(
-                "{} is not a folder, or has a link on its path",
+                "{} is not a folder, or has a link on its path{KEPT}",
                 fake.tables().display()
             ),
         );
@@ -3756,8 +4046,11 @@ mod tests {
         );
     }
 
-    /// A `confirm` that is killed at each step, then a restart: what the boot loads, and what a
-    /// later `confirm` and a `reverse` make of the files that are left.
+    /// What the reason of a failed `confirm` says when the timer can be gone.
+    const KEPT: &str = ". The timer can be stopped already, so no table file is removed";
+
+    /// A `confirm` that is killed at each step, then a restart: which table the boot loads, and what
+    /// a later `confirm` and a `reverse` make of the files that are left.
     #[test]
     fn a_confirm_that_is_killed_then_a_restart() {
         // Runs confirm and ends it at the call of `command`, as a power loss does.
@@ -3768,121 +4061,205 @@ mod tests {
             fake
         }
         type Start = fn() -> Fake;
-        // The files that are left. The boot loads each table file, whatever the marker holds. No
+        // The mark that is left, whether the file is, and whether the boot loads the table. No
         // program runs between the writes, so the states between them are made by hand.
-        let steps: [(&str, Start, Option<&str>, bool); 7] = [
+        let steps: [(&str, Start, Option<&str>, bool, bool); 7] = [
             (
-                "before the marker",
+                "before the file",
                 || killed_at("kill-drop-in", DROP_INS),
                 None,
                 false,
-            ),
-            (
-                "after the marker",
-                || {
-                    let fake = guarded("kill-marker").with_tables(&[]);
-                    std::fs::write(fake.unconfirmed(), "").unwrap();
-                    fake
-                },
-                Some(""),
                 false,
             ),
-            ("after the file", || kept("kill-file", true), Some(""), true),
+            (
+                "in the write of the file",
+                || guarded("kill-new-file").with_tables(&[(".seawall-p1.nft.new", "table")]),
+                None,
+                false,
+                false,
+            ),
+            (
+                "after the file",
+                || kept("kill-file", None),
+                None,
+                true,
+                false,
+            ),
             (
                 "in the write of stopping-timer",
-                || {
-                    let fake = kept("kill-mark", true);
-                    std::fs::write(fake.saved().join(".unconfirmed-table.new"), "stop").unwrap();
-                    fake
-                },
-                Some(""),
+                || kept("kill-mark", None).with_tables(&[(".seawall-p1.mark.new", "stop")]),
+                None,
                 true,
+                false,
             ),
             (
                 "at the stop of the timer",
                 || killed_at("kill-stop", STOP_TIMER),
                 Some(STOPPING),
                 true,
-            ),
-            (
-                "after the marker is gone",
-                || killed_at("kill-service", STOP_SERVICE),
-                None,
                 true,
             ),
-            ("after the end", || kept("kill-end", false), None, true),
+            (
+                "in the write of confirmed",
+                || {
+                    kept("kill-mark-2", Some(STOPPING))
+                        .with_tables(&[(".seawall-p1.mark.new", "conf")])
+                },
+                Some(STOPPING),
+                true,
+                true,
+            ),
+            (
+                "at the stop of the service",
+                || killed_at("kill-service", STOP_SERVICE),
+                Some(CONFIRMED),
+                true,
+                true,
+            ),
         ];
-        for (name, start, marker, file) in steps {
+        for (name, start, mark, file, loads) in steps {
             // The transient timer is gone after the restart, and so is the table until the load.
             let restarted = || {
                 let fake = start()
                     .reply(LOAD_TIMER, &[(0, "not-found")])
-                    .reply(LIST, &[if file { LOADED } else { (0, "") }]);
+                    .reply(LIST, &[if loads { LOADED } else { (0, "") }]);
                 fake.calls.borrow_mut().clear();
                 fake
             };
             let fake = restarted();
-            let left = fsops::exists(&fake.unconfirmed()).then(|| text(&fake.unconfirmed()));
-            assert_eq!(left.as_deref(), marker, "{name}");
+            assert_eq!(fake.mark_text().as_deref(), mark, "{name}");
             assert_eq!(fake.table_file().exists(), file, "{name}");
-            assert_eq!(load_tables(&fake), Ok(()), "{name}");
-            assert_eq!(fake.called("nft -f -"), file, "{name}");
+            let skipped = fail(1, "did not load the unconfirmed tables seawall-p1");
+            let expected = if file && !loads { skipped } else { Ok(()) };
+            assert_eq!(load_tables(&fake), expected, "{name}");
+            assert_eq!(fake.called("nft -f -"), loads, "{name}");
 
             // confirm ends with a table that lasts, or takes the file back, so that no later start
-            // loads it and no check finds its table missing.
+            // names it and no check finds its table missing.
             let gone = "the table inet seawall-p1 is not loaded, so there is no fix to confirm";
-            let expected = match (file, marker) {
+            let expected = match (loads, file) {
                 (true, _) => Ok(()),
-                (false, Some(_)) => fail(2, gone),
-                (false, None) => fail(1, gone),
+                (false, true) => fail(2, gone),
+                (false, false) => fail(1, gone),
             };
             assert_eq!(confirm(&fake, P), expected, "{name}");
-            assert_eq!(fake.table_file().exists(), file, "{name}");
-            assert!(!fake.unconfirmed().exists(), "{name}");
+            assert_eq!(fake.table_file().exists(), loads, "{name}");
+            let mark = loads.then_some(CONFIRMED);
+            assert_eq!(fake.mark_text().as_deref(), mark, "{name}");
             assert_eq!(load_tables(&fake), Ok(()), "{name}");
 
             // reverse clears each state.
             let fake = restarted().reply(LIST, &[(0, "")]);
             assert_eq!(reverse(&fake, P), Ok(()), "{name}");
-            assert!(!fake.table_file().exists(), "{name}");
+            if fake.tables().exists() {
+                assert_eq!(entries(&fake.tables()), 0, "{name}");
+            }
             assert!(!fake.saved().exists(), "{name}");
         }
     }
 
-    /// A marker that cannot be read: `confirm` cannot tell whether the timer was stopped, so it
-    /// keeps the file, and only `reverse` clears both.
+    /// The states that a killed `reverse`, take-back or restore leaves, then a restart: the table
+    /// loads only while both files are there, and a later `reverse` clears the rest.
     #[test]
-    fn a_marker_that_cannot_be_read_keeps_the_file() {
-        let fake = kept("marker-unreadable", false)
+    fn a_reverse_that_is_killed_then_a_restart() {
+        for (mark, file, saved) in [
+            (true, true, true),
+            (false, true, true),
+            (true, false, true),
+            (false, false, true),
+            (false, false, false),
+        ] {
+            let case = format!("{mark} {file} {saved}");
+            let fake = kept("kill-reverse", mark.then_some(CONFIRMED)).reply(LIST, &[(0, "")]);
+            if !file {
+                std::fs::remove_file(fake.table_file()).unwrap();
+            }
+            if !saved {
+                std::fs::remove_dir_all(fake.saved()).unwrap();
+            }
+            let expected = if file && !mark {
+                fail(1, "did not load the unconfirmed tables seawall-p1")
+            } else {
+                Ok(())
+            };
+            assert_eq!(load_tables(&fake), expected, "{case}");
+            assert_eq!(fake.called("nft -f -"), file && mark, "{case}");
+            let expected = if saved {
+                Ok(())
+            } else {
+                fail(1, "no applied step for p1")
+            };
+            assert_eq!(reverse(&fake, P), expected, "{case}");
+            assert_eq!(entries(&fake.tables()), 0, "{case}");
+        }
+        // The program calls of a reverse: the files are gone before the first change of the kernel.
+        let fake = kept("kill-reverse-nft", Some(CONFIRMED)).on(DELETE, |f| {
+            assert_eq!(entries(&f.tables()), 0);
+            assert!(f.saved().join("step").exists());
+            std::panic::resume_unwind(Box::new(()))
+        });
+        let run = std::panic::AssertUnwindSafe(|| reverse(&fake, P));
+        assert!(std::panic::catch_unwind(run).is_err());
+        let fake = fake.reply(LIST, &[(0, "")]);
+        assert_eq!(load_tables(&fake), Ok(()));
+        assert!(!fake.called("nft -f -"));
+        assert_eq!(reverse(&fake, P), Ok(()));
+        assert!(!fake.saved().exists());
+    }
+
+    /// `/var` is another disk than `/etc`, and its last writes are lost: a confirmed table loads all
+    /// the same, and the files need a removal by hand.
+    #[test]
+    fn a_confirmed_table_whose_saved_state_is_lost_loads() {
+        let fake = guarded("lost-state");
+        assert_eq!(confirm(&fake, P), Ok(()));
+        std::fs::remove_dir_all(fake.saved()).unwrap();
+        assert_eq!(load_tables(&fake), Ok(()));
+        assert_eq!(*fake.inputs.borrow(), [file_text()]);
+        for mode in [confirm, reverse] {
+            assert_eq!(mode(&fake, P), fail(1, "no applied step for p1"));
+        }
+        assert_eq!(text(&fake.table_file()), file_text());
+        assert_eq!(fake.mark_text().as_deref(), Some(CONFIRMED));
+    }
+
+    /// A mark that cannot be read: the restart does not load the table, `confirm` cannot tell
+    /// whether the timer was stopped, so it keeps the file, and only `reverse` clears it.
+    #[test]
+    fn a_mark_that_cannot_be_read_then_a_restart() {
+        let fake = kept("mark-unreadable", None)
             .reply(LOAD_TIMER, &[(0, "not-found")])
             .reply(LIST, &[(0, "")]);
-        std::fs::create_dir(fake.unconfirmed()).unwrap();
+        std::fs::create_dir(fake.mark()).unwrap();
         for _ in 0..2 {
             assert_eq!(
-                confirm(&fake, P),
-                fail(
-                    1,
-                    "the table inet seawall-p1 is not loaded, so there is no fix to confirm. The \
-                     timer can be stopped already, so no table file is removed"
-                )
+                load_tables(&fake),
+                fail(1, "did not load the unconfirmed tables seawall-p1")
             );
+            let gone = "the table inet seawall-p1 is not loaded, so there is no fix to confirm";
+            assert_eq!(confirm(&fake, P), fail(1, &format!("{gone}{KEPT}")));
             assert!(fake.table_file().exists());
         }
         assert_eq!(reverse(&fake, P), Ok(()));
         assert!(!fake.table_file().exists());
         assert!(!fake.saved().exists());
+        assert_eq!(load_tables(&fake), Ok(()));
     }
 
     /// A confirmed file with another text is replaced. When only the sync of the folder fails, the
     /// new file stays, because without a file a reboot would drop the confirmed rule.
     #[test]
     fn a_confirmed_file_stays_when_the_sync_of_its_replacement_fails() {
-        let fake = guarded("replace-sync").with_tables(&[("seawall-p1.nft", "old")]);
-        fsops::sync_log::start(1..2);
+        let fake = guarded("replace-sync")
+            .with_tables(&[("seawall-p1.nft", "old")])
+            .with_marks(&[P]);
+        // The folder and its parent, then the new file, then the folder again.
+        fsops::sync_log::start(3..4);
         let result = confirm(&fake, P);
         let synced = fsops::sync_log::paths();
         fsops::sync_log::start(0..0);
-        assert_eq!(synced[1], fake.tables().canonicalize().unwrap());
+        assert_eq!(synced.len(), 4);
+        assert_eq!(synced[3], fake.tables().canonicalize().unwrap());
         let reason = format!("cannot write {}", fake.table_file().display());
         assert_eq!(result, fail(2, &reason));
         assert!(!fake.called(STOP_TIMER));
@@ -3900,11 +4277,58 @@ mod tests {
         fsops::sync_log::start(0..1);
         let result = confirm(&fake, P);
         fsops::sync_log::start(0..0);
-        let reason = format!("cannot sync {}", fake.tables().display());
-        assert_eq!(result, fail(2, &reason));
+        assert_eq!(result, not_synced(&fake));
         assert_eq!(stops(&fake), 1);
         assert_eq!(text(&fake.table_file()), file_text());
         assert_eq!(confirm(&fake, P), Ok(()));
+    }
+
+    /// The reason of a table folder that cannot be synced, with the error of the sync log.
+    fn not_synced(fake: &Fake) -> Result<(), Failure> {
+        let error = io::Error::from(rustix::io::Errno::IO);
+        fail(
+            2,
+            &format!("{} cannot be synced: {error}", fake.tables().display()),
+        )
+    }
+
+    /// The first confirm makes the table folder, and its sync fails. The folder is there for the
+    /// next run, which must not take it for a folder that is on the disk.
+    #[test]
+    fn a_folder_that_was_not_synced_is_synced_by_the_next_confirm() {
+        let fake = guarded("folder-sync").reply(LOAD_TIMER, &[(0, "loaded")]);
+        let confirm_with = |fail: std::ops::Range<usize>| {
+            fsops::sync_log::start(fail);
+            let result = confirm(&fake, P);
+            let names = sync_names(&fake);
+            fsops::sync_log::start(0..0);
+            (result, names)
+        };
+        // The run that makes the folder fails at the folder, and later runs fail at its parent and at
+        // the folder again.
+        for (at, synced) in [
+            (0, &["nftables"][..]),
+            (1, &["nftables", ""]),
+            (0, &["nftables"]),
+            (1, &["nftables", ""]),
+        ] {
+            assert_eq!(
+                confirm_with(at..at + 1),
+                (
+                    not_synced(&fake),
+                    synced.iter().map(|s| s.to_string()).collect()
+                )
+            );
+            assert!(fake.tables().is_dir());
+            assert_eq!(entries(&fake.tables()), 0);
+            assert!(!fake.called(STOP_TIMER));
+            no_marker(&fake);
+        }
+        let (result, names) = confirm_with(0..0);
+        assert_eq!(result, Ok(()));
+        assert_eq!(names, CONFIRM);
+        assert!(fake.called(STOP_TIMER));
+        assert_eq!(text(&fake.table_file()), file_text());
     }
 
     /// A repeated confirm that fails keeps the file of the first one, whose fix was lasting.
@@ -3924,8 +4348,8 @@ mod tests {
         no_marker(&fake);
     }
 
-    /// Each failure before the timer is stopped, with and without the marker. Only the marker tells
-    /// a file of a confirm that failed from the file of a confirmed plan.
+    /// Each failure before the timer is stopped, for a file with no mark and for a confirmed one. Only
+    /// the mark tells a file of a confirm that failed from the file of a confirmed plan.
     #[test]
     fn a_failed_confirm_takes_back_only_an_unconfirmed_file() {
         type Break = fn(Fake) -> Fake;
@@ -3965,18 +4389,19 @@ mod tests {
             ),
         ];
         for (name, damage, code, reason) in cases {
-            for marker in [true, false] {
-                let fake = damage(kept(&format!("back-{name}-{marker}"), marker));
+            for confirmed in [true, false] {
+                let mark = confirmed.then_some(CONFIRMED);
+                let fake = damage(kept(&format!("back-{name}-{confirmed}"), mark));
                 let reason = if name == "folder" {
                     format!("{} {reason}", fake.tables().display())
                 } else {
                     reason.to_string()
                 };
-                // With the marker, the call removes a file, so it never exits 1.
-                let code = if marker { 2 } else { code };
-                assert_eq!(confirm(&fake, P), fail(code, &reason), "{name} {marker}");
-                assert_eq!(fake.table_file().exists(), !marker, "{name} {marker}");
-                assert!(!fake.unconfirmed().exists(), "{name} {marker}");
+                // Without the mark, the call removes a file, so it never exits 1.
+                let code = if confirmed { code } else { 2 };
+                assert_eq!(confirm(&fake, P), fail(code, &reason), "{name} {confirmed}");
+                assert_eq!(fake.table_file().exists(), confirmed, "{name} {confirmed}");
+                assert_eq!(fake.mark_text().as_deref(), mark, "{name} {confirmed}");
                 assert_eq!(fake.called(STOP_TIMER), name == "timer");
                 assert!(!fake.called(STOP_SERVICE));
                 assert!(fake.saved().join("step").exists());
@@ -3985,67 +4410,72 @@ mod tests {
         }
     }
 
-    /// Nothing is removed behind a link, and the file can come back with the folder.
+    /// Nothing is removed behind a link, and the files can come back with the folder.
     #[test]
-    fn a_table_folder_that_is_a_link_keeps_the_marker() {
+    fn a_table_folder_that_is_a_link_keeps_the_mark() {
         let aside = |fake: &Fake| {
             let real = fake.root.join("aside");
             std::fs::rename(fake.tables(), &real).unwrap();
             symlink(&real, fake.tables()).unwrap();
             real
         };
-        let refused = |fake: &Fake| {
-            format!(
-                "{} is not a folder, or has a link on its path",
-                fake.tables().display()
-            )
-        };
-        let fake = kept("link-marker", true);
-        let real = aside(&fake);
-        let reason = format!(
-            "{}, and {} is missing or is not a real folder, so an unconfirmed table file can be \
-             left",
-            refused(&fake),
-            fake.tables().display()
-        );
-        assert_eq!(confirm(&fake, P), fail(2, &reason));
-        assert!(fake.unconfirmed().exists());
-        assert!(real.join("seawall-p1.nft").exists());
-        // The folder is put back: the next failed confirm takes both away.
-        std::fs::remove_file(fake.tables()).unwrap();
-        std::fs::rename(&real, fake.tables()).unwrap();
-        let fake = fake.reply(ENABLED, &[(1, "disabled")]);
-        assert_eq!(confirm(&fake, P).unwrap_err().code, 2);
-        assert!(!fake.table_file().exists());
-        assert!(!fake.unconfirmed().exists());
-
-        // The file of a confirmed plan stays, and gets no marker.
-        let fake = kept("link-confirmed", false);
-        let real = aside(&fake);
-        assert_eq!(confirm(&fake, P), fail(2, &refused(&fake)));
-        assert!(!fake.unconfirmed().exists());
-        assert_eq!(text(&real.join("seawall-p1.nft")), file_text());
+        for (timer, mark) in [
+            ("loaded", STOPPING),
+            ("not-found", STOPPING),
+            ("not-found", CONFIRMED),
+        ] {
+            let fake = kept("link-mark", Some(mark)).reply(LOAD_TIMER, &[(0, timer)]);
+            let real = aside(&fake);
+            let dir = fake.tables().display().to_string();
+            let left = if timer == "loaded" {
+                format!(
+                    ", and {dir} is missing or is not a real folder, so an unconfirmed table file \
+                     can be left"
+                )
+            } else {
+                KEPT.to_string()
+            };
+            let reason = format!("{dir} is not a folder, or has a link on its path{left}");
+            assert_eq!(confirm(&fake, P), fail(2, &reason), "{timer} {mark}");
+            assert_eq!(text(&real.join("seawall-p1.nft")), file_text());
+            assert_eq!(text(&real.join("seawall-p1.mark")), mark);
+            // The folder is put back: the mark and the timer decide again.
+            std::fs::remove_file(fake.tables()).unwrap();
+            std::fs::rename(&real, fake.tables()).unwrap();
+            let fake = fake.reply(ENABLED, &[(1, "disabled")]);
+            assert_eq!(confirm(&fake, P).unwrap_err().code, 2);
+            assert_eq!(fake.table_file().exists(), timer != "loaded");
+            assert_eq!(fake.mark().exists(), timer != "loaded");
+        }
     }
 
     #[test]
-    fn a_confirm_that_succeeds_removes_the_marker() {
-        let fake = kept("marker-ok", true);
-        let inode = std::fs::metadata(fake.table_file()).unwrap().ino();
-        assert_eq!(confirm(&fake, P), Ok(()));
-        assert!(!fake.unconfirmed().exists());
-        assert_eq!(std::fs::metadata(fake.table_file()).unwrap().ino(), inode);
-        // A confirm killed after the marker left no file.
-        let fake = guarded("marker-only").with_saved(&[("unconfirmed-table", "")]);
-        assert_eq!(confirm(&fake, P), Ok(()));
-        assert!(!fake.unconfirmed().exists());
-        assert_eq!(text(&fake.table_file()), file_text());
+    fn a_confirm_that_succeeds_leaves_the_confirmed_mark() {
+        for mark in [None, Some(STOPPING), Some(CONFIRMED), Some("")] {
+            let fake = kept("mark-ok", mark);
+            let file = inode(&fake.table_file());
+            let before = mark.map(|_| inode(&fake.mark()));
+            assert_eq!(confirm(&fake, P), Ok(()), "{mark:?}");
+            assert_eq!(fake.mark_text().as_deref(), Some(CONFIRMED), "{mark:?}");
+            assert_eq!(inode(&fake.table_file()), file, "{mark:?}");
+            // The mark of a confirmed plan is not written again.
+            if mark == Some(CONFIRMED) {
+                assert_eq!(before, Some(inode(&fake.mark())));
+            }
+        }
     }
 
     /// The file of a confirmed plan with the rules of another helper version.
     #[test]
     fn a_confirmed_file_with_another_text_is_replaced_and_never_removed() {
-        let old = |name: &str| guarded(name).with_tables(&[("seawall-p1.nft", "old")]);
-        let fake = old("text-ok").on(STOP_TIMER, |f| assert!(!f.unconfirmed().exists()));
+        let old = |name: &str| {
+            guarded(name)
+                .with_tables(&[("seawall-p1.nft", "old")])
+                .with_marks(&[P])
+        };
+        let fake = old("text-ok").on(STOP_TIMER, |f| {
+            assert_eq!(f.mark_text().as_deref(), Some(CONFIRMED))
+        });
         assert_eq!(confirm(&fake, P), Ok(()));
         assert_eq!(text(&fake.table_file()), file_text());
 
@@ -4067,60 +4497,60 @@ mod tests {
             fail(2, "cannot stop the reverse timer of p1")
         );
         assert_eq!(text(&fake.table_file()), file_text());
-        assert!(!fake.unconfirmed().exists());
+        assert_eq!(fake.mark_text().as_deref(), Some(CONFIRMED));
     }
 
+    /// The timer is not touched, and the target reverses the step by itself.
     #[test]
-    fn a_marker_that_cannot_be_written_stops_the_confirm() {
-        let fake = guarded("marker-write");
-        let temporary = fake.saved().join(".unconfirmed-table.new");
-        std::fs::create_dir(&temporary).unwrap();
-        assert_eq!(
-            confirm(&fake, P),
-            fail(2, &format!("cannot write {}", fake.unconfirmed().display()))
-        );
-        assert!(!fake.table_file().exists());
-        assert!(!fake.called(STOP_TIMER));
-        no_marker(&fake);
-        std::fs::remove_dir(&temporary).unwrap();
-        assert_eq!(confirm(&fake, P), Ok(()));
-    }
-
-    #[test]
-    fn a_marker_that_cannot_be_removed_keeps_the_file() {
-        if is_root() {
-            eprintln!("skipped: root writes to a folder with no write permission");
-            return;
+    fn a_mark_that_cannot_be_written_stops_the_confirm() {
+        for mark in [None, Some("")] {
+            let fake = kept("mark-write", mark).reply(LOAD_TIMER, &[(0, "loaded")]);
+            // A folder at the temporary name fails the write, also for root.
+            let temporary = fake.tables().join(".seawall-p1.mark.new");
+            std::fs::create_dir(&temporary).unwrap();
+            let reason = format!("cannot write {}", fake.mark().display());
+            assert_eq!(confirm(&fake, P), fail(2, &reason));
+            assert!(!fake.table_file().exists());
+            assert!(!fake.mark().exists());
+            assert!(!fake.called(STOP_TIMER));
+            no_marker(&fake);
+            std::fs::remove_dir(&temporary).unwrap();
+            assert_eq!(confirm(&fake, P), Ok(()));
         }
-        let fake = guarded("marker-stuck").on(STOP_TIMER, |f| chmod(&f.saved(), 0o555));
+    }
+
+    /// The timer is stopped, so the step lasts with the mark that is there.
+    #[test]
+    fn a_mark_that_cannot_be_changed_keeps_the_file() {
+        let fake = guarded("mark-stuck").on(STOP_TIMER, |f| {
+            std::fs::create_dir(f.tables().join(".seawall-p1.mark.new")).unwrap()
+        });
         let reason = format!(
-            "cannot remove {} or sync its folder. The timer is stopped and the table file stays. \
-             Send confirm again",
-            fake.unconfirmed().display()
+            "cannot write {}. The timer is stopped and the table file stays. Send confirm again",
+            fake.mark().display()
         );
         assert_eq!(confirm(&fake, P), fail(2, &reason));
-        chmod(&fake.saved(), 0o755);
         assert_eq!(text(&fake.table_file()), file_text());
-        assert_eq!(text(&fake.unconfirmed()), STOPPING);
+        assert_eq!(fake.mark_text().as_deref(), Some(STOPPING));
         // A reverse that waits for the lock ends all the same.
         assert!(fake.called(STOP_SERVICE));
+        assert_eq!(load_tables(&fake), Ok(()));
         // A second confirm that fails keeps the file: the first one stopped the timer.
         let fake = fake
             .reply(ENABLED, &[(1, "disabled"), (0, "enabled")])
             .reply(LOAD_TIMER, &[(0, "not-found")]);
         assert_eq!(confirm(&fake, P).unwrap_err().code, 2);
         assert_eq!(text(&fake.table_file()), file_text());
+        std::fs::remove_dir(fake.tables().join(".seawall-p1.mark.new")).unwrap();
         assert_eq!(confirm(&fake, P), Ok(()));
-        assert!(!fake.unconfirmed().exists());
+        assert_eq!(fake.mark_text().as_deref(), Some(CONFIRMED));
         assert_eq!(text(&fake.table_file()), file_text());
     }
 
-    /// A marker of a confirm that tried to stop the timer, for each state of the timer and
-    /// each failure. An empty marker takes the file back whatever the timer says: a restart ended
-    /// it, and no confirm stopped it.
+    /// Each mark, for each state of the timer and each failure. A file with no mark goes whatever the
+    /// timer says: a restart ended it, and no confirm stopped it.
     #[test]
     fn a_failed_confirm_keeps_the_file_of_a_stopped_timer() {
-        const KEPT: &str = ". The timer can be stopped already, so no table file is removed";
         type Break = fn(Fake) -> Fake;
         let gone = "the table inet seawall-p1 is not loaded, so there is no fix to confirm";
         let failures: [(&str, Break, i32, &str); 3] = [
@@ -4133,21 +4563,22 @@ mod tests {
             ),
             ("drop-in", |f| f.reply(DROP_INS, &[(0, "")]), 2, NO_DROP_IN),
         ];
-        // The marker, the answer of systemctl for the timer, and whether the file stays.
+        // The mark, the answer of systemctl for the timer, and whether the file stays.
         let starts = [
-            (STOPPING, (0, "not-found"), true),
-            (STOPPING, (1, ""), true),
-            (STOPPING, (0, "loaded"), false),
-            ("", (0, "not-found"), false),
-            ("", (1, ""), false),
-            ("", (0, "loaded"), false),
+            (Some(STOPPING), (0, "not-found"), true),
+            (Some(STOPPING), (1, ""), true),
+            (Some(STOPPING), (0, "loaded"), false),
+            (Some("other"), (0, "not-found"), true),
+            (Some("other"), (0, "loaded"), false),
+            (None, (0, "not-found"), false),
+            (None, (1, ""), false),
+            (None, (0, "loaded"), false),
         ];
         for (name, damage, code, reason) in failures {
-            for (marker, timer, stays) in starts {
-                let case = format!("{name} {marker:?} {timer:?}");
+            for (mark, timer, stays) in starts {
+                let case = format!("{name} {mark:?} {timer:?}");
                 let fake =
-                    damage(kept(&format!("stopped-{name}"), true)).reply(LOAD_TIMER, &[timer]);
-                std::fs::write(fake.unconfirmed(), marker).unwrap();
+                    damage(kept(&format!("stopped-{name}"), mark)).reply(LOAD_TIMER, &[timer]);
                 let expected = if stays {
                     fail(code, &format!("{reason}{KEPT}"))
                 } else {
@@ -4155,7 +4586,7 @@ mod tests {
                 };
                 assert_eq!(confirm(&fake, P), expected, "{case}");
                 assert_eq!(fake.table_file().exists(), stays, "{case}");
-                assert_eq!(fake.unconfirmed().exists(), stays, "{case}");
+                assert_eq!(fake.mark().exists(), stays, "{case}");
                 assert!(!fake.called(STOP_TIMER), "{case}");
                 no_marker(&fake);
                 if stays {
@@ -4166,7 +4597,7 @@ mod tests {
                         .reply(DROP_INS, &[(0, NFTABLES_DROP_IN)]);
                     assert_eq!(confirm(&fake, P), Ok(()), "{case}");
                     assert_eq!(text(&fake.table_file()), file_text(), "{case}");
-                    assert!(!fake.unconfirmed().exists(), "{case}");
+                    assert_eq!(fake.mark_text().as_deref(), Some(CONFIRMED), "{case}");
                 }
             }
         }
@@ -4187,35 +4618,11 @@ mod tests {
             )
         );
         assert_eq!(text(&fake.table_file()), file_text());
-        assert_eq!(text(&fake.unconfirmed()), STOPPING);
+        assert_eq!(fake.mark_text().as_deref(), Some(STOPPING));
         no_marker(&fake);
         assert_eq!(confirm(&fake, P), Ok(()));
         assert_eq!(text(&fake.table_file()), file_text());
-        assert!(!fake.unconfirmed().exists());
-    }
-
-    /// A marker that cannot say that the stop comes: the timer is not touched.
-    #[test]
-    fn a_marker_that_cannot_be_changed_stops_the_confirm() {
-        let fake = kept("marker-change", true).reply(LOAD_TIMER, &[(0, "loaded")]);
-        // A folder at the temporary name fails the write, also for root.
-        std::fs::create_dir(fake.saved().join(".unconfirmed-table.new")).unwrap();
-        assert_eq!(
-            confirm(&fake, P),
-            fail(2, &format!("cannot write {}", fake.unconfirmed().display()))
-        );
-        assert!(!fake.called(STOP_TIMER));
-        assert!(!fake.table_file().exists());
-        assert!(!fake.unconfirmed().exists());
-        no_marker(&fake);
-    }
-
-    #[test]
-    fn reverse_clears_a_saved_state_with_the_marker() {
-        let fake = kept("marker-reverse", true).reply(LIST, &[(0, "")]);
-        assert_eq!(reverse(&fake, P), Ok(()));
-        assert!(!fake.table_file().exists());
-        assert!(!fake.saved().exists());
+        assert_eq!(fake.mark_text().as_deref(), Some(CONFIRMED));
     }
 
     #[test]
@@ -4230,7 +4637,9 @@ mod tests {
             .reply(STOP_TIMER, &[(1, "")])
             .on(STOP_TIMER, |f| chmod(&f.tables(), 0o555));
         let reason = format!(
-            "cannot stop the reverse timer of p1, and {} is left and cannot be removed",
+            "cannot stop the reverse timer of p1, and cannot remove {} or sync its folder, and \
+             cannot remove {} or sync its folder",
+            fake.mark().display(),
             fake.table_file().display()
         );
         assert_eq!(confirm(&fake, P), fail(2, &reason));
@@ -4239,17 +4648,13 @@ mod tests {
             fake.calls(),
             [LIST, ENABLED, DROP_INS, STOP_TIMER, LOAD_TIMER, LOAD_TIMER].map(String::from)
         );
-        // The file stays with an empty marker, so a later confirm that fails takes both back, also
-        // when a restart has ended the timer.
+        // Both stay, and the timer is still there: a later confirm that fails takes both back.
         assert!(fake.table_file().exists());
-        assert_eq!(text(&fake.unconfirmed()), "");
+        assert_eq!(fake.mark_text().as_deref(), Some(STOPPING));
         chmod(&fake.tables(), 0o755);
-        let fake = fake
-            .reply(LIST, &[(1, "")])
-            .reply(LOAD_TIMER, &[(0, "not-found")]);
+        let fake = fake.reply(LIST, &[(1, "")]);
         assert_eq!(confirm(&fake, P), fail(2, "nft list tables failed"));
-        assert!(!fake.table_file().exists());
-        assert!(!fake.unconfirmed().exists());
+        assert_eq!(entries(&fake.tables()), 0);
     }
 
     #[test]
@@ -4285,16 +4690,25 @@ mod tests {
             assert_eq!(fake.calls(), [STOP_TIMER, STOP_SERVICE]);
             assert_eq!(reverse(&fake, P), Ok(()));
             assert_eq!(text(&fake.table_file()), "x");
+            assert!(!fake.tables_lock().exists());
         }
     }
 
     #[test]
     fn reverse_removes_the_file_before_the_table() {
-        let new = ".seawall-p1.nft.new";
         let fake = Fake::new("rev-both")
             .with_saved(&FW_SAVED)
-            .with_tables(&[("seawall-p1.nft", "x"), (new, "x"), ("seawall-p2.nft", "x")])
-            .on(DELETE, |f| assert!(!f.table_file().exists()));
+            .with_tables(&[
+                ("seawall-p1.nft", "x"),
+                (".seawall-p1.nft.new", "x"),
+                (".seawall-p1.mark.new", "x"),
+                ("seawall-p2.nft", "x"),
+            ])
+            .with_marks(&[P])
+            .on(DELETE, |f| {
+                assert!(!f.table_file().exists());
+                assert!(!f.mark().exists());
+            });
         assert_eq!(reverse(&fake, P), Ok(()));
         assert!(fake.called(DELETE));
         assert!(!fake.saved().exists());
@@ -4343,19 +4757,31 @@ mod tests {
             eprintln!("skipped: root writes to a folder with no write permission");
             return;
         }
-        for timer in [false, true] {
-            let mut fake = Fake::new(&format!("rev-stuck-{timer}"))
+        for (timer, marked) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut fake = Fake::new(&format!("rev-stuck-{timer}-{marked}"))
                 .with_saved(&FW_SAVED)
                 .with_tables(&[("seawall-p1.nft", "x")]);
+            if marked {
+                fake = fake.with_marks(&[P]);
+            }
             if timer {
                 fake.cgroup = Some("0::/system.slice/seawall-reverse-p1.service\n".to_string());
             }
             chmod(&fake.tables(), 0o555);
-            let reason = format!(
-                "cannot remove {} or sync its folder, so a restart can load the table again. The table \
-                 is removed. The saved state stays",
-                fake.table_file().display()
-            );
+            let file = fake.table_file().display().to_string();
+            let reason = if marked {
+                format!(
+                    "cannot remove {} or sync its folder, and cannot remove {file} or sync its \
+                     folder, so a restart can load the table again. The table is removed. The saved \
+                     state stays",
+                    fake.mark().display()
+                )
+            } else {
+                format!(
+                    "cannot remove {file} or sync its folder. The table is removed, and no restart \
+                     loads it. The saved state stays"
+                )
+            };
             assert_eq!(reverse(&fake, P), fail(2, &reason), "{timer}");
             assert!(fake.saved().join("reverse-failed").exists());
             assert!(fake.called(DELETE));
@@ -4363,7 +4789,7 @@ mod tests {
             // A later reverse that can remove the file clears the rest.
             chmod(&fake.tables(), 0o755);
             assert_eq!(reverse(&fake, P), Ok(()));
-            assert!(!fake.table_file().exists());
+            assert_eq!(entries(&fake.tables()), 0);
             assert!(!fake.saved().exists());
         }
         // The table stays too: the reason names both.
@@ -4423,6 +4849,8 @@ mod tests {
             ("seawall-p1.nft.bak", "x"),
             (".seawall-p1.nft.new", "x"),
             ("seawall-p1", "x"),
+            ("seawall-p1.mark", CONFIRMED),
+            (".seawall-p1.mark.new", CONFIRMED),
         ]);
         assert_eq!(load_tables(&fake), Ok(()));
         assert!(fake.calls().is_empty());
@@ -4431,8 +4859,8 @@ mod tests {
     #[test]
     fn load_tables_loads_each_file_in_order() {
         let fake = Fake::new("load-two")
-            .with_tables(&[("seawall-b.nft", "text b\n"), ("seawall-a.nft", "text a\n")]);
-        std::fs::create_dir(fake.state()).unwrap();
+            .with_tables(&[("seawall-b.nft", "text b\n"), ("seawall-a.nft", "text a\n")])
+            .with_marks(&["a", "b"]);
         for _ in 0..2 {
             fake.calls.borrow_mut().clear();
             fake.inputs.borrow_mut().clear();
@@ -4461,6 +4889,7 @@ mod tests {
         ];
         let fake = Fake::new("load-bad")
             .with_tables(&files)
+            .with_marks(&["a", "b", "c"])
             .reply("nft -f -", &[(0, ""), (1, ""), (0, "")]);
         assert_eq!(
             load_tables(&fake),
@@ -4471,6 +4900,7 @@ mod tests {
         // nft takes an empty file and loads nothing.
         let fake = Fake::new("load-nothing")
             .with_tables(&files)
+            .with_marks(&["a", "b", "c"])
             .reply("nft list table inet seawall-a", &[(1, "")])
             .reply("nft list table inet seawall-c", &[(1, "")]);
         assert_eq!(
@@ -4479,6 +4909,7 @@ mod tests {
         );
         let fake = Fake::new("load-nonft")
             .with_tables(&[("seawall-a.nft", "a")])
+            .with_marks(&["a"])
             .missing("nft -f -");
         assert_eq!(
             load_tables(&fake),
@@ -4486,12 +4917,117 @@ mod tests {
         );
     }
 
+    /// What a mark holds, and whether the table loads.
+    #[test]
+    fn load_tables_leaves_out_an_unconfirmed_table() {
+        type Change = fn(&Fake);
+        let words: [(Option<&str>, bool); 9] = [
+            (Some(CONFIRMED), true),
+            (Some(STOPPING), true),
+            (None, false),
+            (Some(""), false),
+            (Some("\n"), false),
+            (Some("stop"), false),
+            (Some("stopping-timer\n"), false),
+            (Some("confirmed\n"), false),
+            (Some("confirmed stopping-timer"), false),
+        ];
+        let changes: [(&str, Change); 6] = [
+            ("bytes", |f| std::fs::write(f.mark(), b"\xff\0").unwrap()),
+            ("folder", |f| std::fs::create_dir(f.mark()).unwrap()),
+            ("link to nothing", |f| symlink("nothing", f.mark()).unwrap()),
+            ("link to the text", |f| {
+                std::fs::write(f.root.join("real"), CONFIRMED).unwrap();
+                symlink(f.root.join("real"), f.mark()).unwrap();
+            }),
+            ("writable by its group", |f| {
+                std::fs::write(f.mark(), CONFIRMED).unwrap();
+                chmod(&f.mark(), 0o664);
+            }),
+            ("writable by others", |f| {
+                std::fs::write(f.mark(), CONFIRMED).unwrap();
+                chmod(&f.mark(), 0o646);
+            }),
+        ];
+        let words =
+            words.map(|(mark, loads)| (kept("load-mark", mark), loads, format!("{mark:?}")));
+        let changes = changes.map(|(name, change)| {
+            let fake = kept("load-change", None);
+            change(&fake);
+            (fake, false, name.to_string())
+        });
+        for (fake, loads, name) in words.into_iter().chain(changes) {
+            let expected = if loads {
+                Ok(())
+            } else {
+                fail(1, "did not load the unconfirmed tables seawall-p1")
+            };
+            assert_eq!(load_tables(&fake), expected, "{name}");
+            assert_eq!(fake.called("nft -f -"), loads, "{name}");
+            // The load changes no file.
+            assert_eq!(text(&fake.table_file()), file_text(), "{name}");
+        }
+        // The other tables load, and the one line names each kind.
+        let fake = kept("load-all-kinds", None)
+            .with_tables(&[
+                ("seawall-a.nft", "a"),
+                ("seawall-b.nft", "bad"),
+                ("seawall-z.nft", "z"),
+            ])
+            .with_marks(&["a", "b", "z"])
+            .reply("nft -f -", &[(0, ""), (1, ""), (0, "")]);
+        assert_eq!(
+            load_tables(&fake),
+            fail(
+                1,
+                "cannot load the tables seawall-b, and did not load the unconfirmed tables \
+                 seawall-p1"
+            )
+        );
+        assert_eq!(*fake.inputs.borrow(), ["a", "bad", "z"]);
+    }
+
+    /// `/var` is not mounted yet, or somebody removed the state folder: the load does not differ.
+    #[test]
+    fn load_tables_never_looks_at_the_state_folder() {
+        let places: [Hook; 4] = [
+            |_| {},
+            |f| std::fs::create_dir(f.state()).unwrap(),
+            |f| std::fs::write(f.state(), "").unwrap(),
+            |f| symlink("nothing", f.state()).unwrap(),
+        ];
+        for (i, place) in places.into_iter().enumerate() {
+            let fake = Fake::new("load-no-state")
+                .with_tables(&[("seawall-a.nft", "a"), ("seawall-b.nft", "b")])
+                .with_marks(&["a"]);
+            place(&fake);
+            let before = std::fs::symlink_metadata(fake.state())
+                .ok()
+                .map(|m| m.ino());
+            assert_eq!(
+                load_tables(&fake),
+                fail(1, "did not load the unconfirmed tables seawall-b"),
+                "{i}"
+            );
+            assert_eq!(*fake.inputs.borrow(), ["a"], "{i}");
+            let after = std::fs::symlink_metadata(fake.state())
+                .ok()
+                .map(|m| m.ino());
+            assert_eq!(after, before, "{i}");
+            if fake.state().is_dir() {
+                assert_eq!(entries(&fake.state()), 0, "{i}");
+            }
+        }
+    }
+
     #[test]
     fn load_tables_loads_no_file_that_another_can_change() {
-        let fake = Fake::new("load-files").with_tables(&[
-            ("seawall-mode.nft", "x"),
-            ("seawall-long.nft", &"#".repeat(MAX_TABLE_FILE + 1)),
-        ]);
+        let fake = Fake::new("load-files")
+            .with_tables(&[
+                ("seawall-mode.nft", "x"),
+                ("seawall-long.nft", &"#".repeat(MAX_TABLE_FILE + 1)),
+            ])
+            .with_marks(&["mode", "long", "link"]);
         chmod(&fake.tables().join("seawall-mode.nft"), 0o664);
         std::fs::write(fake.root.join("real"), "x").unwrap();
         symlink(
@@ -4528,14 +5064,26 @@ mod tests {
     }
 
     #[test]
-    fn load_tables_waits_for_the_lock() {
-        let fake = Fake::new("load-lock").with_tables(&[("seawall-a.nft", "x")]);
+    fn load_tables_waits_for_its_own_lock_only() {
+        let start = |name: &str| {
+            Fake::new(name)
+                .with_tables(&[("seawall-a.nft", "x")])
+                .with_marks(&["a"])
+        };
+        // It makes no lock file, because the root file system can be read-only at boot.
+        let fake = start("load-lock");
+        assert_eq!(load_tables(&fake), Ok(()));
+        assert!(!fake.tables_lock().exists());
+        // The lock of the state folder does not hold it.
         std::fs::create_dir(fake.state()).unwrap();
-        let held = fsops::open_lock(&fake.state().join(".lock")).unwrap();
-        fsops::lock(&held).unwrap();
+        let other = hold(&fake.state().join(".lock"));
+        assert_eq!(load_tables(&fake), Ok(()));
+        drop(other);
+        fake.calls.borrow_mut().clear();
+        let held = hold(&fake.tables_lock());
         let reason = format!(
             "another run of the helper held {} for 5 minutes, so no table is loaded",
-            fake.state().join(".lock").display()
+            fake.tables_lock().display()
         );
         assert_eq!(load_tables(&fake), fail(1, &reason));
         assert!(fake.calls().is_empty());
@@ -4543,12 +5091,10 @@ mod tests {
         assert_eq!(load_tables(&fake), Ok(()));
         // A run that holds the lock for longer than the other modes wait does not stop the load.
         assert!(LOAD_LOCK_WAIT > LOCK_WAIT);
-        let mut fake = Fake::new("load-lock-slow").with_tables(&[("seawall-a.nft", "x")]);
+        let mut fake = start("load-lock-slow");
         fake.wait = Duration::from_millis(10);
         fake.load_wait = Duration::from_secs(60);
-        std::fs::create_dir(fake.state()).unwrap();
-        let held = fsops::open_lock(&fake.state().join(".lock")).unwrap();
-        fsops::lock(&held).unwrap();
+        let held = hold(&fake.tables_lock());
         let holder = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(500));
             drop(held);
@@ -4557,11 +5103,115 @@ mod tests {
         assert!(fake.called("nft list table inet seawall-a"));
         holder.join().unwrap();
         // A lock that cannot be opened: nothing is loaded.
-        let fake = Fake::new("load-nolock").with_tables(&[("seawall-a.nft", "x")]);
-        std::fs::create_dir_all(fake.state().join(".lock")).unwrap();
-        let reason = format!("cannot open {}", fake.state().join(".lock").display());
-        assert_eq!(load_tables(&fake), fail(1, &reason));
-        assert!(fake.calls().is_empty());
+        let places: [Hook; 3] = [
+            |f| std::fs::create_dir(f.tables_lock()).unwrap(),
+            |f| symlink("nothing", f.tables_lock()).unwrap(),
+            |f| {
+                std::fs::write(f.root.join("real"), "").unwrap();
+                symlink(f.root.join("real"), f.tables_lock()).unwrap();
+            },
+        ];
+        for place in places {
+            let fake = start("load-nolock");
+            place(&fake);
+            let reason = format!(
+                "cannot open {}, so no table is loaded",
+                fake.tables_lock().display()
+            );
+            assert_eq!(load_tables(&fake), fail(1, &reason));
+            assert!(fake.calls().is_empty());
+        }
+    }
+
+    #[test]
+    fn each_mode_waits_for_the_lock_of_the_tables() {
+        let fake = fw("tables-lock-apply");
+        let held = hold(&fake.tables_lock());
+        let reason = lock_reason(&fake.tables_lock());
+        let args = words(&["22", "10.0.0.1"]);
+        let step = StepType::FirewallRestrictPort;
+        let input = signed_call(step, &args, Some(300));
+        let send = || apply(&fake, step, &args, P, Some(300), &input);
+        // The wait claims the nonce, so no copy of the block can apply the step later.
+        assert_eq!(send(), fail(1, &reason));
+        assert_eq!(entries(&fake.state().join("signed")), 1);
+        assert_eq!(
+            send(),
+            fail(3, &format!("{reason}, and the nonce of the plan is used"))
+        );
+        assert!(!fake.saved().exists());
+        assert!(!fake.called("nft -f -"));
+        drop(held);
+        assert_eq!(send(), fail(64, "refused: plan_replayed"));
+
+        let fake = kept("tables-lock-modes", Some(CONFIRMED));
+        let held = hold(&fake.tables_lock());
+        let reason = lock_reason(&fake.tables_lock());
+        assert_eq!(confirm(&fake, P), fail(1, &reason));
+        assert_eq!(reverse(&fake, P), fail(1, &reason));
+        for change in [STOP_TIMER, STOP_SERVICE, DELETE] {
+            assert!(!fake.called(change), "{change}");
+        }
+        assert_eq!(entries(&fake.tables()), 2);
+        no_marker(&fake);
+        drop(held);
+        assert_eq!(confirm(&fake, P), Ok(()));
+        // The timer's own reverse has no limit: it acts when the lock is free.
+        let mut fake = fake.reply(LIST, &[(0, "")]);
+        fake.cgroup = Some("0::/system.slice/seawall-reverse-p1.service\n".to_string());
+        fake.wait = Duration::ZERO;
+        let held = hold(&fake.tables_lock());
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+        assert_eq!(reverse(&fake, P), Ok(()));
+        holder.join().unwrap();
+        assert_eq!(entries(&fake.tables()), 0);
+    }
+
+    /// The executor ends its call soon after 60 seconds, so the two waits together have one limit.
+    #[test]
+    fn both_locks_have_one_limit() {
+        let mut fake = kept("one-limit", Some(CONFIRMED));
+        fake.wait = Duration::from_secs(2);
+        let first = hold(&fake.state().join(".lock"));
+        let _second = hold(&fake.tables_lock());
+        let start = Instant::now();
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            drop(first);
+        });
+        let reason = lock_reason(&fake.tables_lock());
+        assert_eq!(confirm(&fake, P), fail(1, &reason));
+        let took = start.elapsed();
+        assert!(took >= Duration::from_secs(2), "{took:?}");
+        assert!(took < Duration::from_millis(3400), "{took:?}");
+        holder.join().unwrap();
+    }
+
+    /// An undo goes on without the lock of the tables, and nothing else does.
+    #[test]
+    fn a_lock_of_the_tables_that_cannot_be_opened() {
+        let blocked = |fake: Fake| {
+            symlink("nothing", fake.tables_lock()).unwrap();
+            let reason = format!("cannot open {}", fake.tables_lock().display());
+            (fake, reason)
+        };
+        let (fake, reason) = blocked(fw("no-lock-apply"));
+        assert_eq!(apply_fw(&fake, None), fail(1, &reason));
+        assert!(!fake.state().join("signed").exists());
+        assert!(!fake.saved().exists());
+        for mark in [None, Some(CONFIRMED)] {
+            let (fake, reason) = blocked(kept("no-lock-modes", mark));
+            assert_eq!(confirm(&fake, P), fail(2, &reason));
+            assert!(fake.calls().is_empty());
+            assert!(fake.table_file().exists());
+            let fake = fake.reply(LIST, &[(0, "")]);
+            assert_eq!(reverse(&fake, P), Ok(()));
+            assert_eq!(entries(&fake.tables()), 0);
+            assert!(!fake.saved().exists());
+        }
     }
 
     // --- signed plans -----------------------------------------------------------------------
@@ -4699,12 +5349,8 @@ mod tests {
     fn a_lock_wait_that_ends_claims_the_nonce() {
         let fake = Fake::new("signed-lock");
         std::fs::create_dir(fake.state()).unwrap();
-        let held = fsops::open_lock(&fake.state().join(".lock")).unwrap();
-        fsops::lock(&held).unwrap();
-        let reason = format!(
-            "another run of the helper held {} for 60 seconds",
-            fake.state().join(".lock").display()
-        );
+        let held = hold(&fake.state().join(".lock"));
+        let reason = lock_reason(&fake.state().join(".lock"));
         let input = signed(Some(300));
         // The claim cannot reach the disk: no run applied the step, so exit 1.
         fsops::sync_log::start(0..1);
