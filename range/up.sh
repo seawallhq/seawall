@@ -53,6 +53,10 @@
 #                           scripts/check-integration.sh sets it, to know the range that it started
 #                           from another one.
 #
+# A full start gets the apt package lists of each image that has a codename in the machines file, with
+# range/package-lists.sh, into <dir>/package-lists/, which stays for the next start. Each machine gets
+# the lists of its release on its seed. A list that is missing makes the start slower and does not end it.
+#
 # A full start refuses when <dir>/run/ exists. It makes <dir>/run/ under the lock <dir>/run.lock, an empty
 # file that it removes at once, and refuses when that file exists. A start that gets KILL in that moment
 # leaves the file. Remove it then, when no other start is running.
@@ -81,6 +85,7 @@ sudoers=$repo/helper/sudoers.d/seawall
 boot_unit=$repo/helper/seawall-firewall.service
 boot_drop_in=$repo/helper/nftables-seawall.conf
 provision=$here/provision.sh
+package_lists=$here/package-lists.sh
 plants_file=$here/plants.toml
 
 die() {
@@ -347,7 +352,7 @@ esac
 for tool in $tools; do
   command -v "$tool" >/dev/null 2>&1 || die "$tool is missing"
 done
-for f in "$ovmf_code" "$ovmf_vars" "$sums" "$sudoers" "$boot_unit" "$boot_drop_in" "$provision"; do
+for f in "$ovmf_code" "$ovmf_vars" "$sums" "$sudoers" "$boot_unit" "$boot_drop_in" "$provision" "$package_lists"; do
   [ -r "$f" ] || die "$f is missing"
 done
 
@@ -387,12 +392,48 @@ for image in $images; do
   check "$(get "image.$image" url)" 'https://[A-Za-z0-9./_+-]+' "url of image.$image"
   check "$(get "image.$image" sha256)" '[0-9a-f]{64}' "sha256 of image.$image"
   check "$(get "image.$image" apt_snapshot)" '[0-9]{8}T[0-9]{6}Z' "apt_snapshot of image.$image"
+  codename=$(get_optional "image.$image" codename)
+  [ -z "$codename" ] || check "$codename" '[a-z]+' "codename of image.$image"
 done
 
 # image_file <image>: the local copy, named after the image and its checksum, so that a new
 # pin of the same URL gets a new file.
 image_file() {
   printf '%s/images/%s-%s.qcow2\n' "$dir" "$1" "$(get "image.$1" sha256 | cut -c1-12)"
+}
+
+# lists_name <table>: the folder in <dir>/package-lists/ with the package lists of the machine,
+# <id>-<codename>-<snapshot>, or nothing when its image has no codename.
+lists_name() {
+  lists_image=image.$(get "$1" image)
+  lists_codename=$(get_optional "$lists_image" codename)
+  if [ -n "$lists_codename" ]; then
+    lists_id=$(get "$1" distribution)
+    printf '%s-%s-%s\n' "${lists_id%% *}" "$lists_codename" "$(get "$lists_image" apt_snapshot)"
+  fi
+}
+
+# get_lists: runs package-lists.sh once for each folder of lists_name of this start, all within the same
+# 300 seconds. Each run gets an equal share of the time left, so a release with a slow archive leaves time
+# for the ones after it. A failure is a line and does not end the start.
+get_lists() {
+  lists_end=$(($(date +%s) + 300))
+  lists_all=""
+  for m in $machines; do
+    lists=$(lists_name "$m")
+    [ -n "$lists" ] || continue
+    case " $lists_all " in *" $lists "*) ;; *) lists_all="$lists_all $lists" ;; esac
+  done
+  # shellcheck disable=SC2086
+  set -- $lists_all
+  while [ "$#" -gt 0 ]; do
+    rest=${1#*-}
+    now=$(date +%s)
+    "$package_lists" "${1%%-*}" "${rest%%-*}" "${rest#*-}" "$dir/package-lists/$1" \
+      "$((now + (lists_end - now) / $#))" ||
+      echo "up.sh: package-lists.sh failed for $1, the machines read the snapshot archive" >&2
+    shift
+  done
 }
 
 # fetch_plants <name> <variant or empty> <file>: the plant script of the machine, from
@@ -537,6 +578,7 @@ if [ "$mode" = all ]; then
     fetch_plants "$name" "" "$run/$name.plants.sh"
     printf '%s\n' "$name" >>"$run/machines"
   done
+  get_lists
 elif [ "$mode" = variant ]; then
   # Every script before any machine stops.
   for m in $machines; do
@@ -567,6 +609,13 @@ log_stem() {
     stem=$1$2.$n
   done
   printf '%s\n' "$stem"
+}
+
+# copy_lists <seed> <folder>: puts the package lists on the seed as the folder lists. A failure is a line and
+# does not end the start: apt in the machine refuses a cut list, and provision.sh then reads the snapshot.
+copy_lists() {
+  mcopy -s -i "$1" "$2" ::lists ||
+    echo "up.sh: the package lists did not fit or were not found, the machine reads the snapshot archive: $2" >&2
 }
 
 # start_machine <table> <plant script> <log suffix>: writes the machine's seed and disks and
@@ -644,14 +693,17 @@ start_machine() {
   # A new instance id on each start, so that cloud-init runs on the fresh disk.
   printf 'instance-id: seawall-range-%s-%s\nlocal-hostname: %s\n' "$name" "$(date +%s)" "$name" >"$run/$name.meta-data"
 
-  # A 16 MiB seed, with room for the helper binary. A restart gets fresh disks and a fresh copy
+  # A 64 MiB seed, with room for the helper binary and the package lists. The lists go last, so that a
+  # full seed never costs a file that the machine needs. A restart gets fresh disks and a fresh copy
   # of the UEFI variables, and the old admin channel socket goes.
   rm -f "$run/$name.seed.img" "$run/$name.qcow2" "$run/$name.disk2.img" "$run/$name.qga"
-  mkfs.vfat -n CIDATA -C "$run/$name.seed.img" 16384 >/dev/null
+  mkfs.vfat -n CIDATA -C "$run/$name.seed.img" 65536 >/dev/null
   mcopy -i "$run/$name.seed.img" "$run/$name.user-data" ::user-data
   mcopy -i "$run/$name.seed.img" "$run/$name.meta-data" ::meta-data
   mcopy -i "$run/$name.seed.img" "$helper" ::seawall-helper
   mcopy -i "$run/$name.seed.img" "$2" ::plants.sh
+  lists=$(lists_name "$m")
+  [ -z "$lists" ] || copy_lists "$run/$name.seed.img" "$dir/package-lists/$lists"
   cp "$ovmf_vars" "$run/$name.vars.fd"
   qemu-img create -q -f qcow2 -F qcow2 -b "$(image_file "$image")" "$run/$name.qcow2" "${disk}G"
   qemu_log=$logs.qemu.log
@@ -662,6 +714,7 @@ start_machine() {
     set -- -drive "if=virtio,format=raw,file=$run/$name.disk2.img"
   fi
   printf '%s\n' "$console" >"$run/$name.console-file"
+  date +%s >"$run/$name.started"
 
   setsid timeout -k 20 "$lifetime" "$qemu" \
     -name "seawall-range-$name" \
@@ -698,6 +751,60 @@ start_machine() {
 # provision script installs the helper last, so the answer also means that the packages,
 # the accounts and the plants are in place.
 
+# step_report <console> <elapsed seconds> [ready]: the seconds of each step of a start, such as
+# "boot 21 s, package-lists 5 s, plants 90 s still running", from the marks that provision.sh writes to
+# the console. The step boot is the uptime at the first mark, and lasts until now without any mark. The
+# last step without a mark after it gets the rest of the elapsed time. With ready, it lacks the words
+# "still running": the helper answers a moment before the mark done.
+step_report() {
+  { cat "$1" 2>/dev/null || true; } | LC_ALL=C awk -v elapsed="$2" -v ready="${3:-}" '
+    function add(name, seconds, more) {
+      if (seconds < 0) seconds = 0
+      total += seconds
+      line = line (line == "" ? "" : ", ") name " " seconds " s" more
+    }
+    { sub(/\r$/, "") }
+    /^seawall-range: step [a-z-]+ [0-9]+ [0-9]+$/ {
+      if (last == "") add("boot", $5 + 0, "")
+      else add(last, $4 - since, "")
+      last = $3
+      since = $4
+    }
+    END {
+      if (last == "") last = "boot"
+      if (last != "done") add(last, elapsed - total, ready == "ready" ? "" : " still running")
+      print line
+    }'
+}
+
+# slowest_step <report>: the step of a step_report that took longest, such as
+# "plants (90 seconds, still running)".
+slowest_step() {
+  printf '%s\n' "$1" | tr ',' '\n' | awk '
+    BEGIN { most = -1 }
+    $2 + 0 > most { most = $2 + 0; name = $1; more = $4 == "still" ? ", still running" : "" }
+    END { print name " (" most " seconds" more ")" }'
+}
+
+# elapsed <name>: the seconds since the machine started.
+elapsed() {
+  echo "$(($(date +%s) - $(cat "$run/$1.started")))"
+}
+
+# memory_mib <pid>: the resident memory of the process in MiB, or - when it cannot be read.
+memory_mib() {
+  kib=$(ps -o rss= -p "$1" 2>/dev/null) || kib=""
+  printf '%s\n' "$kib" | awk '$1 ~ /^[0-9]+$/ { mib = int($1 / 1024) } END { print (mib == "" ? "-" : mib) }'
+}
+
+# disk_mib <name>: the disk space of the machine's files in run/ in MiB, or - when it cannot be read.
+disk_mib() {
+  kib=$(du -ck "$run/$1".* 2>/dev/null) || kib=""
+  printf '%s\n' "$kib" | awk '
+    $2 == "total" && $1 ~ /^[0-9]+$/ { mib = int($1 / 1024) }
+    END { print (mib == "" ? "-" : mib) }'
+}
+
 # wait_ready <tables>: waits for the machines, at most SEAWALL_RANGE_TIMEOUT seconds.
 wait_ready() {
   deadline=$(($(date +%s) + wait_s))
@@ -709,7 +816,9 @@ wait_ready() {
       port=$(get "$m" ssh_port)
       console=$(cat "$run/$name.console-file")
       if grep -q 'seawall-range: provision failed' "$console" 2>/dev/null; then
-        die "$name: the provision script failed, see ${console##*/} in $dir/logs/"
+        steps=$(step_report "$console" "$(elapsed "$name")")
+        steps=${steps##*, }
+        die "$name: the provision script failed in the step ${steps%% *}, see ${console##*/} in $dir/logs/"
       fi
       pid=$(cat "$run/$name.pid" 2>/dev/null || true)
       if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
@@ -721,7 +830,9 @@ wait_ready() {
         -i "$run/read_key" -p "$port" seawall-read@127.0.0.1 inspect helper_checksum \
         </dev/null 2>/dev/null) || got=""
       if [ "$got" = "$want_sum" ]; then
+        took=$(elapsed "$name")
         echo "up.sh: $name ready"
+        echo "up.sh: $name took $took seconds: $(step_report "$console" "$took" ready)"
       else
         next="$next $m"
       fi
@@ -730,7 +841,9 @@ wait_ready() {
     [ -n "$pending" ] || break
     if [ "$(date +%s)" -ge "$deadline" ]; then
       for m in $pending; do
-        echo "up.sh: $(get "$m" name) not ready" >&2
+        name=$(get "$m" name)
+        steps=$(step_report "$(cat "$run/$name.console-file")" "$(elapsed "$name")")
+        echo "up.sh: $name not ready, the slowest step is $(slowest_step "$steps"): $steps" >&2
       done
       die "not every machine was ready within $wait_s seconds"
     fi
@@ -801,9 +914,11 @@ awk -v run="$run" -v started="$started" '
   END { flush() }
 ' "$here/scope.toml" >"$run/scope.toml"
 
-printf '%-16s %-6s %s\n' MACHINE PORT STATE
+printf '%-16s %-6s %-6s %-11s %s\n' MACHINE PORT STATE MEMORY_MIB DISK_MIB
 for m in $machines; do
-  printf '%-16s %-6s %s\n' "$(get "$m" name)" "$(get "$m" ssh_port)" ready
+  name=$(get "$m" name)
+  printf '%-16s %-6s %-6s %-11s %s\n' "$name" "$(get "$m" ssh_port)" ready \
+    "$(memory_mib "$(cat "$run/$name.pid")")" "$(disk_mib "$name")"
 done
 echo "up.sh: the scope file of this run is $run/scope.toml, and its keys are in $run/"
 echo "up.sh: the admin channel of each machine is the socket $run/<machine>.qga"

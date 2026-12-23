@@ -22,6 +22,10 @@
 # address in their scope file, so that the health check tcp_connect reaches port 8080. Two machines cannot share an address, because
 # both forward port 8080.
 #
+# An [image.<name>] table can have the key codename, the release name that apt uses, such as trixie. With it,
+# up.sh gets the package lists of the image's apt_snapshot once and puts them on the seed of each machine of
+# the image. Without it, each machine gets them from the snapshot archive.
+#
 # distribution is the value of os_release on the machine. seawall-library plants
 # (crates/library-tool) reads it to pick the machine's plants of range/plants.toml.
 
@@ -39,6 +43,7 @@ planted_package = "libde265-0"
 planted_version = "1.0.15-1+deb13u2"
 fixed_version = "1.1.3-0+deb13u1"
 apt_snapshot = "20261216T000000Z"
+codename = "trixie"
 
 # Ubuntu 24.04 LTS (noble), release build 20261213. The SHA-256 is the one of the build's
 # published SHA256SUMS, checked against the downloaded file.
@@ -49,6 +54,7 @@ planted_package = "libde265-0"
 planted_version = "1.0.15-1build3"
 fixed_version = "1.0.15-1ubuntu0.2"
 apt_snapshot = "20261216T000000Z"
+codename = "noble"
 
 [[machine]]
 name = "debian-planted"

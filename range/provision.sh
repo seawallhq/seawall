@@ -13,10 +13,14 @@
 #                   for the planted listener. On Ubuntu, they also have the suite noble-updates
 #                   of the snapshot: the image has libraries from it, and some plant packages
 #                   install only with a package of the same version.
-#   default         /etc/apt stays as the image has it. Each apt call of this script reads the
-#                   snapshot list and keeps its package lists and cache in folders of its own
-#                   under /var/lib/seawall-range/apt/, so the image's running apt timers share
-#                   only the dpkg lock with it.
+#   default         /etc/apt stays as the image has it. The apt calls of this script keep their
+#                   package lists and cache in folders of their own under
+#                   /var/lib/seawall-range/apt/, so the image's running apt timers share only the
+#                   dpkg lock with it.
+# On every role, apt reads the source list of /var/lib/seawall-range/apt/ during the script. It takes the
+# signed package lists of the snapshot from the seed, and the packages that they name from the
+# distribution's normal archive. What either lacks comes from the snapshot archive. When one of them gives
+# a wrong file, the script goes on with the snapshot archive alone.
 # Then it runs plants.sh, the output of seawall-library plants for the machine. A default
 # machine's script runs no action.
 #
@@ -29,6 +33,11 @@
 # The script stops at the first error. Then it writes "seawall-range: provision failed" to the
 # serial console, where up.sh looks for it. It installs the helper as its last command, so a
 # helper_checksum read that works means that every step before it is done.
+#
+# At the start of each step, it writes "seawall-range: step <name> <epoch seconds> <uptime seconds>"
+# to the serial console, from which up.sh says how long each step took. The steps are package-lists,
+# packages, kernel (only with SEAWALL_BOOT_KERNEL), accounts, plant-packages,
+# plants, helper and done.
 set -eu
 
 stage=/var/lib/seawall-range
@@ -42,6 +51,16 @@ on_exit() {
 }
 trap on_exit EXIT
 
+# step <name>: marks the start of a step on the serial console. The line feed before it ends a line that
+# the kernel or a service left open. A mark that cannot be written is lost, and the script goes on.
+step() {
+  uptime=0
+  {
+    read -r uptime _ </proc/uptime
+    printf '\nseawall-range: step %s %s %s\n' "$1" "$(date +%s)" "${uptime%%.*}" >/dev/ttyS0
+  } 2>/dev/null || true
+}
+
 # provision.env sets SEAWALL_ROLE (default, clean or planted), SEAWALL_BOOT_KERNEL (a kernel
 # release or empty), SEAWALL_APT_SNAPSHOT, SEAWALL_READ_KEY and SEAWALL_WRITE_KEY. up.sh checks
 # every value before it writes the file.
@@ -49,19 +68,10 @@ trap on_exit EXIT
 . "$stage/provision.env"
 
 export DEBIAN_FRONTEND=noninteractive
+# The settings of every apt call of this script and of plants.sh, from write_apt_conf.
+export APT_CONFIG="$stage/apt/apt.conf"
 case "$SEAWALL_ROLE" in
-  clean | planted)
-    apt_get() {
-      apt-get -y -q -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false "$@"
-    }
-    ;;
-  default)
-    apt_get() {
-      apt-get -y -q -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false \
-        -o Dir::Etc::SourceList="$stage/snapshot.list" -o Dir::Etc::SourceParts=/nonexistent \
-        -o Dir::State::Lists="$stage/apt/lists" -o Dir::Cache="$stage/apt/cache" "$@"
-    }
-    ;;
+  clean | planted | default) ;;
   *)
     echo "provision.sh: unknown role $SEAWALL_ROLE" >&2
     exit 1
@@ -70,6 +80,143 @@ esac
 
 # shellcheck source=/dev/null
 . /etc/os-release
+
+# write_apt_conf: the apt settings of the role. The source list is a file of this script, so that /etc/apt
+# never names an archive that changes, and a default machine keeps the image's own lists and cache.
+write_apt_conf() {
+  mkdir -p "$stage/apt"
+  {
+    printf 'Dir::Etc::SourceList "%s";\n' "$stage/apt/sources.list"
+    printf 'Dir::Etc::SourceParts "/nonexistent";\n'
+    if [ "$SEAWALL_ROLE" = default ]; then
+      mkdir -p "$stage/apt/lists/partial" "$stage/apt/cache/archives/partial"
+      printf 'Dir::State::Lists "%s";\n' "$stage/apt/lists"
+      printf 'Dir::Cache "%s";\n' "$stage/apt/cache"
+    fi
+  } >"$stage/apt/apt.conf"
+}
+
+# source_lines <URL of the archive> <URL of the security archive>: the lines of a source list.
+source_lines() {
+  components=main
+  [ "$ID" != ubuntu ] || components="main universe"
+  printf 'deb %s %s %s\n' "$1" "$VERSION_CODENAME" "$components"
+  printf 'deb %s %s-security %s\n' "$2" "$VERSION_CODENAME" "$components"
+  if [ "$ID" = ubuntu ] && [ "$SEAWALL_ROLE" != default ]; then
+    printf 'deb %s %s-updates %s\n' "$1" "$VERSION_CODENAME" "$components"
+  fi
+}
+
+# write_sources <seed|live|snapshot>: where apt reads from. All three give the packages of the snapshot.
+#   seed      for an update: the lists on the seed first, then the snapshot archive
+#   live      for the packages after that update: the distribution's normal archive first, which is fast,
+#             then the snapshot archive. The lists on the machine give the version and the hash of each
+#             package, so the normal archive can give only a package of the snapshot. Never run an update
+#             with it: the normal archive has newer lists.
+#   snapshot  the snapshot archive alone, when one of the others gave a wrong file
+write_sources() {
+  sources=$1
+  ts=$SEAWALL_APT_SNAPSHOT
+  case "$ID" in
+    debian)
+      archive=http://snapshot.debian.org/archive/debian/$ts/
+      security=http://snapshot.debian.org/archive/debian-security/$ts/
+      live=http://deb.debian.org/debian/
+      live_security=http://security.debian.org/debian-security/
+      seed_security=security
+      ;;
+    ubuntu)
+      archive=http://snapshot.ubuntu.com/ubuntu/$ts/
+      security=$archive
+      live=http://archive.ubuntu.com/ubuntu/
+      live_security=$live
+      seed_security=main
+      ;;
+    *)
+      echo "provision.sh: unknown distribution $ID" >&2
+      exit 1
+      ;;
+  esac
+  case "$sources" in
+    seed)
+      live=file:$seed/lists/main/
+      live_security=file:$seed/lists/$seed_security/
+      ;;
+    live) ;;
+    snapshot)
+      source_lines "$archive" "$security" >"$stage/apt/sources.list"
+      return 0
+      ;;
+  esac
+  # A mirror list has one archive on each line. The priority sets the order.
+  printf '%s\tpriority:1\n%s\tpriority:2\n' "$live" "$archive" >"$stage/apt/main.mirrors"
+  printf '%s\tpriority:1\n%s\tpriority:2\n' "$live_security" "$security" >"$stage/apt/security.mirrors"
+  source_lines "mirror+file:$stage/apt/main.mirrors" "mirror+file:$stage/apt/security.mirrors" \
+    >"$stage/apt/sources.list"
+}
+
+# apt_get <argument>...: apt-get with the options of every call. An update fails when one source gives no
+# InRelease, which is only a warning without the error mode. It skips the lists that nothing here reads:
+# the translations, those of command-not-found and the software catalogue.
+apt_get() {
+  if [ "$1" = update ]; then
+    set -- -o APT::Update::Error-Mode=any -o Acquire::Languages=none \
+      -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false \
+      -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false "$@"
+  fi
+  apt-get -y -q -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false "$@"
+}
+
+# use_snapshot <attempts>: the snapshot archive alone from now on, with its lists. The update gets that many
+# attempts, 10 seconds apart, because a short network error fails it.
+use_snapshot() {
+  echo "provision.sh: an apt call failed, now with the snapshot archive alone" >&2
+  write_sources snapshot
+  attempt=1
+  until apt_get update; do
+    [ "$attempt" -lt "$1" ] || return 1
+    attempt=$((attempt + 1))
+    sleep 10
+  done
+}
+
+# fetch_or_snapshot <apt-get argument>...: runs the call. When it fails, it runs it once more with the
+# snapshot archive alone. For an update, use_snapshot is that second run.
+fetch_or_snapshot() {
+  apt_get "$@" && return 0
+  use_snapshot 3 || return 1
+  [ "$1" = update ] || apt_get "$@"
+}
+
+# prefetch <package>...: downloads the packages for plants.sh and never fails. After a failed download,
+# plants.sh gets each package from the snapshot archive. When that archive gives no lists, the sources of
+# before come back. Their lists are still there, because apt removes other lists only after a good update.
+prefetch() {
+  apt_get --no-install-recommends --download-only install "$@" && return 0
+  [ "$sources" = snapshot ] || use_snapshot 1 || {
+    echo "provision.sh: the snapshot archive gives no lists, back to both archives" >&2
+    write_sources live
+  }
+}
+
+# plant_packages <plant script>: the <name>=<version> of each package that the script installs, one a line.
+plant_packages() {
+  sed -n "s/^DEBIAN_FRONTEND=noninteractive apt-get .* install '\([^']*\)'\$/\1/p" "$1"
+}
+
+# The seed, read-only, from up.sh. After a reboot its device can come up after this script starts. apt reads
+# the lists on it as the user _apt.
+seed=$stage/seed
+mount_seed() {
+  i=0
+  until [ -e /dev/disk/by-label/CIDATA ]; do
+    i=$((i + 1))
+    [ "$i" -le 60 ] || { echo "provision.sh: no disk with the label CIDATA" >&2; exit 1; }
+    sleep 1
+  done
+  mkdir -p "$seed"
+  mount -o ro,umask=022 /dev/disk/by-label/CIDATA "$seed"
+}
 
 if [ -e "$stage/rebooting" ]; then
   # The second run, after the reboot into SEAWALL_BOOT_KERNEL.
@@ -80,56 +227,37 @@ if [ -e "$stage/rebooting" ]; then
   fi
   systemctl disable seawall-range-provision.service
   rm -f "$stage/rebooting"
+  mount_seed
 else
-  # The apt sources: the dated snapshot of range/machines.toml, so that the planted and the
-  # fixed package versions stay installable. Ubuntu also needs universe, where qemu-guest-agent
-  # is; Debian has it in main.
-  ts=$SEAWALL_APT_SNAPSHOT
-  case "$ID" in
-    debian)
-      archive="http://snapshot.debian.org/archive/debian/$ts/"
-      security="http://snapshot.debian.org/archive/debian-security/$ts/"
-      components=main
-      ;;
-    ubuntu)
-      archive="http://snapshot.ubuntu.com/ubuntu/$ts/"
-      security=$archive
-      components="main universe"
-      ;;
-    *)
-      echo "provision.sh: unknown distribution $ID" >&2
-      exit 1
-      ;;
-  esac
-  if [ "$SEAWALL_ROLE" = default ]; then
-    list=$stage/snapshot.list
-    mkdir -p "$stage/apt/lists/partial" "$stage/apt/cache/archives/partial"
-  else
-    list=/etc/apt/sources.list.d/seawall-range-snapshot.list
+  step package-lists
+  mount_seed
+  # The apt sources: the dated snapshot of range/machines.toml, so that the planted and the fixed package
+  # versions stay installable. Ubuntu also needs universe, where qemu-guest-agent is; Debian has it in main.
+  write_apt_conf
+  if [ "$SEAWALL_ROLE" != default ]; then
     rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
+    write_sources snapshot
+    cp "$stage/apt/sources.list" /etc/apt/sources.list.d/seawall-range-snapshot.list
   fi
-  printf 'deb %s %s %s
-deb %s %s-security %s
-' \
-    "$archive" "$VERSION_CODENAME" "$components" "$security" "$VERSION_CODENAME" "$components" \
-    >"$list"
-  if [ "$ID" = ubuntu ] && [ "$SEAWALL_ROLE" != default ]; then
-    printf 'deb %s %s-updates %s\n' "$archive" "$VERSION_CODENAME" "$components" >>"$list"
-  fi
-  apt_get update
+  write_sources seed
+  fetch_or_snapshot update
+  # After a fallback, apt has the lists of the snapshot sources, so those stay.
+  [ "$sources" = snapshot ] || write_sources live
 
+  step packages
   # helper/install.md step 1: the packages. qemu-guest-agent answers on the admin channel that
   # range/up.sh gives the machine, and python3 serves the planted listener.
   packages="openssh-server iproute2 nftables sudo qemu-guest-agent"
   [ "$SEAWALL_ROLE" = default ] || packages="$packages python3"
   # shellcheck disable=SC2086
-  apt_get install $packages
+  fetch_or_snapshot install $packages
   # The package's udev rule can have started the agent already; a start of a running unit does
   # nothing.
   systemctl start qemu-guest-agent
 
   if [ -n "$SEAWALL_BOOT_KERNEL" ]; then
-    apt_get install "linux-image-$SEAWALL_BOOT_KERNEL"
+    step kernel
+    fetch_or_snapshot install "linux-image-$SEAWALL_BOOT_KERNEL"
     update-grub
     # The ids of GRUB's menu entries, as /etc/grub.d/10_linux writes them: the submenu
     # gnulinux-advanced-<device id> and its entry gnulinux-<release>-advanced-<device id>.
@@ -164,6 +292,7 @@ EOF
   fi
 fi
 
+step accounts
 # Step 2: the two accounts.
 for account in seawall-read seawall-write; do
   useradd --system --user-group --create-home --home-dir "/var/lib/$account" --shell /bin/sh --password '*' "$account"
@@ -185,17 +314,15 @@ install_key() {
 install_key seawall-read "$SEAWALL_READ_KEY"
 install_key seawall-write "$SEAWALL_WRITE_KEY"
 
-# The seed, read-only, from up.sh. After a reboot its device can come up after this unit starts.
-seed=$stage/seed
-i=0
-until [ -e /dev/disk/by-label/CIDATA ]; do
-  i=$((i + 1))
-  [ "$i" -le 60 ] || { echo "provision.sh: no disk with the label CIDATA" >&2; exit 1; }
-  sleep 1
-done
-mkdir -p "$seed"
-mount -o ro /dev/disk/by-label/CIDATA "$seed"
+step plant-packages
+# One download of every package that the plants install. When it fails, plants.sh downloads each package.
+packages=$(plant_packages "$seed/plants.sh")
+if [ -n "$packages" ]; then
+  # shellcheck disable=SC2086
+  prefetch $packages
+fi
 
+step plants
 # The plants of the machine's role, from range/plants.toml.
 sh "$seed/plants.sh"
 
@@ -215,6 +342,7 @@ Version: 1.0
 Description: Seawall range fixture: a package that dpkg left half-installed' >>/var/lib/dpkg/status
 fi
 
+step helper
 # Step 6: the approvers file, with the range's test approver key.
 install -d -o root -g root -m 0755 /etc/seawall-target
 install -o root -g root -m 0644 "$stage/approvers" /etc/seawall-target/approvers
@@ -233,4 +361,5 @@ systemctl enable seawall-firewall.service
 # Step 3, last: the helper binary, from the seed. Nothing writes the helper's path before.
 install -o root -g root -m 0755 "$seed/seawall-helper" /usr/local/sbin/seawall-helper
 umount "$seed"
+step "done"
 echo "seawall-range: provision done" >/dev/ttyS0 || true

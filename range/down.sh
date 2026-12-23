@@ -1,6 +1,6 @@
 #!/bin/sh
 # range/down.sh: stops the range machines that range/up.sh started and deletes the run's
-# files. The images and the logs of the last run stay. range/README.md describes the range.
+# files. The images, the package lists and the logs of the last run stay. range/README.md describes the range.
 #
 # <dir>/run/ holds two pid files for each machine: <name>.pid, which qemu-kvm writes, and
 # <name>.launcher.pid, which up.sh writes for the timeout(1) process that runs qemu-kvm. For

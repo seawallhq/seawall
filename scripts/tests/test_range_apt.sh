@@ -1,0 +1,215 @@
+#!/usr/bin/env bash
+# Tests where the apt calls of range/provision.sh read from. It takes the functions out of the script and runs
+# them with sh and a stub apt-get, so it installs nothing. The cases are the settings and the source lists of
+# each role and phase, the one fallback to the snapshot archive, and the packages read from the plant scripts.
+# shellcheck disable=SC2016
+set -uo pipefail
+
+# Inside the pre-push hook, the GIT_* variables point at the real repository.
+while IFS= read -r var; do
+  unset "$var"
+done < <(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p')
+
+root="$(cd "$(dirname "$0")/../.." && pwd)" || exit 1
+work="$(mktemp -d "${TMPDIR:-/tmp}/range-apt.XXXXXX")" || exit 1
+trap 'rm -rf "$work"' EXIT
+
+failures=0
+fail() {
+  echo "test_range_apt: FAIL $1"
+  failures=$((failures + 1))
+}
+
+echo 'set -eu' >"$work/functions.sh"
+# take <function>...: the functions of range/provision.sh, in functions.sh.
+take() {
+  local name
+  for name in "$@"; do
+    sed -n "/^$name() {\$/,/^}\$/p" "$root/range/provision.sh" >"$work/one.sh"
+    if [ "$(tail -n 1 "$work/one.sh")" != '}' ]; then
+      echo "test_range_apt: FAIL range/provision.sh has no function $name"
+      exit 1
+    fi
+    cat "$work/one.sh" >>"$work/functions.sh"
+  done
+}
+take write_apt_conf source_lines write_sources apt_get use_snapshot fetch_or_snapshot prefetch plant_packages
+
+# The stub logs its arguments, and the URI scheme of the source list that it reads. It fails the calls whose
+# numbers are in STUB_FAIL. The stub sleep logs its time.
+mkdir "$work/bin"
+cat >"$work/bin/apt-get" <<'EOF'
+#!/bin/sh
+printf '%s | %s\n' "$*" "$(sed -n 's/^deb \([a-z+]*\):.*/\1/p' "$STAGE/apt/sources.list" | head -n 1)" >>"$STAGE/calls"
+n=$(wc -l <"$STAGE/calls" | tr -d ' ')
+case " ${STUB_FAIL:-} " in *" $n "*) exit 100 ;; esac
+EOF
+printf '#!/bin/sh\necho "$*" >>"$STAGE/sleeps"\n' >"$work/bin/sleep"
+chmod +x "$work/bin/apt-get" "$work/bin/sleep"
+
+# machine <id> <codename> <role>: a new machine for run.
+machine() {
+  id=$1 codename=$2 role=$3
+  export STAGE="$work/$id-$role"
+  rm -rf "$STAGE"
+  mkdir "$STAGE"
+}
+# run <shell text>: runs it with the functions as provision.sh does. The output is in out, the exit code in rc.
+run() {
+  rc=0
+  PATH="$work/bin:$PATH" ID="$id" VERSION_CODENAME="$codename" SEAWALL_ROLE="$role" \
+    SEAWALL_APT_SNAPSHOT=20260102T030405Z stage="$STAGE" seed="$STAGE/seed" \
+    sh -c '. "$1"; eval "$2"' sh "$work/functions.sh" "$1" >"$work/out" 2>&1 || rc=$?
+}
+# has <name> <file> <line>, and lacks <name> <file> <text>
+has() { grep -qxF -- "$3" "$2" || fail "$1: no line '$3' in ${2##*/}"; }
+lacks() { ! grep -qF -- "$3" "$2" || fail "$1: '$3' is in ${2##*/}"; }
+# same <name> <got> <want>
+same() { [ "$2" = "$3" ] || fail "$1: got '$2', not '$3'"; }
+
+tab=$'\t'
+for case in "debian trixie default" "debian trixie clean" "debian trixie planted" \
+  "ubuntu noble default" "ubuntu noble clean" "ubuntu noble planted"; do
+  read -r c_id c_codename c_role <<<"$case"
+  machine "$c_id" "$c_codename" "$c_role"
+  apt="$STAGE/apt"
+
+  run 'write_apt_conf'
+  same "$case: write_apt_conf" "$rc" 0
+  has "$case" "$apt/apt.conf" "Dir::Etc::SourceList \"$apt/sources.list\";"
+  has "$case" "$apt/apt.conf" 'Dir::Etc::SourceParts "/nonexistent";'
+  if [ "$role" = default ]; then
+    has "$case" "$apt/apt.conf" "Dir::State::Lists \"$apt/lists\";"
+    has "$case" "$apt/apt.conf" "Dir::Cache \"$apt/cache\";"
+    [ -d "$apt/lists/partial" ] && [ -d "$apt/cache/archives/partial" ] || fail "$case: no folders of its own"
+  else
+    lacks "$case" "$apt/apt.conf" Dir::State
+    lacks "$case" "$apt/apt.conf" Dir::Cache
+  fi
+
+  if [ "$id" = debian ]; then
+    dated="http://snapshot.debian.org/archive/debian/20260102T030405Z/"
+    dated_security="http://snapshot.debian.org/archive/debian-security/20260102T030405Z/"
+    live="http://deb.debian.org/debian/" live_security="http://security.debian.org/debian-security/"
+    seed_security=security components=main
+  else
+    dated="http://snapshot.ubuntu.com/ubuntu/20260102T030405Z/" dated_security=$dated
+    live="http://archive.ubuntu.com/ubuntu/" live_security=$live
+    seed_security=main components="main universe"
+  fi
+
+  run 'write_sources seed'
+  same "$case: write_sources seed" "$rc" 0
+  same "$case, seed: main" "$(cat "$apt/main.mirrors")" \
+    "file:$STAGE/seed/lists/main/${tab}priority:1"$'\n'"$dated${tab}priority:2"
+  same "$case, seed: security" "$(cat "$apt/security.mirrors")" \
+    "file:$STAGE/seed/lists/$seed_security/${tab}priority:1"$'\n'"$dated_security${tab}priority:2"
+  cp "$apt/sources.list" "$work/seed.list"
+  has "$case" "$apt/sources.list" "deb mirror+file:$apt/main.mirrors $codename $components"
+  has "$case" "$apt/sources.list" "deb mirror+file:$apt/security.mirrors $codename-security $components"
+
+  run 'write_sources live'
+  same "$case: write_sources live" "$rc" 0
+  same "$case, live: main" "$(cat "$apt/main.mirrors")" \
+    "$live${tab}priority:1"$'\n'"$dated${tab}priority:2"
+  same "$case, live: security" "$(cat "$apt/security.mirrors")" \
+    "$live_security${tab}priority:1"$'\n'"$dated_security${tab}priority:2"
+  # apt names a list after its source, so another source list would lose the lists of the update.
+  cmp -s "$apt/sources.list" "$work/seed.list" || fail "$case: live changes the source list of seed"
+
+  run 'write_sources snapshot'
+  same "$case: write_sources snapshot" "$rc" 0
+  has "$case" "$apt/sources.list" "deb $dated $codename $components"
+  has "$case" "$apt/sources.list" "deb $dated_security $codename-security $components"
+  lacks "$case" "$apt/sources.list" mirror+file
+  suites=2
+  [ "$id:$role" = ubuntu:default ] || [ "$id" = debian ] || suites=3
+  same "$case: the suites" "$(wc -l <"$apt/sources.list" | tr -d ' ')" "$suites"
+  if [ "$suites" = 3 ]; then
+    has "$case" "$apt/sources.list" "deb $dated $codename-updates $components"
+  fi
+done
+
+machine fedora x clean
+run 'write_apt_conf; write_sources seed'
+same "an unknown distribution" "$rc" 1
+
+# The calls. every_update: each update has the options, and no update reads a normal archive.
+common='-y -q -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false'
+update="$common -o APT::Update::Error-Mode=any -o Acquire::Languages=none -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false update"
+# calls <name> <exit code> <STUB_FAIL> <shell text> <want calls>
+calls() {
+  machine ubuntu noble planted
+  export STUB_FAIL=$3
+  run "write_apt_conf; write_sources seed; $4"
+  same "$1: exit code" "$rc" "$2"
+  same "$1: calls" "$(cat "$STAGE/calls")" "$5"
+}
+calls "an update that passes" 0 "" 'fetch_or_snapshot update; echo "$sources"' "$update | mirror+file"
+same "an update that passes: sources" "$(tail -n 1 "$work/out")" seed
+calls "an update that fails once" 0 "1" 'fetch_or_snapshot update; echo "$sources"' \
+  "$update | mirror+file"$'\n'"$update | http"
+same "an update that fails once: sources" "$(tail -n 1 "$work/out")" snapshot
+[ ! -e "$STAGE/sleeps" ] || fail "an update that fails once: it waits"
+again="$update | http"
+calls "an update that fails three times" 0 "1 2 3" 'fetch_or_snapshot update; echo "$sources"' \
+  "$update | mirror+file"$'\n'"$again"$'\n'"$again"$'\n'"$again"
+same "an update that fails three times: sources" "$(tail -n 1 "$work/out")" snapshot
+same "an update that fails three times: waits" "$(cat "$STAGE/sleeps")" $'10\n10'
+calls "an update that always fails" 1 "1 2 3 4" 'fetch_or_snapshot update; echo unreached' \
+  "$update | mirror+file"$'\n'"$again"$'\n'"$again"$'\n'"$again"
+lacks "an update that always fails" "$work/out" unreached
+calls "an install that passes" 0 "" 'write_sources live; fetch_or_snapshot install a b' \
+  "$common install a b | mirror+file"
+calls "an install that fails once" 0 "1" 'write_sources live; fetch_or_snapshot install a b' \
+  "$common install a b | mirror+file"$'\n'"$update | http"$'\n'"$common install a b | http"
+calls "an install that fails twice" 100 "1 3" 'write_sources live; fetch_or_snapshot install a b; echo unreached' \
+  "$common install a b | mirror+file"$'\n'"$update | http"$'\n'"$common install a b | http"
+lacks "an install that fails twice" "$work/out" unreached
+calls "a fallback whose update fails" 1 "1 2 3 4" 'write_sources live; fetch_or_snapshot install a b; echo unreached' \
+  "$common install a b | mirror+file"$'\n'"$again"$'\n'"$again"$'\n'"$again"
+lacks "a fallback whose update fails" "$work/out" unreached
+
+# The one download of the plant packages never ends the script.
+download="$common --no-install-recommends --download-only install a b"
+calls "a prefetch that passes" 0 "" 'write_sources live; prefetch a b; echo "$sources"' "$download | mirror+file"
+same "a prefetch that passes: sources" "$(tail -n 1 "$work/out")" live
+calls "a prefetch that fails" 0 "1" 'write_sources live; prefetch a b; echo "$sources"' \
+  "$download | mirror+file"$'\n'"$again"
+same "a prefetch that fails: sources" "$(tail -n 1 "$work/out")" snapshot
+calls "a prefetch whose update fails" 0 "1 2" 'write_sources live; prefetch a b; echo "$sources"' \
+  "$download | mirror+file"$'\n'"$again"
+same "a prefetch whose update fails: sources" "$(tail -n 1 "$work/out")" live
+has "a prefetch whose update fails" "$STAGE/apt/main.mirrors" "http://archive.ubuntu.com/ubuntu/${tab}priority:1"
+has "a prefetch whose update fails" "$STAGE/apt/sources.list" \
+  "deb mirror+file:$STAGE/apt/main.mirrors noble main universe"
+calls "a prefetch from the snapshot alone that fails" 0 "1" 'write_sources snapshot; prefetch a b; echo "$sources"' \
+  "$download | http"
+same "a prefetch from the snapshot alone that fails: sources" "$(tail -n 1 "$work/out")" snapshot
+
+# Every apt call of the script goes through these functions, and live comes only after the update.
+same "the calls of apt-get" "$(grep -cE '^ *apt-get ' "$root/range/provision.sh")" 1
+same "the calls of prefetch" "$(grep -cE '^ *prefetch \$packages$' "$root/range/provision.sh")" 1
+same "the updates" "$(grep -nE '^ *(fetch_or_snapshot|until apt_get) update(; do)?$|^ *\[ "\$sources" = snapshot \] \|\| write_sources live$|^ *write_sources (seed|live)$' \
+  "$root/range/provision.sh" | sed 's/^[0-9]*: *//' | tr '\n' ';')" \
+  'until apt_get update; do;write_sources live;write_sources seed;fetch_or_snapshot update;[ "$sources" = snapshot ] || write_sources live;'
+
+# The packages of each plant script that seawall-library writes.
+machine debian trixie planted
+scripts=0
+for script in "$root"/crates/library-tool/tests/expected/*.sh; do
+  scripts=$((scripts + 1))
+  export SCRIPT=$script
+  run 'plant_packages "$SCRIPT"'
+  same "${script##*/}: exit code" "$rc" 0
+  same "${script##*/}: packages" "$(wc -l <"$work/out" | tr -d ' ')" "$(grep -c 'apt-get .* install ' "$script")"
+  ! grep -Eqv "^[a-z0-9][a-z0-9.+-]*=[A-Za-z0-9.+:~-]+$" "$work/out" || fail "${script##*/}: not <name>=<version>"
+  case "$script" in
+    *-default.sh) [ ! -s "$work/out" ] || fail "${script##*/}: a default machine installs a plant" ;;
+    *-planted*.sh) [ -s "$work/out" ] || fail "${script##*/}: no package" ;;
+  esac
+done
+[ "$scripts" -ge 12 ] || fail "$scripts plant scripts, not 12 or more"
+
+[ "$failures" -eq 0 ] || exit 1
+echo "test_range_apt: PASS"
