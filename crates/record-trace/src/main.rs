@@ -183,8 +183,10 @@ fn trace_line(step: &Step) -> String {
 }
 
 /// Converts the lines of a record, in write order. A line with a `corr` belongs to that plan;
-/// a line with none, such as a gate line of `fix_plan`, and a line of a run (action `check` or
-/// `retest`, whose `corr` is the run's id), belong to no plan and are counted and skipped.
+/// a line with none, such as a gate line of `fix_plan`, a line of a run (action `check` or
+/// `retest`, whose `corr` is the run's id) and a line of an import of security data (action
+/// `import`, whose `corr` is the id of a run or of the import), belong to no plan and are counted
+/// and skipped.
 fn convert(lines: &[Value]) -> Result<Converted, String> {
     let mut plans: Vec<PlanTrace> = Vec::new();
     let mut logs: Vec<Vec<Value>> = Vec::new();
@@ -199,8 +201,10 @@ fn convert(lines: &[Value]) -> Result<Converted, String> {
             no_plan += 1;
             continue;
         };
-        // The `run`, `read`, gate, `check` and refusal lines of a run.
-        if matches!(text(line, "action").map_err(at)?, Some("check" | "retest")) {
+        // The `run`, `read`, gate, `check` and refusal lines of a run, and the `data_import` and
+        // refusal lines of an import.
+        let action = text(line, "action").map_err(at)?;
+        if matches!(action, Some("check" | "retest" | "import")) {
             no_plan += 1;
             continue;
         }
@@ -990,6 +994,17 @@ mod tests {
             actions(&p.record),
             ["PlanLine", "WriteIntent", "WriteApproval", "OutcomeApply"]
         );
+    }
+
+    #[test]
+    fn the_lines_of_an_import_belong_to_no_plan() {
+        let run = Some("r0123456789abcdef");
+        let mut lines = applied_plan("p0k");
+        lines.insert(1, line(run, "data_import", "import", None));
+        lines.insert(3, line(run, "refusal", "import", None));
+        let c = convert(&lines).unwrap();
+        assert_eq!(c.no_plan, 2);
+        assert_eq!(c.plans, convert(&applied_plan("p0k")).unwrap().plans);
     }
 
     #[test]

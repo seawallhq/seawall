@@ -1,6 +1,6 @@
 # Threat model
 
-This page is for the operator who installs Seawall. It says what the tool protects, from whom, where its trust boundaries are, and which limits it has. Two design sections are the source: [Threat model](designs/seawall.md#threat-model) of the tool, and [Threat model](designs/domain_assessment.md#threat-model) of domain assessment. This page covers only the parts that are built. When this page and a design disagree, this page is wrong.
+This page is for the operator who installs Seawall. It says what the tool protects, from whom, where its trust boundaries are, and which limits it has. Three design sections are the source: [Threat model](designs/seawall.md#threat-model) of the tool, [Threat model](designs/domain_assessment.md#threat-model) of domain assessment, and [Threat model](designs/check_library_advisories.md#threat-model) of the security data. This page covers only the parts that are built. When this page and a design disagree, this page is wrong.
 
 ## What the tool protects, and from whom
 
@@ -12,7 +12,7 @@ It does not protect a target from attackers who already have other access to it.
 
 ## If a part is compromised
 
-The table restates both designs.
+The table restates the three designs.
 
 | If this is compromised | The attacker can | The attacker cannot |
 | --- | --- | --- |
@@ -21,6 +21,7 @@ The table restates both designs.
 | The executor service | Apply a plan that an approver signed, once, before its `not-after` time. Confirm or reverse an applied plan | Apply an unsigned or altered plan, replay a signed one, or use it on another target. Run arbitrary commands on a target |
 | The lookup service `seawall-lookupd` | Return false DNS answers. Send DNS queries and other traffic to public addresses | Read a key or the record, or write a record line. Send traffic to a private address itself: the systemd unit denies the reserved address blocks. Ask a daemon with a socket under `/run` to do it, such as systemd-resolved: the unit hides `/run`. "The lookup socket" below gives the limit |
 | The whole machine | All of the above. When an approver signs on this machine with a key file, steal the file and its passphrase, then sign any plan. When an approver signs here with a hardware key, show one plan's card and pass another block to the key. Each touch then signs a plan of the attacker's choice | Sign a plan when approvers read and sign its block off the machine. Steal a hardware key. Run arbitrary commands on a target, unless the helper has a flaw |
+| A security feed, the connection to it, or the user that runs `seawall-fetch` | Give the gateway false or old security data. When older data replaces newer data in use, the record line says so, unless the data has a false time. No check uses that data yet | Change a target. Make the gateway read a file outside the folder of the data, or more than 64 MiB for a release. Put data into use that the record does not name |
 | An approver's key, with its passphrase | Sign any plan for every target where the key is enrolled, until a person removes its line there | Reach a target without the gateway's and the executor's keys. Apply a step outside the helper's step types |
 | An area file of the check library in a merged pull request | Name a step that approvers then sign. Turn a finding into a false clean through a wrong comparison | Reach a target without the helper's rules and an approver's signature |
 | The helper has a flaw | Possibly run commands as root on that target | |
@@ -41,6 +42,7 @@ From the operator to the target, each boundary limits what the part behind it ca
 *   **The helper's code.** The helper has `#![forbid(unsafe_code)]`, as has `crates/protocol`, which holds its rules. It starts no shell. It runs each program by its absolute path, with a cleared environment. Its direct dependencies are `protocol`, `sha2` and, on Linux, `rustix` for the system calls. `cargo deny` checks them with the rest of the workspace, and AGENTS.md rule 20 keeps them at their newest release. A test of the crate fails when another direct dependency appears.
 *   **The host-key pin.** The scope file pins one `ssh-ed25519` host key for each target. The gateway, and the executor before each mode, end the connection before sign-in when the key differs, so no command runs.
 *   **The helper checksum.** `helper/SHA256SUMS` holds one line for each architecture: the SHA-256 of the helper binary that the tool expects. The gateway refuses a target whose installed helper matches no line. A target on the helper of the previous release passes the reads, and the gateway makes no plan for it. `helper/SHA256SUMS.previous` lists that helper. The executor accepts only a line of `helper/SHA256SUMS` before each mode and runs no mode on any other target. Anyone can rebuild the binaries from the source and compare the bytes ([helper/install.md](../helper/install.md), "Rebuild and compare").
+*   **The security data.** `seawall-fetch` writes the data to a folder, and the gateway trusts nothing in it. The gateway follows no link out of the folder. It reads at most 64 MiB for a release, compares the checksum of each file and checks its form. Data that fails is refused with a record line, and the data in use stays.
 *   **The record chain and the anchor.** Each record line holds the fingerprint of the line before. `seawall evidence anchor <file>` writes the latest fingerprint to a file that the operator keeps off the machine. [docs/evidence-schema.md](evidence-schema.md) gives the format.
 
 ## Which part holds which key

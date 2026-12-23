@@ -92,19 +92,29 @@ Version 2 adds no key to a line. Its new fields live in `outputs`, and lines of 
 
 | Kind | Fields in `outputs` |
 | --- | --- |
-| `run` | `phase` (`started`, `complete` or `stopped`), `targets`, `profiles`, and `hosts` on the `started` line only |
+| `run` | `phase` (`started`, `complete` or `stopped`), `targets`, `profiles`, `hosts` on the `started` line only, and `advisories` on the `complete` or `stopped` line only |
 | `read` | `fact`, `argument`, `status`, and `value` when it is at most 16 KiB, or else `value_head` (its first 16 KiB), `bytes` and `sha256` |
 | `check` | `profile` (the target's profile, or `requirement` for a check outside it that a check of the profile requires), `reads` (the `seq` of each read line used), `results` (at most 200 items, or 500 for packages, then `result_count`), `reason`, `exceptions` (the `seq` of each exception line that covered items when the line was written) and `uncovered_items` (the item keys that no exception covered then) |
 | `exception` | `outputs` is empty. The request is in `inputs`: `check`, `items` (a list of item keys, or `["*"]` for every item), `reason` (1 to 600 characters), `expires` (a date, `YYYY-MM-DD`) and `by` (the approver's user name) for `add`, or `exception` (the `seq` of the line it removes), `reason` and `by` for `remove` |
-| `data_import` | `url`, `sha256`, `fetch_time`, `feed_time` (or `null`), `data_time`, `entries`, `form_version` |
+| `data_import` | `url`, `sha256`, `fetch_time`, `feed_time` (or `null`), `data_time`, `entries`, `form_version`, and `older_than` only when the data replaced newer data |
 | `approval` | `key_id`, `key_fingerprint`, `block_sha256`, `signature`, `watch_hours` |
 | plan lines | `block`, the plan block that the approver signs |
 | gate lines | `expected`, `helper_arch`, `helper_version`, and `approver_keys` on the passing line of `scope_check` only, as in "Gate lines" below |
 | `placed` | `files`, the paths that a step wrote |
 
-The lines of a run have `component` `gateway`, `action` `check` or `retest`, and the run's id as `corr`. The run's id is `r` and 16 lower-case hexadecimal digits. These lines are the `run`, `read`, gate and `check` lines, and the refusal `run_in_progress`. The `corr` of that refusal is the id of the run that is going. The other refusals of `check` and `retest`, such as `config_invalid` and `profile_unknown`, come before a run starts and have `corr` `null`. A `run` line has `target` `null`. `targets` lists the target names in run order. In a run of `check`, `profiles` maps each name to its profile. In a run of `retest`, the `started` line has `checks`, `skipped` and `skipped_checks` instead. `checks` maps each name to the ids of the checks that the re-test runs on it. `hosts` maps each name to `{"host","port","host_key"}`: the host and port of the scope file, and the SHA-256 fingerprint of the pinned host key. It ties the run to the machine behind the name. A `started` line of an earlier gateway can lack `hosts`. A failed read has the read's reason as `status`, `value` `null` and `detail`. A run of `retest` writes no `read` lines. The check lines of `retest` and `fix_plan` have no `profile` and no `reads`. The `corr` of a `fix_plan` line is the plan id or `null`. A `retest` with nothing to check starts no run, and its one `check` line has `corr` `null`. The `retest` lines of an earlier gateway also have `corr` `null`, and no `run` lines come with them. [agents.md](agents.md), "The check operation", gives the lines in the order a run writes them.
+The lines of a run have `component` `gateway`, `action` `check` or `retest`, and the run's id as `corr`. The run's id is `r` and 16 lower-case hexadecimal digits. These lines are the `run`, `read`, gate and `check` lines, and the refusal `run_in_progress`. The `corr` of that refusal is the id of the run that is going. The lines of the import at the start of a run also have the run's id as `corr`, with `action` `import`. The other refusals of `check` and `retest`, such as `config_invalid` and `profile_unknown`, come before a run starts and have `corr` `null`. A `run` line has `target` `null`. `targets` lists the target names in run order. In a run of `check`, `profiles` maps each name to its profile. In a run of `retest`, the `started` line has `checks`, `skipped` and `skipped_checks` instead. `checks` maps each name to the ids of the checks that the re-test runs on it. `hosts` maps each name to `{"host","port","host_key"}`: the host and port of the scope file, and the SHA-256 fingerprint of the pinned host key. It ties the run to the machine behind the name. A `started` line of an earlier gateway can lack `hosts`. `advisories` maps each release, such as `debian-13`, to the SHA-256 of the advisory data that the run used. It is `{}` without data. An end line of an earlier gateway lacks it. A failed read has the read's reason as `status`, `value` `null` and `detail`. A run of `retest` writes no `read` lines. The check lines of `retest` and `fix_plan` have no `profile` and no `reads`. The `corr` of a `fix_plan` line is the plan id or `null`. A `retest` with nothing to check starts no run, and its one `check` line has `corr` `null`. The `retest` lines of an earlier gateway also have `corr` `null`, and no `run` lines come with them. [agents.md](agents.md), "The check operation", gives the lines in the order a run writes them.
 
-An `exception` line has `component` `gateway`, `target` the target's name, a new `corr` per request, and `action` `add` or `remove`. An expired exception writes no line, because expiry is evaluated when the gateway answers. A `data_import` line has `component` `gateway`, `target` the release, such as `debian-13` or `ubuntu-24.04`, a `corr` per import request, `action` `import`, and `inputs` with `generation`, the name of the imported folder.
+An `exception` line has `component` `gateway`, `target` the target's name, a new `corr` per request, and `action` `add` or `remove`. An expired exception writes no line, because expiry is evaluated when the gateway answers. A `data_import` line has `component` `gateway`, `target` the release, such as `debian-13` or `ubuntu-24.04`, `action` `import`, and `inputs` with `generation`, the name of the imported folder. All lines of one import have the same `corr`: the run's id for an import at the start of a run, else a new id. At the start of the gateway, `inputs` also has `"op":"import"` in place of the caller and the request. The gateway writes the line only for a SHA-256 that differs from the one of the last `data_import` line of the release. At its start, it also writes the line for its own copy of the data when no line names that SHA-256.
+
+A `data_import` line with `older_than` records a step back: the gateway replaced newer data with older data. `older_than` is the `data_time` of the replaced data, and it is later than the line's own `data_time`. At the start of the gateway, the replaced data is the gateway's own copy. When there is no copy, the line has no `older_than`. A reader then finds the step back in the `data_time` of the release's last two `data_import` lines. The same data with an earlier `data_time` writes no line, because its SHA-256 did not change.
+
+A refused import writes a `refusal` line with `action` `import`. Its `target` is the release, or `null` when the whole folder is refused. `outputs` holds:
+
+*   `reason`: `advisory_parse_failed`.
+*   `cause`: `bad_current` is for a link or a folder on the way to the data that is not what it must be. `too_large` is for a file with more bytes than its limit. `checksum` is for a release file with another SHA-256 than its `meta.json` gives. `form` is for a file that is missing, unreadable or breaks another rule, such as the limit on its entries.
+*   `detail`: the error, at most 200 printable ASCII characters.
+*   `source`: `feed` for the folder of `seawall-fetch`, or `kept_copy` for the gateway's own copy.
+*   `generation`: the name of the folder, when the gateway knows it.
 
 ### Gate lines
 
@@ -155,7 +165,7 @@ A line that gives a reason has it in `outputs.reason`. Version 2 brings the reas
 | `profile_invalid` | `check`, `refusal` | `check_failed` on every check of the last valid profile, or a refusal when the target has none |
 | `profile_unknown` | `check`, `refusal` | As `profile_invalid`, when no profile file has the name. The refusal of `check` when a profile of the scope file or the request is not in the library, with `profile` in `outputs`. The refusal of one target of `scope_check` for such a profile of the scope file |
 | `run_in_progress` | `refusal` | The refusal of `check` while a run of `check` is going, and of `retest` while a re-test is going. `outputs.corr` and the line's `corr` name that run |
-| `run_id_failed` | `refusal` | The refusal of `check` or `retest` when the gateway failed to read `/dev/urandom` for the run's id |
+| `run_id_failed` | `refusal` | The refusal of `check` or `retest` when the gateway failed to read `/dev/urandom` for the run's id. The refusal of `advisories_import` when it failed to do so for the id of the import |
 | `no_advisory_data` | `check` | `check_failed`: no advisory data for the target's release |
 | `advisory_data_stale` | `check` | `check_failed`: the advisory data is older than the limit |
 | `run_stopped` | `outcome` | `not_started`: an earlier plan of the group failed, so the group stopped |
@@ -178,7 +188,7 @@ A line that gives a reason has it in `outputs.reason`. Version 2 brings the reas
 | `port_lost` | `outcome` | The health check after the step found a port that no longer listens or accepts |
 | `unit_lost` | `outcome` | The health check after the step found a unit that failed or stopped |
 | `value_differs` | `outcome` | The fact read after the step differs from the plan's value |
-| `advisory_parse_failed` | `refusal` | An advisory import was refused |
+| `advisory_parse_failed` | `refusal` | An import of advisory data was refused, for one release or for all. `outputs.cause` says why |
 | `unknown_check` | `refusal` | An exception request names a check that the library does not have |
 | `unknown_item` | `refusal` | An exception request names an item that the check does not have |
 | `exception_invalid` | `refusal` | An exception request is not valid |

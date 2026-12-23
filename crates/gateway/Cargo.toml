@@ -19,6 +19,7 @@ path = "src/main.rs"
 test-ranges = ["domain/test-ranges"]
 
 [dependencies]
+advisories = { path = "../advisories" }
 evidence = { path = "../evidence" }
 checks = { path = "../checks" }
 domain = { path = "../domain" }

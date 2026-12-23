@@ -1104,9 +1104,16 @@ impl Ctx {
             "approvers-revoked",
             "# No key is revoked in the range test.\n",
         )?;
+        // The gateway reads no security data of the machine that runs the test: this folder does
+        // not exist.
+        // A JSON string is a TOML string too.
+        let feed = serde_json::Value::from(scratch.path.join("feed").display().to_string());
         write(
             "config.toml",
-            "guard_delay_seconds = 120\nplan_expiry_seconds = 3600\n",
+            &format!(
+                "guard_delay_seconds = 120\nplan_expiry_seconds = 3600\n\n\
+                 [advisories]\nfeed_dir = {feed}\n"
+            ),
         )?;
         let group = program_output("id", &["-gn"])?;
         let user = program_output("id", &["-un"])?;
@@ -1223,8 +1230,9 @@ impl Ctx {
         pair("--read-key", self.path("read_key").into());
         pair("--operators-group", self.group.clone().into());
         pair("--approvers-group", self.group.clone().into());
+        pair("--config", self.path("config.toml").into());
+        pair("--advisories-dir", self.path("advisories").into());
         if fixes {
-            pair("--config", self.path("config.toml").into());
             pair("--executor-socket", self.path("executor.sock").into());
         }
         let service = Service::start(
