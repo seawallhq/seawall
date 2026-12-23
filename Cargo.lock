@@ -221,8 +221,10 @@ dependencies = [
 name = "checks"
 version = "0.0.0"
 dependencies = [
+ "advisories",
  "protocol",
  "serde",
+ "serde_json",
  "toml",
 ]
 

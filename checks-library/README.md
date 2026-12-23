@@ -2,6 +2,8 @@
 
 This folder holds the area files of the check library that ship with Seawall, and the provider files of domain assessment. Each area file holds the checks of one area as `[[check]]` entries, with the keys they share in `[defaults]`. A check says which facts to read on a target and which values are a finding. It names the distributions it runs on and, for a reversible check, the fix to apply. The format is in [Check format](../docs/designs/check_library.md#check-format) of the check library design and in [crates/checks/README.md](../crates/checks/README.md). The gateway builds the area files into itself.
 
+A check file that a person approves is separate from the files of this folder. It is always human-only, and the approval holds for its exact bytes. Approved files are not built yet.
+
 ## Area files
 
 *   [ssh.toml](ssh.toml): 28 checks of the SSH server.

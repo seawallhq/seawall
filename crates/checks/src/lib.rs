@@ -16,19 +16,24 @@
 //! tests/format_tests.rs checks the lists against "Closed lists" of docs/designs/seawall.md, whose
 //! step types are those that the helper performs, and against the fact, health type and step type
 //! tables of docs/designs/check_library.md.
+//!
+//! [`draft`] renders packages and their fixed versions into an area file that a person can read and
+//! approve. [`osv`] takes them from an advisory record in the OSV format.
 
 pub use protocol::facts::{FACTS, Fact};
 pub use protocol::steps::{HEALTH_TYPES, HealthType as Health, STEP_TYPES, StepType};
 pub use protocol::tables::ACCOUNTS;
 
 mod compare;
+pub mod draft;
 mod format;
 pub mod library;
+pub mod osv;
 pub mod plants;
 pub mod tables;
 
 pub use compare::{Comparison, Unexpected};
-pub use format::FormatError;
+pub use format::{FormatError, valid_id};
 pub use library::{
     Check, CheckLine, Context, Cover, Covers, Evaluation, FindingItem, HealthSpec, Library, NoPlan,
     PlanInputs, PlanSpec, ReadKey, ReadOutcome, RequirementState, State, counts_as_accepted,

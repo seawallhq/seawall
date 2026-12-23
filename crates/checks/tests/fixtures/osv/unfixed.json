@@ -1,0 +1,32 @@
+{
+  "id": "EXAMPLE-DEBIAN-2",
+  "details": "Synthetic record: no fixed version.",
+  "modified": "2026-01-02T00:00:00Z",
+  "published": "2026-01-01T00:00:00Z",
+  "affected": [
+    {
+      "package": {
+        "name": "libde265",
+        "ecosystem": "Debian:13"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            }
+          ]
+        }
+      ],
+      "versions": [
+        "1.0.15-1",
+        "1.1.3-0"
+      ],
+      "ecosystem_specific": {
+        "urgency": "not yet assigned"
+      }
+    }
+  ],
+  "schema_version": "1.9.2"
+}

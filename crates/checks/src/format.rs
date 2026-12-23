@@ -31,7 +31,7 @@ const EXPOSURES: [&str; 4] = [
 ];
 
 /// The most reads of one check.
-const MAX_READS: usize = 8;
+pub(crate) const MAX_READS: usize = 8;
 
 /// Why an area file was refused. The message names the area, the check id and the key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,7 +129,7 @@ impl fmt::Display for FormatError {
 impl std::error::Error for FormatError {}
 
 /// A check id: `^[a-z0-9][a-z0-9-]{0,63}$`.
-pub(crate) fn valid_id(s: &str) -> bool {
+pub fn valid_id(s: &str) -> bool {
     let b = s.as_bytes();
     !b.is_empty()
         && b.len() <= 64
