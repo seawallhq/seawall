@@ -3716,8 +3716,8 @@ values = [{ fact = "os_release", planted_value = "ubuntu 18.04" }]
 # others. Its rules name the account guest. The checks of one fact share its value, which has the
 # lines of every sudo plant. The values are those of Debian 13. The other releases differ only in
 # lines that no read matches: on Ubuntu, sudo_rules also has the rule of the group admin, and the
-# session and pam_cap.so lines of pam_stack differ by release. The value of groups has only the
-# lines that say what the plant does.
+# session lines of pam_stack differ by release. The auth lines that su includes come from the plants
+# of pam-nullok-off. The value of groups has only the lines that say what the plant does.
 
 [[plant]]
 check = "su-restricted"
@@ -3782,6 +3782,7 @@ check = "sudo-logfile"
 planted = [{ action = "write_file", path = "/etc/sudoers.d/10-seawall-range-logfile", content = "# Seawall range: no log file.\n", mode = "0440", owner = "root", group = "root" }]
 clean = [{ action = "write_file", path = "/etc/sudoers.d/10-seawall-range-logfile", content = "Defaults logfile=/var/log/sudo.log\n", mode = "0440", owner = "root", group = "root" }]
 values = [{ fact = "sudo_defaults", planted_value = "!authenticate - user\n!use_pty - all\nenv_reset - all\nmail_badpass - all\nsecure_path set all\ntimestamp_timeout -1 all", clean_value = "env_reset - all\nlogfile /var/log/sudo.log all\nmail_badpass - all\nsecure_path set all\nuse_pty - all" }]
+
 # The variant pam-modules-off: the rules of the stock common-auth and common-password, which have
 # neither pam_faillock.so nor pam_pwquality.so. The checks that require one of them are not_checked
 # then.
