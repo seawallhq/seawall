@@ -26,11 +26,65 @@ pub enum Reason {
     BadReason,
     /// The port has no exception to remove.
     NoException,
+    /// The request line of the probe is out of its form.
+    BadRequest,
+    /// The probe has no active outside check of this id.
+    UnknownCheck,
+    /// The installed allowlist is missing or does not parse.
+    AllowlistInvalid,
+    /// The limits file of the probe is missing or invalid.
+    LimitsInvalid,
+    /// The egress file of the probe is missing or invalid.
+    EgressInvalid,
+    /// The nuclei binary or a template is not the one of the reviewed set.
+    NucleiMismatch,
+    /// The stop state is set.
+    Stopped,
+    /// Every session slot is taken, or another session tests one of the addresses.
+    Busy,
+    /// The built-in provider list is too old.
+    ProviderListStale,
+    /// The allowlist does not hold the domain.
+    DomainNotAllowed,
+    /// The approvers file of the probe is missing or invalid.
+    ApproversFileInvalid,
+    /// The section of the domain has no signature or no key id.
+    AllowlistUnsigned,
+    /// The state is out of its form or names another domain.
+    AllowlistMalformed,
+    /// The key of the signature is not enrolled on the probe.
+    AllowlistKeyUnknown,
+    /// The signature does not hold over the state.
+    AllowlistSignatureInvalid,
+    /// The state was signed for another probe.
+    AllowlistOtherProbe,
+    /// The probe has seen a newer state of the domain, or another one with the same `seq`.
+    AllowlistReplayed,
+    /// The authorisation has ended.
+    AllowlistExpired,
+    /// The authorisation is revoked.
+    AllowlistRevoked,
+    /// The host is not under the domain, or is not the one host of a file proof.
+    HostNotAllowed,
+    /// The address is in a reserved block.
+    AddressReserved,
+    /// The address belongs to a provider and has no override.
+    AddressThirdParty,
+    /// No approver confirmed the address for the host.
+    AddressNotAllowed,
+    /// The check is not one of those that a file proof allows.
+    CheckNotAllowed,
+    /// The probe does not know the address that its traffic leaves from.
+    EgressUnknown,
+    /// The probe's address is not one that the authorisation names.
+    ProbeAddressMismatch,
+    /// The probe did not find the proof of the domain itself.
+    ProbeNotProved,
 }
 
 impl Reason {
     /// Every reason of the list.
-    pub const ALL: [Reason; 9] = [
+    pub const ALL: [Reason; 36] = [
         Reason::LookupUnavailable,
         Reason::LookupBadOutput,
         Reason::NoAuthorisation,
@@ -40,6 +94,33 @@ impl Reason {
         Reason::NotConfirmed,
         Reason::BadReason,
         Reason::NoException,
+        Reason::BadRequest,
+        Reason::UnknownCheck,
+        Reason::AllowlistInvalid,
+        Reason::LimitsInvalid,
+        Reason::EgressInvalid,
+        Reason::NucleiMismatch,
+        Reason::Stopped,
+        Reason::Busy,
+        Reason::ProviderListStale,
+        Reason::DomainNotAllowed,
+        Reason::ApproversFileInvalid,
+        Reason::AllowlistUnsigned,
+        Reason::AllowlistMalformed,
+        Reason::AllowlistKeyUnknown,
+        Reason::AllowlistSignatureInvalid,
+        Reason::AllowlistOtherProbe,
+        Reason::AllowlistReplayed,
+        Reason::AllowlistExpired,
+        Reason::AllowlistRevoked,
+        Reason::HostNotAllowed,
+        Reason::AddressReserved,
+        Reason::AddressThirdParty,
+        Reason::AddressNotAllowed,
+        Reason::CheckNotAllowed,
+        Reason::EgressUnknown,
+        Reason::ProbeAddressMismatch,
+        Reason::ProbeNotProved,
     ];
 
     /// The name that a record line and a response carry.
@@ -54,6 +135,33 @@ impl Reason {
             Reason::NotConfirmed => "not_confirmed",
             Reason::BadReason => "bad_reason",
             Reason::NoException => "no_exception",
+            Reason::BadRequest => "bad_request",
+            Reason::UnknownCheck => "unknown_check",
+            Reason::AllowlistInvalid => "allowlist_invalid",
+            Reason::LimitsInvalid => "limits_invalid",
+            Reason::EgressInvalid => "egress_invalid",
+            Reason::NucleiMismatch => "nuclei_mismatch",
+            Reason::Stopped => "stopped",
+            Reason::Busy => "busy",
+            Reason::ProviderListStale => "provider_list_stale",
+            Reason::DomainNotAllowed => "domain_not_allowed",
+            Reason::ApproversFileInvalid => "approvers_file_invalid",
+            Reason::AllowlistUnsigned => "allowlist_unsigned",
+            Reason::AllowlistMalformed => "allowlist_malformed",
+            Reason::AllowlistKeyUnknown => "allowlist_key_unknown",
+            Reason::AllowlistSignatureInvalid => "allowlist_signature_invalid",
+            Reason::AllowlistOtherProbe => "allowlist_other_probe",
+            Reason::AllowlistReplayed => "allowlist_replayed",
+            Reason::AllowlistExpired => "allowlist_expired",
+            Reason::AllowlistRevoked => "allowlist_revoked",
+            Reason::HostNotAllowed => "host_not_allowed",
+            Reason::AddressReserved => "address_reserved",
+            Reason::AddressThirdParty => "address_third_party",
+            Reason::AddressNotAllowed => "address_not_allowed",
+            Reason::CheckNotAllowed => "check_not_allowed",
+            Reason::EgressUnknown => "egress_unknown",
+            Reason::ProbeAddressMismatch => "probe_address_mismatch",
+            Reason::ProbeNotProved => "probe_not_proved",
         }
     }
 }

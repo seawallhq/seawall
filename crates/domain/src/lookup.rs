@@ -276,7 +276,7 @@ impl From<serde_json::Error> for BadMessage {
     }
 }
 
-fn bad<T>(problem: impl Into<String>) -> Result<T, BadMessage> {
+pub(crate) fn bad<T>(problem: impl Into<String>) -> Result<T, BadMessage> {
     Err(BadMessage(problem.into()))
 }
 
@@ -290,7 +290,7 @@ where
 }
 
 /// An address in its canonical text form, or null.
-fn address_or_null<'de, D>(deserializer: D) -> Result<Option<IpAddr>, D::Error>
+pub(crate) fn address_or_null<'de, D>(deserializer: D) -> Result<Option<IpAddr>, D::Error>
 where
     D: Deserializer<'de>,
 {
@@ -298,7 +298,7 @@ where
     word.map(canonical).transpose()
 }
 
-fn canonical<T, E>(word: String) -> Result<T, E>
+pub(crate) fn canonical<T, E>(word: String) -> Result<T, E>
 where
     T: FromStr + ToString,
     E: de::Error,

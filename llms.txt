@@ -34,7 +34,7 @@ The links are relative to the repository root. The specs in docs/designs/ descri
 - [crates/checks/README.md](crates/checks/README.md): the check library: the area-file format, the library API and draft checks from OSV advisory records
 - [checks-library/README.md](checks-library/README.md): the area files and their checks that ship with Seawall
 - [crates/cli/README.md](crates/cli/README.md): the command line seawall
-- [crates/domain/README.md](crates/domain/README.md): the shared library of domain assessment: the address policy, the DNS resolver, the messages of the lookup socket, the DNS proof of a domain and its state, the signed decisions about a domain
+- [crates/domain/README.md](crates/domain/README.md): the shared library of domain assessment: the address policy, the DNS resolver, the messages of the lookup socket, the DNS proof of a domain and its state, the signed decisions about a domain, the probe allowlist and the messages between the gateway and the probe
 - [crates/evidence/README.md](crates/evidence/README.md): the library of the record
 - [crates/executor/README.md](crates/executor/README.md): the executor service seawall-executord
 - [crates/fetch/README.md](crates/fetch/README.md): the program seawall-fetch, which downloads the security feeds and converts them

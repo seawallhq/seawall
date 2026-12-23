@@ -22,7 +22,7 @@ Checked on 2026-12-23. The version is the one in `Cargo.lock`. The newest releas
 | Fingerprint, helper checksum, plan block hash, hash of data files | `sha2` | 0.11.3 | Default | `evidence`, `domain`, `gateway`, `helper`, `protocol`, `xtask`, `cli`, `fetch`, `library-tool`, `model`, and `executor` for its tests | MIT OR Apache-2.0 | 0.11.3 |
 | JSON | `serde` | 1.0.230 | `derive` | `advisories`, `checks`, `domain`, `gateway`, `model`, `range-test` | MIT OR Apache-2.0 | 1.0.230 |
 | JSON | `serde_json` | 1.0.157 | `float_roundtrip`, `raw_value` in `advisories`, and Default in `checks`, `domain`, `fetch`, `library-tool`, `model` and `range-stubs` | `advisories`, `checks`, `evidence`, `domain`, `fetch`, `gateway`, `executor`, `cli`, `library-tool`, `model`, `record-trace`, `range-stubs`, and `range-test` for the range's admin channel | MIT OR Apache-2.0 | 1.0.157 |
-| TOML | `toml` | 1.2.3+spec-1.1.0 | `default-features = false`, `std`, `parse`, `serde` | `advisories`, `checks`, `fetch`, `gateway`, `library-tool`, `model`, `range-test` | MIT OR Apache-2.0 | 1.2.3+spec-1.1.0 |
+| TOML | `toml` | 1.2.3+spec-1.1.0 | `default-features = false`, `std`, `parse`, `serde` | `advisories`, `checks`, `domain`, `fetch`, `gateway`, `library-tool`, `model`, `range-test` | MIT OR Apache-2.0 | 1.2.3+spec-1.1.0 |
 | Archive of the Ubuntu security data | `tar` | 0.4.47 | `default-features = false` | `advisories`, and `fetch` for its tests | MIT OR Apache-2.0 | 0.4.47 |
 | xz decoder for the same archive | `lzma-rust2` | 0.27.0 | `default-features = false`, `std`, `xz`, and `encoder` for the tests | `advisories`, and `fetch` for its tests | Apache-2.0 | 0.27.0 |
 | Command line | `clap` | 4.6.10 | `derive` | `cli`, `lookup`, `range-stubs` | MIT OR Apache-2.0 | 4.6.10 |
