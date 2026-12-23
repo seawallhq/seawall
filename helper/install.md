@@ -519,10 +519,12 @@ A missing file or folder counts as empty, as for apt. The fact exits 1 in these 
 
 *   A file cannot be read, or has a malformed entry, such as one with no suite or with an unknown type.
 *   A URI starts with a colon. apt accepts this.
+*   A URI has no `//` after its scheme, as in `http:deb.example.org/debian`. apt accepts this for some schemes. The fact accepts it only for `file`, `copy`, `cdrom`, `store`, `mirror+file` and `mirror+copy`.
+*   An entry of a `.sources` file has several URIs, and one after the first has an `@` or `%40`. apt accepts this. The text can be the rest of a password with a blank in it. Give each such URI its own entry.
 *   A suite or a component is empty, or a quote or a bracket stays open after the last component. apt accepts some of these.
 *   A line in an entry of a `.sources` file has no colon and does not continue a field. apt accepts some of these.
 *   A line of a `.sources` file starts with a carriage return and holds anything else. apt accepts some of these.
-*   `Enabled` in a `.sources` file is a single word that starts with a digit, other than `1` or a zero. An example is `2`. A sign in front of the digit changes nothing. apt accepts these words, but reads some of them as no.
+*   `Enabled` in a `.sources` file is a single word that starts with a digit, other than `1` or a zero in decimal, octal or hexadecimal form. An example is `2`. A sign in front of the digit changes nothing. apt accepts these words, but reads some of them as no.
 *   A user or password seems to continue in another field, because it has a blank in it. The reason on stderr does not quote it.
 *   The files have more than 1 MiB together, or the folder has more than 1,024 source files.
 *   The value has more than 64 KiB.
@@ -533,7 +535,6 @@ A missing file or folder counts as empty, as for apt. The fact exits 1 in these 
 *   It reads the default paths. A setting of apt that moves the source files, such as `Dir::Etc::sourcelist`, has no effect on it.
 *   It does not read `/etc/apt/auth.conf` or `/etc/apt/auth.conf.d/`, where apt also looks for passwords.
 *   It recognises only a user and password in front of an `@`. A token in the path or the query of a URI prints.
-*   In a `.sources` file, a blank ends a URI, also inside a user or password. The part before the blank prints when it looks like a host with no port or with a port of digits.
 
 ### A batch of facts
 

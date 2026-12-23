@@ -1794,9 +1794,9 @@ mod tests {
                 (
                     2,
                     &[
-                        "a:",
+                        "file:",
                         "http://***@h.example/d",
-                        "http:***@h.example/d",
+                        "file:***@h.example/d",
                         "cdrom:[Debian\\040GNU/Linux]/",
                         "http://h.example:8080/$(ARCH)",
                     ],
@@ -1804,6 +1804,9 @@ mod tests {
                         "h.example",
                         ":",
                         ":x",
+                        "a:",
+                        "http:***@h.example/d",
+                        "http:h.example/d",
                         "http://u:p@h.example/d",
                         "http://u@h.example/d",
                         "http://***@***@h.example/d",

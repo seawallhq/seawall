@@ -3,13 +3,16 @@
 //! line per source, or deb822 entries of several fields.
 //!
 //! A malformed entry makes the fact unreadable. The names and values of options are not checked, so
-//! the fact prints a source that apt refuses for a bad `signed-by`. Seven things that apt lets pass,
+//! the fact prints a source that apt refuses for a bad `signed-by`. Nine things that apt lets pass,
 //! always or in some entries, are refused:
 //!
 //! *   an empty suite or component
 //! *   a quote or bracket left open after the last component
 //! *   a NUL byte
 //! *   a URI that starts with a colon
+//! *   a URI with no `//` after its scheme, except for the schemes of [`LOCAL`]. apt reads
+//!     `http:host/path` as `http://host/path`.
+//! *   an entry with several URIs in which one after the first has an `@` or `%40`
 //! *   a line of a deb822 entry with no colon. apt joins it with the next field into one field name,
 //!     and refuses the entry only when it needs that field or when no field follows.
 //! *   a line of a deb822 file that starts with a carriage return and holds anything else. apt reads
@@ -20,14 +23,26 @@
 //!     `0b0` for yes or no by its release.
 //!
 //! **No credential leaves the target.** [`uri`] replaces a user and password with `***@`. A password
-//! with a blank in it splits, and its rest lands in another field, so an `@` or `%40` in a suite or
-//! a component, and a URI that looks like the first part of such a password, are refused.
+//! with a blank in it splits, and its rest lands in another URI or in another field. So an `@` or
+//! `%40` in a URI after the first one, in a suite or in a component is refused, and so is a URI that
+//! looks like the first part of such a password.
 
 use super::{ParseError, is_space};
 use crate::facts::{MAX_OUTPUT, escape, escape_with, valid_escaped};
 
 /// The types of a source.
 pub(crate) const TYPES: [&str; 2] = ["deb", "deb-src"];
+
+/// The schemes that name a path or a disc of the target and no host. apt takes them with `//` and
+/// without it.
+const LOCAL: [&str; 6] = [
+    "file",
+    "copy",
+    "cdrom",
+    "store",
+    "mirror+file",
+    "mirror+copy",
+];
 
 const FORM: ParseError = ParseError("an apt source has an unexpected form");
 const TYPE: ParseError = ParseError("an apt source has an unknown type");
@@ -104,16 +119,9 @@ impl Value {
     }
 }
 
-/// Whether the word is the URI of a source as this module prints it. An `@` is there only as the
-/// end of `<scheme>:***@` or `<scheme>://***@`, once, and no `%40` is.
+/// Whether the word is the URI of a source as this module prints it: [`hide`] changes nothing in it.
 pub(crate) fn valid_uri(word: &str) -> bool {
-    let Some((scheme, rest)) = word.split_once(':') else {
-        return false;
-    };
-    let rest = rest.strip_prefix("//").unwrap_or(rest);
-    let rest = rest.strip_prefix("***@").unwrap_or(rest);
-    let plain = |text: &str| !text.contains('@') && !text.contains("%40");
-    valid_escaped(word) && !scheme.is_empty() && plain(scheme) && plain(rest)
+    valid_escaped(word) && hide(word).is_ok_and(|printed| printed == word)
 }
 
 /// Where the last `@` or `%40` of the text starts and ends.
@@ -126,31 +134,33 @@ fn last_at(text: &[u8]) -> Option<(usize, usize)> {
     plain.max(encoded)
 }
 
-/// The URI as the fact prints it. Everything between `<scheme>:` or `<scheme>://` and the last `@`
-/// or `%40` is `***@`: a password can hold a `/` or an `@`, so the first `/` does not end it.
+/// The URI as the fact prints it.
 fn uri(word: &[u8]) -> Result<String, ParseError> {
-    let colon = word.iter().position(|&c| c == b':').ok_or(FORM)?;
-    let (scheme, rest) = word.split_at(colon + 1);
-    if colon == 0 {
+    hide(&escape(word))
+}
+
+/// The URI, as [`escape`] prints it, without its secrets. Everything between `<scheme>:` or
+/// `<scheme>://` and the last `@` or `%40` is `***@`: a password can hold a `/` or an `@`, so the
+/// first `/` does not end it.
+fn hide(word: &str) -> Result<String, ParseError> {
+    let (scheme, rest) = word.split_once(':').ok_or(FORM)?;
+    if scheme.is_empty() {
         return Err(FORM);
     }
-    if last_at(scheme).is_some() {
+    if last_at(scheme.as_bytes()).is_some() {
         return Err(CREDENTIALS);
     }
-    let (slashes, rest) = match rest.strip_prefix(b"//") {
+    let (slashes, rest) = match rest.strip_prefix("//") {
         Some(rest) => ("//", rest),
-        None => ("", rest),
+        None if LOCAL.contains(&scheme) => ("", rest),
+        None => return Err(FORM),
     };
-    let (hidden, rest) = match last_at(rest) {
+    let (hidden, rest) = match last_at(rest.as_bytes()) {
         Some((_, end)) => ("***@", &rest[end..]),
-        None if starts_a_password(rest) => return Err(CREDENTIALS),
+        None if starts_a_password(rest.as_bytes()) => return Err(CREDENTIALS),
         None => ("", rest),
     };
-    Ok(format!(
-        "{}{slashes}{hidden}{}",
-        escape(scheme),
-        escape(rest)
-    ))
+    Ok(format!("{scheme}:{slashes}{hidden}{rest}"))
 }
 
 /// Whether a URI with no `@` can be the first part of a user and password that a blank cut: the
@@ -372,6 +382,10 @@ impl<'a> Entry<'a> {
         let words = bytes(self.components);
         if uris.is_empty() || suites.is_empty() {
             return Err(FORM);
+        }
+        // The rest of a password that a blank cut.
+        if uris.iter().skip(1).any(|uri| last_at(uri).is_some()) {
+            return Err(CREDENTIALS);
         }
         let uris = uris.into_iter().map(uri).collect::<Result<Vec<_>, _>>()?;
         for suite in &suites {

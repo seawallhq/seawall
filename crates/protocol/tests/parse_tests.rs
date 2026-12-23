@@ -5064,7 +5064,7 @@ fn apt_sources_of_the_made_files() {
                 "deb http://***@deb.example.org/at trixie main",
                 "deb http://***@deb.example.org/blank trixie main",
                 "deb http://***@1 trixie main",
-                "deb http:***@deb.example.org/no-slashes trixie main",
+                "deb mirror+http://***@deb.example.org/mirror trixie main",
                 "deb http://***@deb.example.org/user trixie main",
             ],
         ),
@@ -5155,6 +5155,10 @@ fn apt_sources_one_line_rules() {
         ("deb [a=b%5D http://h.example/d x main]", SOURCE_FORM),
         // Stricter than apt.
         ("deb :x x main", SOURCE_FORM),
+        ("deb http:h.example/d x main", SOURCE_FORM),
+        ("deb http:/h.example/d x main", SOURCE_FORM),
+        ("deb mirror+http:h.example/d x main", SOURCE_FORM),
+        ("deb File:/srv/repo x main", SOURCE_FORM),
         ("deb http://h.example/d \"\" main", SOURCE_FORM),
         ("deb http://h.example/d x \"\"", SOURCE_FORM),
         ("deb http://h.example/d x main \"y", SOURCE_FORM),
@@ -5325,13 +5329,19 @@ fn apt_sources_prints_no_credentials() {
         ("http://u:a/s3cret@h.example/d", "http://***@h.example/d"),
         ("http://u:s3cret%40h.example/d", "http://***@h.example/d"),
         ("http://s3cret@h.example/d", "http://***@h.example/d"),
-        ("http:u:s3cret@h.example/d", "http:***@h.example/d"),
         ("http://u:s3cret@h.example/@d", "http://***@d"),
         ("http://u:s3cret@h.example/%40d", "http://***@d"),
         ("http://h.example:8080/d", "http://h.example:8080/d"),
         ("http://h.example:/d", "http://h.example:/d"),
         ("http://[::1]:80/d", "http://[::1]:80/d"),
         ("http://h.example/a:b", "http://h.example/a:b"),
+        ("file:/srv/repo", "file:/srv/repo"),
+        ("file:///srv/repo", "file:///srv/repo"),
+        ("copy:/srv/repo", "copy:/srv/repo"),
+        ("store:/srv/repo", "store:/srv/repo"),
+        ("mirror+file:/srv/list", "mirror+file:/srv/list"),
+        ("mirror+copy:/srv/list", "mirror+copy:/srv/list"),
+        ("cdrom:[x]/", "cdrom:[x]/"),
     ] {
         let line = one_line(&format!("deb {uri} x main")).unwrap();
         assert_eq!(line, format!("deb {want} x main"), "{uri}");
@@ -5351,6 +5361,8 @@ fn apt_sources_prints_no_credentials() {
         "deb http://u:1 x s3cret%2540h.example/d",
         "deb http://[s3cret x main",
         "deb u:s3cret@h.example x@y main",
+        "deb http:u:s3cret@h.example/d x main",
+        "deb http:s3cret x main",
     ] {
         let error = one_line(text).unwrap_err();
         assert!(!format!("{error:?} {error}").contains(secret), "{text}");
@@ -5359,6 +5371,12 @@ fn apt_sources_prints_no_credentials() {
         "http://u:first s3cret:rest@h.example/",
         "http://u:s3cret rest@h.example/",
         "u@s3cret:x",
+        // The first part looks like a host with a port, and the rest like one more URI.
+        "http://s3cret:1234 ab:cd@h.example/",
+        "http://s3cret:1234 ab://cd@h.example/",
+        "http://s3cret:1234 ab://cd%40h.example/",
+        "http://s3cret file:/x@h.example/",
+        "http://a.example/ http://u:s3cret@b.example/",
     ] {
         let error = deb822(&format!("Types: deb\nURIs: {uris}\nSuites: ./\n")).unwrap_err();
         assert!(!format!("{error:?} {error}").contains(secret), "{uris}");
@@ -5435,10 +5453,10 @@ fn package_facts_never_panic_on_a_cut_file() {
 fn apt_sources_stops_at_the_output_limit() {
     let third = 1024 * 1024 / 3;
     let types = "deb ".repeat(third / 4);
-    let uris = "a: ".repeat(third / 3);
+    let uris = "file: ".repeat(third / 6);
     let suites = "/ ".repeat(third / 2);
     let text = format!("Types: {types}\nURIs: {uris}\nSuites: {suites}\n");
-    assert!(types.len() / 4 * (uris.len() / 3) * (suites.len() / 2) > 1_000_000_000);
+    assert!(types.len() / 4 * (uris.len() / 6) * (suites.len() / 2) > 1_000_000_000);
     assert_eq!(
         deb822(&text),
         Err(ParseError("the value has an unexpected form"))
