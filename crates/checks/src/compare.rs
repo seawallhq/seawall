@@ -354,8 +354,9 @@ impl Comparison {
     /// no entry, so [`ValueForm::SshdOption`], which prints `unset`, [`ValueForm::GlobMeta`], which
     /// prints `absent`, and [`ValueForm::ActiveUnits`], [`ValueForm::Accounts`],
     /// [`ValueForm::Groups`], [`ValueForm::RootPath`], [`ValueForm::ShellSettings`] and
-    /// [`ValueForm::PackageVersions`], which always have a line, do not fit it. One line is no value of [`ValueForm::ShellSettings`], which always
-    /// has three, so `has_line` and `lacks_line` do not fit it.
+    /// [`ValueForm::PackageVersions`], which always have a line, do not fit it. One line is no
+    /// value of [`ValueForm::ShellSettings`], which always has three, so `has_line` and `lacks_line`
+    /// do not fit it.
     /// `int_below` and `int_above` need [`ValueForm::SshdOption`], [`ValueForm::ConfigValue`] or
     /// [`ValueForm::LimitOrUnset`], and `list_has_any` needs one of the first two. Each word of
     /// `list_has_any` must be one element of the split: not empty, with no comma, no line feed and

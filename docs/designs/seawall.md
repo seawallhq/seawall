@@ -451,7 +451,8 @@ Its key is the argument of the read.
 For a read that takes no argument, the key is the fact's name.
 A finding of a line comparison has other keys: `any_line` gives one item for each matching line, keyed by field 1 of the line, such as a keyword of `sshd_match_keywords` or a service of `active_units`, with all fields of the line in `fields`.
 For `unit`, whose field 1 is the unit file state, and for `file_meta`, whose field 1 is the file type, the key is the argument of the read.
-For `sudo_rules`, the key is the whole line.
+For `package_versions`, the key is `<name>:<architecture>`.
+For `sudo_rules` and `apt_sources`, the key is the whole line.
 `has_line` gives one item for each matching line, keyed by the whole line, with empty `fields`.
 The plan of a finding item holds the words of the `apply` command form after the step type: none, the account name, or the port and the allowed addresses.
 
