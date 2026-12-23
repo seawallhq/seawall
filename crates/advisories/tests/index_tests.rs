@@ -66,6 +66,12 @@ fn fixes<'a>(
 }
 
 const NONE: [&str; 0] = [];
+const UBUNTUS: [&str; 4] = [
+    "ubuntu-20.04",
+    "ubuntu-22.04",
+    "ubuntu-24.04",
+    "ubuntu-26.04",
+];
 
 // --- Build -----------------------------------------------------------------------------------
 
@@ -352,7 +358,7 @@ fn a_fips_source_with_no_entry_is_missing_also_without_the_marker() {
 
 #[test]
 fn the_fips_sources_that_the_feed_does_not_list_are_missing() {
-    for release in ["ubuntu-20.04", "ubuntu-22.04", "ubuntu-24.04"] {
+    for release in UBUNTUS {
         let index = index(release, &[("linux-fips", "5.4.0-1100.110", UbuntuPro)]);
         for source in [
             "linux-meta-fips",
@@ -366,6 +372,9 @@ fn the_fips_sources_that_the_feed_does_not_list_are_missing() {
             missing(&index, source, "1.0-1+fips1");
         }
     }
+    // Ubuntu 26.04 has no FIPS ecosystem, so no FIPS version has an entry.
+    let resolute = index("ubuntu-26.04", &[("openssl", "3.5.5-1ubuntu3.2", Free)]);
+    missing(&resolute, "openssl", "3.5.5-1ubuntu3+Fips1");
 }
 
 #[test]
@@ -399,6 +408,85 @@ fn the_bluefield_kernel_is_missing_where_the_data_does_not_cover_it() {
     assert_eq!(
         fixes(&focal, "linux-signed-bluefield", "5.4.0-1.1"),
         (vec![], vec!["5.4.0-2.2"])
+    );
+}
+
+/// The answer for a signed source names the kernel under the feed's name.
+#[track_caller]
+fn missing_signed(index: &AdvisoryIndex, kernel: &str, installed: &str) {
+    let signed = kernel.replacen("linux", "linux-signed", 1);
+    let error = fresh(index).fixes_above(&signed, installed).unwrap_err();
+    assert!(matches!(error, DataError::Missing(_)), "{error:?}");
+    let message = error.to_string();
+    assert!(message.contains(index.release().id), "{message}");
+    assert!(message.ends_with(&format!(" {kernel}")), "{message}");
+}
+
+#[test]
+fn a_signed_kernel_with_no_entry_is_missing_on_ubuntu() {
+    for release in UBUNTUS {
+        let index = index(
+            release,
+            &[
+                ("linux-aws", "7.0.0-3.3", Free),
+                ("linux-gcp", "7.0.0-3.3+fips1", UbuntuPro),
+            ],
+        );
+        // The last name is in no list and in no archive.
+        for kernel in ["linux", "linux-vmware-6.17", "linux-later-9.9"] {
+            missing_signed(&index, kernel, "7.0.0-1.1");
+        }
+        // The only entry is a FIPS version, which a normal version is not compared with.
+        missing_signed(&index, "linux-gcp", "7.0.0-1.1");
+        // With an entry to compare with, the answer can be empty.
+        for (installed, free) in [
+            ("7.0.0-1.1", &["7.0.0-3.3"][..]),
+            ("7.0.0-3.3", &[]),
+            ("7.0.0-4.4", &[]),
+        ] {
+            assert_eq!(
+                fixes(&index, "linux-signed-aws", installed),
+                (free.to_vec(), vec![])
+            );
+        }
+    }
+    // The rule is for Ubuntu only.
+    let trixie = index("debian-13", &[("alpha", "1.0-1", Free)]);
+    assert_eq!(
+        fixes(&trixie, "linux-signed-amd64", "6.12.1-1"),
+        (vec![], vec![])
+    );
+}
+
+#[test]
+fn a_kernel_for_which_the_feed_lists_no_fix_is_missing_until_it_has_an_entry() {
+    let other = ("alpha", "1.0-1", Free);
+    let without = index("ubuntu-26.04", &[other]);
+    for kernel in [
+        "linux-aws-7.3",
+        "linux-aws-nvidia",
+        "linux-azure-7.3",
+        "linux-gcp-nvidia",
+        "linux-hwe-7.3",
+        "linux-nvidia-7.3",
+        "linux-nvidia-tegra",
+    ] {
+        missing(&without, kernel, "7.3.0-1.1");
+        missing_signed(&without, kernel, "7.3.0-1.1");
+        let with = index("ubuntu-26.04", &[other, (kernel, "7.3.0-2.2", Free)]);
+        assert_eq!(
+            fixes(&with, kernel, "7.3.0-1.1"),
+            (vec!["7.3.0-2.2"], vec![])
+        );
+        assert_eq!(fixes(&with, kernel, "7.3.0-2.2"), (vec![], vec![]));
+    }
+    // A source with a similar name that is no kernel.
+    assert_eq!(fixes(&without, "linux-base", "4.5"), (vec![], vec![]));
+    // The list is by release.
+    let noble = index("ubuntu-24.04", &[other]);
+    assert_eq!(
+        fixes(&noble, "linux-hwe-7.3", "7.3.0-1.1"),
+        (vec![], vec![])
     );
 }
 

@@ -48,6 +48,7 @@ fn an_empty_table_gives_every_default() {
             ("ubuntu-20.04", Format::UbuntuOsv, ubuntu),
             ("ubuntu-22.04", Format::UbuntuOsv, ubuntu),
             ("ubuntu-24.04", Format::UbuntuOsv, ubuntu),
+            ("ubuntu-26.04", Format::UbuntuOsv, ubuntu),
         ]
     );
 }
@@ -153,7 +154,7 @@ fn a_bad_list_of_sources_is_refused() {
         ("ubuntu-24.04", "debian-tracker"),
         ("debian-13", "osv"),
         ("debian-10", "debian-tracker"),
-        ("ubuntu-26.04", "ubuntu-osv"),
+        ("ubuntu-26.10", "ubuntu-osv"),
         ("debian 13", "debian-tracker"),
     ] {
         refused(&format!(

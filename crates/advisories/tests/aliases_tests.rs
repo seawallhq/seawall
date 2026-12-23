@@ -72,6 +72,32 @@ fn a_signed_kernel_has_the_name_of_the_feed() {
             ("linux-signed-realtime-6.17", "linux-realtime-6.17"),
         ],
     );
+    // Every signed kernel source in the archive of Ubuntu 26.04 on 2026-12-23.
+    check(
+        "ubuntu-26.04",
+        &[
+            ("linux-signed", "linux"),
+            ("linux-signed-aws", "linux-aws"),
+            ("linux-signed-aws-7.3", "linux-aws-7.3"),
+            ("linux-signed-aws-nvidia", "linux-aws-nvidia"),
+            ("linux-signed-azure", "linux-azure"),
+            ("linux-signed-azure-7.3", "linux-azure-7.3"),
+            ("linux-signed-azure-fde", "linux-azure-fde"),
+            ("linux-signed-gcp", "linux-gcp"),
+            ("linux-signed-gcp-nvidia", "linux-gcp-nvidia"),
+            ("linux-signed-gke", "linux-gke"),
+            ("linux-signed-hwe-7.3", "linux-hwe-7.3"),
+            ("linux-signed-ibm", "linux-ibm"),
+            ("linux-signed-nvidia", "linux-nvidia"),
+            ("linux-signed-nvidia-7.3", "linux-nvidia-7.3"),
+            ("linux-signed-nvidia-bos", "linux-nvidia-bos"),
+            ("linux-signed-oem-7.0", "linux-oem-7.0"),
+            ("linux-signed-oem-7.3", "linux-oem-7.3"),
+            ("linux-signed-oracle", "linux-oracle"),
+            ("linux-signed-realtime", "linux-realtime"),
+            ("linux-signed-vmware", "linux-vmware"),
+        ],
+    );
 }
 
 #[test]
@@ -88,6 +114,11 @@ fn another_source_has_no_alias() {
             ][..],
         ),
         ("ubuntu-24.04", &["linux-signed-"][..]),
+        // These sources of the archive build kernel modules and no kernel.
+        (
+            "ubuntu-26.04",
+            &["linux-main-signed", "linux-main-signed-aws"][..],
+        ),
     ] {
         let release = by_id(release).unwrap();
         let common = [

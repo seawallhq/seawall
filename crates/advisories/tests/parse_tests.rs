@@ -23,7 +23,7 @@ macro_rules! records {
     };
 }
 
-const UBUNTU: [(&str, &str); 14] = records![
+const UBUNTU: [(&str, &str); 18] = records![
     "osv/cve/2020/UBUNTU-CVE-2020-8131.json",
     "osv/cve/2021/UBUNTU-CVE-2021-3449.json",
     "osv/cve/2022/UBUNTU-CVE-2022-3078.json",
@@ -32,16 +32,25 @@ const UBUNTU: [(&str, &str); 14] = records![
     "osv/cve/2024/UBUNTU-CVE-2024-24199.json",
     "osv/cve/2024/UBUNTU-CVE-2024-26979.json",
     "osv/cve/2025/UBUNTU-CVE-2025-31164.json",
+    "osv/cve/2025/UBUNTU-CVE-2025-32907.json",
     "osv/cve/2025/UBUNTU-CVE-2025-37818.json",
+    "osv/cve/2026/UBUNTU-CVE-2026-102560.json",
+    "osv/cve/2026/UBUNTU-CVE-2026-139015.json",
     "osv/cve/2026/UBUNTU-CVE-2026-41990.json",
     "osv/lsn/LSN-0071-1.json",
     "osv/usn/USN-4891-1.json",
     "osv/usn/USN-7604-2.json",
     "osv/usn/USN-8092-1.json",
+    "osv/usn/USN-8659-1.json",
 ];
 
 const DEBIANS: [&str; 2] = ["debian-12", "debian-13"];
-const UBUNTUS: [&str; 3] = ["ubuntu-20.04", "ubuntu-22.04", "ubuntu-24.04"];
+const UBUNTUS: [&str; 4] = [
+    "ubuntu-20.04",
+    "ubuntu-22.04",
+    "ubuntu-24.04",
+    "ubuntu-26.04",
+];
 
 type Files = Result<Vec<Converted>, DataError>;
 
@@ -285,6 +294,35 @@ fn the_ubuntu_excerpt_gives_its_fixes() {
             ("sudo", "1.9.15p5-3ubuntu5.24.04.2", Free, "USN-8092-1"),
         ],
     );
+    // The feed names linux-gcp-nvidia and states no fix for it, so it is not there.
+    check_rows(
+        &files[3],
+        &[
+            (
+                "libsoup2.4",
+                "2.74.3-10.1ubuntu5+esm4",
+                UbuntuPro,
+                "CVE-2026-102560",
+            ),
+            ("libsoup2.4", "2.74.3-10.1ubuntu4", Free, "CVE-2025-32907"),
+            ("libsoup3", "3.6.6-1ubuntu0.2", Free, "CVE-2026-102560"),
+            ("linux", "7.0.0-48.48", Free, "CVE-2026-139015"),
+            ("linux", "7.0.0-30.30", Free, "CVE-2026-64531 USN-8659-1"),
+            (
+                "linux-oem-7.0",
+                "7.0.0-1011.11",
+                Free,
+                "CVE-2026-64531 USN-8659-1",
+            ),
+            ("linux-oem-7.3", "7.3.0-1007.7", Free, "CVE-2026-139015"),
+            (
+                "linux-realtime",
+                "7.0.0-30.30.1",
+                Free,
+                "CVE-2026-64531 USN-8659-1",
+            ),
+        ],
+    );
     // Folders are members too, and the order of the members does not matter.
     let mut tar = Builder::new(Vec::new());
     let mut folder = header(EntryType::Directory, 0);
@@ -307,12 +345,14 @@ fn a_converted_file_goes_through_the_form_and_the_index() {
     ]
     .concat();
     let mut fixes = Vec::new();
-    for (converted, kernel, installed) in [
+    for (converted, source, installed) in [
         (&files[0], "linux-signed-amd64", "6.1.187-1"),
         (&files[1], "linux-signed-arm64", "6.12.107-1"),
-        (&files[2], "linux-signed", "5.4.0-1.1"),
+        // The excerpt has no kernel of this release.
+        (&files[2], "sudo", "1.8.31-1ubuntu1.5"),
         (&files[3], "linux-signed-realtime", "5.15.0-1.1"),
         (&files[4], "linux-signed", "6.8.0-31.31"),
+        (&files[5], "linux-signed-oem-7.3", "7.3.0-1004.4"),
     ] {
         let id = converted.release.id;
         let bytes = serde_json::to_vec(converted.file.as_ref().unwrap()).unwrap();
@@ -333,7 +373,7 @@ fn a_converted_file_goes_through_the_form_and_the_index() {
         };
         let index = AdvisoryIndex::build(file, &meta).unwrap();
         let fresh = index.fresh(index.data_time(), 1).unwrap();
-        let found = fresh.fixes_above(kernel, installed).unwrap();
+        let found = fresh.fixes_above(source, installed).unwrap();
         let versions = [found.free, found.subscription]
             .concat()
             .iter()
@@ -346,9 +386,10 @@ fn a_converted_file_goes_through_the_form_and_the_index() {
         [
             ("debian-12", "6.1.190-1"),
             ("debian-13", "6.12.113-1"),
-            ("ubuntu-20.04", ""),
+            ("ubuntu-20.04", "1.8.31-1ubuntu1.5+esm1"),
             ("ubuntu-22.04", "5.15.0-1014.14"),
             ("ubuntu-24.04", "6.8.0-35.35"),
+            ("ubuntu-26.04", "7.3.0-1007.7"),
         ]
         .map(|(id, versions)| (id, versions.to_string()))
     );
@@ -398,6 +439,8 @@ fn an_ecosystem_that_the_feed_does_not_name_makes_its_release_missing() {
         ("Ubuntu:Pro:FIPS-updates:20.04:LTS", 0),
         ("Ubuntu:Pro:Realtime:22.04:LTS", 1),
         ("Ubuntu:Pro:24.04:LTS", 2),
+        ("Ubuntu:26.04:LTS", 3),
+        ("Ubuntu:Pro:26.04:LTS", 3),
     ] {
         let records = UBUNTU.map(|(path, text)| {
             let quoted = format!("\"{ecosystem}\"");
@@ -438,18 +481,24 @@ fn an_archive_without_a_live_record_in_each_folder_is_missing() {
 
 #[test]
 fn an_unknown_ecosystem_refuses_the_release_that_it_names() {
-    for unknown in [
-        "Ubuntu:Pro:Other:24.04:LTS",
-        "Ubuntu:24.04",
-        "Ubuntu:24.04:LTS:for:Other",
+    for (unknown, release) in [
+        ("Ubuntu:Pro:Other:24.04:LTS", 2),
+        ("Ubuntu:24.04", 2),
+        ("Ubuntu:24.04:LTS:for:Other", 2),
+        ("Ubuntu:26.04", 3),
+        ("Ubuntu:Pro:FIPS-updates:26.04:LTS", 3),
     ] {
         // Also when the entry has no fix.
         let events = json!([{"introduced": "0"}]);
         let new = record("USN-1-1", json!([affected(unknown, "alpha", events)]));
         let files = ubuntu(&excerpt_and(&[(NEW, new.clone())]), &UBUNTUS).unwrap();
-        files[0].file.as_ref().unwrap();
-        files[1].file.as_ref().unwrap();
-        invalid(&files[2].file, &format!("unknown ecosystem {unknown}"));
+        for (n, file) in files.iter().enumerate() {
+            if n == release {
+                invalid(&file.file, &format!("unknown ecosystem {unknown}"));
+            } else {
+                file.file.as_ref().unwrap();
+            }
+        }
         // A withdrawn record is left out before its ecosystems are read.
         let mut gone = new;
         for time in ["2026-01-02T03:04:05Z", "2026-01-02T03:04:05.123456Z"] {
@@ -460,7 +509,7 @@ fn an_unknown_ecosystem_refuses_the_release_that_it_names() {
     }
     let other = json!([
         fixed("Ubuntu:18.04:LTS", "alpha", "1.0"),
-        fixed("Ubuntu:26.04:LTS", "alpha", "1.0"),
+        fixed("Ubuntu:25.10", "alpha", "1.0"),
         fixed("Ubuntu:24.10", "alpha", "1.0"),
     ]);
     let files = ubuntu(&excerpt_and(&[(NEW, record("USN-1-1", other))]), &UBUNTUS);

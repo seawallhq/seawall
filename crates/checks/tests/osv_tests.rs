@@ -205,6 +205,8 @@ fn every_release_that_a_draft_can_name_is_read() {
             "Ubuntu:22.04",
             "Ubuntu:24.04:LTS",
             "Ubuntu:24.04",
+            "Ubuntu:26.04:LTS",
+            "Ubuntu:26.04",
         ]
     );
 }
@@ -224,8 +226,7 @@ fn every_other_ecosystem_is_listed() {
         "Debian:13:LTS",
         "debian:13",
         "Ubuntu:20.04:LTS",
-        "Ubuntu:26.04:LTS",
-        "Ubuntu:26.04",
+        "Ubuntu:26.10",
         "Ubuntu",
         "Ubuntu:24.04:LTS:LTS",
         "PyPI",

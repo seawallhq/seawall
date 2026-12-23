@@ -7,7 +7,7 @@ This crate holds what each distribution says it fixed, and in which version. It 
 ## Files
 
 *   [src/lib.rs](src/lib.rs): the contract of the crate and its modules.
-*   [src/releases.rs](src/releases.rs): the six releases, Debian 11, 12 and 13 and Ubuntu 20.04, 22.04 and 24.04 LTS, with their names in the feeds.
+*   [src/releases.rs](src/releases.rs): the releases, Debian 11, 12 and 13 and Ubuntu 20.04, 22.04, 24.04 and 26.04 LTS, with their names in the feeds.
 *   [src/debian.rs](src/debian.rs): the converter of the Debian Security Tracker's JSON.
 *   [src/ubuntu.rs](src/ubuntu.rs): the converter of Ubuntu's security notices and CVE records, one tar.xz in OSV form.
 *   [src/convert.rs](src/convert.rs): what both converters share, such as the result `Converted` and the limits of a release.
@@ -45,11 +45,23 @@ Data that is missing, too old, too large, malformed or of an unknown form is a `
 *   For a source with a `signed_kernel` alias, the caller passes the version of the binary package. The version of the signed source can sort above the feed's version of the same kernel.
 *   Two empty lists mean that the data lists no fix above the installed version. They do not say that the package has no known weakness.
 *   On Ubuntu, a FIPS version is compared with FIPS versions only. When the data has none for the package, the answer is `Missing`. The answer is also `Missing` for any version of a `-fips` source with no entry. The error is for that package, and the caller can go on with the others.
+*   On Ubuntu, the answer for a kernel can also be `Missing`, when the data has no entry to compare it with. "Limits of the data" says for which names. This error is also for that package only.
 *   `AdvisoryIndex::build` does not compare `file_sha256` with the file. The program that reads the file does.
 
 ## Limits of the data
 
 **`linux-bluefield`.** The data does not cover this kernel on Ubuntu 22.04 and 24.04, so the answer for it there is `Missing`. Its fixes are only in the ecosystems `Ubuntu:Nvidia-BlueField:22.04:LTS` and `Ubuntu:Nvidia-BlueField:24.04:LTS`. The feed does not say in which channel they are.
+
+**Kernels without a fix in the feed.** The archive has kernels for which the feed lists no fix. While the data has no entry for such a kernel, the answer is `Missing` in these two cases:
+
+*   **The signed name, on every Ubuntu release.** This covers every source with a `signed_kernel` alias, such as `linux-signed-hwe-7.3`.
+*   **The kernel's own name, on Ubuntu 26.04 only.** This covers `linux-aws-7.3`, `linux-aws-nvidia`, `linux-azure-7.3`, `linux-gcp-nvidia`, `linux-hwe-7.3`, `linux-nvidia-7.3` and `linux-nvidia-tegra`. On the other releases, such a kernel gets two empty lists under its own name.
+
+**FIPS on Ubuntu 26.04.** The feed has no FIPS ecosystem for this release, so the answer for a FIPS version is `Missing`.
+
+**Kernel modules on Ubuntu 26.04.** The feed does not list the `linux-main-modules*` and `linux-main-signed*` sources, so an empty answer for them says nothing about their modules.
+
+**Ubuntu Pro packages on Ubuntu 26.04.** The feed lists no Pro fix for 143 of the 321 sources in the archive `resolute-apps-security` (2026-12-23). An empty answer for them does not mean that Ubuntu Pro has no fix.
 
 **Debian 11.** The release has no default source, because Debian's own tracker no longer lists it. An operator can add one under `sources`. For such a source, an entry is `free` when the newest version of the source in the free archive (release, security and updates suites) is equal to or above the entry's version, and `debian-elts` otherwise, also when the free archive does not have the source. The Debian converter cannot apply this rule, because it has no index of the free archive. It answers `Missing` for Debian 11.
 

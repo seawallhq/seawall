@@ -320,7 +320,7 @@ fn an_unknown_missing_or_repeated_key_is_invalid() {
 
 #[test]
 fn an_unknown_release_is_invalid() {
-    for release in ["", "debian-10", "Debian-13", "ubuntu-26.04", "debian 13"] {
+    for release in ["", "debian-10", "Debian-13", "ubuntu-26.10", "debian 13"] {
         invalid(
             parse_file(&with(one_entry(), "/release", Some(json!(release)))),
             release,

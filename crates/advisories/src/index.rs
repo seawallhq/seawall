@@ -16,6 +16,19 @@ const NOT_COVERED: [(&str, &str); 2] = [
     ("ubuntu-22.04", "linux-bluefield"),
     ("ubuntu-24.04", "linux-bluefield"),
 ];
+/// The kernel sources, by release, that the archive has and for which the feed listed no fix on
+/// 2026-12-23. Each counts only while the data has no entry for it, so a fix that the feed adds
+/// later is used at once. A signed kernel source needs no row here: with no entry, it is missing
+/// on every Ubuntu release.
+const KERNELS_WITHOUT_A_FIX: [(&str, &str); 7] = [
+    ("ubuntu-26.04", "linux-aws-7.3"),
+    ("ubuntu-26.04", "linux-aws-nvidia"),
+    ("ubuntu-26.04", "linux-azure-7.3"),
+    ("ubuntu-26.04", "linux-gcp-nvidia"),
+    ("ubuntu-26.04", "linux-hwe-7.3"),
+    ("ubuntu-26.04", "linux-nvidia-7.3"),
+    ("ubuntu-26.04", "linux-nvidia-tegra"),
+];
 
 /// The checked fixes of one release. Only [`AdvisoryIndex::fresh`] gives access to them.
 #[derive(Debug, Clone)]
@@ -102,7 +115,8 @@ pub struct FreshIndex<'a> {
 }
 
 /// The fixes above an installed version, the highest version first in each list. Both lists empty
-/// means that the data lists no fix above the version.
+/// means that the data lists no fix above the version. A kernel for which the data has no entry to
+/// compare with can be an error instead, as [`FreshIndex::fixes_above`] says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fixes<'a> {
     /// The fixes in the free archive.
@@ -125,6 +139,9 @@ impl<'a> FreshIndex<'a> {
     ///   Ubuntu 22.04, is [`DataError::Missing`].
     /// * On Ubuntu, an installed FIPS version with no entry to compare it with is
     ///   [`DataError::Missing`]. So is any version of a `-fips` source with no entry.
+    /// * On Ubuntu, a signed kernel source with no entry to compare it with is
+    ///   [`DataError::Missing`]. So is a kernel source such as `linux-hwe-7.3` on Ubuntu 26.04,
+    ///   for which the feed listed no fix, while it has no entry.
     pub fn fixes_above(&self, source: &str, installed: &str) -> Result<Fixes<'a>, DataError> {
         if !valid_debian_version(installed) {
             return Err(DataError::invalid(format_args!(
@@ -153,6 +170,13 @@ impl<'a> FreshIndex<'a> {
             if (fips || fips_source) && entries.is_empty() {
                 return Err(DataError::missing(format_args!(
                     "no entry to compare the FIPS version of {source} with"
+                )));
+            }
+            let without_a_fix = KERNELS_WITHOUT_A_FIX.contains(&(index.release.id, source));
+            if (alias.is_some() || without_a_fix) && entries.is_empty() {
+                return Err(DataError::missing(format_args!(
+                    "the data of {} has no fix for the kernel {source}",
+                    index.release.id
                 )));
             }
         }
