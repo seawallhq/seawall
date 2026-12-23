@@ -400,7 +400,8 @@ impl Block<'_> {
 #[derive(Default)]
 struct Found {
     /// The executor's reply to the `cancel` as the outcome line keeps it, or in the same form why
-    /// the gateway sent none. `None` when there was no block to use up or no time left.
+    /// the gateway sent none. `None` when the gate of the target failed, the plan has no target,
+    /// there was no block to use up or no time was left.
     cancel: Option<Value>,
     /// The value of the fact `nonce`, when it was read.
     nonce: Option<&'static str>,

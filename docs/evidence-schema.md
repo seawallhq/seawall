@@ -323,7 +323,7 @@ The keys of `outputs` that recovery fills:
 | Key | Value |
 | --- | --- |
 | `nonce` | `unused`, `held` or `used`, or null when the gateway did not read it |
-| `cancel` | The executor's response in the form of `outputs.apply`. When the gateway does not accept the signing key, it sends no `cancel`, and the value is `{"ok":false,"error":"<reason>","detail":<text or null>}` with a reason of the next table. Null when the plan has no block, when the block expired more than 5 minutes ago, or when no time was left. No other line records the `cancel` |
+| `cancel` | The executor's response in the form of `outputs.apply`. When the gateway does not accept the signing key, it sends no `cancel`, and the value is `{"ok":false,"error":"<reason>","detail":<text or null>}` with a reason of the next table. Null when the gate of the target failed, or when the plan has no target or no block. Also null when the block expired more than 5 minutes ago, or when no time was left. No other line records the `cancel` |
 | `pending` | The plan ids, or null when the gateway did not read them |
 | `reason` | Why the plan's block can still run, or why a step failed. Null for a settled plan and for a plan that `pending` lists |
 
