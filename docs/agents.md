@@ -6,8 +6,9 @@ It describes the code on `main`: setup, the scope check, the record, and the ope
 Then it describes the fix operations of the gateway: `fix_plan`, `fix_approve` and `fix_reverse`.
 Then it describes the operations `stop` and `resume`, and the recovery at start.
 Then it describes the commands that send these operations: `seawall fix plan`, `seawall fix approve`, `seawall fix reverse`, `seawall stop` and `seawall resume`.
-It also describes the operation `retest`, the command `seawall retest` that its timer runs, and `seawall uninstall`.
+Then it describes the operation `retest`, the command `seawall retest` that its timer runs, and `seawall uninstall`.
 The operations `advisories_import` and `advisories_status`, for the security data of the distributions, have no command yet.
+Neither have the operations on check files, `draft_add`, `check_approve` and `check_withdraw`.
 The design is [docs/designs/seawall.md](designs/seawall.md), and the record format is [docs/evidence-schema.md](evidence-schema.md).
 
 ## What an agent can do
@@ -22,6 +23,9 @@ Give the agent's user the operators group only:
     They are for a person in the approvers group.
     The gateway refuses each to an operator with `not_allowed`.
     The gateway checks the role, and the command line does not.
+*   Never approve or withdraw a check file.
+    These are the operations `check_approve` and `check_withdraw`, for a person in the approvers group.
+    The gateway refuses each to an operator with `not_allowed`.
 *   Leave the scope file to the person.
     It names the targets that the tool can reach.
 *   Leave the anchor file to the person.
@@ -34,6 +38,8 @@ They send the operations `scope_check`, `check`, `report`, `retest`, `fix_plan` 
 It can also send `advisories_import` and `advisories_status` on the gateway socket.
 A plan from `fix plan` waits for a person in the approvers group to run `seawall fix approve`.
 An agent can stop the gateway, and only a person in the approvers group can resume it.
+An agent can also send `draft_add` on the gateway socket, to store a draft check file for a person to approve.
+An approved file does not run yet.
 The gateway answers the operation `status` for one run of `check` or `retest` only, and refuses `evidence_export` with `not_available` for now.
 The commands `init`, `status`, `evidence verify`, `evidence export` and `evidence anchor` read and write files, not the socket.
 The files decide who can run them.
@@ -884,6 +890,7 @@ A run that removed nothing prints `nothing to remove`.
 Then it prints:
 
 *   `kept <record folder>`, with ` owner root` added when this run gave the folder to root, and a line on how to copy and remove the record by hand.
+*   `kept <content folder>`, in the same form, and a line on how to copy and remove the folder by hand, when the folder exists.
 *   `record unreadable: <error>` when the record cannot be read, and `scope file unreadable: <detail>` when the scope file cannot be read.
     Neither stops the run.
 *   `placed <target> <corr> <outputs>` for each `placed` line of the record with no later `removed` line of the same `target` and `corr`.
@@ -894,14 +901,16 @@ The last line is the fingerprint of the record, or `fingerprint: unknown` when t
 With `--json`:
 
 ```json
-{"ok":true,"error":null,"detail":null,"removed":["<item>"],"kept":{"path":"<record folder>","owner_root":<true or false>},"placed":[<record line>],"targets":["<name>"],"target_commands":["<command>"],"record_error":<text or null>,"scope_error":<text or null>,"fingerprint":"<fp or null>"}
+{"ok":true,"error":null,"detail":null,"removed":["<item>"],"kept":{"path":"<record folder>","owner_root":<true or false>},"kept_content":{"path":"<content folder>","owner_root":<true or false>},"placed":[<record line>],"targets":["<name>"],"target_commands":["<command>"],"record_error":<text or null>,"scope_error":<text or null>,"fingerprint":"<fp or null>"}
 ```
+
+`kept_content` is null when there is no content folder.
 
 | Reason | Exit | When |
 | --- | --- | --- |
 | None | 0 | Every removal and command succeeded, also when there was nothing to remove. |
 | `not_root` | 1 | `--root` is `/` and the command does not run as root. Nothing changed. |
-| `uninstall_failed` | 1 | A command or a removal failed. `detail` names it with its error. The text output lists what the run removed before it, then the `placed` lines, the target names and the target commands. The JSON has the same keys as a whole run, without `kept`. A second run goes on from there. If the failed run removed the scope file, the second run names no targets. |
+| `uninstall_failed` | 1 | A command or a removal failed. `detail` names it with its error. The text output lists what the run removed before it, then the `placed` lines, the target names and the target commands. The JSON has the same keys as a whole run, without `kept` and `kept_content`. A second run goes on from there. If the failed run removed the scope file, the second run names no targets. |
 
 ## The gateway socket
 
@@ -915,8 +924,8 @@ The gateway reads the caller's user from the socket and gives the user a role by
 
 | Role | Group | Operations |
 | --- | --- | --- |
-| Approver | `seawall-approvers`, or the name in `--approvers-group` | All fourteen |
-| Operator | `seawall-operators`, or the name in `--operators-group` | All but `fix_approve`, `fix_reverse` and `resume` |
+| Approver | `seawall-approvers`, or the name in `--approvers-group` | All seventeen |
+| Operator | `seawall-operators`, or the name in `--operators-group` | All but `fix_approve`, `fix_reverse`, `resume`, `check_approve` and `check_withdraw` |
 | None | Neither group | None: every request is `no_role` |
 
 A user is in a group when the group is its primary group or the group's member list names it.
@@ -957,6 +966,9 @@ The gateway ignores any other field.
 | `evidence_export` | Yes | Yes | `not_available` |
 | `advisories_import` | Yes | Yes | Built |
 | `advisories_status` | Yes | Yes | Built |
+| `draft_add` | Yes | Yes | Built |
+| `check_approve` | No: `not_allowed` | Yes | Built |
+| `check_withdraw` | No: `not_allowed` | Yes | Built |
 
 An answered `plan_show`, `status`, `report` or `advisories_status` writes no record line, and neither does an `advisories_import` that finds no new data and refuses none.
 Every other request writes at least one.
@@ -977,10 +989,16 @@ The gateway checks the refusal reasons in this order:
     So is a `status` whose `corr` or `target` is not a string, or whose `results` is not a boolean.
     So is a `status` with `results` true and no `target`.
     So is a `fix_plan` without a `target` string and a `check` string, or with an `argument` that is not a string or `null`, and a `plan_show`, `fix_approve` or `fix_reverse` without a `plan_id` string.
+    So is a `draft_add` without a `text` string, or with a `source` that does not have the form in "The draft_add operation".
+    So is a `check_approve` without a `digest` string, and a `check_withdraw` without an `id` string.
     The gateway checks these fields after `not_allowed`, so an operator's `fix_approve` is `not_allowed` whatever its fields.
-4.  `unknown_operation`: `op` is not one of the fourteen operations.
+4.  `unknown_operation`: `op` is not one of the seventeen operations.
 5.  `not_allowed`: the role cannot run the operation.
 6.  `not_available`: this version does not build the operation.
+
+The record line of a refused request keeps the request, without its field `text`.
+When the line is too long or is not a JSON object, the record keeps nothing of its text.
+It keeps the number of bytes that the gateway read and their SHA-256 ([evidence-schema.md](evidence-schema.md), "The request in a line").
 
 When the record write fails, the response is `{"ok":false,"error":"record_failed"}`, with no `fingerprint`.
 The gateway opens the record again before the next request.
@@ -1803,10 +1821,106 @@ Tell the person when a release is stale or has no data.
 
 The one refusal is `config_invalid`, as for `advisories_import`.
 
+### The draft_add operation
+
+`{"op":"draft_add","text":"<TOML>"}` stores a draft: a check file in the format of an area file of [checks-library/](../checks-library/README.md).
+An operator and an approver can run it.
+No command sends it yet.
+A draft runs only after an approver approves it with `check_approve`, and an approved file does not run yet.
+
+Send the text as raw UTF-8, and escape only what JSON requires: quotes, backslashes and control characters.
+Then every text of at most 24 KiB fits in the 64 KiB of a request line, with a `source` of up to 15 KiB.
+With `\u` escapes for other characters, the line can go over 64 KiB, and the gateway answers `line_too_long`.
+
+The optional `source` says that the text comes from an OSV record.
+It is null or absent for a file that a person wrote, or has exactly these keys:
+
+```json
+{"kind":"osv","sha256":"<digest of the OSV record>","osv_id":"<id of the OSV record>","map":{"<source package>":["<binary package>"]}}
+```
+
+`sha256` is 64 lower-case hexadecimal characters, and `osv_id` is not empty.
+The gateway records `source` as stated and checks nothing more.
+The first `draft_add` of a text sets its origin.
+A later one with another `source` does not change it.
+
+These refusals come in this order, each with the refusal form and a `fingerprint`.
+The gateway stores nothing, with the one exception that `content_failed` names:
+
+*   `input_too_large`: the text is over 24 KiB (24576 bytes).
+*   `input_not_text`: the text has a control character other than tab, line feed and carriage return.
+*   `id_taken`: a built-in check has the id, or a file with the id was approved before, withdrawn or not.
+    Use another id.
+    The exact text of a file that is approved now is not refused.
+*   `content_failed`: the gateway failed to write the file, for example because the disk is full.
+    The journal of the gateway gives the cause.
+    When only the last sync of the folder fails, the complete file stays in the folder.
+
+Otherwise the gateway stores the text in the content folder, under the SHA-256 of its bytes, and writes one `draft` line.
+It stores an invalid draft too, and answers `ok` with `valid` false:
+
+```json
+{"ok":true,"digest":"<sha256>","id":"<check id or null>","valid":<true or false>,"reason":"<reason or null>","origin":"<person or osv>","approved":<true or false>,"repaired":<true or false>,"fingerprint":"<fp>"}
+```
+
+A valid draft has exactly one `[[check]]`, with an `area` of its own or in `[defaults]`.
+The parser of the area files accepts it, so its `requires` can name no check outside the file.
+Its class is `human-only`.
+`reason` says in one line why a draft is invalid.
+It can quote the draft, and the record keeps only the key and the position of the error.
+`id` is null when the text does not hold exactly one check with a valid id.
+Read `valid` as well as `ok`, because an invalid draft cannot be approved.
+`origin` is the origin that counts for this text: `osv` for an import, `person` otherwise.
+`approved` says whether the text is an approved file now.
+Adding it again leaves the approval as it is.
+`repaired` is true when the text is approved, its stored file was missing or damaged, and this request wrote it again.
+
+The record keeps the digest and never the text, also when the gateway refuses the draft or cannot read the request.
+It keeps every other field of the request, so send the text only in `text`.
+Do not put a secret into a draft: the content folder keeps the file, and every member of the operators group can read it.
+
+### The check_approve operation
+
+`{"op":"check_approve","digest":"<sha256>"}` approves the exact bytes of one draft.
+Only a person in the approvers group sends it, and an agent never does.
+It needs no signature, because an approved file can only report and changes no target.
+
+These refusals come in this order, each with the refusal form and a `fingerprint`:
+
+*   `draft_unknown`: no draft has the digest, or its file is missing or was changed.
+    Adding the same text again with `draft_add` repairs the file, also when it is approved.
+*   `draft_invalid`: the draft is not valid.
+*   `id_taken`: as for `draft_add`.
+    An id never names two files, so a withdrawn file cannot be approved again under its id.
+*   `too_many_checks`: 16 files are approved.
+*   `too_many_reads`: with this file, the approved files add more than 20 reads to those of the built-in checks.
+    A read that a built-in check makes adds none, and a read that several approved files make counts once.
+
+Otherwise the gateway writes one `approval` line, action `check_approve`, and answers:
+
+```json
+{"ok":true,"id":"<check id>","digest":"<sha256>","fingerprint":"<fp>"}
+```
+
+### The check_withdraw operation
+
+`{"op":"check_withdraw","id":"<check id>"}` withdraws an approved file.
+Only a person in the approvers group sends it, and an agent never does.
+It is refused with `not_approved` when no approved file has the id.
+Otherwise the gateway writes one `withdrawal` line and answers as `check_approve` does.
+The id stays taken.
+
+The three operations on check files reach no target, so they also run while the gateway is stopped.
+When the record write of one fails, the response is `record_failed`, and the line can still be in the record.
+The next of the three operations reads the record again before it decides.
+While the record is missing, or another one is in its place, each of them answers `record_failed`.
+
 ### Recovery at start
 
 At start, before it answers on its socket, the gateway reads the whole record.
-It looks for each plan whose last fix line leaves the action open:
+It takes the approved check files and the taken ids from it, so a restart changes neither.
+It also removes each unfinished file, `<digest>.new`, from the content folder.
+Then it looks for each plan whose last fix line leaves the action open:
 
 *   An `intent` line, action `apply` or `reverse`, with no `outcome` line after it: an interrupted apply, confirm or reverse.
 *   An `outcome` line with state `unknown`.

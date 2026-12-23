@@ -146,6 +146,8 @@ Follow these steps on a machine that already runs Seawall, with or without the l
     sudo systemctl daemon-reload
     ```
 
+    The new unit of the gateway also creates the content folder at the restart in step 6. With an older unit, the gateway cannot store a draft check file.
+
 5.  Enable the lookup service and restart it. The restart also starts it when it is not running:
 
     ```sh
@@ -171,7 +173,7 @@ The gateway decides the role of each caller from the caller's groups. A member o
 sudo usermod -aG seawall-operators <user>
 ```
 
-The record folder belongs to the group `seawall-operators`. So add an approver who runs the `seawall evidence` commands to `seawall-operators` too. A new group takes effect at the user's next login.
+The record folder and the content folder belong to the group `seawall-operators`. So add an approver to `seawall-operators` too when they run the `seawall evidence` commands or approve draft check files. They must read a draft before they approve it. No command approves a draft yet. A new group takes effect at the user's next login.
 
 Each approver signs every plan that they approve with a key of their own. The approver makes the key and prints its line:
 
@@ -246,6 +248,7 @@ It prints the run's `corr` at once, then one line for each target as the gateway
 | `/var/lib/seawall/keys/exec/` | `seawall-exec`, 0700 | The write key `write`, mode 0600 |
 | `/var/lib/seawall/keys/read.pub`, `write.pub` | root, 0644 | The public key lines for the targets |
 | `/var/lib/seawall/record/` | `seawall-gw`, group `seawall-operators`, 0750 | The record. Its files are 0640. systemd creates the folder when the gateway starts |
+| `/var/lib/seawall/content/` | `seawall-gw`, group `seawall-operators`, 0750 | The draft check files, each named by its SHA-256. Its files are 0640. systemd creates the folder when the gateway starts |
 | `/run/seawall/` | `seawall-gw`, 0755 | The gateway socket `gateway.sock`, mode 0666. systemd creates the folder when the gateway starts |
 | `/run/seawall-executor/` | `seawall-exec`, 0755 | The executor socket `executor.sock` |
 | `/run/seawall-lookup/` | `seawall-lookup`, 0750 | The lookup socket `lookup.sock`, mode 0660. systemd creates the folder when the lookup service starts |
@@ -276,10 +279,12 @@ It stops and disables the re-test timer, the gateway, the lookup service and the
 *   The users `seawall-retest`, `seawall-exec`, `seawall-gw` and `seawall-lookup`, their groups and the groups `seawall-operators` and `seawall-approvers`.
 *   The four programs in `/usr/local/bin/`, `seawall` last.
 
-It keeps the record folder `/var/lib/seawall/record/`, because the record must stay checkable without the tool. Before it removes the users and groups, it gives the folder to root. So a user or a group that later gets a freed id cannot read it. It prints `kept /var/lib/seawall/record owner root`. Remove the folder by hand once you no longer need it:
+It keeps the record folder `/var/lib/seawall/record/`, because the record must stay checkable without the tool. Before it removes the users and groups, it gives the folder to root. So a user or a group that later gets a freed id cannot read it. It prints `kept /var/lib/seawall/record owner root`.
+
+It keeps the content folder `/var/lib/seawall/content/` in the same way, because the record names its files. `seawall evidence export` does not copy this folder, so copy it by hand when you want to keep the draft check files. Remove both folders by hand once you no longer need them:
 
 ```sh
-sudo rm -rf /var/lib/seawall/record
+sudo rm -rf /var/lib/seawall/record /var/lib/seawall/content
 ```
 
 A second run removes nothing and prints `nothing to remove`. When a step fails, the run stops with `uninstall_failed` and names the step. It still prints the target names and the target commands below. Note them. If the run removed the scope file before the failed step, the next run cannot name the targets. Fix the cause and run it again: it goes on from there.

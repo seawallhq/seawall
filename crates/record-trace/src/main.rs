@@ -183,10 +183,10 @@ fn trace_line(step: &Step) -> String {
 }
 
 /// Converts the lines of a record, in write order. A line with a `corr` belongs to that plan;
-/// a line with none, such as a gate line of `fix_plan`, a line of a run (action `check` or
-/// `retest`, whose `corr` is the run's id) and a line of an import of security data (action
-/// `import`, whose `corr` is the id of a run or of the import), belong to no plan and are counted
-/// and skipped.
+/// a line with none, such as a gate line of `fix_plan` or a line of `draft_add`, `check_approve`
+/// or `check_withdraw`, a line of a run (action `check` or `retest`, whose `corr` is the run's id)
+/// and a line of an import of security data (action `import`, whose `corr` is the id of a run or of
+/// the import), belong to no plan and are counted and skipped.
 fn convert(lines: &[Value]) -> Result<Converted, String> {
     let mut plans: Vec<PlanTrace> = Vec::new();
     let mut logs: Vec<Vec<Value>> = Vec::new();
@@ -855,6 +855,32 @@ mod tests {
                 })
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn the_lines_of_check_files_belong_to_no_plan() {
+        let plan = applied_plan("p0f");
+        let mut lines = Vec::new();
+        // One line between each two lines of the plan, and at both ends. The approval of a file is
+        // not the approval of the plan.
+        let files = [
+            ("draft", "draft_add"),
+            ("approval", "check_approve"),
+            ("withdrawal", "check_withdraw"),
+            ("refusal", "draft_add"),
+            ("refusal", "check_approve"),
+            ("refusal", "check_withdraw"),
+        ];
+        for n in 0..=plan.len().max(files.len()) {
+            let (kind, action) = files[n % files.len()];
+            lines.push(line(None, kind, action, None));
+            lines.extend(plan.get(n).cloned());
+        }
+        let without = convert(&plan).unwrap();
+        let mut with = convert(&lines).unwrap();
+        assert_eq!(with.no_plan, without.no_plan + lines.len() - plan.len());
+        with.no_plan = without.no_plan;
+        assert_eq!(with, without);
     }
 
     #[test]

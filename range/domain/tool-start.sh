@@ -30,6 +30,7 @@ seawall init
 install -d -o seawall-lookup -g seawall-lookup -m 0750 /run/seawall-lookup
 install -d -o seawall-gw -g seawall-operators -m 0755 /run/seawall
 install -d -o seawall-gw -g seawall-operators -m 0750 /var/lib/seawall/record
+install -d -o seawall-gw -g seawall-operators -m 0750 /var/lib/seawall/content
 
 (
   umask 0007
@@ -42,7 +43,7 @@ install -d -o seawall-gw -g seawall-operators -m 0750 /var/lib/seawall/record
     seawall-gatewayd --socket /run/seawall/gateway.sock --record /var/lib/seawall/record \
     --installation "$(cat /etc/seawall/installation)" --scope /etc/seawall/scope.toml \
     --approvers /etc/seawall/approvers --approvers-revoked /etc/seawall/approvers-revoked \
-    --read-key /var/lib/seawall/keys/gw/read
+    --content /var/lib/seawall/content --read-key /var/lib/seawall/keys/gw/read
 ) &
 trap 'kill $(jobs -p) 2>/dev/null; exit 0' TERM INT
 

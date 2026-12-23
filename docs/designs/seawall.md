@@ -521,13 +521,14 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     A target's `profile` key in the scope file names the profile that `check` runs on it.
     The area files of the check library are built into the gateway, as the helper is, so the gateway takes no argument for them.
     For a fix it writes the intent, sends the plan to the executor, runs the health check, and writes the outcome.
-    Four more arguments are optional.
+    Five more arguments are optional.
     `--config <file>` (default `/etc/seawall/config.toml`) is read at each `fix_plan` for the guard delay and the plan expiry, at each `check` and `retest` for the check deadline and the table `[advisories]`, and at start and at each `advisories_import` and `advisories_status` for that table.
     `--executor-socket <path>` (default `/run/seawall-executor/executor.sock`) names the socket of the executor.
     `--lookup-socket <path>` (default `/run/seawall-lookup/lookup.sock`) names the socket of the lookup service, and no operation uses it yet.
     `--advisories-dir <dir>` (default `/var/lib/seawall/advisories`) is the folder of the gateway's own copy of the security data ([check_library_advisories.md](check_library_advisories.md), "Import").
-    The packaged unit passes none of the four, because the defaults are the packaged paths.
-    The unit does not let the gateway create the folder of that copy yet (not built yet).
+    `--content <dir>` (default `/var/lib/seawall/content`) names the content folder: the draft check files, each under the digest of its bytes ([models_local_operation.md](models_local_operation.md), "The content store").
+    The packaged unit passes only `--content` of the five, because the defaults are the packaged paths.
+    The unit does not let the gateway create the folder of `--advisories-dir` yet (not built yet).
     At start, after it settles unfinished actions and before it answers, the gateway imports the security data.
     At start it takes an exclusive lock on the file `gateway.lock` in the record folder and holds it until it exits, so a second gateway on the same record exits with code 1.
     A second gateway on a socket that a gateway listens on also exits with code 1.
@@ -584,18 +585,21 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     A user is in a group when the group is the user's primary group or the user is in its member list.
     A member of the approvers group is an approver, also when it is in the operators group too.
     An approver can run every gateway operation.
-    An operator can run `scope_check`, `check`, `status`, `report`, `fix_plan`, `plan_show`, `retest`, `stop`, `advisories_import`, `advisories_status` and `evidence_export`.
-    Only an approver can run `fix_approve`, `fix_reverse` and `resume`.
+    An operator can run `scope_check`, `check`, `status`, `report`, `fix_plan`, `plan_show`, `retest`, `stop`, `advisories_import`, `advisories_status`, `evidence_export` and `draft_add`.
+    Only an approver can run `fix_approve`, `fix_reverse`, `resume`, `check_approve` and `check_withdraw`.
     Any other user has no role.
 *   **Messages** on the sockets of the gateway and the executor are one JSON object per line: a request with `op` and its arguments, and a response with `ok` or `error` and a result.
-    Gateway operations: `scope_check`, `check`, `status`, `report`, `fix_plan`, `plan_show`, `fix_approve`, `fix_reverse`, `retest`, `stop`, `resume`, `advisories_import`, `advisories_status`, `evidence_export`.
+    Gateway operations: `scope_check`, `check`, `status`, `report`, `fix_plan`, `plan_show`, `fix_approve`, `fix_reverse`, `retest`, `stop`, `resume`, `advisories_import`, `advisories_status`, `evidence_export`, `draft_add`, `check_approve`, `check_withdraw`.
     `advisories_import` and `advisories_status` import the security data of the distributions and give its state ([check_library_advisories.md](check_library_advisories.md), "Import").
+    [models_local_operation.md](models_local_operation.md), "Drafts, the content store and approval", gives the last three, which store a draft check file, approve it and withdraw it.
     Executor operations: `apply`, `confirm`, `reverse`.
     On the gateway socket, every request but an answered `plan_show`, `status`, `report`, `advisories_status` and `advisories_import` that finds no change writes at least one record line, a `scope_check` of several targets writes one line for each target, a run of `check` writes its `run` lines, one `read` line for each read and one line for each check and target, or one target line for a target on which no check has a line, and a `retest` writes its `run` lines and one line for each check that it runs ("Re-test").
     An import of security data writes one line for each release whose data changed or was refused, or one for a generation that was refused as a whole.
     Every response after a written line carries `fingerprint`, the fingerprint of the last line the request wrote.
     A refused request gets `error` with one of these reasons, checked in this order: `line_too_long` (a line over 64 KiB, after which the gateway closes the connection), `no_role`, `malformed_request`, `unknown_operation`, `not_allowed` and `not_available` (an operation that this version does not build).
-    The fields of `fix_plan`, `fix_approve` and `fix_reverse` are checked after `not_allowed`, as `malformed_request`.
+    The fields of `fix_plan`, `fix_approve`, `fix_reverse`, `draft_add`, `check_approve` and `check_withdraw` are checked after `not_allowed`, as `malformed_request`.
+    The refusal line of a line that is too long or is not a JSON object has `request` null, and `unread` with the number of bytes that the gateway read and their SHA-256.
+    Every other line keeps the request without its field `text`, whatever `op` is, because that field can hold a draft with a secret.
     When the record write fails, the response is `record_failed` with no `fingerprint`, and the gateway opens the record again before the next request.
     The gateway reads the caller's user when it accepts a connection.
     It serves at most 64 connections at once, and at most 4 for each user, so one user cannot take the slots of another.
@@ -909,7 +913,7 @@ A hardware key there stops only the theft of the key.
 *   **Unfinished actions.** At start, the gateway finds each intent with no outcome, asks the helper for `pending` on that target, writes an outcome from what it finds or `unknown` if it cannot reach the target, and refuses new plans for that target while the outcome is `unknown`.
     `crates/gateway/src/recover.rs` does it:
     *   Start order.
-        Lock the record folder, open the writer, read the whole record with `evidence::read_chain`, set the stop state, run the recovery and write its lines, then bind the socket.
+        Lock the record folder, open the writer, read the whole record once with `evidence::read_chain` (`crates/gateway/src/startup.rs`, which also takes the approved check files, the taken ids and the imports of security data from it), set the stop state, run the recovery and write its lines, then bind the socket.
         No request runs before recovery ends.
         A record that cannot be read (also a broken chain or a malformed line), or a recovery line that cannot be written, ends the start with code 1 and `seawall-gatewayd: cannot read the record: <error>` or the error of the write: a gateway that starts anyway forgets the unfinished actions.
         systemd restarts it every 5 seconds, and it fails again until a person acts.
@@ -1101,6 +1105,7 @@ The reasons are in the author's landscape research and the investigation notes, 
     It lists every `placed` event without a matching `removed` event and prints the commands that remove the helper, rule, firewall boot unit with its drop-in, accounts, the accounts' home folders with their key files, table files and saved states, after a command that stops the guard timers.
     On the tool's machine it disables the units and removes the tool's own files: the unit files, `/etc/seawall/`, the keys, the sysusers file, the service users and groups and the programs.
     It keeps the record, given to root, so that it stays checkable without the tool (CUJ 6).
+    It keeps the content folder in the same way, because the record names its files.
     A second run removes nothing.
 *   **Upgrade.** The record's schema version is checked at start.
     An upgrade never rewrites past lines.
@@ -1285,6 +1290,7 @@ Crate order, each depending only on those before it: `evidence`.
 *   `crates/gateway/src/report.rs` (Create): the current state of each target for `report`, from its latest complete run with the profile of the scope file, as a pure scan of the record lines, with the counts by area and exposure, the ranked findings and the exit code.
 *   `crates/gateway/src/recover.rs` (Create): unfinished actions at start.
     The scan of the record into the unsettled plans, the plans to keep and the stop state, and the map from a read of `pending` to an outcome state, against a trait for the read, so its unit tests fake it.
+*   `crates/gateway/src/startup.rs`, `crates/gateway/src/drafts.rs` and `crates/gateway/src/content.rs` (Create): the one read of the record at start, the state and the rules of the draft check files, and the content folder ([models_local_operation.md](models_local_operation.md), "Drafts, the content store and approval").
 *   `crates/gateway/src/approvers.rs` (Create): reads `/etc/seawall/approvers` and `/etc/seawall/approvers-revoked` at each `fix_approve` and checks the signature, the key's user and its revocation before any target call ([check_library.md](check_library.md), "Approver-signed plans", "The gateway").
 *   `crates/gateway/src/lookup_client.rs` (Create): the client of the lookup service, with its tests in `crates/gateway/tests/lookup_client_tests.rs` ([domain_assessment.md](domain_assessment.md), "The lookup service").
 *   `crates/gateway/tests/scope_domain_tests.rs` and `crates/gateway/tests/test_hooks_off.rs` (Create): the rules of the `[[domain]]` tables, and a build without the feature `test-ranges` that has no test hook ([domain_assessment.md](domain_assessment.md), "Test hooks").
@@ -1475,11 +1481,11 @@ Crate order, each depending only on those before it: `evidence`.
     Then `systemctl disable --now` each of `seawall-retest.timer`, `seawall-gatewayd.service`, `seawall-lookupd.service` and `seawall-executord.service` whose unit file exists, and `systemctl stop seawall-retest.service` when its unit file exists, so no process of `seawall-retest` stays for `userdel`.
     Then it removes, when they exist: the five unit files and `systemctl daemon-reload`, `/etc/seawall/`, `/var/lib/seawall/keys/`, `/etc/sysusers.d/seawall.conf`, the users `seawall-retest`, `seawall-exec`, `seawall-gw` and `seawall-lookup` (`userdel`), the groups of those names that `/etc/group` still lists and the groups `seawall-operators` and `seawall-approvers` (`groupdel`), then `/usr/local/bin/seawall-gatewayd`, `seawall-lookupd`, `seawall-executord` and `seawall` last.
     A user or group exists when `/etc/passwd` or `/etc/group` under the root names it.
-    It keeps `/var/lib/seawall/record/` (CUJ 6).
-    Before the `userdel` and `groupdel` calls, while one of the tool's users or groups still exists, it gives the folder to root with `chown -R 0:0`, so a user or group that later gets a freed id cannot read it.
-    Output: `removed <path>`, `removed user <name>` or `removed group <name>` for each item in order, or `nothing to remove`, then `kept <record folder>` with ` owner root` on a run that ran the chown, the `placed` lines, the target names and the target commands: `systemctl stop 'seawall-reverse-*.timer'`, `systemctl disable seawall-firewall.service`, `userdel -r seawall-read`, `userdel -r seawall-write`, `rm -f` of the helper, the rule, the unit and the drop-in, `systemctl daemon-reload`, `rm -rf /etc/seawall-target/nftables` and `rm -rf /var/lib/seawall-target`.
-    JSON: `removed`, `kept` (`{"path","owner_root"}`), `placed`, `targets`, `target_commands`, `record_error` and `scope_error`.
-    A failed command or removal stops the run with `uninstall_failed`, exit 1, after the lines of what it removed so far, the `placed` lines, the target names and the target commands, with the same JSON keys but `kept`.
+    It keeps `/var/lib/seawall/record/` (CUJ 6), and `/var/lib/seawall/content/` when it exists.
+    Before the `userdel` and `groupdel` calls, while one of the tool's users or groups still exists, it gives both folders to root with `chown -R 0:0`, so a user or group that later gets a freed id cannot read it.
+    Output: `removed <path>`, `removed user <name>` or `removed group <name>` for each item in order, or `nothing to remove`, then `kept <record folder>` with ` owner root` on a run that ran the chown, the same line for the content folder when it exists, the `placed` lines, the target names and the target commands: `systemctl stop 'seawall-reverse-*.timer'`, `systemctl disable seawall-firewall.service`, `userdel -r seawall-read`, `userdel -r seawall-write`, `rm -f` of the helper, the rule, the unit and the drop-in, `systemctl daemon-reload`, `rm -rf /etc/seawall-target/nftables` and `rm -rf /var/lib/seawall-target`.
+    JSON: `removed`, `kept` (`{"path","owner_root"}`), `kept_content` (the same form, or null without the folder), `placed`, `targets`, `target_commands`, `record_error` and `scope_error`.
+    A failed command or removal stops the run with `uninstall_failed`, exit 1, after the lines of what it removed so far, the `placed` lines, the target names and the target commands, with the same JSON keys but `kept` and `kept_content`.
     A second run goes on from there.
     The last line is the fingerprint of the record, or `fingerprint: unknown`.
 *   `crates/cli/tests/cli_tests.rs` (Create): runs `seawall` in a temporary folder against a record written with the evidence crate and a fake gateway socket: the files, modes and owners of `init`, a second `init`, an unknown user, the rollback and a broken record.
@@ -1494,7 +1500,7 @@ Crate order, each depending only on those before it: `evidence`.
     `stop` and its `record_failed`, `resume` and its `not_allowed`.
     `check`, `retest` and `status --results` with one page and with three, with pages that do not fit, with a count over the limit and with a second page that fails.
     `retest` all clean, with nothing to check, a finding, only a human-only finding, `skipped` and `skipped_checks`, a run that did not complete, a refusal, no gateway and a bad response, and `status` with a `retest` line that changes a state.
-    `uninstall --root <temporary folder>` with every item laid out, a fake `etc/passwd` and `etc/group`, and stubs of `systemctl`, `chown`, `userdel` and `groupdel` first on `PATH` that log their arguments: the removed items and their order, the logged commands, the kept record given to root, the `placed` lines, the target commands, and a second run that removes nothing and runs no command.
+    `uninstall --root <temporary folder>` with every item laid out, a fake `etc/passwd` and `etc/group`, and stubs of `systemctl`, `chown`, `userdel` and `groupdel` first on `PATH` that log their arguments: the removed items and their order, the logged commands, the kept record and content folder given to root, the `placed` lines, the target commands, and a second run that removes nothing and runs no command.
     Also a group that `userdel` left, a stub that fails and a second run that goes on, an installation without the lookup service, a missing scope file and record, and a record and scope file that cannot be read.
 *   `crates/cli/tests/support/script.rs` (Create): writes a script that a test starts.
     A child process writes it, so the test program never has the file open for writing, and Linux never refuses to start the script with "Text file busy".
@@ -1508,6 +1514,7 @@ Crate order, each depending only on those before it: `evidence`.
 *   `packaging/seawall-gatewayd.service` (Create): installed in `/etc/systemd/system/`.
     It runs the gateway as user `seawall-gw` and group `seawall-operators`, with `UMask=0027`.
     `StateDirectory=seawall/record` with mode 0750 makes the record folder `/var/lib/seawall/record`, owner `seawall-gw` and group `seawall-operators`, so the record files are 0640 and members of `seawall-operators` can run the evidence commands.
+    A second line `StateDirectory=seawall/content` makes the content folder in the same way.
     `RuntimeDirectory=seawall` (0755) holds `/run/seawall/gateway.sock`.
     The gateway takes the installation identifier as a value, so `ExecStart=` reads `/etc/seawall/installation` in `/bin/sh` and fails on a missing or empty file, and `AssertPathExists=` names the missing file.
     The unit starts after `network-online.target`.
@@ -1536,8 +1543,9 @@ Crate order, each depending only on those before it: `evidence`.
     It also checks that the retest service runs `/usr/local/bin/seawall retest` as `seawall-retest`, that `sysusers.conf` has the user and its `m` line for `seawall-operators`, that `TimeoutStartSec` is `infinity` and that `retest` follows its run within the bounds of `check`, and that the timer names the service.
     For the lookup unit, it checks each key of its sandbox, that `IPAddressDeny=` holds exactly the reserved blocks of [domain_assessment.md](domain_assessment.md), and that `sysusers.conf` has its user and the `m` line for `seawall-gw`.
     The gateway unit must want the lookup unit and start after it, and the gateway's default lookup socket must be the lookup unit's socket.
+    The unit's second `StateDirectory=`, its `--content`, the gateway's default and the constant of the uninstall must name one content folder.
 *   `scripts/tests/test_helper_units.sh` (Create): checks the directives of `helper/seawall-firewall.service` and `helper/nftables-seawall.conf`, and that `range/provision.sh`, `helper/install.md`, `docs/install.md` and the uninstall commands of the command line name the same install paths.
-*   `docs/install.md` (Create): the install steps on the tool's machine and the layout: programs, `/etc/seawall/` for configuration, the installation identifier and the scope file `scope.toml` (root, 0644), `/var/lib/seawall/record/`, `/var/lib/seawall/keys/gw/` and `/var/lib/seawall/keys/exec/`, and the runtime folders `/run/seawall/`, `/run/seawall-executor/` and `/run/seawall-lookup/`.
+*   `docs/install.md` (Create): the install steps on the tool's machine and the layout: programs, `/etc/seawall/` for configuration, the installation identifier and the scope file `scope.toml` (root, 0644), `/var/lib/seawall/record/`, `/var/lib/seawall/content/`, `/var/lib/seawall/keys/gw/` and `/var/lib/seawall/keys/exec/`, and the runtime folders `/run/seawall/`, `/run/seawall-executor/` and `/run/seawall-lookup/`.
 
 #### 9. `range/`
 

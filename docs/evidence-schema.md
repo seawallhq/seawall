@@ -84,7 +84,7 @@ The kinds of version 4 record these events:
 *   `withdrawal`: an approver withdrew an approved check file.
 *   `evaluation`: an evaluation of a model ended.
 
-The readers accept the kinds and states that versions 3 and 4 add, but no part of the tool writes them, or a line with the fields of "Fields of the version 4 lines" (not built yet).
+The gateway writes the `draft` and `withdrawal` lines of check files, and the `approval` line of a check file. The readers accept the other kinds and states that versions 3 and 4 add, but no part of the tool writes them yet.
 
 ## Fields in outputs, version 2
 
@@ -116,6 +116,12 @@ A refused import writes a `refusal` line with `action` `import`. Its `target` is
 *   `source`: `feed` for the folder of `seawall-fetch`, or `kept_copy` for the gateway's own copy.
 *   `generation`: the name of the folder, when the gateway knows it.
 
+### The request in a line
+
+The lines of a request have `caller` and `request` in `inputs`. `request` is the request as the caller sent it, without its field `text`.
+
+When the line that the caller sent is over 64 KiB or is not a JSON object, `request` is `null`. `inputs` then has `unread`, `{"bytes":<number>,"sha256":"<hex>"}`: the number of bytes that the gateway read, and their SHA-256. The gateway reads at most 65537 bytes of a line. The refusal reason is `line_too_long`, `malformed_request` or `no_role`. An earlier gateway kept the text of such a line as a string in `request`, and its lines stay valid.
+
 ### Gate lines
 
 The gate is the gateway's comparison of the helper installed on a target with the helpers that ship with the tool. When the target passes, the gate writes a `check` line with state `clean`. Otherwise it writes a `refusal` line with `helper_checksum_mismatch` or `helper_too_old`. From version 2 on, these lines carry three fields in `outputs`:
@@ -143,7 +149,43 @@ Version 4 adds no key to a line. Its new fields live in `inputs` and `outputs`. 
 
 The `intent` line comes before the call starts, and the `model_call` line after it ends. A field whose name ends in `_sha256`, and `digest`, hold a SHA-256 value in lower-case hexadecimal. The line names a prompt, an advisory or an answer by its digest and does not hold the text. The design section [New and changed kinds](designs/models_local_operation.md#new-and-changed-kinds) gives the meaning of each field.
 
-The readers do not check these fields. The reasons of the `model_call` and `draft` lines come with the code that writes them.
+The readers do not check these fields. The gateway writes the lines of `draft_add`, `check_approve` and `check_withdraw`. The lines of `draft_new`, `model_test` and `model_evaluate` are not built yet, and their reasons come with the code that writes them.
+
+### Lines of check files
+
+A draft is a check file that a person wrote or imported. It runs only after an approver approves it, and an approved file does not run yet. The `target`, `corr` and `state` of these lines are `null`.
+
+*   The `draft` line has `origin` `person` or `osv`. `source` is `null` for a person's file. For an import, it is an object with `kind` `osv`, `sha256`, `osv_id` and `map`. The gateway records it as the caller states it and checks only its form. When a digest has several `draft` lines, the first gives the origin that counts, and the latest gives `id` and `valid`. `id` is `null` when the file does not hold exactly one check with a valid id.
+*   `valid` says whether the file can be approved. When it is false, `reason` is one line of at most 512 bytes that says why, and `packages` is empty. That reason names the key and the position, such as `not TOML: line 3, column 7`, and quotes nothing from the draft. Only the answer to the caller has the full message. Otherwise `reason` is `null`, and `packages` lists each `{"package","distribution","fixed_version"}` that the file compares. `marks` is `null`.
+*   The `approval` line approves the bytes with the digest of `inputs.digest`. Its `class` is always `human-only`. A `fix_approve` line has the kind `approval` too, so the `action` tells the two apart.
+*   The `withdrawal` line ends the approval of `inputs.id`, whose file `outputs.digest` names.
+
+A file is approved from its `check_approve` line until a `check_withdraw` line of the same id. An id is approved at most once.
+
+Every line leaves the field `text` out of `request`, whatever the operation is, so the record does not hold the text of a draft. This includes a refused draft and a request with a misspelled `op`. A refused text is stored nowhere, with one exception. When the last sync of the content folder fails, the reason is `content_failed` and the complete file stays there. The gateway keeps every other field of a request, so a secret in another field stays in the record.
+
+A refusal line of these operations has `reason` in `outputs`, and `id` when the gateway knows it. Beside the reasons of every request, such as `not_allowed`, these occur:
+
+| Reason | `action` | When |
+| --- | --- | --- |
+| `input_too_large` | `draft_add` | The text is over 24 KiB |
+| `input_not_text` | `draft_add` | The text has a control character other than tab, line feed and carriage return |
+| `id_taken` | `draft_add`, `check_approve` | The id belongs to a built-in check, or an earlier `check_approve` line names it, withdrawn or not. `draft_add` accepts the exact bytes of a file that is approved now |
+| `content_failed` | `draft_add` | The gateway failed to store the text |
+| `draft_unknown` | `check_approve` | No `draft` line names the digest, or its content file is missing or does not match |
+| `draft_invalid` | `check_approve` | The latest `draft` line of the digest says that it is not valid, or the file does not parse now |
+| `too_many_checks` | `check_approve` | 16 files are approved already |
+| `too_many_reads` | `check_approve` | With this file, the approved files add more than 20 reads to those of the built-in checks |
+| `not_approved` | `check_withdraw` | No approved file has the id |
+
+### Content files
+
+The gateway stores the text of each draft in the folder `/var/lib/seawall/content/`, outside the record. The name of a file is the SHA-256 of its bytes. These fields, and only these, name a content file:
+
+*   `draft.outputs.digest` and `approval.inputs.digest` of a `check_approve` line.
+*   `intent.inputs.prompt_sha256`, `intent.inputs.input_sha256` and `model_call.outputs.output_sha256` when it is not `null` (not built yet).
+
+Every other digest names something that is not stored there, such as `source.sha256`, the digest of an imported record. The chain covers the digests and not the files. To check a file, compare its SHA-256 with the line that names it. `sha256sum <file>` prints it. The gateway ignores a file that no line names, such as one whose `draft` line the gateway failed to write. A file named `<digest>.new` is an unfinished write, and the next start of the gateway removes it. A caller can add the bytes of an approved file again with `draft_add`. The gateway then replaces a missing or damaged file, and writes one more `draft` line. The verifier does not read the folder.
 
 ## Reasons, version 2
 
