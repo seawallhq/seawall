@@ -14,7 +14,7 @@ use protocol::parse::limits;
 use protocol::parse::pam::{self, Lookup};
 use protocol::tables::{ConfigFile, ConfigParser, config_file};
 
-use crate::fsops::{FsError, Kind};
+use crate::fsops::{FsError, Kind, Loops};
 use crate::inspect::{Cannot, Host, package_version};
 
 /// The folders of the PAM files, in the order in which `libpam` looks.
@@ -132,11 +132,12 @@ fn included(host: &dyn Host, include: &Include) -> Read<Vec<String>> {
             rsyslog(host, path, *optional, 0, &mut texts)?;
             Ok(texts)
         }
-        Include::SshClient(path) => match find(host, path)? {
+        Include::SshClient(path) => match find(host, path, Loops::Skip)? {
             Found::Files(paths) => paths.iter().map(|p| read_listed(host, p)).collect(),
             Found::NoFolder | Found::NoFile => Ok(Vec::new()),
         },
-        Include::Chrony(path) => match find(host, path)? {
+        // chrony 4.2 stops at such a link, and the later releases skip it.
+        Include::Chrony(path) => match find(host, path, Loops::Error)? {
             Found::Files(paths) => paths.iter().map(|p| read_listed(host, p)).collect(),
             Found::NoFolder | Found::NoFile => Err(MISSING),
         },
@@ -213,7 +214,7 @@ fn rsyslog(
     } else {
         path.to_string()
     };
-    let paths = match find(host, &pattern)? {
+    let paths = match find(host, &pattern, Loops::Skip)? {
         Found::Files(paths) => paths,
         Found::NoFolder => return Ok(()),
         Found::NoFile if optional => return Ok(()),
@@ -252,9 +253,10 @@ fn absolute(path: &str) -> Read<()> {
 
 /// The files that a path or a pattern names. The folder in front of a pattern is opened first,
 /// because [`Host::glob_existing`] does not tell a folder that does not exist from an empty one.
-/// Any folder on the way that cannot be read is an error. A link to itself that a wildcard finds is
-/// none: the program skips it too.
-fn find(host: &dyn Host, path: &str) -> Read<Found> {
+/// Any folder on the way that cannot be read is an error. `loops` says whether a path that goes on
+/// through a link to itself is one too, when a wildcard found the link. A link to itself that is the
+/// last name is a match, and then a file that cannot be read.
+fn find(host: &dyn Host, path: &str, loops: Loops) -> Read<Found> {
     absolute(path)?;
     let Some(meta) = path.find(['*', '?', '[']) else {
         return Ok(match host.kind(Path::new(path)).map_err(|_| FILE)? {
@@ -270,7 +272,7 @@ fn find(host: &dyn Host, path: &str) -> Read<Found> {
     if names(host, folder)?.is_none() {
         return Ok(Found::NoFolder);
     }
-    let paths = host.glob_existing(path).map_err(|_| FOLDER)?;
+    let paths = host.glob_existing(path, loops).map_err(|_| FOLDER)?;
     Ok(Found::Files(paths))
 }
 
@@ -281,11 +283,14 @@ mod tests {
     use std::path::PathBuf;
 
     use protocol::facts::Fact;
+    use protocol::parse::config::Include;
     use protocol::tables::{CONFIG_KEYS, PAM_SERVICES, config_file};
 
-    use super::{FOLDER, Found, find};
+    use super::{FOLDER, Found, find, included};
+    use crate::fsops::Loops;
     use crate::inspect::RealHost;
     use crate::inspect::testing::*;
+    use crate::skip::skip;
 
     const CONFIG_FILE: &str = "a configuration file cannot be read";
 
@@ -638,8 +643,8 @@ mod tests {
     /// The same on real folders.
     #[test]
     fn find_reports_a_closed_folder() {
-        // Root reads every folder.
         if rustix::process::getuid().is_root() {
+            skip("root reads every folder");
             return;
         }
         let base =
@@ -650,27 +655,41 @@ mod tests {
         let mode = |mode| std::fs::set_permissions(&closed, Permissions::from_mode(mode)).unwrap();
         let pattern = format!("{}/*/x.conf", base.display());
         mode(0o000);
-        let denied = find(&RealHost, &pattern);
+        let denied = find(&RealHost::new(), &pattern, Loops::Skip);
         mode(0o700);
-        let open = find(&RealHost, &pattern);
+        let open = find(&RealHost::new(), &pattern, Loops::Skip);
         std::fs::remove_dir_all(&base).unwrap();
         assert!(matches!(denied, Err(FOLDER)));
         assert!(matches!(open, Ok(Found::Files(paths)) if paths == [closed.join("x.conf")]));
     }
 
-    /// A link to itself next to the folder of the file does not hide the file.
+    /// A link to itself next to the folder of the file does not hide the file from ssh and rsyslog.
+    /// chrony 4.2 stops there, so it is an error for chrony.
     #[test]
-    fn find_skips_a_looping_link() {
+    fn a_looping_link_is_an_error_for_chrony_only() {
         let base = std::env::temp_dir().join(format!("seawall-helper-loop-{}", std::process::id()));
         let open = base.join("ok");
         std::fs::create_dir_all(&open).unwrap();
-        std::fs::write(open.join("x.conf"), "").unwrap();
+        std::fs::write(open.join("x.conf"), "# x\n").unwrap();
         symlink("loop", base.join("loop")).unwrap();
-        let found =
-            ["*/x.conf", "*/*.conf"].map(|p| find(&RealHost, &format!("{}/{p}", base.display())));
+        let read = ["*/x.conf", "*/*.conf"].map(|pattern| {
+            let path = format!("{}/{pattern}", base.display());
+            let rsyslog = Include::Rsyslog {
+                path: path.clone(),
+                optional: false,
+            };
+            [
+                Include::SshClient(path.clone()),
+                rsyslog,
+                Include::Chrony(path),
+            ]
+            .map(|include| included(&RealHost::new(), &include))
+        });
         std::fs::remove_dir_all(&base).unwrap();
-        for found in found {
-            assert!(matches!(found, Ok(Found::Files(paths)) if paths == [open.join("x.conf")]));
+        for [ssh, rsyslog, chrony] in read {
+            assert_eq!(ssh.unwrap(), ["# x\n"]);
+            assert_eq!(rsyslog.unwrap(), ["# x\n"]);
+            assert_eq!(chrony.unwrap_err(), FOLDER);
         }
     }
 

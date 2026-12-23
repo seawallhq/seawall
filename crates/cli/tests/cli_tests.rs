@@ -2040,6 +2040,7 @@ fn status_shows_the_latest_state_of_each_check() {
             "ok": true,
             "error": null,
             "detail": null,
+            "scope_error": null,
             "checks": [
                 {"target": "db-1", "check": "open-port", "state": "clean", "reason": null, "seq": 3, "time": "2026-12-18T00:00:00Z"},
                 {"target": "web-1", "check": "account-lock", "state": "check_failed", "reason": "read_failed", "seq": 10, "time": "2026-12-18T00:00:00Z"},
@@ -4639,6 +4640,76 @@ fn status_of_a_record_with_only_retest_lines() {
         json!({"target": "web-1", "check": null, "state": "not_checked", "reason": "no_complete_run", "seq": null, "time": null})
     );
     assert_eq!(json["checks"][1]["seq"], 2);
+}
+
+/// A target that has left the scope file is shown, and it does not count for the exit code.
+#[test]
+fn status_of_a_target_that_left_the_scope_file() {
+    let dir = TempDir::new();
+    let record = dir.path("record");
+    let mut writer = Writer::open(&record, 1 << 20).unwrap();
+    // web-1 is clean, old-1 left with a finding, and typo-1 never had a full check.
+    let first = [
+        check_event("old-1", "open-port", State::Finding, None),
+        check_event("web-1", "open-port", State::Clean, None),
+    ];
+    append_all(&mut writer, &complete_run("r1", &first));
+    let mut second = complete_run("r2", &[]);
+    second[0].outputs["targets"] = json!(["typo-1"]);
+    let fp = append_all(&mut writer, &second);
+    drop(writer);
+    let scope = dir.path("scope.toml");
+    let scope_of = |names: &[&str]| {
+        let key =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
+        let target = |name| {
+            format!("[[target]]\nname = \"{name}\"\nhost = \"192.0.2.1\"\nhost_key = \"{key}\"\n")
+        };
+        fs::write(&scope, names.iter().map(target).collect::<String>()).unwrap();
+    };
+    let read = |extra: &[&str]| {
+        let out = status(
+            &record,
+            &[&["--scope", scope.to_str().unwrap()], extra].concat(),
+        );
+        (out.status.code().unwrap(), stdout(&out), out)
+    };
+
+    scope_of(&["web-1"]);
+    let (code, text, _) = read(&[]);
+    assert_eq!(
+        text,
+        format!(
+            "old-1 - not_checked not_in_scope\nold-1 open-port finding\ntypo-1 - not_checked not_in_scope\nweb-1 open-port clean\nfingerprint: {fp}\n"
+        )
+    );
+    assert_eq!(code, 0);
+    let (code, _, out) = read(&["--json"]);
+    assert_eq!(code, 0);
+    let json = json_of(&out);
+    assert_eq!(json["scope_error"], Value::Null);
+    assert_eq!(
+        json["checks"][0],
+        json!({"target": "old-1", "check": null, "state": "not_checked", "reason": "not_in_scope", "seq": null, "time": null})
+    );
+
+    // A target of the scope file counts.
+    for name in ["old-1", "typo-1"] {
+        scope_of(&["web-1", name]);
+        assert_eq!(read(&[]).0, 1, "{name}");
+    }
+
+    // With a scope file that cannot be read, every target counts.
+    fs::write(&scope, "not toml [[").unwrap();
+    let (code, text, _) = read(&[]);
+    assert_eq!(code, 1);
+    assert!(
+        text.contains("typo-1 - not_checked no_complete_run\n"),
+        "{text}"
+    );
+    assert!(text.contains("\nscope file unreadable: "), "{text}");
+    let (_, _, out) = read(&["--json"]);
+    assert!(json_of(&out)["scope_error"].is_string());
 }
 
 // ---- advisories import and advisories status ----

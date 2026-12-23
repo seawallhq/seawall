@@ -1,4 +1,5 @@
-//! `status`: reads the latest state of each check from the record, without the gateway. With
+//! `status`: reads the latest state of each check from the record, without the gateway, and the
+//! target names of the scope file, because a target that has left it does not count. With
 //! `--run <corr>`, it asks the gateway instead about one run of `check` or `retest`: the run's
 //! state, each target's line and, with `--results --target <name>`, that target's lines. `check`
 //! and `retest` follow their run with the same request.
@@ -471,6 +472,20 @@ struct CheckState {
     time: Value,
 }
 
+impl CheckState {
+    /// The state `not_checked` of a whole target. No record line stands behind it, so it has no
+    /// `seq` and no `time`.
+    fn of_target(reason: &str) -> CheckState {
+        CheckState {
+            state: "not_checked".to_string(),
+            reason: Some(reason.to_string()),
+            place: None,
+            seq: Value::Null,
+            time: Value::Null,
+        }
+    }
+}
+
 /// The check column of the target line, which has no check id. `-` is never a check id.
 const TARGET_LINE: &str = "-";
 
@@ -612,7 +627,7 @@ impl Latest {
     }
 
     /// Adds the pair of the target and `-` for each target with no full check, unless it has the
-    /// target line. No record line stands behind it, so it has no `seq` and no `time`.
+    /// target line.
     fn add_unchecked_targets(&mut self) {
         let with_lines = self.states.keys().map(|(target, _)| target);
         let unchecked: Vec<String> = with_lines
@@ -623,24 +638,46 @@ impl Latest {
         for target in unchecked {
             self.states
                 .entry((target, TARGET_LINE.to_string()))
-                .or_insert_with(|| CheckState {
-                    state: "not_checked".to_string(),
-                    reason: Some("no_complete_run".to_string()),
-                    seq: Value::Null,
-                    time: Value::Null,
-                });
+                .or_insert_with(|| CheckState::of_target("no_complete_run"));
+        }
+    }
+
+    /// Gives each target that is not in `scope` the pair of the target and `-` that says so, also in
+    /// the place of its target line.
+    fn mark_targets_out_of_scope(&mut self, scope: &BTreeSet<String>) {
+        let targets: BTreeSet<String> = self.states.keys().map(|(t, _)| t.clone()).collect();
+        for target in targets.difference(scope) {
+            self.states.insert(
+                (target.clone(), TARGET_LINE.to_string()),
+                CheckState::of_target("not_in_scope"),
+            );
         }
     }
 
     /// The outcome: one line per pair and per target with no full check, exit 0 when every one is
-    /// `clean`. The JSON of a target line has `check` null, as in `check --json`.
-    fn outcome(mut self, fingerprint: String) -> Outcome {
+    /// `clean`. The JSON of a target line has `check` null, as in `check --json`. With the target
+    /// names of the scope file, the lines of any other target do not count for the exit code. With
+    /// the reason why the file cannot be read, every line counts, and the outcome gives the reason.
+    fn outcome(
+        mut self,
+        scope: Option<Result<BTreeSet<String>, String>>,
+        fingerprint: String,
+    ) -> Outcome {
         self.add_unchecked_targets();
+        let (scope, scope_error) = match scope {
+            Some(Ok(scope)) => (Some(scope), None),
+            Some(Err(detail)) => (None, Some(detail)),
+            None => (None, None),
+        };
+        if let Some(scope) = &scope {
+            self.mark_targets_out_of_scope(scope);
+        }
         let mut lines = Vec::new();
         let mut checks = Vec::new();
         let mut all_clean = true;
         for ((target, check), entry) in self.states {
-            all_clean &= entry.state == "clean";
+            let counts = scope.as_ref().is_none_or(|scope| scope.contains(&target));
+            all_clean &= !counts || entry.state == "clean";
             let text = format!("{target} {check} {}", entry.state);
             let words = [Some(text), entry.reason.clone(), entry.place];
             lines.push(words.into_iter().flatten().collect::<Vec<_>>().join(" "));
@@ -657,8 +694,14 @@ impl Latest {
             item.insert("time".into(), entry.time);
             checks.push(Value::Object(item));
         }
+        if let Some(detail) = &scope_error {
+            lines.push(format!("scope file unreadable: {detail}"));
+        }
         let mut outcome = Outcome::success(
-            vec![("checks", Value::from(checks))],
+            vec![
+                ("checks", Value::from(checks)),
+                ("scope_error", Value::from(scope_error)),
+            ],
             lines,
             Some(fingerprint),
         );
@@ -668,8 +711,9 @@ impl Latest {
 }
 
 /// Reads the record in one pass with `read_chain`, once more after a short wait when it fails,
-/// and prints the latest state of each check and target, and the targets with no full check.
-pub(crate) fn status(record: &Path) -> Outcome {
+/// and prints the latest state of each check and target, and the targets with no full check. With a
+/// scope file, the targets that it does not hold do not count for the exit code.
+pub(crate) fn status(record: &Path, scope: Option<&Path>) -> Outcome {
     let read = || {
         let mut latest = Latest::new(Library::built_in().ok());
         evidence::read_chain(record, |line| latest.add(&line)).map(|fp| (latest, fp))
@@ -679,7 +723,14 @@ pub(crate) fn status(record: &Path) -> Outcome {
         read()
     });
     match result {
-        Ok((latest, fp)) => latest.outcome(fp),
+        Ok((latest, fp)) => {
+            let names = |scope: gateway::scope::Scope| {
+                let targets = scope.targets.into_iter();
+                targets.map(|target| target.name).collect()
+            };
+            let scope = scope.map(|path| gateway::scope::load(path).map(names));
+            latest.outcome(scope, fp)
+        }
         Err(e) => record_failure(&e),
     }
 }
@@ -768,7 +819,7 @@ mod tests {
     fn outcome_of(lines: &[Value]) -> Outcome {
         let mut latest = built_in();
         lines.iter().for_each(|line| latest.add(line));
-        latest.outcome(FP.to_string())
+        latest.outcome(None, FP.to_string())
     }
 
     /// A clean line of a check that names exact releases.
@@ -1032,11 +1083,7 @@ mod tests {
         unknown["outputs"]["results"] = serde_json::json!([
             {"read_reason": "cannot_tell", "detail": "x: cannot tell: /etc/profile line 3"}
         ]);
-        let lines = [
-            complete("r1", &both, &first),
-            lines.to_vec(),
-            vec![unknown],
-        ];
+        let lines = [complete("r1", &both, &first), lines.to_vec(), vec![unknown]];
         let o = outcome_of(&lines.concat());
         assert_eq!(
             o.lines,
@@ -1072,7 +1119,7 @@ mod tests {
         let mut retested = checked(3, "web-1", "ssh-password-login", "finding", Value::Null);
         retested["action"] = Value::from("retest");
         latest.add(&retested);
-        let o = latest.outcome(FP.to_string());
+        let o = latest.outcome(None, FP.to_string());
         assert_eq!(o.lines, ["web-1 ssh-password-login finding"]);
         assert_eq!(o.code, 1);
     }
@@ -1094,7 +1141,7 @@ mod tests {
             }),
         );
         latest.add(&target_line);
-        let o = latest.outcome(FP.to_string());
+        let o = latest.outcome(None, FP.to_string());
         assert_eq!(o.lines, ["web-1 - not_checked no_checks_for_distribution"]);
         assert_eq!(o.code, 1);
         let json: Value = serde_json::from_str(&o.json_line()).unwrap();
@@ -1137,7 +1184,7 @@ mod tests {
         };
         let outcome = |lines: &[Value], mut latest: Latest| {
             lines.iter().for_each(|line| latest.add(line));
-            let outcome = latest.outcome(FP.to_string());
+            let outcome = latest.outcome(None, FP.to_string());
             (outcome.lines, outcome.code)
         };
         let both = vec![TARGET.to_string(), format!("web-1 {RELEASE} clean")];
@@ -1266,7 +1313,7 @@ mod tests {
             let o = outcome_of(&complete("r1", &["web-1", "web-2"], &lines));
             assert_eq!(o.code, code, "{state}");
         }
-        let o = built_in().outcome(FP.to_string());
+        let o = built_in().outcome(None, FP.to_string());
         assert_eq!(o.code, 0);
         assert!(o.lines.is_empty());
         assert_eq!(o.json["checks"], serde_json::json!([]));

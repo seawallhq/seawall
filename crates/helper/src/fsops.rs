@@ -1265,7 +1265,7 @@ pub fn glob(pattern: &str) -> Vec<PathBuf> {
         return vec![PathBuf::from(pattern)];
     }
     // The shell skips a folder that it cannot read, so the error is dropped.
-    let (found, _) = expand_pattern(pattern);
+    let (found, _) = expand_pattern(pattern, Loops::Skip);
     if found.is_empty() {
         return vec![PathBuf::from(pattern)];
     }
@@ -1275,18 +1275,28 @@ pub fn glob(pattern: &str) -> Vec<PathBuf> {
 /// The paths that match the pattern, with the matching rules of [`glob`], in byte order. A
 /// pattern that matches nothing gives an empty list, also when it has no metacharacter. A folder
 /// or a path that cannot be read is an error, so it never looks like one with no match. A path
-/// that does not exist, or goes through a file, has no match. Below the first component with a
-/// metacharacter, neither has a path that goes through a link to itself, as in the C library.
-pub fn glob_existing(pattern: &str) -> Result<Vec<PathBuf>, FsError> {
-    match expand_pattern(pattern) {
+/// that does not exist, or goes through a file, has no match. `loops` says what a path is that goes
+/// through a link to itself.
+pub fn glob_existing(pattern: &str, loops: Loops) -> Result<Vec<PathBuf>, FsError> {
+    match expand_pattern(pattern, loops) {
         (_, Some(error)) => Err(error),
         (found, None) => Ok(found),
     }
 }
 
+/// What [`glob_existing`] makes of a path that goes through a link to itself, when a wildcard found
+/// the link. A path with such a link in front of the first wildcard is always an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Loops {
+    /// It has no match, as in the C library.
+    Skip,
+    /// It is an error.
+    Error,
+}
+
 /// The paths that match the pattern, sorted and with no path twice, and the first error of a
 /// folder, a folder entry or a path that cannot be read.
-fn expand_pattern(pattern: &str) -> (Vec<PathBuf>, Option<FsError>) {
+fn expand_pattern(pattern: &str, loops: Loops) -> (Vec<PathBuf>, Option<FsError>) {
     let bytes = pattern.as_bytes();
     let (start, rest): (Vec<u8>, &[u8]) = match bytes.strip_prefix(b"/") {
         Some(rest) => (b"/".to_vec(), rest),
@@ -1295,7 +1305,7 @@ fn expand_pattern(pattern: &str) -> (Vec<PathBuf>, Option<FsError>) {
     let components: Vec<&[u8]> = rest.split(|&c| c == b'/').collect();
     let mut found = Vec::new();
     let mut error = None;
-    expand(start, &components, false, &mut found, &mut error);
+    expand(start, &components, false, loops, &mut found, &mut error);
     found.sort();
     found.dedup();
     let paths = found
@@ -1317,14 +1327,16 @@ fn is_loop(e: rustix::io::Errno) -> bool {
 
 /// Expands the components after `prefix`, which is empty or ends in `/`, into `found`. `listed` says
 /// that a listing gave a part of `prefix`. What cannot be read is left out, and the first such error
-/// goes into `error`. A listed entry that is a loop of links leads to no file, so it is no error.
+/// goes into `error`. With [`Loops::Skip`], a listed entry that is a loop of links is no error.
 fn expand(
     mut prefix: Vec<u8>,
     components: &[&[u8]],
     listed: bool,
+    loops: Loops,
     found: &mut Vec<Vec<u8>>,
     error: &mut Option<FsError>,
 ) {
+    let skipped = |e| listed && loops == Loops::Skip && is_loop(e);
     // Literal components before the first one with a metacharacter are copied, as in dash.
     let Some(meta) = components.iter().position(|c| has_meta(c)) else {
         // The rest is literal: the path counts when it exists, or is a link (lstat).
@@ -1333,8 +1345,7 @@ fn expand(
         match lstat_meta(Path::new(OsStr::from_bytes(&path))) {
             Ok(Some(_)) => found.push(path),
             Ok(None) => {}
-            Err(FsError::Io(e))
-                if listed && rustix::io::Errno::from_io_error(&e).is_some_and(is_loop) => {}
+            Err(FsError::Io(e)) if rustix::io::Errno::from_io_error(&e).is_some_and(skipped) => {}
             Err(e) => {
                 error.get_or_insert(e);
             }
@@ -1355,7 +1366,7 @@ fn expand(
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(e) => {
-            let no_match = |e| is_absent(e) || (listed && is_loop(e));
+            let no_match = |e| is_absent(e) || skipped(e);
             if !rustix::io::Errno::from_io_error(&e).is_some_and(no_match) {
                 error.get_or_insert(e.into());
             }
@@ -1387,7 +1398,7 @@ fn expand(
             found.push(path);
         } else {
             path.push(b'/');
-            expand(path, after, true, found, error);
+            expand(path, after, true, loops, found, error);
         }
     }
 }
@@ -1628,7 +1639,7 @@ mod tests {
         symlink(s.0.join("nothing"), s.0.join("z.conf")).unwrap();
         let base = s.0.to_str().unwrap();
         let read = |pattern: &str| -> Vec<String> {
-            glob_existing(&format!("{base}/{pattern}"))
+            glob_existing(&format!("{base}/{pattern}"), Loops::Error)
                 .unwrap()
                 .into_iter()
                 .map(|p| p.strip_prefix(&s.0).unwrap().to_str().unwrap().to_string())
@@ -1645,7 +1656,7 @@ mod tests {
     }
 
     /// A link to itself below the wildcard has no match, and the entries next to it count. In front
-    /// of the wildcard it is an error.
+    /// of the wildcard it is an error, and with `Loops::Error` it is one everywhere.
     #[test]
     fn glob_existing_skips_a_looping_link() {
         let s = Scratch::new("loop");
@@ -1654,7 +1665,13 @@ mod tests {
         s.file("ok/in/x.conf", "");
         symlink("loop", s.0.join("loop")).unwrap();
         symlink("in", s.0.join("ok/in/in")).unwrap();
-        let read = |pattern: &str| glob_existing(&format!("{}/{pattern}", s.0.display()));
+        let glob =
+            |pattern: &str, loops| glob_existing(&format!("{}/{pattern}", s.0.display()), loops);
+        let read = |pattern: &str| glob(pattern, Loops::Skip);
+        for pattern in ["*/x.conf", "*/*.conf", "*/in/*.conf", "ok/*/in/*"] {
+            let found = glob(pattern, Loops::Error);
+            assert!(matches!(found, Err(FsError::Io(_))), "{pattern}");
+        }
         for (pattern, want) in [
             // The literal rest of a pattern, and a folder that a later wildcard opens.
             ("*/x.conf", vec!["ok/x.conf"]),
@@ -1687,7 +1704,7 @@ mod tests {
         let base = s.0.to_str().unwrap();
         // The folder of a pattern, a literal pattern and the literal tail of a pattern.
         let patterns = ["closed/*", "closed/in", "*/in"].map(|p| format!("{base}/{p}"));
-        let results = patterns.each_ref().map(|p| glob_existing(p));
+        let results = patterns.each_ref().map(|p| glob_existing(p, Loops::Skip));
         let shell = patterns.each_ref().map(|p| glob(p));
         let meta = lstat_meta(&closed.join("in"));
         set_mode(&closed, 0o700);
@@ -1698,7 +1715,8 @@ mod tests {
         for (pattern, paths) in patterns.iter().zip(shell) {
             assert_eq!(paths, [PathBuf::from(pattern)]);
         }
-        assert_eq!(glob_existing(&patterns[2]).unwrap().len(), 1);
+        let open = glob_existing(&patterns[2], Loops::Skip);
+        assert_eq!(open.unwrap().len(), 1);
     }
 
     #[test]

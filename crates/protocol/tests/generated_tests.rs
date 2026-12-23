@@ -285,6 +285,7 @@ fn edited_config() {
                 let texts = Texts {
                     main: Some(text.clone()),
                     drop_ins: vec![text.clone()],
+                    aide_version: None,
                 };
                 let _ = read("config_value", &text, || {
                     value(file, key, &texts, &mut |_| Ok(Vec::new()))
@@ -1254,6 +1255,7 @@ fn config_the_value_that_the_program_uses() {
         let texts = Texts {
             main: Some(text.clone()),
             drop_ins: Vec::new(),
+            aide_version: None,
         };
         let file = config_file(id).expect("a file of the table");
         let got = fact(Fact::ConfigValue, &text, || {
@@ -1295,6 +1297,7 @@ fn config_a_line_that_the_program_refuses_is_an_error() {
         let texts = Texts {
             main: Some(text.clone()),
             drop_ins: Vec::new(),
+            aide_version: None,
         };
         let file = config_file(id).expect("a file of the table");
         let got = fact(Fact::ConfigValue, &text, || {

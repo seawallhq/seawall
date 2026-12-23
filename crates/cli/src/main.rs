@@ -22,7 +22,8 @@
 //! `fingerprint`.
 //!
 //! Exit codes: 0 when the command did what it asked and, for `scope check`, `retest` and
-//! `status`, every result is `clean`. `check` and `status --run` exit with the run's `exit`,
+//! `status`, every result is `clean`, for `status` without the targets that have left the scope
+//! file. `check` and `status --run` exit with the run's `exit`,
 //! and `report` with the answer's, which the gateway gives. `commands/fix.rs` and `commands/control.rs` give the exit 0
 //! of the fix commands. `advisories import` and `advisories status` exit 0 when every release has
 //! data that is not stale. `model statement` exits 0 when the settings file is missing or valid,
@@ -37,7 +38,7 @@ mod gateway;
 mod output;
 mod record;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -48,6 +49,7 @@ use domain as _;
 const DEFAULT_SOCKET: &str = "/run/seawall/gateway.sock";
 const DEFAULT_RECORD: &str = "/var/lib/seawall/record";
 const DEFAULT_ETC: &str = "/etc/seawall";
+const DEFAULT_SCOPE: &str = "/etc/seawall/scope.toml";
 const DEFAULT_KEYS: &str = "/var/lib/seawall/keys";
 const DEFAULT_GATEWAY_USER: &str = "seawall-gw";
 const DEFAULT_EXECUTOR_USER: &str = "seawall-exec";
@@ -123,8 +125,13 @@ enum Command {
         /// The record folder.
         #[arg(long, default_value = DEFAULT_RECORD)]
         record: PathBuf,
+        /// The scope file: a target that it does not hold does not count for the exit code.
+        /// Without it, /etc/seawall/scope.toml for the default record folder, and none for another
+        /// folder.
+        #[arg(long)]
+        scope: Option<PathBuf>,
         /// Ask the gateway about this run of check instead: its corr, as check prints it.
-        #[arg(long, conflicts_with = "record")]
+        #[arg(long, conflicts_with_all = ["record", "scope"])]
         run: Option<String>,
         /// With --run, also print the lines of the target named with --target.
         #[arg(long, requires_all = ["run", "target"])]
@@ -469,20 +476,22 @@ fn main() -> ExitCode {
         } => commands::check::check(&socket, target.as_deref(), profile.as_deref(), cli.json),
         Command::Status {
             record,
+            scope,
             run,
             target,
             socket,
             ..
         } => match run {
             Some(corr) => commands::status::run(
-                socket
-                    .as_deref()
-                    .unwrap_or(std::path::Path::new(DEFAULT_SOCKET)),
+                socket.as_deref().unwrap_or(Path::new(DEFAULT_SOCKET)),
                 &corr,
                 target.as_deref(),
                 cli.json,
             ),
-            None => commands::status::status(&record),
+            None => {
+                let scope = status_scope(&record, scope);
+                commands::status::status(&record, scope.as_deref())
+            }
         },
         Command::Report { target, socket } => commands::report::report(&socket, target.as_deref()),
         Command::Fix { command } => match command {
@@ -522,6 +531,12 @@ fn main() -> ExitCode {
     };
     outcome.print(cli.json);
     ExitCode::from(outcome.code)
+}
+
+/// The scope file of `status`. The default one belongs to the default record: against the record of
+/// another installation, it would take every target out of the exit code.
+fn status_scope(record: &Path, scope: Option<PathBuf>) -> Option<PathBuf> {
+    scope.or_else(|| (record == Path::new(DEFAULT_RECORD)).then(|| DEFAULT_SCOPE.into()))
 }
 
 #[cfg(test)]
@@ -1006,6 +1021,7 @@ mod tests {
     fn status_defaults() {
         let Command::Status {
             record,
+            scope,
             run,
             results,
             target,
@@ -1015,6 +1031,12 @@ mod tests {
             panic!("not status");
         };
         assert_eq!(record, PathBuf::from(DEFAULT_RECORD));
+        assert_eq!(scope, None);
+        assert_eq!(status_scope(&record, None), Some(DEFAULT_SCOPE.into()));
+        // The record of another installation is not held to the scope file of this one.
+        assert_eq!(status_scope(Path::new("copy"), None), None);
+        let given = Some(PathBuf::from("s.toml"));
+        assert_eq!(status_scope(Path::new("copy"), given.clone()), given);
         assert_eq!(run, None);
         assert!(!results);
         assert_eq!(target, None);

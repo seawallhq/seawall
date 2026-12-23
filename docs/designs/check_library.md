@@ -946,7 +946,10 @@ How `config_value` reads a file:
 *   **Includes.** Includes nest at most 16 deep, over at most 1024 files.
     A pattern that matches nothing adds no file.
     A folder on the way of a pattern that cannot be read exits 1, also one below the first wildcard, so it never looks like a pattern that matches nothing.
-    A link to itself that a wildcard finds is skipped, as the programs do, because no file is behind it.
+    A path that goes on through a link to itself that a wildcard finds has no match for `ssh_client` and `rsyslog`, as in the programs.
+    For `chrony` it exits 1, because chrony 4.2 stops there, although the later releases skip it.
+    A link to itself that is the last name of a match is a file that cannot be read, which exits 1.
+    The `Include` lines of `sshd_config` follow the rules of `ssh_client` for a folder that cannot be read and for a link to itself.
     A missing file or folder is what the program makes of it: no file for `ssh_client`, for a `confdir` or `sourcedir` of `chrony`, for the folder of an `rsyslog` pattern and for an `rsyslog` include with `mode="optional"`, and exit 1 for every other include.
     An include with a relative path exits 1, except for `ssh_client`, which starts it at `/etc/ssh`.
     So does a pattern with a `\` or a character class such as `[[:alpha:]]`.
@@ -1885,6 +1888,7 @@ The command line exits with the `exit` value the gateway sends.
 A gate line or a target line of a run counts as not accepted, and a `stopped` or `interrupted` run gives 1.
 The exit of `report` follows the same rule, and a target with no complete run gives 1.
 In `status`, a target with no complete run of `check` gives 1 too, when a run of `check` or `retest` named it.
+A target that has left the scope file does not count in `status`, when the command can read that file.
 
 ### Approving several plans
 

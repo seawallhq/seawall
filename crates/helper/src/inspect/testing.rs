@@ -20,7 +20,7 @@ use super::{
     run_on,
 };
 use crate::BatchEntry;
-use crate::fsops::{FsError, Kind, Meta};
+use crate::fsops::{FsError, Kind, Loops, Meta};
 use crate::run::{Output, RunError};
 
 pub(crate) const MACHINES: [&str; 4] = [
@@ -175,7 +175,8 @@ pub(crate) struct Fake {
     pub(crate) ran: RefCell<Vec<String>>,
     /// The metadata of each path. A path with no entry is absent.
     pub(crate) metas: HashMap<PathBuf, Meta>,
-    /// The matches of each pattern of `glob_existing`. A pattern with no entry has none.
+    /// The matches of each pattern of `glob_existing`. A pattern with no entry has none, except a
+    /// path with no metacharacter that exists.
     pub(crate) matches: HashMap<String, Vec<PathBuf>>,
     /// Patterns with a folder that cannot be read.
     pub(crate) closed: HashSet<String>,
@@ -456,11 +457,16 @@ impl Host for Fake {
         Ok(self.metas.get(path).copied())
     }
 
-    fn glob_existing(&self, pattern: &str) -> Result<Vec<PathBuf>, FsError> {
+    fn glob_existing(&self, pattern: &str, _: Loops) -> Result<Vec<PathBuf>, FsError> {
         if self.closed.contains(pattern) {
             return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
         }
-        Ok(self.matches.get(pattern).cloned().unwrap_or_default())
+        if let Some(paths) = self.matches.get(pattern) {
+            return Ok(paths.clone());
+        }
+        let path = PathBuf::from(pattern);
+        let is_path = !pattern.contains(['*', '?', '[']) && self.exists_or_link(&path);
+        Ok(if is_path { vec![path] } else { Vec::new() })
     }
 
     fn kind(&self, path: &Path) -> Result<Option<Kind>, FsError> {
