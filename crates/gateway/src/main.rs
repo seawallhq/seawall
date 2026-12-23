@@ -75,6 +75,7 @@ use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -103,6 +104,7 @@ use tokio::runtime::Runtime;
 use crate::advisories::NotWritten;
 use crate::clock::unix_secs;
 use crate::content::Stored;
+use crate::domain_flow::HeldDomains;
 use crate::drafts::{Approvals, Draft, DraftFile, Refused};
 
 /// The longest request line, without its line feed.
@@ -1112,6 +1114,9 @@ struct Gateway {
     /// The record writer. `None` after a failed append or a poisoned lock: the next request
     /// opens the record again, which removes a torn tail and reads the chain state from disk.
     record: Mutex<Option<Writer>>,
+    /// How often the gateway opened the record again. It changes only with the writer lock held. A
+    /// state with another number can come from another record than the one that is open.
+    openings: AtomicU64,
     /// The fix plans and the stop flag.
     plans: fix_flow::Table,
     /// Held by `stop` and `resume` from the write of their line through the change of the
@@ -1129,8 +1134,9 @@ struct Gateway {
     approvals: Mutex<HeldApprovals>,
     /// The client of the lookup service. Every request and run shares its connection limit.
     lookup: LookupClient,
-    /// The proof state of the domains, as the `proof` lines of the record give it.
-    domains: Mutex<Domains>,
+    /// The proof state of the domains, as the `proof` lines of the record give it. The writer lock is
+    /// taken inside this one, and nothing takes them the other way round.
+    domains: Mutex<HeldDomains>,
     /// The runs of `domain_daily`.
     domain_runs: runs::RunTable,
 }
@@ -1143,7 +1149,7 @@ impl Gateway {
         writer: Writer,
         plans: fix_flow::Table,
         approvals: Approvals,
-        domains: Domains,
+        domains: HeldDomains,
     ) -> Gateway {
         Gateway {
             advisories: advisories::Store::new(config.advisories_dir.clone()),
@@ -1151,6 +1157,7 @@ impl Gateway {
             config,
             library,
             record: Mutex::new(Some(writer)),
+            openings: AtomicU64::new(0),
             plans,
             control: Mutex::new(()),
             runs: Mutex::new(Vec::new()),
@@ -1783,11 +1790,8 @@ impl Gateway {
     /// Reads the state of the check files from the record. It refuses a record that is not the one
     /// that the state `old` came from.
     fn read_approvals(&self, old: &Approvals) -> Result<Approvals, String> {
-        // A failed append can have left a torn tail, which an open removes and a read refuses.
-        self.open_writer(&mut self.lock_record())?;
         let mut approvals = Approvals::default();
-        self.read_record(|line| approvals.line(&line))
-            .map_err(|e| e.to_string())?;
+        self.read_again(|line| approvals.line(&line))?;
         if !approvals.follows(old) {
             return Err("the record lacks a line that it had before".into());
         }
@@ -2851,6 +2855,19 @@ impl Gateway {
         snapshot.read_chain(f)
     }
 
+    /// Reads the record for a state that can be behind it. It gives the number of the opening
+    /// ([`Gateway::openings`]) and the fingerprint of the last line.
+    fn read_again(&self, f: impl FnMut(Value)) -> Result<(u64, String), String> {
+        let opening = {
+            let mut record = self.lock_record();
+            // A failed append can have left a torn tail, which an open removes and a read refuses.
+            self.open_writer(&mut record)?;
+            self.openings.load(Ordering::Relaxed)
+        };
+        let last = self.read_record(f).map_err(|e| e.to_string())?;
+        Ok((opening, last))
+    }
+
     /// The writer lock. A poisoned lock drops the writer, so the next append opens the record
     /// again: a panic with the lock held may have left the writer in an unknown state.
     fn lock_record(&self) -> MutexGuard<'_, Option<Writer>> {
@@ -2894,8 +2911,10 @@ impl Gateway {
                 if !self.config.record.is_dir() {
                     return Err("the record folder is missing".into());
                 }
-                Writer::open(&self.config.record, RECORD_FILE_BYTES)
-                    .map_err(|e| format!("opening the record again: {e}"))?
+                let writer = Writer::open(&self.config.record, RECORD_FILE_BYTES)
+                    .map_err(|e| format!("opening the record again: {e}"))?;
+                self.openings.fetch_add(1, Ordering::Relaxed);
+                writer
             }
         };
         Ok(record.insert(writer))
@@ -3764,7 +3783,7 @@ fn main() {
         writer,
         plans,
         found.approvals,
-        found.domains,
+        HeldDomains::new(found.domains, found.last),
     );
     let gateway = Arc::new(gateway);
     // The import ends before the socket binds too, so the first request finds the data.
@@ -5015,7 +5034,7 @@ pub(crate) mod tests {
             #[cfg(feature = "test-ranges")]
             lapse: None,
         };
-        let domains = config.no_domains();
+        let domains = HeldDomains::new(config.no_domains(), evidence::ZERO_FINGERPRINT.into());
         let library = Library::built_in().unwrap();
         let plans = fix_flow::Table::default();
         let gateway = Gateway::new(

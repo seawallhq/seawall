@@ -27,8 +27,8 @@ use tokio::runtime::Runtime;
 use tokio::sync::watch;
 use tokio::time::timeout;
 
-use crate::domain_flow::{Refused, ask_end_run, ask_now, ask_proof, runtime};
-use crate::{Caller, Entry, Gateway, record_failed};
+use crate::domain_flow::{NoProof, Refused, ask_end_run, ask_now, ask_proof, runtime};
+use crate::{Caller, Entry, Gateway, record_failed, request_inputs};
 
 /// The `action` of the `intent` and the `outcome` line of a run.
 pub(crate) const RUN: &str = "run";
@@ -127,16 +127,16 @@ pub(crate) fn outcome_outputs(state: State, domains: &[String]) -> Value {
 }
 
 /// Checks the domains one after the other. It gives the state of the run and the domains whose line
-/// is written. A stop drops the open lookup, whose domain then gets no line. A write that fails ends
-/// the run with no further lookup.
+/// is written. A stop drops the open lookup, whose domain then gets no line. A write that fails, or a
+/// state that cannot be read from the record, ends the run with no further lookup.
 async fn check_domains<'a, F>(
     domains: &'a [String],
     mut stop: watch::Receiver<bool>,
     ask: impl Fn(&'a str) -> F,
-    mut write: impl FnMut(&'a str, Result<DnsProof, Refused>) -> bool,
+    mut write: impl FnMut(&'a str, Result<DnsProof, NoProof>) -> bool,
 ) -> (State, Vec<String>)
 where
-    F: Future<Output = Result<DnsProof, Refused>>,
+    F: Future<Output = Result<DnsProof, NoProof>>,
 {
     let mut written = Vec::new();
     for domain in domains {
@@ -237,8 +237,7 @@ impl Gateway {
             outputs: json!({ "sessions": [], "hosts": [], "wait_seconds": wait_seconds }),
             state: None,
         };
-        let written = self.write_inputs(Some(RUN), inputs, Some(&run.id), entry);
-        let Some((fingerprint, _)) = written else {
+        let Some(fingerprint) = self.write_run_line(&run.id, RUN, inputs, entry) else {
             return record_failed();
         };
         let answer = json!({
@@ -282,9 +281,10 @@ impl Gateway {
             let token = self.token(domain)?;
             Ok(ask_proof(&self.lookup, Some(&run.id), domain, token).await?)
         };
-        let write = |domain: &str, result: Result<DnsProof, Refused>| match result {
+        let write = |domain: &str, result: Result<DnsProof, NoProof>| match result {
             Ok(proof) => self.write_check(&run.id, domain, &proof),
-            Err(refused) => self.write_refused(run, domain, &refused),
+            Err(NoProof::Refused(refused)) => self.write_refused(run, domain, &refused),
+            Err(NoProof::Record) => false,
         };
         let checks = check_domains(&run.domains, run.stop.subscribe(), ask, write);
         let (state, domains) = runtime.block_on(checks);
@@ -305,8 +305,8 @@ impl Gateway {
             outputs: refused.outputs(),
             state: None,
         };
-        let action = Some(DOMAIN_DAILY);
-        self.write_corr(&run.caller, action, &run.request, Some(&run.id), entry)
+        let inputs = request_inputs(&run.caller, &run.request);
+        self.write_run_line(&run.id, DOMAIN_DAILY, inputs, entry)
             .is_some()
     }
 
@@ -318,8 +318,7 @@ impl Gateway {
             outputs: outcome_outputs(state, domains),
             state: Some(state),
         };
-        self.write_inputs(Some(RUN), json!({}), Some(id), entry)
-            .is_some()
+        self.write_run_line(id, RUN, json!({}), entry).is_some()
     }
 
     /// Ends a run: writes its `outcome` line, frees its place and starts the waiting run. When the

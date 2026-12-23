@@ -98,6 +98,8 @@ The gateway never waits for it.
     Every request and every run shares one client, each on a runtime of its own.
     "Connections" and "Checks on both sides" of [domain_assessment.md](../../docs/designs/domain_assessment.md) give its limits and its refusals.
 *   [src/domain_flow.rs](src/domain_flow.rs): `domain_add`, `domain_prove`, and the one function that writes a `proof` line and keeps the state of the domains with it.
+    After a failed record write, it reads that state from the record again.
+    It refuses a record that lacks the last line that the state knows.
 *   [src/runs.rs](src/runs.rs): `domain_daily`, with the running and the waiting place, the thread of a run, its stop, and its `intent` and `outcome` lines.
 *   [src/approvers.rs](src/approvers.rs): the two approvers files of the tool's machine, and the check of a signature for `fix_approve`.
 *   [src/config.rs](src/config.rs): the configuration file: its size limit, its keys, their ranges and their defaults.
@@ -138,7 +140,7 @@ The gateway never waits for it.
     The names of the test functions say what each case covers.
 *   [tests/lookup_client_tests.rs](tests/lookup_client_tests.rs): the client of the lookup service against a fake service: the responses, the two reasons, the time limit, the connection limit, dropped requests and a service that starts again.
     Two tests use one client on several threads.
-*   [tests/domain_tests.rs](tests/domain_tests.rs): the three domain operations against the fake lookup service: the roles, each refusal in order, the exact record lines, the waiting run, the stop and the restart.
+*   [tests/domain_tests.rs](tests/domain_tests.rs): the three domain operations against the fake lookup service: the roles, each refusal in order, the exact record lines, the waiting run, the stop, the restart, and a record that is replaced after a failed write.
 *   [tests/lapse_tests.rs](tests/lapse_tests.rs): the lapse with `--lapse-seconds`, and the values of that argument.
     It runs only with the feature.
 *   [tests/scope_domain_tests.rs](tests/scope_domain_tests.rs): each rule of the `[[domain]]` tables, with and without the feature `test-ranges`.

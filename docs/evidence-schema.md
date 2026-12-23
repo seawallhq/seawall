@@ -164,7 +164,7 @@ A run writes its `intent` line, one `proof` or `refusal` line for each domain, a
 | `completed` | Each domain got its line, also when a proof failed | `null` |
 | `stopped` | A `stop` ended the run | `stopped` |
 | `failed` | A record write failed, or the run was not able to start | `null` |
-| `unknown` | The gateway ended first. Its next start writes the line | `null` |
+| `unknown` | The gateway ended first, or it was not able to write the line. Its next start writes the line | `null` |
 
 A `refusal` line has one of these reasons. A request refused before its operation starts can also have a reason that all operations share, such as `no_role`.
 

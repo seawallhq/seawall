@@ -22,6 +22,8 @@ pub struct Found {
     pub recorded: Recorded,
     /// The proof state of the domains.
     pub domains: Domains,
+    /// The fingerprint of the last line, or 64 zeros for a record with no lines.
+    pub last: String,
 }
 
 /// Reads the whole record and checks its chain. `domains` holds no domain and gives the lapse
@@ -32,7 +34,7 @@ pub fn read(record: &Path, mut domains: Domains) -> Result<Found, String> {
     let mut approvals = Approvals::default();
     let mut recorded = Recorded::default();
     let mut folded = Ok(());
-    evidence::read_chain(record, |line| {
+    let last = evidence::read_chain(record, |line| {
         scanner.line(&line);
         approvals.line(&line);
         recorded.line(&line);
@@ -47,6 +49,7 @@ pub fn read(record: &Path, mut domains: Domains) -> Result<Found, String> {
         approvals,
         recorded,
         domains,
+        last,
     })
 }
 

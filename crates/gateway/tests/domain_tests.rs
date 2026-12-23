@@ -4,14 +4,15 @@
 #[path = "support/domain_gateway.rs"]
 mod domain_gateway;
 
+use std::fs;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use domain::data::{ROOT_HINTS, ROOT_HINTS_NAME, data_sha256};
 use domain::lookup::{Answer, MAX_RESPONSE, ProofError, Refusal, Request, Response};
 use domain_gateway::{
-    Gateway, NO_GROUP, PATIENCE, Service, add, bad, daily, good, group, proof, prove, refused,
-    scope,
+    Gateway, NO_GROUP, PATIENCE, Service, add, bad, daily, good, group, proof, prove,
+    record_failed, refused, scope,
 };
 use evidence::{Event, Kind, State, VERSION, Writer};
 use serde_json::{Value, json};
@@ -599,6 +600,119 @@ fn the_token_stays_after_a_restart() {
     // It checks that the request has the token.
     let answer = service.prove(&gateway, A, &token, &good(A));
     assert_eq!(answer["state"], "proved", "{answer}");
+    gateway.verify();
+}
+
+/// After a failed write, the gateway reads the state of the domains again from the same record.
+#[test]
+fn the_domains_go_on_when_the_record_is_back() {
+    let gateway = Gateway::start(&[A]);
+    let token = gateway.add(A);
+    let mut service = gateway.service();
+    let saved = gateway.lose_record();
+    for request in [add(A), prove(A), daily()] {
+        assert_eq!(service.during(&gateway, &request), record_failed());
+    }
+    assert!(!gateway.record().exists());
+
+    fs::rename(saved, gateway.record()).expect("the record folder");
+    let again = gateway.send(&add(A));
+    refused(&again, "domain_exists");
+    assert_eq!(again["value"], format!("seawall-proof={token}"));
+    service.no_proof();
+    let answer = service.prove(&gateway, A, &token, &good(A));
+    assert_eq!(answer["state"], "proved", "{answer}");
+    let run = start_daily(&gateway, &mut service, false);
+    let call = service.proof(&run, A);
+    service.answer(call, &good(A));
+    let lines = gateway.after_outcomes(1);
+    assert_eq!(lines.last(), Some(&outcome_line(&run, "completed", &[A])));
+    gateway.verify();
+}
+
+/// After a failed write, a folder in the place of the record gets no line that rests on the state
+/// of the domains: neither an empty one nor an older copy of the record. So the next start on that
+/// folder works.
+#[test]
+fn another_record_gets_no_line_of_the_domains() {
+    for older in [false, true] {
+        // Another operation can open the folder first.
+        for opened in [false, true] {
+            let mut gateway = Gateway::start(&[A, B]);
+            let token = gateway.add(A);
+            let other = gateway.folder.path("other");
+            fs::create_dir(&other).expect("a folder");
+            if older {
+                for file in evidence::record_files(&gateway.record()).expect("the record") {
+                    let name = file.file_name().expect("a name");
+                    fs::copy(&file, other.join(name)).expect("a copy");
+                }
+            }
+            let mut service = gateway.service();
+            service.prove(&gateway, A, &token, &good(A));
+            gateway.lose_record();
+            fs::rename(&other, gateway.record()).expect("the other folder");
+            if opened {
+                let answer = gateway.send(&json!({ "op": "status" }));
+                assert!(answer["fingerprint"].is_string(), "{answer}");
+            }
+            let lines = gateway.lines();
+            assert_eq!(lines.len(), usize::from(older) + usize::from(opened));
+            for request in [add(A), add(B), prove(A), daily()] {
+                let answer = service.during(&gateway, &request);
+                assert_eq!(answer, record_failed(), "{request}");
+            }
+            service.no_proof();
+            assert_eq!(gateway.lines(), lines);
+
+            gateway.restart();
+            let again = gateway.send(&add(A));
+            assert_eq!(again["error"] == "domain_exists", older, "{again}");
+            gateway.add(B);
+            gateway.verify();
+        }
+    }
+}
+
+/// A run whose record is replaced ends without a line there. The gateway goes on, and the next
+/// start on the record of the run writes the outcomes.
+#[test]
+fn a_daily_run_writes_nothing_to_another_record() {
+    let mut gateway = Gateway::start(&[A, B]);
+    gateway.add(A);
+    gateway.add(B);
+    let mut service = gateway.service();
+    let first = start_daily(&gateway, &mut service, false);
+    let call = service.proof(&first, A);
+    let second = start_daily(&gateway, &mut service, true);
+    let saved = gateway.lose_record();
+    fs::create_dir(gateway.record()).expect("an empty folder");
+    service.answer(call, &good(A));
+    // The run asks for no other domain, and the waiting one does not start.
+    service.no_proof();
+    for request in [add(A), daily()] {
+        assert_eq!(service.during(&gateway, &request), record_failed());
+    }
+    assert_eq!(gateway.lines(), [Value::Null; 0]);
+
+    fs::remove_dir(gateway.record()).expect("the empty folder");
+    fs::rename(saved, gateway.record()).expect("the record folder");
+    let third = start_daily(&gateway, &mut service, false);
+    for domain in [A, B] {
+        let call = service.proof(&third, domain);
+        service.answer(call, &good(domain));
+    }
+    let lines = gateway.after_outcomes(1);
+    assert_eq!(lines.len(), 8);
+    assert_eq!(lines[7], outcome_line(&third, "completed", &[A, B]),);
+    gateway.restart();
+    assert_eq!(
+        gateway.bare_lines()[8..],
+        [
+            outcome_line(&first, "unknown", &[]),
+            outcome_line(&second, "unknown", &[]),
+        ]
+    );
     gateway.verify();
 }
 

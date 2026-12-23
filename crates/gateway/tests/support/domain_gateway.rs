@@ -173,6 +173,16 @@ impl Gateway {
         self.folder.path("record")
     }
 
+    /// Moves the record folder away and sends a request of another operation, whose line then cannot
+    /// be written. It gives the new place of the folder.
+    pub fn lose_record(&self) -> PathBuf {
+        let saved = self.folder.path("saved");
+        fs::rename(self.record(), &saved).expect("the record folder");
+        let answer = self.send(&json!({ "op": "status" }));
+        assert_eq!(answer, record_failed());
+        saved
+    }
+
     /// The lines of the record.
     pub fn lines(&self) -> Vec<Value> {
         evidence::read_all(self.record()).expect("the record")
@@ -310,6 +320,11 @@ pub fn prove(domain: &str) -> Value {
 
 pub fn daily() -> Value {
     json!({ "op": "domain_daily" })
+}
+
+/// The answer when a record line cannot be written.
+pub fn record_failed() -> Value {
+    json!({ "ok": false, "error": "record_failed" })
 }
 
 /// Asserts the refusal of an operation, with a `detail` that is a text or null, and gives it.

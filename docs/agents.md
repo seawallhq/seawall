@@ -2047,6 +2047,13 @@ A refusal of `domain_add`, `domain_prove` and `domain_daily` also has `detail`, 
 
 The refusals of "Requests and responses" come before the operation starts and have no `detail`.
 
+When the record write of one of the three operations fails, the response is `record_failed`.
+The line can still be in the record.
+After a failed write of any operation, the gateway reads the tokens and the proof results again before it uses them.
+While the record is missing, or another one is in its place, a request that needs them gets `record_failed`.
+An older copy of the record counts as another one.
+A refusal that needs neither, such as `not_in_scope`, is written as usual.
+
 ### The domain_prove operation
 
 `{"op":"domain_prove","domain":"<name>"}` checks the proof of one domain.
@@ -2107,7 +2114,12 @@ The run writes these lines, each with the run id as `corr`:
 | `completed` | Each domain has its line, also when a proof failed. |
 | `stopped` | A `stop` ended the run. |
 | `failed` | A record write failed, or the run was not able to start. |
-| `unknown` | The gateway ended during the run, or while the run waited. |
+| `unknown` | The gateway ended during the run, or while the run waited. It also ends a run whose `outcome` line was not written. |
+
+After a failed write, the record can be missing, or another one can be in its place.
+The run then asks for no further domain, and a waiting run does not start.
+The gateway goes on, and neither run gets an `outcome` line at that time.
+The next start on the record of these runs writes `unknown` for both.
 
 `status` does not know a daily run and answers `unknown_run`.
 To follow the run, read the lines with its id in the record.
