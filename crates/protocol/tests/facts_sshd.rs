@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use protocol::facts::Fact;
 use protocol::parse::ParseError;
 use protocol::parse::sshd::{
-    Effective, MAX_INCLUDE_DEPTH, MatchFlags, effective, host_keys, match_flags, match_keywords,
-    option, password_login,
+    Effective, MAX_INCLUDE_DEPTH, MAX_INCLUDES, MatchFlags, effective, host_keys, match_flags,
+    match_keywords, option, password_login,
 };
 
 use common::{
@@ -449,6 +449,58 @@ fn sshd_include_depth() {
     // A loop is cut at the same depth.
     let looped = match_flags("Include self\n", |_| Ok(vec!["Include self\n".to_string()]));
     assert_eq!(looped, Err(ParseError("Include lines nest too deep")));
+}
+
+/// Files that include the same files many times stay under the limit of the depth, so the patterns
+/// and the files have a limit of their own.
+#[test]
+fn sshd_include_total() {
+    let many = ParseError("Include lines name too many files");
+    let main = fixture("sshd", "included-often.sshd_config");
+    // Twelve levels, each a file that includes the next level three times.
+    let level = |pattern: &str| {
+        let n: usize = pattern
+            .strip_prefix("/etc/ssh/level-")
+            .and_then(|p| p.strip_suffix(".conf"))
+            .and_then(|n| n.parse().ok())
+            .unwrap();
+        Ok(if n < 12 {
+            vec![main.replace("level-1.", &format!("level-{}.", n + 1))]
+        } else {
+            vec!["Port 22\n".to_string()]
+        })
+    };
+    let mut calls = 0;
+    let flags = match_flags(&main, |p| {
+        calls += 1;
+        level(p)
+    });
+    assert_eq!(flags, Err(many));
+    assert!(calls <= MAX_INCLUDES, "{calls}");
+    assert_eq!(match_keywords(&main, level), Err(many));
+
+    assert_eq!(MAX_INCLUDES, 1024);
+    let include = |lines: usize, files: usize| {
+        match_flags(&"Include a\n".repeat(lines), |_| {
+            Ok(vec![
+                "Match all\nPasswordAuthentication yes\n".to_string();
+                files
+            ])
+        })
+    };
+    let read = |password_yes| {
+        Ok(MatchFlags {
+            password_yes,
+            kbd_yes: false,
+        })
+    };
+    // A pattern counts, and so does each of its files.
+    assert_eq!(include(512, 1), read(true));
+    assert_eq!(include(513, 1), Err(many));
+    assert_eq!(include(1, 1023), read(true));
+    assert_eq!(include(1, 1024), Err(many));
+    assert_eq!(include(1024, 0), read(false));
+    assert_eq!(include(1025, 0), Err(many));
 }
 
 #[test]

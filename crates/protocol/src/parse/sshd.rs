@@ -16,6 +16,10 @@ use crate::args::valid_sshd_keyword;
 /// is depth 0.
 pub const MAX_INCLUDE_DEPTH: usize = 16;
 
+/// The most `Include` patterns and included files together that one scan follows. Files that include
+/// each other several times would otherwise make a few files very long to read.
+pub const MAX_INCLUDES: usize = 1024;
+
 /// The global values of `sshd -T` that decide a password login.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Effective {
@@ -49,6 +53,7 @@ const HOST_KEY_FORM: ParseError =
 const LINE_FORM: ParseError = ParseError("an sshd configuration line has an unexpected form");
 const INCLUDE_IN_MATCH: ParseError = ParseError("an Include line inside a Match block");
 const TOO_DEEP: ParseError = ParseError("Include lines nest too deep");
+const TOO_MANY: ParseError = ParseError("Include lines name too many files");
 
 /// Reads the output of `sshd -T`. It must hold exactly one `passwordauthentication`, one
 /// `kbdinteractiveauthentication` and one `usepam` line, each `yes` or `no`. Field 1 is the key
@@ -202,14 +207,15 @@ fn unquote(v: &str) -> &str {
 /// line is followed first. Per file: leading blanks and trailing blanks, tabs and `\r` are cut,
 /// blank and `#` lines are skipped, and the keyword is `^[A-Za-z0-9]+`, lower-cased, followed by
 /// `=` (with optional blanks) or by blanks and a value. `Match` starts the match part of the file,
-/// which lasts to its end, as in sshd. An `Include` inside it is refused. An old name of a keyword
-/// counts as its new name. The shell did not read `SKeyAuthentication`.
+/// which lasts to its end, as in sshd. An `Include` inside it is refused. So are includes that nest
+/// deeper than [`MAX_INCLUDE_DEPTH`], and more than [`MAX_INCLUDES`] patterns and files in all. An
+/// old name of a keyword counts as its new name. The shell did not read `SKeyAuthentication`.
 pub fn match_flags<F>(main: &str, mut expand: F) -> Result<MatchFlags, ParseError>
 where
     F: FnMut(&str) -> Result<Vec<String>, ParseError>,
 {
     let mut flags = MatchFlags::default();
-    scan(main, 0, &mut expand, &mut |keyword, rest| {
+    scan(main, 0, &mut 0, &mut expand, &mut |keyword, rest| {
         let first = rest.split([' ', '\t']).next().unwrap_or("");
         if unquote(first).eq_ignore_ascii_case("yes") {
             match newer_name(keyword) {
@@ -258,7 +264,7 @@ where
     F: FnMut(&str) -> Result<Vec<String>, ParseError>,
 {
     let mut keywords = BTreeSet::new();
-    scan(main, 0, &mut expand, &mut |keyword, _| {
+    scan(main, 0, &mut 0, &mut expand, &mut |keyword, _| {
         keywords.insert(newer_name(keyword).to_string());
     })?;
     if keywords
@@ -337,10 +343,12 @@ fn record<'a>(raw: &'a str, in_match: &mut bool) -> Result<Record<'a>, ParseErro
 }
 
 /// Scans one file and the files that it includes, and hands each line inside a `Match` block to
-/// `in_match_line`: its lower-case keyword and the text after it.
+/// `in_match_line`: its lower-case keyword and the text after it. `includes` counts the patterns and
+/// the files of the whole scan.
 fn scan<F>(
     text: &str,
     depth: usize,
+    includes: &mut usize,
     expand: &mut F,
     in_match_line: &mut dyn FnMut(&str, &str),
 ) -> Result<(), ParseError>
@@ -350,6 +358,14 @@ where
     if depth > MAX_INCLUDE_DEPTH {
         return Err(TOO_DEEP);
     }
+    let count = |includes: &mut usize| {
+        *includes += 1;
+        if *includes > MAX_INCLUDES {
+            Err(TOO_MANY)
+        } else {
+            Ok(())
+        }
+    };
     let mut in_match = false;
     for raw in lines(text) {
         match record(raw, &mut in_match)? {
@@ -362,8 +378,10 @@ where
                     } else {
                         format!("/etc/ssh/{v}")
                     };
+                    count(includes)?;
                     for included in expand(&pattern)? {
-                        scan(&included, depth + 1, expand, in_match_line)?;
+                        count(includes)?;
+                        scan(&included, depth + 1, includes, expand, in_match_line)?;
                     }
                 }
                 if let Some(e) = error {

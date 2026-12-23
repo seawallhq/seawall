@@ -30,11 +30,12 @@ fn sshd_config(host: &dyn Host) -> Result<String, Cannot> {
 }
 
 /// The texts of the files that an `Include` pattern matches. A path that does not exist, such as a
-/// pattern with no file, is left out.
+/// pattern with no file, is left out. No more files are read than the scan needs to refuse them.
 fn sshd_include(host: &dyn Host, pattern: &str) -> Result<Vec<String>, ParseError> {
     host.glob(pattern)
         .iter()
         .filter(|path| host.exists_or_link(path))
+        .take(sshd::MAX_INCLUDES + 1)
         .map(|path| host.read_config(path).map_err(|_| ParseError(SSHD_FILE)))
         .collect()
 }
@@ -442,6 +443,24 @@ mod tests {
             fake.read(Fact::SshdMatchKeywords, None).unwrap(),
             "banner\nkbdinteractiveauthentication"
         );
+    }
+
+    #[test]
+    fn a_pattern_of_too_many_files_is_not_read_to_its_end() {
+        let paths: Vec<String> = (0..2000).map(|i| format!("/etc/ssh/d/{i}")).collect();
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let mut fake = Fake::new()
+            .file(SSHD_CONFIG, "Include d/*\n")
+            .glob_to("/etc/ssh/d/*", &paths);
+        for path in &paths {
+            fake = fake.file(path, "Port 22\n");
+        }
+        assert_eq!(
+            fake.read(Fact::SshdMatchKeywords, None).unwrap_err(),
+            "Include lines name too many files"
+        );
+        // The main file and one file more than the scan takes.
+        assert_eq!(fake.read.borrow().len(), sshd::MAX_INCLUDES + 2);
     }
 
     #[test]

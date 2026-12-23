@@ -426,7 +426,7 @@ An empty field 8 means never, and the helper reads `0` as never too. `pam_unix` 
 
 A service whose unit file was deleted while it runs gives `- active` for `unit`, and never `not-found`. So a deleted file does not hide a running service.
 
-`ssh_password_login` is `enabled` when SSH takes the account password: `PasswordAuthentication yes`, or `KbdInteractiveAuthentication yes` with `UsePAM yes`, where PAM asks for the password. Each counts globally or in a `Match` block. The old names `ChallengeResponseAuthentication` and `SKeyAuthentication` count as `KbdInteractiveAuthentication` in a `Match` block.
+`ssh_password_login` is `enabled` when SSH takes the account password: `PasswordAuthentication yes`, or `KbdInteractiveAuthentication yes` with `UsePAM yes`, where PAM asks for the password. Each counts globally or in a `Match` block. The old names `ChallengeResponseAuthentication` and `SKeyAuthentication` count as `KbdInteractiveAuthentication` in a `Match` block. The fact exits 1 when the files include each other too often or too deeply, and so does `sshd_match_keywords`.
 
 The value of an environment variable or a command can hold a credential, so `sshd_option` prints `set` in place of the value of the five keywords that its table row names. It exits 1 when `sshd -T` prints no `port` line, or a line of the keyword with no value. `sshd -T` does not apply a `Match` block, except `Match all`.
 
