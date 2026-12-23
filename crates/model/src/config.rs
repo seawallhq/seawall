@@ -1,15 +1,16 @@
 //! The settings file of the model service, `/etc/seawall/model.toml` by default.
 //!
-//! The file is at most 64 KiB of UTF-8 TOML. A missing file means that models are off. Any other
-//! file that cannot be read or breaks a rule is an error, never "off". The hosted route is not built
-//! yet, so every setting that sends a prompt to another machine is refused.
+//! The file is a regular file of at most 64 KiB of UTF-8 TOML. A missing file means that models are
+//! off. Any other file that cannot be read or breaks a rule is an error, never "off". The hosted
+//! route is not built yet, so every setting that sends a prompt to another machine is refused.
 //! docs/designs/models_local_operation.md, "Configuration", lists the keys.
 
 use std::fmt;
-use std::fs::File;
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Read};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::ops::RangeInclusive;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use toml::{Table, Value};
@@ -114,11 +115,27 @@ fn no_key(text: impl Into<String>) -> ConfigError {
     }
 }
 
+/// Opens a regular file. A FIFO at the path does not block the open.
+pub fn open_regular(path: &Path) -> io::Result<(File, Metadata)> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "it is not a regular file",
+        ));
+    }
+    Ok((file, meta))
+}
+
 /// Reads the settings file at `path` and checks it. The digest is the one of the same bytes.
 pub fn load(path: &Path) -> Result<Config, ConfigError> {
     let failed = |action, error: io::Error| no_key(format!("{action} {}: {error}", path.display()));
-    let file = match File::open(path) {
-        Ok(file) => file,
+    let file = match open_regular(path) {
+        Ok((file, _)) => file,
         Err(error) if error.kind() == ErrorKind::NotFound => {
             return Ok(Config {
                 settings: Settings {

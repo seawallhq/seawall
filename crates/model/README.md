@@ -2,11 +2,11 @@
 
 This crate holds what the gateway and the model service share. It has the settings file, the messages between them, the prompt with its filter, the reading of an answer and the list of open-weight models. It implements these sections of [docs/designs/models_local_operation.md](../../docs/designs/models_local_operation.md): "Configuration", "Wire protocol between the gateway and the model service", "What goes into a prompt", the answer form of "Model drafts" and the built part of "4. `crates/model/`".
 
-No program uses the crate yet. The model service and the hosted route are not built yet. The crate opens no network connection, and it reads one file, the settings file.
+The model service [crates/modeld](../modeld/README.md) uses the crate. The gateway does not use it yet, and the hosted route is not built yet. The crate opens no network connection, and it reads one file, the settings file.
 
 ## Settings
 
-The settings file is `/etc/seawall/model.toml`. A missing file means that models are off. This file allows a model on the same machine:
+The settings file is `/etc/seawall/model.toml`. A missing file means that models are off. The crate refuses a path that is not a regular file, such as a folder or a FIFO. This file allows a model on the same machine:
 
 ```toml
 mode = "local"
@@ -64,6 +64,7 @@ In two cases, the packages are an `AnswerError`, and the counts and the model na
 ## Contract for callers
 
 *   Only a missing file means off. A caller refuses a `ConfigError` with the reason `config_invalid`.
+*   The service reads the user of a caller with `wire::peer_uid` before it reads a byte.
 *   The functions of `wire` block and set no time limit. The caller holds a deadline for the whole message. A socket timeout alone is not enough, because it covers one read or one write and a message can take many.
 *   When `wire::write_request` fails with `BrokenPipe` or `ConnectionReset`, the caller still reads the response. The service can refuse a call from its header and close the connection before the body arrives.
 *   `wire::write_response` refuses an HTTP status outside 100 to 599. The service answers `bad_response` for a reply with such a status.
@@ -78,8 +79,8 @@ In two cases, the packages are an `AnswerError`, and the counts and the model na
 ## Files
 
 *   [src/lib.rs](src/lib.rs): the contract of the crate, the routes and the closed list of reasons.
-*   [src/config.rs](src/config.rs): the settings file, its rules and its digest.
-*   [src/wire.rs](src/wire.rs): the messages for `status` and `call`, their limits, and the functions that read and write them.
+*   [src/config.rs](src/config.rs): the settings file, its rules and its digest, and the open of a regular file, which the model service also uses.
+*   [src/wire.rs](src/wire.rs): the messages for `status` and `call`, their limits, the functions that read and write them, and the user of a caller.
 *   [src/chat.rs](src/chat.rs): the request body, its check against the settings, and the reading of the reply.
 *   [src/schema.rs](src/schema.rs): the form of an answer, as the JSON schema of a request and as the strict reading of an answer.
 *   [src/filter.rs](src/filter.rs): the filter of an advisory.

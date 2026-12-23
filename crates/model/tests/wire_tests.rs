@@ -5,10 +5,11 @@ use std::os::unix::net::UnixStream;
 
 use model::wire::{
     Called, LocalStatus, MAX_ANSWER, MAX_DETAIL, MAX_HEADER, MAX_PROMPT, ModelFile, ReadError,
-    Refused, Request, Response, Status, parse_request, parse_response, read_body, read_header,
-    write_request, write_response,
+    Refused, Request, Response, Status, parse_request, parse_response, peer_uid, read_body,
+    read_header, write_request, write_response,
 };
 use model::{Reason, Route};
+use nix::unistd::Uid;
 use serde_json::{Value, json};
 
 const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -663,4 +664,10 @@ fn a_message_that_the_other_side_refuses_is_not_written() {
         let line = read_header(&mut bytes.as_slice()).expect("a header");
         assert_eq!(parse_response(&line, &call(Route::Local, 1)), Ok(response));
     }
+}
+
+#[test]
+fn the_caller_is_the_user_at_the_other_end() {
+    let (one, _other) = UnixStream::pair().expect("a pair of sockets");
+    assert_eq!(peer_uid(&one).expect("a user"), Uid::current().as_raw());
 }

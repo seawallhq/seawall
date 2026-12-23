@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 checks = { path = "../checks" }
+nix = { version = "0.32.0", features = ["socket", "user"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["raw_value"] }
 sha2 = "0.11.3"

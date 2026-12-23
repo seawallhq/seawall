@@ -1343,10 +1343,23 @@ name = "model"
 version = "0.0.0"
 dependencies = [
  "checks",
+ "nix 0.32.0",
  "serde",
  "serde_json",
  "sha2",
  "toml",
+]
+
+[[package]]
+name = "modeld"
+version = "0.0.0"
+dependencies = [
+ "clap",
+ "model",
+ "nix 0.32.0",
+ "serde_json",
+ "sha2",
+ "ureq",
 ]
 
 [[package]]

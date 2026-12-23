@@ -1,15 +1,15 @@
 //! What the gateway and the model service share.
 //!
 //! [`config`] reads the settings file, which turns models off or allows a model on the same machine
-//! only. [`wire`] holds the messages between the gateway and the model service. [`open_models`] is
-//! the built-in list of open-weight models.
+//! only. [`wire`] holds the messages between the gateway and the model service, and tells the service
+//! the user of a caller. [`open_models`] is the built-in list of open-weight models.
 //!
 //! [`filter`] refuses an advisory that holds a secret or a value of the scope file. [`chat`] builds
 //! the body of a call from a filtered advisory, checks a body against the settings and reads the
 //! answer. [`templates`] holds the built-in instructions and the advisory of the model test,
 //! [`schema`] the form of an answer, and [`pseudonym`] the stand-in names of the targets.
 //!
-//! The crate opens no network connection. It opens one file, the settings file, and writes none. An
+//! The crate opens no network connection. It reads one file, the settings file, and writes none. An
 //! input never panics: every failure is a value. docs/designs/models_local_operation.md, "The model
 //! service", gives the rules.
 
@@ -63,7 +63,7 @@ pub enum Reason {
     BodyTooLarge,
     /// The body does not ask for the model and the output limit of the settings.
     RequestFieldsInvalid,
-    /// Another call on the route runs, or the model file is being checked.
+    /// Another call on the route runs, or the check of the model file has no result yet.
     Busy,
     /// The model file is not the one of the settings.
     ModelDigestMismatch,

@@ -1,0 +1,22 @@
+[package]
+name = "modeld"
+version = "0.0.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "seawall-modeld"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+model = { path = "../model" }
+nix = { version = "0.32.0", features = ["user"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+ureq = { version = "3.6.0", default-features = false }
+
+[dev-dependencies]
+nix = { version = "0.32.0", features = ["socket"] }
