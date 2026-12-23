@@ -262,6 +262,17 @@ The checks of this table read the metadata of one file, or of each file that mat
 *   A stock cloud image has job folders with mode 0755 and no `/etc/cron.allow`. So `cron-allow-exists`, `cron-d-perms`, `cron-daily-perms` and `cron-weekly-perms` are findings on each of the four releases. The Debian images have no `cron`. On the Ubuntu images, `cron-crontab-perms`, `cron-hourly-perms` and `cron-monthly-perms` are findings too.
 *   The range plants `cron-allow-exists` with the variant `no-cron-allow`, and the others on each planted machine.
 
+## Mapping files
+
+A mapping file lists every rule of one version of a benchmark, a DISA STIG or a CIS Benchmark, by its identifier. For each rule it gives a status, the checks that cover it and a note in Seawall's own words. It holds no text of the benchmark. The files go into the folder `checks-library/mapping/`. The library has no mapping file yet, so the folder does not exist.
+
+A check that no mapping lists can say why in its area file:
+
+*   `refs = "none"`: no benchmark has the check. The key `refs_reason` gives the reason in 1 to 200 characters.
+*   `refs = "cis-pending"`: a CIS benchmark has the check, no mapping item lists it and the library holds no CIS mapping file. A check that also has a STIG item gets no mark.
+
+No check has a mark yet. "Mapping files" in [check_library_profiles.md](../docs/designs/check_library_profiles.md) gives the format. [CONTRIBUTING.md](../CONTRIBUTING.md), "Map a check to a benchmark", says how to add a check to a mapping.
+
 ## Expected files
 
 [expected/](expected/) holds one file for each distribution: `debian-13.toml`, `debian-12.toml`, `ubuntu-24.04.toml` and `ubuntu-22.04.toml`. Each file gives the expected state of each check on the `default` machine of the range. [range/README.md](../range/README.md), "The default role", lists what such a machine has besides its stock cloud image. The case `default-expected` of the range test, [crates/range-test](../crates/range-test/README.md), compares every check of a range run with it. `seawall-range-test --bless-expected` writes the files from a range run. A pull request can change a state through an image pin, a snapshot or a check. That pull request changes the file too, so its diff shows the changed default.
@@ -303,7 +314,7 @@ What the range plants on each machine is in [range/README.md](../range/README.md
 
 ## Test
 
-`crates/checks/tests/library_tests.rs` loads the area files of this folder and holds the checks of each profile. The files `crates/checks/tests/facts_*.rs` hold each check to its expected states. `crates/checks/tests/plant_tests.rs` evaluates each check on the values of its plant. Run them from the repository root:
+`crates/checks/tests/library_tests.rs` loads the area files of this folder and holds the checks of each profile. The files `crates/checks/tests/facts_*.rs` hold each check to its expected states. `crates/checks/tests/plant_tests.rs` evaluates each check on the values of its plant. `crates/checks/tests/mapping_tests.rs` compares the mapping files with the checks. Run them from the repository root:
 
 ```sh
 cargo test -p checks --locked

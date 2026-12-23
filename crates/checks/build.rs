@@ -1,13 +1,18 @@
-//! Embeds the area files of checks-library/ into the crate.
+//! Embeds the area files and the mapping files of checks-library/ into the crate.
 //!
 //! An area file is `checks-library/<area>.toml`, for an area name of src/areas.txt. The script
 //! writes `$OUT_DIR/areas.rs`: one `(name, include_str!(<absolute path>))` entry for each area
-//! file that exists, sorted by name. The other files of the folder, such as README.md, are not
-//! embedded.
+//! file that exists, sorted by name.
+//!
+//! A mapping file is `checks-library/mapping/<name>.toml`. The script writes `$OUT_DIR/mappings.rs`
+//! in the same form, with the file name in place of the area. Without the folder, the list is empty.
+//!
+//! The other files of both folders, such as README.md, are not embedded.
 
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 
 fn main() {
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
@@ -32,12 +37,43 @@ fn main() {
             areas.push((name.to_string(), path.display().to_string()));
         }
     }
-    areas.sort();
+    write_list(&out.join("areas.rs"), areas);
+    write_list(&out.join("mappings.rs"), mappings(&library.join("mapping")));
+}
 
+/// The name and the path of each `.toml` file of the folder. A missing folder has none: Git keeps no
+/// empty folder. Any other error stops the build, so no file is left out in silence.
+fn mappings(folder: &Path) -> Vec<(String, String)> {
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Vec::new(),
+        Err(e) => panic!("{}: {e}", folder.display()),
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let path = entry
+            .unwrap_or_else(|e| panic!("{}: {e}", folder.display()))
+            .path();
+        if path.extension().is_none_or(|e| e != "toml") {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_else(|| panic!("{}: the name is not UTF-8", path.display()));
+        println!("cargo:rerun-if-changed={}", path.display());
+        files.push((name.to_string(), path.display().to_string()));
+    }
+    files
+}
+
+/// Writes one `(name, include_str!(<absolute path>))` entry for each file, sorted by name.
+fn write_list(to: &Path, mut files: Vec<(String, String)>) {
+    files.sort();
     let mut text = String::from("&[\n");
-    for (name, path) in &areas {
+    for (name, path) in &files {
         text.push_str(&format!("    ({name:?}, include_str!({path:?})),\n"));
     }
     text.push_str("]\n");
-    fs::write(out.join("areas.rs"), text).expect("write areas.rs");
+    fs::write(to, text).unwrap_or_else(|e| panic!("{}: {e}", to.display()));
 }

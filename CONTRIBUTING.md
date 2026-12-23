@@ -1,6 +1,6 @@
 # Contributing
 
-This file says how a contribution is licensed, how a change gets into the repository, how to add a check, which jobs run on a schedule and how a release is made.
+This file says how a contribution is licensed and how a change gets into the repository. It says how to add a check and how to map it to a benchmark. It also says which jobs run on a schedule and how a release is made.
 
 ## License of a contribution
 
@@ -80,7 +80,8 @@ A new fact, step type or entry in a closed list of the helper needs a task of it
     *   "Areas" in [README.md](README.md)
     *   [docs/agents.md](docs/agents.md)
     *   The case tables of [crates/range-test/README.md](crates/range-test/README.md)
-8.  Run the tests:
+8.  Map the check, or mark it, as "Map a check to a benchmark" says.
+9.  Run the tests:
 
     ```sh
     cargo test --workspace --locked
@@ -89,6 +90,35 @@ A new fact, step type or entry in a closed list of the helper needs a task of it
 The range test expects every check to run on every distribution and to be a finding on every planted machine, except the checks of `NOT_PLANTED` and `VARIANT_ONLY`. A check that leaves out a distribution also needs a change to the range test. [crates/range-test/README.md](crates/range-test/README.md), "A new check", names the cases.
 
 The workspace tests name a check without a plant. They do not find a check that is missing from both the expected files and `CHECKS` of the range test. The `integration` job finds it: `full-check` compares `CHECKS` with the library, and `default-expected` compares the expected files with a run.
+
+## Map a check to a benchmark
+
+A mapping file lists every rule of one version of a DISA STIG or a CIS Benchmark, with the checks that cover each rule. The files go into `checks-library/mapping/`. The library has none yet. "Mapping files" in [docs/designs/check_library_profiles.md](docs/designs/check_library_profiles.md) gives the format.
+
+1.  In each mapping of a release that the check runs on, find the rules that the check covers. Add the check id to `checks` of each of these items.
+2.  Set the `status` of each item that you changed:
+    *   `detected-and-fixable`: the helper performs the fix of every check in `checks`.
+    *   `detected`: at least one of these checks is human-only, or has a step that the helper does not perform yet.
+3.  When the checks cover only a part of the rule, say in `note` which part they leave out. Do this for both statuses, because no test can find a missing note there. The statuses `manual`, `not-covered` and `not-applicable` always need a note.
+4.  When no mapping lists the check, look for its rule in the benchmarks. Then mark the check in its area file:
+    *   When no benchmark has the check, write `refs = "none"` and give the reason in `refs_reason`.
+    *   When a CIS benchmark has the check, write `refs = "cis-pending"`. This holds while no mapping item lists the check and the library holds no CIS mapping file.
+    *   When only a STIG has the check and the library has no mapping of that STIG yet, write no mark.
+5.  When you add a check with a mark to a mapping, remove the mark. The tests refuse a check that has both. So a check with a STIG item has no mark, also when a CIS benchmark has the check.
+6.  Run the tests:
+
+    ```sh
+    cargo test -p checks --locked
+    ```
+
+The tests compute the status from the checks and compare it with the file. They also refuse a check that does not exist or does not run on the release of the benchmark. Another rule says that every check has a mapping or a mark, and that no item is `unreviewed`. It is not on yet for the library.
+
+These rules hold for each mapping, of a STIG and of CIS:
+
+*   Never copy text of a benchmark into any field: no title, no description, and no check or fix text. Write each note in your own words. The tests refuse an unknown key, but they cannot tell where the words of a note come from.
+*   Write "checks mapped to" a benchmark. Never write that a server or Seawall is "compliant" with it.
+*   Never add a CIS mapping file before the owner has recorded the answer of CIS.
+*   When you change a check, its plant or a built fix, update the mapping in the same change. Look at the status, the checks and the note of each item that lists the check.
 
 ## Scheduled jobs
 

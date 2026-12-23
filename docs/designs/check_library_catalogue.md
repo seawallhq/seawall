@@ -50,7 +50,7 @@ The owner's target is about 280 checks. This catalogue has 342: 226 with a rever
 
 ## Coverage before the mapping review
 
-These counts are upper bounds: a rule counts when at least one check names it, before the mapping review sets `covered`, `partial` or `not-covered` per rule.
+These counts are upper bounds: a rule counts when at least one check names it, before the mapping review sets a status per rule, such as `detected-and-fixable`, `detected` or `not-covered` ("Mapping files" of [check_library_profiles.md](check_library_profiles.md)).
 
 *   **STIG:** 168 of 194 rules named (87%), 121 of them by a check with a fix. The target of [check_library_profiles.md](check_library_profiles.md) is 75% covered.
 *   **CIS:** CIS coverage is not published yet (O5). "The CIS mapping" of [check_library_profiles.md](check_library_profiles.md) says when it is.

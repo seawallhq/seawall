@@ -5,8 +5,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use checks::Library;
-use checks::{ACCOUNTS, Class, Fact, FormatError, HEALTH_TYPES, STEP_TYPES};
+use checks::{ACCOUNTS, Class, Fact, FormatError, HEALTH_TYPES, Library, Refs, STEP_TYPES};
 use protocol::steps::{HealthType, IMPLEMENTED_STEPS};
 
 fn repo() -> PathBuf {
@@ -1805,22 +1804,87 @@ fn area_fix_arguments() {
 }
 
 #[test]
+fn area_refs() {
+    let marked = |keys: &str| {
+        with(
+            SSH_AREA,
+            "advice = \"Confirm",
+            &format!("{keys}\nadvice = \"Confirm"),
+        )
+    };
+    let refs = |keys: &str| {
+        let library = Library::parse_area("ssh", &marked(keys)).unwrap_or_else(|e| panic!("{e}"));
+        // A mark is about its own check only.
+        assert_eq!(library.check("ssh-password-login").unwrap().refs(), None);
+        library
+            .check("ssh-no-pending-plan")
+            .unwrap()
+            .refs()
+            .cloned()
+    };
+    let longest = "r".repeat(200);
+    assert_eq!(refs(""), None);
+    assert_eq!(refs("refs = \"cis-pending\""), Some(Refs::CisPending));
+    for reason in ["r", longest.as_str()] {
+        assert_eq!(
+            refs(&format!("refs = \"none\"\nrefs_reason = \"{reason}\"")),
+            Some(Refs::NoBenchmark {
+                reason: reason.to_string()
+            })
+        );
+    }
+
+    let too_long = format!("refs = \"none\"\nrefs_reason = \"{longest}r\"");
+    for (keys, key, detail) in [
+        ("refs = \"stig\"", "refs: ", "not none or cis-pending"),
+        ("refs = \"\"", "refs: ", "not none or cis-pending"),
+        ("refs = \"none\"", "refs_reason", "missing"),
+        (
+            "refs = \"none\"\nrefs_reason = \"\"",
+            "refs_reason",
+            "1 to 200",
+        ),
+        (too_long.as_str(), "refs_reason", "1 to 200"),
+        (
+            "refs = \"none\"\nrefs_reason = \"a\\nb\"",
+            "refs_reason",
+            "one line",
+        ),
+        (
+            "refs = \"none\"\nrefs_reason = \"a \"",
+            "refs_reason",
+            "no blank",
+        ),
+        (
+            "refs = \"cis-pending\"\nrefs_reason = \"a\"",
+            "refs_reason",
+            "takes no reason",
+        ),
+        ("refs_reason = \"a\"", "refs_reason", "needs refs"),
+    ] {
+        let names = ["ssh", "ssh-no-pending-plan", key, detail];
+        let error = area_refused("ssh", &marked(keys), &names);
+        assert!(matches!(error, FormatError::BadRefs(_)), "{keys}");
+    }
+
+    // A list is not a mark, and each check carries its own mark.
+    let list = area_refused("ssh", &marked("refs = [\"x\"]"), &["refs", "line"]);
+    assert!(matches!(list, FormatError::Toml(_)));
+    for key in ["refs", "refs_reason"] {
+        let defaults = format!("[defaults]\n{key} = \"none\"\n");
+        let text = with(SSH_AREA, "[defaults]\n", &defaults);
+        let error = area_refused("ssh", &text, &[key, "unknown field"]);
+        assert!(matches!(error, FormatError::Toml(_)), "{key}");
+    }
+}
+
+#[test]
 fn area_unknown_keys() {
     for (from, to, key) in [
         (
             "advice = \"Confirm",
             "evaluator = \"advisories_below_fixed\"\nadvice = \"Confirm",
             "evaluator",
-        ),
-        (
-            "advice = \"Confirm",
-            "refs = [\"x\"]\nadvice = \"Confirm",
-            "refs",
-        ),
-        (
-            "advice = \"Confirm",
-            "refs_reason = \"none\"\nadvice = \"Confirm",
-            "refs_reason",
         ),
         (
             "exposure = \"initial-access\"\n",

@@ -291,7 +291,7 @@ The change that builds a part of this table deletes its row.
 | Part | Section | Status |
 | --- | --- | --- |
 | Checks other than `boot-os-supported` on Debian 11 and Ubuntu 26.04 and 20.04 LTS, with the range machines and expected states of these releases | "Non-Goals", "Decided on 2026-12-22", "Keeping checks true to the distribution" | not built yet |
-| The mapping files with their check, and the mapping to the CIS Debian 13 benchmark | "CUJ 5", "The CIS mapping" of [check_library_profiles.md](check_library_profiles.md) | not built yet |
+| The mapping files, the one of the CIS Debian 13 benchmark among them | "CUJ 5", "Mapping files" and "The CIS mapping" of [check_library_profiles.md](check_library_profiles.md) | not built yet |
 | The profile folder of the gateway, and custom profiles in a run | "Custom profiles" of [check_library_profiles.md](check_library_profiles.md) | not built yet |
 | `reverse --boot`, `seawall-guard.service` and the guard delay of every step type | "The Rust helper", "The lock-out guard on every step" | not built yet |
 | The target allow file | "Rules of the helper", rule 7 | not built yet |
@@ -304,7 +304,7 @@ The change that builds a part of this table deletes its row.
 | The scope key `scan_exclude` | "The scan" | not built yet |
 | The watch period | "Watch period" | not built yet |
 | The checks of the catalogue that "Overview" of [check_library_catalogue.md](check_library_catalogue.md) does not name as built, with their area files | "The areas" | not built yet |
-| The keys `evaluator`, `refs` and `refs_reason` | "Check format" | not built yet |
+| The key `evaluator` | "Check format" | not built yet |
 | The current state in `status` without `corr` and its `exit`, in `fix_plan` and in the re-test timer | "Changes to the gateway's check flow", "Exit codes" | not built yet |
 | Exceptions, with the record kind `exception` | "Exit codes", "Record" | not built yet |
 | Lines of the states `not_started`, `watch_passed` and `watch_failed`, and with `placed.files` | "Record" | not built yet |
@@ -1203,10 +1203,12 @@ An approver can add a watch period to a fix.
 ### Check format
 
 `crates/checks` has this format and its library API: `format.rs` loads an area file, `compare.rs` holds the comparisons, and `library.rs` the checks, their evaluation, their plans and `counts_as_accepted`.
-`build.rs` embeds each area file of `checks-library/`.
+`build.rs` embeds each area file of `checks-library/` and each mapping file of `checks-library/mapping/`.
+`mapping.rs` holds the form of a mapping file, which [check_library_profiles.md](check_library_profiles.md) defines.
 The gateway loads `Library::built_in()` at start, evaluates each check with `Check::evaluate` and builds each plan with `Check::plan`.
 A run of `check` marks a required check outside the target's profile with the profile `requirement`.
-The loader refuses the keys `evaluator`, `refs` and `refs_reason` as unknown, and the step types and table keys that "Staging" names as refused.
+The loader takes the keys `refs` and `refs_reason` of a check.
+It refuses the key `evaluator` as unknown, and the step types and table keys that "Staging" names as refused.
 `src/tables.rs` holds the lists that a check repeats in its area file, `MANAGEMENT_PORTS` and `EXPECTED_LISTENERS`, and its tests hold the area files equal to them.
 It also holds `SUPPORTED_RELEASES`, the ends of support that the comparison `support_ended` reads, and a test holds each release that a check lists to a row of it.
 The example below shows the form only.
@@ -1300,7 +1302,9 @@ The keys:
     Every other step type, none.
 *   `advice` is 1 to 600 characters in Seawall's own words: what a person does about a human-only finding, or what can break for a reversible one.
 *   `evaluator` replaces `read` for the three advisory checks whose logic is code in `crates/checks`, from a closed list defined in [check_library_advisories.md](check_library_advisories.md).
-*   `refs` and `refs_reason`: defined in [check_library_profiles.md](check_library_profiles.md).
+*   `refs` and `refs_reason` say why no benchmark mapping lists the check.
+    "Mapping files" of [check_library_profiles.md](check_library_profiles.md) defines them.
+    `[defaults]` refuses both.
 
 The comparisons are a general closed list.
 Facts arrive normalised, so no comparison parses a file:
@@ -1966,7 +1970,7 @@ Ubuntu 26.04 LTS adds three machines.
 ### Target Files
 
 Paths are relative to the repository root.
-The parts of the check library live in `crates/protocol`, `crates/helper`, `crates/xtask`, the range test `crates/range-test` (`src/main.rs`, `src/connect.rs`, `src/tools.rs`, `src/inspect.rs`, `src/expected.rs`, `src/fixes.rs` and `src/agent.rs`) with the expected files in `checks-library/expected/`, the area-file format and library API of `crates/checks` (`build.rs`, `src/areas.txt`, `src/format.rs`, `src/compare.rs`, `src/library.rs` and `src/profile.rs`), the plants of the range in `range/plants.toml`, their loader `crates/checks/src/plants.rs` and the tool `crates/library-tool`, `helper/SHA256SUMS`, `helper/SHA256SUMS.previous`, `.github/workflows/release.yml`, and the approvers files and the admin channel of `range/up.sh` and `range/provision.sh`.
+The parts of the check library live in `crates/protocol`, `crates/helper`, `crates/xtask`, the range test `crates/range-test` (`src/main.rs`, `src/connect.rs`, `src/tools.rs`, `src/inspect.rs`, `src/expected.rs`, `src/fixes.rs` and `src/agent.rs`) with the expected files in `checks-library/expected/`, the area-file format and library API of `crates/checks` (`build.rs`, `src/areas.txt`, `src/format.rs`, `src/compare.rs`, `src/library.rs` and `src/profile.rs`), the form of a benchmark mapping in `src/mapping.rs` of the same crate, the plants of the range in `range/plants.toml`, their loader `crates/checks/src/plants.rs` and the tool `crates/library-tool`, `helper/SHA256SUMS`, `helper/SHA256SUMS.previous`, `.github/workflows/release.yml`, and the approvers files and the admin channel of `range/up.sh` and `range/provision.sh`.
 The configuration loader lives in `crates/gateway/src/config.rs`.
 Runs, profiles and `status` of a run live in `crates/gateway/src/main.rs`, `crates/gateway/src/check_flow.rs`, `crates/gateway/src/scope.rs`, `crates/cli/src/commands/check.rs` and `crates/cli/src/commands/status.rs`.
 The current state and `report` live in `crates/gateway/src/report.rs` and `crates/cli/src/commands/report.rs`.

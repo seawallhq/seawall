@@ -22,6 +22,10 @@ The crate also says whether a stored line counts as accepted for the exit code.
 *   [src/profile.rs](src/profile.rs): the form of a custom profile, and `ProfileError` with the reasons why one is not valid.
     "Custom profiles" of [docs/designs/check_library_profiles.md](../../docs/designs/check_library_profiles.md) gives the rules.
 *   [src/format.rs](src/format.rs): the area-file format and its refusals, and `FormatError`.
+    It also reads the keys `refs` and `refs_reason`, which say why no benchmark mapping lists a check.
+*   [src/mapping.rs](src/mapping.rs): the form of a benchmark mapping and its refusals, and `built_in`, which loads the embedded mapping files.
+    "Mapping files" of [docs/designs/check_library_profiles.md](../../docs/designs/check_library_profiles.md) defines the form.
+    The gateway does not read the mappings yet.
 *   [src/tables.rs](src/tables.rs): the lists that `firewall.toml` repeats in its checks, the management ports and the expected listeners.
     Its table `SUPPORTED_RELEASES` has the end of the security support of each Debian and Ubuntu release.
     The tests fail when an area file differs from a list, or when a release of the library has no row.
@@ -38,7 +42,8 @@ The crate also says whether a stored line counts as accepted for the exit code.
     The commands that use `draft.rs` and `osv.rs` are not built yet.
 *   [src/areas.txt](src/areas.txt): the names of the areas, one per line.
 *   [build.rs](build.rs): embeds `checks-library/<area>.toml` for each area of `src/areas.txt` whose file exists.
-    It skips the other files of the folder.
+    It also embeds each `.toml` file of `checks-library/mapping/`, and none when that folder is missing.
+    It skips the other files of both folders.
 *   [tests/format_tests.rs](tests/format_tests.rs): the area format and its refusals, and the closed lists of `crates/protocol` against the design documents.
     The test reads "Closed lists" of [docs/designs/seawall.md](../../docs/designs/seawall.md), and the Status cells of the fact, health type and step type tables of [docs/designs/check_library.md](../../docs/designs/check_library.md).
     So a new fact, health type or step type changes the code and the documents together.
@@ -49,6 +54,9 @@ The crate also says whether a stored line counts as accepted for the exit code.
 *   [tests/profile_tests.rs](tests/profile_tests.rs): the checks that custom profiles give, and each reason and limit of their form.
 *   [tests/plant_tests.rs](tests/plant_tests.rs): each check of the built-in library on the planted and clean values of `range/plants.toml`, and the refusals of that format.
     A new check needs a plant and no new test, but its id goes into the fixed lists of this file, as "Add a check" of [CONTRIBUTING.md](../../CONTRIBUTING.md) says.
+*   [tests/mapping_tests.rs](tests/mapping_tests.rs): the form of a mapping file, and the rules that compare the mapping files with the library.
+    One rule says that every check has a mapping or a mark, and that a person has reviewed every item.
+    It is not on yet for the library and runs only on the made-up files of [tests/fixtures/mapping/](tests/fixtures/mapping/).
 *   [tests/draft_tests.rs](tests/draft_tests.rs): the exact bytes of a draft, its round trip, each refusal and the marks.
 *   [tests/osv_tests.rs](tests/osv_tests.rs): each rule and each limit of the import.
     The records in [tests/fixtures/osv/](tests/fixtures/osv/) are synthetic.

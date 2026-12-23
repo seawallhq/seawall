@@ -1,0 +1,21 @@
+# A CIS mapping for tests/mapping_tests.rs. The version does not exist, and every number and note is
+# made up.
+
+benchmark = "Made-up CIS benchmark"
+short = "cis-ubuntu-24.04-99.0.0"
+version = "99.0.0"
+distribution = "ubuntu 24.04"
+
+[[item]]
+id = "99.1"
+level = "L1 server"
+assessment = "automated"
+status = "detected"
+checks = ["fixture-staged", "fixture-pattern"]
+
+[[item]]
+id = "99.1.10"
+level = "L2 server"
+assessment = "manual"
+status = "manual"
+note = "A person decides this made-up recommendation."

@@ -1,0 +1,64 @@
+# A STIG mapping for tests/mapping_tests.rs. The version does not exist, and every id, checksum and
+# note is made up.
+
+benchmark = "Made-up STIG"
+short = "stig-ubuntu-24.04-v99r9"
+version = "V99R9"
+distribution = "ubuntu 24.04"
+source_url = "https://example.com/made-up.zip"
+source_sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+[[item]]
+id = "TEST-99-000001"
+vuln_id = "V-900001"
+rule_id = "SV-900001r900011_rule"
+severity = "CAT I"
+cci = ["CCI-900001", "CCI-900002"]
+status = "detected-and-fixable"
+checks = ["fixture-performed"]
+
+[[item]]
+id = "TEST-99-000002"
+vuln_id = "V-900002"
+rule_id = "SV-900002r900012_rule"
+severity = "CAT II"
+cci = ["CCI-900001"]
+status = "detected"
+checks = ["fixture-performed", "fixture-human-only"]
+note = "The second check covers a part of the made-up rule."
+
+[[item]]
+id = "TEST-99-000003"
+vuln_id = "V-900003"
+rule_id = "SV-900003r900013_rule"
+severity = "CAT III"
+cci = ["CCI-900003"]
+status = "manual"
+note = "A person decides this made-up rule."
+
+[[item]]
+id = "TEST-99-000004"
+vuln_id = "V-900004"
+rule_id = "SV-900004r900014_rule"
+severity = "CAT II"
+cci = ["CCI-900004"]
+status = "not-covered"
+checks = []
+note = "No check covers this made-up rule."
+
+[[item]]
+id = "TEST-99-000005"
+vuln_id = "V-900005"
+rule_id = "SV-900005r900015_rule"
+severity = "CAT II"
+cci = ["CCI-900005"]
+status = "not-applicable"
+note = "A server has no made-up desktop."
+
+[[item]]
+id = "TEST-99-000006"
+vuln_id = "V-900006"
+rule_id = "SV-900006r900016_rule"
+severity = "CAT II"
+cci = ["CCI-900006"]
+status = "unreviewed"

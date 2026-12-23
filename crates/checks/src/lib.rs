@@ -18,6 +18,10 @@
 //! step types are those that the helper performs, and against the fact, health type and step type
 //! tables of docs/designs/check_library.md.
 //!
+//! [`mapping`] holds the form of a benchmark mapping, which lists the rules of one benchmark version
+//! with the checks that cover them. build.rs embeds the mapping files of checks-library/mapping/, and
+//! [`mapping::built_in`] loads them. A check that no mapping lists can say why with [`Refs`].
+//!
 //! [`draft`] renders packages and their fixed versions into an area file that a person can read and
 //! approve. [`osv`] takes them from an advisory record in the OSV format.
 
@@ -29,6 +33,7 @@ mod compare;
 pub mod draft;
 mod format;
 pub mod library;
+pub mod mapping;
 pub mod osv;
 pub mod plants;
 pub mod profile;
@@ -38,7 +43,7 @@ pub use compare::{Comparison, Unexpected};
 pub use format::{FormatError, MAX_TOTAL_READS, valid_id};
 pub use library::{
     Check, CheckLine, Context, Cover, Covers, Evaluation, FindingItem, HealthSpec, Library, NoPlan,
-    PlanInputs, PlanSpec, ReadKey, ReadOutcome, RequirementState, State, counts_as_accepted,
+    PlanInputs, PlanSpec, ReadKey, ReadOutcome, Refs, RequirementState, State, counts_as_accepted,
 };
 pub use profile::{BuiltIn, CustomProfile, ProfileError, parse_profile};
 

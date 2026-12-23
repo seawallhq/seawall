@@ -1,0 +1,46 @@
+# The area file of tests/mapping_tests.rs. Every id and every text is made up.
+
+[defaults]
+area = "ssh"
+class = "human-only"
+distributions = ["debian 13", "ubuntu 24.04"]
+profiles = ["strict"]
+exposure = "hardening"
+
+[[check]]
+id = "fixture-performed"
+title = "A check whose step the helper performs"
+class = "reversible"
+read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
+fix = { step = "ssh_disable_password_login" }
+advice = "Made up."
+
+[[check]]
+id = "fixture-staged"
+title = "A check whose step the helper does not perform yet"
+class = "reversible"
+read = [{ fact = "sshd_option", argument = "gssapiauthentication", finding_when = { not_equals = "no" }, unset_is = "clean" }]
+fix = { step = "sshd_set", setting = "gssapiauthentication-no" }
+advice = "Made up."
+
+[[check]]
+id = "fixture-human-only"
+title = "A human-only check"
+read = [{ fact = "pending", finding_when = { not_equals = "none" }, unset_is = "clean" }]
+advice = "Made up."
+
+[[check]]
+id = "fixture-pattern"
+title = "A check for every release of Ubuntu"
+distributions = ["ubuntu *"]
+read = [{ fact = "os_release", finding_when = { support_ended = true } }]
+advice = "Made up."
+
+[[check]]
+id = "fixture-other-release"
+title = "A check for another release than the one of the mappings"
+distributions = ["debian 13"]
+read = [{ fact = "pending", finding_when = { not_equals = "none" }, unset_is = "clean" }]
+advice = "Made up."
+refs = "none"
+refs_reason = "No made-up benchmark has it."
