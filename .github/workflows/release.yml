@@ -9,11 +9,12 @@
 # publishes nothing.
 #
 # This is the one workflow with a contents: write token: the job "publish" has it, and the workflow
-# grants nothing else. records-rerun.yml has the only other write token, actions: write. The job "build"
-# runs the build scripts and proc macros of every dependency, so it has contents: read only, and the job "publish" runs no cargo. It runs on a GitHub-hosted runner, never on a self-hosted one, and uses no secret
-# other than the job's own token. It is not a gate file of scripts/merge.sh (AGENTS.md rule 8), but the
-# workflow holds a write token, so a change needs the owner's acceptance, as for a gate file
-# (AGENTS.md, "Build and test").
+# grants nothing else. The only other write tokens are actions: write of records-rerun.yml and issues: write
+# of advisory-feeds.yml. The job "build" runs the build scripts and proc macros of every dependency, so it
+# has contents: read only, and the job "publish" runs no cargo. It runs on a GitHub-hosted runner, never on a
+# self-hosted one, and uses no secret other than the job's own token. It is not a gate file of
+# scripts/merge.sh (AGENTS.md rule 8), but the workflow holds a write token, so a change needs
+# the owner's acceptance, as for a gate file (AGENTS.md, "Build and test").
 name: release
 
 on:

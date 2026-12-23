@@ -57,4 +57,4 @@ The links are relative to the repository root. The specs in docs/designs/ descri
 ## Project
 
 - [SECURITY.md](SECURITY.md): how to report a flaw
-- [CONTRIBUTING.md](CONTRIBUTING.md): the contribution terms, how to add a check and how a release is made
+- [CONTRIBUTING.md](CONTRIBUTING.md): the contribution terms, how to add a check, the scheduled jobs and how a release is made

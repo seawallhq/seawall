@@ -1204,6 +1204,9 @@ Crate order, each depending only on those before it: `evidence`.
 *   `.github/workflows/release.yml` (Create): on a pushed version tag `vX.Y.Z`, rebuilds both helpers, checks them against `helper/SHA256SUMS` and publishes a GitHub release.
     Its job `publish`, which runs no build, has `contents: write`, and its build job has `contents: read`.
     `CONTRIBUTING.md` says how a release is made.
+*   `.github/workflows/advisory-feeds.yml` and `scripts/advisory-feeds.sh` (Create): once a week and by hand, run `seawall-fetch` on the live security feeds.
+    A failure opens or updates one GitHub issue, and the job has `contents: read` and `issues: write` only.
+    [check_library_advisories.md](check_library_advisories.md), "Testing", describes it.
 
 #### 2. `helper/`
 

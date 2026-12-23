@@ -1,0 +1,85 @@
+# advisory-feeds: downloads the live security feeds of Debian and Ubuntu once a week and converts them, so that
+# the maintainers learn of a feed that changed its form before the data of the users gets too old. CONTRIBUTING.md,
+# "Scheduled jobs", says how to start it by hand and how to turn it on again, and AGENTS.md, "Build and test",
+# describes it.
+#
+# The job builds seawall-fetch and runs it on every default source with scripts/advisory-feeds.sh, which prints
+# the number of entries and the file size of each release. One release that fails makes the job fail. When a step
+# fails on main, the last step opens the issue "Advisory feed changed" or adds a comment to the open one. Nothing
+# closes the issue: a person does that after the fix.
+#
+# It starts on no pull request, merge queue or push, so it is not a gate. It runs on a GitHub-hosted runner, never
+# on a self-hosted one, and uses no secret other than the job's own token.
+#
+# The token has contents: read, and issues: write for the last step, the only one that gets it. It is a write
+# token, so a change to this file waits for the owner's acceptance, as for a gate file (AGENTS.md, "Build and
+# test"). It is not a gate file of scripts/merge.sh: it runs from main, never on the pull request that changes it.
+name: advisory-feeds
+
+on:
+  schedule:
+    # Monday, 05:23 UTC. GitHub delays runs at the start of an hour, when the load is high.
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+# One run at a time, so that two failures never open two issues.
+concurrency:
+  group: advisory-feeds
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  feeds:
+    runs-on: ubuntu-26.04
+    # Above the sum of the limits of the steps. A step at its limit fails, and the issue step then runs. A job at
+    # its limit is cancelled, and no issue opens.
+    timeout-minutes: 190
+    env:
+      # The rustup pin of integration.yml. Change both together.
+      RUSTUP_VERSION: 1.29.4
+      RUSTUP_SHA256: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        timeout-minutes: 10
+        run: |
+          dir="${RUNNER_TEMP}/rustup"
+          mkdir -p "$dir"
+          curl -fsSL --proto '=https' --tlsv1.2 -o "$dir/rustup-init" \
+            "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
+          echo "${RUSTUP_SHA256}  $dir/rustup-init" | sha256sum -c -
+          chmod +x "$dir/rustup-init"
+          "$dir/rustup-init" -y --no-modify-path --default-toolchain none
+          echo "${HOME}/.cargo/bin" >> "$GITHUB_PATH"
+          # Installs the channel, components and targets of rust-toolchain.toml.
+          "${HOME}/.cargo/bin/rustup" toolchain install
+          "${HOME}/.cargo/bin/rustc" --version
+
+      - name: Build seawall-fetch
+        timeout-minutes: 30
+        run: cargo build --locked --release -p fetch
+
+      # The limit covers the two feeds of the default sources: seawall-fetch gives each one 30 minutes for the
+      # download and 30 for the conversion. A third feed needs a higher limit here and for the job.
+      - name: Download and convert the feeds
+        timeout-minutes: 130
+        run: bash scripts/advisory-feeds.sh fetch target/release/seawall-fetch "$RUNNER_TEMP/advisory-feeds"
+
+      # The runner image's gh and jq, with no version pin. A run by hand on another branch writes no issue.
+      - name: Open or update the issue
+        if: failure() && github.ref == 'refs/heads/main'
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/advisory-feeds.sh issue "$RUNNER_TEMP/advisory-feeds"
