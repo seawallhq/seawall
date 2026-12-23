@@ -104,6 +104,11 @@ impl Library {
     pub fn check(&self, id: &str) -> Option<&Check> {
         self.checks.get(id)
     }
+
+    /// The ids of the checks, in order.
+    pub fn ids(&self) -> impl Iterator<Item = &str> {
+        self.checks.keys().map(String::as_str)
+    }
 }
 
 /// A read: a fact and its argument words. Ordered by the fact's name, then by the words.

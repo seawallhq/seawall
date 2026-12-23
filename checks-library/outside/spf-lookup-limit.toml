@@ -1,0 +1,12 @@
+id = "spf-lookup-limit"
+phase = "passive"
+scope = "domain"
+observe = "spf_lookups"
+finding = ["over_limit", "loop"]
+
+[guidance]
+title = "Receivers cannot evaluate the SPF record"
+change = "For the value over_limit, bring the SPF record of {domain} down to at most 10 DNS lookups. Remove the include, a, mx, ptr and exists terms of services that no longer send mail, or replace a term with the ip4 and ip6 ranges it stands for. For the value loop, remove the include or redirect that leads back to a record that was already read."
+breaks = "Mail from a service whose term you remove fails SPF. Address ranges that you write into the record do not follow the service when it changes its servers."
+verify = "The next daily passive run counts the lookups of the SPF record again. The finding closes when the count is at most 10 and no record leads back to itself."
+not_checked = "Seawall did not count the lookups of the SPF record of {domain}: {reason}. The reason no_spf means that there is no SPF record, which the check spf-missing reports. The reason file_proof_only means that the domain is proved by a file. Prove it by DNS to run this check."

@@ -1,0 +1,12 @@
+id = "caa-missing"
+phase = "passive"
+scope = "domain"
+observe = "caa_record"
+finding = ["missing"]
+
+[guidance]
+title = "The domain has no CAA record of its own"
+change = "When {domain} is a subdomain, first read the CAA records of its parent domains. The closest ones already apply to {domain}, and a record at {domain} replaces them, so do not name an authority that they leave out unless you want to allow it. When no parent domain has a CAA record, any authority can issue a certificate for {domain}. Publish a CAA record at {domain} for each certificate authority that you use, with the tag issue and the name that the authority gives in its documentation. An authority that no record names must then refuse to issue a certificate for the domain."
+breaks = "An authority that you leave out refuses to issue and to renew certificates for the domain and the names under it. List the authority of every certificate in use first, also those of hosting and content delivery services."
+verify = "The next daily passive run reads the CAA records of {domain} again. The finding closes when it finds one."
+not_checked = "Seawall did not check the CAA records of {domain}: {reason}. The reason file_proof_only means that the domain is proved by a file. Prove it by DNS to run this check."

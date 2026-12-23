@@ -24,6 +24,9 @@
 //!
 //! [`draft`] renders packages and their fixed versions into an area file that a person can read and
 //! approve. [`osv`] takes them from an advisory record in the OSV format.
+//!
+//! [`outside`] loads the second kind of check file, for weaknesses of a domain that are seen from
+//! outside a server.
 
 pub use protocol::facts::Fact;
 pub use protocol::steps::{HEALTH_TYPES, HealthType as Health, STEP_TYPES, StepType};
@@ -35,6 +38,7 @@ mod format;
 pub mod library;
 pub mod mapping;
 pub mod osv;
+pub mod outside;
 pub mod plants;
 pub mod profile;
 pub mod tables;
