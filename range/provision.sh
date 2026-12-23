@@ -11,8 +11,9 @@
 # The role of the machine (range/machines.toml) sets the apt sources:
 #   clean, planted  the sources become the dated snapshot of the image, and python3 is installed
 #                   for the planted listener. On Ubuntu, they also have the suite
-#                   <codename>-updates of the snapshot (noble-updates or jammy-updates): the image has libraries from it, and some plant packages
-#                   install only with a package of the same version.
+#                   <codename>-updates of the snapshot (noble-updates or jammy-updates): the image has
+#                   libraries from it, and some plant packages install only with a package of the same
+#                   version.
 #   default         /etc/apt stays as the image has it. The apt calls of this script keep their
 #                   package lists and cache in folders of their own under
 #                   /var/lib/seawall-range/apt/, so the image's running apt timers share only the

@@ -4951,15 +4951,15 @@ fn an_interrupted_retest_shows_a_target_with_missing_lines_as_partial() {
             "partial",
         ),
         // On a release that only the release check lists, the target line comes first.
-        ("ubuntu 22.04", vec![None], &with_release, "partial"),
+        ("debian 10", vec![None], &with_release, "partial"),
         (
-            "ubuntu 22.04",
+            "debian 10",
             vec![Some(RELEASE_CHECK)],
             &with_release,
             "partial",
         ),
         (
-            "ubuntu 22.04",
+            "debian 10",
             vec![None, Some(RELEASE_CHECK)],
             &with_release,
             "done",

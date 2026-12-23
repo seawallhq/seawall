@@ -198,7 +198,7 @@ mod tests {
         }
     }
 
-    /// The releases that every check with exact releases lists, in the order of its list.
+    /// The releases that every check with exact releases lists.
     const RELEASES: [&str; 4] = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"];
 
     /// The releases that a check leaves out, as pairs of a check id and a release. Each pair has its

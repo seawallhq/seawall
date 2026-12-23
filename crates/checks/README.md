@@ -25,7 +25,7 @@ The crate also gives the checks of the built-in profiles `baseline` and `strict`
 
 ## Distributions
 
-Each check lists the values of `os_release` that it runs on, such as `debian 12` and `ubuntu 24.04`. `boot-os-supported` lists the patterns `debian *` and `ubuntu *`, which match every release. On a target of another distribution, `Check::evaluate` gives `skipped`, and the gateway writes no line for the check. When the distribution is not known, every check is `check_failed` with the reason `no_distribution`. A read can give another comparison for one distribution in `finding_when_by_distribution`. `package-below-fixed` uses it for the fixed versions of Debian 12, Ubuntu 24.04 and Ubuntu 22.04.
+Each check lists the values of `os_release` that it runs on, such as `debian 12` and `ubuntu 24.04`. `boot-os-supported` lists the patterns `debian *` and `ubuntu *`, which match every release. On a target of another distribution, `Check::evaluate` gives `skipped`, and the gateway writes no line for the check. When the distribution is not known, every check is `check_failed` with the reason `no_distribution`. A read can give another comparison for one distribution in `finding_when_by_distribution`. `package-below-fixed` uses it for the fixed versions of Debian 13, Ubuntu 22.04 and Ubuntu 24.04.
 
 The gateway uses this crate in `crates/gateway/src/check_flow.rs`: it loads `Library::built_in` once at start, and evaluates each check with `Check::evaluate`. Its `crates/gateway/src/read.rs` takes `FACTS` and the argument forms from `crates/protocol`.
 

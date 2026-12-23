@@ -223,7 +223,7 @@ The state of a check on a target is the state of "Check format" in [check_librar
 | `ssh-password-login` | `ssh.toml` | Password login is enabled | reversible | `ssh_disable_password_login` | `ssh_reconnect` |
 | `default-account-unlocked` | `accounts.toml` | An account from the helper's account list exists and is not both password-locked and expired | reversible | `account_lock` | `ssh_reconnect` |
 | `management-port-public` | `firewall.toml` | Port 8080 listens on a non-local address and the firewall allows it | reversible | `firewall_restrict_port` | `ssh_reconnect`, `tcp_connect` |
-| `package-below-fixed` | `packages.toml` | `libde265-0` is below its fixed version for the target's distribution (`version_below`, with a comparison of its own for each release but Debian 13) | human-only | None | None |
+| `package-below-fixed` | `packages.toml` | `libde265-0` is below its fixed version for the target's distribution (`version_below`, with a comparison of its own for each release but Debian 12) | human-only | None | None |
 
 Each of the four runs on Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04 and is in the profiles `baseline` and `strict`. The other built-in checks are in [check_library_catalogue.md](check_library_catalogue.md).
 

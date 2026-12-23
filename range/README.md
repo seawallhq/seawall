@@ -156,7 +156,7 @@ In a run of 2026-12-23, `up.sh` took 454 seconds for the six machines of Debian 
 
 ### The package lists
 
-The snapshot archives that pin the package versions can be slow. A machine needs up to 23 MB of package lists before it installs a package. So `up.sh` gets the lists once for each release. It runs `package-lists.sh` for each image that has the key `codename`, and copies the lists to the seed of each machine:
+The snapshot archives that pin the package versions can be slow. A machine needs up to 26 MB of package lists before it installs a package. So `up.sh` gets the lists once for each release. It runs `package-lists.sh` for each image that has the key `codename`, and copies the lists to the seed of each machine:
 
 *   The signed file `InRelease` of each suite comes from the snapshot archive. It names each list by its SHA-256.
 *   Each list comes from the distribution's normal archive first and from the snapshot archive second. The script checks its SHA-256, so the normal archive can give only the list of the snapshot.
@@ -173,7 +173,7 @@ A missing or damaged list makes a start slower and never changes a package versi
 
 ### What a run leaves in the range folder
 
-*   `<dir>/package-lists/<distribution>-<codename>-<snapshot>/`: the package lists of a release at one snapshot, about 23 MB for Ubuntu and 10 MB for Debian. You can delete the folder when no range runs. The next start gets the lists again.
+*   `<dir>/package-lists/<distribution>-<codename>-<snapshot>/`: the package lists of a release at one snapshot, up to 26 MB for Ubuntu and about 10 MB for Debian. You can delete the folder when no range runs. The next start gets the lists again.
 *   `<dir>/run/scope.toml`: the scope file of this run, with the targets of the started machines only and the host key of each filled in.
 *   `<dir>/run/owner`: the value of `SEAWALL_RANGE_OWNER`, when it was set at the start.
 *   `<dir>/run/machines`: the names of the started machines, one per line, which a variant start reads.

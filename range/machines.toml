@@ -65,6 +65,7 @@ planted_package = "libde265-0"
 planted_version = "1.0.11-1+deb12u2"
 fixed_version = "1.0.11-1+deb12u4"
 apt_snapshot = "20261221T000000Z"
+codename = "bookworm"
 
 # Ubuntu 22.04 LTS (jammy), release build 20261213. The SHA-256 is the one of the build's
 # published SHA256SUMS, checked against the downloaded file.
@@ -75,6 +76,7 @@ planted_package = "libde265-0"
 planted_version = "1.0.8-1"
 fixed_version = "1.0.8-1ubuntu0.3"
 apt_snapshot = "20261221T000000Z"
+codename = "jammy"
 
 [[machine]]
 name = "debian-planted"
