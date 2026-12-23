@@ -1,8 +1,9 @@
 //! The probe allowlist: the file that carries the latest signed state of each domain to the probe.
 //!
 //! [`Decisions`] renders the file from the signed states of the record, and finds which decisions an
-//! installed section lacks. [`parse`] reads a file one section at a time, so that one bad section
-//! refuses only its domain. The same decisions always give the same bytes.
+//! installed section lacks. The same decisions always give the same bytes. [`parse`] reads a file one
+//! section at a time. A missing `key_id`, `state` or `signature` stays with its domain, and so does a
+//! wrong text in one of them, which the callers check. Any other error refuses the whole file.
 //! docs/designs/domain_assessment.md, "The probe allowlist", gives the format.
 //!
 //! The module opens no file and verifies no signature. Whether an enrolled approver signed a state,

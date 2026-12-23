@@ -25,7 +25,7 @@ The crate opens no file and writes no record line. Only the resolver opens a net
 *   [tests/proof_tests.rs](tests/proof_tests.rs): the proof against scripted DNS servers on 127.0.0.1 and ::1, and the verdict. It runs only with the feature.
 *   [tests/state_tests.rs](tests/state_tests.rs): the domain state from the sample records of [crates/evidence](../evidence/README.md) and from made lines, with and without the feature.
 *   [tests/decision_tests.rs](tests/decision_tests.rs): the `ssh-keygen` signatures over a state, the exact text after each action, each refused form and each refused decision. It runs with and without the feature.
-*   [tests/allowlist_tests.rs](tests/allowlist_tests.rs): the exact bytes of the allowlist, the hash of each section, damaged files, the order of the states and the review. It runs with and without the feature.
+*   [tests/allowlist_tests.rs](tests/allowlist_tests.rs): the tests of the probe allowlist. It runs with and without the feature.
 *   [tests/fixtures/decision/](tests/fixtures/decision/): a state, three signatures over it and the public keys `approver.pub` and `second.pub`. `ssh-keygen -Y sign -n seawall-domain` made `range.test.1.state.sig` with the first key and `second.sig` with the second. The first key also made `other-namespace.sig`, with `-n seawall-plan`. The repository holds no private key, so a change to the state needs new keys and new signatures.
 *   [tests/net_tests.rs](tests/net_tests.rs): the edges of each reserved block, with and without the feature.
 *   [tests/policy_use.rs](tests/policy_use.rs): fails when a program of the workspace names `Policy::loopback_for_tests`.
