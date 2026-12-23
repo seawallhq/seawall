@@ -202,6 +202,57 @@ const ACCOUNT_CHECKS: [AccountRow; 31] = [
     ("groups-gid0-only-root", "privilege-escalation", true, None, "groups"),
 ];
 
+/// The checks of `files` that read a mode: the id, the exposure, the argument of the read, a path of
+/// `glob_meta` (`None` for a check that reads `file_meta`), the type and the widest mode of a clean
+/// line, whether the owner must be the one of [`files_owner`], and the groups that are allowed. An
+/// empty list of groups means that the check does not read the group.
+type FilesRow = (
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    &'static str,
+    u32,
+    bool,
+    &'static [&'static str],
+);
+
+#[rustfmt::skip]
+const FILES_CHECKS: [FilesRow; 24] = [
+    ("files-auth-log", "detection", "auth_log", None, "file", 0o640, false, &["adm", "root"]),
+    ("files-bin-dirs", "privilege-escalation", "bin_dirs", Some("/usr/local/bin"), "directory", 0o755, true, &[]),
+    ("files-cloud-init-log", "detection", "cloud_init_log", None, "file", 0o640, false, &[]),
+    ("files-group", "privilege-escalation", "group", None, "file", 0o644, true, &["root"]),
+    ("files-group-backup", "privilege-escalation", "group_backup", None, "file", 0o644, true, &["root"]),
+    ("files-gshadow", "privilege-escalation", "gshadow", None, "file", 0o640, true, &["root", "shadow"]),
+    ("files-gshadow-backup", "privilege-escalation", "gshadow_backup", None, "file", 0o640, true, &["root", "shadow"]),
+    ("files-issue", "hardening", "issue", None, "file", 0o644, true, &["root"]),
+    ("files-issue-net", "hardening", "issue_net", None, "file", 0o644, true, &["root"]),
+    ("files-journal-dirs", "detection", "journal_dirs", Some("/var/log/journal"), "directory", 0o2755, true, &["root", "systemd-journal"]),
+    ("files-journal-files", "detection", "journal_files", Some("/var/log/journal/a/system.journal"), "file", 0o640, true, &["root", "systemd-journal"]),
+    ("files-journalctl", "detection", "journalctl", None, "file", 0o755, true, &[]),
+    ("files-lib-dirs", "privilege-escalation", "lib_dirs", Some("/usr/local/lib"), "directory", 0o755, true, &[]),
+    ("files-motd", "hardening", "motd", None, "file", 0o644, true, &["root"]),
+    ("files-opasswd", "privilege-escalation", "opasswd", None, "file", 0o600, true, &["root"]),
+    ("files-passwd", "privilege-escalation", "passwd", None, "file", 0o644, true, &["root"]),
+    ("files-passwd-backup", "privilege-escalation", "passwd_backup", None, "file", 0o644, true, &["root"]),
+    ("files-shadow", "privilege-escalation", "shadow", None, "file", 0o640, true, &["root", "shadow"]),
+    ("files-shadow-backup", "privilege-escalation", "shadow_backup", None, "file", 0o640, true, &["root", "shadow"]),
+    ("files-shells", "hardening", "shells", None, "file", 0o644, true, &["root"]),
+    ("files-syslog", "detection", "syslog_file", None, "file", 0o640, true, &["adm", "root"]),
+    ("files-tls-private-keys", "privilege-escalation", "ssl_private", Some("/etc/ssl/private/a.key"), "file", 0o640, true, &[]),
+    ("files-var-log-dir", "detection", "var_log", None, "directory", 0o775, true, &["root", "syslog"]),
+    ("files-wtmp-btmp", "detection", "login_records", Some("/var/log/wtmp"), "file", 0o664, false, &["root", "utmp"]),
+];
+
+/// The owner that a check of `files` allows on a distribution.
+fn files_owner(id: &str, distribution: &str) -> &'static str {
+    match (id, distribution) {
+        ("files-syslog", "ubuntu 24.04" | "ubuntu 22.04") => "syslog",
+        _ => "root",
+    }
+}
+
 #[test]
 fn the_checks_of_each_profile() {
     let library = built_in();
@@ -212,7 +263,7 @@ fn the_checks_of_each_profile() {
     let (access, hardening) = ("initial-access", "hardening");
     let (findings, always) = ("findings", "always");
     // The id, the area, the class, the profiles, the exposure and the retest key, in id order.
-    let rows = [
+    let mut rows = vec![
         (
             "boot-os-supported",
             "boot",
@@ -225,6 +276,14 @@ fn the_checks_of_each_profile() {
             "default-account-unlocked",
             "accounts",
             reversible,
+            BOTH,
+            access,
+            findings,
+        ),
+        (
+            "files-hosts-equiv",
+            "files",
+            human_only,
             BOTH,
             access,
             findings,
@@ -310,6 +369,11 @@ fn the_checks_of_each_profile() {
             findings,
         ),
     ];
+    rows.extend(
+        FILES_CHECKS
+            .iter()
+            .map(|row| (row.0, "files", reversible, BOTH, row.1, findings)),
+    );
     let ids = |profile: &str| -> Vec<String> {
         let checks = library.profile(profile).unwrap();
         checks.iter().map(|c| c.id().to_string()).collect()
@@ -320,7 +384,7 @@ fn the_checks_of_each_profile() {
     expected.extend(ACCOUNT_CHECKS.iter().map(|row| row.0));
     expected.sort_unstable();
     assert_eq!(ids("strict"), expected);
-    assert_eq!(expected.len(), 106);
+    assert_eq!(expected.len(), 131);
     let strict_only = |id: &str| {
         rows.iter().any(|r| r.0 == id && r.3 == STRICT)
             || SSHD_CHECKS.iter().any(|row| row.0 == id && !row.2)
@@ -329,7 +393,7 @@ fn the_checks_of_each_profile() {
     };
     expected.retain(|id| !strict_only(id));
     assert_eq!(ids("baseline"), expected);
-    assert_eq!(expected.len(), 78);
+    assert_eq!(expected.len(), 103);
     for (id, area, class, profiles, exposure, retest) in rows {
         let check = get(&library, id);
         assert_eq!(check.area(), area, "{id}");
@@ -1449,6 +1513,388 @@ fn a_match_block_that_sets_a_checked_keyword_is_a_finding() {
     assert_eq!(state("chrootdirectory\nforcecommand").0, State::Clean);
 }
 
+/// The state and the item keys of a check of `files`, whose reads all use the one value.
+fn files_state(
+    library: &Library,
+    id: &str,
+    distribution: &str,
+    value: &str,
+) -> (State, Vec<String>) {
+    let check = get(library, id);
+    let reads = check.needed_reads();
+    assert_eq!(reads.len(), 1, "{id}");
+    let (state, reason, items) = state_of(&check, distribution, &[(reads[0].clone(), value)]);
+    assert_eq!(reason, None, "{id} {value:?}");
+    (state, items)
+}
+
+/// Each limit of each check of `files`: a value at the limits is clean, and one bit of the mode,
+/// another owner or another group beyond them is a finding.
+#[test]
+fn the_files_checks_match_their_table() {
+    let library = built_in();
+    for (id, _, argument, path, kind, mode, owner_read, groups) in FILES_CHECKS {
+        let (fact, item, start) = match path {
+            None => (Fact::FileMeta, argument, String::new()),
+            Some(path) => (Fact::GlobMeta, path, format!("{path} ")),
+        };
+        let check = get(&library, id);
+        assert_eq!(check.needed_reads(), [key(fact, &[argument])], "{id}");
+        assert_eq!(check.no_plan(), Some(NoPlan::NotYetAvailable), "{id}");
+        assert_eq!(
+            check.plan(&self::item(item, &[]), &PlanInputs::default()),
+            Err(NoPlan::NotYetAvailable),
+            "{id}"
+        );
+        for distribution in RELEASES {
+            let owner = files_owner(id, distribution);
+            let group = groups.first().copied().unwrap_or("daemon");
+            let expect = |mode: u32, owner: &str, group: &str, finding: bool| {
+                let value = format!("{start}{kind} {mode:04o} {owner} {group}");
+                let expected = if finding {
+                    (State::Finding, vec![item.to_string()])
+                } else {
+                    (State::Clean, vec![])
+                };
+                let state = files_state(&library, id, distribution, &value);
+                assert_eq!(state, expected, "{id} {distribution} {value}");
+            };
+            expect(mode, owner, group, false);
+            expect(0, owner, group, false);
+            for bit in (0..12).map(|n| 1 << n).filter(|bit| mode & bit == 0) {
+                expect(mode | bit, owner, group, true);
+            }
+            expect(mode, "daemon", group, owner_read);
+            for group in groups {
+                expect(mode, owner, group, false);
+            }
+            expect(mode, owner, "users", !groups.is_empty());
+            // A line that is wrong in every field is one item.
+            expect(0o7777, "daemon", "users", true);
+            let state = files_state(&library, id, distribution, "absent");
+            assert_eq!(state, (State::Clean, vec![]), "{id}");
+        }
+    }
+    for distribution in RELEASES {
+        let state = |value| files_state(&library, "files-hosts-equiv", distribution, value);
+        assert_eq!(state("absent"), (State::Clean, vec![]));
+        for value in ["file 0600 root root", "link 0777 root root"] {
+            let finding = (State::Finding, vec!["hosts_equiv".to_string()]);
+            assert_eq!(state(value), finding, "{value}");
+        }
+    }
+}
+
+/// A link always has the mode 0777. Only the paths that are links on each release are left
+/// out, and only while they are links.
+#[test]
+fn links_in_the_files_checks() {
+    let library = built_in();
+    for (id, value, items) in [
+        (
+            "files-bin-dirs",
+            "/bin link 0777 root root\n/sbin link 0777 root root",
+            &[][..],
+        ),
+        (
+            "files-bin-dirs",
+            "/usr/local/bin link 0777 root root",
+            &["/usr/local/bin"],
+        ),
+        (
+            "files-bin-dirs",
+            "/bin directory 0777 root root\n/sbin link 0777 root root",
+            &["/bin"],
+        ),
+        ("files-bin-dirs", "/bin link 0777 daemon root", &["/bin"]),
+        (
+            "files-lib-dirs",
+            "/lib link 0777 root root\n/lib64 link 0777 root root",
+            &[],
+        ),
+        (
+            "files-lib-dirs",
+            "/usr/local/lib link 0777 root root",
+            &["/usr/local/lib"],
+        ),
+        (
+            "files-lib-dirs",
+            "/lib directory 0777 root root\n/lib64 link 0777 root root",
+            &["/lib"],
+        ),
+        ("files-passwd", "link 0777 root root", &["passwd"]),
+        // A linked key is not read, and its owner is.
+        (
+            "files-tls-private-keys",
+            "/etc/ssl/private/a.key link 0777 root root",
+            &[],
+        ),
+        (
+            "files-tls-private-keys",
+            "/etc/ssl/private/a.key link 0777 daemon root",
+            &["/etc/ssl/private/a.key"],
+        ),
+        (
+            "files-tls-private-keys",
+            "/etc/ssl/private directory 0710 root root",
+            &[],
+        ),
+        (
+            "files-tls-private-keys",
+            "/etc/ssl/private directory 0711 root root",
+            &["/etc/ssl/private"],
+        ),
+        // The folder behind a link is not read, so the folder as a link is a finding.
+        (
+            "files-tls-private-keys",
+            "/etc/ssl/private link 0777 root root\n/etc/ssl/private/a.key file 0640 root ssl-cert",
+            &["/etc/ssl/private"],
+        ),
+        // Two files that are wrong are two items.
+        (
+            "files-tls-private-keys",
+            "/etc/ssl/private/a.key file 0644 root root\n/etc/ssl/private/b.key file 0600 root root\n/etc/ssl/private/c.key file 0600 daemon root",
+            &["/etc/ssl/private/a.key", "/etc/ssl/private/c.key"],
+        ),
+    ] {
+        let state = if items.is_empty() {
+            State::Clean
+        } else {
+            State::Finding
+        };
+        for distribution in RELEASES {
+            let mut found = files_state(&library, id, distribution, value);
+            found.1.sort_unstable();
+            assert_eq!(found.0, state, "{id} {value:?}");
+            assert_eq!(found.1, items, "{id} {value:?}");
+        }
+    }
+}
+
+/// `/var/log/btmp` keeps failed logins, so its widest mode is narrower than that of the other login
+/// records.
+#[test]
+fn the_failed_logins_have_a_mode_of_their_own() {
+    let library = built_in();
+    for distribution in RELEASES {
+        for (path, mode, finding) in [
+            ("/var/log/btmp", "0600", false),
+            ("/var/log/btmp", "0660", false),
+            ("/var/log/btmp", "0644", true),
+            ("/var/log/btmp", "0664", true),
+            ("/var/log/btmp", "0661", true),
+            ("/var/log/btmp", "0666", true),
+            ("/var/log/wtmp", "0664", false),
+            ("/var/log/lastlog", "0664", false),
+            ("/run/utmp", "0664", false),
+            ("/run/utmp", "0666", true),
+        ] {
+            let value = format!("{path} file {mode} root utmp");
+            let expected = if finding {
+                (State::Finding, vec![path.to_string()])
+            } else {
+                (State::Clean, vec![])
+            };
+            let state = files_state(&library, "files-wtmp-btmp", distribution, &value);
+            assert_eq!(state, expected, "{value}");
+        }
+    }
+}
+
+/// The service systemd-journal-remote owns `/var/log/journal/remote` and the files in it. Its user
+/// and group are accepted there, and the modes still count.
+#[test]
+fn the_journals_of_other_servers_belong_to_their_service() {
+    let library = built_in();
+    let (dirs, files) = ("files-journal-dirs", "files-journal-files");
+    let service = "systemd-journal-remote";
+    for (id, path, meta, finding) in [
+        (
+            dirs,
+            "/var/log/journal/remote",
+            format!("directory 0755 {service} {service}"),
+            false,
+        ),
+        (
+            dirs,
+            "/var/log/journal/remote",
+            format!("directory 2755 {service} systemd-journal"),
+            false,
+        ),
+        (
+            dirs,
+            "/var/log/journal/remote",
+            "directory 2755 root systemd-journal".into(),
+            false,
+        ),
+        (
+            dirs,
+            "/var/log/journal/remote",
+            format!("directory 0775 {service} {service}"),
+            true,
+        ),
+        (
+            dirs,
+            "/var/log/journal/remote",
+            format!("directory 0755 daemon {service}"),
+            true,
+        ),
+        (
+            dirs,
+            "/var/log/journal/remote",
+            format!("directory 0755 {service} users"),
+            true,
+        ),
+        // Another folder of the journal does not belong to the service.
+        (
+            dirs,
+            "/var/log/journal/a",
+            format!("directory 0755 {service} systemd-journal"),
+            true,
+        ),
+        (
+            dirs,
+            "/var/log/journal/a",
+            format!("directory 0755 root {service}"),
+            true,
+        ),
+        (
+            dirs,
+            "/run/log/journal/remote",
+            format!("directory 0755 {service} {service}"),
+            true,
+        ),
+        (
+            files,
+            "/var/log/journal/remote/a.journal",
+            format!("file 0640 {service} {service}"),
+            false,
+        ),
+        (
+            files,
+            "/var/log/journal/remote/a.journal",
+            format!("file 0640 {service} systemd-journal"),
+            false,
+        ),
+        (
+            files,
+            "/var/log/journal/remote/a.journal",
+            format!("file 0644 {service} {service}"),
+            true,
+        ),
+        (
+            files,
+            "/var/log/journal/remote/a.journal",
+            format!("file 0640 daemon {service}"),
+            true,
+        ),
+        (
+            files,
+            "/var/log/journal/remote/a.journal",
+            format!("file 0640 {service} users"),
+            true,
+        ),
+        // The group of the service counts only on a file that the service owns.
+        (
+            files,
+            "/var/log/journal/a/system.journal",
+            format!("file 0640 root {service}"),
+            true,
+        ),
+    ] {
+        let value = format!("{path} {meta}");
+        let expected = if finding {
+            (State::Finding, vec![path.to_string()])
+        } else {
+            (State::Clean, vec![])
+        };
+        for distribution in RELEASES {
+            let state = files_state(&library, id, distribution, &value);
+            assert_eq!(state, expected, "{value}");
+        }
+    }
+}
+
+/// The advice for a folder clears the setgid bit, which is a finding too. `chmod` with four digits
+/// keeps that bit on a folder.
+#[test]
+fn the_advice_for_a_folder_clears_the_special_bits() {
+    let library = built_in();
+    for (id, commands) in [
+        ("files-bin-dirs", &["chmod u-s,g-s,o-t,go-w "][..]),
+        ("files-lib-dirs", &["chmod u-s,g-s,o-t,go-w "]),
+        ("files-tls-private-keys", &["chmod 00710 "]),
+        ("files-journal-dirs", &["chmod 02755 "]),
+        ("files-var-log-dir", &["chmod 00775 ", "chmod 00755 "]),
+    ] {
+        let check = get(&library, id);
+        for command in commands {
+            assert!(check.advice().contains(command), "{id} {command}");
+        }
+    }
+}
+
+/// A cut list of files proves a finding on its whole lines, and is never clean.
+#[test]
+fn a_cut_list_of_files_is_never_clean() {
+    let library = built_in();
+    let check = get(&library, "files-bin-dirs");
+    let run = |value: &str| {
+        let read = (key(Fact::GlobMeta, &["bin_dirs"]), partial(value));
+        evaluate(&check, Some("debian 13"), &[read], &[])
+    };
+    let clean = "/usr/bin directory 0755 root root";
+    let bad = "/usr/local/bin directory 0757 root root";
+    let e = run(&format!("{clean}\n{bad}\n/usr/sb"));
+    assert_eq!(e.state, library::State::Finding);
+    let keys: Vec<&str> = e.items.iter().map(|i| i.key.as_str()).collect();
+    assert_eq!(keys, ["/usr/local/bin"]);
+    // The last line can be cut, so it proves nothing.
+    for value in [format!("{clean}\n{bad}"), format!("{clean}\n{clean}")] {
+        let e = run(&value);
+        assert_eq!(e.state, library::State::CheckFailed, "{value:?}");
+        assert_eq!(e.reason.as_deref(), Some("output_limit"));
+        assert!(e.items.is_empty());
+    }
+}
+
+/// An item of `file_meta` is the argument of the read, and one of `glob_meta` a path.
+#[test]
+fn items_of_the_files_checks() {
+    let library = built_in();
+    for (id, fits, refused) in [
+        (
+            "files-passwd",
+            "passwd",
+            ["/etc/passwd", "shadow", "file", "root", "file_meta", ""],
+        ),
+        (
+            "files-hosts-equiv",
+            "hosts_equiv",
+            [
+                "/etc/hosts.equiv",
+                "passwd",
+                "file",
+                "root",
+                "file_meta",
+                "",
+            ],
+        ),
+        (
+            "files-bin-dirs",
+            "/usr/local/bin",
+            ["bin_dirs", "bin", "link", "root", "glob_meta", ""],
+        ),
+    ] {
+        let check = get(&library, id);
+        assert!(check.can_have_item(Some(fits)), "{id}");
+        for key in refused {
+            assert!(!check.can_have_item(Some(key)), "{id} {key:?}");
+        }
+        assert!(!check.can_have_item(None), "{id}");
+    }
+}
+
 #[test]
 fn reads_match_the_range() {
     let library = built_in();
@@ -2552,6 +2998,8 @@ fn comparisons_fit_the_value_forms() {
                 Fact::PamStack,
                 Fact::Accounts,
                 Fact::RootPath,
+                Fact::FileMeta,
+                Fact::GlobMeta,
             ],
         ),
         // Field 4 of active_units is a sub-state, which can be any lower-case word.
@@ -2562,6 +3010,8 @@ fn comparisons_fit_the_value_forms() {
                 Fact::PamStack,
                 Fact::Accounts,
                 Fact::RootPath,
+                Fact::FileMeta,
+                Fact::GlobMeta,
             ],
         ),
         (
@@ -2572,11 +3022,13 @@ fn comparisons_fit_the_value_forms() {
                 Fact::PamStack,
                 Fact::Accounts,
                 Fact::RootPath,
+                Fact::FileMeta,
+                Fact::GlobMeta,
             ],
         ),
         (
             "{ any_line = { 5 = { equals = \"maybe\" } } }",
-            &[Fact::RootPath],
+            &[Fact::RootPath, Fact::GlobMeta],
         ),
         ("{ any_line = { 6 = { equals = \"no\" } } }", &[]),
         (
@@ -2663,7 +3115,7 @@ fn comparisons_fit_the_value_forms() {
         ("{ any_line = { 3 = { word_present = \"a\" } } }", &[]),
         (
             "{ any_line = { 5 = { equals = \"pam_unix.so\" } } }",
-            &[Fact::RootPath],
+            &[Fact::RootPath, Fact::GlobMeta],
         ),
         (
             "{ lacks_line = \"/bin/bash\" }",
@@ -2699,7 +3151,7 @@ fn comparisons_fit_the_value_forms() {
         ("{ any_line = { 16 = { equals = \"no\" } } }", &[]),
         (
             "{ any_line = { 5 = { equals = \"unlocked\" } } }",
-            &[Fact::RootPath],
+            &[Fact::RootPath, Fact::GlobMeta],
         ),
         (
             "{ any_line = { 13 = { mode_exceeds = \"0750\" } } }",
@@ -2711,20 +3163,25 @@ fn comparisons_fit_the_value_forms() {
         ),
         (
             "{ any_line = { 3 = { mode_exceeds = \"0755\" } } }",
-            &[Fact::RootPath],
+            &[Fact::RootPath, Fact::GlobMeta],
         ),
         (
             "{ any_line = { 4 = { owner_not = \"root\" } } }",
-            &[Fact::RootPath],
+            &[Fact::RootPath, Fact::FileMeta, Fact::GlobMeta],
         ),
         ("{ any_line = { 4 = { owner_not = \"a b\" } } }", &[]),
         (
             "{ any_line = { 5 = { group_not_in = [\"root\", \"staff\"] } } }",
-            &[Fact::RootPath],
+            &[Fact::RootPath, Fact::GlobMeta],
         ),
         (
             "{ any_line = { 2 = { equals = \"link\" } } }",
-            &[Fact::PamStack, Fact::SudoDefaults, Fact::SudoRules],
+            &[
+                Fact::PamStack,
+                Fact::SudoDefaults,
+                Fact::SudoRules,
+                Fact::GlobMeta,
+            ],
         ),
         ("{ any_line = { 1 = { owner_not = \"root\" } } }", &[]),
         (
@@ -2738,7 +3195,12 @@ fn comparisons_fit_the_value_forms() {
         ),
         (
             "{ any_line = { 2 = { equals = \"0027\" } } }",
-            &[Fact::PamStack, Fact::SudoDefaults, Fact::SudoRules],
+            &[
+                Fact::PamStack,
+                Fact::SudoDefaults,
+                Fact::SudoRules,
+                Fact::FileMeta,
+            ],
         ),
         // Only the lines of accounts and groups can repeat a field.
         ("{ duplicate_field = 1 }", &[Fact::Accounts, Fact::Groups]),
@@ -2772,11 +3234,18 @@ fn comparisons_fit_the_value_forms() {
                 Fact::Shells,
                 Fact::RootPath,
                 Fact::SudoRules,
+                Fact::GlobMeta,
             ],
         ),
         (
             "{ any_line = { 1 = { equals = \"/etc/sudoers.d/a.b\" } } }",
-            &[Fact::Accounts, Fact::Groups, Fact::Shells, Fact::RootPath],
+            &[
+                Fact::Accounts,
+                Fact::Groups,
+                Fact::Shells,
+                Fact::RootPath,
+                Fact::GlobMeta,
+            ],
         ),
         (
             "{ any_line = { 3 = { equals = \"all\" } } }",
@@ -2785,11 +3254,12 @@ fn comparisons_fit_the_value_forms() {
                 Fact::Groups,
                 Fact::SudoDefaults,
                 Fact::SudoRules,
+                Fact::FileMeta,
             ],
         ),
         (
             "{ any_line = { 5 = { equals = \"ALL\" } } }",
-            &[Fact::RootPath, Fact::SudoRules],
+            &[Fact::RootPath, Fact::SudoRules, Fact::GlobMeta],
         ),
         // The timeout of a sudo time stamp can be negative, and no other field 2 is below 0.
         (
@@ -2903,6 +3373,7 @@ fn comparisons_fit_the_value_forms() {
                 Fact::PamStack,
                 Fact::Groups,
                 Fact::SudoRules,
+                Fact::FileMeta,
             ],
         ),
         (
@@ -2912,6 +3383,7 @@ fn comparisons_fit_the_value_forms() {
                 Fact::PamStack,
                 Fact::Groups,
                 Fact::SudoRules,
+                Fact::FileMeta,
             ],
         ),
         (
@@ -2921,12 +3393,18 @@ fn comparisons_fit_the_value_forms() {
                 Fact::PamStack,
                 Fact::Groups,
                 Fact::SudoRules,
+                Fact::FileMeta,
             ],
         ),
         // The fact lists no inactive service.
         (
             "{ any_line = { 3 = { equals = \"inactive\" } } }",
-            &[Fact::PamStack, Fact::Groups, Fact::SudoRules],
+            &[
+                Fact::PamStack,
+                Fact::Groups,
+                Fact::SudoRules,
+                Fact::FileMeta,
+            ],
         ),
         (
             "{ any_line = { 5 = { int_above = 0 } } }",

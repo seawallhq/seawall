@@ -646,3 +646,90 @@ if [ -s '/etc/group' ] && [ -n "$(tail -c 1 '/etc/group')" ]; then printf '\n' >
 printf '%s\n' 'dupgroup:x:2101:' >>'/etc/group'
 if [ -s '/etc/group' ] && [ -n "$(tail -c 1 '/etc/group')" ]; then printf '\n' >>'/etc/group'; fi
 printf '%s\n' 'dupgroup:x:2102:' >>'/etc/group'
+
+# files-hosts-equiv
+mkdir -p '/etc'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/hosts.equiv'
+printf '%s' '# Seawall range: no host is trusted.
+' >'/etc/hosts.equiv'
+
+# files-bin-dirs
+chmod '0757' '/usr/local/bin'
+
+# files-group
+chmod '0646' '/etc/group'
+
+# files-group-backup
+chmod '0646' '/etc/group-'
+
+# files-gshadow
+chmod '0644' '/etc/gshadow'
+
+# files-gshadow-backup
+chmod '0644' '/etc/gshadow-'
+
+# files-lib-dirs
+chmod '0757' '/usr/local/lib'
+
+# files-opasswd
+chmod '0644' '/etc/security/opasswd'
+
+# files-passwd
+chmod '0646' '/etc/passwd'
+
+# files-passwd-backup
+chmod '0646' '/etc/passwd-'
+
+# files-shadow
+chmod '0644' '/etc/shadow'
+
+# files-shadow-backup
+chmod '0644' '/etc/shadow-'
+
+# files-tls-private-keys
+mkdir -p '/etc/ssl/private'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssl/private/seawall-range.key'
+printf '%s' '# Seawall range: this file holds no key.
+' >'/etc/ssl/private/seawall-range.key'
+
+# files-auth-log
+chmod '0644' '/var/log/auth.log'
+
+# files-cloud-init-log
+chmod '0644' '/var/log/cloud-init.log'
+
+# files-journal-dirs
+chmod '2757' '/var/log/journal'
+
+# files-journal-files
+mkdir -p '/var/log/journal/seawall-range'
+install -o 'root' -g 'systemd-journal' -m '0644' /dev/null '/var/log/journal/seawall-range/seawall-range.txt'
+printf '%s' '# Seawall range: no journal.
+' >'/var/log/journal/seawall-range/seawall-range.txt'
+
+# files-journalctl
+chmod '0757' '/usr/bin/journalctl'
+
+# files-syslog
+chmod '0644' '/var/log/syslog'
+
+# files-var-log-dir
+chmod '0777' '/var/log'
+
+# files-wtmp-btmp
+chmod '0666' '/var/log/wtmp'
+
+# files-issue
+chmod '0646' '/etc/issue'
+
+# files-issue-net
+chmod '0646' '/etc/issue.net'
+
+# files-motd
+mkdir -p '/etc'
+install -o 'root' -g 'root' -m '0646' /dev/null '/etc/motd'
+printf '%s' 'Seawall range: a message that every user can change.
+' >'/etc/motd'
+
+# files-shells
+chmod '0646' '/etc/shells'

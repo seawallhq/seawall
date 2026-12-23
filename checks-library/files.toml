@@ -1,0 +1,312 @@
+# The files area. The format is in "Check format" of docs/designs/check_library.md, and the rows
+# are in "files" of docs/designs/check_library_catalogue.md. The helper does not perform the
+# steps file_restrict and glob_restrict yet, so the advice says what a person runs. A line of
+# file_meta is <type> <mode> <owner> <group>, and glob_meta puts the path in front. The mode, the
+# owner and the group are reads of their own, because the fields of one any_line must all match.
+# The values that the range plants are in range/plants.toml. An advice gives a folder a mode of five
+# digits or takes the special bits away by name, because chmod with four digits keeps the setgid bit
+# of a folder.
+
+[defaults]
+area = "files"
+class = "reversible"
+distributions = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"]
+profiles = ["baseline", "strict"]
+exposure = "privilege-escalation"
+
+[[check]]
+id = "files-hosts-equiv"
+title = "No host-wide trust file exists"
+class = "human-only"
+exposure = "initial-access"
+read = [{ fact = "file_meta", argument = "hosts_equiv", unset_is = "clean", finding_when = { not_equals = "absent" } }]
+advice = "The file /etc/hosts.equiv exists. It names machines and users that this server trusts, so whoever controls one of them can sign in through rsh, or through SSH with host-based logins, without a password. Read the file and find out who uses it. When nobody does, delete it. A login or a script that depends on this trust stops working, so give it an SSH key first."
+
+# /bin and /sbin are links on each release, and a link always has the mode 0777. The folders
+# behind them are in the same list. The first read leaves out the two paths, and the second reads
+# them when they are no link. A link at another path is a finding, because its folder is not read.
+[[check]]
+id = "files-bin-dirs"
+title = "System program folders are writable by root only"
+read = [
+  { fact = "glob_meta", argument = "bin_dirs", unset_is = "clean", finding_when = { any_line = { 1 = { not_in = ["/bin", "/sbin"] }, 3 = { mode_exceeds = "0755" } } } },
+  { fact = "glob_meta", argument = "bin_dirs", unset_is = "clean", finding_when = { any_line = { 2 = { not_equals = "link" }, 3 = { mode_exceeds = "0755" } } } },
+  { fact = "glob_meta", argument = "bin_dirs", unset_is = "clean", finding_when = { any_line = { 4 = { owner_not = "root" } } } },
+]
+fix = { step = "glob_restrict", glob = "bin_dirs" }
+advice = "Another user than root can write to a folder of system programs, and so replace a program that root runs, or the folder has a special mode bit, such as setgid. To fix it, run chown root and chmod u-s,g-s,o-t,go-w on the folder. When the finding is a link, Seawall does not read the folder behind it: check that folder yourself, or put a real folder in place of the link. A person or an installer that writes to the folder without root rights can no longer do so."
+
+[[check]]
+id = "files-group"
+title = "The group list is writable by root only"
+read = [
+  { fact = "file_meta", argument = "group", unset_is = "clean", finding_when = { any_line = { 2 = { mode_exceeds = "0644" } } } },
+  { fact = "file_meta", argument = "group", unset_is = "clean", finding_when = { any_line = { 3 = { owner_not = "root" } } } },
+  { fact = "file_meta", argument = "group", unset_is = "clean", finding_when = { any_line = { 4 = { group_not_in = ["root"] } } } },
+]
+fix = { step = "file_restrict", path = "group" }
+advice = "Another user than root can change /etc/group, and so join a group such as sudo. To fix it, run chown root:root /etc/group and chmod 0644 /etc/group. A program that changes the file without root rights can no longer do so."
+
+[[check]]
+id = "files-group-backup"
+title = "The group list backup is writable by root only"
+read = [
+  { fact = "file_meta", argument = "group_backup", unset_is = "clean", finding_when = { any_line = { 2 = { mode_exceeds = "0644" } } } },
+  { fact = "file_meta", argument = "group_backup", unset_is = "clean", finding_when = { any_line = { 3 = { owner_not = "root" } } } },
+  { fact = "file_meta", argument = "group_backup", unset_is = "clean", finding_when = { any_line = { 4 = { group_not_in = ["root"] } } } },
+]
+fix = { step = "file_restrict", path = "group_backup" }
+advice = "Another user than root can change /etc/group-, the backup of the group list. Whoever restores it gives the groups that the user wrote. To fix it, run chown root:root /etc/group- and chmod 0644 /etc/group-. A program that changes the file without root rights can no longer do so."
+
+[[check]]
+id = "files-gshadow"
+title = "The group passwords are hidden from users"
+read = [
+  { fact = "file_meta", argument = "gshadow", unset_is = "clean", finding_when = { any_line = { 2 = { mode_exceeds = "0640" } } } },
+  { fact = "file_meta", argument = "gshadow", unset_is = "clean", finding_when = { any_line = { 3 = { owner_not = "root" } } } },
+  { fact = "file_meta", argument = "gshadow", unset_is = "clean", finding_when = { any_line = { 4 = { group_not_in = ["root", "shadow"] } } } },
+]
+fix = { step = "file_restrict", path = "gshadow" }
+advice = "Users can read or change /etc/gshadow, which holds the password hashes and the administrators of groups. To fix it, run chown root:shadow /etc/gshadow and chmod 0640 /etc/gshadow. A program that reads the file as another user, and is not in the group shadow, can no longer do so."
+
+[[check]]
+id = "files-gshadow-backup"
+title = "The group password backup is hidden from users"
+read = [
+  { fact = "file_meta", argument = "gshadow_backup", unset_is = "clean", finding_when = { any_line = { 2 = { mode_exceeds = "0640" } } } },
+  { fact = "file_meta", argument = "gshadow_backup", unset_is = "clean", finding_when = { any_line = { 3 = { owner_not = "root" } } } },
+  { fact = "file_meta", argument = "gshadow_backup", unset_is = "clean", finding_when = { any_line = { 4 = { group_not_in = ["root", "shadow"] } } } },
+]
+fix = { step = "file_restrict", path = "gshadow_backup" }
+advice = "Users can read or change /etc/gshadow-, the backup of the group passwords. It holds the same kind of hashes as /etc/gshadow. To fix it, run chown root:shadow /etc/gshadow- and chmod 0640 /etc/gshadow-. A program that reads the file as another user, and is not in the group shadow, can no longer do so."
+
+# /lib and /lib64 are links, as /bin and /sbin above.
+[[check]]
+id = "files-lib-dirs"
+title = "System library folders are writable by root only"
+read = [
+  { fact = "glob_meta", argument = "lib_dirs", unset_is = "clean", finding_when = { any_line = { 1 = { not_in = ["/lib", "/lib64"] }, 3 = { mode_exceeds = "0755" } } } },
+  { fact = "glob_meta", argument = "lib_dirs", unset_is = "clean", finding_when = { any_line = { 2 = { not_equals = "link" }, 3 = { mode_exceeds = "0755" } } } },
+  { fact = "glob_meta", argument = "lib_dirs", unset_is = "clean", finding_when = { any_line = { 4 = { owner_not = "root" } } } },
+]
+fix = { step = "glob_restrict", glob = "lib_dirs" }
+advice = "Another user than root can write to a folder of system libraries, and so put code into programs that root runs, or the folder has a special mode bit, such as setgid. To fix it, run chown root and chmod u-s,g-s,o-t,go-w on the folder. When the finding is a link, Seawall does not read the folder behind it: check that folder yourself, or put a real folder in place of the link. A person or an installer that writes to the folder without root rights can no longer do so."
+
+[[check]]
+id = "files-opasswd"
+title = "Old password hashes are readable by root only"
+read = [
+  { fact = "file_meta", argument = "opasswd", unset_is = "clean", finding_when = { any_line = { 2 = { mode_exceeds = "0600" } } } },
+  { fact = "file_meta", argument = "opasswd", unset_is = "clean", finding_when = { any_line = { 3 = { owner_not = "root" } } } },
+  { fact = "file_meta", argument = "opasswd", unset_is = "clean", finding_when = { any_line = { 4 = { group_not_in = ["root"] } } } },
+]
+fix = { step = "file_restrict", path = "opasswd" }
+advice = "Another user than root can read or change /etc/security/opasswd, which holds the hashes of old passwords. People often choose a new password that is close to an old one. To fix it, run chown root:root /etc/security/opasswd and chmod 0600 /etc/security/opasswd. A program that reads the file as another user can no longer do so."
+
+[[check]]
+id = "files-passwd"
+title = "The account list is writable by root only"
+read = [
+  { fact = "file_meta", argument = "passwd", unset_is = "clean", finding_when = { any_line = { 2 = { mode_exceeds = "0644" } } } },
+  { fact = "file_meta", argument = "passwd", unset_is = "clean", finding_when = { any_line = { 3 = { owner_not = "root" } } } },
+  { fact = "file_meta", argument = "passwd", unset_is = "clean", finding_when = { any_line = { 4 = { group_not_in = ["root"] } } } },
+]
+fix = { step = "file_restrict", path = "passwd" }
+advice = "Another user than root can change /etc/passwd, and so give an account the rights of root. To fix it, run chown root:root /etc/passwd and chmod 0644 /etc/passwd. A program that changes the file without root rights can no longer do so."
+
+[[check]]
+id = "files-passwd-backup"
+title = "The account list backup is writable by root only"
+read = [
+  { fact = "file_meta", argument = "passwd_backup", unset_is = "clean", finding_when = { any_line = { 2 = { mode_exceeds = "0644" } } } },
+  { fact = "file_meta", argument = "passwd_backup", unset_is = "clean", finding_when = { any_line = { 3 = { owner_not = "root" } } } },
+  { fact = "file_meta", argument = "passwd_backup", unset_is = "clean", finding_when = { any_line = { 4 = { group_not_in = ["root"] } } } },
+]
+fix = { step = "file_restrict", path = "passwd_backup" }
+advice = "Another user than root can change /etc/passwd-, the backup of the account list. Whoever restores it gives the rights that the user wrote. To fix it, run chown root:root /etc/passwd- and chmod 0644 /etc/passwd-. A program that changes the file without root rights can no longer do so."
+
+[[check]]
+id = "files-shadow"
+title = "The password hashes are hidden from users"
+read = [
+  { fact = "file_meta", argument = "shadow", unset_is = "clean", finding_when = { any_line = { 2 = { mode_exceeds = "0640" } } } },
+  { fact = "file_meta", argument = "shadow", unset_is = "clean", finding_when = { any_line = { 3 = { owner_not = "root" } } } },
+  { fact = "file_meta", argument = "shadow", unset_is = "clean", finding_when = { any_line = { 4 = { group_not_in = ["root", "shadow"] } } } },
+]
+fix = { step = "file_restrict", path = "shadow" }
+advice = "Users can read or change /etc/shadow. With the password hashes, a user can guess passwords on another machine without a trace here. To fix it, run chown root:shadow /etc/shadow and chmod 0640 /etc/shadow. A program that reads the file as another user, and is not in the group shadow, can no longer do so."
+
+[[check]]
+id = "files-shadow-backup"
+title = "The password hash backup is hidden from users"
+read = [
+  { fact = "file_meta", argument = "shadow_backup", unset_is = "clean", finding_when = { any_line = { 2 = { mode_exceeds = "0640" } } } },
+  { fact = "file_meta", argument = "shadow_backup", unset_is = "clean", finding_when = { any_line = { 3 = { owner_not = "root" } } } },
+  { fact = "file_meta", argument = "shadow_backup", unset_is = "clean", finding_when = { any_line = { 4 = { group_not_in = ["root", "shadow"] } } } },
+]
+fix = { step = "file_restrict", path = "shadow_backup" }
+advice = "Users can read or change /etc/shadow-, the backup of the password hashes. Most of its hashes are still in use. To fix it, run chown root:shadow /etc/shadow- and chmod 0640 /etc/shadow-. A program that reads the file as another user, and is not in the group shadow, can no longer do so."
+
+# A linked key is left out of the modes: a link always has the mode 0777. The folder itself as a
+# link is a finding, because the folder behind it is not read.
+[[check]]
+id = "files-tls-private-keys"
+title = "TLS private keys are readable by root and their service only"
+read = [
+  { fact = "glob_meta", argument = "ssl_private", unset_is = "clean", finding_when = { any_line = { 2 = { equals = "directory" }, 3 = { mode_exceeds = "0710" } } } },
+  { fact = "glob_meta", argument = "ssl_private", unset_is = "clean", finding_when = { any_line = { 1 = { equals = "/etc/ssl/private" }, 2 = { equals = "link" } } } },
+  { fact = "glob_meta", argument = "ssl_private", unset_is = "clean", finding_when = { any_line = { 2 = { equals = "file" }, 3 = { mode_exceeds = "0640" } } } },
+  { fact = "glob_meta", argument = "ssl_private", unset_is = "clean", finding_when = { any_line = { 4 = { owner_not = "root" } } } },
+]
+fix = { step = "glob_restrict", glob = "ssl_private" }
+advice = "A private key in /etc/ssl/private, or the folder itself, is open to more users than root and one group, or has another owner than root. Whoever reads the key can pose as this server. To fix it, run chown root on the item, chmod 0640 on a key and chmod 00710 on the folder. Type all five digits: four keep a setgid bit. When the folder is a link, Seawall does not read the folder behind it. Check that one yourself, or put a real folder in place of the link. When other users could read a key, make a new key and certificate. A service that reads its key as another user needs the group of the key."
+
+[[check]]
+id = "files-auth-log"
+title = "The login log is closed to others"
+exposure = "detection"
+read = [
+  { fact = "file_meta", argument = "auth_log", unset_is = "clean", finding_when = { any_line = { 2 = { mode_exceeds = "0640" } } } },
+  { fact = "file_meta", argument = "auth_log", unset_is = "clean", finding_when = { any_line = { 4 = { group_not_in = ["adm", "root"] } } } },
+]
+fix = { step = "file_restrict", path = "auth_log" }
+advice = "Users outside the group adm can read or change /var/log/auth.log. It names accounts and addresses, and a changed log hides an attack. To fix it, run chgrp adm /var/log/auth.log and chmod 0640 /var/log/auth.log. Check the create line of logrotate and the file mode of rsyslog too, or the next log file is open again. A program that reads the log as another user needs the group adm."
+
+# The cloud-init of Debian 12 keeps the mode 0644 with which it created the log, so a stock machine
+# has this finding.
+[[check]]
+id = "files-cloud-init-log"
+title = "The cloud-init log is closed to others"
+exposure = "detection"
+read = [{ fact = "file_meta", argument = "cloud_init_log", unset_is = "clean", finding_when = { any_line = { 2 = { mode_exceeds = "0640" } } } }]
+fix = { step = "file_restrict", path = "cloud_init_log" }
+advice = "Every user can read or change /var/log/cloud-init.log, or its group can change it. The log shows how the server was set up, and it can hold secrets of the setup data. To fix it, run chmod 0640 /var/log/cloud-init.log. A program that reads the log as another user needs the group of the file."
+
+# The service systemd-journal-remote keeps the journals of other servers in
+# /var/log/journal/remote and owns that folder. Only there, its user and its group are accepted too.
+[[check]]
+id = "files-journal-dirs"
+title = "The journal folders are closed to others"
+exposure = "detection"
+read = [
+  { fact = "glob_meta", argument = "journal_dirs", unset_is = "clean", finding_when = { any_line = { 3 = { mode_exceeds = "2755" } } } },
+  { fact = "glob_meta", argument = "journal_dirs", unset_is = "clean", finding_when = { any_line = { 1 = { not_equals = "/var/log/journal/remote" }, 4 = { owner_not = "root" } } } },
+  { fact = "glob_meta", argument = "journal_dirs", unset_is = "clean", finding_when = { any_line = { 4 = { not_in = ["root", "systemd-journal-remote"] } } } },
+  { fact = "glob_meta", argument = "journal_dirs", unset_is = "clean", finding_when = { any_line = { 1 = { not_equals = "/var/log/journal/remote" }, 5 = { group_not_in = ["root", "systemd-journal"] } } } },
+  { fact = "glob_meta", argument = "journal_dirs", unset_is = "clean", finding_when = { any_line = { 5 = { group_not_in = ["root", "systemd-journal", "systemd-journal-remote"] } } } },
+]
+fix = { step = "glob_restrict", glob = "journal_dirs" }
+advice = "Another user than root can write to a folder of the systemd journal, or the folder has another group than root or systemd-journal. That user can delete the traces of an attack. To fix it, run chown root:systemd-journal and chmod 02755 on the folder. For /var/log/journal/remote, run chown systemd-journal-remote:systemd-journal-remote instead, or the service that receives the journals of other servers can no longer write there. A program that writes to the folder without root rights can no longer do so."
+
+# The files of systemd-journal-remote belong to its user. No comparison reads the folder of a path,
+# so that user is accepted as the owner of any journal file, and its group only on a file that it
+# owns.
+[[check]]
+id = "files-journal-files"
+title = "Journal files are closed to others"
+exposure = "detection"
+read = [
+  { fact = "glob_meta", argument = "journal_files", unset_is = "clean", finding_when = { any_line = { 3 = { mode_exceeds = "0640" } } } },
+  { fact = "glob_meta", argument = "journal_files", unset_is = "clean", finding_when = { any_line = { 4 = { not_in = ["root", "systemd-journal-remote"] } } } },
+  { fact = "glob_meta", argument = "journal_files", unset_is = "clean", finding_when = { any_line = { 4 = { owner_not = "systemd-journal-remote" }, 5 = { group_not_in = ["root", "systemd-journal"] } } } },
+  { fact = "glob_meta", argument = "journal_files", unset_is = "clean", finding_when = { any_line = { 5 = { group_not_in = ["root", "systemd-journal", "systemd-journal-remote"] } } } },
+]
+fix = { step = "glob_restrict", glob = "journal_files" }
+advice = "A file of the systemd journal is open to users outside the group systemd-journal, or has another owner than root. The journal can hold names, addresses and secrets that programs print. To fix it, run chown root:systemd-journal and chmod 0640 on the file. For a file in /var/log/journal/remote, run chown systemd-journal-remote:systemd-journal-remote instead, or the service that receives the journals of other servers can no longer write to it. A person who reads the whole journal without root rights needs the group systemd-journal."
+
+[[check]]
+id = "files-journalctl"
+title = "The journal reader is writable by root only"
+exposure = "detection"
+read = [
+  { fact = "file_meta", argument = "journalctl", unset_is = "clean", finding_when = { any_line = { 2 = { mode_exceeds = "0755" } } } },
+  { fact = "file_meta", argument = "journalctl", unset_is = "clean", finding_when = { any_line = { 3 = { owner_not = "root" } } } },
+]
+fix = { step = "file_restrict", path = "journalctl" }
+advice = "Another user than root can change /usr/bin/journalctl, and so hide lines of the journal or run code as whoever reads it. Reinstall the package with apt-get install --reinstall systemd, because the program can be changed already. Then run chown root /usr/bin/journalctl and chmod 0755 /usr/bin/journalctl. Nothing that a user needs stops working."
+
+[[check]]
+id = "files-syslog"
+title = "The system log is closed to others"
+exposure = "detection"
+read = [
+  { fact = "file_meta", argument = "syslog_file", unset_is = "clean", finding_when = { any_line = { 2 = { mode_exceeds = "0640" } } } },
+  { fact = "file_meta", argument = "syslog_file", unset_is = "clean", finding_when = { any_line = { 3 = { owner_not = "root" } } }, finding_when_by_distribution = { "ubuntu 24.04" = { any_line = { 3 = { owner_not = "syslog" } } }, "ubuntu 22.04" = { any_line = { 3 = { owner_not = "syslog" } } } } },
+  { fact = "file_meta", argument = "syslog_file", unset_is = "clean", finding_when = { any_line = { 4 = { group_not_in = ["adm", "root"] } } } },
+]
+fix = { step = "file_restrict", path = "syslog_file" }
+advice = "Users outside the group adm can read or change /var/log/syslog, or it has another owner than the one that the distribution sets. To fix it, run chmod 0640 /var/log/syslog, and chown syslog:adm on Ubuntu or chown root:adm on Debian. Check the create line of logrotate and the file mode of rsyslog too, or the next log file is open again. A program that reads the log as another user needs the group adm."
+
+[[check]]
+id = "files-var-log-dir"
+title = "The log folder is closed to others"
+exposure = "detection"
+read = [
+  { fact = "file_meta", argument = "var_log", unset_is = "clean", finding_when = { any_line = { 2 = { mode_exceeds = "0775" } } } },
+  { fact = "file_meta", argument = "var_log", unset_is = "clean", finding_when = { any_line = { 3 = { owner_not = "root" } } } },
+  { fact = "file_meta", argument = "var_log", unset_is = "clean", finding_when = { any_line = { 4 = { group_not_in = ["root", "syslog"] } } } },
+]
+fix = { step = "file_restrict", path = "var_log" }
+advice = "A user who is not an administrator can write to /var/log, and so delete or replace a log. To fix it on Ubuntu, run chown root:syslog /var/log and chmod 00775 /var/log. On Debian, run chown root:root /var/log and chmod 00755 /var/log. Type all five digits, because four keep a setgid bit. A service that creates its log file in /var/log without root rights can no longer do so: give it a folder of its own."
+
+# /var/log/btmp keeps failed logins, which can hold a password typed as a user name. So it has a
+# narrower mode than the other records.
+[[check]]
+id = "files-wtmp-btmp"
+title = "Login records are closed to others"
+exposure = "detection"
+read = [
+  { fact = "glob_meta", argument = "login_records", unset_is = "clean", finding_when = { any_line = { 3 = { mode_exceeds = "0664" } } } },
+  { fact = "glob_meta", argument = "login_records", unset_is = "clean", finding_when = { any_line = { 1 = { equals = "/var/log/btmp" }, 3 = { mode_exceeds = "0660" } } } },
+  { fact = "glob_meta", argument = "login_records", unset_is = "clean", finding_when = { any_line = { 5 = { group_not_in = ["utmp", "root"] } } } },
+]
+fix = { step = "glob_restrict", glob = "login_records" }
+advice = "Every user can write to a file of login records, or can read /var/log/btmp, or the group of a file is not utmp or root. Whoever writes to a record can remove the trace of a login. The failed logins in /var/log/btmp can hold a password that someone typed as a user name. To fix it, run chgrp utmp on the file, and chmod 0664, or chmod 0660 for /var/log/btmp. A program that writes login records needs the group utmp."
+
+[[check]]
+id = "files-issue"
+title = "The local login banner is writable by root only"
+exposure = "hardening"
+read = [
+  { fact = "file_meta", argument = "issue", unset_is = "clean", finding_when = { any_line = { 2 = { mode_exceeds = "0644" } } } },
+  { fact = "file_meta", argument = "issue", unset_is = "clean", finding_when = { any_line = { 3 = { owner_not = "root" } } } },
+  { fact = "file_meta", argument = "issue", unset_is = "clean", finding_when = { any_line = { 4 = { group_not_in = ["root"] } } } },
+]
+fix = { step = "file_restrict", path = "issue" }
+advice = "Another user than root can change /etc/issue, the text before a login on the console, and so mislead whoever signs in. To fix it, run chown root:root /etc/issue and chmod 0644 /etc/issue. A program that changes the file without root rights can no longer do so."
+
+[[check]]
+id = "files-issue-net"
+title = "The network login banner is writable by root only"
+exposure = "hardening"
+read = [
+  { fact = "file_meta", argument = "issue_net", unset_is = "clean", finding_when = { any_line = { 2 = { mode_exceeds = "0644" } } } },
+  { fact = "file_meta", argument = "issue_net", unset_is = "clean", finding_when = { any_line = { 3 = { owner_not = "root" } } } },
+  { fact = "file_meta", argument = "issue_net", unset_is = "clean", finding_when = { any_line = { 4 = { group_not_in = ["root"] } } } },
+]
+fix = { step = "file_restrict", path = "issue_net" }
+advice = "Another user than root can change /etc/issue.net, the text that a network login can show, and so mislead whoever signs in. To fix it, run chown root:root /etc/issue.net and chmod 0644 /etc/issue.net. A program that changes the file without root rights can no longer do so."
+
+[[check]]
+id = "files-motd"
+title = "The message of the day is writable by root only"
+exposure = "hardening"
+read = [
+  { fact = "file_meta", argument = "motd", unset_is = "clean", finding_when = { any_line = { 2 = { mode_exceeds = "0644" } } } },
+  { fact = "file_meta", argument = "motd", unset_is = "clean", finding_when = { any_line = { 3 = { owner_not = "root" } } } },
+  { fact = "file_meta", argument = "motd", unset_is = "clean", finding_when = { any_line = { 4 = { group_not_in = ["root"] } } } },
+]
+fix = { step = "file_restrict", path = "motd" }
+advice = "Another user than root can change /etc/motd, the text after a login, and so mislead whoever signs in. To fix it, run chown root:root /etc/motd and chmod 0644 /etc/motd. A program that changes the file without root rights can no longer do so."
+
+[[check]]
+id = "files-shells"
+title = "The list of shells is writable by root only"
+exposure = "hardening"
+read = [
+  { fact = "file_meta", argument = "shells", unset_is = "clean", finding_when = { any_line = { 2 = { mode_exceeds = "0644" } } } },
+  { fact = "file_meta", argument = "shells", unset_is = "clean", finding_when = { any_line = { 3 = { owner_not = "root" } } } },
+  { fact = "file_meta", argument = "shells", unset_is = "clean", finding_when = { any_line = { 4 = { group_not_in = ["root"] } } } },
+]
+fix = { step = "file_restrict", path = "shells" }
+advice = "Another user than root can change /etc/shells, the list of the shells that an account can have, and so let an account take another one. To fix it, run chown root:root /etc/shells and chmod 0644 /etc/shells. A program that changes the file without root rights can no longer do so."

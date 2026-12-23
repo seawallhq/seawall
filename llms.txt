@@ -32,7 +32,7 @@ The links are relative to the repository root. The specs in docs/designs/ descri
 - [crates/README.md](crates/README.md): the Rust workspace and its sixteen crates
 - [crates/advisories/README.md](crates/advisories/README.md): the security advisories of each distribution: the converters of the feeds, the form of the data, the releases and the index
 - [crates/checks/README.md](crates/checks/README.md): the check library: the area-file format, the library API and draft checks from OSV advisory records
-- [checks-library/README.md](checks-library/README.md): the four area files and their checks that ship with Seawall
+- [checks-library/README.md](checks-library/README.md): the area files and their checks that ship with Seawall
 - [crates/cli/README.md](crates/cli/README.md): the command line seawall
 - [crates/domain/README.md](crates/domain/README.md): the shared library of domain assessment: the address policy, the DNS resolver, the messages of the lookup socket, the DNS proof of a domain and its state, the signed decisions about a domain
 - [crates/evidence/README.md](crates/evidence/README.md): the library of the record

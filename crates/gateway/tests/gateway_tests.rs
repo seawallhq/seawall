@@ -1210,17 +1210,26 @@ fn pages_of(client: &mut Client, corr: &str, target: &str) -> Vec<Value> {
     pages
 }
 
-/// Asks `status` of the run until it is no longer `running`, for at most `TIMEOUT`, and returns
-/// the last answer.
+/// Asks `status` of the run until it is no longer `running`, and returns the last answer. It
+/// fails when the progress of the targets does not change for `TIMEOUT`. The whole run has no
+/// limit, because each check syncs a line to the disk, which is slow on a busy machine.
 fn wait_run(client: &mut Client, corr: &str) -> Value {
-    let start = Instant::now();
+    let mut last_change = Instant::now();
+    let mut targets = Value::Null;
     loop {
         let status = client.send(&status_of(corr));
         assert_eq!(status["ok"], true, "{status}");
         if status["state"] != "running" {
             return status;
         }
-        assert!(start.elapsed() < TIMEOUT, "the run did not end: {status}");
+        if status["targets"] != targets {
+            targets = status["targets"].clone();
+            last_change = Instant::now();
+        }
+        assert!(
+            last_change.elapsed() < TIMEOUT,
+            "the run made no progress: {status}"
+        );
         thread::sleep(Duration::from_millis(20));
     }
 }
@@ -1590,7 +1599,7 @@ fn a_helper_that_does_not_know_a_fact_leaves_the_checks_of_the_fact_open() {
     let gw = scope_gateway(Some(&strict_target(&server, "web-1")), Some(&key));
     let response = run_check(&mut gw.connect(), r#"{"op":"check"}"#);
     let lines = check_lines(&gw, &response);
-    assert_eq!(lines.len(), 106);
+    assert_eq!(lines.len(), 131);
     for line in &lines {
         let id = line["outputs"]["check"].as_str().unwrap();
         if has_own_state(id) {
@@ -2194,7 +2203,7 @@ fn status_of_a_run_writes_no_line() {
                 "profile": "baseline",
                 "progress": "done",
                 "counts": {
-                    "clean": 77 - clean_exit(),
+                    "clean": 102 - clean_exit(),
                     "finding": 1 + clean_exit(),
                     "check_failed": 0,
                     "not_checked": 0,
@@ -2306,16 +2315,17 @@ fn report_gives_the_current_state_by_area_and_exposure() {
             "by_area": {
                 "accounts": counts(32, 0),
                 "boot": counts_and_release(0, 0),
+                "files": counts(25, 0),
                 "firewall": counts(8, 0),
                 "packages": counts(1, 0),
                 "services": counts(36, 0),
                 "ssh": counts(27, 1),
             },
             "by_exposure": {
-                "initial-access": counts_and_release(60, 1),
-                "privilege-escalation": counts(13, 0),
-                "detection": counts(3, 0),
-                "hardening": counts(28, 0),
+                "initial-access": counts_and_release(61, 1),
+                "privilege-escalation": counts(25, 0),
+                "detection": counts(11, 0),
+                "hardening": counts(32, 0),
             },
             "findings": findings_and_release("ssh-password-login"),
         }],
@@ -2378,10 +2388,10 @@ fn report_of_a_clean_target_exits_0() {
     assert_eq!(
         report["targets"][0]["by_exposure"],
         json!({
-            "initial-access": counts_and_release(51, 0),
-            "privilege-escalation": counts(11, 0),
-            "detection": counts(2, 0),
-            "hardening": counts(13, 0),
+            "initial-access": counts_and_release(52, 0),
+            "privilege-escalation": counts(23, 0),
+            "detection": counts(10, 0),
+            "hardening": counts(17, 0),
         })
     );
     let findings = report["targets"][0]["findings"].as_array().unwrap();

@@ -51,8 +51,8 @@ pub enum FormatError {
     BadArgument(String),
     /// `fix.step` is not a step type that an area file can name: one that the helper performs
     /// ([`IMPLEMENTED_STEPS`](protocol::steps::IMPLEMENTED_STEPS)), or `sshd_set`, `config_set`,
-    /// `account_lock_empty`, `account_nologin`, `firewall_default_drop` or `service_disable`,
-    /// which the helper does not perform yet.
+    /// `account_lock_empty`, `account_nologin`, `firewall_default_drop`, `service_disable`,
+    /// `file_restrict` or `glob_restrict`, which the helper does not perform yet.
     UnknownStep(String),
     /// `fix.step` needs a read of a fact that the check does not read.
     StepMismatch(String),
@@ -203,6 +203,8 @@ struct RawFix {
     allowed: Option<String>,
     setting: Option<String>,
     unit: Option<String>,
+    path: Option<String>,
+    glob: Option<String>,
 }
 
 /// Where a refusal is: the area, the check id and the key.
@@ -519,9 +521,9 @@ fn parse_read(
 
 /// The fact that a step type changes, which its check must read. `None` for a step type that an
 /// area file cannot name, because no check reads its fact yet. The helper does not perform
-/// `sshd_set`, `config_set`, `account_lock_empty`, `account_nologin`, `firewall_default_drop` and
-/// `service_disable` yet, so a finding of their checks gets the advice and no plan:
-/// [`Check::no_plan`] gives `NotYetAvailable`.
+/// `sshd_set`, `config_set`, `account_lock_empty`, `account_nologin`, `firewall_default_drop`,
+/// `service_disable`, `file_restrict` and `glob_restrict` yet, so a finding of their checks gets
+/// the advice and no plan: [`Check::no_plan`] gives `NotYetAvailable`.
 fn fact_of(step: StepType) -> Option<Fact> {
     match step {
         StepType::SshDisablePasswordLogin => Some(Fact::SshPasswordLogin),
@@ -532,6 +534,8 @@ fn fact_of(step: StepType) -> Option<Fact> {
         StepType::AccountLockEmpty | StepType::AccountNologin => Some(Fact::Accounts),
         StepType::FirewallDefaultDrop => Some(Fact::FirewallInput),
         StepType::ServiceDisable => Some(Fact::Unit),
+        StepType::FileRestrict => Some(Fact::FileMeta),
+        StepType::GlobRestrict => Some(Fact::GlobMeta),
         _ => None,
     }
 }
@@ -595,7 +599,9 @@ fn parse_fix(
             | StepType::AccountLockEmpty
             | StepType::AccountNologin
             | StepType::FirewallDefaultDrop
-            | StepType::ServiceDisable,
+            | StepType::ServiceDisable
+            | StepType::FileRestrict
+            | StepType::GlobRestrict,
             Some(_),
         ) => {
             return Err(FormatError::BadParameter(at.key(
@@ -607,6 +613,7 @@ fn parse_fix(
     }
     check_setting(at, step, raw.setting.as_deref(), &arguments)?;
     check_unit(at, step, raw.unit.as_deref())?;
+    check_path_and_glob(at, step, &raw, &arguments)?;
     for key in arguments {
         let argument = key.words.join(" ");
         let refused = match step {
@@ -683,6 +690,41 @@ fn check_unit(at: &At<'_>, step: StepType, unit: Option<&str>) -> Result<(), For
     };
     if step.check_words(&[unit]).is_err() {
         return refused(format!("{unit:?} is not an entry of units_disable"));
+    }
+    Ok(())
+}
+
+/// Checks `fix.path` of `file_restrict` and `fix.glob` of `glob_restrict`. The step needs its key,
+/// and no other step type takes it. It is an entry of the step's table and the argument of one of
+/// the `reads`.
+fn check_path_and_glob(
+    at: &At<'_>,
+    step: StepType,
+    raw: &RawFix,
+    reads: &[&ReadKey],
+) -> Result<(), FormatError> {
+    for (key, owner, entry) in [
+        ("path", StepType::FileRestrict, &raw.path),
+        ("glob", StepType::GlobRestrict, &raw.glob),
+    ] {
+        let refused = |detail: String| {
+            Err(FormatError::BadParameter(
+                at.key(&format!("fix.{key}"), detail),
+            ))
+        };
+        let name = step.name();
+        let entry = match (step == owner, entry) {
+            (true, Some(entry)) => entry.as_str(),
+            (true, None) => return refused(format!("{name} needs a {key}")),
+            (false, Some(_)) => return refused(format!("{name} takes no {key}")),
+            (false, None) => continue,
+        };
+        if step.check_words(&[entry]).is_err() {
+            return refused(format!("{entry:?} is not a {key} of {name}"));
+        }
+        if !reads.iter().any(|k| k.words == [entry]) {
+            return refused(format!("the check does not read {entry}"));
+        }
     }
     Ok(())
 }

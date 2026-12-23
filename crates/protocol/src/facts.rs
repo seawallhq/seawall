@@ -556,9 +556,9 @@ impl ValueForm {
     }
 
     /// The forms of the fields of a line, which one space separates. Empty for a form whose lines
-    /// have no fields to compare, or whose fields no comparison reads yet, as for
-    /// [`Self::FileMeta`] and [`Self::GlobMeta`]. The value `not-found` of [`Self::UnitState`] is a
-    /// word of its own and has no fields.
+    /// have no fields to compare. The value `not-found` of [`Self::UnitState`] and the value
+    /// `absent` of [`Self::FileMeta`] and [`Self::GlobMeta`] are words of their own and have no
+    /// fields.
     pub fn fields(self) -> &'static [FieldForm] {
         match self {
             Self::SshdMatchKeywords => &[FieldForm::SshdKeyword],
@@ -582,6 +582,19 @@ impl ValueForm {
             Self::UnitState => &[
                 FieldForm::OneOf(&UNIT_FILE_STATES),
                 FieldForm::OneOf(&ACTIVE_STATES),
+            ],
+            Self::FileMeta => &[
+                FieldForm::OneOf(&FILE_TYPES),
+                FieldForm::ModeOr(&[]),
+                FieldForm::NameOrNone,
+                FieldForm::NameOrNone,
+            ],
+            Self::GlobMeta => &[
+                FieldForm::Path,
+                FieldForm::OneOf(&FILE_TYPES),
+                FieldForm::ModeOr(&[]),
+                FieldForm::NameOrNone,
+                FieldForm::NameOrNone,
             ],
             Self::ActiveUnits => &[
                 FieldForm::Service,
@@ -646,8 +659,6 @@ impl ValueForm {
             | Self::Distribution
             | Self::ApproverKeys
             | Self::SshdOption
-            | Self::FileMeta
-            | Self::GlobMeta
             | Self::ConfigValue
             | Self::LimitOrUnset => &[],
         }
@@ -1312,6 +1323,8 @@ mod tests {
                 Fact::SeawallTables => 2,
                 Fact::Unit => 2,
                 Fact::ActiveUnits => 5,
+                Fact::FileMeta => 4,
+                Fact::GlobMeta => 5,
                 Fact::PamStack => 4,
                 Fact::Accounts => 15,
                 Fact::Groups | Fact::ShellSettings => 3,

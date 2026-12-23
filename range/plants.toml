@@ -2155,6 +2155,192 @@ distributions = ["ubuntu 22.04"]
 not_on_range = "With the os-release file of another release, a planted machine would lose every other check. The variant os-release-old plants it."
 values = [{ fact = "os_release", planted_value = "ubuntu 18.04", clean_value = "ubuntu 22.04" }]
 
+# The checks of file modes. They come after every other base plant, because useradd writes passwd,
+# group, shadow, gshadow and their backups again and changes their modes. The clean machines need
+# no action, except for the cloud-init log of Debian 12: the images are clean.
+
+[[plant]]
+check = "files-hosts-equiv"
+planted = [{ action = "write_file", path = "/etc/hosts.equiv", content = "# Seawall range: no host is trusted.\n", mode = "0644", owner = "root", group = "root" }]
+values = [{ fact = "file_meta", argument = "hosts_equiv", planted_value = "file 0644 root root", clean_value = "absent" }]
+
+[[plant]]
+check = "files-bin-dirs"
+planted = [{ action = "chmod", path = "/usr/local/bin", mode = "0757" }]
+values = [{ fact = "glob_meta", argument = "bin_dirs", planted_value = "/bin link 0777 root root\n/sbin link 0777 root root\n/usr/bin directory 0755 root root\n/usr/local/bin directory 0757 root root\n/usr/local/sbin directory 0755 root root\n/usr/sbin directory 0755 root root", clean_value = "/bin link 0777 root root\n/sbin link 0777 root root\n/usr/bin directory 0755 root root\n/usr/local/bin directory 0755 root root\n/usr/local/sbin directory 0755 root root\n/usr/sbin directory 0755 root root" }]
+
+[[plant]]
+check = "files-group"
+planted = [{ action = "chmod", path = "/etc/group", mode = "0646" }]
+values = [{ fact = "file_meta", argument = "group", planted_value = "file 0646 root root", clean_value = "file 0644 root root" }]
+
+[[plant]]
+check = "files-group-backup"
+planted = [{ action = "chmod", path = "/etc/group-", mode = "0646" }]
+values = [{ fact = "file_meta", argument = "group_backup", planted_value = "file 0646 root root", clean_value = "file 0644 root root" }]
+
+[[plant]]
+check = "files-gshadow"
+planted = [{ action = "chmod", path = "/etc/gshadow", mode = "0644" }]
+values = [{ fact = "file_meta", argument = "gshadow", planted_value = "file 0644 root shadow", clean_value = "file 0640 root shadow" }]
+
+[[plant]]
+check = "files-gshadow-backup"
+planted = [{ action = "chmod", path = "/etc/gshadow-", mode = "0644" }]
+values = [{ fact = "file_meta", argument = "gshadow_backup", planted_value = "file 0644 root shadow", clean_value = "file 0640 root shadow" }]
+
+[[plant]]
+check = "files-lib-dirs"
+planted = [{ action = "chmod", path = "/usr/local/lib", mode = "0757" }]
+values = [{ fact = "glob_meta", argument = "lib_dirs", planted_value = "/lib link 0777 root root\n/lib64 link 0777 root root\n/usr/lib directory 0755 root root\n/usr/lib64 directory 0755 root root\n/usr/local/lib directory 0757 root root", clean_value = "/lib link 0777 root root\n/lib64 link 0777 root root\n/usr/lib directory 0755 root root\n/usr/lib64 directory 0755 root root\n/usr/local/lib directory 0755 root root" }]
+
+[[plant]]
+check = "files-opasswd"
+planted = [{ action = "chmod", path = "/etc/security/opasswd", mode = "0644" }]
+values = [{ fact = "file_meta", argument = "opasswd", planted_value = "file 0644 root root", clean_value = "file 0600 root root" }]
+
+[[plant]]
+check = "files-passwd"
+planted = [{ action = "chmod", path = "/etc/passwd", mode = "0646" }]
+values = [{ fact = "file_meta", argument = "passwd", planted_value = "file 0646 root root", clean_value = "file 0644 root root" }]
+
+[[plant]]
+check = "files-passwd-backup"
+planted = [{ action = "chmod", path = "/etc/passwd-", mode = "0646" }]
+values = [{ fact = "file_meta", argument = "passwd_backup", planted_value = "file 0646 root root", clean_value = "file 0644 root root" }]
+
+[[plant]]
+check = "files-shadow"
+planted = [{ action = "chmod", path = "/etc/shadow", mode = "0644" }]
+values = [{ fact = "file_meta", argument = "shadow", planted_value = "file 0644 root shadow", clean_value = "file 0640 root shadow" }]
+
+[[plant]]
+check = "files-shadow-backup"
+planted = [{ action = "chmod", path = "/etc/shadow-", mode = "0644" }]
+values = [{ fact = "file_meta", argument = "shadow_backup", planted_value = "file 0644 root shadow", clean_value = "file 0640 root shadow" }]
+
+[[plant]]
+check = "files-tls-private-keys"
+planted = [{ action = "write_file", path = "/etc/ssl/private/seawall-range.key", content = "# Seawall range: this file holds no key.\n", mode = "0644", owner = "root", group = "root" }]
+values = [{ fact = "glob_meta", argument = "ssl_private", planted_value = "/etc/ssl/private directory 0700 root root\n/etc/ssl/private/seawall-range.key file 0644 root root", clean_value = "/etc/ssl/private directory 0700 root root" }]
+
+[[plant]]
+check = "files-auth-log"
+# The images have no rsyslog, so the file is not there.
+distributions = ["debian 13", "debian 12"]
+planted = [{ action = "write_file", path = "/var/log/auth.log", content = "# Seawall range: a log file that users can read.\n", mode = "0644", owner = "root", group = "adm" }]
+values = [{ fact = "file_meta", argument = "auth_log", planted_value = "file 0644 root adm", clean_value = "absent" }]
+
+[[plant]]
+check = "files-auth-log"
+distributions = ["ubuntu 24.04", "ubuntu 22.04"]
+planted = [{ action = "chmod", path = "/var/log/auth.log", mode = "0644" }]
+values = [{ fact = "file_meta", argument = "auth_log", planted_value = "file 0644 syslog adm", clean_value = "file 0640 syslog adm" }]
+
+[[plant]]
+check = "files-cloud-init-log"
+distributions = ["debian 13"]
+planted = [{ action = "chmod", path = "/var/log/cloud-init.log", mode = "0644" }]
+values = [{ fact = "file_meta", argument = "cloud_init_log", planted_value = "file 0644 root adm", clean_value = "file 0640 root adm" }]
+
+[[plant]]
+check = "files-cloud-init-log"
+# The image has the mode 0644, because its cloud-init keeps the mode with which it created the log.
+distributions = ["debian 12"]
+planted = [{ action = "chmod", path = "/var/log/cloud-init.log", mode = "0644" }]
+clean = [{ action = "chmod", path = "/var/log/cloud-init.log", mode = "0640" }]
+values = [{ fact = "file_meta", argument = "cloud_init_log", planted_value = "file 0644 root adm", clean_value = "file 0640 root adm" }]
+
+[[plant]]
+check = "files-cloud-init-log"
+distributions = ["ubuntu 24.04", "ubuntu 22.04"]
+planted = [{ action = "chmod", path = "/var/log/cloud-init.log", mode = "0644" }]
+values = [{ fact = "file_meta", argument = "cloud_init_log", planted_value = "file 0644 syslog adm", clean_value = "file 0640 syslog adm" }]
+
+[[plant]]
+check = "files-journal-dirs"
+# The folder below has the machine id as its name, so the id here is an example. The folder
+# seawall-range is the one of files-journal-files. It gets the group of its parent.
+planted = [{ action = "chmod", path = "/var/log/journal", mode = "2757" }]
+values = [{ fact = "glob_meta", argument = "journal_dirs", planted_value = "/run/log/journal directory 2755 root systemd-journal\n/var/log/journal directory 2757 root systemd-journal\n/var/log/journal/0123456789abcdef0123456789abcdef directory 2755 root systemd-journal\n/var/log/journal/seawall-range directory 2755 root systemd-journal", clean_value = "/run/log/journal directory 2755 root systemd-journal\n/var/log/journal directory 2755 root systemd-journal\n/var/log/journal/0123456789abcdef0123456789abcdef directory 2755 root systemd-journal" }]
+
+[[plant]]
+check = "files-journal-files"
+# The path of a real journal file holds the machine id, so the plant is a file in a folder of its
+# own. journald reads only folders whose name is a machine id.
+planted = [{ action = "write_file", path = "/var/log/journal/seawall-range/seawall-range.txt", content = "# Seawall range: no journal.\n", mode = "0644", owner = "root", group = "systemd-journal" }]
+values = [{ fact = "glob_meta", argument = "journal_files", planted_value = "/var/log/journal/0123456789abcdef0123456789abcdef/system.journal file 0640 root systemd-journal\n/var/log/journal/seawall-range/seawall-range.txt file 0644 root systemd-journal", clean_value = "/var/log/journal/0123456789abcdef0123456789abcdef/system.journal file 0640 root systemd-journal" }]
+
+[[plant]]
+check = "files-journalctl"
+planted = [{ action = "chmod", path = "/usr/bin/journalctl", mode = "0757" }]
+values = [{ fact = "file_meta", argument = "journalctl", planted_value = "file 0757 root root", clean_value = "file 0755 root root" }]
+
+[[plant]]
+check = "files-syslog"
+# The images have no rsyslog, so the file is not there.
+distributions = ["debian 13", "debian 12"]
+planted = [{ action = "write_file", path = "/var/log/syslog", content = "# Seawall range: a log file that users can read.\n", mode = "0644", owner = "root", group = "adm" }]
+values = [{ fact = "file_meta", argument = "syslog_file", planted_value = "file 0644 root adm", clean_value = "absent" }]
+
+[[plant]]
+check = "files-syslog"
+distributions = ["ubuntu 24.04", "ubuntu 22.04"]
+planted = [{ action = "chmod", path = "/var/log/syslog", mode = "0644" }]
+values = [{ fact = "file_meta", argument = "syslog_file", planted_value = "file 0644 syslog adm", clean_value = "file 0640 syslog adm" }]
+
+[[plant]]
+check = "files-var-log-dir"
+distributions = ["debian 13", "debian 12"]
+planted = [{ action = "chmod", path = "/var/log", mode = "0757" }]
+values = [{ fact = "file_meta", argument = "var_log", planted_value = "directory 0757 root root", clean_value = "directory 0755 root root" }]
+
+[[plant]]
+check = "files-var-log-dir"
+distributions = ["ubuntu 24.04", "ubuntu 22.04"]
+planted = [{ action = "chmod", path = "/var/log", mode = "0777" }]
+values = [{ fact = "file_meta", argument = "var_log", planted_value = "directory 0777 root syslog", clean_value = "directory 0775 root syslog" }]
+
+[[plant]]
+check = "files-wtmp-btmp"
+distributions = ["debian 13"]
+planted = [{ action = "chmod", path = "/var/log/wtmp", mode = "0666" }]
+values = [{ fact = "glob_meta", argument = "login_records", planted_value = "/var/log/btmp file 0660 root utmp\n/var/log/lastlog file 0664 root utmp\n/var/log/wtmp file 0666 root utmp", clean_value = "/var/log/btmp file 0660 root utmp\n/var/log/lastlog file 0664 root utmp\n/var/log/wtmp file 0664 root utmp" }]
+
+[[plant]]
+check = "files-wtmp-btmp"
+distributions = ["ubuntu 24.04", "debian 12", "ubuntu 22.04"]
+planted = [{ action = "chmod", path = "/var/log/wtmp", mode = "0666" }]
+values = [{ fact = "glob_meta", argument = "login_records", planted_value = "/run/utmp file 0664 root utmp\n/var/log/btmp file 0660 root utmp\n/var/log/lastlog file 0664 root utmp\n/var/log/wtmp file 0666 root utmp", clean_value = "/run/utmp file 0664 root utmp\n/var/log/btmp file 0660 root utmp\n/var/log/lastlog file 0664 root utmp\n/var/log/wtmp file 0664 root utmp" }]
+
+[[plant]]
+check = "files-issue"
+planted = [{ action = "chmod", path = "/etc/issue", mode = "0646" }]
+values = [{ fact = "file_meta", argument = "issue", planted_value = "file 0646 root root", clean_value = "file 0644 root root" }]
+
+[[plant]]
+check = "files-issue-net"
+planted = [{ action = "chmod", path = "/etc/issue.net", mode = "0646" }]
+values = [{ fact = "file_meta", argument = "issue_net", planted_value = "file 0646 root root", clean_value = "file 0644 root root" }]
+
+[[plant]]
+check = "files-motd"
+distributions = ["debian 13", "debian 12"]
+planted = [{ action = "chmod", path = "/etc/motd", mode = "0646" }]
+values = [{ fact = "file_meta", argument = "motd", planted_value = "file 0646 root root", clean_value = "file 0644 root root" }]
+
+[[plant]]
+check = "files-motd"
+# The images have no /etc/motd.
+distributions = ["ubuntu 24.04", "ubuntu 22.04"]
+planted = [{ action = "write_file", path = "/etc/motd", content = "Seawall range: a message that every user can change.\n", mode = "0646", owner = "root", group = "root" }]
+values = [{ fact = "file_meta", argument = "motd", planted_value = "file 0646 root root", clean_value = "absent" }]
+
+[[plant]]
+check = "files-shells"
+planted = [{ action = "chmod", path = "/etc/shells", mode = "0646" }]
+values = [{ fact = "file_meta", argument = "shells", planted_value = "file 0646 root root", clean_value = "file 0644 root root" }]
+
 # The variant dpkg-unreadable: a line without a colon at the end of the dpkg status file is not
 # a dpkg field, so dpkg-query exits 2, the helper's read fails and the check is check_failed
 # with the reason read_failed. The read has no planted value: it fails.
