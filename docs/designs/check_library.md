@@ -273,7 +273,7 @@ The journeys of custom profiles, exceptions, benchmarks and packages are in the 
 | Reads | One helper call per target per run (`inspect batch`), with an output limit per fact | Owner |
 | Scans | One file-system pass for every class, with its own deadline. A cut-off scan never gives `clean` | Owner |
 | Library layout | One area file per area | Q2 |
-| Profiles | `baseline` and `strict` built in, and custom profiles. `crates/checks` gives the checks of `baseline` and `strict`, and `check` runs the checks of each target's profile, from the scope key or `--profile` | Review |
+| Profiles | `baseline` and `strict` built in, and custom profiles. `crates/checks` gives the checks of `baseline`, `strict` and a custom profile, and `check` runs the checks of each target's profile, from the scope key or `--profile` | Review |
 | Staged step types | Declared in `crates/protocol` with their tables before the helper implements them | Review |
 | Firewall after a reboot | `seawall-firewall.service` and a drop-in of `nftables.service` on the target. They work beside ufw and firewalld. A check gives advice only where ufw or firewalld is active | Q5 |
 | Target allow file | Optional `/etc/seawall-target/allow` | Q6 |
@@ -292,7 +292,7 @@ The change that builds a part of this table deletes its row.
 | --- | --- | --- |
 | Checks other than `boot-os-supported` on Debian 11 and Ubuntu 26.04 and 20.04 LTS, with the range machines and expected states of these releases | "Non-Goals", "Decided on 2026-12-22", "Keeping checks true to the distribution" | not built yet |
 | The mapping files with their check, and the mapping to the CIS Debian 13 benchmark | "CUJ 5", "The CIS mapping" of [check_library_profiles.md](check_library_profiles.md) | not built yet |
-| Custom profiles | "Profiles" | not built yet |
+| The profile folder of the gateway, and custom profiles in a run | "Custom profiles" of [check_library_profiles.md](check_library_profiles.md) | not built yet |
 | `reverse --boot`, `seawall-guard.service` and the guard delay of every step type | "The Rust helper", "The lock-out guard on every step" | not built yet |
 | The target allow file | "Rules of the helper", rule 7 | not built yet |
 | The refusal `busy` for an object that another saved state holds | "Rules of the helper", rule 5 | not built yet |
@@ -1377,6 +1377,7 @@ A name that is not a profile of the library is refused with `profile_unknown` by
     Each `check` line records the profile.
     The range's scope files set `strict`.
 *   **Custom profiles** are in [check_library_profiles.md](check_library_profiles.md).
+    `parse_profile` of `crates/checks` checks the name and the text of one, and `Library::resolve` gives its checks.
 
 ### The areas
 
@@ -1609,7 +1610,7 @@ It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root.
 *   `crates/helper/tests/dependencies.rs`: the direct dependencies.
 *   `cargo run --locked -p xtask -- helper-build --check`: the reproducible build, as "Why the bytes match on every host" of [crates/xtask/README.md](../../crates/xtask/README.md) explains.
 *   `cargo run --locked -p xtask -- release-check`: builds the gateway as packaging builds it and fails when the binary contains any test-only name (`SEAWALL_TEST_NOW`, `SEAWALL_TEST_FAULT`, `SEAWALL_TEST_WATCH_INTERVAL_SECONDS`, and every later name with the `SEAWALL_TEST_` prefix), so the `test-faults` feature never reaches a release.
-*   `crates/checks` tests: the format and its refusals, unique ids and no `requires` cycle among them, every comparison, the evaluation of a check, its plans, the built-in profiles and `counts_as_accepted`, and `plant_tests.rs`, which evaluates every check on the planted and clean values of its entry in `range/plants.toml` for each distribution it lists, so a new check needs no new test.
+*   `crates/checks` tests: the format and its refusals, unique ids and no `requires` cycle among them, every comparison, the evaluation of a check, its plans, the built-in and custom profiles and `counts_as_accepted`, and `plant_tests.rs`, which evaluates every check on the planted and clean values of its entry in `range/plants.toml` for each distribution it lists, so a new check needs no new test.
     Some tests hold a fixed list of the checks, and a new check is added to them ([CONTRIBUTING.md](../../CONTRIBUTING.md), "Add a check").
     The tests of the area files check that each table key exists and that a check uses every table entry of an implemented step.
 *   `crates/evidence` tests: `lines_are_checked_under_their_own_version` (a line with a kind or a state of a later version is refused, and a version 2 `read` line is accepted, also as versions 3 and 4), `event_version_round_trips` (`Event.version` round-trips through write and read, and a lower version after a higher one is refused), and the tests of the four fixed samples, three of which hold lines of more than one version.
@@ -1951,7 +1952,7 @@ Ubuntu 26.04 LTS adds three machines.
 ### Target Files
 
 Paths are relative to the repository root.
-The parts of the check library live in `crates/protocol`, `crates/helper`, `crates/xtask`, the range test `crates/range-test` (`src/main.rs`, `src/connect.rs`, `src/tools.rs`, `src/inspect.rs`, `src/expected.rs`, `src/fixes.rs` and `src/agent.rs`) with the expected files in `checks-library/expected/`, the area-file format and library API of `crates/checks` (`build.rs`, `src/areas.txt`, `src/format.rs`, `src/compare.rs` and `src/library.rs`), the plants of the range in `range/plants.toml`, their loader `crates/checks/src/plants.rs` and the tool `crates/library-tool`, `helper/SHA256SUMS`, `helper/SHA256SUMS.previous`, `.github/workflows/release.yml`, and the approvers files and the admin channel of `range/up.sh` and `range/provision.sh`.
+The parts of the check library live in `crates/protocol`, `crates/helper`, `crates/xtask`, the range test `crates/range-test` (`src/main.rs`, `src/connect.rs`, `src/tools.rs`, `src/inspect.rs`, `src/expected.rs`, `src/fixes.rs` and `src/agent.rs`) with the expected files in `checks-library/expected/`, the area-file format and library API of `crates/checks` (`build.rs`, `src/areas.txt`, `src/format.rs`, `src/compare.rs`, `src/library.rs` and `src/profile.rs`), the plants of the range in `range/plants.toml`, their loader `crates/checks/src/plants.rs` and the tool `crates/library-tool`, `helper/SHA256SUMS`, `helper/SHA256SUMS.previous`, `.github/workflows/release.yml`, and the approvers files and the admin channel of `range/up.sh` and `range/provision.sh`.
 The configuration loader lives in `crates/gateway/src/config.rs`.
 Runs, profiles and `status` of a run live in `crates/gateway/src/main.rs`, `crates/gateway/src/check_flow.rs`, `crates/gateway/src/scope.rs`, `crates/cli/src/commands/check.rs` and `crates/cli/src/commands/status.rs`.
 The current state and `report` live in `crates/gateway/src/report.rs` and `crates/cli/src/commands/report.rs`.

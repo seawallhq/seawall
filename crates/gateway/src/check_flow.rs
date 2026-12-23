@@ -1534,6 +1534,49 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
     }
 
     #[test]
+    fn a_check_that_a_custom_profile_leaves_out_is_read_for_its_dependent() {
+        let library = Library::parse_area("ssh", REQUIRES).unwrap();
+        let text = "base = \"strict\"\nremove = [\"base\"]";
+        let profile = checks::parse_profile("custom", text, &library).unwrap();
+        let checks = library.resolve(&profile);
+        assert_eq!(
+            checks.iter().map(|c| c.id()).collect::<Vec<_>>(),
+            ["needs-base"]
+        );
+        let reads = batch_reads(&library, &checks);
+        assert_eq!(
+            words(&reads),
+            ["os_release", "ssh_password_login", "listening 8080"]
+        );
+        let results = batch_results(
+            &reads,
+            &[
+                ("os_release", Ok("debian 13")),
+                ("ssh_password_login", Ok("disabled")),
+                ("listening 8080", Ok("non-local firewall=allowed")),
+            ],
+        );
+        let name = Some(profile.name.as_str());
+        let lines = run_batch(&library, &checks, name, &reads, results, TODAY);
+        assert_eq!(
+            states(&lines),
+            [(Some("base"), "clean"), (Some("needs-base"), "finding")]
+        );
+        assert_eq!(lines[0].outputs["profile"], REQUIREMENT_PROFILE);
+        assert_eq!(lines[1].outputs["profile"], "custom");
+    }
+
+    /// A custom profile of the name of the mark would make its own lines look like the lines of
+    /// required checks.
+    #[test]
+    fn no_custom_profile_has_the_name_of_the_requirement_mark() {
+        let error = checks::parse_profile(REQUIREMENT_PROFILE, "base = \"strict\"", &library())
+            .unwrap_err();
+        assert_eq!(error.detail(), "form");
+        assert!(error.to_string().contains("is reserved"), "{error}");
+    }
+
+    #[test]
     fn a_target_has_every_line_when_each_expected_check_has_one() {
         // `base` is outside `baseline`, and lists a distribution that `needs-base` does not.
         let text = REQUIRES

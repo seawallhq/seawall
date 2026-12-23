@@ -6,15 +6,21 @@ The area files are in [checks-library/](../../checks-library/README.md).
 A check lists its reads, gives its state on a target from their outcomes, and builds the plan of a finding item.
 
 The crate also gives the checks of the built-in profiles `baseline` and `strict`.
-It says whether a stored line counts as accepted for the exit code.
+A custom profile is a built-in one with some checks added and some removed.
+`parse_profile` takes the name and the text of a custom profile, and gives the profile or the reason why it is not valid.
+`Library::resolve` gives the checks of the profile.
+No program uses custom profiles yet.
+The crate also says whether a stored line counts as accepted for the exit code.
 
 ## Files
 
 *   [src/lib.rs](src/lib.rs): the class of a check and the re-exports of the library types.
     It also re-exports the closed lists `FACTS`, `STEP_TYPES`, `HEALTH_TYPES` and `ACCOUNTS` and their types from [crates/protocol](../protocol/README.md).
     The argument forms and Debian version order come from there too.
-*   [src/library.rs](src/library.rs): the library API: it loads the area files and gives the checks, their evaluation, their plans, the built-in profiles and `counts_as_accepted`.
+*   [src/library.rs](src/library.rs): the library API: it loads the area files and gives the checks, their evaluation, their plans, the checks of built-in and custom profiles, and `counts_as_accepted`.
     "Check format", "Profiles" and "Exit codes" of the design define what each part does.
+*   [src/profile.rs](src/profile.rs): the form of a custom profile, and `ProfileError` with the reasons why one is not valid.
+    "Custom profiles" of [docs/designs/check_library_profiles.md](../../docs/designs/check_library_profiles.md) gives the rules.
 *   [src/format.rs](src/format.rs): the area-file format and its refusals, and `FormatError`.
 *   [src/tables.rs](src/tables.rs): the lists that `firewall.toml` repeats in its checks, the management ports and the expected listeners.
     Its table `SUPPORTED_RELEASES` has the end of the security support of each Debian and Ubuntu release.
@@ -38,6 +44,7 @@ It says whether a stored line counts as accepted for the exit code.
     So a new fact, health type or step type changes the code and the documents together.
 *   [tests/library_tests.rs](tests/library_tests.rs): each check of the built-in library against its expected keys, values and plan, and each function of the library.
     Its fixed lists of the checks grow with each new check, as "Add a check" of [CONTRIBUTING.md](../../CONTRIBUTING.md) says.
+*   [tests/profile_tests.rs](tests/profile_tests.rs): the checks that custom profiles give, and each reason and limit of their form.
 *   [tests/plant_tests.rs](tests/plant_tests.rs): each check of the built-in library on the planted and clean values of `range/plants.toml`, and the refusals of that format.
     A new check needs a plant and no new test, but its id goes into the fixed lists of this file, as "Add a check" of [CONTRIBUTING.md](../../CONTRIBUTING.md) says.
 *   [tests/draft_tests.rs](tests/draft_tests.rs): the exact bytes of a draft, its round trip, each refusal and the marks.
