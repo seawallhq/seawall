@@ -555,6 +555,7 @@ With `--json`, the output is the response with `target` added.
 
 A finding whose fix the helper does not perform yet gets no plan either.
 Today these are the 25 checks with the step type `sshd_set` in [checks-library/ssh.toml](../checks-library/ssh.toml) and the 25 checks with `service_disable` in [checks-library/services.toml](../checks-library/services.toml).
+In [checks-library/ssh.toml](../checks-library/ssh.toml), `ssh-config-perms`, `ssh-dropin-perms`, `ssh-host-private-keys` and `ssh-host-public-keys` are among them too.
 In [checks-library/pam.toml](../checks-library/pam.toml), they are the checks with the step type `config_set`.
 In [checks-library/firewall.toml](../checks-library/firewall.toml), they are `firewall-default-drop` and `firewall-loopback-only-local`.
 In [checks-library/accounts.toml](../checks-library/accounts.toml), they are the eight reversible checks other than `default-account-unlocked`, such as `accounts-empty-password`.
@@ -1007,7 +1008,7 @@ A scope file with no target gives `"targets":[]` and a fingerprint.
 | `check_failed` | `read_key_invalid` | The read key is missing, unreadable or invalid. No connection was made. |
 | `check_failed` | `unreachable` | A timeout, a refused connection or a failed sign-in |
 | `check_failed` | `cannot_read` | The helper exited 1, also when the helper or its `sudo` rule is missing. |
-| `check_failed` | `helper_refused` | The helper exited 64. |
+| `check_failed` | `helper_refused` | The helper exited 64 for a reason other than an unknown fact or id. |
 | `check_failed` | `helper_failed` | Any other exit, no exit status, output over the fact's limit, output that is not UTF-8, no value, or more than one line for a fact of one line. The limit is 256 KiB for `listening_ports`, `active_units`, `glob_meta`, `pam_stack`, `accounts` and `groups`, and 64 KiB for every other fact. |
 
 The record line of a `helper_checksum_mismatch` refusal has kind `refusal` and `outputs` `{"reason":"helper_checksum_mismatch","expected":{"current":{"x86_64":"<hex>","aarch64":"<hex>"},"previous":{...}},"helper_arch":"none","helper_version":"none","installed":"<hex>"}`.
@@ -1059,8 +1060,8 @@ The checks are the `[[check]]` entries of the area files of `checks-library/`, b
 Each target runs the checks of its profile, in id order.
 The profile is the target's `profile` key in the scope file, by default `baseline`, or the request's `profile` string for every target.
 The library has the profiles `baseline` and `strict`.
-`strict` has all 162 checks, and `baseline` has 121 of them.
-[checks-library/README.md](../checks-library/README.md) names the other 41.
+`strict` has all 168 checks, and `baseline` has 125 of them.
+[checks-library/README.md](../checks-library/README.md) names the other 43.
 
 These refusals come before the run starts, in this order, each with the refusal form and a `fingerprint`:
 
@@ -1115,7 +1116,7 @@ A check that another check names in `requires` runs too, before the check that r
 | `finding` | The check id | The reads of the check are a finding. A finding wins over a failed read. |
 | `check_failed` | The check id | The state cannot be known. The reason says why. |
 | `not_checked` | The check id | A check that this check requires is not `clean`. The reason is `requirement_not_met`. |
-| `not_checked` | The check id | The helper on the target does not know a fact that the check reads. No read failed for another reason, and the check is not a finding. The reason is `helper_too_old`. Install the current helper on the target. |
+| `not_checked` | The check id | The helper on the target does not know a fact that the check reads, or an id in the fact's argument. No read failed for another reason, and the check is not a finding. The reason is `helper_too_old`. Install the current helper on the target. |
 | `clean` | The check id | Every read of the check arrived whole, and the reads are not a finding. |
 
 A check that does not run on the release of the target writes no line.
@@ -1324,7 +1325,7 @@ It refuses the request before any connection, with the refusal form, for these r
 | `scope_file_invalid` | The scope file is missing, unreadable or invalid. |
 | `not_in_scope` | The scope file has no target of that name. |
 | `unknown_check` | No built-in check has that id. |
-| `argument_not_in_file` | No item of the check can have that key, or the check needs an argument and the request has none. For `package-below-fixed`, the argument is the package that its read takes. For `ssh-match-overrides`, it is a keyword of the SSH server, such as `permitrootlogin`. |
+| `argument_not_in_file` | No item of the check can have that key, or the check needs an argument and the request has none. For `package-below-fixed`, the argument is the package that its read takes. For `ssh-match-overrides`, it is a keyword of the SSH server, such as `permitrootlogin`. For `ssh-config-perms`, it is the path id `sshd_config`. For `ssh-dropin-perms`, `ssh-host-private-keys` and `ssh-host-public-keys`, it is the full path of one file, as the finding gives it. When `ssh-host-private-keys` finds no key file, it is `ssh_host_private_keys`. For `ssh-client-ciphers-fips`, it is `ssh_client Ciphers`. For `ssh-client-macs-fips`, it is `ssh_client MACs`. Put quotation marks around these two on the command line, because each is one argument. |
 | `target_busy` | Only for a check whose fix the helper performs. The target has another plan that is pending and not expired, that runs, or that ended `reverse_failed` or `unknown`. Another `fix_plan` of the target can also run now. One plan per target at a time. |
 | `plan_id_failed` | Only for a check whose fix the helper performs. The gateway cannot read `/dev/urandom` for the plan id or the nonce of the plan block. |
 
@@ -1374,13 +1375,13 @@ Today these are the 25 checks with the step type `sshd_set`, the 25 with `servic
 The checks of the login stack with the step type `config_set` are among them too.
 The accounts area has eight more.
 Six have `config_set`, `accounts-empty-password` has `account_lock_empty`, and `accounts-system-no-shell` has `account_nologin`.
-The files area adds each check with `file_restrict` or `glob_restrict`.
+The files area and the `ssh` area add each check with `file_restrict` or `glob_restrict`.
 The sudo area has five.
 They have the step types `sudo_default_set`, `file_restrict` and `glob_restrict`.
 The `refusal` line and the answer have the reason `fix_not_yet_available` in place of `not_reversible`.
 The gateway reserves no target and makes no plan id.
 `retest` does not select such a finding.
-After a person makes the change, run `check` to read the setting or the service again.
+After a person makes the change, run `check` to read the setting, the service or the file again.
 
 For a check that can get a plan, the gateway can also refuse a finding after the check ran.
 It writes the check line with `corr` null, then a `refusal` line, and the target stays free.

@@ -536,8 +536,8 @@ impl Check {
     /// check that is not `clean` makes it `not_checked` with `requirement_not_met`. Then each
     /// read gives a finding, `clean` or a failure, and `combine` joins them. `clean` needs every
     /// read complete. When the check is not a finding and every read that failed did so because the
-    /// helper is from before its fact, the check is `not_checked` with `helper_too_old`. Any other
-    /// failed read is `check_failed` with that read's reason.
+    /// helper is from before its fact or the id in its argument, the check is `not_checked` with
+    /// `helper_too_old`. Any other failed read is `check_failed` with that read's reason.
     pub fn evaluate(&self, context: &Context<'_>) -> Evaluation {
         let ended = |state, reason: &str, reads| Evaluation {
             state,

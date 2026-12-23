@@ -116,7 +116,8 @@ fn machine(id: &str, machine: &str) -> (Texts, Files<'static>) {
             main("rsyslog.conf")
         }
         "ssh_client" => {
-            if machine.starts_with("debian") {
+            // The systemd of Debian 12 is from before this drop-in.
+            if machine == "debian-13" {
                 files.insert(
                     "/etc/ssh/ssh_config.d/*.conf",
                     vec![text("ssh_config.d.20-systemd-ssh-proxy.conf")],
@@ -942,6 +943,37 @@ fn ssh_client_includes() {
     ] {
         let got = read_with("ssh_client", "Ciphers", &with_drop_ins(main, &[]), &files);
         assert_eq!(got.ok().as_deref(), want, "{main:?}");
+    }
+}
+
+/// The drop-ins that range/plants.toml writes to `/etc/ssh/ssh_config.d`, on the files of each
+/// image: a comment leaves the key unset, and a list is the value.
+#[test]
+fn the_ssh_client_drop_ins_of_the_range() {
+    let ciphers = "aes256-ctr,aes256-gcm@openssh.com,aes192-ctr,aes128-ctr,aes128-gcm@openssh.com";
+    let macs =
+        "hmac-sha2-512,hmac-sha2-512-etm@openssh.com,hmac-sha2-256,hmac-sha2-256-etm@openssh.com";
+    for name in ["debian-13", "ubuntu-24.04", "debian-12", "ubuntu-22.04"] {
+        // No release sets a list, so the default machines have the finding.
+        for key in ["Ciphers", "MACs"] {
+            let (texts, files) = machine("ssh_client", name);
+            let got = read_with("ssh_client", key, &texts, &files);
+            assert_eq!(got.as_deref(), Ok("unset"), "{name} {key}");
+        }
+        for (key, list) in [("Ciphers", ciphers), ("MACs", macs)] {
+            for (text, want) in [
+                (format!("# Seawall range: no {key} line.\n"), "unset"),
+                (format!("{key} {list}\n"), list),
+            ] {
+                let (texts, mut files) = machine("ssh_client", name);
+                let included = files.entry("/etc/ssh/ssh_config.d/*.conf").or_default();
+                // Before 20-systemd-ssh-proxy.conf of Debian, as the names sort.
+                assert_eq!(included.len(), usize::from(name == "debian-13"));
+                included.insert(0, text);
+                let got = read_with("ssh_client", key, &texts, &files);
+                assert_eq!(got.as_deref(), Ok(want), "{name} {key}");
+            }
+        }
     }
 }
 

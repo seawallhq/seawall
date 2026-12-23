@@ -6,10 +6,13 @@ A check file that a person approves is separate from the files of this folder. I
 
 ## Area files
 
-*   [ssh.toml](ssh.toml): 28 checks of the SSH server.
+*   [ssh.toml](ssh.toml): 34 checks of the SSH server, its files and the SSH client.
     *   `ssh-password-login` finds password login over SSH. Reversible: the fix turns password login off. The range plants `PasswordAuthentication yes`.
     *   25 checks each read one option of the server, such as `permitrootlogin` or `ciphers`. They are reversible with the step `sshd_set`, which the helper does not perform yet. Until then, `fix plan` gives their advice and no plan.
     *   `ssh-access-limited` finds a server that names no users or groups who can sign in. `ssh-match-overrides` finds a `Match` block that sets a checked keyword again. Both are human-only.
+    *   Four checks read the owner and the mode of files. `ssh-config-perms` reads those of `sshd_config`, and `ssh-dropin-perms` those of the drop-in files whose name ends in `.conf`, which are the ones that `sshd` reads. `ssh-host-private-keys` and `ssh-host-public-keys` read those of the host keys. A link is a finding, because its own mode is always `0777`. `ssh-host-private-keys` is also a finding when no file matches `/etc/ssh/ssh_host_*_key`. It does not read a key that a `HostKey` line names at another path. All four are reversible with the steps `file_restrict` and `glob_restrict`, which the helper does not perform yet. Until then, `fix plan` gives their advice and no plan.
+    *   `ssh-client-ciphers-fips` and `ssh-client-macs-fips` find an SSH client whose list for all hosts is not the FIPS list. They do not find a list that a `Host <name>` or `Match` block sets for some hosts, or a list in the `~/.ssh/config` of a user. Both are human-only.
+    *   The helper writes its own `00-seawall.conf` with mode 0600, which `ssh-dropin-perms` accepts. An older helper wrote it with mode 0644, which is a finding.
     *   The range plants each of them except `ssh-pubkey-auth`, because the tool signs in with a key.
 *   [accounts.toml](accounts.toml): the 32 checks of "The accounts checks" below.
 *   [pam.toml](pam.toml): the 21 checks of "The login stack checks" below.
@@ -24,7 +27,7 @@ A check file that a person approves is separate from the files of this folder. I
 *   [sudo.toml](sudo.toml): the ten checks of "The sudo checks" below.
 *   [boot.toml](boot.toml): the check of "The release check" below.
 
-Each check runs on Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04, and `boot-os-supported` on every Debian and Ubuntu release. All 162 checks are in the profile `strict`, and 121 are also in `baseline`. The other 41 are in `strict` only. Thirteen of them are checks of accounts, which "The accounts checks" marks. Another 11 are checks of the login stack, which "The login stack checks" marks. The other 17 are `firewall-open-ports-ruled`, `firewall-ufw-rate-limit`, `package-ldap-client-absent`, `service-autofs-off`, `service-kdump-off`, `service-restart-loop`, `service-web-server-off`, `ssh-ciphers-fips`, `ssh-client-alive-count`, `ssh-gssapi-off`, `ssh-kex-fips`, `ssh-macs-fips`, `ssh-match-overrides`, `ssh-tcp-forwarding-off`, `ssh-x11-localhost`, `su-restricted` and `sudo-all-rules-listed`. On a target of another distribution, a check writes no line.
+Each check runs on Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04, and `boot-os-supported` on every Debian and Ubuntu release. All 168 checks are in the profile `strict`, and 125 are also in `baseline`. The other 43 are in `strict` only. Thirteen of them are checks of accounts, which "The accounts checks" marks. Another 11 are checks of the login stack, which "The login stack checks" marks. The other 19 are `firewall-open-ports-ruled`, `firewall-ufw-rate-limit`, `package-ldap-client-absent`, `service-autofs-off`, `service-kdump-off`, `service-restart-loop`, `service-web-server-off`, `ssh-ciphers-fips`, `ssh-client-alive-count`, `ssh-client-ciphers-fips`, `ssh-client-macs-fips`, `ssh-gssapi-off`, `ssh-kex-fips`, `ssh-macs-fips`, `ssh-match-overrides`, `ssh-tcp-forwarding-off`, `ssh-x11-localhost`, `su-restricted` and `sudo-all-rules-listed`. On a target of another distribution, a check writes no line.
 
 The `[defaults]` table of each area file but `boot.toml` lists the four releases. A check that cannot hold on one of them leaves it out with a `distributions` list of its own. No check does so today. The reason for such a gap goes into this section, and the check and the release go into the list `LEFT_OUT` of [crates/checks/src/tables.rs](../crates/checks/src/tables.rs). A test there fails on a gap that the list does not have.
 

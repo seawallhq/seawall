@@ -139,9 +139,9 @@ They also keep the lock `/var/lib/seawall-target/.lock`, the reverse timer `seaw
     Each file and folder is opened as "How it reads a fact" says, so a link on its path is refused.
     A name changes only relative to its folder (`mkdirat`, `renameat`, `unlinkat`).
 *   The drop-in `/etc/ssh/sshd_config.d/00-seawall.conf` is written to `.00-seawall.conf.new` with `O_CREAT | O_EXCL`.
-    It gets owner root:root and mode 0644, is synced and is then renamed.
+    It gets owner root:root and mode 0600, is synced and is then renamed.
     The folder is synced after the rename.
-    A table file is written the same way, to `.<name>.new` in its own folder.
+    A table file is written the same way, to `.<name>.new` in its own folder, with mode 0644.
     A restore writes the saved copy to `.00-seawall.conf.new` too, with the owner, mode and times of the copy.
     It compares the bytes before the rename.
     It syncs neither the file nor the folder.

@@ -457,7 +457,7 @@ fn perform_ssh(plan: &Plan<'_>) -> Option<String> {
         DROP_IN_NAME,
         DROP_IN_TEXT.as_bytes(),
         target.file_owner(),
-        0o644,
+        0o600,
     )
     .is_err()
     {
@@ -1693,8 +1693,9 @@ mod tests {
             "PasswordAuthentication no\nKbdInteractiveAuthentication no\n\
              ChallengeResponseAuthentication no\n"
         );
+        // The check ssh-dropin-perms finds a drop-in with a mode over 0600.
         let meta = std::fs::metadata(fake.drop_in()).unwrap();
-        assert_eq!(meta.permissions().mode() & 0o7777, 0o644);
+        assert_eq!(meta.permissions().mode() & 0o7777, 0o600);
         assert!(
             !fake
                 .root
@@ -1732,6 +1733,9 @@ mod tests {
         assert_eq!(meta.mtime_nsec(), before.mtime_nsec());
         assert_eq!(meta.uid(), before.uid());
         assert!(text(&fake.drop_in()).starts_with("PasswordAuthentication no"));
+        // The new file does not take the mode of the file that it replaces.
+        let meta = std::fs::metadata(fake.drop_in()).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o7777, 0o600);
     }
 
     #[test]

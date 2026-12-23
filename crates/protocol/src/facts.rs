@@ -583,6 +583,13 @@ impl ValueForm {
                 FieldForm::OneOf(&UNIT_FILE_STATES),
                 FieldForm::OneOf(&ACTIVE_STATES),
             ],
+            Self::ActiveUnits => &[
+                FieldForm::Service,
+                FieldForm::OneOf(&SERVICE_TYPES),
+                FieldForm::OneOf(&LISTED_STATES),
+                FieldForm::SubState,
+                FieldForm::Count,
+            ],
             Self::FileMeta => &[
                 FieldForm::OneOf(&FILE_TYPES),
                 FieldForm::ModeOr(&[]),
@@ -595,13 +602,6 @@ impl ValueForm {
                 FieldForm::ModeOr(&[]),
                 FieldForm::NameOrNone,
                 FieldForm::NameOrNone,
-            ],
-            Self::ActiveUnits => &[
-                FieldForm::Service,
-                FieldForm::OneOf(&SERVICE_TYPES),
-                FieldForm::OneOf(&LISTED_STATES),
-                FieldForm::SubState,
-                FieldForm::Count,
             ],
             Self::PamStack => &[
                 FieldForm::OneOf(&PAM_TYPES),
@@ -1093,6 +1093,43 @@ impl Fact {
                 valid_table_id(id) && valid_config_key(key) && !CONFIG_KEYS.contains(&(*id, *key))
             }
             _ => false,
+        }
+    }
+
+    /// The reason with which the helper refuses words that the fact's table does not hold, or
+    /// `None` for a fact whose arguments no table holds. The gateway checks the words against its
+    /// own table before it sends them. So when the helper gives this reason for them, its table is
+    /// from before the id.
+    pub fn unknown_id_reason(self) -> Option<&'static str> {
+        match self {
+            Self::FileMeta => Some("the path id is not valid"),
+            Self::GlobMeta => Some("the glob id is not valid"),
+            // One reason for a bad file id and a bad key: the two are checked as a pair.
+            Self::ConfigValue => Some("the file id with its key is not valid"),
+            Self::PamStack => Some("the PAM service is not valid"),
+            Self::SshPasswordLogin
+            | Self::AccountState
+            | Self::Listening
+            | Self::PackageVersion
+            | Self::HelperChecksum
+            | Self::Pending
+            | Self::OsRelease
+            | Self::ApproverKeys
+            | Self::SshdOption
+            | Self::SshdMatchKeywords
+            | Self::ListeningPorts
+            | Self::FirewallInput
+            | Self::SeawallTables
+            | Self::Unit
+            | Self::ActiveUnits
+            | Self::Limits
+            | Self::Accounts
+            | Self::Groups
+            | Self::Shells
+            | Self::RootPath
+            | Self::ShellSettings
+            | Self::SudoDefaults
+            | Self::SudoRules => None,
         }
     }
 }
@@ -2057,6 +2094,22 @@ mod tests {
             Fact::SudoRules,
         ] {
             assert!(fact.arguments().is_empty(), "{fact:?}");
+        }
+    }
+
+    /// The facts with a reason for an unknown id are those that can have one.
+    #[test]
+    fn the_reason_of_an_unknown_id() {
+        let ids = [
+            Fact::FileMeta,
+            Fact::GlobMeta,
+            Fact::ConfigValue,
+            Fact::PamStack,
+        ];
+        for fact in Fact::ALL {
+            let unknown = fact.is_unknown_id(&["later"]) || fact.is_unknown_id(&["later", "key"]);
+            assert_eq!(unknown, ids.contains(&fact), "{fact:?}");
+            assert_eq!(fact.unknown_id_reason().is_some(), unknown, "{fact:?}");
         }
     }
 

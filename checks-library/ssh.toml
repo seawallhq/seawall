@@ -1,8 +1,8 @@
 # The ssh area. The format is in "Check format" of docs/designs/check_library.md, and the rows
-# are in "ssh" of docs/designs/check_library_catalogue.md. The step sshd_set is not performed
-# yet, so the advice of its checks says what a person writes. The file name 00-local.conf in
-# the advice sorts first, because sshd keeps the first value that it reads. The values that the
-# range plants are in range/plants.toml.
+# are in "ssh" of docs/designs/check_library_catalogue.md. The steps sshd_set, file_restrict and
+# glob_restrict are not performed yet, so the advice of their checks says what a person does. The
+# file name 00-local.conf in the advice sorts first, because sshd and ssh keep the first value
+# that they read. The values that the range plants are in range/plants.toml.
 
 [defaults]
 area = "ssh"
@@ -205,6 +205,43 @@ read = [{ fact = "sshd_option", argument = "x11forwarding", finding_when = { not
 fix = { step = "sshd_set", setting = "x11forwarding-no" }
 advice = "SSH forwards X11, so a program on this server can read the keyboard and the screen of a person who signs in with X11 forwarding. To fix it, write X11Forwarding no in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. Graphical programs of this server no longer show on the client's screen."
 
+# Each comparison of the file checks is a read of its own, so a wrong mode or a wrong owner alone
+# is a finding. The gateway sends a read that a check repeats only once.
+[[check]]
+id = "ssh-config-perms"
+title = "The SSH server configuration is owned by root and not readable by others"
+exposure = "privilege-escalation"
+read = [
+  { fact = "file_meta", argument = "sshd_config", finding_when = { any_line = { 2 = { mode_exceeds = "0600" } } }, unset_is = "clean" },
+  { fact = "file_meta", argument = "sshd_config", finding_when = { any_line = { 3 = { owner_not = "root" } } }, unset_is = "clean" },
+  { fact = "file_meta", argument = "sshd_config", finding_when = { any_line = { 4 = { group_not_in = ["root"] } } }, unset_is = "clean" },
+]
+fix = { step = "file_restrict", path = "sshd_config" }
+advice = "Accounts other than root can read or change /etc/ssh/sshd_config, or root does not own it. Who can read it learns which logins the server accepts, and who can change it can open the server. To fix it, run chown root:root /etc/ssh/sshd_config and chmod 0600 /etc/ssh/sshd_config. The SSH server reads the file as root, so logins keep working and it needs no reload. A program that reads the file as another user, such as a backup, can no longer read it. A symbolic link always has mode 0777, and chmod changes only the file behind it: put a file in its place."
+
+[[check]]
+id = "ssh-dropin-perms"
+title = "SSH drop-in files are owned by root and not readable by others"
+exposure = "privilege-escalation"
+read = [
+  { fact = "glob_meta", argument = "sshd_dropins", finding_when = { any_line = { 3 = { mode_exceeds = "0600" } } }, unset_is = "clean" },
+  { fact = "glob_meta", argument = "sshd_dropins", finding_when = { any_line = { 4 = { owner_not = "root" } } }, unset_is = "clean" },
+]
+fix = { step = "glob_restrict", glob = "sshd_dropins" }
+advice = "Accounts other than root can read or change a .conf file of /etc/ssh/sshd_config.d, or root does not own it. Its lines count as much as those of sshd_config. To fix it, run chown root:root and chmod 0600 on each file that the finding names. The SSH server reads them as root, so it needs no reload. An older Seawall helper wrote its own 00-seawall.conf with mode 0644: chmod 0600 is safe there too. A symbolic link always has mode 0777: put a file in its place."
+
+# sshd always has a host key, so no match means that its keys are at another path.
+[[check]]
+id = "ssh-host-private-keys"
+title = "SSH host private keys are readable by root only"
+exposure = "privilege-escalation"
+read = [
+  { fact = "glob_meta", argument = "ssh_host_private_keys", finding_when = { any_line = { 3 = { mode_exceeds = "0600" } } }, unset_is = "finding" },
+  { fact = "glob_meta", argument = "ssh_host_private_keys", finding_when = { any_line = { 4 = { owner_not = "root" } } }, unset_is = "finding" },
+]
+fix = { step = "glob_restrict", glob = "ssh_host_private_keys" }
+advice = "Accounts other than root can read or change a host private key, or root does not own it. Who has the key can pose as this server. Run chown root:root and chmod 0600 on each file that the finding names. A link always has mode 0777 and stays a finding: check the mode of its target before you replace the key. If it names none, no file matches /etc/ssh/ssh_host_*_key: check the files of the HostKey lines by hand. If another account could read a key, make a new one with ssh-keygen and reload ssh. Clients must then accept it, and Seawall refuses the server until host_key in the scope file has it."
+
 [[check]]
 id = "ssh-user-environment-off"
 title = "SSH does not let users set its environment"
@@ -248,6 +285,35 @@ read = [
 ]
 fix = { step = "sshd_set", setting = "clientaliveinterval-300" }
 advice = "SSH checks idle sessions less than once in 600 seconds, or never, so a session whose client is gone stays open. To fix it, write ClientAliveInterval 300 in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. A session whose client stops answering then closes instead of waiting for the network to return, and the command that runs in it can end."
+
+[[check]]
+id = "ssh-client-ciphers-fips"
+title = "The SSH client's list for all hosts has only FIPS-approved ciphers"
+class = "human-only"
+exposure = "hardening"
+profiles = ["strict"]
+read = [{ fact = "config_value", argument = "ssh_client Ciphers", finding_when = { not_equals = "aes256-ctr,aes256-gcm@openssh.com,aes192-ctr,aes128-ctr,aes128-gcm@openssh.com" }, unset_is = "finding" }]
+advice = "For all hosts, the SSH client of this server offers other ciphers than the FIPS-approved ones, or lists them in another order. To fix it, write Ciphers aes256-ctr,aes256-gcm@openssh.com,aes192-ctr,aes128-ctr,aes128-gcm@openssh.com in /etc/ssh/ssh_config.d/00-local.conf. A connection to a server with none of these ciphers then fails, so test the backups and other jobs that connect from here. This check does not read a list for some hosts only: look for Ciphers in the Host and Match blocks of /etc/ssh/ssh_config and its drop-ins, and on any line of each ~/.ssh/config."
+
+[[check]]
+id = "ssh-client-macs-fips"
+title = "The SSH client's list for all hosts has only FIPS-approved message authentication codes"
+class = "human-only"
+exposure = "hardening"
+profiles = ["strict"]
+read = [{ fact = "config_value", argument = "ssh_client MACs", finding_when = { not_equals = "hmac-sha2-512,hmac-sha2-512-etm@openssh.com,hmac-sha2-256,hmac-sha2-256-etm@openssh.com" }, unset_is = "finding" }]
+advice = "For all hosts, the SSH client of this server offers other MACs (message authentication codes) than the FIPS-approved ones, or in another order. To fix it, write MACs hmac-sha2-512,hmac-sha2-512-etm@openssh.com,hmac-sha2-256,hmac-sha2-256-etm@openssh.com in /etc/ssh/ssh_config.d/00-local.conf. A connection to a server with none of them then fails, so test the backups and other jobs that connect from here. This check does not read a list for some hosts only: look for MACs in the Host and Match blocks of /etc/ssh/ssh_config and its drop-ins, and on any line of each ~/.ssh/config."
+
+[[check]]
+id = "ssh-host-public-keys"
+title = "SSH host public keys are not writable by others"
+exposure = "hardening"
+read = [
+  { fact = "glob_meta", argument = "ssh_host_public_keys", finding_when = { any_line = { 3 = { mode_exceeds = "0644" } } }, unset_is = "clean" },
+  { fact = "glob_meta", argument = "ssh_host_public_keys", finding_when = { any_line = { 4 = { owner_not = "root" } } }, unset_is = "clean" },
+]
+fix = { step = "glob_restrict", glob = "ssh_host_public_keys" }
+advice = "Accounts other than root can change a host public key file, or root does not own it. Who can change it can put another key there, and a person who copies it to check this server then trusts the wrong one. To fix it, run chown root:root and chmod 0644 on each file that the finding names. Then run ssh-keygen -y -f on the private key and compare its output with the file. The SSH server needs no reload. A symbolic link always has mode 0777, and chmod changes only the file behind it: put a file in its place."
 
 [[check]]
 id = "ssh-max-sessions"

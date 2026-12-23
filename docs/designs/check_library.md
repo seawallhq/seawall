@@ -299,7 +299,6 @@ The change that builds a part of this table deletes its row.
 | The list form of `fix_approve`, the group run, and the plan request for more than one finding with its `advice` list | "Approver-signed plans", "Approving several plans" | not built yet |
 | The worst effect of a table entry on the fix card | "Approver-signed plans", "Step types" | not built yet |
 | The values behind the table names, except those of `paths` and `globs` that the facts read | "Step types" | not built yet |
-| The reason `helper_too_old` for the read of an unknown id | "Batched reads" | not built yet |
 | The cut of an entry at its output limit | "Batched reads" | not built yet |
 | Batches for the plan-time and health-check reads of the fix flow | "Batched reads" | not built yet |
 | The scope key `scan_exclude` | "The scan" | not built yet |
@@ -398,8 +397,11 @@ The release that changes the helper moves the old lines into it.
 **The gate.** `scope.rs` gets `expected_helper_checksums() -> &'static HelperSums` from `include_str!` of both files.
 The executor accepts only a current line.
 The gateway accepts a current or a previous line for reads, and `scope check` names the targets on the previous helper.
-A read that the previous helper refuses with 64 because it does not know the fact fails with the reason `helper_too_old`, in a batch and in a single `inspect` call.
-The refusal must be exactly `seawall-helper: unknown fact`, and any other refusal stays `helper_refused`.
+A read that the previous helper refuses with 64 because it does not know the fact, or the id in the fact's argument, fails with the reason `helper_too_old`, in a batch and in a single `inspect` call.
+For a fact, the refusal must be exactly `seawall-helper: unknown fact`.
+For an id, it must be exactly the reason that "Batched reads" gives for the table of that fact.
+The gateway checks each id against its own tables before it sends it, so only an older helper refuses one.
+Any other refusal stays `helper_refused`.
 `helper_checksum` never fails with `helper_too_old`, because every helper knows it.
 A check that is not a finding, and whose failed reads all have that reason, is `not_checked` with `helper_too_old`.
 When another read failed too, the check is `check_failed` with the reason of that read.
@@ -662,8 +664,7 @@ For `pam_stack`, it is one word that matches `^[a-z][a-z0-9_-]{0,63}$`.
 For `config_value`, it is a file id that matches `^[a-z][a-z0-9_]{0,63}$` and a key that matches `^[A-Za-z/$][A-Za-z0-9_./$-]{0,63}$`.
 Every entry of the four tables has its form, so a new entry needs no new fact name.
 A previous helper that has `inspect batch` still reads every fact and id it knows in a batch that holds a newer one.
-The gateway gives the read of an unknown fact the reason `helper_too_old` ("The gate.").
-The read of an unknown id gets `helper_refused`.
+The gateway gives the read of an unknown fact or id the reason `helper_too_old` ("The gate.").
 A helper from before `inspect batch` refuses the whole call with exit 64 and `seawall-helper: unknown fact` and prints no entry.
 The gateway then reads each fact of the batch with its own `inspect` call.
 The argument forms of a fact never change, and a new form needs a new fact name.
@@ -1366,7 +1367,7 @@ For each area: the number of checks, the facts, the reversible steps, the human-
 
 | Area | Checks | Facts | Reversible steps | Human-only, and why |
 | --- | --- | --- | --- | --- |
-| `ssh` | 34 | `sshd_option`, `sshd_match_keywords`, `file_meta`, `glob_meta`, `ssh_password_login` | `sshd_set`, `ssh_disable_password_login`, `file_restrict`, `glob_restrict` | `AllowUsers` and `AllowGroups`: the people are the site's, and a wrong list locks out its administrators. A setting that a `Match` block overrides: the steps write global drop-ins only |
+| `ssh` | 34 | `sshd_option`, `sshd_match_keywords`, `file_meta`, `glob_meta`, `config_value`, `ssh_password_login` | `sshd_set`, `ssh_disable_password_login`, `file_restrict`, `glob_restrict` | `AllowUsers` and `AllowGroups`: the people are the site's, and a wrong list locks out its administrators. A setting that a `Match` block overrides: the steps write global drop-ins only |
 | `sudo` | 10 | `sudo_defaults`, `sudo_rules`, `file_meta`, `glob_meta`, `pam_stack`, `groups`, `package_version` | `sudo_default_set` (`use_pty`, `logfile`, `timestamp_timeout`) | `NOPASSWD` rules, `!authenticate` and `exempt_group` settings: removing one can break automation the tool cannot see. Who can use `su`: the site's choice |
 | `accounts` | 32 | `accounts`, `groups`, `shells`, `root_path`, `shell_settings`, `config_value`, `account_state` | `config_set` (`PASS_MAX_DAYS`, `PASS_MIN_DAYS`, `PASS_WARN_AGE`, `ENCRYPT_METHOD`, `UMASK`, `INACTIVE`), `account_lock`, `account_lock_empty`, `account_nologin` | Aging of existing accounts: a maximum age on an old password expires it at once. UID 0 other than root, duplicate UIDs, GIDs and names, members of `shadow`: a person decides which account is wrong. The root password |
 | `pam` | 21 | `pam_stack`, `config_value` | `config_set` of `pwquality` (drop-in) and `faillock` (line) | Adding or removing a PAM module, or removing `nullok`: PAM governs every login path, the console included, and `ssh_reconnect` tests only the tool's key login. Debian's `pam-auth-update` also rewrites the files. The `config_set` checks require the module check |

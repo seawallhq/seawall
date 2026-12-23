@@ -90,7 +90,8 @@ pub enum ReadError {
     CannotRead(String),
     /// The helper exited 64: it refused the request.
     HelperRefused(String),
-    /// The helper is from before the fact: it refused the read as an unknown fact.
+    /// The helper is from before the fact or the id in its argument: it refused the read as an unknown
+    /// fact or an id that is not valid.
     HelperTooOld(String),
     /// Any other exit, no exit status, output over the output limit of the call or the batch,
     /// or output of the wrong form.
@@ -169,10 +170,15 @@ fn first_line(stderr: &[u8]) -> String {
 }
 
 /// The error of a read that the helper refused with this line. A helper that does not know the fact
-/// is from before it, so the read is `HelperTooOld`. Every helper knows `helper_checksum`, so that
-/// line about it is a plain refusal.
+/// is from before it, so the read is `HelperTooOld`. The same holds for a helper whose table does
+/// not hold the id, because the gateway checks the words against its own table before it sends them.
+/// Every helper knows `helper_checksum`, so a line that says that it is unknown is a plain refusal.
 fn refusal(fact: &str, line: String) -> ReadError {
-    if line == UNKNOWN_FACT_LINE && fact != Fact::HelperChecksum.name() {
+    let unknown_fact = line == UNKNOWN_FACT_LINE && fact != Fact::HelperChecksum.name();
+    let unknown_id = Fact::from_name(fact)
+        .and_then(Fact::unknown_id_reason)
+        .is_some_and(|reason| line.strip_prefix(HELPER_PREFIX) == Some(reason));
+    if unknown_fact || unknown_id {
         ReadError::HelperTooOld(line)
     } else {
         ReadError::HelperRefused(line)
@@ -721,6 +727,9 @@ pub async fn inspect(
 /// The stderr line of a helper that does not know the fact it is asked. A helper from before
 /// `inspect batch` prints it for a batch too, because it reads `batch` as a fact.
 const UNKNOWN_FACT_LINE: &str = "seawall-helper: unknown fact";
+
+/// The start of each reason that the helper prints.
+const HELPER_PREFIX: &str = "seawall-helper: ";
 
 /// The channel timeout of a batch of these facts: `SCAN_BATCH_TIMEOUT` when one is `scan`, else
 /// `BATCH_TIMEOUT`.
@@ -1329,6 +1338,65 @@ mod tests {
         }
     }
 
+    /// Refusal lines of a helper for a fact, and whether each is one of a table from before the id.
+    const UNKNOWN_IDS: [(&str, &str, bool); 13] = [
+        (
+            "file_meta",
+            "seawall-helper: the path id is not valid",
+            true,
+        ),
+        (
+            "glob_meta",
+            "seawall-helper: the glob id is not valid",
+            true,
+        ),
+        (
+            "config_value",
+            "seawall-helper: the file id with its key is not valid",
+            true,
+        ),
+        (
+            "pam_stack",
+            "seawall-helper: the PAM service is not valid",
+            true,
+        ),
+        // The line of another fact, and one with other text before, after or in it.
+        (
+            "file_meta",
+            "seawall-helper: the glob id is not valid",
+            false,
+        ),
+        (
+            "account_state",
+            "seawall-helper: the path id is not valid",
+            false,
+        ),
+        (
+            "file_meta",
+            "seawall-helper: the path id is not valid x",
+            false,
+        ),
+        ("file_meta", "the path id is not valid", false),
+        (
+            "file_meta",
+            "seawall-helper: file_meta takes one path id",
+            false,
+        ),
+        // No table holds the argument of these facts.
+        (
+            "limits",
+            "seawall-helper: the limit item is not valid",
+            false,
+        ),
+        (
+            "account_state",
+            "seawall-helper: the account name is not valid",
+            false,
+        ),
+        ("unit", "seawall-helper: the unit name is not valid", false),
+        ("unit", "seawall-helper: ", false),
+    ];
+
     #[test]
     fn exit_statuses_map_to_reasons() {
         let sum = "4bbdfbbcc1893d63c31102b7e3146271b3b492d71f30bc0612dad6782990378e";
@@ -1378,6 +1446,15 @@ mod tests {
         for line in ["seawall-helper: unknown fact x", "seawall-helper: refused"] {
             let error = outcome("sshd_option", Some(64), b"", line.as_bytes()).unwrap_err();
             assert_eq!(error, ReadError::HelperRefused(line.into()));
+        }
+        for (fact, line, too_old) in UNKNOWN_IDS {
+            let error = outcome(fact, Some(64), b"", format!("{line}\n").as_bytes()).unwrap_err();
+            let want = if too_old {
+                ReadError::HelperTooOld(line.into())
+            } else {
+                ReadError::HelperRefused(line.into())
+            };
+            assert_eq!(error, want, "{fact}");
         }
         assert_eq!(
             outcome("helper_checksum", Some(2), b"x\n", b"")
@@ -1766,6 +1843,20 @@ mod tests {
             "seawall-helper: unknown fact"
         );
         assert_eq!(unknown(Fact::HelperChecksum).reason(), "helper_refused");
+        for (fact, line, too_old) in UNKNOWN_IDS {
+            let error = entry_value(
+                Fact::from_name(fact).unwrap(),
+                &entry(EntryStatus::Refused, line.as_bytes()),
+            )
+            .unwrap_err();
+            let want = if too_old {
+                "helper_too_old"
+            } else {
+                "helper_refused"
+            };
+            assert_eq!(error.reason(), want, "{fact}: {line}");
+            assert_eq!(error.detail(), line);
+        }
         let skipped = entry_value(Fact::Pending, &entry(EntryStatus::Skipped, b"")).unwrap_err();
         assert_eq!(skipped.reason(), "deadline");
         assert_eq!(

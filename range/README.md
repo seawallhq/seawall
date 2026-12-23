@@ -385,7 +385,7 @@ The other checks of accounts read the account and login files. Their plants come
 
 `guest` and `guest2` have an empty password. No password opens any other account of this table. A planted password field holds `seawall-range-no-password`, which is not a hash. An account with no line in `/etc/shadow` accepts no password. `svcplant`, the member of `shadow`, has no login shell, so no account with an empty password can read `/etc/shadow`.
 
-The other checks of the SSH server read `sshd_option` or `sshd_match_keywords`. Each keyword has its own file, `/etc/ssh/sshd_config.d/11-seawall-range-<keyword>.conf`, and the `Match` block has `11-seawall-range-match.conf`. The files hold these lines:
+The other checks of the SSH server's settings read `sshd_option` or `sshd_match_keywords`. Each keyword has its own file, `/etc/ssh/sshd_config.d/11-seawall-range-<keyword>.conf`, and the `Match` block has `11-seawall-range-match.conf`. Each of these files has mode 0644 on a planted machine and 0600 on a clean one. The files hold these lines:
 
 | Check | Line on a planted machine | Fact and value on a planted machine | Line and value on a clean machine |
 | --- | --- | --- | --- |
@@ -418,6 +418,19 @@ The other checks of the SSH server read `sshd_option` or `sshd_match_keywords`. 
 | `ssh-x11-localhost` | `X11UseLocalhost no` | `sshd_option x11uselocalhost`: `no` | `X11UseLocalhost yes`: `yes` |
 
 The FIPS lists are those of the `-fips` checks in [checks-library/ssh.toml](../checks-library/ssh.toml). Two checks of one keyword, such as `ssh-ciphers-fips` and `ssh-ciphers-no-weak`, share one file. The default lists of ciphers and key exchanges differ between releases. For those checks, `plants.toml` has one entry for each different list.
+
+The checks of the SSH files and of the SSH client have these plants:
+
+| Check | Planted machine | Fact and value on a planted machine | Clean machine |
+| --- | --- | --- | --- |
+| `ssh-config-perms` | `/etc/ssh/sshd_config` with mode 0666 | `file_meta sshd_config`: `file 0666 root root` | Mode 0600 |
+| `ssh-dropin-perms` | `/etc/ssh/sshd_config.d/11-seawall-range-perms.conf`, a comment only, with mode 0666 | A line of `glob_meta sshd_dropins`: that path with `file 0666 root root` | Every drop-in has mode 0600, also `60-cloudimg-settings.conf` of the Ubuntu images |
+| `ssh-host-private-keys` | `/etc/ssh/ssh_host_seawall_range_key`, a comment and no key, with mode 0644 | A line of `glob_meta ssh_host_private_keys`: that path with `file 0644 root root` | The same file with mode 0600 |
+| `ssh-host-public-keys` | `/etc/ssh/ssh_host_ed25519_key.pub` with mode 0666 | `glob_meta ssh_host_public_keys`: that path with `file 0666 root root` | Mode 0644 |
+| `ssh-client-ciphers-fips` | `/etc/ssh/ssh_config.d/10-seawall-range-ciphers.conf`, a comment only | `config_value ssh_client Ciphers`: `unset` | The same file with the FIPS list: that list |
+| `ssh-client-macs-fips` | `/etc/ssh/ssh_config.d/10-seawall-range-macs.conf`, a comment only | `config_value ssh_client MACs`: `unset` | The same file with the FIPS list: that list |
+
+The real host key keeps mode 0600 on a planted machine. sshd ignores a private key that other accounts can read, and it does not start without a key.
 
 The checks of `files` read `file_meta` or `glob_meta`:
 
