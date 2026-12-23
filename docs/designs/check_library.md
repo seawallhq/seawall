@@ -1104,6 +1104,11 @@ Any other comment is an unknown match, and none of its words is read as a part o
 The matches after a comment count when its end is clear, as for `recent`, `match-set` and `#conn`.
 Otherwise they are left out up to the counter, which leaves the accept or jump of the rule with fewer matches, so an open port is not hidden.
 
+A rule of iptables with the target `NFQUEUE` prints as `queue`, or as `xt target "NFQUEUE"` when the extension files of iptables are missing.
+Both count as an accept, because a program decides about the packet.
+Without these files, nftables 1.0.6 of Debian 12 and 1.0.2 of Ubuntu 22.04 print no target at all.
+The helper cannot tell such a rule from one that only counts packets, so it does not see that the rule can let a packet in.
+
 *   **Unit.** The unit comes from the `0::` line of `/proc/<pid>/cgroup` of each process that holds the socket: the outermost part of the path that ends in `.service` or `.scope`, so a service cannot take another name with a folder of its own.
     Pid 1 does not count when another process holds the socket too, as with socket activation.
     The unit is `-` when `ss` names no process, a process has gone, the processes have different units, or the process name does not let the helper read the line for certain.

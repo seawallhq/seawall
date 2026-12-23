@@ -171,8 +171,25 @@ fn matches_end(tokens: &[&str]) -> usize {
     counter.unwrap_or(match tokens {
         [.., "jump" | "goto", _] => tokens.len() - 2,
         [.., "accept" | "drop" | "return"] => tokens.len() - 1,
-        _ => tokens.len(),
+        _ => (0..tokens.len())
+            .rev()
+            .find(|i| starts_queue(tokens, *i))
+            .unwrap_or(tokens.len()),
     })
+}
+
+/// Whether a queue starts at `i`, in one of the forms that nftables prints: `queue` alone or before
+/// one of its parameters, or `xt target "NFQUEUE"`. A comment match can hold the word `queue` too, as
+/// the name of a set.
+fn starts_queue(tokens: &[&str], i: usize) -> bool {
+    let next = tokens.get(i + 1);
+    match tokens[i] {
+        "queue" => next.is_none_or(|n| matches!(*n, "num" | "to" | "flags" | "bypass" | "fanout")),
+        "xt" => {
+            next == Some(&"target") && tokens.get(i + 2).is_some_and(|name| unq(name) == "NFQUEUE")
+        }
+        _ => false,
+    }
 }
 
 /// The name and the end of the comment at `i` of the matches of a rule, when its form is known and
@@ -276,6 +293,17 @@ impl<'a> Tokens<'a> {
             return 0;
         }
         i
+    }
+
+    /// Whether the statement at `i` hands the packet to a program outside the kernel, which can let
+    /// it in. nftables prints the target of iptables as `xt target "NFQUEUE"` when the extension
+    /// files of iptables are missing. A chain can have the name `queue`.
+    fn queue(&self, i: usize) -> bool {
+        match self.at(i) {
+            "queue" => !matches!(self.at(i - 1), "jump" | "goto"),
+            "xt" => self.at(i + 1) == "target" && unq(self.at(i + 2)) == "NFQUEUE",
+            _ => false,
+        }
     }
 
     /// The elements of the value at `j`: a literal set `{ a, b }`, a list `a,b` or one value.
@@ -404,7 +432,7 @@ pub(super) fn hfield(f: &str) -> bool {
 enum Kind {
     /// No verdict that counts.
     Other,
-    /// `accept`, or a verdict map that can accept.
+    /// `accept`, `queue`, or a verdict map that can accept.
     Accept,
     /// `jump` or `goto` to the chain of that name in the same table.
     Jump(String),
@@ -471,6 +499,12 @@ fn classify(r: &str, port: u64) -> Rule {
             f4 = true;
         } else if k == "ip6" && hfield(next) {
             f6 = true;
+        }
+        if t.queue(i) {
+            // The rest says which queue gets the packet. It is no match, also when nft computes
+            // the number from fields of the packet.
+            acc = true;
+            break;
         }
         if k == "accept" {
             acc = true;
