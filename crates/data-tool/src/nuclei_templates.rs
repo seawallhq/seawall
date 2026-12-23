@@ -25,7 +25,7 @@ const CALLBACKS: [&str; 8] = [
 /// set has no hash of them.
 const HELPERS: &str = "helpers/";
 
-/// The file of the release with a checksum of each other file. It differs in each release.
+/// The file with a checksum of every template of the release. It differs in each release.
 const CHECKSUMS: &str = "templates-checksum.txt";
 
 /// Fills each empty `sha256` of the template set in the file `set` from the templates release
