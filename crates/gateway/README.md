@@ -75,7 +75,7 @@ The gateway never waits for it.
 *   [src/scope.rs](src/scope.rs): the scope file and its checks, the profile of each target, the `[[domain]]` tables, the host-key pin and the expected helper checksum.
     No operation reads the domains yet.
 *   [src/lookup_client.rs](src/lookup_client.rs): `LookupClient`, the client of the lookup service ([crates/lookup](../lookup/README.md)).
-    "Checks on both sides" of [domain_assessment.md](../../docs/designs/domain_assessment.md) gives its limits and its refusals.
+    "Connections" and "Checks on both sides" of [domain_assessment.md](../../docs/designs/domain_assessment.md) give its limits and its refusals.
 *   [src/approvers.rs](src/approvers.rs): the two approvers files of the tool's machine, and the check of a signature for `fix_approve`.
 *   [src/config.rs](src/config.rs): the configuration file: its size limit, its keys, their ranges and their defaults.
 *   [src/limits.rs](src/limits.rs): the limits of one page of results, of the line of one check, of a response line and of the calls of a `fix_plan`.

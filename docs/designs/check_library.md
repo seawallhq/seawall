@@ -291,7 +291,6 @@ The change that builds a part of this table deletes its row.
 | Part | Section | Status |
 | --- | --- | --- |
 | Checks other than `boot-os-supported` on Debian 11 and Ubuntu 26.04 and 20.04 LTS, with the range machines and expected states of these releases | "Non-Goals", "Decided on 2026-12-22", "Keeping checks true to the distribution" | not built yet |
-| The advisory data of Debian 12, Debian 11 and Ubuntu 26.04, 22.04 and 20.04 LTS | "Decided on 2026-12-22", "Keeping checks true to the distribution" | not built yet |
 | The mapping files with their check, and the mapping to the CIS Debian 13 benchmark | "CUJ 5", "The CIS mapping" of [check_library_profiles.md](check_library_profiles.md) | not built yet |
 | Custom profiles | "Profiles" | not built yet |
 | `reverse --boot`, `seawall-guard.service` and the guard delay of every step type | "The Rust helper", "The lock-out guard on every step" | not built yet |
@@ -1381,7 +1380,7 @@ The catalogue holds the row of each check.
 
 A new distribution release is a new value of `os_release`: three range machines, an expectations file, a `distributions` entry on each check that holds for it, advisory data and mapping files.
 It also needs a row in the table `supported_releases`.
-Debian 12 and Ubuntu 22.04 LTS came this way, except for the advisory data and the mapping files.
+Debian 12 and Ubuntu 22.04 LTS came this way, except for the mapping files.
 Debian 11, Ubuntu 20.04 LTS and Ubuntu 26.04 LTS come this way.
 The range does not run the helper on Debian 11 and Ubuntu 20.04.
 There it ran in containers, never on the kernel of the release.
