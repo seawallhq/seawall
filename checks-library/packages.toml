@@ -17,3 +17,4 @@ read = [
   { fact = "package_version", argument = "libde265-0", finding_when = { version_below = "1.0.11-1+deb12u4" }, finding_when_by_distribution = { "debian 13" = { version_below = "1.1.3-0+deb13u1" }, "ubuntu 22.04" = { version_below = "1.0.8-1ubuntu0.3" }, "ubuntu 24.04" = { version_below = "1.0.15-1ubuntu0.2" } } },
 ]
 advice = "The installed version is below the version that fixes known vulnerabilities. Upgrade it to 1.0.11-1+deb12u4 or later on Debian 12, to 1.1.3-0+deb13u1 or later on Debian 13, to 1.0.8-1ubuntu0.3 or later on Ubuntu 22.04, or to 1.0.15-1ubuntu0.2 or later on Ubuntu 24.04. Seawall does not upgrade packages."
+refs = "cis-pending"

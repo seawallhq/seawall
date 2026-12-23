@@ -22,6 +22,7 @@ read = [
   { fact = "package_version", argument = "tnftp", finding_when = { not_equals = "not-installed" } },
 ]
 advice = "An FTP client is installed. FTP sends passwords and files over the network in clear text, so anyone on the path can read them. Remove it with apt-get purge ftp tnftp, and use sftp or scp instead. On Ubuntu 22.04 and 24.04 this also removes the package ubuntu-standard, which only names other packages. A script that calls ftp stops working. Seawall does not remove packages."
+refs = "cis-pending"
 
 [[check]]
 id = "package-nis-client-absent"
@@ -32,6 +33,7 @@ read = [
   { fact = "package_version", argument = "ypbind-mt", finding_when = { not_equals = "not-installed" } },
 ]
 advice = "The NIS client is installed. NIS sends account data, password hashes included, over the network without encryption, and does not prove which server answers. Remove it with apt-get purge nis ypbind-mt, then remove the packages that came with it with apt-get autoremove --purge. An account that comes from a NIS server can no longer sign in, so move those accounts to LDAP or to local accounts first. Seawall does not remove packages."
+refs = "cis-pending"
 
 [[check]]
 id = "package-rsh-client-absent"
@@ -42,6 +44,7 @@ read = [
   { fact = "package_version", argument = "rsh-redone-client", finding_when = { not_equals = "not-installed" } },
 ]
 advice = "An rsh client is installed. rsh, rlogin and rcp send everything in clear text and trust a machine by its address. Remove it with apt-get purge rsh-client or apt-get purge rsh-redone-client, and use ssh and scp instead. A script that calls rsh, rlogin or rcp stops working. Seawall does not remove packages."
+refs = "cis-pending"
 
 [[check]]
 id = "package-telnet-client-absent"
@@ -52,6 +55,7 @@ read = [
   { fact = "package_version", argument = "inetutils-telnet", finding_when = { not_equals = "not-installed" } },
 ]
 advice = "A telnet client is installed. Telnet sends the login and the whole session in clear text. Remove it with apt-get purge telnet inetutils-telnet, and use ssh instead. To test whether a port answers, use nc. On Ubuntu 24.04 this also removes the package ubuntu-standard, which only names other packages. A script that calls telnet stops working. Seawall does not remove packages."
+refs = "cis-pending"
 
 [[check]]
 id = "service-avahi-off"
@@ -64,6 +68,7 @@ read = [
 ]
 fix = { step = "service_disable", unit = "avahi" }
 advice = "Avahi announces this server and its services to every machine on the network. To turn it off, run systemctl mask --now avahi-daemon.service avahi-daemon.socket. Machines that find this server by its .local name, and printers found the same way, are no longer found. When nothing needs it, remove the package avahi-daemon."
+refs = "cis-pending"
 
 [[check]]
 id = "service-bluetooth-off"
@@ -74,6 +79,7 @@ read = [
 ]
 fix = { step = "service_disable", unit = "bluetooth" }
 advice = "The Bluetooth service is on, so a device in radio range can try to connect to this server. To turn it off, run systemctl mask --now bluetooth.service. Every paired device, such as a keyboard, loses its connection. When nothing needs it, remove the package bluez."
+refs = "cis-pending"
 
 [[check]]
 id = "service-cups-off"
@@ -86,6 +92,7 @@ read = [
 ]
 fix = { step = "service_disable", unit = "cups" }
 advice = "The print service CUPS is on. It reads complex files from other people and has had holes that let an attacker run code. To turn it off, run systemctl mask --now cups.service cups.socket. Every printer that this server uses or shares stops printing. When the server does not print, remove the package cups-daemon."
+refs = "cis-pending"
 
 [[check]]
 id = "service-dhcp-server-off"
@@ -102,6 +109,7 @@ read = [
 ]
 fix = { step = "service_disable", unit = "dhcp-server" }
 advice = "A DHCP server gives out network addresses from this machine. One that is not meant to run can send other machines to a wrong gateway or name server. To turn it off, run systemctl mask --now with the unit of the finding. Machines on the network get no address from it when they start or when their lease ends. When the server is not a DHCP server, remove the package isc-dhcp-server, kea-dhcp4-server or kea-dhcp6-server."
+refs = "cis-pending"
 
 [[check]]
 id = "service-dns-server-off"
@@ -112,6 +120,7 @@ read = [
 ]
 fix = { step = "service_disable", unit = "dns-server" }
 advice = "The DNS server BIND runs on this machine. An open one can be used to flood other networks, and it has had many security holes. To turn it off, run systemctl mask --now named.service. Every machine that asks this server for names can no longer resolve them, so give those machines another server first. When the server is not a DNS server, remove the package bind9."
+refs = "cis-pending"
 
 [[check]]
 id = "service-dnsmasq-off"
@@ -122,6 +131,7 @@ read = [
 ]
 fix = { step = "service_disable", unit = "dnsmasq" }
 advice = "dnsmasq answers DNS and DHCP requests on this machine. To turn it off, run systemctl mask --now dnsmasq.service. The machines, virtual machines or containers that it serves lose name resolution and get no address. When nothing needs it, remove the package dnsmasq."
+refs = "cis-pending"
 
 [[check]]
 id = "service-ftp-server-off"
@@ -138,6 +148,7 @@ read = [
 ]
 fix = { step = "service_disable", unit = "ftp-server" }
 advice = "An FTP server runs on this machine. By default, FTP sends passwords and files in clear text. To turn it off, run systemctl mask --now with the unit of the finding. People and programs that exchange files with this server over FTP can no longer do so: give them sftp first. When the server is not an FTP server, remove its package, which is vsftpd, proftpd-core or pure-ftpd."
+refs = "cis-pending"
 
 [[check]]
 id = "service-inetd-off"
@@ -152,6 +163,7 @@ read = [
 ]
 fix = { step = "service_disable", unit = "inetd" }
 advice = "An inetd super-server is on. It starts other network services on demand, often old ones such as telnet, and they do not show as services of their own. Read /etc/inetd.conf or /etc/xinetd.d to see which. To turn it off, run systemctl mask --now with the unit of the finding. When the finding names both inetd.service and inetutils-inetd.service, use inetutils-inetd.service, because the other is only its second name. Every service that it starts stops at once. When nothing needs it, remove the package inetutils-inetd, openbsd-inetd or xinetd."
+refs = "cis-pending"
 
 [[check]]
 id = "service-ldap-server-off"
@@ -162,6 +174,7 @@ read = [
 ]
 fix = { step = "service_disable", unit = "ldap-server" }
 advice = "An LDAP directory server runs on this machine and can give out the names and accounts it holds. To turn it off, run systemctl mask --now slapd.service. Every machine and program that signs people in through this directory refuses them. When the server is not a directory server, back up its data and remove the package slapd."
+refs = "cis-pending"
 
 [[check]]
 id = "service-mail-imap-off"
@@ -174,6 +187,7 @@ read = [
 ]
 fix = { step = "service_disable", unit = "mail-imap" }
 advice = "The IMAP and POP3 server Dovecot is on, so the network can reach a login to the mailboxes. To turn it off, run systemctl mask --now dovecot.service dovecot.socket. People can no longer read their mail on this server. When the server holds no mailboxes, remove the package dovecot-core."
+refs = "cis-pending"
 
 [[check]]
 id = "service-mta-local-only"
@@ -181,6 +195,7 @@ title = "The mail server listens on the loopback address only"
 class = "human-only"
 read = [{ fact = "listening_ports", finding_when = { any_line = { 2 = { in = ["25", "465", "587"] }, 3 = { equals = "non-local" } } }, unset_is = "clean" }]
 advice = "A mail server listens on port 25, 465 or 587 of an address that other machines can reach. A server that only sends its own mail does not need that. For Postfix, run postconf -e inet_interfaces=loopback-only and restart postfix. For Exim, set dc_local_interfaces='127.0.0.1 ; ::1', with the quotes, in /etc/exim4/update-exim4.conf.conf, run update-exim4.conf and restart exim4. Other machines can then no longer send mail through this server, so leave it as it is on a mail server."
+refs = "cis-pending"
 
 [[check]]
 id = "service-nfs-server-off"
@@ -191,6 +206,7 @@ read = [
 ]
 fix = { step = "service_disable", unit = "nfs-server" }
 advice = "An NFS server is on and can share folders of this machine with the network. NFS trusts the user ids that a client sends unless it uses Kerberos. To turn it off, run systemctl mask --now nfs-server.service. Every machine that mounts a folder of this server hangs or fails on it, so unmount it there first. When the server shares no folder, remove the package nfs-kernel-server."
+refs = "cis-pending"
 
 [[check]]
 id = "service-nis-server-off"
@@ -201,6 +217,7 @@ read = [
 ]
 fix = { step = "service_disable", unit = "nis-server" }
 advice = "A NIS server runs on this machine. It gives account data, password hashes included, to machines on the network without encryption. To turn it off, run systemctl mask --now ypserv.service. Every machine that takes its accounts from this server refuses their logins, so move the accounts first. When nothing needs it, remove the package ypserv."
+refs = "cis-pending"
 
 [[check]]
 id = "service-rpcbind-off"
@@ -213,6 +230,7 @@ read = [
 ]
 fix = { step = "service_disable", unit = "rpcbind" }
 advice = "The RPC port mapper is on. It tells the network which RPC services run here, and it can be used to flood other networks. To turn it off, run systemctl mask --now rpcbind.service rpcbind.socket. NFS version 3 and NIS stop working, on this server and towards it. NFS version 4 does not need it. When nothing needs it, remove the package rpcbind."
+refs = "cis-pending"
 
 [[check]]
 id = "service-rsync-server-off"
@@ -223,6 +241,7 @@ read = [
 ]
 fix = { step = "service_disable", unit = "rsync-server" }
 advice = "The rsync server is on. It sends files in clear text, and a module without a password is open to every machine that reaches it. To turn it off, run systemctl mask --now rsync.service. Backups and mirrors that use the rsync protocol with this server fail. rsync over SSH still works, and it needs the package rsync, so remove the package only when nothing uses it."
+refs = "cis-pending"
 
 [[check]]
 id = "service-samba-off"
@@ -237,6 +256,7 @@ read = [
 ]
 fix = { step = "service_disable", unit = "samba" }
 advice = "A Samba server shares folders or printers of this machine with the network. As a domain controller, it also signs people in. To turn it off, run systemctl mask --now with the units of the finding. Every Windows share and shared printer of this server is gone, and nobody can sign in through its domain. When nothing needs it, remove the packages samba and samba-ad-dc."
+refs = "cis-pending"
 
 [[check]]
 id = "service-snmp-off"
@@ -247,6 +267,7 @@ read = [
 ]
 fix = { step = "service_disable", unit = "snmp" }
 advice = "An SNMP agent gives out details of this machine. Versions 1 and 2c protect them only with a word that is sent in clear text. To turn it off, run systemctl mask --now snmpd.service. The monitoring system that reads this server over SNMP gets no values and can report it as down. When nothing needs it, remove the package snmpd."
+refs = "cis-pending"
 
 [[check]]
 id = "service-ssh-active"
@@ -274,6 +295,7 @@ read = [
 ]
 fix = { step = "service_disable", unit = "tftp-server" }
 advice = "A TFTP server runs on this machine. TFTP has no login, so anyone who reaches it can read the files it serves. To turn it off, run systemctl mask --now tftpd-hpa.service. Machines and network devices that start or load their settings from this server no longer start. When nothing needs it, remove the package tftpd-hpa."
+refs = "cis-pending"
 
 [[check]]
 id = "service-web-proxy-off"
@@ -284,6 +306,7 @@ read = [
 ]
 fix = { step = "service_disable", unit = "web-proxy" }
 advice = "The web proxy Squid runs on this machine. With loose rules, others can reach the internet or your inner network through it. To turn it off, run systemctl mask --now squid.service. Every machine that reaches the web through this proxy loses its web access. When the server is not a proxy, remove the package squid."
+refs = "cis-pending"
 
 [[check]]
 id = "service-web-server-off"
@@ -297,6 +320,7 @@ read = [
 ]
 fix = { step = "service_disable", unit = "web-server" }
 advice = "A web server runs on this machine. Keep it when serving web pages is the purpose of the server. If it is not, run systemctl mask --now with the unit of the finding. Every web site and web application of this server goes down. Then remove the package apache2 or nginx."
+refs = "cis-pending"
 
 [[check]]
 id = "service-x-display-manager-off"
@@ -313,6 +337,7 @@ read = [
 ]
 fix = { step = "service_disable", unit = "x-display-manager" }
 advice = "A graphical login is on. It adds many programs that a server does not need. To turn it off, run systemctl mask --now with the unit of the finding. A person at the machine's own screen can no longer sign in to a graphical desktop, and an open desktop session ends. The text console and SSH still work. When nobody needs a desktop, remove the package gdm3, lightdm or sddm."
+refs = "cis-pending"
 
 [[check]]
 id = "package-prelink-absent"
@@ -321,6 +346,7 @@ class = "human-only"
 exposure = "privilege-escalation"
 read = [{ fact = "package_version", argument = "prelink", finding_when = { not_equals = "not-installed" } }]
 advice = "prelink is installed. It rewrites programs and libraries on the disk, so a check of their checksums fails and a changed program is harder to find. It also makes the addresses of libraries easier to guess. Run prelink -ua to restore the files, then remove it with apt-get purge prelink. Programs can start a little more slowly. Seawall does not remove packages."
+refs = "cis-pending"
 
 [[check]]
 id = "service-failed-units"
@@ -362,6 +388,7 @@ exposure = "hardening"
 profiles = ["strict"]
 read = [{ fact = "package_version", argument = "ldap-utils", finding_when = { not_equals = "not-installed" } }]
 advice = "The LDAP client tools are installed. An attacker on this server can use them to read a directory of your network. Remove them with apt-get purge ldap-utils. A script that calls ldapsearch or ldapmodify stops working. Logins through LDAP do not need this package. Seawall does not remove packages."
+refs = "cis-pending"
 
 [[check]]
 id = "package-talk-absent"
@@ -373,6 +400,7 @@ read = [
   { fact = "package_version", argument = "ntalk", finding_when = { not_equals = "not-installed" } },
 ]
 advice = "A talk client is installed. talk sends messages between users in clear text, and few people use it today. Remove it with apt-get purge talk, or with the name of the package in the finding. People can no longer send messages with talk. Seawall does not remove packages."
+refs = "cis-pending"
 
 [[check]]
 id = "service-apport-off"
@@ -384,6 +412,7 @@ read = [
 ]
 fix = { step = "service_disable", unit = "apport" }
 advice = "The crash reporter Apport is on. It handles the memory of crashed programs, which can hold passwords and keys, and it has had holes that gave a local user more rights. To turn it off, run systemctl mask --now apport.service. A program that crashes makes no crash report, so its fault is harder to find. When nobody reads the reports, remove the package apport."
+refs = "cis-pending"
 
 [[check]]
 id = "service-autofs-off"
@@ -396,6 +425,7 @@ read = [
 ]
 fix = { step = "service_disable", unit = "autofs" }
 advice = "The automounter is on. It mounts network folders and disks on first use, so a user can bring in files that nobody checked. To turn it off, run systemctl mask --now autofs.service. Network folders that mount on first use, such as home folders, are no longer there. When nothing needs it, remove the package autofs."
+refs = "cis-pending"
 
 [[check]]
 id = "service-ctrl-alt-del-off"

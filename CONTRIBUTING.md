@@ -102,16 +102,27 @@ A mapping file lists every rule of one version of a DISA STIG or a CIS Benchmark
 3.  When the checks cover only a part of the rule, say in `note` which part they leave out. Do this for both statuses, because no test can find a missing note there. The statuses `manual`, `not-covered` and `not-applicable` always need a note.
 4.  When no mapping lists the check, look for its rule in the benchmarks. Then mark the check in its area file:
     *   When no benchmark has the check, write `refs = "none"` and give the reason in `refs_reason`.
-    *   When a CIS benchmark has the check, write `refs = "cis-pending"`. This holds while no mapping item lists the check and the library holds no CIS mapping file.
+    *   When a CIS benchmark has the check, write `refs = "cis-pending"`. If the check id is not in [checks-library/cis-pending.txt](checks-library/cis-pending.txt) yet, add it at its sorted place in the same change. The id needs a row in [docs/designs/check_library_catalogue.md](docs/designs/check_library_catalogue.md).
+    *   When the library has a CIS mapping for a release that the check runs on, write no `cis-pending` and no line. A check can run on two releases when only one of them has a CIS mapping. If no item lists such a check, it has no mark until the CIS mapping of the other release lists it. Settle this case before the library gets the rule that every check has a mapping or a mark.
     *   When only a STIG has the check and the library has no mapping of that STIG yet, write no mark.
-5.  When you add a check with a mark to a mapping, remove the mark. The tests refuse a check that has both. So a check with a STIG item has no mark, also when a CIS benchmark has the check.
-6.  Run the tests:
+5.  When you add a check with a mark to a mapping, remove the mark. The tests refuse a check that has both. So a check with a STIG item has no mark, also when a CIS benchmark has the check. While no CIS mapping exists for a release that it runs on, such a check still gets its line in `cis-pending.txt`.
+6.  When you add a CIS mapping, remove the mark `cis-pending` and the line of each check that runs on its release. When no line is left, delete `cis-pending.txt` and its test.
+7.  Run the tests:
 
     ```sh
     cargo test -p checks --locked
     ```
 
-The tests compute the status from the checks and compare it with the file. They also refuse a check that does not exist or does not run on the release of the benchmark. Another rule says that every check has a mapping or a mark, and that no item is `unreviewed`. It is not on yet for the library.
+The tests compute the status from the checks and compare it with the file. They also refuse a check that does not exist or does not run on the release of the benchmark.
+
+The tests also compare `cis-pending.txt` with the marks. A check has the mark `cis-pending` exactly when the list names it and no mapping item lists it. When a check runs on the release of a CIS mapping, the tests refuse its mark and its line. In the list, they also refuse:
+
+*   An id without a row in the catalogue
+*   An id that is in the list twice, or out of order
+*   A line that holds anything but an id
+*   A last line without a line end
+
+Another rule says that every check has a mapping or a mark, and that no item is `unreviewed`. It is not on yet for the library.
 
 These rules hold for each mapping, of a STIG and of CIS:
 

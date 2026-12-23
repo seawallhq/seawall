@@ -3,7 +3,8 @@
 //!
 //! The rules run on the embedded mappings with the built-in library, and on the fixtures in
 //! tests/fixtures/mapping/. The trace rule, [`trace_problems`], runs on the fixtures only: it is not
-//! on yet for the built-in library. No test reads a benchmark number from the catalogue.
+//! on yet for the built-in library. The list of the checks that wait for CIS, [`list_problems`], is
+//! compared with the ids of the rows of the catalogue. No test reads a benchmark number from there.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -11,7 +12,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use checks::mapping::{self, Assessment, Item, Level, Mapping, Publisher, Rule, Severity, Status};
-use checks::{Library, Refs};
+use checks::{Check, Library, Refs, valid_id};
 
 const AREA: &str = include_str!("fixtures/mapping/ssh.toml");
 const STIG_FILE: &str = "stig-ubuntu-24.04-v99r9.toml";
@@ -65,7 +66,7 @@ fn in_file(status: Status) -> &'static str {
 
 /// What is wrong between the mappings and the library. Each listed check exists, runs on the release
 /// of the benchmark and has no `refs`. The status of a covered item is the computed one. No check
-/// waits for a CIS mapping once one exists.
+/// has the mark `cis-pending` once a CIS mapping exists for a release that it runs on.
 fn library_problems(library: &Library, mappings: &[Mapping]) -> Vec<String> {
     let mut problems = Vec::new();
     for mapping in mappings {
@@ -100,11 +101,110 @@ fn library_problems(library: &Library, mappings: &[Mapping]) -> Vec<String> {
             }
         }
     }
-    if mappings.iter().any(|m| m.publisher == Publisher::Cis) {
-        for check in library.profile("strict").unwrap() {
-            if check.refs() == Some(&Refs::CisPending) {
-                problems.push(format!("{}: cis-pending beside a CIS mapping", check.id()));
+    for check in library.profile("strict").unwrap() {
+        if check.refs() == Some(&Refs::CisPending)
+            && let Some(cis) = cis_mapping_of(check, mappings)
+        {
+            problems.push(format!("{}: cis-pending beside {}", check.id(), cis.short));
+        }
+    }
+    problems
+}
+
+/// The first CIS mapping for a release that the check runs on. The check then waits no longer.
+fn cis_mapping_of<'a>(check: &Check, mappings: &'a [Mapping]) -> Option<&'a Mapping> {
+    mappings
+        .iter()
+        .find(|m| m.publisher == Publisher::Cis && check.runs_on(&m.distribution))
+}
+
+/// The ids of the rows of the catalogue: the first cell of each table whose header starts with the
+/// column Id. The other tables have area names there.
+fn catalogue_ids(text: &str) -> BTreeSet<&str> {
+    let mut ids = BTreeSet::new();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        if !line.starts_with("| Id |") {
+            continue;
+        }
+        // The line of dashes under the header.
+        lines.next();
+        for row in lines.by_ref().take_while(|l| l.starts_with('|')) {
+            let cell = row.split('|').nth(1).unwrap_or_default();
+            ids.insert(cell.trim().trim_matches('`'));
+        }
+    }
+    ids
+}
+
+/// What is wrong with the list of the checks that wait for CIS, and between the list, the marks of
+/// the library and the mappings. `catalogue` holds the ids that the list can name.
+///
+/// A check has the mark `cis-pending` exactly when the list names it and no mapping item lists it.
+/// [`library_problems`] refuses a mark beside a mapping item. The list names no check that runs on
+/// the release of a CIS mapping. It can name a check that the library does not have yet.
+fn list_problems(
+    list: &str,
+    catalogue: &BTreeSet<&str>,
+    library: &Library,
+    mappings: &[Mapping],
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    // Split at the line feed, because `str::lines` also takes away a carriage return.
+    let lines = match list.strip_suffix('\n') {
+        Some(text) => text.split('\n').collect(),
+        None => {
+            problems.push("the last line has no line end".to_string());
+            if list.is_empty() {
+                Vec::new()
+            } else {
+                list.split('\n').collect()
             }
+        }
+    };
+    let mut listed = BTreeSet::new();
+    let mut last = "";
+    for (i, line) in lines.into_iter().enumerate() {
+        if !valid_id(line) {
+            problems.push(format!("line {}: {line:?} is not a check id", i + 1));
+            continue;
+        }
+        if !listed.insert(line) {
+            problems.push(format!("{line} is in the list twice"));
+            continue;
+        }
+        if line < last {
+            problems.push(format!("{line} is out of order"));
+        }
+        last = line;
+        if !catalogue.contains(line) {
+            problems.push(format!("{line} has no row in the catalogue"));
+        }
+    }
+
+    let in_item: BTreeSet<&str> = mappings
+        .iter()
+        .flat_map(|m| &m.items)
+        .flat_map(|item| &item.checks)
+        .map(String::as_str)
+        .collect();
+    for check in library.profile("strict").unwrap() {
+        let id = check.id();
+        let is_listed = listed.contains(id);
+        // The rule of the release comes first, so that nobody is told to add a mark that
+        // `library_problems` refuses.
+        if let Some(cis) = cis_mapping_of(check, mappings) {
+            if is_listed {
+                problems.push(format!("{id} is in the list beside {}", cis.short));
+            }
+            continue;
+        }
+        let has_mark = check.refs() == Some(&Refs::CisPending);
+        if has_mark && !is_listed {
+            problems.push(format!("{id} has the mark and is not in the list"));
+        }
+        if is_listed && !has_mark && !in_item.contains(id) {
+            problems.push(format!("{id} is in the list and has no mark cis-pending"));
         }
     }
     problems
@@ -755,13 +855,177 @@ fn the_rules_refuse() {
         );
     }
 
-    // A check that waits for a CIS mapping, without one and beside one.
-    let mark = "refs = \"none\"\nrefs_reason = \"No made-up benchmark has it.\"";
-    let waiting = library(&with(AREA, mark, "refs = \"cis-pending\""));
+    // A check that waits for a CIS mapping, beside one for another release and one for its release.
+    let waiting = marked(&["fixture-other-release"]);
     assert_eq!(library_problems(&waiting, &[stig(STIG)]), none);
+    assert_eq!(library_problems(&waiting, &[stig(STIG), cis(CIS)]), none);
+    let waiting = marked(&["fixture-human-only", "fixture-other-release"]);
+    assert_eq!(library_problems(&waiting, &[]), none);
     assert_eq!(
-        library_problems(&waiting, &[stig(STIG), cis(CIS)]),
-        ["fixture-other-release: cis-pending beside a CIS mapping"]
+        library_problems(&waiting, &[cis(CIS)]),
+        ["fixture-human-only: cis-pending beside cis-ubuntu-24.04-99.0.0"]
+    );
+}
+
+/// The fixture library with the mark `cis-pending` on exactly these checks, and no other mark.
+fn marked(ids: &[&str]) -> Library {
+    let none = "refs = \"none\"\nrefs_reason = \"No made-up benchmark has it.\"\n";
+    let mut text = with(AREA, none, "");
+    for id in ids {
+        let line = format!("id = \"{id}\"\n");
+        text = with(&text, &line, &format!("{line}refs = \"cis-pending\"\n"));
+    }
+    library(&text)
+}
+
+/// The ids of a made-up catalogue: each check of the fixture library, and one that it does not have.
+fn fixture_catalogue() -> BTreeSet<&'static str> {
+    BTreeSet::from([
+        "fixture-human-only",
+        "fixture-other-release",
+        "fixture-pattern",
+        "fixture-performed",
+        "fixture-planned",
+        "fixture-staged",
+    ])
+}
+
+/// Asserts the exact problems of a list.
+fn list_gives(list: &str, library: &Library, mappings: &[Mapping], problems: &[&str]) {
+    assert_eq!(
+        list_problems(list, &fixture_catalogue(), library, mappings),
+        problems,
+        "{list:?}"
+    );
+}
+
+#[test]
+fn the_list_and_the_marks_agree() {
+    let other = "fixture-other-release\n";
+    let waiting = marked(&["fixture-other-release"]);
+    list_gives(other, &waiting, &[], &[]);
+
+    // A mark on a check that the list does not name.
+    list_gives(
+        "fixture-planned\n",
+        &waiting,
+        &[],
+        &["fixture-other-release has the mark and is not in the list"],
+    );
+
+    // A listed check with no mark, and one with the other mark.
+    let missing = "fixture-other-release is in the list and has no mark cis-pending";
+    list_gives(other, &marked(&[]), &[], &[missing]);
+    list_gives(other, &library(AREA), &[], &[missing]);
+
+    // A mapping item takes the place of the mark, and the check stays in the list.
+    let performed = "fixture-performed\n";
+    list_gives(performed, &marked(&[]), &[stig(STIG)], &[]);
+    list_gives(
+        performed,
+        &marked(&[]),
+        &[],
+        &["fixture-performed is in the list and has no mark cis-pending"],
+    );
+
+    // A row of the catalogue whose check is not in the library yet.
+    list_gives("fixture-planned\n", &marked(&[]), &[stig(STIG)], &[]);
+}
+
+#[test]
+fn the_list_refuses() {
+    // Both checks have the mark, so each problem comes from the form of the list.
+    let area = marked(&["fixture-human-only", "fixture-pattern"]);
+    let (first, last) = ("fixture-human-only\n", "fixture-pattern\n");
+    list_gives(&format!("{first}{last}"), &area, &[], &[]);
+
+    for (list, problem) in [
+        (
+            format!("{first}fixture-missing\n{last}"),
+            "fixture-missing has no row in the catalogue",
+        ),
+        // The name of an area has the form of an id.
+        (
+            format!("{first}{last}ssh\n"),
+            "ssh has no row in the catalogue",
+        ),
+        (
+            format!("{first}{first}{last}"),
+            "fixture-human-only is in the list twice",
+        ),
+        (
+            format!("{first}{last}{first}"),
+            "fixture-human-only is in the list twice",
+        ),
+        (
+            format!("{last}{first}"),
+            "fixture-human-only is out of order",
+        ),
+        (
+            format!("{first}fixture-pattern"),
+            "the last line has no line end",
+        ),
+    ] {
+        list_gives(&list, &area, &[], &[problem]);
+    }
+
+    // A line that holds anything but an id. The number is no number of a benchmark.
+    for line in [
+        "fixture-planned 1",
+        "fixture-planned # made up",
+        "# made up",
+        "",
+        " fixture-planned",
+        "fixture-planned ",
+        "fixture-planned\r",
+    ] {
+        list_gives(
+            &format!("{first}{last}{line}\n"),
+            &area,
+            &[],
+            &[&format!("line 3: {line:?} is not a check id")],
+        );
+    }
+
+    list_gives("", &marked(&[]), &[], &["the last line has no line end"]);
+}
+
+#[test]
+fn a_cis_mapping_ends_the_wait_of_the_checks_of_its_release() {
+    // Two checks are in an item of the STIG, so they have no mark.
+    let area = marked(&["fixture-other-release", "fixture-pattern"]);
+    let list = "fixture-human-only\nfixture-other-release\nfixture-pattern\nfixture-performed\n";
+    list_gives(list, &area, &[stig(STIG)], &[]);
+    list_gives(
+        list,
+        &area,
+        &[stig(STIG), cis(CIS)],
+        &[
+            "fixture-human-only is in the list beside cis-ubuntu-24.04-99.0.0",
+            "fixture-pattern is in the list beside cis-ubuntu-24.04-99.0.0",
+            "fixture-performed is in the list beside cis-ubuntu-24.04-99.0.0",
+        ],
+    );
+
+    // With a mark and without one, the line is the one problem of the list.
+    for area in [marked(&["fixture-human-only"]), marked(&[])] {
+        list_gives(
+            "fixture-human-only\n",
+            &area,
+            &[cis(CIS)],
+            &["fixture-human-only is in the list beside cis-ubuntu-24.04-99.0.0"],
+        );
+    }
+}
+
+#[test]
+fn the_ids_of_the_catalogue_come_from_the_area_tables() {
+    let text = "| Area | Checks |\n| --- | --- |\n| `ssh` | 1 |\n\n\
+        | Id | Fix |\n| --- | --- |\n| `fixture-b` | Advice only |\n| `fixture-a` | `x` |\n\n\
+        | `logging` | 1 |\n";
+    assert_eq!(
+        catalogue_ids(text),
+        BTreeSet::from(["fixture-a", "fixture-b"])
     );
 }
 
@@ -793,6 +1057,25 @@ fn the_trace_rule_shows_both_results() {
 }
 
 // --- The embedded mappings ---------------------------------------------------------------------
+
+#[test]
+fn the_list_of_the_checks_that_wait_for_cis_holds() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read =
+        |path: &str| fs::read_to_string(root.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let mappings = mapping::built_in().unwrap_or_else(|e| panic!("{e}"));
+    let library = Library::built_in().unwrap_or_else(|e| panic!("{e}"));
+    let none: [&str; 0] = [];
+    assert_eq!(
+        list_problems(
+            &read("checks-library/cis-pending.txt"),
+            &catalogue_ids(&read("docs/designs/check_library_catalogue.md")),
+            &library,
+            &mappings
+        ),
+        none
+    );
+}
 
 #[test]
 fn the_built_in_mappings_hold() {

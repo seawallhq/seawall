@@ -106,7 +106,10 @@ fn the_bytes_are_fixed_for_every_order_of_the_triples() {
 fn the_package_file_of_the_library_round_trips() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../checks-library/packages.toml");
     let text = fs::read_to_string(path).unwrap();
-    let library = Library::parse_area("packages", &text).unwrap();
+    // A draft carries no mark for a benchmark, so the one mark of the file is left out.
+    let mark = "refs = \"cis-pending\"\n";
+    assert_eq!(text.matches(mark).count(), 1);
+    let library = Library::parse_area("packages", &text.replacen(mark, "", 1)).unwrap();
     let id = "package-below-fixed";
     let rendered = render(id, &triples(library.check(id).unwrap()), &Map::new()).unwrap();
     assert_eq!(Library::parse_area("packages", &rendered), Ok(library));

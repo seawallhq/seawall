@@ -75,6 +75,7 @@ Only the maintainer tool `seawall-data` of [crates/data-tool](../data-tool/READM
 *   [tests/plant_tests.rs](tests/plant_tests.rs): each check of the built-in library on the planted and clean values of `range/plants.toml`, and the refusals of that format.
     A new check needs a plant and no new test, but its id goes into the fixed lists of this file, as "Add a check" of [CONTRIBUTING.md](../../CONTRIBUTING.md) says.
 *   [tests/mapping_tests.rs](tests/mapping_tests.rs): the form of a mapping file, and the rules that compare the mapping files with the library.
+    It also compares [checks-library/cis-pending.txt](../../checks-library/cis-pending.txt), the list of the checks that wait for CIS, with the marks of the area files and the rows of [the catalogue](../../docs/designs/check_library_catalogue.md).
     One rule says that every check has a mapping or a mark, and that a person has reviewed every item.
     It is not on yet for the library and runs only on the made-up files of [tests/fixtures/mapping/](tests/fixtures/mapping/).
 *   [tests/draft_tests.rs](tests/draft_tests.rs): the exact bytes of a draft, its round trip, each refusal and the marks.

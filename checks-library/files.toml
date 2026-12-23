@@ -46,6 +46,7 @@ read = [
 ]
 fix = { step = "file_restrict", path = "group" }
 advice = "Another user than root can change /etc/group, and so join a group such as sudo. To fix it, run chown root:root /etc/group and chmod 0644 /etc/group. A program that changes the file without root rights can no longer do so."
+refs = "cis-pending"
 
 [[check]]
 id = "files-group-backup"
@@ -57,6 +58,7 @@ read = [
 ]
 fix = { step = "file_restrict", path = "group_backup" }
 advice = "Another user than root can change /etc/group-, the backup of the group list. Whoever restores it gives the groups that the user wrote. To fix it, run chown root:root /etc/group- and chmod 0644 /etc/group-. A program that changes the file without root rights can no longer do so."
+refs = "cis-pending"
 
 [[check]]
 id = "files-gshadow"
@@ -68,6 +70,7 @@ read = [
 ]
 fix = { step = "file_restrict", path = "gshadow" }
 advice = "Users can read or change /etc/gshadow, which holds the password hashes and the administrators of groups. To fix it, run chown root:shadow /etc/gshadow and chmod 0640 /etc/gshadow. A program that reads the file as another user, and is not in the group shadow, can no longer do so."
+refs = "cis-pending"
 
 [[check]]
 id = "files-gshadow-backup"
@@ -79,6 +82,7 @@ read = [
 ]
 fix = { step = "file_restrict", path = "gshadow_backup" }
 advice = "Users can read or change /etc/gshadow-, the backup of the group passwords. It holds the same kind of hashes as /etc/gshadow. To fix it, run chown root:shadow /etc/gshadow- and chmod 0640 /etc/gshadow-. A program that reads the file as another user, and is not in the group shadow, can no longer do so."
+refs = "cis-pending"
 
 # /lib and /lib64 are links, as /bin and /sbin above.
 [[check]]
@@ -102,6 +106,7 @@ read = [
 ]
 fix = { step = "file_restrict", path = "opasswd" }
 advice = "Another user than root can read or change /etc/security/opasswd, which holds the hashes of old passwords. People often choose a new password that is close to an old one. To fix it, run chown root:root /etc/security/opasswd and chmod 0600 /etc/security/opasswd. A program that reads the file as another user can no longer do so."
+refs = "cis-pending"
 
 [[check]]
 id = "files-passwd"
@@ -113,6 +118,7 @@ read = [
 ]
 fix = { step = "file_restrict", path = "passwd" }
 advice = "Another user than root can change /etc/passwd, and so give an account the rights of root. To fix it, run chown root:root /etc/passwd and chmod 0644 /etc/passwd. A program that changes the file without root rights can no longer do so."
+refs = "cis-pending"
 
 [[check]]
 id = "files-passwd-backup"
@@ -124,6 +130,7 @@ read = [
 ]
 fix = { step = "file_restrict", path = "passwd_backup" }
 advice = "Another user than root can change /etc/passwd-, the backup of the account list. Whoever restores it gives the rights that the user wrote. To fix it, run chown root:root /etc/passwd- and chmod 0644 /etc/passwd-. A program that changes the file without root rights can no longer do so."
+refs = "cis-pending"
 
 [[check]]
 id = "files-shadow"
@@ -135,6 +142,7 @@ read = [
 ]
 fix = { step = "file_restrict", path = "shadow" }
 advice = "Users can read or change /etc/shadow. With the password hashes, a user can guess passwords on another machine without a trace here. To fix it, run chown root:shadow /etc/shadow and chmod 0640 /etc/shadow. A program that reads the file as another user, and is not in the group shadow, can no longer do so."
+refs = "cis-pending"
 
 [[check]]
 id = "files-shadow-backup"
@@ -146,6 +154,7 @@ read = [
 ]
 fix = { step = "file_restrict", path = "shadow_backup" }
 advice = "Users can read or change /etc/shadow-, the backup of the password hashes. Most of its hashes are still in use. To fix it, run chown root:shadow /etc/shadow- and chmod 0640 /etc/shadow-. A program that reads the file as another user, and is not in the group shadow, can no longer do so."
+refs = "cis-pending"
 
 # A linked key is left out of the modes: a link always has the mode 0777. The folder itself as a
 # link is a finding, because the folder behind it is not read.
@@ -171,6 +180,7 @@ read = [
 ]
 fix = { step = "file_restrict", path = "auth_log" }
 advice = "Users outside the group adm can read or change /var/log/auth.log. It names accounts and addresses, and a changed log hides an attack. To fix it, run chgrp adm /var/log/auth.log and chmod 0640 /var/log/auth.log. Check the create line of logrotate and the file mode of rsyslog too, or the next log file is open again. A program that reads the log as another user needs the group adm."
+refs = "cis-pending"
 
 # The cloud-init of Debian 12 keeps the mode 0644 with which it created the log, so a stock machine
 # has this finding.
@@ -181,6 +191,7 @@ exposure = "detection"
 read = [{ fact = "file_meta", argument = "cloud_init_log", unset_is = "clean", finding_when = { any_line = { 2 = { mode_exceeds = "0640" } } } }]
 fix = { step = "file_restrict", path = "cloud_init_log" }
 advice = "Every user can read or change /var/log/cloud-init.log, or its group can change it. The log shows how the server was set up, and it can hold secrets of the setup data. To fix it, run chmod 0640 /var/log/cloud-init.log. A program that reads the log as another user needs the group of the file."
+refs = "cis-pending"
 
 # The service systemd-journal-remote keeps the journals of other servers in
 # /var/log/journal/remote and owns that folder. Only there, its user and its group are accepted too.
@@ -213,6 +224,7 @@ read = [
 ]
 fix = { step = "glob_restrict", glob = "journal_files" }
 advice = "A file of the systemd journal is open to users outside the group systemd-journal, or has another owner than root. The journal can hold names, addresses and secrets that programs print. To fix it, run chown root:systemd-journal and chmod 0640 on the file. For a file in /var/log/journal/remote, run chown systemd-journal-remote:systemd-journal-remote instead, or the service that receives the journals of other servers can no longer write to it. A person who reads the whole journal without root rights needs the group systemd-journal."
+refs = "cis-pending"
 
 [[check]]
 id = "files-journalctl"
@@ -236,6 +248,7 @@ read = [
 ]
 fix = { step = "file_restrict", path = "syslog_file" }
 advice = "Users outside the group adm can read or change /var/log/syslog, or it has another owner than the one that the distribution sets. To fix it, run chmod 0640 /var/log/syslog, and chown syslog:adm on Ubuntu or chown root:adm on Debian. Check the create line of logrotate and the file mode of rsyslog too, or the next log file is open again. A program that reads the log as another user needs the group adm."
+refs = "cis-pending"
 
 [[check]]
 id = "files-var-log-dir"
@@ -248,6 +261,7 @@ read = [
 ]
 fix = { step = "file_restrict", path = "var_log" }
 advice = "A user who is not an administrator can write to /var/log, and so delete or replace a log. To fix it on Ubuntu, run chown root:syslog /var/log and chmod 00775 /var/log. On Debian, run chown root:root /var/log and chmod 00755 /var/log. Type all five digits, because four keep a setgid bit. A service that creates its log file in /var/log without root rights can no longer do so: give it a folder of its own."
+refs = "cis-pending"
 
 # /var/log/btmp keeps failed logins, which can hold a password typed as a user name. So it has a
 # narrower mode than the other records.
@@ -262,6 +276,7 @@ read = [
 ]
 fix = { step = "glob_restrict", glob = "login_records" }
 advice = "Every user can write to a file of login records, or can read /var/log/btmp, or the group of a file is not utmp or root. Whoever writes to a record can remove the trace of a login. The failed logins in /var/log/btmp can hold a password that someone typed as a user name. To fix it, run chgrp utmp on the file, and chmod 0664, or chmod 0660 for /var/log/btmp. A program that writes login records needs the group utmp."
+refs = "cis-pending"
 
 [[check]]
 id = "files-issue"
@@ -274,6 +289,7 @@ read = [
 ]
 fix = { step = "file_restrict", path = "issue" }
 advice = "Another user than root can change /etc/issue, the text before a login on the console, and so mislead whoever signs in. To fix it, run chown root:root /etc/issue and chmod 0644 /etc/issue. A program that changes the file without root rights can no longer do so."
+refs = "cis-pending"
 
 [[check]]
 id = "files-issue-net"
@@ -286,6 +302,7 @@ read = [
 ]
 fix = { step = "file_restrict", path = "issue_net" }
 advice = "Another user than root can change /etc/issue.net, the text that a network login can show, and so mislead whoever signs in. To fix it, run chown root:root /etc/issue.net and chmod 0644 /etc/issue.net. A program that changes the file without root rights can no longer do so."
+refs = "cis-pending"
 
 [[check]]
 id = "files-motd"
@@ -298,6 +315,7 @@ read = [
 ]
 fix = { step = "file_restrict", path = "motd" }
 advice = "Another user than root can change /etc/motd, the text after a login, and so mislead whoever signs in. To fix it, run chown root:root /etc/motd and chmod 0644 /etc/motd. A program that changes the file without root rights can no longer do so."
+refs = "cis-pending"
 
 [[check]]
 id = "files-shells"
@@ -310,3 +328,4 @@ read = [
 ]
 fix = { step = "file_restrict", path = "shells" }
 advice = "Another user than root can change /etc/shells, the list of the shells that an account can have, and so let an account take another one. To fix it, run chown root:root /etc/shells and chmod 0644 /etc/shells. A program that changes the file without root rights can no longer do so."
+refs = "cis-pending"
