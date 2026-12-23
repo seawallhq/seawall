@@ -73,8 +73,7 @@ class = "human-only"
 profiles = ["strict"]
 combine = "all"
 read = [
-  { fact = "config_value", argument = "rsyslog action_omfwd", finding_when = { equals = "unset" }, unset_is = "finding" },
-  { fact = "config_value", argument = "rsyslog action_omrelp", finding_when = { equals = "unset" }, unset_is = "finding" },
+  { fact = "config_value", argument = "rsyslog action_forward", finding_when = { equals = "unset" }, unset_is = "finding" },
   { fact = "config_value", argument = "journal_upload URL", finding_when = { equals = "unset" }, unset_is = "finding" },
 ]
 advice = "The logs stay on this server, so an intruder with root access can delete them. The log host is your choice. With rsyslog, write an omfwd or omrelp action with the host and port to a file of /etc/rsyslog.d/, then restart rsyslog.service. omrelp needs the package rsyslog-relp and, before the action, module(load=\"omrelp\"). With the journal, install systemd-journal-remote, write [Upload] and URL=https://<host> to /etc/systemd/journal-upload.conf.d/zz-local.conf, then run systemctl enable --now systemd-journal-upload.service. The check does not test whether logs arrive and sees no other module."

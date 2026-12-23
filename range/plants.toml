@@ -2817,8 +2817,7 @@ clean = [
   { action = "write_file", path = "/etc/systemd/journal-upload.conf.d/zz-seawall-range-url.conf", content = "[Upload]\nURL=http://192.0.2.10:19532\n", mode = "0644", owner = "root", group = "root" },
 ]
 values = [
-  { fact = "config_value", argument = "rsyslog action_omfwd", planted_value = "unset", clean_value = "unset" },
-  { fact = "config_value", argument = "rsyslog action_omrelp", planted_value = "unset", clean_value = "unset" },
+  { fact = "config_value", argument = "rsyslog action_forward", planted_value = "unset", clean_value = "unset" },
   { fact = "config_value", argument = "journal_upload URL", planted_value = "unset", clean_value = "http://192.0.2.10:19532" },
 ]
 
@@ -2832,8 +2831,7 @@ clean = [
   { action = "write_file", path = "/etc/rsyslog.d/zz-seawall-range-omfwd.conf", content = "action(type=\"omfwd\" target=\"192.0.2.10\" port=\"514\" protocol=\"tcp\")\n", mode = "0644", owner = "root", group = "root" },
 ]
 values = [
-  { fact = "config_value", argument = "rsyslog action_omfwd", planted_value = "unset", clean_value = "present" },
-  { fact = "config_value", argument = "rsyslog action_omrelp", planted_value = "unset", clean_value = "unset" },
+  { fact = "config_value", argument = "rsyslog action_forward", planted_value = "unset", clean_value = "present" },
   { fact = "config_value", argument = "journal_upload URL", planted_value = "unset", clean_value = "unset" },
 ]
 

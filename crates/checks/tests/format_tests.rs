@@ -1288,7 +1288,7 @@ fn area_fix_config_set_of_rsyslog() {
     for (argument, setting) in [
         ("rsyslog $FileCreateMode", "rsyslog $FileCreateMode-0640"),
         ("rsyslog $FileCreateMode", "journald Compress-yes"),
-        ("rsyslog action_omfwd", entry),
+        ("rsyslog action_forward", entry),
     ] {
         let text = area(argument, setting).replace("equals = \"0644\"", "equals = \"unset\"");
         let error = area_refused("pam", &text, &["pam", "c", "fix.setting"]);

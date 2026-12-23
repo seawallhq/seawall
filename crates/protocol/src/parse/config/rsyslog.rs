@@ -54,15 +54,17 @@ struct State {
     mode_holds: bool,
     /// The mode that `module(load="builtin:omfile")` gives the `action()` lines after it.
     module_mode: Option<Result<u32, ParseError>>,
+    /// Whether a `module()` line that gives no mode can be the first one for omfile, because its
+    /// `load` is not in the files.
+    module_unknown: bool,
     /// Whether an action rotates its file by size.
     rotates: bool,
     /// Whether each module of `LISTENERS` has an input.
     inputs: [bool; LISTENERS.len()],
-    omfwd: Forward,
-    omrelp: Forward,
+    forward: Forward,
 }
 
-/// The actions of one module that forwards.
+/// The actions of the modules that forward, `omfwd` and `omrelp`.
 #[derive(Default)]
 struct Forward {
     on: bool,
@@ -86,8 +88,7 @@ impl Forward {
     }
 }
 
-/// The value of `$FileCreateMode`, of an input key of `LISTENERS`, of `action_omfwd` or of
-/// `action_omrelp`.
+/// The value of `$FileCreateMode`, of an input key of `LISTENERS` or of `action_forward`.
 pub(super) fn value(
     key: &str,
     main: &str,
@@ -96,8 +97,7 @@ pub(super) fn value(
     let mut state = State::default();
     read(main, 0, &mut state, includes)?;
     let present = match key {
-        "action_omfwd" => state.omfwd.present()?,
-        "action_omrelp" => state.omrelp.present()?,
+        "action_forward" => state.forward.present()?,
         _ => match LISTENERS.iter().position(|(name, ..)| *name == key) {
             Some(listener) => state.inputs[listener],
             None => return state.file_mode(),
@@ -191,12 +191,12 @@ impl State {
 
     fn legacy_action(&mut self, action: &str) {
         if let Some(target) = action.strip_prefix('@') {
-            self.omfwd.on |= names_a_host(target.strip_prefix('@').unwrap_or(target));
+            self.forward.on |= names_a_host(target.strip_prefix('@').unwrap_or(target));
             return;
         }
-        // rsyslog compares this name in exact letters.
+        // rsyslog compares this name in exact letters, and reads no options in brackets after it.
         if let Some(target) = action.strip_prefix(":omrelp:") {
-            self.omrelp.on |= names_a_host(target);
+            self.forward.on |= starts_a_host(target);
             return;
         }
         let file = match action.get(..8) {
@@ -230,8 +230,7 @@ impl State {
             ("input", "imptcp") if parameters.iter().any(|p| p.name == "path") => {}
             // Any other argument counts, so a listener that is turned off is still reported.
             ("input", kind) => self.add_input(|(_, module, _)| *module == kind),
-            (_, "omfwd") => self.omfwd.add(enabled(parameters)),
-            (_, "omrelp") => self.omrelp.add(enabled(parameters)),
+            (_, "omfwd" | "omrelp") => self.forward.add(enabled(parameters)),
             (_, "omfile") => self.omfile(parameters),
             _ => {}
         }
@@ -245,18 +244,26 @@ impl State {
             return;
         };
         let on = enabled(parameters);
-        let is_omfile = match &load.value {
-            Some(load) => load == "builtin:omfile",
-            // This line can be the one for omfile.
-            None => parameters.iter().any(|p| p.name == CREATE_MODE),
-        };
-        if !is_omfile || on == Some(false) || self.module_mode.is_some() {
+        if on == Some(false) || self.module_mode.is_some() {
             return;
+        }
+        match &load.value {
+            Some(load) if load != "builtin:omfile" => return,
+            // This line can be the one for omfile, whose files then have the default mode.
+            None if !parameters.iter().any(|p| p.name == CREATE_MODE) => {
+                self.module_unknown = true;
+                return;
+            }
+            _ => {}
         }
         self.module_mode = Some(if load.value.is_none() || on.is_none() {
             Err(UNKNOWN_TEXT)
         } else {
-            create_mode(parameters).map(|mode| mode.unwrap_or(DEFAULT_MODE))
+            match create_mode(parameters).map(|mode| mode.unwrap_or(DEFAULT_MODE)) {
+                // The earlier line gives the default, so only that mode is sure.
+                Ok(mode) if self.module_unknown && mode != DEFAULT_MODE => Err(UNKNOWN_TEXT),
+                mode => mode,
+            }
         });
     }
 
@@ -352,6 +359,10 @@ fn names_a_host(target: &str) -> bool {
         },
         None => target,
     };
+    starts_a_host(target)
+}
+
+fn starts_a_host(target: &str) -> bool {
     target.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '[')
 }
 

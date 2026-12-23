@@ -133,12 +133,11 @@ fn the_edge_values_of_the_logging_checks() {
         (
             "logging-remote-host",
             &[
-                &["present", "unset", "unset"],
-                &["unset", "present", "unset"],
-                &["unset", "unset", "https://log.example"],
-                &["present", "present", "https://log.example"],
+                &["present", "unset"],
+                &["unset", "https://log.example"],
+                &["present", "https://log.example"],
             ],
-            &[&["unset", "unset", "unset"]],
+            &[&["unset", "unset"]],
         ),
         (
             "logging-rsyslog-active",

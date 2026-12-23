@@ -803,7 +803,7 @@ How `config_value` reads a file:
     The helper does not run it and skips it.
     Any other included file is read, also one that starts with `#!`.
     A `!` or `-` line that excludes the path is not seen, so the fact can say `present` for a file that `aide` does not watch.
-*   **`rsyslog`.** The input keys `input_imtcp`, `input_imudp`, `input_imptcp`, `input_imrelp`, `input_imgssapi`, `input_imdtls` and `input_imczmq` and the action keys `action_omfwd` and `action_omrelp` are `present` or `unset`, never the arguments.
+*   **`rsyslog`.** The input keys `input_imtcp`, `input_imudp`, `input_imptcp`, `input_imrelp`, `input_imgssapi`, `input_imdtls` and `input_imczmq` and the key `action_forward` are `present` or `unset`, never the arguments.
     The input keys name each module in the packages of the four releases that listens on the network.
     Modules that fetch from a broker, such as `imkafka`, and modules that no package of the four releases holds, such as `imhttp`, have no key.
     An `input()` object of the module counts as an input, with any argument, also when `config.enabled` turns it off.
@@ -811,13 +811,13 @@ How `config_value` reads a file:
     An `imptcp` input with a `path` listens on a Unix socket only, so it does not count.
     An `imczmq` input counts also when its socket connects out, because it still takes logs from the network.
     Loading the module alone does not count, because `rsyslog` then listens nowhere.
-    An `action(type="omfwd")` whose `config.enabled` is missing or `on` and a legacy action `@host` or `@@host` count as forwarding for `action_omfwd`.
-    For `action_omrelp`, an `action(type="omrelp")` by the same rule and a legacy action `:omrelp:host`, in exact letters, count.
+    An `action(type="omfwd")` whose `config.enabled` is missing or `on` and a legacy action `@host` or `@@host` count as forwarding for `action_forward`.
+    So do an `action(type="omrelp")` by the same rule and a legacy action `:omrelp:host`, in exact letters and without options in brackets.
     The fact does not read whether a line loads the module `omrelp`, without which `rsyslog` drops the action.
     The parser follows the lexer of `rsyslog`: a `/*` or a `#` inside a directive or a legacy action, such as `$IncludeConfig /etc/rsyslog.d/*.conf`, starts no comment.
     A line that ends in `\` goes on in the next one, and an empty or blank line ends it.
     A line of more than 10238 bytes exits 1, because `rsyslog` splits it.
-    A `config.enabled` of `omfwd` or `omrelp` in backticks makes the key of that module exit 1, unless another action of the module forwards, because its value is not in the files.
+    A `config.enabled` of `omfwd` or `omrelp` in backticks makes `action_forward` exit 1, unless another action of either module forwards, because its value is not in the files.
     An `include` with `text=` or with a file name in backticks exits 1.
 *   **`$FileCreateMode`.** The fact is the bitwise OR of every mode that `rsyslog` can create a log file with, as four octal digits, or `unset` when there is none.
     Each `$FileCreateMode` line is part of the OR, because it applies to the legacy file actions after it.
@@ -831,6 +831,7 @@ How `config_value` reads a file:
     A directive that is not `0` and three octal digits exits 1, for every key of `rsyslog`.
     A `fileCreateMode` that applies to an action exits 1 for this key only when it is not `0` and three or four octal digits, or when it is in backticks.
     So does an action that takes its mode from a module line whose `load` or `config.enabled` is in backticks.
+    A module line whose `load` is in backticks and that gives no mode can be the first one for `builtin:omfile`, so an action that takes a mode other than 0644 from a later line exits 1 too.
     Such an error also hides a wide mode that the other lines give, so the check is then `check_failed` and never `clean`.
     The fact does not read `$Umask`, the `fileCreateMode` of an `omprog` action or the mode of existing files, and an action that writes to a device counts as a file action.
 *   **Includes.** Includes nest at most 16 deep, over at most 1024 files.

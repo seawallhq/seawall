@@ -433,7 +433,7 @@ Debian and Ubuntu use nftables as the firewall tool. On Ubuntu 22.04 and 24.04, 
 | `timesyncd` | `/etc/systemd/timesyncd.conf` | `NTP` |
 | `chrony` | `/etc/chrony/chrony.conf` | `server`, `user`, `maxpoll` |
 | `auditd` | `/etc/audit/auditd.conf` | `admin_space_left_action`, `disk_error_action`, `disk_full_action`, `max_log_file`, `max_log_file_action`, `space_left_action` |
-| `rsyslog` | `/etc/rsyslog.conf` | `$FileCreateMode`, `input_imtcp`, `input_imudp`, `input_imptcp`, `input_imrelp`, `input_imgssapi`, `input_imdtls`, `input_imczmq`, `action_omfwd`, `action_omrelp` |
+| `rsyslog` | `/etc/rsyslog.conf` | `$FileCreateMode`, `input_imtcp`, `input_imudp`, `input_imptcp`, `input_imrelp`, `input_imgssapi`, `input_imdtls`, `input_imczmq`, `action_forward` |
 | `ssh_client` | `/etc/ssh/ssh_config` | `Ciphers`, `MACs` |
 | `aide` | `/etc/aide/aide.conf` | `/usr/sbin/auditctl` |
 | `journal_upload` | `/etc/systemd/journal-upload.conf` | `URL` |
@@ -445,8 +445,8 @@ The four systemd files can also be in `/run/systemd`, `/usr/local/lib/systemd` o
 Rules for single keys:
 
 *   A value in `/etc/security/pwquality.conf` beats the same key in `/etc/security/pwquality.conf.d/`. The PAM module reads the main file last.
-*   `$FileCreateMode` is the mode of the log files that `rsyslog` creates. The fact reads the `$FileCreateMode` lines and the `fileCreateMode` of each `action(type="omfile")` and of `module(load="builtin:omfile")`. A file that no line covers has the default mode, `0644`. When the files have several modes, the fact combines them, and each permission that one of them gives is in the result. It prints `unset` when `rsyslog` creates no log file.
-*   The `input_` keys say whether `rsyslog` has a network input of the module that the key names. `action_omfwd` and `action_omrelp` say whether it forwards through that module. These keys print `present` or `unset`, never a host name.
+*   `$FileCreateMode` is the mode of the log files that `rsyslog` creates. The fact reads the `$FileCreateMode` lines and the `fileCreateMode` of each `action(type="omfile")` and of `module(load="builtin:omfile")`. A file that no line covers has the default mode, `0644`. When the files have several modes, the fact combines them, and each permission that one of them gives is in the result. It prints `unset` when there is no `$FileCreateMode` line and no file action that is on.
+*   The `input_` keys say whether `rsyslog` has a network input of the module that the key names. `action_forward` says whether it forwards through the module `omfwd` or `omrelp`. These keys print `present` or `unset`, never a host name.
 *   `Ciphers` and `MACs` can start with `+`, `^` or `-`, which changes the default list of `ssh`. The word `default` stands for that list. `+a` prints as `default,a`, `^a` as `a,default` and `-a` as `default,-a`.
 
 A configuration file can hold a password or a token, and the helper never prints one. Of `URL`, only the scheme, the host and the port print. The user, the password, the path and the query print as `<blanked>`. With a `/`, `?` or `#` between the scheme and the last `@`, the helper cannot tell where the host is. It then prints only the scheme and `<blanked>`.

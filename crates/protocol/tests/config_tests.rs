@@ -159,8 +159,7 @@ fn the_default_machines() {
         ("rsyslog", "input_imgssapi", ["unset", "unset"]),
         ("rsyslog", "input_imdtls", ["unset", "unset"]),
         ("rsyslog", "input_imczmq", ["unset", "unset"]),
-        ("rsyslog", "action_omfwd", ["unset", "unset"]),
-        ("rsyslog", "action_omrelp", ["unset", "unset"]),
+        ("rsyslog", "action_forward", ["unset", "unset"]),
         ("ssh_client", "Ciphers", ["unset", "unset"]),
         ("ssh_client", "MACs", ["unset", "unset"]),
     ];
@@ -185,7 +184,7 @@ fn an_input_and_a_forward_after_the_packaged_rsyslog_file() {
         for (key, want) in [
             ("input_imtcp", "present"),
             ("input_imudp", "unset"),
-            ("action_omfwd", "present"),
+            ("action_forward", "present"),
             ("$FileCreateMode", "0640"),
         ] {
             let got = read_with("rsyslog", key, &texts, &files);
@@ -1279,7 +1278,7 @@ fn a_long_rsyslog_line_is_refused() {
 #[test]
 fn rsyslog_forwarding() {
     check_rsyslog(
-        "action_omfwd",
+        "action_forward",
         &[
             ("action(type=\"omfwd\" target=\"a\")", "present"),
             ("*.* action(TYPE=\"OMFWD\" target=\"a\")", "present"),
@@ -1318,7 +1317,7 @@ fn rsyslog_forwarding() {
     );
     // Whether this action forwards is not in the files. The other keys do not depend on it.
     let unknown = "action(type=\"omfwd\" config.enabled=`echo on`)";
-    assert!(read("rsyslog", "action_omfwd", unknown).is_err());
+    assert!(read("rsyslog", "action_forward", unknown).is_err());
     let got = read("rsyslog", "input_imtcp", unknown);
     assert_eq!(got.as_deref(), Ok("unset"));
 }
@@ -1326,7 +1325,7 @@ fn rsyslog_forwarding() {
 #[test]
 fn rsyslog_forwarding_over_relp() {
     check_rsyslog(
-        "action_omrelp",
+        "action_forward",
         &[
             ("action(type=\"omrelp\" target=\"a\")", "present"),
             ("*.* action(TYPE=\"OMRELP\" target=\"a\")", "present"),
@@ -1339,15 +1338,26 @@ fn rsyslog_forwarding_over_relp() {
                 "present",
             ),
             ("*.* :omrelp:", "unset"),
+            // Options in brackets belong to `@` only. Here they are part of the host name.
+            ("*.* :omrelp:(o)host:2514", "unset"),
             ("*.* :OMRELP:host", "unset"),
             ("module(load=\"omrelp\")", "unset"),
-            ("action(type=\"omfwd\" target=\"a\")\n*.* @@host", "unset"),
+            // One module that forwards is enough, whatever the other one does.
+            (
+                "*.* @@host\naction(type=\"omrelp\" target=\"b\" config.enabled=`echo on`)",
+                "present",
+            ),
+            (
+                "action(type=\"omfwd\" config.enabled=`echo on`)\n*.* :omrelp:host:2514",
+                "present",
+            ),
         ],
     );
     let unknown = "action(type=\"omrelp\" config.enabled=`echo on`)";
-    assert!(read("rsyslog", "action_omrelp", unknown).is_err());
-    let relp = "action(type=\"omrelp\" target=\"a\")\n*.* :omrelp:host:2514";
-    check_rsyslog("action_omfwd", &[(unknown, "unset"), (relp, "unset")]);
+    assert!(read("rsyslog", "action_forward", unknown).is_err());
+    let off = format!("action(type=\"omfwd\" config.enabled=\"off\")\n{unknown}");
+    assert!(read("rsyslog", "action_forward", &off).is_err());
+    check_rsyslog("input_imtcp", &[(unknown, "unset")]);
 }
 
 #[test]
@@ -1513,8 +1523,34 @@ fn an_rsyslog_omfile_mode_that_is_not_known() {
         let own = format!("{module}\naction(type=\"omfile\" fileCreateMode=\"0640\")");
         check_rsyslog("$FileCreateMode", &[(module, "unset"), (&own, "0640")]);
     }
-    let other = "module(load=`echo $X`)\naction(type=\"omfile\" fileCreateMode=\"0640\")";
-    check_rsyslog("$FileCreateMode", &[(other, "0640")]);
+    // A line that can be the first one for omfile gives no mode, so its files have the default.
+    const FIRST: &str = "module(load=`echo $X`)";
+    const PLAIN: &str = "action(type=\"omfile\")";
+    let second = |mode: &str| format!("module(load=\"builtin:omfile\" fileCreateMode=\"{mode}\")");
+    let closed = second("0600");
+    refused(&format!("{FIRST}\n{closed}\n{PLAIN}"));
+    refused(&format!(
+        "module(load=`echo $X` config.enabled=`echo on`)\n{closed}\n{PLAIN}"
+    ));
+    check_rsyslog(
+        "$FileCreateMode",
+        &[
+            (
+                &format!("{FIRST}\naction(type=\"omfile\" fileCreateMode=\"0640\")"),
+                "0640",
+            ),
+            (&format!("{FIRST}\n{closed}"), "unset"),
+            // Both lines give the same mode.
+            (&format!("{FIRST}\n{PLAIN}"), "0644"),
+            (&format!("{FIRST}\n{}\n{PLAIN}", second("0644")), "0644"),
+            // This line is not the first one for omfile.
+            (&format!("{closed}\n{FIRST}\n{PLAIN}"), "0600"),
+            (
+                &format!("module(load=`echo $X` config.enabled=\"off\")\n{closed}\n{PLAIN}"),
+                "0600",
+            ),
+        ],
+    );
 }
 
 /// The file after a rotation by size has the mode that the old syntax has at the end.
