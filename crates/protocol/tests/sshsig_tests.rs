@@ -31,7 +31,7 @@ fn block() -> Vec<u8> {
 /// The approver of a committed `.pub` file, under the id.
 fn enrolled(id: &str, public: &str) -> Approver {
     let line = format!("{id} {}", vector(&format!("{public}.pub")));
-    let mut list = approvers::parse(line.as_bytes()).unwrap();
+    let mut list = approvers::parse(line.as_bytes()).unwrap().keys;
     assert_eq!(list.len(), 1);
     list.remove(0)
 }

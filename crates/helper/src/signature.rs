@@ -168,7 +168,7 @@ pub fn check(input: &[u8], call: &Call<'_>, env: &dyn SigEnv) -> Result<Option<S
         .approvers_file()
         .and_then(|bytes| approvers::parse(&bytes))
         .map_err(|_| Reason::ApproversFileInvalid)?;
-    let key_id = sshsig::verify(block_bytes, signature, &enrolled).map_err(|e| match e {
+    let key_id = sshsig::verify(block_bytes, signature, &enrolled.keys).map_err(|e| match e {
         SigError::KeyUnknown => Reason::KeyUnknown,
         SigError::SignatureInvalid => Reason::SignatureInvalid,
     })?;
@@ -360,9 +360,9 @@ mod linux {
 pub(crate) mod testing {
     use ed25519_dalek::{Signer, SigningKey};
     use protocol::plan_block::PlanBlock;
-    use protocol::sshsig::{BEGIN, END, HASH, NAMESPACE, PublicKey, SSH_ED25519};
+    use protocol::sshsig::{BEGIN, END, HASH, NAMESPACE, PublicKey, SK_SSH_ED25519, SSH_ED25519};
     use protocol::steps::StepType;
-    use sha2::{Digest, Sha512};
+    use sha2::{Digest, Sha256, Sha512};
 
     /// The seed of the enrolled approver key.
     pub const APPROVER: u8 = 7;
@@ -380,6 +380,22 @@ pub(crate) mod testing {
     /// The public key of the seed.
     pub fn public(seed: u8) -> PublicKey {
         PublicKey::Ed25519(key(seed).verifying_key().to_bytes())
+    }
+
+    /// The application string of the emulated hardware keys.
+    const APPLICATION: &str = "ssh:";
+
+    /// The emulated hardware key of the seed.
+    pub fn hardware(seed: u8) -> PublicKey {
+        PublicKey::SkEd25519 {
+            key: key(seed).verifying_key().to_bytes(),
+            application: APPLICATION.to_string(),
+        }
+    }
+
+    /// `sk-ssh-ed25519@openssh.com <base64>`, the key part of a public key line.
+    pub fn hardware_line(seed: u8) -> String {
+        format!("{SK_SSH_ED25519} {}", base64(&hardware(seed).to_blob()))
     }
 
     /// Standard base64 with padding.
@@ -436,23 +452,52 @@ pub(crate) mod testing {
         out.extend_from_slice(bytes);
     }
 
-    /// The armored `SSHSIG` signature of the seed's key over the bytes, in the plan namespace.
-    pub fn sign(bytes: &[u8], seed: u8) -> String {
+    /// The data that a signature over the bytes signs, in the plan namespace.
+    fn signed_data(bytes: &[u8]) -> Vec<u8> {
         let mut data = b"SSHSIG".to_vec();
         put_string(&mut data, NAMESPACE.as_bytes());
         put_string(&mut data, b"");
         put_string(&mut data, HASH.as_bytes());
         put_string(&mut data, &Sha512::digest(bytes));
+        data
+    }
+
+    /// The armored `SSHSIG` signature of the seed's key over the bytes, in the plan namespace.
+    pub fn sign(bytes: &[u8], seed: u8) -> String {
         let mut signature = Vec::new();
         put_string(&mut signature, SSH_ED25519.as_bytes());
-        put_string(&mut signature, &key(seed).sign(&data).to_bytes());
+        put_string(
+            &mut signature,
+            &key(seed).sign(&signed_data(bytes)).to_bytes(),
+        );
+        armor(&public(seed), &signature)
+    }
+
+    /// The armored signature of the emulated hardware key of the seed, with these flags: `0x01`
+    /// says that the key was touched.
+    pub fn sign_hardware(bytes: &[u8], seed: u8, flags: u8) -> String {
+        let counter = 1u32.to_be_bytes();
+        let mut message = Sha256::digest(APPLICATION).to_vec();
+        message.push(flags);
+        message.extend_from_slice(&counter);
+        message.extend_from_slice(&Sha256::digest(signed_data(bytes)));
+        let mut signature = Vec::new();
+        put_string(&mut signature, SK_SSH_ED25519.as_bytes());
+        put_string(&mut signature, &key(seed).sign(&message).to_bytes());
+        signature.push(flags);
+        signature.extend_from_slice(&counter);
+        armor(&hardware(seed), &signature)
+    }
+
+    /// The armor of an `SSHSIG` blob with the public key and the signature blob.
+    fn armor(public: &PublicKey, signature: &[u8]) -> String {
         let mut blob = b"SSHSIG".to_vec();
         blob.extend_from_slice(&1u32.to_be_bytes());
-        put_string(&mut blob, &public(seed).to_blob());
+        put_string(&mut blob, &public.to_blob());
         put_string(&mut blob, NAMESPACE.as_bytes());
         put_string(&mut blob, b"");
         put_string(&mut blob, HASH.as_bytes());
-        put_string(&mut blob, &signature);
+        put_string(&mut blob, signature);
         let b64 = base64(&blob);
         let lines: Vec<&str> = b64
             .as_bytes()
@@ -728,6 +773,41 @@ mod tests {
         ]
         .concat();
         assert_eq!(reason(&empty_armor, &c, &env), "signature_invalid");
+    }
+
+    #[test]
+    fn a_target_with_hardware_keys_only() {
+        const TOUCHED: u8 = 0x01;
+        const HARDWARE: u8 = APPROVER + 1;
+        let c = call(Some(300));
+        let b = block(Some(300));
+        let bytes = b.to_bytes().unwrap();
+        let by_hardware = |flags: u8| {
+            let signature = testing::sign_hardware(&bytes, HARDWARE, flags);
+            [bytes.as_slice(), signature.as_bytes()].concat()
+        };
+        let list = format!(
+            "hardware-keys-only\nfido {}\n",
+            testing::hardware_line(HARDWARE)
+        );
+        let mut env = Env::new();
+        env.approvers = Ok(list.clone().into_bytes());
+        let signed = check(&by_hardware(TOUCHED), &c, &env).unwrap().unwrap();
+        assert_eq!(signed.key_id.as_str(), "fido");
+        // Without the touch flag, and with the flag of user verification alone.
+        assert_eq!(reason(&by_hardware(0x00), &c, &env), "signature_invalid");
+        assert_eq!(reason(&by_hardware(0x04), &c, &env), "signature_invalid");
+        // A file key's signature, made here and not by `seawall`.
+        let by_file = input(&b, APPROVER);
+        assert_eq!(reason(&by_file, &c, &env), "key_unknown");
+        // Somebody listed the file key: every plan is refused, the hardware key's too.
+        env.approvers =
+            Ok(format!("{list}alice {}\n", testing::public_line(APPROVER)).into_bytes());
+        assert_eq!(reason(&by_file, &c, &env), "approvers_file_invalid");
+        assert_eq!(
+            reason(&by_hardware(TOUCHED), &c, &env),
+            "approvers_file_invalid"
+        );
     }
 
     #[test]

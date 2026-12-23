@@ -203,7 +203,7 @@ fn a_file_gives_its_values_back() {
     );
 
     let line = format!("alice {}", fixture("approver.pub"));
-    let enrolled = approvers::parse(line.as_bytes()).unwrap();
+    let enrolled = approvers::parse(line.as_bytes()).unwrap().keys;
     let state = section.state.as_deref().unwrap();
     let signature = section.signature.as_deref().unwrap();
     let id = verify(state.as_bytes(), signature, &enrolled).unwrap();

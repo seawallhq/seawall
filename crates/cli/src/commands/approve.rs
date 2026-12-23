@@ -13,11 +13,17 @@
 //! sends the plans one at a time, in the order given, and stops at the first one that does not
 //! end `applied`.
 //!
+//! When it signs itself, `fix approve` needs a person: standard input is a terminal
+//! (`terminal_required`), and the key is locked with a passphrase that is typed there, or is a
+//! hardware key (`key_not_locked`). `ssh-keygen` gets no ssh-agent and no askpass program, which
+//! could sign with no person. These are rules of the command, against an accident. They do not
+//! stop software that runs as the approver, and the gateway cannot see how a key was used.
+//!
 //! Exit codes: 0 when every plan ended `applied`, or when `fix export` wrote every file. 1
 //! otherwise.
 
 use std::fs::{self, DirBuilder};
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -238,23 +244,62 @@ fn show_all(
     Ok(shown)
 }
 
-/// Loads the key file and decrypts it, with one passphrase prompt when it is encrypted. An error
-/// is the text for `key_invalid`.
-fn load_key(path: &Path) -> Result<PrivateKey, String> {
-    let bytes = key::read_small(path, MAX_KEY_FILE)?;
-    let key = PrivateKey::from_openssh(&bytes)
-        .map_err(|e| format!("{} is not an OpenSSH private key: {e}", path.display()))?;
-    if key.algorithm() != Algorithm::Ed25519 {
-        return Err(format!(
-            "{} is a {} key: sign with --signer ssh-keygen for a hardware key",
-            path.display(),
-            key.algorithm()
-        ));
+/// Judges the bytes of the key file, before any prompt. It takes an Ed25519 key that is locked
+/// with a passphrase, and with `hardware` (`--signer ssh-keygen`) also a hardware key, whose lock
+/// is the touch: the gateway and the helper refuse a signature without the touch flag. An error is
+/// the error of the command and its text.
+fn judge_key(
+    path: &Path,
+    bytes: &[u8],
+    hardware: bool,
+) -> Result<PrivateKey, (&'static str, String)> {
+    let key = PrivateKey::from_openssh(bytes).map_err(|e| {
+        (
+            "key_invalid",
+            format!("{} is not an OpenSSH private key: {e}", path.display()),
+        )
+    })?;
+    match key.algorithm() {
+        Algorithm::SkEd25519 if hardware => Ok(key),
+        Algorithm::Ed25519 if key.is_encrypted() => Ok(key),
+        Algorithm::Ed25519 => Err((
+            "key_not_locked",
+            format!(
+                "{0} has no passphrase, so any program that can read it can sign: set one with \
+                 ssh-keygen -p -f {0}, or use a hardware key",
+                path.display()
+            ),
+        )),
+        Algorithm::SkEd25519 => Err((
+            "key_invalid",
+            format!(
+                "{} is a hardware key: sign with --signer ssh-keygen",
+                path.display()
+            ),
+        )),
+        other => Err((
+            "key_invalid",
+            format!(
+                "{} is a {other} key: an approver key is ssh-ed25519 or \
+                 sk-ssh-ed25519@openssh.com",
+                path.display()
+            ),
+        )),
     }
-    if !key.is_encrypted() {
-        return Ok(key);
-    }
-    let passphrase = key::read_passphrase(&format!("Passphrase for {}: ", path.display()))?;
+}
+
+/// Reads and judges the key file. An error is the outcome of the command.
+fn read_key(path: &Path, hardware: bool) -> Result<PrivateKey, Outcome> {
+    let bytes = key::read_small(path, MAX_KEY_FILE)
+        .map_err(|detail| Outcome::failure("key_invalid", detail, None))?;
+    judge_key(path, &bytes, hardware)
+        .map_err(|(error, detail)| Outcome::failure(error, detail, None))
+}
+
+/// Opens a locked key with one passphrase prompt on the terminal. An error is the text for
+/// `key_invalid`.
+fn unlock(path: &Path, key: &PrivateKey) -> Result<PrivateKey, String> {
+    let passphrase = key::prompt_passphrase(&format!("Passphrase for {}: ", path.display()))?;
     key.decrypt(passphrase.as_bytes())
         .map_err(|_| format!("the passphrase does not open {}", path.display()))
 }
@@ -293,7 +338,9 @@ impl Drop for Scratch {
 
 /// Signs the block with `/usr/bin/ssh-keygen -Y sign -n seawall-plan -f <key> <file>` on a
 /// file in a private temporary folder. `ssh-keygen` asks for the passphrase or the touch of a
-/// hardware key itself. An error is the text for `signing_failed`.
+/// hardware key itself, on the terminal only: with no `SSH_AUTH_SOCK` it finds no ssh-agent, and
+/// with `SSH_ASKPASS_REQUIRE=never` it starts no askpass program. An error is the text for
+/// `signing_failed`.
 fn sign_with_ssh_keygen(key: &Path, id: &str, block: &[u8]) -> Result<String, String> {
     let scratch = Scratch::new().map_err(|e| format!("cannot create a temporary folder: {e}"))?;
     let file = scratch.0.join(format!("{id}.plan"));
@@ -302,6 +349,9 @@ fn sign_with_ssh_keygen(key: &Path, id: &str, block: &[u8]) -> Result<String, St
         .args(["-Y", "sign", "-n", NAMESPACE, "-f"])
         .arg(key)
         .arg(&file)
+        .env_remove("SSH_AUTH_SOCK")
+        .env_remove("SSH_ASKPASS")
+        .env("SSH_ASKPASS_REQUIRE", "never")
         .stdout(Stdio::null())
         .status()
         .map_err(|e| format!("cannot run {SSH_KEYGEN}: {e}"))?;
@@ -324,7 +374,9 @@ fn read_signature(path: &Path) -> Result<String, String> {
 fn signatures(source: &Source, shown: &[Shown]) -> Result<Vec<String>, Outcome> {
     match source {
         Source::Key(path) => {
-            let key = load_key(path).map_err(|d| Outcome::failure("key_invalid", d, None))?;
+            let locked = read_key(path, false)?;
+            let key =
+                unlock(path, &locked).map_err(|d| Outcome::failure("key_invalid", d, None))?;
             shown
                 .iter()
                 .map(|plan| {
@@ -333,13 +385,16 @@ fn signatures(source: &Source, shown: &[Shown]) -> Result<Vec<String>, Outcome> 
                 })
                 .collect()
         }
-        Source::SshKeygen(path) => shown
-            .iter()
-            .map(|plan| {
-                sign_with_ssh_keygen(path, &plan.block.plan_id, plan.text.as_bytes())
-                    .map_err(|d| Outcome::failure("signing_failed", d, None))
-            })
-            .collect(),
+        Source::SshKeygen(path) => {
+            read_key(path, true)?;
+            shown
+                .iter()
+                .map(|plan| {
+                    sign_with_ssh_keygen(path, &plan.block.plan_id, plan.text.as_bytes())
+                        .map_err(|d| Outcome::failure("signing_failed", d, None))
+                })
+                .collect()
+        }
         Source::Folder(folder) => shown
             .iter()
             .map(|plan| {
@@ -351,7 +406,20 @@ fn signatures(source: &Source, shown: &[Shown]) -> Result<Vec<String>, Outcome> 
 }
 
 /// `fix approve [--key <file>] [--signer ssh-keygen] [--signatures <folder>] <plan>...`.
+///
+/// It signs only when standard input is a terminal, and checks that before it asks the gateway.
+/// `--signatures` needs no terminal: the person signed on another machine.
 pub(crate) fn approve(socket: &Path, plans: &[String], source: &Source, as_json: bool) -> Outcome {
+    if !matches!(source, Source::Folder(_)) && !io::stdin().is_terminal() {
+        return Outcome::failure(
+            "terminal_required",
+            "standard input is not a terminal: a person runs this command and types the \
+             passphrase or touches the hardware key. To sign on another machine, use fix export \
+             and --signatures"
+                .into(),
+            None,
+        );
+    }
     let shown = match show_all(socket, plans, "fix approve", as_json) {
         Ok(shown) => shown,
         Err(outcome) => return outcome,
@@ -554,6 +622,36 @@ mod tests {
             panic!("accepted a refusal");
         };
         assert_eq!(outcome.json["error"], "unknown_plan");
+    }
+
+    /// The judge of the key file, for each signer: `ssh_key` first, then `ssh-keygen`.
+    fn judged(text: &str) -> [Result<(), &'static str>; 2] {
+        [false, true].map(|hardware| {
+            judge_key(Path::new("k"), text.as_bytes(), hardware)
+                .map(|_| ())
+                .map_err(|(error, _)| error)
+        })
+    }
+
+    #[test]
+    fn a_key_file_is_locked_or_a_hardware_key() {
+        use ssh_key::private::{Ed25519Keypair, KeypairData, SkEd25519};
+        let text = |key: &PrivateKey| key.to_openssh(LineEnding::LF).unwrap().to_string();
+        let pair = Ed25519Keypair::from_seed(&[7; 32]);
+        let public = ssh_key::public::SkEd25519::new(pair.public, "ssh:");
+        let open = PrivateKey::from(pair);
+        assert_eq!(judged(&text(&open)), [Err("key_not_locked"); 2]);
+        let locked = open.encrypt(&mut rand::rng(), b"test pass").unwrap();
+        assert_eq!(judged(&text(&locked)), [Ok(()); 2]);
+        // A hardware key file has no passphrase here: its handle is of no use without the device.
+        let hardware = SkEd25519::new(public, 0x01, vec![9; 64]).unwrap();
+        let hardware = PrivateKey::new(KeypairData::SkEd25519(hardware), "fido").unwrap();
+        assert!(!hardware.is_encrypted());
+        assert_eq!(judged(&text(&hardware)), [Err("key_invalid"), Ok(())]);
+        let public_line = open.public_key().to_openssh().unwrap();
+        for other in [public_line.as_str(), "", "not a key\n"] {
+            assert_eq!(judged(other), [Err("key_invalid"); 2], "{other:?}");
+        }
     }
 
     #[test]

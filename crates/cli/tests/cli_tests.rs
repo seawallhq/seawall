@@ -7,8 +7,9 @@ use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
@@ -2607,7 +2608,7 @@ fn m2_commands_with_no_gateway() {
     let socket = socket.to_str().unwrap();
     for words in [
         &["fix", "plan", "web-1", "ssh-password-login"][..],
-        &["fix", "approve", PLAN_ID],
+        &["fix", "approve", PLAN_ID, "--signatures", "sigs"],
         &["fix", "reverse", PLAN_ID],
         &["stop"],
         &["resume"],
@@ -2814,7 +2815,7 @@ fn assert_signed(block: &str, signature: &Value, seed: u8) {
         signature.ends_with("-----END SSH SIGNATURE-----\n"),
         "{signature}"
     );
-    let id = protocol::sshsig::verify(block.as_bytes(), signature, &approvers).unwrap();
+    let id = protocol::sshsig::verify(block.as_bytes(), signature, &approvers.keys).unwrap();
     assert_eq!(id.as_str(), "test-approver");
 }
 
@@ -2844,7 +2845,70 @@ fn run_with_input(command: &mut Command, input: &str) -> Output {
     out
 }
 
-/// A test folder with a socket path and the unencrypted test key `key`.
+/// The passphrase of the locked test key.
+const PASSPHRASE: &str = "test pass";
+
+/// What is on standard input of a command that has a terminal.
+enum Stdin<'a> {
+    /// The controlling terminal.
+    Terminal,
+    /// A pipe with this text, while the command has a controlling terminal.
+    Pipe(&'a str),
+    /// A terminal that is not the controlling terminal.
+    Foreign,
+}
+
+/// Standard input, the steps and the environment of a run under a pseudo-terminal. Each step is a
+/// text to wait for on the terminal and the text that is then typed.
+type Terminal<'a> = (
+    &'a Stdin<'a>,
+    &'a [(&'a str, &'a str)],
+    &'a [(&'a str, &'a str)],
+);
+
+/// Runs the command under a pseudo-terminal with `support/terminal.py`. Returns the output, and
+/// what the command wrote to the terminal.
+fn on_terminal(args: &[&str], (stdin, steps, env): Terminal<'_>) -> (Output, String) {
+    let (stdin, input) = match stdin {
+        Stdin::Terminal => ("terminal", ""),
+        Stdin::Pipe(text) => ("pipe", *text),
+        Stdin::Foreign => ("foreign", ""),
+    };
+    let mut command = vec![BIN];
+    command.extend_from_slice(args);
+    let spec = json!({"command": command, "stdin": stdin, "input": input, "steps": steps});
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/terminal.py");
+    let ran = Command::new("python3")
+        .arg(script)
+        .arg(spec.to_string())
+        // The agent and the askpass program of the person who runs the tests.
+        .env_remove("SSH_AUTH_SOCK")
+        .env_remove("SSH_ASKPASS")
+        .env_remove("SSH_ASKPASS_REQUIRE")
+        .envs(env.iter().copied())
+        .stdin(Stdio::null())
+        .output()
+        .expect("python3");
+    assert!(ran.status.success(), "terminal.py: {}", stderr(&ran));
+    let result: Value = serde_json::from_slice(&ran.stdout).unwrap();
+    let text = |name: &str| result[name].as_str().unwrap().to_string();
+    let code = i32::try_from(result["code"].as_i64().unwrap()).unwrap();
+    // The raw wait status: the signal, or the exit code in the second byte.
+    let status = ExitStatus::from_raw(if code < 0 { -code } else { code << 8 });
+    let out = Output {
+        status,
+        stdout: text("stdout").into_bytes(),
+        stderr: text("stderr").into_bytes(),
+    };
+    (out, text("terminal"))
+}
+
+/// A second plan of the tests.
+const SECOND_PLAN: &str = "p1111111111111111";
+
+/// A test folder with a socket path, the unencrypted test key `key`, the same key as `locked` with
+/// [`PASSPHRASE`], and the folder `sigs` with its signatures of the two plans, as they come from
+/// another machine.
 struct Approve {
     dir: TempDir,
 }
@@ -2852,12 +2916,28 @@ struct Approve {
 impl Approve {
     fn new() -> Approve {
         let dir = TempDir::new();
-        write_key(&dir.path("key"), &approver_key(7));
+        let key = approver_key(7);
+        write_key(&dir.path("key"), &key);
+        let locked = key
+            .encrypt(&mut rand::rng(), PASSPHRASE.as_bytes())
+            .unwrap();
+        write_key(&dir.path("locked"), &locked);
+        let sigs = dir.path("sigs");
+        fs::create_dir(&sigs).unwrap();
+        for plan in [PLAN_ID, SECOND_PLAN] {
+            let signature = key
+                .sign("seawall-plan", HashAlg::Sha512, ssh_block(plan).as_bytes())
+                .unwrap()
+                .to_pem(LineEnding::LF)
+                .unwrap();
+            fs::write(sigs.join(format!("{plan}.plan.sig")), signature).unwrap();
+        }
         Approve { dir }
     }
 
-    fn key(&self) -> String {
-        self.dir.path("key").display().to_string()
+    /// The path of a file of the folder, as an argument.
+    fn arg(&self, name: &str) -> String {
+        self.dir.path(name).display().to_string()
     }
 
     /// Runs `seawall <words> --socket <fake gateway> <extra>` with `input` on standard input,
@@ -2879,11 +2959,33 @@ impl Approve {
         (out, gateway.requests())
     }
 
-    /// `fix approve PLAN_ID --key <test key>` with the plan shown and this `fix_approve`
-    /// response.
+    /// `seawall fix approve <plans> --key <key> <extra>` under a pseudo-terminal, against a fake
+    /// gateway with these responses: the output, the terminal's text and the requests.
+    fn sign(
+        &self,
+        plans: &[&str],
+        key: &str,
+        extra: &[&str],
+        responses: Vec<String>,
+        terminal: Terminal<'_>,
+    ) -> (Output, String, Vec<Value>) {
+        let socket = self.arg("gw.sock");
+        let _ = fs::remove_file(&socket);
+        let gateway = Gateway::start(Path::new(&socket), responses);
+        let key = self.arg(key);
+        let mut args = vec!["fix", "approve"];
+        args.extend_from_slice(plans);
+        args.extend_from_slice(&["--socket", &socket, "--key", &key]);
+        args.extend_from_slice(extra);
+        let (out, text) = on_terminal(&args, terminal);
+        (out, text, gateway.requests())
+    }
+
+    /// `fix approve PLAN_ID --signatures <sigs>` with the plan shown and this `fix_approve`
+    /// response. Standard input is a pipe.
     fn approve(&self, response: String, extra: &[&str]) -> (Output, Vec<Value>) {
-        let key = self.key();
-        let mut args = vec!["--key", key.as_str()];
+        let sigs = self.arg("sigs");
+        let mut args = vec!["--signatures", sigs.as_str()];
         args.extend_from_slice(extra);
         self.run(
             &["fix", "approve", PLAN_ID],
@@ -3028,11 +3130,11 @@ fn fix_approve_record_failed_with_the_plan_state() {
 #[test]
 fn fix_approve_of_an_unknown_plan_signs_nothing() {
     let t = Approve::new();
-    let key = t.key();
+    let sigs = t.arg("sigs");
     let (out, requests) = t.run(
         &["fix", "approve", PLAN_ID],
         vec![r#"{"ok":false,"error":"unknown_plan"}"#.into()],
-        &["--key", &key],
+        &["--signatures", &sigs],
         "",
     );
     assert_eq!(requests, [json!({"op": "plan_show", "plan_id": PLAN_ID})]);
@@ -3044,7 +3146,7 @@ fn fix_approve_of_an_unknown_plan_signs_nothing() {
 #[test]
 fn fix_approve_refuses_a_block_that_does_not_match() {
     let t = Approve::new();
-    let key = t.key();
+    let sigs = t.arg("sigs");
     let block = ssh_block(PLAN_ID);
     let mut wrong_sha: Value = serde_json::from_str(&show_response(&block)).unwrap();
     wrong_sha["block_sha256"] = json!(hex_sha256(b"another block"));
@@ -3053,7 +3155,7 @@ fn fix_approve_refuses_a_block_that_does_not_match() {
         let (out, requests) = t.run(
             &["fix", "approve", PLAN_ID],
             vec![response],
-            &["--key", &key, "--json"],
+            &["--signatures", &sigs, "--json"],
             "",
         );
         assert_eq!(requests.len(), 1, "{requests:?}");
@@ -3063,41 +3165,43 @@ fn fix_approve_refuses_a_block_that_does_not_match() {
     }
 }
 
+/// A key that `key create` made signs two plans after one typed passphrase.
 #[test]
-fn fix_approve_with_an_encrypted_key_asks_once_for_several_plans() {
+fn fix_approve_with_a_locked_key_asks_once_for_several_plans() {
     let t = Approve::new();
-    let key = t.dir.path("enc").display().to_string();
+    let key = t.arg("enc");
     let out = run_with_input(
         Command::new(BIN).args(["key", "create", "--id", "test-approver", "--key", &key]),
         "test pass\ntest pass\n",
     );
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    let second = "p1111111111111111";
     let applied = |plan: &str| {
         json!({"ok": true, "plan_id": plan, "target": "web-1", "state": "applied", "health": [], "fingerprint": FP2})
             .to_string()
     };
-    let (out, requests) = t.run(
-        &["fix", "approve", PLAN_ID, second],
+    let (out, terminal, requests) = t.sign(
+        &[PLAN_ID, SECOND_PLAN],
+        "enc",
+        &["--json"],
         vec![
             show_response(&ssh_block(PLAN_ID)),
-            show_response(&ssh_block(second)),
+            show_response(&ssh_block(SECOND_PLAN)),
             applied(PLAN_ID),
-            applied(second),
+            applied(SECOND_PLAN),
         ],
-        &["--key", &key, "--json"],
-        "test pass\n",
+        (&Stdin::Terminal, &[("Passphrase for ", "test pass\n")], &[]),
     );
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(terminal.matches("Passphrase for ").count(), 1, "{terminal}");
     let ops: Vec<&str> = requests.iter().map(|r| r["op"].as_str().unwrap()).collect();
     assert_eq!(
         ops,
         ["plan_show", "plan_show", "fix_approve", "fix_approve"]
     );
-    assert_eq!(requests[3]["plan_id"], second);
+    assert_eq!(requests[3]["plan_id"], SECOND_PLAN);
     let public = fs::read_to_string(format!("{key}.pub")).unwrap();
     let parsed = ssh_key::PublicKey::from_openssh(public.trim_end()).unwrap();
-    for (n, plan) in [(2, PLAN_ID), (3, second)] {
+    for (n, plan) in [(2, PLAN_ID), (3, SECOND_PLAN)] {
         let sig = ssh_key::SshSig::from_pem(requests[n]["signature"].as_str().unwrap()).unwrap();
         parsed
             .verify("seawall-plan", ssh_block(plan).as_bytes(), &sig)
@@ -3108,28 +3212,151 @@ fn fix_approve_with_an_encrypted_key_asks_once_for_several_plans() {
     assert_eq!(json["plans"].as_array().unwrap().len(), 2);
     assert_eq!(json["not_sent"], json!([]));
     assert_eq!(json["fingerprint"], FP2);
+}
 
-    // A wrong passphrase sends nothing after plan_show.
-    let (out, requests) = t.run(
-        &["fix", "approve", PLAN_ID],
-        vec![show_response(&ssh_block(PLAN_ID))],
-        &["--key", &key],
-        "wrong\n",
+/// The plan shown, and no answer for a `fix_approve`: the fake gateway fails on one.
+fn shown_only() -> Vec<String> {
+    vec![show_response(&ssh_block(PLAN_ID))]
+}
+
+/// Checks that the command ended with exit code 1 and this error, after `plan_show` alone.
+fn assert_nothing_sent(out: &Output, requests: &[Value], error: &str) {
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(out));
+    assert_eq!(requests, [json!({"op": "plan_show", "plan_id": PLAN_ID})]);
+    let text = stderr(out);
+    assert!(text.starts_with(&format!("seawall: {error}: ")), "{text}");
+}
+
+const SSH_KEYGEN: &str = "/usr/bin/ssh-keygen";
+
+/// The signers of `fix approve` that this machine has, as arguments.
+fn signers() -> Vec<&'static [&'static str]> {
+    if Path::new(SSH_KEYGEN).exists() {
+        return vec![&[], &["--signer", "ssh-keygen"]];
+    }
+    eprintln!("skipped: {SSH_KEYGEN} is not on this machine");
+    vec![&[]]
+}
+
+/// The right passphrase on a pipe, with and without a controlling terminal: the command stops
+/// before it asks the gateway for anything.
+#[test]
+fn fix_approve_refuses_a_passphrase_from_a_pipe() {
+    let t = Approve::new();
+    let key = t.arg("locked");
+    let input = format!("{PASSPHRASE}\n");
+    for signer in signers() {
+        let mut args = vec!["--key", key.as_str()];
+        args.extend_from_slice(signer);
+        let (out, requests) = t.run(&["fix", "approve", PLAN_ID], vec![], &args, &input);
+        let (with_terminal, terminal, more) = t.sign(
+            &[PLAN_ID],
+            "locked",
+            signer,
+            vec![],
+            (&Stdin::Pipe(&input), &[], &[]),
+        );
+        assert_eq!(terminal, "", "a prompt");
+        for (out, requests) in [(out, requests), (with_terminal, more)] {
+            assert_eq!(out.status.code(), Some(1));
+            assert_eq!(requests, Vec::<Value>::new());
+            let text = stderr(&out);
+            assert!(text.starts_with("seawall: terminal_required: "), "{text}");
+            assert_eq!(stdout(&out), "fingerprint: unknown\n");
+        }
+        args.push("--json");
+        let (out, _) = t.run(&["fix", "approve", PLAN_ID], vec![], &args, &input);
+        assert_eq!(json_of(&out)["error"], "terminal_required");
+    }
+}
+
+#[test]
+fn fix_approve_refuses_a_key_without_a_passphrase() {
+    let t = Approve::new();
+    for signer in signers() {
+        let (out, terminal, requests) = t.sign(
+            &[PLAN_ID],
+            "key",
+            signer,
+            shown_only(),
+            (&Stdin::Terminal, &[], &[]),
+        );
+        assert_nothing_sent(&out, &requests, "key_not_locked");
+        assert_eq!(terminal, "", "a prompt");
+        let text = stderr(&out);
+        assert!(
+            text.contains(&format!("ssh-keygen -p -f {}", t.arg("key"))),
+            "{text}"
+        );
+        assert!(text.contains("hardware key"), "{text}");
+    }
+}
+
+#[test]
+fn fix_approve_with_a_wrong_passphrase_sends_nothing() {
+    let t = Approve::new();
+    let (out, _, requests) = t.sign(
+        &[PLAN_ID],
+        "locked",
+        &[],
+        shown_only(),
+        (&Stdin::Terminal, &[("Passphrase for ", "wrong\n")], &[]),
     );
-    assert_eq!(requests.len(), 1, "{}", stderr(&out));
-    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
-    assert!(
-        stderr(&out).starts_with("seawall: key_invalid: "),
-        "{}",
-        stderr(&out)
+    assert_nothing_sent(&out, &requests, "key_invalid");
+}
+
+/// Ctrl-C at the prompt, which the terminal turns into signal 2.
+#[test]
+fn fix_approve_interrupted_at_the_prompt_sends_nothing() {
+    let t = Approve::new();
+    let (out, _, requests) = t.sign(
+        &[PLAN_ID],
+        "locked",
+        &[],
+        shown_only(),
+        (&Stdin::Terminal, &[("Passphrase for ", "\u{3}")], &[]),
     );
+    assert_eq!(out.status.signal(), Some(2), "{}", stderr(&out));
+    assert_eq!(requests.len(), 1, "{requests:?}");
+}
+
+/// Standard input is a terminal, but the command has no controlling terminal, so `/dev/tty` does
+/// not open and nobody can type.
+#[test]
+fn fix_approve_without_a_controlling_terminal_sends_nothing() {
+    let t = Approve::new();
+    let (out, terminal, requests) = t.sign(
+        &[PLAN_ID],
+        "locked",
+        &[],
+        shown_only(),
+        (&Stdin::Foreign, &[], &[]),
+    );
+    assert_nothing_sent(&out, &requests, "key_invalid");
+    assert_eq!(terminal, "", "a prompt");
+}
+
+/// A `.pub` file names a key that an ssh-agent holds, and is no private key.
+#[test]
+fn fix_approve_refuses_a_public_key_file() {
+    let t = Approve::new();
+    for signer in signers() {
+        let (out, _, requests) = t.sign(
+            &[PLAN_ID],
+            "locked.pub",
+            signer,
+            shown_only(),
+            (&Stdin::Terminal, &[], &[]),
+        );
+        assert_nothing_sent(&out, &requests, "key_invalid");
+    }
 }
 
 #[test]
 fn fix_approve_stops_at_the_first_plan_that_is_not_applied() {
     let t = Approve::new();
-    let key = t.key();
-    let second = "p1111111111111111";
+    let sigs = t.arg("sigs");
+    let second = SECOND_PLAN;
     let (out, requests) = t.run(
         &["fix", "approve", PLAN_ID, second],
         vec![
@@ -3137,7 +3364,7 @@ fn fix_approve_stops_at_the_first_plan_that_is_not_applied() {
             show_response(&ssh_block(second)),
             run_response("reversed", json!([])),
         ],
-        &["--key", &key],
+        &["--signatures", &sigs],
         "",
     );
     assert_eq!(requests.len(), 3);
@@ -3157,7 +3384,7 @@ fn fix_approve_stops_at_the_first_plan_that_is_not_applied() {
 #[test]
 fn fix_approve_with_signatures_from_a_folder() {
     let t = Approve::new();
-    let folder = t.dir.path("sigs");
+    let folder = t.dir.path("other-sigs");
     fs::create_dir(&folder).unwrap();
     let block = ssh_block(PLAN_ID);
     let signature = approver_key(7)
@@ -3191,25 +3418,117 @@ fn fix_approve_with_signatures_from_a_folder() {
     assert_approval_requests(&requests);
 }
 
+const SSH_KEYGEN_PROMPT: &str = "Enter passphrase for ";
+
 #[test]
 fn fix_approve_with_ssh_keygen() {
-    if !Path::new("/usr/bin/ssh-keygen").exists() {
-        eprintln!("skipped: /usr/bin/ssh-keygen is not on this machine");
+    if signers().len() == 1 {
         return;
     }
     let t = Approve::new();
-    let key = t.key();
-    let (out, requests) = t.run(
-        &["fix", "approve", PLAN_ID],
+    let (out, _, requests) = t.sign(
+        &[PLAN_ID],
+        "locked",
+        &["--signer", "ssh-keygen"],
         vec![
             show_response(&ssh_block(PLAN_ID)),
             run_response("applied", json!([])),
         ],
-        &["--key", &key, "--signer", "ssh-keygen"],
-        "",
+        (&Stdin::Terminal, &[(SSH_KEYGEN_PROMPT, "test pass\n")], &[]),
     );
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_approval_requests(&requests);
+}
+
+/// An ssh-agent of the test with one key, stopped on drop. It runs in the foreground, and drops
+/// the key after 60 seconds, in case that the test process is killed.
+struct SshAgent {
+    child: Child,
+    socket: String,
+}
+
+impl SshAgent {
+    fn start(socket: String, key: &str) -> SshAgent {
+        let child = Command::new("ssh-agent")
+            .args(["-D", "-a", &socket, "-t", "60"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("ssh-agent");
+        let agent = SshAgent { child, socket };
+        for _ in 0..500 {
+            if Path::new(&agent.socket).exists() {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let added = Command::new("ssh-add")
+            .arg(key)
+            .env("SSH_AUTH_SOCK", &agent.socket)
+            .stdin(Stdio::null())
+            .output()
+            .expect("ssh-add");
+        assert!(added.status.success(), "{}", stderr(&added));
+        agent
+    }
+}
+
+impl Drop for SshAgent {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// `ssh-keygen` finds neither an ssh-agent that holds the key nor an askpass program that knows
+/// the passphrase. The control shows that `ssh-keygen` alone signs through each of them.
+#[test]
+fn fix_approve_with_ssh_keygen_uses_no_agent_and_no_askpass() {
+    if signers().len() == 1 {
+        return;
+    }
+    let t = Approve::new();
+    let agent = SshAgent::start(t.arg("agent.sock"), &t.arg("key"));
+    let askpass = t.dir.path("askpass");
+    script::write_script(&askpass, &format!("#!/bin/sh\necho '{PASSPHRASE}'\n"));
+    let askpass = askpass.display().to_string();
+    let doors: [&[(&str, &str)]; 2] = [
+        &[("SSH_AUTH_SOCK", &agent.socket)],
+        &[
+            ("SSH_ASKPASS", &askpass),
+            ("SSH_ASKPASS_REQUIRE", "force"),
+            ("DISPLAY", ":0"),
+        ],
+    ];
+    for (n, door) in doors.into_iter().enumerate() {
+        let control = t.dir.path(&format!("control-{n}"));
+        fs::write(&control, "a block\n").unwrap();
+        let out = Command::new(SSH_KEYGEN)
+            .args(["-Y", "sign", "-n", "seawall-plan", "-f", &t.arg("locked")])
+            .arg(&control)
+            .env_remove("SSH_AUTH_SOCK")
+            .env_remove("SSH_ASKPASS")
+            .envs(door.iter().copied())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{door:?}: {}", stderr(&out));
+
+        let (out, _, requests) = t.sign(
+            &[PLAN_ID],
+            "locked",
+            &["--signer", "ssh-keygen"],
+            shown_only(),
+            (&Stdin::Terminal, &[(SSH_KEYGEN_PROMPT, "wrong\n")], door),
+        );
+        assert_eq!(out.status.code(), Some(1), "{door:?}: {}", stderr(&out));
+        assert_eq!(requests.len(), 1, "{door:?}");
+        assert!(
+            stderr(&out).contains("seawall: signing_failed: "),
+            "{door:?}: {}",
+            stderr(&out)
+        );
+    }
 }
 
 #[test]

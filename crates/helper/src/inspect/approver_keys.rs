@@ -11,7 +11,7 @@ pub(super) fn approver_keys(host: &dyn Host) -> String {
         .approvers_file()
         .and_then(|bytes| approvers::parse(&bytes))
     {
-        Ok(list) => approvers::approver_keys_value(&list),
+        Ok(file) => approvers::approver_keys_value(&file),
         Err(e) => format!("invalid {}", e.reason()),
     }
 }
@@ -50,7 +50,17 @@ mod tests {
                 fingerprint("second")
             )
         );
-        for text in ["", "# no key yet\n"] {
+        let fido = testing::hardware_line(3);
+        assert_eq!(
+            approvers(Ok(&format!("fido {fido}\nhardware-keys-only\n")))
+                .read(Fact::ApproverKeys, None)
+                .unwrap(),
+            format!(
+                "hardware-keys-only\nfido {}",
+                testing::hardware(3).fingerprint()
+            )
+        );
+        for text in ["", "# no key yet\n", "hardware-keys-only\n"] {
             assert_eq!(
                 approvers(Ok(text)).read(Fact::ApproverKeys, None).unwrap(),
                 "none",
@@ -74,6 +84,7 @@ mod tests {
             (Ok(many), "too_many"),
             (Ok(format!("alice {alice}alice {alice}")), "duplicate_id"),
             (Ok(format!("alice {alice}bob {alice}")), "duplicate_key"),
+            (Ok(format!("hardware-keys-only\nalice {alice}")), "file_key"),
             (Ok("#".repeat(70 * 1024)), "too_big"),
             (Err(ApproversError::Missing), "missing"),
             (Err(ApproversError::NotRegular), "not_regular"),

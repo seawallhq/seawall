@@ -954,6 +954,20 @@ fn scope_check_reports_a_missing_key() {
 }
 
 #[test]
+fn scope_check_of_a_target_with_hardware_keys_only() {
+    // The tool enrolls the test approver's file key, which this target refuses.
+    let other = signing::fingerprint(APPROVER + 1);
+    let (gw, server) = keys_gateway(Reply::value(&format!("hardware-keys-only\nfido {other}")));
+    assert_eq!(scope_keys(&gw), keys_report(&[], &[]));
+    // A key with the id `hardware-keys-only` is not the choice.
+    server.set_reply(
+        "inspect approver_keys",
+        Reply::value(&format!("hardware-keys-only {other}")),
+    );
+    assert_eq!(scope_keys(&gw), keys_report(&["test-approver"], &[]));
+}
+
+#[test]
 fn scope_check_reports_a_revoked_key_still_enrolled() {
     let fingerprint = signing::fingerprint(APPROVER);
     let (gw, _server) = keys_gateway(Reply::value(&test_approver_keys()));
@@ -974,6 +988,9 @@ fn scope_check_reports_an_invalid_approvers_file_on_the_target() {
 #[test]
 fn scope_check_with_an_invalid_approvers_file_on_the_tool() {
     let (gw, server) = keys_gateway(Reply::value(&test_approver_keys()));
+    // The choice is one of each target, so the tool's file does not take its line.
+    fs::write(gw.dir.path("approvers"), "hardware-keys-only\n").unwrap();
+    assert_eq!(scope_keys(&gw)["error"], "approvers_file_invalid");
     fs::write(gw.dir.path("approvers"), "not a key line\n").unwrap();
     let keys = scope_keys(&gw);
     assert_eq!(keys["error"], "approvers_file_invalid", "{keys}");
@@ -985,7 +1002,7 @@ fn scope_check_with_an_invalid_approvers_file_on_the_tool() {
     assert_eq!(keys["revoked"], json!([]), "{keys}");
     assert_eq!(keys["invalid"], Value::Null, "{keys}");
     // The gate still runs, and no read of the approver keys is made.
-    assert_eq!(server.commands(), ["inspect helper_checksum"]);
+    assert_eq!(server.commands(), ["inspect helper_checksum"; 2]);
 }
 
 #[test]
