@@ -1765,7 +1765,7 @@ fn area_unknown_keys() {
         ),
         (
             "advice = \"Confirm",
-            "refs = [\"cis-5.1\"]\nadvice = \"Confirm",
+            "refs = [\"x\"]\nadvice = \"Confirm",
             "refs",
         ),
         (

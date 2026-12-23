@@ -16,9 +16,9 @@ The check library has four design documents:
 *   This document, the core: the checks, the helper rewritten in Rust, approver-signed plans, the reversible fixes, and every decision that the other two share (the record version, the range, the check format).
 *   [check_library_advisories.md](check_library_advisories.md): installed packages against the distributions' security data.
 *   [check_library_profiles.md](check_library_profiles.md): custom profiles, exceptions, the mapping to CIS and STIG identifiers, and the published coverage measure.
-*   [check_library_catalogue.md](check_library_catalogue.md): every check, one row each, with its reads, expected values, profiles, fix, benchmark identifiers and range plant.
+*   [check_library_catalogue.md](check_library_catalogue.md): every check, one row each, with its reads, expected values, profiles, fix, STIG rule ids and range plant.
 
-The check library brings Seawall to 342 checks in 17 areas, each tied to the benchmark identifiers it covers, with a reversible fix wherever a safe reverse exists.
+The check library brings Seawall to 342 checks in 17 areas, tied to the DISA STIG rules that they cover, with a reversible fix wherever a safe reverse exists.
 It makes the base design's containment claim stronger: a target applies a change only when an approver's own key signed that exact change, so a compromised tool machine without an approver's key cannot change any target.
 
 The Status columns of this document say which parts are built, and "What the check library changes" lists the parts that no other Status column covers.
@@ -101,7 +101,7 @@ The owner decided (2026-12-18) that every change must carry an approver's signat
 | CG3 Containment | A compromise of the tool's machine cannot run an arbitrary command on a target, and without an approver's private key it cannot change a target at all. | A Rust helper with closed tables, gated free arguments and no-follow file changes. Approver-signed plans checked by the helper. | An approver's key signs what its holder approves. A stolen key and an approver deceived about a plan are limits ("Approver-signed plans"). |
 | CG4 Defaults tracked | A change of default in a new pinned image or snapshot fails the `integration` job of the pull request that brings the new pin in. A weekly job reports a change in the newest image and notifies the maintainers. | Per-distribution expectations, default-machine expectations, the drift job. | A server can take an update that changes a default between two weekly runs. |
 | CG5 One helper anyone can rebuild | The helper is one static binary per architecture, and an operator can rebuild it from the source and get the checksum that the tool pins. | Reproducible builds through `cargo run -p xtask -- helper-build`, `helper/SHA256SUMS`. | The operator trusts the pinned Rust toolchain. |
-| CG6 Traceable | Each check is mapped to STIG identifiers, and to CIS identifiers once CIS agrees, and the coverage is published. | [check_library_profiles.md](check_library_profiles.md). | Seawall never claims compliance. |
+| CG6 Traceable | Each check is mapped to STIG identifiers, and to CIS identifiers once CIS agrees, and the STIG coverage is published. CIS coverage is not published yet. | [check_library_profiles.md](check_library_profiles.md). | Seawall never claims compliance. |
 | CG7 Packages | Every installed package below a fixed version of its distribution is a finding. | [check_library_advisories.md](check_library_advisories.md). | Human-only. |
 | CG8 A check is data | A check that uses an existing fact and step type is an entry in an area file, a plant on the range and a line in a mapping file. Table-driven tests cover it with no new test code. | Table-driven tests over every check. | A new table entry, fact or step type is root code: it needs a spec review and a new helper on every target. |
 | CG9 Exposure first | The checks tagged `initial-access` or `privilege-escalation` come first in `seawall report`. | The `exposure` key. | Ordering only. No check is left out. |
@@ -197,7 +197,6 @@ A part that relies on an assumption is built only after a run on the range check
 *   **A11.** `/usr/bin/getent` resolves names from directory services and `DynamicUser` units on both distributions.
 *   **A12.** `sudo -n` under the forced command passes standard input to the helper, with `use_pty` set or not, also with Ubuntu 26.04's `sudo-rs`.
 *   **A13.** CIS publishes a CIS Debian Linux 13 Benchmark: v1.0.0 since January 2026 and v1.1.0 since September 2026.
-    The catalogue's Debian numbers are still those of the CIS Debian Linux 12 Benchmark v1.1.0.
     "The CIS mapping" of [check_library_profiles.md](check_library_profiles.md) names the Debian benchmark it maps.
 *   **A15.** The pinned apt snapshots of both distributions hold `qemu-guest-agent`, and its `guest-exec` and `guest-file-*` commands work on the range machines.
 

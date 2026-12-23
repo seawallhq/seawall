@@ -188,7 +188,7 @@ note = "<Seawall's own words>"
 
 **Status test.** `crates/checks/tests/mapping_tests.rs` computes each item's status from its checks' classes and `IMPLEMENTED_STEPS`, and requires it to equal the file's `detected-and-fixable` or `detected`, so a change of a check or a step type that changes a status updates the file in the same task (rule MC1 of the core document).
 
-**Every check is traced.** A check appears in at least one mapping item, or carries `refs = "none"` and `refs_reason` (1 to 200 characters) when no benchmark has it, or `refs = "cis-pending"` while `checks-library/mapping/` holds no CIS file. `refs` and mapping items exclude each other: the test refuses `refs` on a check that a mapping item lists. `cis-pending` is allowed only on a check whose row in [check_library_catalogue.md](check_library_catalogue.md) names CIS numbers, which the test reads. The trace rule and the refusal of `unreviewed` apply once every area is mapped.
+**Every check is traced.** A check appears in at least one mapping item, or carries `refs = "none"` and `refs_reason` (1 to 200 characters) when no benchmark has it, or `refs = "cis-pending"` while `checks-library/mapping/` holds no CIS file. `refs` and mapping items exclude each other: the test refuses `refs` on a check that a mapping item lists. `cis-pending` marks a check whose CIS mapping waits for CIS's answer. No document names CIS numbers until then, so the test cannot tell which checks need the mark. It only refuses the mark once a CIS file exists. The trace rule and the refusal of `unreviewed` apply once every area is mapped.
 
 **What a mapping file can hold:**
 
@@ -221,7 +221,7 @@ The page says that the numbers are Seawall's reading of each recommendation. Unt
 
 ### The CIS mapping
 
-Not built yet. The CIS mapping exists only once the owner has recorded CIS's written answer (O5). Then the CIS mapping files of the benchmarks that CIS's answer allows hold every recommendation, none `unreviewed`, every `not-covered` and `not-applicable` item with a note, and no `cis-pending` is left in `checks-library/`. `docs/coverage.md` has the CIS sections. The CIS coverage targets of "Coverage targets" count from then on.
+Not built yet. CIS coverage is not published yet: until CIS has answered, no file of the repository holds a CIS recommendation number or a count of CIS coverage. The CIS mapping exists only once the owner has recorded CIS's written answer (O5). Then the CIS mapping files of the benchmarks that CIS's answer allows hold every recommendation, none `unreviewed`, every `not-covered` and `not-applicable` item with a note, and no `cis-pending` is left in `checks-library/`. `docs/coverage.md` has the CIS sections. The CIS coverage targets of "Coverage targets" count from then on.
 
 **Files:** `checks-library/mapping/cis-ubuntu-24.04-1.0.0.toml` and `checks-library/mapping/cis-debian-<version>.toml` (Create, the Debian benchmark that Assumption A13 of the core document names), the area files of `checks-library/` (Modify: `cis-pending` removed), `crates/checks/tests/mapping_tests.rs` (Modify: `level` and `assessment` required in CIS files), `crates/library-tool/src/coverage.rs` (Modify: the CIS shares per level), `docs/coverage.md` (Modify), `README.md` (Modify: the CIS coverage link). If CIS's answer refuses, the owner records it, `cis-pending` becomes `refs = "none"` with the reason "CIS declined", and the CIS targets are withdrawn by the owner.
 
@@ -231,7 +231,7 @@ An approver can already approve any fix, so the exception operations add no powe
 
 ### Testing
 
-*   `crates/checks/tests/mapping_tests.rs`: every listed check exists, lists the benchmark's distribution and is in a profile. The status equality. Every check is traced, `refs` and mapping items exclude each other, `cis-pending` only where the catalogue names CIS numbers and never once a CIS file exists, no `unreviewed` item once every area is mapped. No mapping file holds a key outside the format, a guard against pasted text. Fixtures in `crates/checks/tests/fixtures/mapping/`.
+*   `crates/checks/tests/mapping_tests.rs`: every listed check exists, lists the benchmark's distribution and is in a profile. The status equality. Every check is traced, `refs` and mapping items exclude each other, `cis-pending` never once a CIS file exists, no `unreviewed` item once every area is mapped. No mapping file holds a key outside the format, a guard against pasted text. Fixtures in `crates/checks/tests/fixtures/mapping/`.
 *   `crates/checks/tests/profile_tests.rs`: custom files with `add` and `remove`, every row of the profile refusal table.
 *   `crates/gateway/tests/exceptions_tests.rs`: rebuild, replace, remove, expiry at the end of the date, `check_removed`, items, `covers` for full cover, partial cover, expired, removed, added after the run, and `requirement_not_met` through an excepted requirement.
 *   `crates/gateway/tests/gateway_tests.rs`: the roles of the three operations, every row of the exception refusal table, the `exceptions` and `uncovered_items` keys on check lines, dependents, `profile_invalid` and `profile_unknown`, `report` with a benchmark and `unknown_benchmark`, `SEAWALL_TEST_NOW` only under `test-faults`.
