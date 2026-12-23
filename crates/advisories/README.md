@@ -2,7 +2,7 @@
 
 This crate holds what each distribution says it fixed, and in which version. It implements "The `[advisories]` table", "Releases", "Seawall's form", "The index and the evaluators" and the converters of "Fetch and conversion" of [docs/designs/check_library_advisories.md](../../docs/designs/check_library_advisories.md). It opens no file and no connection: a caller hands it bytes or a reader.
 
-[crates/checks](../checks/README.md) uses the list of releases to read advisory records in the OSV format. No program uses the converters or the index yet. The program that fetches the feeds and the package checks are not built yet.
+[crates/checks](../checks/README.md) uses the list of releases for a conversion of its own, which turns one OSV record into a draft check. The converters of this crate read a whole feed and give Seawall's form. No program uses the converters or the index yet. The program that fetches the feeds and the package checks are not built yet.
 
 ## Files
 
@@ -26,7 +26,9 @@ This crate holds what each distribution says it fixed, and in which version. It 
 *   **A release that the feed does not name** is `Missing`. An Ubuntu release is also `Missing` when the feed does not name each ecosystem of the release.
 *   **The limits** of a feed are 512 MiB as downloaded, 64 GiB unpacked and 200000 archive members. One Ubuntu record has at most 64 MiB, and the xz decoder uses at most 256 MiB of memory. The stored fixes of one release use at most 128 MiB of memory. This count includes a fixed overhead for each fix and each id. The sources, versions and ids that a feed adds to one release have at most 256 MiB, repeats counted. A converted file fits the limits of `ReleaseFile::parse` when the caller writes it as compact JSON.
 
-The converters hold one Debian state or one Ubuntu record at a time. One Debian state has no limit of its own. A malformed feed of 512 MiB with one very long state needs about 1.6 GB of memory. A malformed Ubuntu record of 64 MiB needs about 1 GB.
+The converters hold one Debian state or one Ubuntu record at a time. One Debian state or name has no limit of its own. A name is the name of a source package, a CVE id or a release key.
+
+A malformed feed of 512 MiB with one very long state or name needs about 1.6 GB of memory. A malformed Ubuntu record of 64 MiB needs about 1 GB.
 
 The crate sets no time limit. The byte limits bound the work that a converter does between two reads. To stop a conversion that takes too long, the caller returns an error from its reader.
 
