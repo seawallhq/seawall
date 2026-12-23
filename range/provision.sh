@@ -149,23 +149,31 @@ write_sources() {
       return 0
       ;;
   esac
-  # A mirror list has one archive on each line. The priority sets the order.
+  # A mirror list has one archive on each line. The priority sets the order. Ubuntu has one list for all its
+  # suites: with a second list, apt 2.4 of Ubuntu 22.04 sometimes gives a package the bytes of another one, and
+  # then refuses and repeats nearly every download without an end.
   printf '%s\tpriority:1\n%s\tpriority:2\n' "$live" "$archive" >"$stage/apt/main.mirrors"
-  printf '%s\tpriority:1\n%s\tpriority:2\n' "$live_security" "$security" >"$stage/apt/security.mirrors"
-  source_lines "mirror+file:$stage/apt/main.mirrors" "mirror+file:$stage/apt/security.mirrors" \
-    >"$stage/apt/sources.list"
+  security_mirrors=$stage/apt/main.mirrors
+  if [ "$live_security $security" != "$live $archive" ]; then
+    security_mirrors=$stage/apt/security.mirrors
+    printf '%s\tpriority:1\n%s\tpriority:2\n' "$live_security" "$security" >"$security_mirrors"
+  fi
+  source_lines "mirror+file:$stage/apt/main.mirrors" "mirror+file:$security_mirrors" >"$stage/apt/sources.list"
 }
 
 # apt_get <argument>...: apt-get with the options of every call. An update fails when one source gives no
 # InRelease, which is only a warning without the error mode. It skips the lists that nothing here reads:
-# the translations, those of command-not-found and the software catalogue.
+# the translations, those of command-not-found and the software catalogue. With download_limit, the call ends
+# after that many seconds.
+download_limit=""
 apt_get() {
   if [ "$1" = update ]; then
     set -- -o APT::Update::Error-Mode=any -o Acquire::Languages=none \
       -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false \
       -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false "$@"
   fi
-  apt-get -y -q -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false "$@"
+  ${download_limit:+timeout -k 10 "$download_limit"} apt-get -y -q \
+    -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false "$@"
 }
 
 # use_snapshot <attempts>: the snapshot archive alone from now on, with its lists. The update gets that many
@@ -189,11 +197,18 @@ fetch_or_snapshot() {
   [ "$1" = update ] || apt_get "$@"
 }
 
-# prefetch <package>...: downloads the packages for plants.sh and never fails. After a failed download,
-# plants.sh gets each package from the snapshot archive. When that archive gives no lists, the sources of
-# before come back. Their lists are still there, because apt removes other lists only after a good update.
+# prefetch <package>...: downloads the packages for plants.sh and never fails. A download that lasts longer
+# than 300 seconds counts as failed. It installs nothing, so its end leaves no half-done package. After a
+# failed download, plants.sh gets each package from the snapshot archive. When that archive gives no lists, the
+# sources of before come back. Their lists are still there, because apt removes other lists only after a good
+# update.
 prefetch() {
-  apt_get --no-install-recommends --download-only install "$@" && return 0
+  download_limit=300
+  prefetched=0
+  apt_get --no-install-recommends --download-only install "$@" || prefetched=$?
+  download_limit=""
+  [ "$prefetched" != 0 ] || return 0
+  echo "provision.sh: the download of the plant packages failed (exit $prefetched)" >&2
   [ "$sources" = snapshot ] || use_snapshot 1 || {
     echo "provision.sh: the snapshot archive gives no lists, back to both archives" >&2
     write_sources live

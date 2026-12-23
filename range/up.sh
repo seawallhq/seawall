@@ -823,6 +823,14 @@ slowest_step() {
     END { print name " (" most " seconds" more ")" }'
 }
 
+# provision_output <console>: the last 20 lines that cloud-init, and so provision.sh with its apt calls, wrote to
+# the console, without the lines of systemd around them.
+provision_output() {
+  { cat "$1" 2>/dev/null || true; } | tr -d '\r' | LC_ALL=C awk '
+    /cloud-init\[[0-9]+\]: / { sub(/^.*cloud-init\[[0-9]+\]: /, ""); line[n++ % 20] = $0 }
+    END { for (i = (n > 20 ? n - 20 : 0); i < n; i++) print "  " line[i % 20] }'
+}
+
 # elapsed <name>: the seconds since the machine started.
 elapsed() {
   echo "$(($(date +%s) - $(cat "$run/$1.started")))"
@@ -855,6 +863,8 @@ wait_ready() {
       if grep -q 'seawall-range: provision failed' "$console" 2>/dev/null; then
         steps=$(step_report "$console" "$(elapsed "$name")")
         steps=${steps##*, }
+        echo "up.sh: the last output of provision.sh on $name:" >&2
+        provision_output "$console" >&2
         die "$name: the provision script failed in the step ${steps%% *}, see ${console##*/} in $dir/logs/"
       fi
       pid=$(cat "$run/$name.pid" 2>/dev/null || true)
@@ -881,6 +891,8 @@ wait_ready() {
         name=$(get "$m" name)
         steps=$(step_report "$(cat "$run/$name.console-file")" "$(elapsed "$name")")
         echo "up.sh: $name not ready, the slowest step is $(slowest_step "$steps"): $steps" >&2
+        echo "up.sh: the last output of provision.sh on $name:" >&2
+        provision_output "$(cat "$run/$name.console-file")" >&2
       done
       die "not every machine was ready within $wait_s seconds"
     fi

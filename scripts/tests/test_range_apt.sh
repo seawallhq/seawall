@@ -36,7 +36,8 @@ take() {
 take write_apt_conf source_lines write_sources apt_get use_snapshot fetch_or_snapshot prefetch plant_packages
 
 # The stub logs its arguments, and the URI scheme of the source list that it reads. It fails the calls whose
-# numbers are in STUB_FAIL. The stub sleep logs its time.
+# numbers are in STUB_FAIL. The stub sleep logs its time. The stub timeout logs its arguments up to the command,
+# runs it, and gives the exit code of a time limit when STUB_LATE is set.
 mkdir "$work/bin"
 cat >"$work/bin/apt-get" <<'EOF'
 #!/bin/sh
@@ -45,7 +46,14 @@ n=$(wc -l <"$STAGE/calls" | tr -d ' ')
 case " ${STUB_FAIL:-} " in *" $n "*) exit 100 ;; esac
 EOF
 printf '#!/bin/sh\necho "$*" >>"$STAGE/sleeps"\n' >"$work/bin/sleep"
-chmod +x "$work/bin/apt-get" "$work/bin/sleep"
+cat >"$work/bin/timeout" <<'EOF'
+#!/bin/sh
+printf '%s %s %s\n' "$1" "$2" "$3" >>"$STAGE/limits"
+shift 3
+"$@" || exit
+[ -z "${STUB_LATE:-}" ] || exit 124
+EOF
+chmod +x "$work/bin/apt-get" "$work/bin/sleep" "$work/bin/timeout"
 
 # machine <id> <codename> <role>: a new machine for run.
 machine() {
@@ -68,8 +76,8 @@ lacks() { ! grep -qF -- "$3" "$2" || fail "$1: '$3' is in ${2##*/}"; }
 same() { [ "$2" = "$3" ] || fail "$1: got '$2', not '$3'"; }
 
 tab=$'\t'
-for case in "debian trixie default" "debian trixie clean" "debian trixie planted" \
-  "ubuntu noble default" "ubuntu noble clean" "ubuntu noble planted"; do
+for case in "debian trixie default" "debian trixie clean" "debian trixie planted" "debian bookworm planted" \
+  "ubuntu jammy default" "ubuntu jammy planted" "ubuntu noble default" "ubuntu noble clean" "ubuntu noble planted"; do
   read -r c_id c_codename c_role <<<"$case"
   machine "$c_id" "$c_codename" "$c_role"
   apt="$STAGE/apt"
@@ -102,17 +110,26 @@ for case in "debian trixie default" "debian trixie clean" "debian trixie planted
   same "$case: write_sources seed" "$rc" 0
   same "$case, seed: main" "$(cat "$apt/main.mirrors")" \
     "file:$STAGE/seed/lists/main/${tab}priority:1"$'\n'"$dated${tab}priority:2"
-  same "$case, seed: security" "$(cat "$apt/security.mirrors")" \
-    "file:$STAGE/seed/lists/$seed_security/${tab}priority:1"$'\n'"$dated_security${tab}priority:2"
+  # Ubuntu has one mirror list for all its suites, because apt 2.4 mixes up downloads with two.
+  if [ "$id" = debian ]; then
+    security_mirrors="$apt/security.mirrors"
+    same "$case, seed: security" "$(cat "$security_mirrors")" \
+      "file:$STAGE/seed/lists/$seed_security/${tab}priority:1"$'\n'"$dated_security${tab}priority:2"
+  else
+    security_mirrors="$apt/main.mirrors"
+    [ ! -e "$apt/security.mirrors" ] || fail "$case, seed: a second mirror list"
+    same "$case, seed: the mirror lists" "$(grep -o 'mirror+file:[^ ]*' "$apt/sources.list" | sort -u)" \
+      "mirror+file:$apt/main.mirrors"
+  fi
   cp "$apt/sources.list" "$work/seed.list"
   has "$case" "$apt/sources.list" "deb mirror+file:$apt/main.mirrors $codename $components"
-  has "$case" "$apt/sources.list" "deb mirror+file:$apt/security.mirrors $codename-security $components"
+  has "$case" "$apt/sources.list" "deb mirror+file:$security_mirrors $codename-security $components"
 
   run 'write_sources live'
   same "$case: write_sources live" "$rc" 0
   same "$case, live: main" "$(cat "$apt/main.mirrors")" \
     "$live${tab}priority:1"$'\n'"$dated${tab}priority:2"
-  same "$case, live: security" "$(cat "$apt/security.mirrors")" \
+  same "$case, live: security" "$(cat "$security_mirrors")" \
     "$live_security${tab}priority:1"$'\n'"$dated_security${tab}priority:2"
   # apt names a list after its source, so another source list would lose the lists of the update.
   cmp -s "$apt/sources.list" "$work/seed.list" || fail "$case: live changes the source list of seed"
@@ -174,6 +191,14 @@ lacks "a fallback whose update fails" "$work/out" unreached
 download="$common --no-install-recommends --download-only install a b"
 calls "a prefetch that passes" 0 "" 'write_sources live; prefetch a b; echo "$sources"' "$download | mirror+file"
 same "a prefetch that passes: sources" "$(tail -n 1 "$work/out")" live
+same "a prefetch that passes: its time limit" "$(cat "$STAGE/limits")" "-k 10 300"
+export STUB_LATE=1
+calls "a prefetch that lasts too long" 0 "" 'write_sources live; prefetch a b; echo "$sources"' \
+  "$download | mirror+file"$'\n'"$again"
+unset STUB_LATE
+same "a prefetch that lasts too long: sources" "$(tail -n 1 "$work/out")" snapshot
+has "a prefetch that lasts too long" "$work/out" "provision.sh: the download of the plant packages failed (exit 124)"
+same "a prefetch that lasts too long: only the download has a limit" "$(cat "$STAGE/limits")" "-k 10 300"
 calls "a prefetch that fails" 0 "1" 'write_sources live; prefetch a b; echo "$sources"' \
   "$download | mirror+file"$'\n'"$again"
 same "a prefetch that fails: sources" "$(tail -n 1 "$work/out")" snapshot
@@ -188,7 +213,7 @@ calls "a prefetch from the snapshot alone that fails" 0 "1" 'write_sources snaps
 same "a prefetch from the snapshot alone that fails: sources" "$(tail -n 1 "$work/out")" snapshot
 
 # Every apt call of the script goes through these functions, and live comes only after the update.
-same "the calls of apt-get" "$(grep -cE '^ *apt-get ' "$root/range/provision.sh")" 1
+same "the calls of apt-get" "$(grep -cE '^[^#]*apt-get -y ' "$root/range/provision.sh")" 1
 same "the calls of prefetch" "$(grep -cE '^ *prefetch \$packages$' "$root/range/provision.sh")" 1
 same "the updates" "$(grep -nE '^ *(fetch_or_snapshot|until apt_get) update(; do)?$|^ *\[ "\$sources" = snapshot \] \|\| write_sources live$|^ *write_sources (seed|live)$' \
   "$root/range/provision.sh" | sed 's/^[0-9]*: *//' | tr '\n' ';')" \
