@@ -1112,6 +1112,9 @@ The first libseccomp of Ubuntu 20.04 does not know `openat2`, so the filter refu
     The unit opens the lock for writing, so it has `ReadWritePaths=-/var/lib/seawall-target`.
 *   **A drop-in of `nftables.service`.** `helper/nftables-seawall.conf`, installed as `/etc/systemd/system/nftables.service.d/seawall.conf`, adds `ExecStartPost=` and `ExecReload=` lines that run `load-tables`.
     The unit's own directives lose the tables in the two cases that A9 names.
+    `nftables.service` has `DefaultDependencies=no` and starts before the local file systems are mounted, so the drop-in also adds `After=local-fs.target`.
+    Without it, `load-tables` can run before a separate `/var` is mounted, find no marker and load an unconfirmed table.
+    `apply` and `confirm` do not see an earlier version of the drop-in without this line, so `helper/install.md` gives the command that shows it.
     The lines start with `-`, so an exit code of the helper never fails `nftables.service`.
     Both the unit and the drop-in set `TimeoutStartSec=420`, which covers the 5 minutes that `load-tables` waits for the lock.
     `nftables.service` is a oneshot unit, which has no start timeout by default, so this also ends a load that hangs.

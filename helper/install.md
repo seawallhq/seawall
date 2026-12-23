@@ -93,16 +93,21 @@ systemctl daemon-reload
 systemctl enable seawall-firewall.service
 systemctl is-enabled seawall-firewall.service
 systemctl show -p DropInPaths --value nftables.service
+systemctl show -p After --value nftables.service
 ```
 
-The last two commands show whether the install worked:
+On a target that has an earlier version of these files, run the same commands again. They replace the installed unit and drop-in.
+
+The last three commands show whether the install worked:
 
 *   `is-enabled` prints `enabled`. Without the unit, the rule does not last over a reboot.
 *   `show` prints a list that holds `/etc/systemd/system/nftables.service.d/seawall.conf`. Without the drop-in, a start of `nftables.service` removes the rule.
+*   The second `show` prints a list that holds `local-fs.target`. If the list lacks it, the installed drop-in is an earlier version. That version can load the tables before `/var` is mounted, when `/var` is a file system of its own. The helper then cannot read which tables are unconfirmed, and loads them all.
 
-If either one prints something else, `apply firewall_restrict_port` refuses each plan on this target with exit 1. `confirm` of such a plan exits 2. The helper asks systemd for the drop-in and does not look for the file, so this check has two limits:
+If one of the first two prints something else, `apply firewall_restrict_port` refuses each plan on this target with exit 1. `confirm` of such a plan exits 2. The helper asks systemd for the drop-in and does not look for the file, so this check has three limits:
 
-*   On Debian, systemd lists no drop-in for a masked `nftables.service`. The helper then refuses the plan. Run `systemctl unmask nftables.service` first.
+*   The helper does not tell an earlier version of the drop-in from this one. Only the second `show` above does.
+*   On Debian 13, systemd lists no drop-in for a masked `nftables.service`. The helper then refuses the plan. Run `systemctl unmask nftables.service` first.
 *   After somebody deletes the drop-in file, systemd still lists it until the next `systemctl daemon-reload` or reboot. The helper does not see the loss before that.
 
 "The firewall boot unit" below describes what the unit does.

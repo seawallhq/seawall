@@ -2150,9 +2150,9 @@ impl Gateway {
     }
 
     /// Starts a run of `retest` and answers at once with its `corr`, as `check` does. It reads the
-    /// record up to its last line, picks the closed pairs and the open pairs that only a
-    /// person can fix (`retest.rs`), and loads the scope file. The run goes over the targets in scope-file order,
-    /// each with the checks of its pairs and every check with `retest = "always"`
+    /// record up to its last line, picks the closed pairs and the open pairs that only a person can
+    /// fix (`retest.rs`), and loads the scope file. The run goes over the targets in scope-file
+    /// order, each with the checks of its pairs and every check with `retest = "always"`
     /// (`check_flow::retest_checks`). A target that the scope file does not hold goes to
     /// `skipped`, and a pair whose check id names no built-in check goes to `skipped_checks`. The
     /// refusals come in this order: `record_unreadable`, `scope_file_invalid`, `config_invalid`,

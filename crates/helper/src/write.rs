@@ -1396,8 +1396,8 @@ pub fn reverse(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
 /// [`BOOT_UNIT`] and the drop-in of `nftables.service` run it. A name that is not a table of
 /// Seawall is left out. So is a table that no `confirm` has confirmed ([`unconfirmed_table`]). A
 /// file that fails does not stop the others. The one reason names every table that failed and every
-/// unconfirmed one, and each of the two makes the mode exit 1. A missing folder, or a folder with no table file, is no failure. A folder
-/// or a file that someone else can change is never loaded.
+/// unconfirmed one, and each of the two makes the mode exit 1. A missing folder, or a folder with
+/// no table file, is no failure. A folder or a file that someone else can change is never loaded.
 ///
 /// It takes the lock of the write modes, so that it never loads a table between the two removals
 /// of a reverse. It waits longer than the other modes, because nothing retries it. When the wait
