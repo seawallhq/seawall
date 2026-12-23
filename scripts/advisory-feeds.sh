@@ -36,7 +36,7 @@ usage() {
 }
 
 # print_releases <generation folder>: prints one line for each release. Returns 1 and sets problem when
-# meta.json cannot be read, names no release, or names a release without a file.
+# meta.json cannot be read, names no release, or names a release without a number of entries or without a file.
 print_releases() {
   local meta="$1/meta.json" rows id entries size
   problem=""
@@ -44,7 +44,8 @@ print_releases() {
     problem="no meta.json"
     return 1
   fi
-  rows="$(jq -r '.releases | to_entries[] | "\(.key) \(.value.entries | numbers)"' "$meta")" || {
+  rows="$(jq -r '.releases | to_entries[]
+    | "\(.key) \(.value.entries | if type == "number" then . else error("no number of entries") end)"' "$meta")" || {
     problem="cannot read meta.json"
     return 1
   }

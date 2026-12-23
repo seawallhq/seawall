@@ -183,7 +183,10 @@ fi
 new_case no-meta
 expect_fetch "no meta.json" 1 "advisory-feeds: FAIL no meta.json"
 
-for broken in '{"releases":' '[]' '{"releases":{"debian-13":7}}'; do
+# In the last two, one release has its number of entries and the other has none, or has a string.
+for broken in '{"releases":' '[]' '{"releases":{"debian-13":7}}' \
+  '{"releases":{"debian-13":{"entries":7},"ubuntu-24.04":{}}}' \
+  '{"releases":{"debian-13":{"entries":7},"ubuntu-24.04":{"entries":"12"}}}'; do
   new_case "broken-meta-$((i = ${i:-0} + 1))"
   generation debian-13=7=720
   echo "$broken" >"$STUB/generation/meta.json"

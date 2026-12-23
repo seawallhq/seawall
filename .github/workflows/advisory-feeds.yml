@@ -13,7 +13,8 @@
 #
 # The token has contents: read, and issues: write for the last step, the only one that gets it. It is a write
 # token, so a change to this file waits for the owner's acceptance, as for a gate file (AGENTS.md, "Build and
-# test"). It is not a gate file of scripts/merge.sh: it runs from main, never on the pull request that changes it.
+# test"). It is not a gate file of scripts/merge.sh: it runs only on its schedule or by hand, never because of the
+# pull request that changes it.
 name: advisory-feeds
 
 on:
