@@ -1,0 +1,32 @@
+{
+  "schema_version": "1.9.2",
+  "id": "USN-7604-2",
+  "upstream": [
+    "UBUNTU-CVE-2025-32462"
+  ],
+  "related": [],
+  "published": "2025-06-30T17:01:15Z",
+  "modified": "2026-11-24T09:38:13Z",
+  "affected": [
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:20.04:LTS",
+        "name": "sudo",
+        "purl": "pkg:deb/ubuntu/sudo@1.8.31-1ubuntu1.5+esm1?arch=source&distro=esm-infra/focal"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "1.8.31-1ubuntu1.5+esm1"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

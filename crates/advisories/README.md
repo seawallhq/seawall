@@ -1,22 +1,42 @@
 # crates/advisories
 
-This crate holds what each distribution says it fixed, and in which version. It implements "The `[advisories]` table", "Releases", "Seawall's form" and "The index and the evaluators" of [docs/designs/check_library_advisories.md](../../docs/designs/check_library_advisories.md). It reads no file and opens no connection: a caller hands it bytes.
+This crate holds what each distribution says it fixed, and in which version. It implements "The `[advisories]` table", "Releases", "Seawall's form", "The index and the evaluators" and the converters of "Fetch and conversion" of [docs/designs/check_library_advisories.md](../../docs/designs/check_library_advisories.md). It opens no file and no connection: a caller hands it bytes or a reader.
 
-[crates/checks](../checks/README.md) uses the list of releases to read advisory records in the OSV format. No program uses the index yet. The converters of the feeds and the package checks are not built yet.
+[crates/checks](../checks/README.md) uses the list of releases for a conversion of its own, which turns one OSV record into a draft check. The converters of this crate read a whole feed and give Seawall's form. No program uses the converters or the index yet. The program that fetches the feeds and the package checks are not built yet.
 
 ## Files
 
 *   [src/lib.rs](src/lib.rs): the contract of the crate and its modules.
 *   [src/releases.rs](src/releases.rs): the six releases, Debian 11, 12 and 13 and Ubuntu 20.04, 22.04 and 24.04 LTS, with their names in the feeds.
+*   [src/debian.rs](src/debian.rs): the converter of the Debian Security Tracker's JSON.
+*   [src/ubuntu.rs](src/ubuntu.rs): the converter of Ubuntu's security notices and CVE records, one tar.xz in OSV form.
+*   [src/convert.rs](src/convert.rs): what both converters share, such as the result `Converted` and the limits of a release.
 *   [src/form.rs](src/form.rs): the form of a release file and of `meta.json`, its limits, and `DataError`.
 *   [src/index.rs](src/index.rs): `AdvisoryIndex`, which pairs the two files, and `FreshIndex`, which gives the fixes above an installed version.
 *   [src/aliases.rs](src/aliases.rs): the feed's name of a signed kernel source, such as `linux` for `linux-signed-amd64`.
 *   [src/config.rs](src/config.rs): the loader of the `[advisories]` table and its defaults.
-*   [tests/](tests/): one test file per module. The test of the releases also reads the table "Releases" of the design. All advisory data in the tests is synthetic.
+*   [tests/](tests/): one test file per module. The test of the releases also reads the table "Releases" of the design. The test of the converters uses small excerpts of the real feeds, which [tests/fixtures/README.md](tests/fixtures/README.md) describes. All other advisory data in the tests is synthetic.
+
+## Converters
+
+`debian::convert` and `ubuntu::convert` read a feed from a reader and give one `Converted` for each asked release, in the asked order. One call converts all releases of a feed, because a pass over the Ubuntu feed takes about one minute.
+
+*   **An error of the whole feed** gives no file. Examples are a cut download, bad JSON, an unexpected archive member and a feed over a limit.
+*   **An error in the data of one release** is in the `file` of that release, and the other releases convert. Examples are an unknown status, a malformed version and an Ubuntu ecosystem that Seawall does not know.
+*   **A release that the feed does not name** is `Missing`. An Ubuntu release is also `Missing` when the feed does not name each ecosystem of the release.
+*   **The limits** of a feed are 512 MiB as downloaded, 64 GiB unpacked and 200000 archive members. One Ubuntu record has at most 64 MiB, and the xz decoder uses at most 256 MiB of memory. The stored fixes of one release use at most 128 MiB of memory. This count includes a fixed overhead for each fix and each id. The sources, versions and ids that a feed adds to one release have at most 256 MiB, repeats counted. A converted file fits the limits of `ReleaseFile::parse` when the caller writes it as compact JSON.
+
+The converters hold one Debian state or one Ubuntu record at a time. One Debian state or name has no limit of its own. A name is the name of a source package, a CVE id or a release key.
+
+A malformed feed of 512 MiB with one very long state or name needs about 1.6 GB of memory. A malformed Ubuntu record of 64 MiB needs about 1 GB.
+
+The crate sets no time limit. The byte limits bound the work that a converter does between two reads. To stop a conversion that takes too long, the caller returns an error from its reader.
+
+The filter table in "Seawall's form" of the design says which data the converters keep and which they leave out.
 
 ## Errors
 
-Data that is missing, too old, too large or of an unknown form is a `DataError`, never an empty answer. `DataError::reason` gives the reason in the words of the record: `no_advisory_data`, `advisory_data_stale` or `advisory_parse_failed`. A message has at most 200 printable ASCII characters, because it can quote the data.
+Data that is missing, too old, too large, malformed or of an unknown form is a `DataError`, never an empty answer. `DataError::reason` gives the reason in the words of the record: `no_advisory_data`, `advisory_data_stale` or `advisory_parse_failed`. A message has at most 200 printable ASCII characters, because it can quote the data.
 
 ## Contract for callers
 
@@ -31,7 +51,7 @@ Data that is missing, too old, too large or of an unknown form is a `DataError`,
 
 **`linux-bluefield`.** The data does not cover this kernel on Ubuntu 22.04 and 24.04, so the answer for it there is `Missing`. Its fixes are only in the ecosystems `Ubuntu:Nvidia-BlueField:22.04:LTS` and `Ubuntu:Nvidia-BlueField:24.04:LTS`. The feed does not say in which channel they are.
 
-**Debian 11.** The release has no default source, because Debian's own tracker no longer lists it. An operator can add one under `sources`. For such a source, an entry is `free` when the newest version of the source in the free archive (release, security and updates suites) is equal to or above the entry's version, and `debian-elts` otherwise, also when the free archive does not have the source. No converter applies this rule yet.
+**Debian 11.** The release has no default source, because Debian's own tracker no longer lists it. An operator can add one under `sources`. For such a source, an entry is `free` when the newest version of the source in the free archive (release, security and updates suites) is equal to or above the entry's version, and `debian-elts` otherwise, also when the free archive does not have the source. The Debian converter cannot apply this rule, because it has no index of the free archive. It answers `Missing` for Debian 11.
 
 ## Test
 

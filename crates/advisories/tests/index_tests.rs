@@ -114,6 +114,12 @@ fn a_value_made_by_hand_is_checked_again() {
     assert!(matches!(error, DataError::Invalid(_)), "{error:?}");
     let error = build(&|f| f.entries[0].channel = UbuntuPro);
     assert!(matches!(error, DataError::Invalid(_)), "{error:?}");
+    let error = build(&|f| {
+        let mut same = f.entries[0].clone();
+        same.version = "0:1.0-0".to_string();
+        f.entries.push(same);
+    });
+    assert!(error.to_string().contains("they are equal"), "{error}");
     let error = build(&|f| f.release = "debian-10".to_string());
     assert!(matches!(error, DataError::Invalid(_)), "{error:?}");
     let error = build(&|f| f.form_version = 2);
@@ -342,6 +348,24 @@ fn a_fips_source_with_no_entry_is_missing_also_without_the_marker() {
         fixes(&index, "linux-fips", "5.4.0-1100.110"),
         (vec![], vec![])
     );
+}
+
+#[test]
+fn the_fips_sources_that_the_feed_does_not_list_are_missing() {
+    for release in ["ubuntu-20.04", "ubuntu-22.04", "ubuntu-24.04"] {
+        let index = index(release, &[("linux-fips", "5.4.0-1100.110", UbuntuPro)]);
+        for source in [
+            "linux-meta-fips",
+            "linux-meta-aws-fips",
+            "linux-restricted-modules-fips",
+            "linux-restricted-signatures-fips",
+            "ubuntu-fips",
+            "openjdk-11-fips",
+        ] {
+            missing(&index, source, "1.0-1");
+            missing(&index, source, "1.0-1+fips1");
+        }
+    }
 }
 
 #[test]

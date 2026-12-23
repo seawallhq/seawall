@@ -3,10 +3,11 @@
 //! Another program writes these files, so every rule of the form is checked here, and every
 //! refusal is a [`DataError`] with the reason that the record uses.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fmt;
+use std::net::Ipv6Addr;
 
-use protocol::debver::valid_debian_version;
+use protocol::debver::{compare_debian_versions, valid_debian_version};
 use protocol::plan_block::parse_utc;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -79,7 +80,8 @@ pub struct Meta {
 pub struct ReleaseMeta {
     pub url: String,
     pub fetch_time: String,
-    /// The time that the feed states for itself, if it states one.
+    /// The time that the feed states for itself. It can be absent or `null` when the feed states
+    /// none, and `data_time` is then `fetch_time`.
     pub feed_time: Option<String>,
     /// The earlier of `fetch_time` and `feed_time`.
     pub data_time: String,
@@ -198,17 +200,25 @@ impl ReleaseFile {
                 self.entries.len()
             )));
         }
-        let mut seen = HashSet::with_capacity(self.entries.len());
         for entry in &self.entries {
             entry.check(release)?;
-            if !seen.insert((&entry.source, &entry.version, entry.channel)) {
-                return Err(DataError::invalid(format_args!(
-                    "{} {} is there twice in one channel",
-                    entry.source, entry.version
-                )));
-            }
         }
-        Ok(release)
+        // Two spellings of one version, such as `1.0-1` and `0:1.0-1`, are one fix.
+        let order = |a: &Entry, b: &Entry| {
+            a.source
+                .cmp(&b.source)
+                .then_with(|| (a.channel as u8).cmp(&(b.channel as u8)))
+                .then_with(|| compare_debian_versions(&a.version, &b.version))
+        };
+        let mut sorted: Vec<&Entry> = self.entries.iter().collect();
+        sorted.sort_by(|a, b| order(a, b));
+        match sorted.windows(2).find(|w| order(w[0], w[1]).is_eq()) {
+            Some(twice) => Err(DataError::invalid(format_args!(
+                "{} has the versions {} and {} in one channel, and they are equal",
+                twice[0].source, twice[0].version, twice[1].version
+            ))),
+            None => Ok(release),
+        }
     }
 }
 
@@ -370,7 +380,7 @@ fn valid_source(s: &str) -> bool {
 }
 
 /// An advisory id: `^[A-Z]{2,8}-[0-9A-Za-z.:-]{1,40}$`.
-fn valid_id(s: &str) -> bool {
+pub(crate) fn valid_id(s: &str) -> bool {
     s.split_once('-').is_some_and(|(kind, number)| {
         (2..=8).contains(&kind.len())
             && kind.bytes().all(|c| c.is_ascii_uppercase())
@@ -410,8 +420,35 @@ pub(crate) fn check_url(url: &str) -> Result<(), String> {
     if authority.contains('@') {
         return Err("has a user name or a password".to_string());
     }
-    if authority.is_empty() || authority.starts_with(':') {
+    // A host in brackets is an IPv6 address, which has colons of its own.
+    let host_end = if authority.starts_with('[') {
+        authority.find(']').map(|end| end + 1)
+    } else {
+        Some(authority.find(':').unwrap_or(authority.len()))
+    };
+    let Some(host_end) = host_end else {
+        return Err("has a [ without a ]".to_string());
+    };
+    let (host, port) = authority.split_at(host_end);
+    if matches!(host, "" | "[]") {
         return Err("has no host".to_string());
     }
+    let address = host.strip_prefix('[').and_then(|h| h.strip_suffix(']'));
+    if address.is_some_and(|address| address.parse::<Ipv6Addr>().is_err()) {
+        return Err("has a host in [...] that is not an IPv6 address".to_string());
+    }
+    if address.is_none() && host.contains(['[', ']']) {
+        return Err("has a [ or ] in a host that is not an IPv6 address".to_string());
+    }
+    if !port.is_empty() && !port.strip_prefix(':').is_some_and(valid_port) {
+        return Err("has a port that is not 1 to 65535".to_string());
+    }
     Ok(())
+}
+
+/// A port of 1 to 5 digits with a value of 1 to 65535. `parse` alone accepts a `+`.
+fn valid_port(s: &str) -> bool {
+    s.len() <= 5
+        && s.bytes().all(|c| c.is_ascii_digit())
+        && s.parse::<u16>().is_ok_and(|port| port != 0)
 }
