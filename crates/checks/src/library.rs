@@ -15,6 +15,7 @@ use protocol::tables::{ACCOUNTS, NEVER_LOCKED};
 use crate::Class;
 use crate::compare::{Comparison, PAM_MODULE_FIELD, Unexpected, base_name, whole_number};
 use crate::format::{self, FormatError};
+use crate::profile::CustomProfile;
 
 /// The area files that build.rs embeds: the name of the area and the text of its file.
 const AREAS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/areas.rs"));
@@ -86,6 +87,17 @@ impl Library {
                 .filter(|c| c.profiles.iter().any(|p| p == name))
                 .collect(),
         )
+    }
+
+    /// The checks of a custom profile, in id order: those of its base and of `add`, without those
+    /// of `remove`. A check that one of them requires is not added: [`Check::requires`] names it.
+    pub fn resolve(&self, profile: &CustomProfile) -> Vec<&Check> {
+        let base = profile.base.as_str();
+        self.checks
+            .values()
+            .filter(|c| profile.add.contains(&c.id) || c.profiles.iter().any(|p| p == base))
+            .filter(|c| !profile.remove.contains(&c.id))
+            .collect()
     }
 
     /// The check of this id.

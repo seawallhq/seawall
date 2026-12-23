@@ -6,8 +6,9 @@
 //! ([`Check::evaluate`]) and the plan of a finding item ([`Check::plan`]). Each read compares
 //! the value of a fact with one [`Comparison`]. [`Library::profile`] gives the checks of the
 //! built-in profiles `baseline` and `strict`, and [`counts_as_accepted`] is the rule of "Exit
-//! codes". The types are in [`library`] and re-exported here. [`tables`] holds the lists that
-//! several checks share.
+//! codes". [`parse_profile`] checks a custom profile, and [`Library::resolve`] gives its checks.
+//! The types are in [`library`] and [`profile`] and re-exported here. [`tables`] holds the lists
+//! that several checks share.
 //!
 //! The closed lists of facts, step types, health types and accounts are [`FACTS`],
 //! [`STEP_TYPES`], [`HEALTH_TYPES`] and [`ACCOUNTS`]. They live in crates/protocol, the one copy
@@ -30,6 +31,7 @@ mod format;
 pub mod library;
 pub mod osv;
 pub mod plants;
+pub mod profile;
 pub mod tables;
 
 pub use compare::{Comparison, Unexpected};
@@ -38,6 +40,7 @@ pub use library::{
     Check, CheckLine, Context, Cover, Covers, Evaluation, FindingItem, HealthSpec, Library, NoPlan,
     PlanInputs, PlanSpec, ReadKey, ReadOutcome, RequirementState, State, counts_as_accepted,
 };
+pub use profile::{BuiltIn, CustomProfile, ProfileError, parse_profile};
 
 /// The class of a check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

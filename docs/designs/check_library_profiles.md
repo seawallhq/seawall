@@ -8,7 +8,7 @@
 
 ## Overview
 
-This document designs how a defender builds a custom profile, how an approver accepts a finding on one target, how each check maps to DISA STIG and CIS Benchmark identifiers, and how Seawall publishes its coverage of each benchmark. It is one of the four documents of the check library of Seawall. The shared decisions are in [check_library.md](check_library.md) ("the core document" below): the check format, the built-in profiles `baseline` and `strict`, the exit codes, the record version and the range. Nothing in this document is built yet.
+This document designs how a defender builds a custom profile, how an approver accepts a finding on one target, how each check maps to DISA STIG and CIS Benchmark identifiers, and how Seawall publishes its coverage of each benchmark. It is one of the four documents of the check library of Seawall. The shared decisions are in [check_library.md](check_library.md) ("the core document" below): the check format, the built-in profiles `baseline` and `strict`, the exit codes, the record version and the range. `crates/checks` reads and resolves a custom profile ("Custom profiles"). The day and the clock of the gateway are built as "The test clock and the test-only switches" says. The rest of this document is not built yet.
 
 ## Vocabulary
 
@@ -92,19 +92,21 @@ The decision record is in [check_library.md](check_library.md), "Open Questions"
 
 ### Custom profiles
 
-*   **File.** `<profiles_dir>/<name>.toml` (`profiles_dir` in the gateway's configuration file, default `/etc/seawall/profiles`, which `docs/install.md` creates with `install -d -m 0755`). The name matches `^[a-z0-9][a-z0-9-]{0,31}$` and is not `baseline` or `strict`. Keys: `base` (`baseline` or `strict`), `add` and `remove`, each a list of at most 512 check ids. Unknown keys make it invalid.
-*   **API.** `crates/checks/src/profile.rs`: `pub struct CustomProfile { pub name: String, pub base: BuiltIn, pub add: BTreeSet<String>, pub remove: BTreeSet<String> }`, `parse_profile(name: &str, text: &str, library: &Library) -> Result<CustomProfile, ProfileError>` and `Library::resolve(&self, profile: &CustomProfile) -> Vec<&Check>`. `crates/gateway/src/profiles.rs`: `load_profiles(dir: &Path) -> BTreeMap<String, Result<CustomProfile, ProfileError>>`.
+*   **File.** `<profiles_dir>/<name>.toml` (`profiles_dir` in the gateway's configuration file, default `/etc/seawall/profiles`, which `docs/install.md` creates with `install -d -m 0755`). The name matches `^[a-z0-9][a-z0-9-]{0,31}$` and is not `baseline`, `strict` or `requirement`, the mark of a required check outside the profile on a check line. Keys: `base` (`baseline` or `strict`), which is required, and `add` and `remove`, each a list of at most 512 check ids, where a repeated id counts each time. Unknown keys make it invalid.
+*   **API.** `crates/checks/src/profile.rs`: `pub struct CustomProfile { pub name: String, pub base: BuiltIn, pub add: BTreeSet<String>, pub remove: BTreeSet<String> }`, `parse_profile(name: &str, text: &str, library: &Library) -> Result<CustomProfile, ProfileError>` and `Library::resolve(&self, profile: &CustomProfile) -> Vec<&Check>`. `parse_profile` takes the text and reads no file. `resolve` gives the checks in id order: those of the base and of `add`, without those of `remove`. `ProfileError` has the variants `File`, `Form`, `UnknownCheck` and `AddAndRemove`. `ProfileError::detail` gives the detail of the table below, and its message says which rule the profile breaks. A message is short and holds no control character, because the text of a profile can hold a key of any length.
+*   **Order.** `parse_profile` stops at the first fault, in this order: the size, the name, the TOML with its keys and types, `base`, the number of entries, the form of each id, an unknown id, and an id in both lists. It looks at `add` before `remove`.
+*   **The gateway's part**, which is not built yet: `profiles_dir`, the reading of the folder with the file cases of the table, and the use of a custom profile in a run. `crates/gateway/src/profiles.rs`: `load_profiles(dir: &Path) -> BTreeMap<String, Result<CustomProfile, ProfileError>>`.
 *   **Reading.** The gateway reads the folder at the start of each run, as it reads the scope file. Only files whose name ends in `.toml` are read. A missing folder means no custom profile. Each case has its own reason, written as `profile_invalid` with a detail, or `profile_unknown`:
 
 | Case | Result for the targets that name the profile |
 | --- | --- |
 | No file of that name | `profile_unknown` |
 | File over 64 KiB, not a regular file, not owned by root, or writable by group or others | `profile_invalid`, detail `file` |
-| Not TOML, an unknown key, a bad name | `profile_invalid`, detail `form` |
+| Not TOML, an unknown key, a bad or reserved name, a missing or wrong `base`, a value of the wrong type, more than 512 entries in a list, an entry without the form of a check id | `profile_invalid`, detail `form` |
 | An id that the library does not have | `profile_invalid`, detail `unknown_check` and the id |
 | An id in both `add` and `remove` | `profile_invalid`, detail `add_and_remove` |
 
-A target whose profile is invalid or unknown is not checked in that run: its `run` line lists it with the reason, it gets no `check` lines, and the run exits 1. There is no fallback to an earlier profile, so a broken file is seen at once. An `add` of a check already in the base, or a `remove` of one that is not, changes nothing. `crates/gateway/src/scope.rs` accepts a custom name in the `profile` key.
+A target whose profile is invalid or unknown is not checked in that run: its `run` line lists it with the reason, it gets no `check` lines, and the run exits 1. There is no fallback to an earlier profile, so a broken file is seen at once. An `add` of a check already in the base, or a `remove` of one that is not, changes nothing, and neither does an id repeated in one list. A profile that removes every check is valid and has no checks. `crates/gateway/src/scope.rs` accepts a custom name in the `profile` key.
 *   **Requirements.** A check that a profile check `requires` is read even when the profile leaves it out, as the core document's "Check format" says.
 
 ### Exceptions
@@ -234,7 +236,7 @@ An approver can already approve any fix, so the exception operations add no powe
 ### Testing
 
 *   `crates/checks/tests/mapping_tests.rs`: every listed check exists, lists the benchmark's distribution and is in a profile. The status equality. Every check is traced, `refs` and mapping items exclude each other, `cis-pending` exactly on the checks of `checks-library/cis-pending.txt` that no mapping item lists, and neither the mark nor the list once a CIS file exists, no `unreviewed` item once every area is mapped. No mapping file holds a key outside the format, a guard against pasted text. Fixtures in `crates/checks/tests/fixtures/mapping/`.
-*   `crates/checks/tests/profile_tests.rs`: custom files with `add` and `remove`, every row of the profile refusal table.
+*   `crates/checks/tests/profile_tests.rs`: custom profiles with `add` and `remove`, the size limit and the content rows of the profile refusal table. The gateway's tests, not built yet, cover the file rows: a missing file, its kind, its owner and its mode.
 *   `crates/gateway/tests/exceptions_tests.rs`: rebuild, replace, remove, expiry at the end of the date, `check_removed`, items, `covers` for full cover, partial cover, expired, removed, added after the run, and `requirement_not_met` through an excepted requirement.
 *   `crates/gateway/tests/gateway_tests.rs`: the roles of the three operations, every row of the exception refusal table, the `exceptions` and `uncovered_items` keys on check lines, dependents, `profile_invalid` and `profile_unknown`, `report` with a benchmark and `unknown_benchmark`, `SEAWALL_TEST_NOW` only under `test-faults`.
 *   `crates/cli/tests/cli_tests.rs`: the new commands and their exit codes.
@@ -302,11 +304,12 @@ An approver can already approve any fix, so the exception operations add no powe
 
 ### Target Files
 
-Not built yet, except `now`, `today_utc` and `Date` of `clock.rs`. Paths are relative to the repository root.
+Not built yet, except `now`, `today_utc` and `Date` of `clock.rs`, and `crates/checks/src/profile.rs`. Paths are relative to the repository root.
 
 *   `crates/gateway/src/clock.rs`: `now`, `today_utc`, `Date` and `SEAWALL_TEST_NOW` under the Cargo feature `test-faults` of `crates/gateway/Cargo.toml`.
 *   `crates/xtask/src/main.rs`: `release-check`.
-*   `crates/checks/src/profile.rs`, `crates/gateway/src/profiles.rs`: custom profiles.
+*   `crates/checks/src/profile.rs`: the form of a custom profile and its reasons.
+*   `crates/gateway/src/profiles.rs`: the reading of the profile folder.
 *   `crates/gateway/src/exceptions.rs`, and `exception add|remove|list` in `crates/cli/`: exceptions.
 *   `crates/checks/src/mapping.rs`, `checks-library/mapping/`: the mapping files and their format.
 *   `checks-library/cis-pending.txt`: the checks that wait for CIS.

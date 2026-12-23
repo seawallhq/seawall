@@ -1245,7 +1245,7 @@ Crate order, each depending only on those before it: `evidence`.
 
 *   `crates/checks/Cargo.toml` (Create): crate definition.
 *   `crates/checks/src/lib.rs` (Create): the class of a check and the re-exports of the library types and of the closed lists of `crates/protocol`.
-*   `crates/checks/src/library.rs` (Create): the library API of [check_library.md](check_library.md) "Check format": `Library::built_in`, `Library::parse_area`, `Library::profile`, `Library::check`, `Check::needed_reads`, `Check::evaluate`, `Check::plan` and `counts_as_accepted`.
+*   `crates/checks/src/library.rs` (Create): the library API of [check_library.md](check_library.md) "Check format": `Library::built_in`, `Library::parse_area`, `Library::profile`, `Library::resolve`, `Library::check`, `Check::needed_reads`, `Check::evaluate`, `Check::plan` and `counts_as_accepted`.
 *   `crates/checks/src/format.rs` (Create): the area-file format, its refusals and `FormatError`.
 *   `crates/checks/src/compare.rs` (Create): the comparisons of "Check format" and the value forms that each fits.
 *   `crates/checks/src/areas.txt` (Create): the names of the areas, one per line.
