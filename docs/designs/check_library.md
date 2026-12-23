@@ -1141,6 +1141,11 @@ The first libseccomp of Ubuntu 20.04 does not know `openat2`, so the filter refu
     ufw and firewalld come before that target and wait for the local mounts, so they make a cycle with a local bind mount of a network folder, with no Seawall unit too.
     With the unit before `network-pre.target`, systemd dropped `ufw.service` more often in that cycle.
     A network service outside the list can start before the load, and the operator adds it with a drop-in.
+*   **No `PrivateDevices=`.** systemd makes a `/dev` of its own for it, and so early in the boot that failed in some boots, with status 226.
+    The helper then did not run.
+    `DevicePolicy=closed`, `BindReadOnlyPaths=/dev` and `NoExecPaths=/dev` refuse the devices and make `/dev` read-only and without programs.
+    The names of the devices stay visible to the unit.
+    The rest of what `PrivateDevices=` does comes from `CapabilityBoundingSet=` and `SystemCallFilter=`.
 *   **No `PrivateTmp=`.** It adds an order after `local-fs.target`, and so after every local mount.
     `ProtectSystem=strict` keeps `/tmp` read-only for the unit.
 *   **Only a confirmed table loads.** `load-tables` reads the mark beside each table file, and "The helper" in [seawall.md](seawall.md) gives the rule.

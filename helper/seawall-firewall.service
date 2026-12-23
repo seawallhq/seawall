@@ -40,7 +40,12 @@ TimeoutStartSec=420
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
-PrivateDevices=yes
+# No PrivateDevices=: systemd makes a /dev of its own for it, and this early in the boot that can
+# fail. The unit then does not run. The next three lines refuse the devices and keep /dev read-only
+# and without programs. Only the names of the devices stay visible.
+DevicePolicy=closed
+BindReadOnlyPaths=/dev
+NoExecPaths=/dev
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes

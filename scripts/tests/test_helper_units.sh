@@ -45,7 +45,9 @@ TimeoutStartSec=420
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
-PrivateDevices=yes
+DevicePolicy=closed
+BindReadOnlyPaths=/dev
+NoExecPaths=/dev
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
@@ -111,6 +113,17 @@ bad_order() {
           return 0
         fi
       done
+      while read -r word; do
+        if [ "$word" != /dev ]; then
+          echo "a bind mount of $word can make the boot unit wait for a mount"
+          return 0
+        fi
+      done < <(values "$file" BindPaths BindReadOnlyPaths)
+      # systemd can fail to make this /dev so early in the boot, and the unit then does not run.
+      if grep -qxiE 'yes|true|on|1' < <(values "$file" PrivateDevices); then
+        echo "PrivateDevices= can keep the boot unit from starting"
+        return 0
+      fi
       if grep -qE '/var(/|[[:space:]]|$)' < <(lines "$file"); then
         echo "the boot unit names a path in /var"
         return 0
@@ -163,7 +176,8 @@ for line in RequiresMountsFor=/var/lib/seawall-target RequiresMountsFor=/usr/loc
   ConditionPathExists=/var/lib/seawall-target; do
   refuse unit "$line" < <(with_line "$unit" Unit "$line")
 done
-for line in PrivateTmp=yes StateDirectory=seawall-target ReadWritePaths=-/var/lib/seawall-target \
+for line in PrivateTmp=yes PrivateDevices=yes BindReadOnlyPaths=/usr/local/sbin \
+  BindPaths=/etc/seawall-target StateDirectory=seawall-target ReadWritePaths=-/var/lib/seawall-target \
   ReadWritePaths=/etc/seawall-target ReadOnlyPaths=/var; do
   refuse unit "$line" < <(with_line "$unit" Service "$line")
 done
