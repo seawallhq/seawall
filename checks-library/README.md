@@ -106,7 +106,7 @@ The `[defaults]` table of each area file but `boot.toml` lists the four releases
 | `sudo-all-rules-listed` | A rule grants every command to anyone but root and the groups `sudo` and `admin` | Human-only |
 | `sudo-installed` | The package `sudo` is not installed | Human-only |
 | `sudo-logfile` | sudo writes no log file of its own | Reversible, the fix is not built yet |
-| `sudo-no-authenticate` | A `Defaults` setting turns the password off with `!authenticate` | Human-only |
+| `sudo-no-authenticate` | A `Defaults` setting turns the password off, with `!authenticate` for its scope or `exempt_group` for a group | Human-only |
 | `sudo-nopasswd-rules` | A rule has `NOPASSWD` | Human-only |
 | `sudo-timestamp-timeout` | sudo remembers a password for more than 15 minutes, or without a limit | Reversible, the fix is not built yet |
 | `sudo-use-pty` | `use_pty` is not set for everyone | Reversible, the fix is not built yet |
@@ -116,6 +116,7 @@ The `[defaults]` table of each area file but `boot.toml` lists the four releases
 *   The steps of the five reversible checks are `sudo_default_set`, `file_restrict` and `glob_restrict`, which the helper does not perform yet. `seawall fix plan` gives the advice of the check and makes no plan.
 *   The rules that [helper/install.md](../helper/install.md) installs for Seawall are no finding, because the fact `sudo_rules` leaves them out.
 *   `su-restricted` knows only the group name `sugroup`. A target that limits `su` to another empty group stays a finding. The `sudo` section of [check_library_catalogue.md](../docs/designs/check_library_catalogue.md) lists what the check does not see.
+*   `sudo-all-rules-listed` compares the whole user list of a rule, so a rule for several allowed names, such as `root,%sudo`, is a finding too.
 *   `sudo-installed` knows only the package `sudo`. A target with `sudo-ldap` has the command `sudo` and stays a finding. The two packages conflict, so apt removes `sudo-ldap` when you install `sudo`.
 *   `sudo-logfile` and `sudo-use-pty` look only for a setting that applies to everyone. When that setting is there, a line that turns it off for one user, such as `Defaults:guest !use_pty`, gives no finding.
 *   `sudoers-perms` and `sudoers-dropin-perms` compare the mode and the owner of a file, and not its group. A file with mode 0440 and a group other than root gives no finding. The members of that group can read it.

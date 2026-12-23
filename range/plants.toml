@@ -2155,7 +2155,7 @@ distributions = ["ubuntu 22.04"]
 not_on_range = "With the os-release file of another release, a planted machine would lose every other check. The variant os-release-old plants it."
 values = [{ fact = "os_release", planted_value = "ubuntu 18.04", clean_value = "ubuntu 22.04" }]
 
-# The checks of file modes. They come after every other base plant, because useradd writes passwd,
+# The checks of file modes. They come after every plant with useradd, because useradd writes passwd,
 # group, shadow, gshadow and their backups again and changes their modes. The clean machines need
 # no action, except for the cloud-init log of Debian 12: the images are clean.
 
@@ -3054,20 +3054,23 @@ values = [{ fact = "os_release", planted_value = "ubuntu 18.04" }]
 
 # The sudo checks. Each drop-in has a name with no dot and no final tilde, because sudo skips the
 # others. Its rules name the account guest. The checks of one fact share its value, which has the
-# lines of every sudo plant. The values are those of Debian 13: on Ubuntu 24.04, sudo_rules also has
-# the rule of the group admin, and pam_stack the line of pam_cap.so. The value of groups has only
-# the lines that say what the plant does.
+# lines of every sudo plant. The values are those of Debian 13. The other releases differ only in
+# lines that no read matches: on Ubuntu, sudo_rules also has the rule of the group admin, and the
+# session and pam_cap.so lines of pam_stack differ by release. The value of groups has only the
+# lines that say what the plant does.
 
 [[plant]]
 check = "su-restricted"
-# Both images ship the pam_wheel.so rules commented out, so the planted line is a comment too.
+# The images ship the pam_wheel.so rules commented out, so the planted line is a comment too. On a
+# clean machine, groupadd writes group, gshadow and their backups again and keeps their modes, which
+# the checks of files read.
 planted = [{ action = "append_line", path = "/etc/pam.d/su", line = "# Seawall range: no pam_wheel.so rule." }]
 clean = [
   { action = "groupadd", name = "sugroup" },
   { action = "append_line", path = "/etc/pam.d/su", line = "auth required pam_wheel.so use_uid group=sugroup" },
 ]
 values = [
-  { fact = "pam_stack", argument = "su", planted_value = "auth sufficient pam_rootok.so -\nsession required pam_env.so <blanked>\nsession required pam_env.so <blanked>,<blanked>\nsession optional pam_mail.so <blanked>\nsession required pam_limits.so <blanked>\nauth [success=1,default=ignore] pam_unix.so nullok\nauth requisite pam_deny.so -\nauth required pam_permit.so <blanked>\naccount [success=1,new_authtok_reqd=done,default=ignore] pam_unix.so -\naccount requisite pam_deny.so -\naccount required pam_permit.so <blanked>\nsession [default=1] pam_permit.so -\nsession requisite pam_deny.so -\nsession required pam_permit.so <blanked>\nsession optional pam_umask.so -\nsession required pam_unix.so -\nsession optional pam_systemd.so -", clean_value = "auth sufficient pam_rootok.so -\nsession required pam_env.so <blanked>\nsession required pam_env.so <blanked>,<blanked>\nsession optional pam_mail.so <blanked>\nsession required pam_limits.so <blanked>\nauth [success=1,default=ignore] pam_unix.so nullok\nauth requisite pam_deny.so -\nauth required pam_permit.so <blanked>\naccount [success=1,new_authtok_reqd=done,default=ignore] pam_unix.so -\naccount requisite pam_deny.so -\naccount required pam_permit.so <blanked>\nsession [default=1] pam_permit.so -\nsession requisite pam_deny.so -\nsession required pam_permit.so <blanked>\nsession optional pam_umask.so -\nsession required pam_unix.so -\nsession optional pam_systemd.so -\nauth required pam_wheel.so use_uid,group=sugroup" },
+  { fact = "pam_stack", argument = "su", planted_value = "auth sufficient pam_rootok.so -\nsession required pam_env.so <blanked>\nsession required pam_env.so <blanked>,<blanked>\nsession optional pam_mail.so <blanked>\nsession required pam_limits.so -\nauth [success=1,default=ignore] pam_unix.so nullok\nauth requisite pam_deny.so -\nauth required pam_permit.so -\naccount [success=1,new_authtok_reqd=done,default=ignore] pam_unix.so -\naccount requisite pam_deny.so -\naccount required pam_permit.so -\nsession [default=1] pam_permit.so -\nsession requisite pam_deny.so -\nsession required pam_permit.so -\nsession optional pam_umask.so -\nsession required pam_unix.so -\nsession optional pam_systemd.so -", clean_value = "auth sufficient pam_rootok.so -\nsession required pam_env.so <blanked>\nsession required pam_env.so <blanked>,<blanked>\nsession optional pam_mail.so <blanked>\nsession required pam_limits.so -\nauth [success=1,default=ignore] pam_unix.so nullok\nauth requisite pam_deny.so -\nauth required pam_permit.so -\naccount [success=1,new_authtok_reqd=done,default=ignore] pam_unix.so -\naccount requisite pam_deny.so -\naccount required pam_permit.so -\nsession [default=1] pam_permit.so -\nsession requisite pam_deny.so -\nsession required pam_permit.so -\nsession optional pam_umask.so -\nsession required pam_unix.so -\nsession optional pam_systemd.so -\nauth required pam_wheel.so use_uid,group=sugroup" },
   { fact = "groups", planted_value = "root 0 -\nshadow 42 svcplant\nusers 100 -", clean_value = "root 0 -\nshadow 42 -\nusers 100 -\nsugroup 1000 -" },
 ]
 
@@ -3098,7 +3101,7 @@ values = [{ fact = "sudo_defaults", planted_value = "!authenticate - user\n!use_
 
 [[plant]]
 check = "sudo-use-pty"
-# Both images set use_pty in /etc/sudoers, and the last global line wins.
+# The images set use_pty in /etc/sudoers, and the last global line wins.
 planted = [{ action = "write_file", path = "/etc/sudoers.d/10-seawall-range-pty", content = "Defaults !use_pty\n", mode = "0440", owner = "root", group = "root" }]
 values = [{ fact = "sudo_defaults", planted_value = "!authenticate - user\n!use_pty - all\nenv_reset - all\nmail_badpass - all\nsecure_path set all\ntimestamp_timeout -1 all", clean_value = "env_reset - all\nlogfile /var/log/sudo.log all\nmail_badpass - all\nsecure_path set all\nuse_pty - all" }]
 

@@ -2429,10 +2429,15 @@ fn the_sudo_checks_on_values() {
         ),
         (
             "sudo-no-authenticate",
-            &["none", "authenticate - all", "use_pty - all"],
+            &[
+                "none",
+                "authenticate - all",
+                "!exempt_group - all\nuse_pty - all",
+            ],
             &[
                 ("!authenticate - all", "!authenticate"),
                 ("!authenticate - user\nuse_pty - all", "!authenticate"),
+                ("exempt_group set all\nuse_pty - all", "exempt_group"),
             ],
         ),
         (

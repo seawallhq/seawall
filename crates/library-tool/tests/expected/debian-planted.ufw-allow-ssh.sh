@@ -880,3 +880,52 @@ chmod '0646' '/etc/motd'
 
 # files-shells
 chmod '0646' '/etc/shells'
+
+# su-restricted
+if [ -s '/etc/pam.d/su' ] && [ -n "$(tail -c 1 '/etc/pam.d/su')" ]; then printf '\n' >>'/etc/pam.d/su'; fi
+printf '%s\n' '# Seawall range: no pam_wheel.so rule.' >>'/etc/pam.d/su'
+
+# sudo-all-rules-listed
+mkdir -p '/etc/sudoers.d'
+install -o 'root' -g 'root' -m '0440' /dev/null '/etc/sudoers.d/10-seawall-range-all'
+printf '%s' 'guest ALL=(ALL) ALL
+' >'/etc/sudoers.d/10-seawall-range-all'
+
+# sudo-no-authenticate
+mkdir -p '/etc/sudoers.d'
+install -o 'root' -g 'root' -m '0440' /dev/null '/etc/sudoers.d/10-seawall-range-authenticate'
+printf '%s' 'Defaults:guest !authenticate
+' >'/etc/sudoers.d/10-seawall-range-authenticate'
+
+# sudo-nopasswd-rules
+mkdir -p '/etc/sudoers.d'
+install -o 'root' -g 'root' -m '0440' /dev/null '/etc/sudoers.d/10-seawall-range-nopasswd'
+printf '%s' 'guest ALL=(ALL) NOPASSWD: ALL
+' >'/etc/sudoers.d/10-seawall-range-nopasswd'
+
+# sudo-timestamp-timeout
+mkdir -p '/etc/sudoers.d'
+install -o 'root' -g 'root' -m '0440' /dev/null '/etc/sudoers.d/10-seawall-range-timeout'
+printf '%s' 'Defaults timestamp_timeout=-1
+' >'/etc/sudoers.d/10-seawall-range-timeout'
+
+# sudo-use-pty
+mkdir -p '/etc/sudoers.d'
+install -o 'root' -g 'root' -m '0440' /dev/null '/etc/sudoers.d/10-seawall-range-pty'
+printf '%s' 'Defaults !use_pty
+' >'/etc/sudoers.d/10-seawall-range-pty'
+
+# sudoers-dropin-perms
+mkdir -p '/etc/sudoers.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sudoers.d/10-seawall-range-perms'
+printf '%s' '# Seawall range: a file that every user can read.
+' >'/etc/sudoers.d/10-seawall-range-perms'
+
+# sudoers-perms
+chmod '0644' '/etc/sudoers'
+
+# sudo-logfile
+mkdir -p '/etc/sudoers.d'
+install -o 'root' -g 'root' -m '0440' /dev/null '/etc/sudoers.d/10-seawall-range-logfile'
+printf '%s' '# Seawall range: no log file.
+' >'/etc/sudoers.d/10-seawall-range-logfile'

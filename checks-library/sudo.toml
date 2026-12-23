@@ -46,8 +46,9 @@ advice = "The package sudo is not installed. First run command -v sudo. If it pr
 [[check]]
 id = "sudo-no-authenticate"
 title = "No sudo default turns authentication off"
-read = [{ fact = "sudo_defaults", finding_when = { any_line = { 1 = { equals = "!authenticate" } } }, unset_is = "clean" }]
-advice = "A Defaults line with !authenticate lets sudo run commands without a password, so whoever takes over such an account becomes root at once. Find it with grep -r authenticate /etc/sudoers /etc/sudoers.d. Keep a root shell open (sudo -i). In it, give each user of the line a password with passwd <user>, then remove the line with visudo -f <file>. In a second session as the user, run sudo -k, then sudo true. Close the root shell only when sudo took the password. A job that uses sudo without a password stops: give it a rule for its own commands first. That can break a job, so Seawall changes nothing."
+# sudo asks no password of a member of the exempt_group.
+read = [{ fact = "sudo_defaults", finding_when = { any_line = { 1 = { in = ["!authenticate", "exempt_group"] } } }, unset_is = "clean" }]
+advice = "A Defaults line with !authenticate or exempt_group lets sudo run commands without a password. Whoever takes over such an account becomes root at once. Find it with grep -rE 'authenticate|exempt_group' /etc/sudoers*. Keep a root shell open (sudo -i). In it, give each user of the line a password with passwd <user>, then remove the line with visudo -f <file>. In a second session as the user, run sudo -k, then sudo true. Close the root shell only when sudo took the password. A job that uses sudo without a password stops: give it a rule for its own commands first. So Seawall changes nothing."
 
 [[check]]
 id = "sudo-nopasswd-rules"
@@ -87,7 +88,7 @@ read = [
   { fact = "glob_meta", argument = "sudoers_d", finding_when = { any_line = { 2 = { equals = "link" } } }, unset_is = "clean" },
 ]
 fix = { step = "glob_restrict", glob = "sudoers_d" }
-advice = "A file in /etc/sudoers.d has a mode above 0440 or an owner other than root, or is a link, which the check does not follow. Other users can then read who can become root, and the owner can grant root. First read the file, or the link's target, and check each rule: sudo can refuse it now and use it after the fix. For a file, run chown root:root <file> and chmod 0440 <file>. For a link, run install -o root -g root -m 0440 <link> <link>.new, then mv -T <link>.new <link>. If a tool made the link, change the tool first. Remove a link to a folder: sudo skips it. Other users then lose read access."
+advice = "A file in /etc/sudoers.d has a mode above 0440 or an owner other than root, or is a link, which the check does not follow. It can show other users who can become root. sudo refuses a file that another user owns, but uses it after the fix. So first read the file, or the link's target, and check each rule. For a file, run chown root:root <file> and chmod 0440 <file>. For a link, run install -o root -g root -m 0440 <link> <link>.new, then mv -T <link>.new <link>. If a tool made the link, change the tool first. Remove a link to a folder: sudo skips it. Other users then lose read access."
 
 [[check]]
 id = "sudoers-perms"
@@ -100,7 +101,7 @@ read = [
   { fact = "file_meta", argument = "sudoers", finding_when = { any_line = { 1 = { equals = "link" } } }, unset_is = "clean" },
 ]
 fix = { step = "file_restrict", path = "sudoers" }
-advice = "The file /etc/sudoers has a mode above 0440 or an owner other than root, or is a link, which the check does not follow. Other users can then read who can become root, and the owner can grant root. First read the file, or the link's target, and check each rule: sudo can refuse it now and use it after the fix. For a file, run chown root:root /etc/sudoers and chmod 0440 /etc/sudoers. For a link, run install -o root -g root -m 0440 /etc/sudoers /etc/sudoers.new, then mv -T /etc/sudoers.new /etc/sudoers. If a tool made the link, change the tool first. Other users then lose read access."
+advice = "The file /etc/sudoers has a mode above 0440 or an owner other than root, or is a link, which the check does not follow. It can show other users who can become root. sudo refuses a file that another user owns, but uses it after the fix. So first read the file, or the link's target, and check each rule. For a file, run chown root:root /etc/sudoers and chmod 0440 /etc/sudoers. For a link, run install -o root -g root -m 0440 /etc/sudoers /etc/sudoers.new, then mv -T /etc/sudoers.new /etc/sudoers. If a tool made the link, change the tool first. Other users then lose read access."
 
 [[check]]
 id = "sudo-logfile"
