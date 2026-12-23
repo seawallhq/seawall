@@ -75,7 +75,8 @@ The converters have limits of their own, which [crates/advisories](../advisories
 *   [src/download.rs](src/download.rs): the HTTPS client, and the reader that takes the checksum and stops a slow conversion.
 *   [src/store.rs](src/store.rs): the lock, the current generation, the switch to a new one and the removal of old ones.
 *   [tests/fetch_tests.rs](tests/fetch_tests.rs): whole runs against a local HTTPS server, and the program with its exit codes.
-*   [tests/support/mod.rs](tests/support/mod.rs): the local server, with a test authority. The unit tests use it too.
+*   [tests/support/mod.rs](tests/support/mod.rs): the feeds that the local server serves. The unit tests use it too.
+*   [tests/support/server.rs](tests/support/server.rs): the local server, with a test authority. The tests of [crates/https](../https/README.md) use it too.
 
 ## Test
 

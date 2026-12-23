@@ -85,7 +85,7 @@ A start that was killed can leave `run.lock` behind. The next `up.sh` then stops
 *   `images/`: one Dockerfile for each kind of container.
 *   `zones/`: the zone files. `up.sh` fills the markers, such as `@DKIM_RANGE@`, in a copy. `range.test-notoken.zone` is `range.test` without its proof record. Nothing reads it yet.
 *   `fixtures/`: the answers of `stub-ct`, with made-up ids and hashes.
-*   `config/`: the scope file and the root servers of `tool`. `config/providers/` is the test list of hosting providers. Nothing reads it yet.
+*   `config/`: the scope file and the root servers of `tool`. `config/providers/` is the test list of hosting providers. A test of [crates/range-stubs](../../crates/range-stubs/README.md) parses it, and no program reads it yet.
 *   `up.sh` and `down.sh`: start and stop the range. Their header comments give every step and limit.
 *   `tool-start.sh`: the start of the container `tool`.
 

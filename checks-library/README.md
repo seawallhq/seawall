@@ -268,7 +268,34 @@ The checks of this table read the metadata of one file, or of each file that mat
 
 ## Provider files
 
-[providers/](providers/) holds data that domain assessment builds into its library, [crates/domain](../crates/domain/README.md). It has one file, [root-hints.txt](providers/root-hints.txt): the names and addresses of the 13 DNS root servers, where the resolver starts. The file comes from [named.root](https://www.internic.net/domain/named.root) of IANA, last updated on 2026-11-12. "Host classes and the provider list" in [domain_assessment.md](../docs/designs/domain_assessment.md) gives its format. The gateway does not read this folder.
+[providers/](providers/) holds the data that domain assessment builds into its library, [crates/domain](../crates/domain/README.md). With it, the library says whether an address belongs to a third party. "Host classes and the provider list" in [domain_assessment.md](../docs/designs/domain_assessment.md) gives the formats. No program reads the provider list yet, and the gateway does not read this folder. The lookup service uses the root servers.
+
+| File | Holds | Written by |
+| --- | --- | --- |
+| [ranges.txt](providers/ranges.txt) | The address ranges of AWS, Azure, Cloudflare, DigitalOcean, Fastly, GitHub, Google Cloud and Oracle Cloud | `seawall-data providers` |
+| [cname-suffixes.txt](providers/cname-suffixes.txt) | The DNS suffixes under which providers host the names of their customers | A person |
+| [root-hints.txt](providers/root-hints.txt) | The names and addresses of the 13 DNS root servers, from [named.root](https://www.internic.net/domain/named.root) of IANA | `seawall-data providers` |
+| [rdap-ipv4.json](providers/rdap-ipv4.json), [rdap-ipv6.json](providers/rdap-ipv6.json) | The registry that knows the owner of each address block, as IANA publishes it | `seawall-data providers` |
+| [date](providers/date) | The day on which the files were downloaded | `seawall-data providers` |
+
+Run the tool before each release, from the repository root, and commit the result:
+
+```sh
+cargo run --locked -p data-tool -- providers
+```
+
+[crates/data-tool/README.md](../crates/data-tool/README.md) lists the source of each file and says how to work from saved copies.
+
+*   Most ranges that GitHub lists for its actions belong to Azure. So the list can name `github` for such an address. It is a third party either way.
+*   A provider that publishes no ranges is not in the list. Its addresses get the class `unconfirmed`, and a person decides about them.
+
+### Azure
+
+Azure is in the list, although its file has no fixed address. A download page names the current file. The tool reads that page and accepts only a file on `download.microsoft.com` with the known form of name.
+
+Azure is a large cloud with over 2,000 ranges in the list. Without them, the address of an Azure customer gets the class `unconfirmed`.
+
+A change of the page stops the tool, and the page sometimes refuses a request. In both cases, a person downloads the files by hand and runs the tool on the saved copies.
 
 ## The range
 

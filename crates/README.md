@@ -7,12 +7,14 @@ This folder holds the Rust workspace of Seawall: one crate for each part of the 
 | [advisories/](advisories/README.md) | Library | What each distribution says it fixed, and in which version: the converters of the feeds, the form of the data, the releases, the `[advisories]` table and the index. `checks` uses the releases, `fetch` uses the converters, `library-tool` uses the form, and `gateway` uses the table, the form and the index | "Seawall's form", "The index and the evaluators" and "Fetch and conversion" of [check_library_advisories.md](../docs/designs/check_library_advisories.md) |
 | [checks/](checks/README.md) | Library | The check library: the area-file format, the state of a check on a target, the plan of a finding, the built-in and custom profiles, and draft checks from advisory records. No program uses the custom profiles yet | "Check files" and "4. `crates/checks/`", and "Check format" of [check_library.md](../docs/designs/check_library.md) |
 | [cli/](cli/README.md) | Program `seawall` | The command line | "7. `crates/cli/`" |
-| [domain/](domain/README.md) | Library | The shared library of domain assessment: the address policy, the DNS resolver, the messages of the lookup socket, the DNS proof of a domain and its state, the signed decisions about a domain, the probe allowlist, the messages between the gateway and the probe, and the built-in root hints | "The lookup service", "Signed domain decisions" and "4. `crates/domain/`" of [domain_assessment.md](../docs/designs/domain_assessment.md) |
+| [data-tool/](data-tool/README.md) | Program `seawall-data` and library | A build-time tool of domain assessment: downloads the published address ranges of large providers, checks them and writes the provider list | "Host classes and the provider list" of [domain_assessment.md](../docs/designs/domain_assessment.md) |
+| [domain/](domain/README.md) | Library | The shared library of domain assessment: the address policy, the DNS resolver, the messages of the lookup socket, the DNS proof of a domain and its state, the signed decisions about a domain, the probe allowlist, the messages between the gateway and the probe, the class of an address, and the built-in provider list and root hints | "The lookup service", "Signed domain decisions", "Host classes and the provider list" and "4. `crates/domain/`" of [domain_assessment.md](../docs/designs/domain_assessment.md) |
 | [evidence/](evidence/README.md) | Library | The record: write, read and verify | "Record" and "3. `crates/evidence/`" |
 | [executor/](executor/README.md) | Program `seawall-executord` | The executor service and its socket | "Processes on the tool's machine" and "6. `crates/executor/`" |
 | [fetch/](fetch/README.md) | Program `seawall-fetch` and library | Downloads the security feeds of Debian and Ubuntu, converts them and writes one checked generation of the data. No service runs it yet | "Fetch and conversion" of [check_library_advisories.md](../docs/designs/check_library_advisories.md) |
 | [gateway/](gateway/README.md) | Program `seawall-gatewayd` and library | The gateway service, its socket, its import of the security data and its client of the lookup service, and the scope and SSH modules that the executor uses | "Processes on the tool's machine" and "5. `crates/gateway/`", and "Import" of [check_library_advisories.md](../docs/designs/check_library_advisories.md) |
 | [helper/](helper/README.md) | Program `seawall-helper` and library | The helper that runs on a target, read and write sides, built as a static binary for each architecture | "The Rust helper" of [check_library.md](../docs/designs/check_library.md) |
+| [https/](https/README.md) | Library | The HTTPS client for public services, which connects only to an address that Seawall's own resolver found. `data-tool` uses it | "Dependencies" ("One HTTPS client setup") of [domain_assessment.md](../docs/designs/domain_assessment.md) |
 | [library-tool/](library-tool/README.md) | Program `seawall-library` | A build-time tool of the check library: writes the plant script of a range machine from `range/plants.toml`, and a fixed set of advisory data for the range | "Range formats" of [check_library.md](../docs/designs/check_library.md), and "Testing" of [check_library_advisories.md](../docs/designs/check_library_advisories.md) |
 | [lookup/](lookup/README.md) | Program `seawall-lookupd` and library | The lookup service, which asks the DNS servers of the internet, and its socket | "The lookup service" and "5. `crates/lookup/`" of [domain_assessment.md](../docs/designs/domain_assessment.md) |
 | [model/](model/README.md) | Library | What the gateway and the model service share: the settings file, the messages, the prompt with its filter, the reading of an answer and the list of open-weight models. No program uses it yet | "The model service" and "4. `crates/model/`" of [models_local_operation.md](../docs/designs/models_local_operation.md) |
@@ -26,10 +28,10 @@ The design sections are in [docs/designs/seawall.md](../docs/designs/seawall.md)
 
 ## Test
 
-Run every test of the seventeen crates from the repository root:
+Run every test of the nineteen crates from the repository root:
 
 ```sh
 cargo test --workspace --locked
 ```
 
-`scripts/check.sh` runs this command, with `cargo fmt` and `cargo clippy` before it. Its step `test-ranges` then runs clippy and the tests of `domain`, `lookup`, `gateway`, `cli` and `range-stubs` again, with the feature `test-ranges`.
+`scripts/check.sh` runs this command, with `cargo fmt` and `cargo clippy` before it. Its step `test-ranges` then runs clippy and the tests of `domain`, `https`, `lookup`, `gateway`, `cli` and `range-stubs` again, with the feature `test-ranges`.
