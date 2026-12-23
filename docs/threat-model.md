@@ -57,6 +57,8 @@ The gateway and the executor connect to the targets over SSH. The lookup service
 
 The program `seawall-fetch` downloads the security feeds of Debian and Ubuntu over HTTPS when the operator starts it. No service starts it yet. A request names only the public file. The server and the network see the address of the tool's machine. [crates/fetch/README.md](../crates/fetch/README.md) describes the program.
 
+The build-time tool `seawall-data` downloads the public files behind the provider list. A person starts it before a release, in a checkout of the repository. No service and no installed program runs it. Its DNS queries and HTTPS requests name only the public sources. They show the address of the machine of that person. The list decides which addresses count as third party, so the pull request shows its diff to a reviewer. [crates/data-tool/README.md](../crates/data-tool/README.md) lists the sources.
+
 ## Limits
 
 Runs on the test range found these limits.

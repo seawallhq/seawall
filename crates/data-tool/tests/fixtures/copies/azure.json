@@ -1,0 +1,52 @@
+{
+  "changeNumber": 432,
+  "cloud": "Public",
+  "values": [
+    {
+      "name": "ActionGroup",
+      "id": "ActionGroup",
+      "properties": {
+        "changeNumber": 60,
+        "region": "",
+        "regionId": 0,
+        "platform": "Azure",
+        "systemService": "ActionGroup",
+        "addressPrefixes": [
+          "4.145.74.52/30",
+          "4.149.254.68/30",
+          "4.150.239.212/30",
+          "2603:1000:4::10c/126",
+          "2603:1000:4:402::178/125"
+        ],
+        "networkFeatures": [
+          "API",
+          "NSG",
+          "UDR",
+          "FW"
+        ]
+      }
+    },
+    {
+      "name": "AzureCloud.westeurope",
+      "id": "AzureCloud.westeurope",
+      "properties": {
+        "changeNumber": 210,
+        "region": "westeurope",
+        "regionId": 18,
+        "platform": "Azure",
+        "systemService": "",
+        "addressPrefixes": [
+          "4.175.0.0/16",
+          "4.180.0.0/16",
+          "4.210.128.0/17",
+          "2603:1020:200::/46",
+          "2603:1020:205::/48"
+        ],
+        "networkFeatures": [
+          "API",
+          "NSG"
+        ]
+      }
+    }
+  ]
+}

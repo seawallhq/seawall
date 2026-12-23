@@ -29,17 +29,19 @@ The links are relative to the repository root. The specs in docs/designs/ descri
 
 ## Code
 
-- [crates/README.md](crates/README.md): the Rust workspace and its seventeen crates
+- [crates/README.md](crates/README.md): the Rust workspace and its nineteen crates
 - [crates/advisories/README.md](crates/advisories/README.md): the security advisories of each distribution: the converters of the feeds, the form of the data, the releases and the index
 - [crates/checks/README.md](crates/checks/README.md): the check library: the area-file format, the library API and draft checks from OSV advisory records
-- [checks-library/README.md](checks-library/README.md): the area files and their checks that ship with Seawall
+- [checks-library/README.md](checks-library/README.md): the area files and their checks that ship with Seawall, and the provider list of domain assessment
 - [crates/cli/README.md](crates/cli/README.md): the command line seawall
-- [crates/domain/README.md](crates/domain/README.md): the shared library of domain assessment: the address policy, the DNS resolver, the messages of the lookup socket, the DNS proof of a domain and its state, the signed decisions about a domain, the probe allowlist and the messages between the gateway and the probe
+- [crates/data-tool/README.md](crates/data-tool/README.md): the build-time tool seawall-data, which writes the provider list from the files that providers publish
+- [crates/domain/README.md](crates/domain/README.md): the shared library of domain assessment: the address policy, the DNS resolver, the messages of the lookup socket, the DNS proof of a domain and its state, the signed decisions about a domain, the probe allowlist, the messages between the gateway and the probe, and the class of an address
 - [crates/evidence/README.md](crates/evidence/README.md): the library of the record
 - [crates/executor/README.md](crates/executor/README.md): the executor service seawall-executord
 - [crates/fetch/README.md](crates/fetch/README.md): the program seawall-fetch, which downloads the security feeds and converts them
 - [crates/gateway/README.md](crates/gateway/README.md): the gateway service seawall-gatewayd
 - [crates/helper/README.md](crates/helper/README.md): the source of seawall-helper, the helper binary that runs on a target, read and write sides
+- [crates/https/README.md](crates/https/README.md): the HTTPS client for public services
 - [crates/library-tool/README.md](crates/library-tool/README.md): the build-time tool seawall-library, which writes the plant script of a range machine from range/plants.toml and a fixed set of advisory data for the range
 - [crates/lookup/README.md](crates/lookup/README.md): the lookup service seawall-lookupd, which asks the DNS servers of the internet
 - [crates/model/README.md](crates/model/README.md): the library of the model settings file, the messages between the gateway and the model service, the prompt with its filter, the reading of an answer, and the list of open-weight models

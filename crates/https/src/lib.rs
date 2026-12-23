@@ -1,0 +1,321 @@
+//! The HTTPS client for public services.
+//!
+//! It connects only to an address that Seawall's own resolver found and that the address policy
+//! allows: a [`Checked`] holds them, and [`Client::get`] needs one. It follows no redirect and
+//! takes no proxy from the environment. crates/https/README.md says why it is built on `ureq`.
+//!
+//! [`Client::get`] blocks, so an async caller runs it on a blocking thread.
+
+#![forbid(unsafe_code)]
+
+use std::fmt;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use domain::dns::Resolver;
+use domain::lookup::{Rcode, RecordType, Resolved};
+use domain::net::Policy;
+use rustls::crypto::CryptoProvider;
+pub use rustls::pki_types::CertificateDer;
+use ureq::Agent;
+use ureq::config::Config;
+use ureq::http::Uri;
+use ureq::tls::{Certificate, RootCerts, TlsConfig};
+use ureq::unversioned::resolver::{self, ResolvedSocketAddrs};
+use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
+
+/// The most addresses of one host. The client library takes no more.
+const MAX_ADDRESSES: usize = 16;
+/// The connection to one address, with its TLS handshake.
+const CONNECT_TIME: Duration = Duration::from_secs(30);
+const RESPONSE_HEAD_TIME: Duration = Duration::from_secs(60);
+/// They replace the certificate store of the system, and with it the authorities that count.
+const STORE_VARIABLES: [&str; 2] = ["SSL_CERT_FILE", "SSL_CERT_DIR"];
+
+/// Why a request gave no body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HttpsError {
+    /// The host has no checked address, so nothing was sent.
+    NoAddress,
+    /// The server answered with another status than 200. A redirect is one.
+    Status(u16),
+    /// The body has more bytes than the limit.
+    TooLarge,
+    /// The request took longer than its limit.
+    Timeout,
+    /// Anything else, such as a refused certificate or a cut body, with the reason.
+    Failed(String),
+}
+
+impl fmt::Display for HttpsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            HttpsError::NoAddress => f.write_str("the host has no address that is allowed"),
+            HttpsError::Status(status) => write!(f, "status {status}"),
+            HttpsError::TooLarge => f.write_str("the answer is too large"),
+            HttpsError::Timeout => f.write_str("the request took too long"),
+            HttpsError::Failed(why) => f.write_str(why),
+        }
+    }
+}
+
+impl std::error::Error for HttpsError {}
+
+impl From<ureq::Error> for HttpsError {
+    fn from(error: ureq::Error) -> Self {
+        match error {
+            ureq::Error::HostNotFound => HttpsError::NoAddress,
+            ureq::Error::BodyExceedsLimit(_) => HttpsError::TooLarge,
+            ureq::Error::Timeout(_) => HttpsError::Timeout,
+            error => HttpsError::Failed(error.to_string()),
+        }
+    }
+}
+
+/// A host name with the addresses that a request to it can use: 1 to 16, IPv4 first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checked {
+    host: String,
+    addresses: Vec<IpAddr>,
+}
+
+impl Checked {
+    /// Asks Seawall's resolver for the addresses of the host, and keeps those that the policy
+    /// allows. A failed lookup and a host without an allowed address are
+    /// [`HttpsError::NoAddress`].
+    pub async fn resolve(
+        resolver: &Resolver,
+        policy: Policy,
+        host: &str,
+    ) -> Result<Self, HttpsError> {
+        let types = [RecordType::A, RecordType::Aaaa];
+        Self::from_answer(resolver.resolve(host, &types).await, policy)
+    }
+
+    fn from_answer(resolved: Resolved, policy: Policy) -> Result<Self, HttpsError> {
+        if resolved.rcode != Rcode::Noerror || resolved.error.is_some() {
+            return Err(HttpsError::NoAddress);
+        }
+        let ipv4 = resolved.answers.a.into_iter().flatten().map(IpAddr::V4);
+        let ipv6 = resolved.answers.aaaa.into_iter().flatten().map(IpAddr::V6);
+        let addresses: Vec<IpAddr> = ipv4
+            .chain(ipv6)
+            .filter(|address| policy.allows(*address))
+            .take(MAX_ADDRESSES)
+            .collect();
+        if addresses.is_empty() {
+            return Err(HttpsError::NoAddress);
+        }
+        Ok(Checked {
+            host: resolved.name,
+            addresses,
+        })
+    }
+
+    /// These addresses for the host, without a lookup and without the policy.
+    #[cfg(feature = "test-ranges")]
+    pub fn for_tests(host: &str, addresses: impl IntoIterator<Item = IpAddr>) -> Self {
+        Checked {
+            host: host.to_owned(),
+            addresses: addresses.into_iter().take(MAX_ADDRESSES).collect(),
+        }
+    }
+}
+
+/// The client library asks it for the addresses of every connection. It knows one host.
+impl resolver::Resolver for Checked {
+    fn resolve(
+        &self,
+        uri: &Uri,
+        _config: &Config,
+        _timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let host = uri.host().unwrap_or_default();
+        let port = uri.port_u16().unwrap_or(443);
+        let mut sockets = self.empty();
+        // An IP address is no name, so no lookup checked it.
+        if host.eq_ignore_ascii_case(&self.host) && host.parse::<IpAddr>().is_err() {
+            for address in &self.addresses {
+                sockets.push(SocketAddr::new(*address, port));
+            }
+        }
+        if sockets.is_empty() {
+            return Err(ureq::Error::HostNotFound);
+        }
+        Ok(sockets)
+    }
+}
+
+/// The limits of one request.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// The most bytes of a body.
+    pub bytes: u64,
+    /// The longest time of the whole request.
+    pub time: Duration,
+}
+
+/// The client. It keeps no connection between two requests.
+#[derive(Debug)]
+pub struct Client {
+    config: Config,
+    max_bytes: u64,
+}
+
+/// The cryptography of the TLS connections: `ring`, the provider that the workspace uses.
+#[expect(
+    deprecated,
+    reason = "rustls marks ring for its missing post-quantum key exchange, and the services are public"
+)]
+fn provider() -> Arc<CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
+impl Client {
+    /// A client that trusts only the authorities of `roots`, such as those of [`system_roots`].
+    pub fn new(roots: &[CertificateDer<'static>], limits: Limits) -> Self {
+        let roots: RootCerts = roots
+            .iter()
+            .map(|root| Certificate::from_der(root).to_owned())
+            .into();
+        let tls = TlsConfig::builder()
+            .root_certs(roots)
+            .unversioned_rustls_crypto_provider(provider())
+            .build();
+        let config = Agent::config_builder()
+            .https_only(true)
+            // The default takes a proxy from the environment.
+            .proxy(None)
+            // A redirect is then an answer like any other.
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .tls_config(tls)
+            .timeout_global(Some(limits.time))
+            .timeout_connect(Some(CONNECT_TIME))
+            .timeout_recv_response(Some(RESPONSE_HEAD_TIME))
+            .build();
+        Self {
+            config,
+            max_bytes: limits.bytes,
+        }
+    }
+
+    /// The body of `url`, an `https` address whose host is the one of `checked`. Only status 200
+    /// is a success. It blocks until the answer is there.
+    pub fn get(&self, url: &str, checked: &Checked) -> Result<Vec<u8>, HttpsError> {
+        let connector = DefaultConnector::default();
+        let agent = Agent::with_parts(self.config.clone(), connector, checked.clone());
+        let response = agent.get(url).call()?;
+        if response.status() != 200 {
+            return Err(HttpsError::Status(response.status().as_u16()));
+        }
+        let body = response.into_body();
+        if body
+            .content_length()
+            .is_some_and(|length| length > self.max_bytes)
+        {
+            return Err(HttpsError::TooLarge);
+        }
+        Ok(body
+            .into_with_config()
+            .limit(self.max_bytes)
+            .read_to_vec()?)
+    }
+}
+
+/// The authorities of the system's certificate store. An environment variable that would replace
+/// the store is an error.
+pub fn system_roots() -> Result<Vec<CertificateDer<'static>>, HttpsError> {
+    let set = |name: &&str| std::env::var_os(name).is_some();
+    if let Some(name) = STORE_VARIABLES.into_iter().find(set) {
+        return Err(HttpsError::Failed(format!(
+            "{name} is set, and only the certificate store of the system counts"
+        )));
+    }
+    let loaded = rustls_native_certs::load_native_certs();
+    if loaded.certs.is_empty() {
+        return Err(HttpsError::Failed(match loaded.errors.first() {
+            Some(error) => format!("the system has no certificate: {error}"),
+            None => "the system has no certificate".to_owned(),
+        }));
+    }
+    Ok(loaded.certs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use domain::lookup::{Answers, ResolveError};
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    fn answer(a: &[&str], aaaa: &[&str]) -> Resolved {
+        Resolved {
+            name: "host.example".to_owned(),
+            rcode: Rcode::Noerror,
+            error: None,
+            answers: Answers {
+                a: Some(a.iter().map(|text| text.parse().unwrap()).collect()),
+                aaaa: Some(aaaa.iter().map(|text| text.parse().unwrap()).collect()),
+                ..Answers::default()
+            },
+        }
+    }
+
+    fn checked(resolved: Resolved) -> Result<Checked, HttpsError> {
+        Checked::from_answer(resolved, Policy::standard())
+    }
+
+    #[test]
+    fn an_answer_without_an_allowed_address_gives_none() {
+        let good = answer(&["8.8.8.8"], &[]);
+        let failed = [
+            answer(&["127.0.0.1", "169.254.169.254"], &["::1", "fe80::1"]),
+            answer(&[], &[]),
+            Resolved {
+                answers: Answers::default(),
+                ..good.clone()
+            },
+            Resolved {
+                rcode: Rcode::Nxdomain,
+                ..good.clone()
+            },
+            Resolved {
+                rcode: Rcode::Servfail,
+                ..good.clone()
+            },
+            Resolved {
+                error: Some(ResolveError::Timeout),
+                ..good.clone()
+            },
+        ];
+        assert!(checked(good).is_ok());
+        for resolved in failed {
+            assert_eq!(checked(resolved), Err(HttpsError::NoAddress));
+        }
+    }
+
+    #[test]
+    fn a_mixed_answer_keeps_the_allowed_addresses_with_ipv4_first() {
+        let mixed = answer(
+            &["127.0.0.1", "8.8.8.8", "169.254.1.1", "8.8.4.4"],
+            &["fe80::1", "2001:4860::1"],
+        );
+        let kept = checked(mixed).unwrap();
+        assert_eq!(kept.host, "host.example");
+        let expected = ["8.8.8.8", "8.8.4.4", "2001:4860::1"];
+        let expected = expected.map(|text| text.parse::<IpAddr>().unwrap());
+        assert_eq!(kept.addresses, expected);
+    }
+
+    #[test]
+    fn at_most_16_addresses_stay() {
+        let mut many = answer(&[], &[]);
+        many.answers.a = Some((1..=10).map(|n| Ipv4Addr::new(8, 8, 8, n)).collect());
+        let ipv6 = |n| Ipv6Addr::new(0x2001, 0x4860, 0, 0, 0, 0, 0, n);
+        many.answers.aaaa = Some((1..=10).map(ipv6).collect());
+        let kept = checked(many).unwrap().addresses;
+        assert_eq!(kept.len(), 16);
+        assert_eq!(kept.iter().filter(|address| address.is_ipv4()).count(), 10);
+    }
+}

@@ -41,7 +41,7 @@ A connection ends after 10 seconds. The program serves at most 32 connections at
 *   [src/lib.rs](src/lib.rs): the fixtures, the TLS setup and the two services.
 *   [src/bin/seawall-stub-ct.rs](src/bin/seawall-stub-ct.rs): the arguments and the start.
 *   [tests/stub_ct_tests.rs](tests/stub_ct_tests.rs): both services over TLS, the limits and the start errors.
-*   [tests/range_files_tests.rs](tests/range_files_tests.rs): the root hints of the range parse. It runs only with the feature, because the parser refuses the addresses of the range without it.
+*   [tests/range_files_tests.rs](tests/range_files_tests.rs): the root hints and the provider list of the range parse, and the list holds the addresses of `shop.range.test`. It runs only with the feature, because the parsers refuse the addresses of the range without it.
 
 ## Test
 

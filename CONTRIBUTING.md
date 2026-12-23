@@ -115,6 +115,7 @@ The owner makes a release. A release is a version tag `vX.Y.Z` and the GitHub re
 
 1.  A release task comes first. It runs as every other task and merges through the process.
     *   It adds or updates the version line of [docs/install.md](docs/install.md): one line that names the release tag to check out. The first release task adds this line.
+    *   It runs `cargo run --locked -p data-tool -- providers` and commits the new provider list. Read the diff of [checks-library/providers/](checks-library/README.md#provider-files) first, because the list decides which addresses count as third party.
     *   When `helper/SHA256SUMS` differs from the output of `git show <last tag>:helper/SHA256SUMS`, it replaces the content of `helper/SHA256SUMS.previous` with that output. These are the lines of the last release. `helper/SHA256SUMS` on `main` already holds the new lines.
     *   At the first release, no earlier tag exists. `helper/SHA256SUMS.previous` stays empty.
 2.  Create a lightweight tag `vX.Y.Z` on a commit of `main`. Push it from a clean checkout of that commit. The pre-push hook refuses any ref other than the checked-out `HEAD`, and it runs `scripts/check.sh`.
