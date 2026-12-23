@@ -36,6 +36,8 @@ struct Row<'a> {
 }
 
 /// The rows of every area table, each table found by its header with the columns Id and Fix.
+/// A table with a CIS column is refused: the catalogue holds no CIS recommendation number until CIS
+/// has answered.
 fn rows(text: &str) -> Result<Vec<Row<'_>>, String> {
     let mut rows = Vec::new();
     let mut lines = text.lines();
@@ -44,6 +46,12 @@ fn rows(text: &str) -> Result<Vec<Row<'_>>, String> {
             continue;
         }
         let header = cells(line);
+        if header
+            .iter()
+            .any(|c| c.split_whitespace().any(|w| w.eq_ignore_ascii_case("cis")))
+        {
+            return Err(format!("a CIS column in {line}"));
+        }
         let fix = header
             .iter()
             .position(|c| *c == "Fix")
@@ -332,6 +340,27 @@ fn a_difference_fails() {
     let text = with("and `ProcessSizeMax-0`", "and `ProcessSizeMax-1`");
     fails(&text, "no entry \"coredump ProcessSizeMax-1\"");
     assert_eq!(STEP_TYPES.len(), 18);
+}
+
+/// An area table that comes back whole, with a CIS header and a CIS cell in every row, is refused.
+#[test]
+fn a_cis_column_fails() {
+    let text = catalogue();
+    let (before, table) = text.split_once("| Id |").unwrap();
+    let (table, after) = table.split_once("\n\n").unwrap();
+    for header in ["CIS", "cis", "CIS Debian"] {
+        let wide: Vec<String> = format!("| Id |{table}")
+            .lines()
+            .enumerate()
+            .map(|(i, line)| match i {
+                0 => format!("{line} {header} |"),
+                1 => format!("{line} --- |"),
+                _ => format!("{line} x |"),
+            })
+            .collect();
+        let error = compare(&format!("{before}{}\n\n{after}", wide.join("\n"))).unwrap_err();
+        assert!(error.starts_with("a CIS column in "), "{error}");
+    }
 }
 
 /// The argument words of each read of a fact that the catalogue names, such as `` `pam_stack su` ``.
