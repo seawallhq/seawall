@@ -90,6 +90,9 @@ The gateway never waits for it.
 *   [src/lib.rs](src/lib.rs): the library target, with the modules that the gateway shares with other crates and its tests.
     The executor in [crates/executor](../executor/README.md) uses `scope` and `read`, so both services check a target the same way.
     The command line in [crates/cli](../cli/README.md) uses `limits`, and `scope` for the target names of `seawall uninstall`.
+*   [build.rs](build.rs): refuses a build when `helper/SHA256SUMS` is missing.
+    When the file belongs to other sources of the helper, a release build fails and a debug build gives a warning.
+    [crates/xtask](../xtask/README.md) holds the comparison.
 *   [src/main.rs](src/main.rs): the service, its socket, the caller's role, the refusals and the record writes.
     It also holds the thread of a run, `status` of a run with its pages, and the `report` request.
     Its run table has one place for a run of `check` and one for a run of `retest`.
@@ -170,6 +173,9 @@ The gateway never waits for it.
     The feature turns on the test hooks of [crates/domain](../domain/README.md#the-feature-test-ranges).
 
 ## Test
+
+The build needs `helper/SHA256SUMS`.
+In a new clone, write it first with `cargo run --locked -p xtask -- helper-build`.
 
 Run the tests of this crate from the repository root, without the feature and with it:
 

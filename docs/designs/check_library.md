@@ -101,7 +101,7 @@ The owner decided (2026-12-18) that every change must carry an approver's signat
 | CG2 Reversible where safe | Each check whose fix has a safe reverse gets one. Every other check is human-only, and the areas table states why. | Step types that change one object and save it. Property-gated steps. The lock-out guard on every step. An optional watch period. | A health check sees only what it tests. A failure later than the watch period is named on the fix card. |
 | CG3 Containment | A compromise of the tool's machine cannot run an arbitrary command on a target, and without an approver's private key it cannot change a target at all. | A Rust helper with closed tables, gated free arguments and no-follow file changes. Approver-signed plans checked by the helper. | An approver's key signs what its holder approves. A stolen key and an approver deceived about a plan are limits ("Approver-signed plans"). |
 | CG4 Defaults tracked | A change of default in a new pinned image or snapshot fails the `integration` job of the pull request that brings the new pin in. A weekly job reports a change in the newest image and notifies the maintainers. | Per-distribution expectations, default-machine expectations, the drift job. | A server can take an update that changes a default between two weekly runs. |
-| CG5 One helper anyone can rebuild | The helper is one static binary per architecture, and an operator can rebuild it from the source and get the checksum that the tool pins. | Reproducible builds through `cargo run -p xtask -- helper-build`, `helper/SHA256SUMS`. | The operator trusts the pinned Rust toolchain. |
+| CG5 One helper anyone can rebuild | The helper is one static binary per architecture, and an operator can rebuild it from the source and get the checksum that the tool pins. | Reproducible builds through `cargo run -p xtask -- helper-build`, `helper/SHA256SUMS.release` for a release. | The operator trusts the pinned Rust toolchain. |
 | CG6 Traceable | Each check that serves a STIG rule is mapped to it, and the STIG coverage is published once the mapping files are built. The mapping to CIS identifiers waits for CIS's answer, and CIS coverage is not published yet. | [check_library_profiles.md](check_library_profiles.md). | Seawall never claims compliance. |
 | CG7 Packages | Every installed package below a fixed version of its distribution is a finding. | [check_library_advisories.md](check_library_advisories.md). | Human-only. |
 | CG8 A check is data | A check that uses an existing fact and step type is an entry in an area file, a plant on the range and a line in a mapping file. Table-driven tests cover it with no new test code. | Table-driven tests over every check. | A new table entry, fact or step type is root code: it needs a spec review and a new helper on every target. |
@@ -168,6 +168,15 @@ It replaces the earlier non-goal, which allowed no release older than Debian 13 
 | Question | Decision | Trade-off accepted |
 | --- | --- | --- |
 | Older releases | Seawall covers Debian 12, Debian 11, Ubuntu 22.04 LTS and Ubuntu 20.04 LTS too, because older servers are the ones most likely to have open weaknesses | The helper works with older kernels and older tools, and each release needs its own range machines, expected states and advisory data. Debian 12 and Ubuntu 22.04 LTS have their machines and expected states. Until those of Debian 11 and Ubuntu 20.04 LTS are built, such a server gets only `boot-os-supported` |
+
+### Decided on 2026-12-23
+
+The owner decided how Git holds the helper's checksums.
+Two pull requests that change the helper then merge without a rebase when their sources do not overlap.
+
+| Question | Decision | Trade-off accepted |
+| --- | --- | --- |
+| The checksums of the helper in Git | `helper/SHA256SUMS` is a build output that Git ignores. Git holds the lines of a release only, in `helper/SHA256SUMS.release`. The comparison of a Linux and a macOS build becomes a required check | `main` holds no reviewed value between releases. Somebody who installs from `main` trusts their own build, and can compare it with the summary of the check |
 
 ### Assumptions
 
@@ -250,7 +259,7 @@ The journeys of custom profiles, exceptions, benchmarks and packages are in the 
 ### CUJ 6: An operator checks the helper before installing it
 
 *   **Given**: An operator who downloads `seawall-helper-x86_64` from a Seawall release.
-*   **When**: The operator follows `helper/install.md`, "Rebuild and compare": installs the pinned Rust toolchain, runs `cargo run --locked -p xtask -- helper-build` on the release's source, and compares the output's SHA-256 with `helper/SHA256SUMS`, with the release file and with what `seawall scope check` reports after the install.
+*   **When**: The operator follows `helper/install.md`, "Rebuild and compare": installs the pinned Rust toolchain, runs `cargo run --locked -p xtask -- helper-build --check-release` on the release's source, which compares the output's SHA-256 with `helper/SHA256SUMS.release`, and compares it with the release file and with what `seawall scope check` reports after the install.
 *   **Then**: All four values are equal.
     A target whose helper differs is refused with `helper_checksum_mismatch`, as in the base design.
 
@@ -318,7 +327,7 @@ The changes against the base design:
 | Part | Base design | Check library |
 | --- | --- | --- |
 | Helper | Shell script, 7 facts, 3 step types | Rust binary per architecture, 46 facts, 18 step types |
-| Helper checksum | SHA-256 of `helper/seawall-helper`, embedded by `include_bytes!` | `helper/SHA256SUMS` (current) and `helper/SHA256SUMS.previous`, embedded by `include_str!` |
+| Helper checksum | SHA-256 of `helper/seawall-helper`, embedded by `include_bytes!` | `helper/SHA256SUMS` (current, generated) and `helper/SHA256SUMS.previous`, embedded by `include_str!` |
 | `apply` | Words on the command line | The same words, and the signed plan block on standard input |
 | Approval | The approver's group membership | Group membership and a signature with the approver's enrolled key |
 | Lock-out guard | Two step types | Every step type, with a boot-time reverse of unconfirmed changes |
@@ -371,7 +380,7 @@ The binary is installed at `/usr/local/sbin/seawall-helper`, so the `authorized_
 *   The library builds on every host, so `cargo test --workspace` runs the argument checks, the parsers and the signature checks on macOS.
     Off Linux, `main` prints `seawall-helper: Linux only` and exits 64, as "Linux-only code" below says.
 
-**Reproducible builds.** The Rust build tool `crates/xtask` (package `xtask`, `publish = false`) has the subcommand `helper-build [--target <triple>] [--check]`.
+**Reproducible builds.** The Rust build tool `crates/xtask` (package `xtask`, `publish = false`) has the subcommand `helper-build [--target <triple>] [--check-release]`.
 It builds `-p helper --profile helper --locked` for `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`, with the flags set by itself in `CARGO_ENCODED_RUSTFLAGS`: `-C target-feature=+crt-static -C linker=rust-lld -C link-arg=-T<workspace>/target/xtask/no-comment-<hash>.ld --remap-path-prefix=<workspace>=/seawall --remap-path-prefix=<cargo home>=/cargo`, so the bytes do not depend on the folders.
 The linker script `crates/xtask/no-comment.ld` drops the `.comment` section, where `rust-lld` writes a version text that differs between macOS and Linux.
 The flag names a copy whose `<hash>` covers the script and the version of the metadata scheme.
@@ -384,14 +393,25 @@ It also covers `--test`, the `--emit` values, the enabled features and the `-C` 
 Two builds of one crate that differ in features or codegen settings never share a value.
 The bytes then do not depend on the build host either.
 It copies the outputs to `target/helper/seawall-helper-x86_64` and `target/helper/seawall-helper-aarch64`.
-With `--check`, it fails when either SHA-256 differs from `helper/SHA256SUMS`.
+Without `--target`, it then writes `helper/SHA256SUMS` and the digest of the helper's inputs.
+With `--check-release`, it first fails when either SHA-256 differs from `helper/SHA256SUMS.release`.
 The profile `helper` in the root `Cargo.toml` has `inherits = "release"`, `opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true` and `debug = false`.
-`scripts/check.sh`, `range/up.sh`, `.github/workflows/release.yml` and `helper/install.md` all use this one command.
+`scripts/check.sh`, `range/up.sh`, `range/domain/up.sh`, `.github/workflows/ci.yml`, `.github/workflows/release.yml` and `helper/install.md` all use this one command.
 
 **`helper/SHA256SUMS`** has exactly two lines in `sha256sum` form, in this order: `<64 hex>  seawall-helper-x86_64` and `<64 hex>  seawall-helper-aarch64`.
-A change to the helper's source updates it in the same commit.
+`helper-build` generates it, and Git ignores it, so two changes to the helper do not conflict in it.
+`helper/SHA256SUMS.inputs`, also generated and ignored, holds the SHA-256 digest of the inputs: `Cargo.lock`, `Cargo.toml`, `rust-toolchain.toml` and every file below `crates/helper`, `crates/protocol` and `crates/xtask`, without Markdown files and names that start with a dot.
+The digest covers the path, the length and the bytes of each file, so a copy of the tree gives the same value.
+`crates/gateway/build.rs` compares it with the tree, through the library of `crates/xtask`.
+Missing sums fail every build.
+An old or missing digest fails a release build and gives a warning in a debug build.
+The build script never compares the sums themselves, because the range case `helper-checksum` edits them in a scratch copy that must still build.
+`helper/SHA256SUMS.release` is tracked and has the same form for the newest release, or no line before the first release.
+The release task writes it, and `release.yml` compares its own build with it before it publishes.
+The job `helper-sums` of `ci.yml` fails when the Linux and the macOS build of a pull request give different lines.
+Its summary shows the lines of the base and of the head.
 `helper/SHA256SUMS.previous` has the same form for the helper of the previous release, or no line before the first release that changes the helper.
-The release that changes the helper moves the old lines into it.
+The release that changes the helper copies the `helper/SHA256SUMS.release` of the last tag into it.
 
 **The gate.** `scope.rs` gets `expected_helper_checksums() -> &'static HelperSums` from `include_str!` of both files.
 The executor accepts only a current line.
@@ -440,7 +460,7 @@ The `integration` job installs `qemu-user` and `qemu-user-binfmt`, whose binfmt 
 Tests that sign make their keys at run time from a fixed 32-byte seed array in the test code, and fixtures hold public keys and signatures only.
 
 **Rebuild and compare.** `helper/install.md` has a section for the operator: install rustup, which reads `rust-toolchain.toml` and its two musl targets.
-Run `cargo run --locked -p xtask -- helper-build --check` in the release's source tree.
+Run `cargo run --locked -p xtask -- helper-build --check-release` in the release's source tree.
 Compare the outputs with the release files.
 After the install, `seawall scope check` prints the installed checksum.
 
@@ -1732,7 +1752,8 @@ It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root.
     `crates/helper/tests/binary.rs`, Linux only: runs the built binary on each refused case and checks exit 64, no standard output and one stderr line, and on each accepted case, read-only or write, and checks that its exit is not 64.
     As root, it fails unless `SEAWALL_HELPER_TEST_AS_ROOT=1` is set, and then it skips the accepted write cases.
 *   `crates/helper/tests/dependencies.rs`: the direct dependencies.
-*   `cargo run --locked -p xtask -- helper-build --check`: the reproducible build, as "Why the bytes match on every host" of [crates/xtask/README.md](../../crates/xtask/README.md) explains.
+*   `cargo run --locked -p xtask -- helper-build`: the helper and its checksums.
+    The job `helper-sums` of `ci.yml` checks that the build is reproducible, as "Why the bytes match on every host" of [crates/xtask/README.md](../../crates/xtask/README.md) explains.
 *   `cargo run --locked -p xtask -- release-check`: builds the gateway as packaging builds it and fails when the binary contains any test-only name (`SEAWALL_TEST_NOW`, `SEAWALL_TEST_FAULT`, `SEAWALL_TEST_WATCH_INTERVAL_SECONDS`, and every later name with the `SEAWALL_TEST_` prefix), so the `test-faults` feature never reaches a release.
 *   `crates/checks` tests: the format and its refusals, unique ids and no `requires` cycle among them, every comparison, the evaluation of a check, its plans, the built-in and custom profiles and `counts_as_accepted`, and `plant_tests.rs`, which evaluates every check on the planted and clean values of its entry in `range/plants.toml` for each distribution it lists, so a new check needs no new test.
     `comparison_tests.rs` tries every comparison of `fixtures/comparisons/common.txt` on every fact that the helper reads, and the file of each fact there names those that fit.
@@ -2052,7 +2073,7 @@ Ubuntu 26.04 LTS adds three machines.
 | An approver key is stolen or lost | Signed changes on every target that enrolled it | Passphrase or hardware key, offline signing, revocation, plan expiry of at most 7 days | Until the line is removed from each target |
 | A target's clock is wrong | Plans expire early or late | The `time` area checks the clock's sync | A clock wrong by more than the plan expiry |
 | A flaw in the helper or its dependencies | Code runs as root | Rust with no unsafe code of its own, four dependencies, closed tables, refused-input tests, the spec review, an outside review | Not removed |
-| The reproducible build breaks | Operators cannot compare | `helper-build --check` in `scripts/check.sh` | A toolchain change, caught by the same check |
+| The reproducible build breaks | Operators cannot compare | The check `helper-sums` of `ci.yml`, which compares a Linux and a macOS build on each pull request | A toolchain change, caught by the same check |
 | The library outgrows its maintainers | Checks go stale | Data-only checks, the cap on untested checks, expectations, the drift job | One maintainer |
 | The range outgrows the CI runner | The `integration` job fails or slows | Measurement of the job time, the matrix | [Assumption A4] |
 | A scheduled job stops silently | Drift or feed changes go unnoticed | Each job opens an issue on failure. `CONTRIBUTING.md` lists the jobs that are built and how to re-enable them after 60 days without repository activity | A disabled job that nobody re-enables |
@@ -2080,7 +2101,7 @@ Ubuntu 26.04 LTS adds three machines.
 ### Target Files
 
 Paths are relative to the repository root.
-The parts of the check library live in `crates/protocol`, `crates/helper`, `crates/xtask`, the range test `crates/range-test` (`src/main.rs`, `src/connect.rs`, `src/tools.rs`, `src/inspect.rs`, `src/expected.rs`, `src/fixes.rs` and `src/agent.rs`) with the expected files in `checks-library/expected/`, the area-file format and library API of `crates/checks` (`build.rs`, `src/areas.txt`, `src/format.rs`, `src/compare.rs`, `src/library.rs` and `src/profile.rs`), the form of a benchmark mapping in `src/mapping.rs` of the same crate, the loader of the outside check files (`src/outside.rs` of the same crate), the plants of the range in `range/plants.toml`, their loader `crates/checks/src/plants.rs` and the tool `crates/library-tool`, `helper/SHA256SUMS`, `helper/SHA256SUMS.previous`, `.github/workflows/release.yml`, and the approvers files and the admin channel of `range/up.sh` and `range/provision.sh`.
+The parts of the check library live in `crates/protocol`, `crates/helper`, `crates/xtask`, the range test `crates/range-test` (`src/main.rs`, `src/connect.rs`, `src/tools.rs`, `src/inspect.rs`, `src/expected.rs`, `src/fixes.rs` and `src/agent.rs`) with the expected files in `checks-library/expected/`, the area-file format and library API of `crates/checks` (`build.rs`, `src/areas.txt`, `src/format.rs`, `src/compare.rs`, `src/library.rs` and `src/profile.rs`), the form of a benchmark mapping in `src/mapping.rs` of the same crate, the loader of the outside check files (`src/outside.rs` of the same crate), the plants of the range in `range/plants.toml`, their loader `crates/checks/src/plants.rs` and the tool `crates/library-tool`, `helper/SHA256SUMS.release`, `helper/SHA256SUMS.previous`, `crates/gateway/build.rs`, `scripts/helper-sums.sh`, `.github/workflows/release.yml`, and the approvers files and the admin channel of `range/up.sh` and `range/provision.sh`.
 The configuration loader lives in `crates/gateway/src/config.rs`.
 Runs, profiles and `status` of a run live in `crates/gateway/src/main.rs`, `crates/gateway/src/check_flow.rs`, `crates/gateway/src/scope.rs`, `crates/cli/src/commands/check.rs` and `crates/cli/src/commands/status.rs`.
 The current state and `report` live in `crates/gateway/src/report.rs` and `crates/cli/src/commands/report.rs`.
@@ -2091,8 +2112,8 @@ A part that is not in this list names its files in its section above.
 
 ### Verification Plan
 
-*   **Build:** `cargo build --workspace --locked` and `cargo run --locked -p xtask -- helper-build --check`.
-*   **`scripts/check.sh`**, by step name: `fmt` (`cargo fmt --all --check`), `clippy` (`cargo clippy --workspace --all-targets --locked -- -D warnings`), `test` (`cargo test --workspace --locked`: the protocol parsers, tables and signatures, refused input, the helper's dependencies, the library, plants, evidence versions, gateway, executor, command line, and the companion documents' tests), `deny`, `gitleaks`, `shellcheck`, `docs` (`scripts/check_docs.py`), `runner`, `shell-tests`, `helper-build`, `test-ranges` and `feature-leak` ([domain_assessment.md](domain_assessment.md), "Test hooks"), and `release-check`.
+*   **Build:** `cargo run --locked -p xtask -- helper-build`, then `cargo build --workspace --locked`.
+*   **`scripts/check.sh`**, by step name: `helper-sums-untracked`, `fmt` (`cargo fmt --all --check`), `helper-build`, `clippy` (`cargo clippy --workspace --all-targets --locked -- -D warnings`), `test` (`cargo test --workspace --locked`: the protocol parsers, tables and signatures, refused input, the helper's dependencies, the library, plants, evidence versions, gateway, executor, command line, and the companion documents' tests), `deny`, `gitleaks`, `shellcheck`, `docs` (`scripts/check_docs.py`), `runner`, `shell-tests`, `test-ranges` and `feature-leak` ([domain_assessment.md](domain_assessment.md), "Test hooks"), and `release-check`.
 *   **`integration` job:** the aarch64 helper tests under `qemu-aarch64`, `range/up.sh`, one call of `seawall-range-test --export <dir>/fixes-record --out <dir>/signed-plans-record`, the step `conform` on the record of the fix cases and the helper calls of `signed-plans`, and `range/down.sh`.
     [docs/runs/signed-plans/](../runs/signed-plans/README.md) holds the record and the refusals of one such run.
 *   **Owner decisions:** CIS's answer (O5), and any lowered coverage target with its reason.

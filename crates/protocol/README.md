@@ -120,7 +120,8 @@ For a fact that is not in the list, first add its line to the list in [src/facts
     For a comparison that only this fact is tried with, write a line `own fits <comparison>` or `own refuses <comparison>`.
 6.  Set the Status of the fact to `built` in "Sources and parsers", and add the fact to "Closed lists" of [docs/designs/seawall.md](../../docs/designs/seawall.md).
 7.  Add the fact to the two tables of facts in [helper/install.md](../../helper/install.md): what it prints, and what the helper reads for it.
-8.  Write `helper/SHA256SUMS` again with `cargo run --locked -p xtask -- helper-build`, and commit it with the change.
+8.  Run `cargo run --locked -p xtask -- helper-build`, so that `helper/SHA256SUMS` belongs to the changed helper.
+    Git ignores the file.
 
 ## Test
 

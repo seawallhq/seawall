@@ -23,3 +23,4 @@ toml = { version = "1.2.3", default-features = false, features = ["std", "parse"
 
 [dev-dependencies]
 tokio = { version = "1.55.0", features = ["test-util"] }
+xtask = { path = "../xtask" }

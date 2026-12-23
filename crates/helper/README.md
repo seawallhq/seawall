@@ -15,7 +15,7 @@ It also adds the form `apply cancel` and the mode `load-tables`.
 
 [docs/designs/check_library.md](../../docs/designs/check_library.md), "The Rust helper", gives its interfaces and code rules.
 [crates/xtask](../xtask/README.md) builds the binary for `x86_64` and `aarch64`.
-[helper/SHA256SUMS](../../helper/SHA256SUMS) holds the SHA-256 of each.
+The same command writes the SHA-256 of each to `helper/SHA256SUMS`, which Git ignores.
 [helper/install.md](../../helper/install.md) installs it on a target.
 
 ## How it reads a fact

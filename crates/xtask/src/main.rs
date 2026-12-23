@@ -1,5 +1,5 @@
 //! The build tool of the workspace: builds and tests the static helper `seawall-helper` and
-//! writes or checks `helper/SHA256SUMS`.
+//! writes `helper/SHA256SUMS`, or compares the build with `helper/SHA256SUMS.release`.
 //!
 //! docs/designs/check_library.md, "The Rust helper", and its paragraph "Reproducible builds" give
 //! the commands. crates/xtask/README.md describes them for a reader.
@@ -11,14 +11,15 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use sha2::{Digest, Sha256};
+use xtask::inputs::{self, INPUTS_PATH, RELEASE_PATH, SUMS_PATH};
+use xtask::sha256_hex;
 
-const USAGE: &str = "usage: xtask helper-build [--target <triple>] [--check]
+const USAGE: &str = "usage: xtask helper-build [--target <triple>] [--check-release]
        xtask helper-test --target <triple>
 <triple> is x86_64-unknown-linux-musl or aarch64-unknown-linux-musl";
 
-/// The sums file, relative to the workspace root.
-const SUMS_PATH: &str = "helper/SHA256SUMS";
+/// The lock that one `helper-build` holds for its whole run, relative to the workspace root.
+const LOCK_PATH: &str = "target/xtask/helper-build.lock";
 
 /// A target that the helper is built for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,8 +55,13 @@ impl Target {
 /// A command line of xtask.
 #[derive(Debug, PartialEq, Eq)]
 enum Cmd {
-    HelperBuild { target: Option<Target>, check: bool },
-    HelperTest { target: Target },
+    HelperBuild {
+        target: Option<Target>,
+        check_release: bool,
+    },
+    HelperTest {
+        target: Target,
+    },
 }
 
 /// Parses the arguments after the program name. The error is the reason of a usage error.
@@ -67,7 +73,7 @@ fn parse_args(args: &[String]) -> Result<Cmd, String> {
         return Err(format!("unknown subcommand: {sub}"));
     }
     let mut target = None;
-    let mut check = false;
+    let mut check_release = false;
     let mut words = rest.iter();
     while let Some(word) = words.next() {
         match word.as_str() {
@@ -83,17 +89,20 @@ fn parse_args(args: &[String]) -> Result<Cmd, String> {
                 };
                 target = Some(t);
             }
-            "--check" if sub == "helper-build" => {
-                if check {
-                    return Err("--check given twice".to_string());
+            "--check-release" if sub == "helper-build" => {
+                if check_release {
+                    return Err("--check-release given twice".to_string());
                 }
-                check = true;
+                check_release = true;
             }
             other => return Err(format!("unknown option: {other}")),
         }
     }
     if sub == "helper-build" {
-        return Ok(Cmd::HelperBuild { target, check });
+        return Ok(Cmd::HelperBuild {
+            target,
+            check_release,
+        });
     }
     match target {
         Some(target) => Ok(Cmd::HelperTest { target }),
@@ -552,17 +561,6 @@ fn test_args(target: Target, workspace: &Path) -> Vec<OsString> {
     args
 }
 
-/// The SHA-256 of some bytes in lower-case hex.
-fn sha256_hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let mut hex = String::with_capacity(64);
-    for byte in Sha256::digest(bytes) {
-        // Writing to a String cannot fail.
-        let _ = write!(hex, "{byte:02x}");
-    }
-    hex
-}
-
 /// One line of `helper/SHA256SUMS`, with its newline.
 fn sums_line(target: Target, hex: &str) -> String {
     format!("{hex}  {}\n", target.file_name())
@@ -581,7 +579,7 @@ fn hash_in_file(file: &str, target: Target) -> Option<&str> {
     })
 }
 
-/// Compares the built hashes with the sums file. Without `--target` (`whole`), the file must be
+/// Compares the built hashes with the text of `helper/SHA256SUMS.release`. Without `--target` (`whole`), the file must be
 /// exactly the lines of the build; with it, the built line must be one of the file's lines.
 /// The result holds one reason per difference, empty when the file matches.
 fn check_sums(file: &str, built: &[(Target, String)], whole: bool) -> Vec<String> {
@@ -592,14 +590,14 @@ fn check_sums(file: &str, built: &[(Target, String)], whole: bool) -> Vec<String
         if !found {
             let says = hash_in_file(file, *target).unwrap_or("no line");
             reasons.push(format!(
-                "the SHA-256 of {} is {hex}, {SUMS_PATH} says {says}",
+                "the SHA-256 of {} is {hex}, {RELEASE_PATH} says {says}",
                 target.file_name()
             ));
         }
     }
     if whole && reasons.is_empty() && file != sums_text(built) {
         reasons.push(format!(
-            "{SUMS_PATH} is not exactly the {} lines of the build",
+            "{RELEASE_PATH} is not exactly the {} lines of the build",
             built.len()
         ));
     }
@@ -720,7 +718,98 @@ fn copy_mode(from: &Path, to: &Path) -> Result<(), Failure> {
         .map_err(|err| fail(format!("cannot set the mode of {}: {err}", to.display())))
 }
 
-fn helper_build(target: Option<Target>, check: bool) -> Result<(), Failure> {
+/// Takes the lock `target/xtask/helper-build.lock`, so that two runs in one folder never mix their
+/// files. A second run says that it waits. The system frees the lock when the process ends.
+fn take_lock(root: &Path) -> Result<fs::File, Failure> {
+    let path = root.join(LOCK_PATH);
+    let cannot =
+        |err: &dyn std::fmt::Display| fail(format!("cannot lock {}: {err}", path.display()));
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|err| cannot(&err))?;
+    }
+    let file = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|err| cannot(&err))?;
+    match file.try_lock() {
+        Ok(()) => return Ok(file),
+        Err(fs::TryLockError::WouldBlock) => {}
+        Err(fs::TryLockError::Error(err)) => return Err(cannot(&err)),
+    }
+    eprintln!("xtask: another helper-build is running, waiting for it");
+    file.lock().map_err(|err| cannot(&err))?;
+    Ok(file)
+}
+
+/// One change of the write phase of `helper-build`. A run that ends between two of them leaves
+/// sums that `inputs::verdict` calls stale.
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    /// Writes the text to the `.new` file of the path.
+    Prepare(&'static str, String),
+    Remove(&'static str),
+    /// Renames the `.new` file of the path over the path.
+    Replace(&'static str),
+}
+
+/// The `.new` file next to a file of the workspace.
+fn new_path(root: &Path, path: &str) -> PathBuf {
+    root.join(format!("{path}.new"))
+}
+
+/// The steps that give both generated files their texts. A file that already has its text is not
+/// written, because a new modification time makes cargo rebuild every crate that embeds it. When the
+/// sums change, the digest goes first and comes back last: an old digest next to new sums would call
+/// them fresh once the sources are changed back.
+fn write_steps(root: &Path, sums: &str, inputs: &str) -> Result<Vec<Step>, Failure> {
+    let has = |path: &str, text: &str| match fs::read(root.join(path)) {
+        Ok(found) => Ok(found == text.as_bytes()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(fail(format!("cannot read {path}: {err}"))),
+    };
+    let new_sums = !has(SUMS_PATH, sums)?;
+    if !new_sums && has(INPUTS_PATH, inputs)? {
+        return Ok(Vec::new());
+    }
+    let mut steps = Vec::new();
+    if new_sums {
+        steps.push(Step::Prepare(SUMS_PATH, sums.to_string()));
+    }
+    steps.push(Step::Prepare(INPUTS_PATH, inputs.to_string()));
+    if new_sums {
+        steps.push(Step::Remove(INPUTS_PATH));
+        steps.push(Step::Replace(SUMS_PATH));
+    }
+    steps.push(Step::Replace(INPUTS_PATH));
+    Ok(steps)
+}
+
+fn run_step(root: &Path, step: &Step) -> Result<(), Failure> {
+    let (path, result) = match step {
+        Step::Prepare(path, text) => (path, fs::write(new_path(root, path), text)),
+        Step::Remove(path) => (
+            path,
+            match fs::remove_file(root.join(path)) {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                other => other,
+            },
+        ),
+        Step::Replace(path) => (path, fs::rename(new_path(root, path), root.join(path))),
+    };
+    result.map_err(|err| fail(format!("cannot write {path}: {err}")))
+}
+
+fn helper_build(target: Option<Target>, check_release: bool) -> Result<(), Failure> {
+    let root = workspace_root(std::env::var_os("CARGO_MANIFEST_DIR").as_deref()).map_err(fail)?;
+    let _lock = take_lock(&root)?;
+    // Without --target, the run writes the digest of the sources that it built from.
+    let digest = || inputs::digest(&root).map_err(fail);
+    let before = match target {
+        None => Some(digest()?),
+        Some(_) => None,
+    };
     let ctx = Ctx::new()?;
     let targets: Vec<Target> = target.map_or_else(|| Target::ALL.to_vec(), |t| vec![t]);
     let mut built = Vec::new();
@@ -729,25 +818,27 @@ fn helper_build(target: Option<Target>, check: bool) -> Result<(), Failure> {
         print!("{}", sums_line(t, &hex));
         built.push((t, hex));
     }
-    let sums = ctx.workspace.join(SUMS_PATH);
-    if check {
-        let file = fs::read_to_string(&sums)
-            .map_err(|err| fail(format!("cannot read {SUMS_PATH}: {err}")))?;
-        let reasons = check_sums(&file, &built, target.is_none());
-        if reasons.is_empty() {
-            return Ok(());
+    if check_release {
+        let file = fs::read_to_string(root.join(RELEASE_PATH))
+            .map_err(|err| fail(format!("cannot read {RELEASE_PATH}: {err}")))?;
+        let mut reasons = check_sums(&file, &built, target.is_none());
+        if let Some(last) = reasons.pop() {
+            for reason in &reasons {
+                eprintln!("xtask: {reason}");
+            }
+            return Err(fail(last));
         }
-        let last = reasons.len() - 1;
-        for reason in &reasons[..last] {
-            eprintln!("xtask: {reason}");
-        }
-        return Err(fail(reasons[last].clone()));
     }
-    if target.is_none() {
-        let new = sums.with_file_name("SHA256SUMS.new");
-        fs::write(&new, sums_text(&built))
-            .map_err(|err| fail(format!("cannot write {}: {err}", new.display())))?;
-        fs::rename(&new, &sums).map_err(|err| fail(format!("cannot write {SUMS_PATH}: {err}")))?;
+    let Some(before) = before else {
+        return Ok(());
+    };
+    if digest()? != before {
+        return Err(fail(
+            "a source of the helper changed during the build: run helper-build again".to_string(),
+        ));
+    }
+    for step in write_steps(&root, &sums_text(&built), &inputs::inputs_text(&before))? {
+        run_step(&root, &step)?;
     }
     Ok(())
 }
@@ -781,7 +872,10 @@ fn main() -> ExitCode {
         }
     };
     let result = match parse_args(&args) {
-        Ok(Cmd::HelperBuild { target, check }) => helper_build(target, check),
+        Ok(Cmd::HelperBuild {
+            target,
+            check_release,
+        }) => helper_build(target, check_release),
         Ok(Cmd::HelperTest { target }) => helper_test(target),
         Err(reason) => Err(Failure { reason, code: 2 }),
     };
@@ -821,21 +915,21 @@ mod tests {
             parse_args(&args(&["helper-build"])),
             Ok(Cmd::HelperBuild {
                 target: None,
-                check: false
+                check_release: false
             })
         );
         assert_eq!(
-            parse_args(&args(&["helper-build", "--check", "--target", A])),
+            parse_args(&args(&["helper-build", "--check-release", "--target", A])),
             Ok(Cmd::HelperBuild {
                 target: Some(Target::Aarch64),
-                check: true
+                check_release: true
             })
         );
         assert_eq!(
-            parse_args(&args(&["helper-build", "--target", X, "--check"])),
+            parse_args(&args(&["helper-build", "--target", X, "--check-release"])),
             Ok(Cmd::HelperBuild {
                 target: Some(Target::X86_64),
-                check: true
+                check_release: true
             })
         );
     }
@@ -867,9 +961,11 @@ mod tests {
             ),
             (&["helper-build", "--fast"], "unknown option: --fast"),
             (
-                &["helper-build", "--check", "--check"],
-                "--check given twice",
+                &["helper-build", "--check-release", "--check-release"],
+                "--check-release given twice",
             ),
+            // The name before helper/SHA256SUMS became a build output.
+            (&["helper-build", "--check"], "unknown option: --check"),
             (
                 &["helper-build", "--target", X, "--target", X],
                 "--target given twice",
@@ -881,8 +977,8 @@ mod tests {
             ),
             (&["helper-test"], "helper-test needs --target <triple>"),
             (
-                &["helper-test", "--check", "--target", X],
-                "unknown option: --check",
+                &["helper-test", "--check-release", "--target", X],
+                "unknown option: --check-release",
             ),
             (
                 &["helper-test", "--target", X, "extra"],
@@ -1257,14 +1353,6 @@ mod tests {
         assert_eq!(test_args(Target::X86_64, ws), test);
     }
 
-    #[test]
-    fn hashes_in_lower_case_hex() {
-        assert_eq!(
-            sha256_hex(b"abc"),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-    }
-
     fn both() -> Vec<(Target, String)> {
         vec![
             (Target::X86_64, HX.to_string()),
@@ -1289,27 +1377,41 @@ mod tests {
         assert_eq!(
             check_sums(&changed, &both(), true),
             [format!(
-                "the SHA-256 of seawall-helper-x86_64 is {HX}, helper/SHA256SUMS says {HZ}"
+                "the SHA-256 of seawall-helper-x86_64 is {HX}, helper/SHA256SUMS.release says {HZ}"
             )]
         );
+
+        let digit = good.replacen('1', "2", 1);
+        assert_eq!(check_sums(&digit, &both(), true).len(), 1);
 
         let missing = format!("{HX}  seawall-helper-x86_64\n");
         assert_eq!(
             check_sums(&missing, &both(), true),
             [format!(
-                "the SHA-256 of seawall-helper-aarch64 is {HA}, helper/SHA256SUMS says no line"
+                "the SHA-256 of seawall-helper-aarch64 is {HA}, helper/SHA256SUMS.release says no line"
             )]
         );
 
         let extra = format!("{good}{HZ}  seawall-helper-riscv64\n");
         assert_eq!(
             check_sums(&extra, &both(), true),
-            ["helper/SHA256SUMS is not exactly the 2 lines of the build"]
+            ["helper/SHA256SUMS.release is not exactly the 2 lines of the build"]
         );
 
         let swapped = format!("{HA}  seawall-helper-aarch64\n{HX}  seawall-helper-x86_64\n");
         assert_eq!(check_sums(&swapped, &both(), true).len(), 1);
-        assert!(!check_sums("", &both(), true).is_empty());
+        // Before the first release, the file is empty.
+        assert_eq!(
+            check_sums("", &both(), true),
+            [
+                format!(
+                    "the SHA-256 of seawall-helper-x86_64 is {HX}, helper/SHA256SUMS.release says no line"
+                ),
+                format!(
+                    "the SHA-256 of seawall-helper-aarch64 is {HA}, helper/SHA256SUMS.release says no line"
+                )
+            ]
+        );
     }
 
     #[test]
@@ -1321,8 +1423,155 @@ mod tests {
         assert_eq!(
             check_sums(&file, &a, false),
             [format!(
-                "the SHA-256 of seawall-helper-aarch64 is {HA}, helper/SHA256SUMS says {HZ}"
+                "the SHA-256 of seawall-helper-aarch64 is {HA}, helper/SHA256SUMS.release says {HZ}"
             )]
         );
+    }
+
+    /// A small tree with every input of the helper, removed at the end of the test.
+    struct Tree(PathBuf);
+
+    impl Tree {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir().join(format!("xtask-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            let tree = Self(root);
+            fs::create_dir_all(tree.0.join("helper")).unwrap();
+            for file in inputs::FILES {
+                tree.write(file, "old");
+            }
+            for folder in inputs::FOLDERS {
+                fs::create_dir_all(tree.0.join(folder)).unwrap();
+            }
+            tree
+        }
+
+        fn write(&self, path: &str, text: &str) {
+            fs::write(self.0.join(path), text).unwrap();
+        }
+
+        fn read(&self, path: &str) -> String {
+            fs::read_to_string(self.0.join(path)).unwrap()
+        }
+
+        /// The steps of a run that built these sums from the tree as it is.
+        fn steps(&self, sums: &str) -> Vec<Step> {
+            let inputs = inputs::inputs_text(&inputs::digest(&self.0).unwrap());
+            write_steps(&self.0, sums, &inputs).unwrap_or_else(|f| panic!("{}", f.reason))
+        }
+
+        fn run(&self, steps: &[Step]) {
+            for step in steps {
+                run_step(&self.0, step).unwrap_or_else(|f| panic!("{step:?}: {}", f.reason));
+            }
+        }
+
+        fn verdict(&self) -> inputs::Verdict {
+            inputs::verdict(&self.0).unwrap()
+        }
+    }
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn every_cut_write_leaves_stale_sums() {
+        let count = {
+            let tree = Tree::new("steps");
+            tree.run(&tree.steps("old sums"));
+            tree.write("Cargo.lock", "new");
+            tree.steps("new sums").len()
+        };
+        assert_eq!(count, 5);
+        for done in 0..count {
+            let tree = Tree::new("cut");
+            tree.run(&tree.steps("old sums"));
+            assert_eq!(tree.verdict(), inputs::Verdict::Fresh);
+            tree.write("Cargo.lock", "new");
+            let steps = tree.steps("new sums");
+            tree.run(&steps[..done]);
+            assert_eq!(tree.verdict(), inputs::Verdict::Stale, "after {done} steps");
+            // With the sources changed back, only the old sums can be fresh.
+            tree.write("Cargo.lock", "old");
+            if tree.verdict() == inputs::Verdict::Fresh {
+                assert_eq!(tree.read(SUMS_PATH), "old sums", "after {done} steps");
+            }
+            tree.write("Cargo.lock", "new");
+            // The next run gets over what the cut one left, its .new files too.
+            tree.run(&tree.steps("new sums"));
+            assert_eq!(tree.verdict(), inputs::Verdict::Fresh, "after {done} steps");
+            assert_eq!(tree.read(SUMS_PATH), "new sums");
+            assert!(!new_path(&tree.0, SUMS_PATH).exists());
+            assert!(!new_path(&tree.0, INPUTS_PATH).exists());
+        }
+    }
+
+    #[test]
+    fn writes_no_file_that_has_its_text() {
+        let tree = Tree::new("same");
+        // The sums of an earlier version, without a digest: only the digest is new.
+        tree.write(SUMS_PATH, "sums");
+        tree.write("helper/SHA256SUMS.inputs.new", "left over");
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        let set_old = |path: &str| {
+            let file = fs::File::options().write(true).open(tree.0.join(path));
+            file.unwrap().set_modified(old).unwrap();
+        };
+        let is_old = |path: &str| {
+            let meta = fs::metadata(tree.0.join(path)).unwrap();
+            meta.modified().unwrap() == old
+        };
+        set_old(SUMS_PATH);
+        tree.run(&tree.steps("sums"));
+        assert_eq!(tree.verdict(), inputs::Verdict::Fresh);
+        assert!(is_old(SUMS_PATH));
+        assert!(!is_old(INPUTS_PATH));
+        // A second run has nothing to do.
+        assert_eq!(tree.steps("sums"), []);
+        // Another source with the same helper, such as a test: the sums stay as they are.
+        tree.write("Cargo.toml", "new");
+        assert_eq!(tree.verdict(), inputs::Verdict::Stale);
+        tree.run(&tree.steps("sums"));
+        assert_eq!(tree.verdict(), inputs::Verdict::Fresh);
+        assert!(is_old(SUMS_PATH));
+    }
+
+    #[test]
+    fn a_refused_write_names_the_file() {
+        let tree = Tree::new("refused");
+        fs::create_dir_all(new_path(&tree.0, SUMS_PATH).join("full")).unwrap();
+        let steps = tree.steps("sums");
+        let error = run_step(&tree.0, &steps[0]).err().unwrap();
+        assert_eq!(error.code, 1);
+        assert!(error.reason.starts_with("cannot write helper/SHA256SUMS: "));
+        // A read that fails for another reason than a missing file stops the run before a write.
+        fs::create_dir(tree.0.join(SUMS_PATH)).unwrap();
+        let error = write_steps(&tree.0, "sums", "inputs").err().unwrap();
+        assert!(error.reason.starts_with("cannot read helper/SHA256SUMS: "));
+    }
+
+    #[test]
+    fn a_second_run_waits_for_the_lock() {
+        let tree = Tree::new("lock");
+        let first = take_lock(&tree.0).unwrap_or_else(|f| panic!("{}", f.reason));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let lock = take_lock(&tree.0).unwrap_or_else(|f| panic!("{}", f.reason));
+                sender.send(()).unwrap();
+                drop(lock);
+            });
+            let early = receiver.recv_timeout(std::time::Duration::from_millis(300));
+            assert!(early.is_err(), "the second run got the lock");
+            drop(first);
+            receiver
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .expect("the lock after the first run");
+        });
+        // A run after both takes it at once.
+        assert!(take_lock(&tree.0).is_ok());
     }
 }

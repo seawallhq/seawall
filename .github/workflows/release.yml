@@ -3,10 +3,11 @@
 #
 # Only the owner pushes a version tag, on a commit of main. The job "build" checks that the tagged commit
 # is on main, rebuilds both static helpers with the reproducible build of crates/xtask, fails when a
-# SHA-256 differs from helper/SHA256SUMS and uploads both helpers as an artifact. The job "publish" checks
-# the downloaded helpers against helper/SHA256SUMS again and publishes the release, with both helpers,
-# helper/SHA256SUMS and, when it is not empty, helper/SHA256SUMS.previous as assets. A failed check
-# publishes nothing.
+# SHA-256 differs from helper/SHA256SUMS.release and uploads both helpers as an artifact. The job "publish"
+# checks the downloaded helpers against helper/SHA256SUMS.release again and publishes the release, with both
+# helpers, helper/SHA256SUMS.release under the name SHA256SUMS and, when it is not empty,
+# helper/SHA256SUMS.previous as assets. A failed check publishes nothing. The release task writes
+# helper/SHA256SUMS.release, so the tag of a commit without that task fails here.
 #
 # This is the one workflow with a contents: write token: the job "publish" has it, and the workflow
 # grants nothing else. The only other write tokens are actions: write of records-rerun.yml and issues: write
@@ -43,7 +44,8 @@ jobs:
     permissions:
       contents: read
     env:
-      # The rustup pin of integration.yml, release.yml and advisory-feeds.yml. Change all three together.
+      # The rustup pin of integration.yml, release.yml, advisory-feeds.yml and the job helper-build of ci.yml.
+      # Change all four together.
       RUSTUP_VERSION: 1.29.4
       RUSTUP_SHA256: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
     steps:
@@ -79,10 +81,11 @@ jobs:
           "${HOME}/.cargo/bin/rustup" toolchain install
           "${HOME}/.cargo/bin/rustc" --version
 
-      # Builds both helpers into target/helper/ and fails when a SHA-256 differs from helper/SHA256SUMS.
+      # Builds both helpers into target/helper/ and fails when a SHA-256 differs from
+      # helper/SHA256SUMS.release.
       - name: Build and check the helpers
         run: |
-          cargo run --locked -p xtask -- helper-build --check
+          cargo run --locked -p xtask -- helper-build --check-release
           for f in target/helper/seawall-helper-x86_64 target/helper/seawall-helper-aarch64; do
             if [ ! -s "$f" ]; then
               echo "::error::$f is missing after the build."
@@ -120,11 +123,15 @@ jobs:
           path: target/helper
 
       # The job "build" ran code of every dependency. Only helpers whose SHA-256 is the line of
-      # helper/SHA256SUMS at the tagged commit are published.
-      - name: Check the helpers against helper/SHA256SUMS
+      # helper/SHA256SUMS.release at the tagged commit are published. sha256sum -c accepts a file with one of the
+      # two lines, so cmp then compares the whole file. The asset keeps the name SHA256SUMS.
+      - name: Check the helpers against helper/SHA256SUMS.release
         working-directory: target/helper
         run: |
-          sha256sum --strict -c "$GITHUB_WORKSPACE/helper/SHA256SUMS"
+          release="$GITHUB_WORKSPACE/helper/SHA256SUMS.release"
+          sha256sum --strict -c "$release"
+          sha256sum seawall-helper-x86_64 seawall-helper-aarch64 | cmp - "$release"
+          cp "$release" "$GITHUB_WORKSPACE/helper/SHA256SUMS"
 
       # GitHub refuses a release asset of zero bytes, and helper/SHA256SUMS.previous stays empty until a
       # release task first moves lines into it. An empty file is therefore left out, and the notes say so.

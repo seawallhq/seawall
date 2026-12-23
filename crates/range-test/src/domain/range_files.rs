@@ -67,3 +67,37 @@ fn the_builder_is_always_enabled_and_never_started() {
         assert!(lines.contains(&"profiles: [lookup]"), "{name}");
     }
 }
+
+/// The image `builder` compiles the gateway, whose build script reads every input of the helper and
+/// the generated sums. So the filtered build context holds them all, and gives the digest of the tree.
+#[test]
+fn the_builder_gets_every_input_of_the_helper() {
+    let ignore = include_str!("../../../../range/domain/images/builder/Dockerfile.dockerignore");
+    let rules: Vec<&str> = ignore
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
+    assert_eq!(rules.first(), Some(&"*"));
+    assert_eq!(rules.last(), Some(&"**/target"));
+    let inner = &rules[1..rules.len() - 1];
+    assert!(inner.iter().all(|rule| rule.starts_with('!')), "{inner:?}");
+    let inputs = xtask::inputs::FILES.iter().chain(&xtask::inputs::FOLDERS);
+    for path in inputs.chain(&[xtask::inputs::SUMS_PATH, xtask::inputs::INPUTS_PATH]) {
+        let top = path.split('/').next().expect("a name");
+        assert!(inner.contains(&format!("!{top}").as_str()), "{path}");
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for file in xtask::inputs::files(&root).expect("the inputs") {
+        assert!(!file.split('/').any(|name| name == "target"), "{file}");
+    }
+}
+
+/// `rust-toolchain.toml` is in the context, and rustup must not install what it lists.
+#[test]
+fn the_builder_keeps_the_toolchain_of_its_image() {
+    let file = include_str!("../../../../range/domain/images/builder/Dockerfile");
+    let at = |start: &str| file.lines().position(|line| line.starts_with(start));
+    let toolchain = at("ENV RUSTUP_TOOLCHAIN=${RUST_VERSION}").expect("the toolchain");
+    assert!(at("FROM ").expect("an image") < toolchain);
+    assert!(toolchain < at("COPY ").expect("the sources"));
+}

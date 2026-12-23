@@ -14,7 +14,7 @@ Run the tests from the repository root, with a run folder outside the repository
 cargo run --release --locked -p range-test -- --suite domain --run <run folder>
 ```
 
-The program starts the range, runs the cases and stops the range. [crates/range-test/README.md](../../crates/range-test/README.md), "The domain suite", lists the cases. `scripts/check-integration.sh` runs the same command.
+The program starts the range, runs the cases and stops the range. The start first runs `cargo run --locked -p xtask -- helper-build`. It builds the helper and writes `helper/SHA256SUMS`, which the gateway in the container `tool` embeds. [crates/range-test/README.md](../../crates/range-test/README.md), "The domain suite", lists the cases. `scripts/check-integration.sh` runs the same command.
 
 To look around in a running range, start and stop it yourself:
 
@@ -67,9 +67,9 @@ The last line of a failed `up.sh` is `up.sh: FAIL <step>`, and the exit code is 
 
 | Step | What to look at |
 | --- | --- |
-| `setup` | The line above it. Docker or `openssl` is missing, an argument is wrong, the path of the repository has a colon, or `run/` or `run.lock` exists |
+| `setup` | The line above it. Docker, `cargo` or `openssl` is missing, an argument is wrong, the path of the repository has a colon, or `run/` or `run.lock` exists |
 | `keys` | The output of `openssl` |
-| `build` | The output of the image build. It downloads from Docker Hub, crates.io and snapshot.debian.org |
+| `build` | The output of the helper build, in a line that starts with `xtask:`, or of the image build. The image build downloads from Docker Hub, crates.io and snapshot.debian.org |
 | `start` | The output of Docker, such as an address range that another network uses |
 | `wait` | The logs in `logs/`. A container ended, or did not answer within 120 seconds |
 | `interrupted` | Nothing. A signal stopped the script |
@@ -91,7 +91,7 @@ A start that was killed can leave `run.lock` behind. The next `up.sh` then stops
 
 ## Test
 
-This test runs both scripts with a stand-in for Docker, so it starts no container:
+This test runs both scripts with stand-ins for Docker and `cargo`, so it starts no container and builds no helper:
 
 ```sh
 bash scripts/tests/test_range_domain.sh

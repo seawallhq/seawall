@@ -17,6 +17,7 @@ The steps hold for Debian 13, Debian 12, Ubuntu 24.04 LTS and Ubuntu 22.04 LTS, 
 
 *   The tool's two public keys: the read key `/var/lib/seawall/keys/read.pub` for `seawall-read` and the write key `/var/lib/seawall/keys/write.pub` for `seawall-write`. `seawall init` writes both files on the tool's machine and prints both lines.
 *   The helper binary of the target's architecture, `seawall-helper-x86_64` or `seawall-helper-aarch64`, from the Seawall version of the tool. `uname -m` on the target names the architecture. Build the binaries with `cargo run --locked -p xtask -- helper-build` in the tool's source tree, which writes them to `target/helper/`, or take them from a release. "Rebuild and compare" below checks a release's binaries. Copy the binary into the `helper/` folder on the target.
+*   The file `SHA256SUMS` with the checksums of these binaries, in the same folder. `helper-build` writes it to `helper/SHA256SUMS`. A release has it next to its binaries. It is not in the repository.
 *   These packages: `openssh-server`, `iproute2`, `nftables`, `passwd`, `dpkg`, `sudo`, `systemd`, `util-linux` (for `flock`), `coreutils` and `libc-bin`. Step 1 installs the ones that a minimal install leaves out.
 
 A Debian 13 install with a root password has no `sudo` until you install it. Run step 1 as root, with `su -`.
@@ -312,11 +313,13 @@ You can check the binaries of a release without trusting them. The build is repr
 2.  In the release's source tree, run:
 
     ```sh
-    cargo run --locked -p xtask -- helper-build --check
+    cargo run --locked -p xtask -- helper-build --check-release
     ```
 
-    It builds both binaries into `target/helper/` and fails when either differs from `helper/SHA256SUMS`.
-3.  Compare the release's binaries and `SHA256SUMS` with the files that the command built and checked, for example with `cmp`.
+    It builds both binaries into `target/helper/` and fails when either differs from `helper/SHA256SUMS.release`. That file holds the reviewed value of the release. When both match, the command also writes `helper/SHA256SUMS`, which the build of the tool needs.
+3.  Compare the release's binaries with the files in `target/helper/`, and its `SHA256SUMS` with `helper/SHA256SUMS.release`, for example with `cmp`.
+
+On `main` between releases, `helper/SHA256SUMS.release` holds the lines of the last release, or none before the first one. A build from there has no reviewed value, so you trust your own build. You can compare its lines with the job summary of the check `helper-sums` on the same commit. The summary shows the lines that the Linux and the macOS build gave.
 
 After the install, step 7 prints the installed checksum, and `seawall scope check` shows that the tool accepts it.
 

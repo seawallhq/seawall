@@ -1,5 +1,11 @@
 # ci: runs scripts/check.sh (build, unit tests and lint) on every pull request, in the merge queue and on
-# each push to main.
+# each push to main. It also builds the static helper on Linux and on macOS and compares the two.
+#
+# The jobs "helper-build" and "helper-sums" stand in for a checksum in Git: helper/SHA256SUMS is a build
+# output. "helper-build" builds both architectures on each system. "helper-sums" fails unless both systems
+# gave the same checksums, and prints those of the base and of the head in the job summary, so that a
+# reviewer sees whether the helper changed. It always runs, also after a failed build, because GitHub takes
+# a skipped required check as passed. The rest of this comment is about the job "check".
 #
 # The job runs on a GitHub-hosted runner. In a public repository, a pull request from a fork runs this
 # job too, and on a self-hosted runner its code would run on the owner's network. This repository
@@ -200,3 +206,135 @@ jobs:
               exit 1
               ;;
           esac
+
+  # Both systems build on every run: standard runners, macOS among them, are free for a public repository.
+  helper-build:
+    name: helper-build (${{ matrix.system }})
+    strategy:
+      # Both results are worth reading when one build fails.
+      fail-fast: false
+      matrix:
+        include:
+          - system: linux
+            runner: ubuntu-26.04
+            rustup_host: x86_64-unknown-linux-gnu
+            rustup_sha256: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
+          - system: macos
+            runner: macos-26
+            rustup_host: aarch64-apple-darwin
+            rustup_sha256: 217d1f3386b158fa54c14e234bf59b060abfb955d511e2603e94ace0467796f8
+    runs-on: ${{ matrix.runner }}
+    # A cold build of both helpers, of the head and of the base.
+    timeout-minutes: 45
+    env:
+      # The rustup pin of integration.yml, release.yml, advisory-feeds.yml and this job. Change all four
+      # together. Its checksums are in the matrix.
+      RUSTUP_VERSION: 1.29.4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # HEAD^1 is the base: the first parent of the merge commit of a pull request, and the commit before
+          # the squash in the merge queue and on main.
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Install Rust
+        env:
+          RUSTUP_HOST: ${{ matrix.rustup_host }}
+          RUSTUP_SHA256: ${{ matrix.rustup_sha256 }}
+        run: |
+          dir="${RUNNER_TEMP}/rustup"
+          mkdir -p "$dir"
+          curl -fsSL --proto '=https' --tlsv1.2 -o "$dir/rustup-init" \
+            "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/${RUSTUP_HOST}/rustup-init"
+          echo "${RUSTUP_SHA256}  $dir/rustup-init" | shasum -a 256 -c -
+          chmod +x "$dir/rustup-init"
+          "$dir/rustup-init" -y --no-modify-path --default-toolchain none
+          echo "${HOME}/.cargo/bin" >> "$GITHUB_PATH"
+          # Installs the channel, components and both musl targets of rust-toolchain.toml.
+          "${HOME}/.cargo/bin/rustup" toolchain install
+          "${HOME}/.cargo/bin/rustc" --version
+
+      - name: Build the helpers
+        timeout-minutes: 20
+        run: |
+          cargo run --locked -p xtask -- helper-build
+          mkdir "${RUNNER_TEMP}/helper-sums"
+          cp helper/SHA256SUMS "${RUNNER_TEMP}/helper-sums/SHA256SUMS"
+          # Empty until the next step has the lines of the base.
+          : > "${RUNNER_TEMP}/helper-sums/SHA256SUMS.base"
+
+      # Only for the summary, so a base that does not build fails nothing: a fix of a broken main must be able
+      # to merge. SHA256SUMS.base then stays empty, and the summary says so.
+      - name: Build the helpers of the base
+        if: matrix.system == 'linux'
+        timeout-minutes: 20
+        continue-on-error: true
+        run: |
+          # The inputs of the helper, as crates/xtask/src/inputs.rs has them. A test there compares the lists.
+          inputs=(
+            Cargo.lock
+            Cargo.toml
+            rust-toolchain.toml
+            crates/helper
+            crates/protocol
+            crates/xtask
+            ':(exclude,glob)crates/**/*.md'
+            ':(exclude,glob)crates/**/.*'
+            ':(exclude,glob)crates/**/.*/**'
+          )
+          sums="${RUNNER_TEMP}/helper-sums"
+          if git diff --quiet HEAD^1 HEAD -- "${inputs[@]}"; then
+            cp "$sums/SHA256SUMS" "$sums/SHA256SUMS.base"
+            exit 0
+          fi
+          base="${RUNNER_TEMP}/base"
+          git worktree add --detach "$base" HEAD^1
+          cd "$base"
+          rustup toolchain install
+          cargo run --locked -p xtask -- helper-build
+          cp helper/SHA256SUMS "$sums/SHA256SUMS.base"
+
+      # A rerun of one leg uploads under the same name again.
+      - name: Upload the checksums
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: helper-sums-${{ matrix.system }}
+          path: ${{ runner.temp }}/helper-sums/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  helper-sums:
+    needs: helper-build
+    if: always()
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Download the checksums of Linux
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: helper-sums-linux
+          path: ${{ runner.temp }}/linux
+
+      - name: Download the checksums of macOS
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: helper-sums-macos
+          path: ${{ runner.temp }}/macos
+
+      # The jobs before this one ran code of the pull request, so the files can hold any text. The script
+      # prints only lines of the exact form. It also runs after a failed download, to name what is missing.
+      - name: Compare the checksums
+        if: always()
+        env:
+          BUILD_RESULT: ${{ needs.helper-build.result }}
+        run: |
+          scripts/helper-sums.sh "$BUILD_RESULT" "${RUNNER_TEMP}/linux/SHA256SUMS" \
+            "${RUNNER_TEMP}/macos/SHA256SUMS" "${RUNNER_TEMP}/linux/SHA256SUMS.base" \
+            "$(git rev-parse HEAD^1)" "$(git rev-parse HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"

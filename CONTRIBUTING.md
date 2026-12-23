@@ -20,7 +20,7 @@ Commits use Conventional Commits, such as `feat:`, `fix:` and `docs:`.
 
 These steps are for a check that reads built facts and, when it has a fix, uses a built step type. The "Status" columns of [docs/designs/check_library.md](docs/designs/check_library.md), "Facts" and "Step types", name the built ones. Such a check needs no change to the helper. These step types that are not built yet are allowed too: `sshd_set`, `config_set`, `account_lock_empty`, `account_nologin`, `service_disable`, `service_enable`, `file_restrict`, `glob_restrict`, `sudo_default_set` and `firewall_default_drop`. `sshd_set` needs a setting of the table `sshd_settings`, `config_set` one of `config_settings`, and `sudo_default_set` one of `sudo_settings`. `service_disable` needs an entry of the table `units_disable`, `service_enable` one of `units_enable`, `file_restrict` one of `paths` and `glob_restrict` one of `globs`. `account_lock_empty`, `account_nologin` and `firewall_default_drop` need none of these. A finding of such a check gives advice only, until the helper performs the step.
 
-A new fact, step type or entry in a closed list of the helper needs a task of its own. It changes `crates/protocol`, so it also changes `helper/SHA256SUMS`, as [AGENTS.md](AGENTS.md), "Build and test", says.
+A new fact, step type or entry in a closed list of the helper needs a task of its own. It changes `crates/protocol`, so it also changes the helper binary. Run `cargo run --locked -p xtask -- helper-build` after the change, as [AGENTS.md](AGENTS.md), "Build and test", says.
 
 1.  Find or add the row of the check in [docs/designs/check_library_catalogue.md](docs/designs/check_library_catalogue.md). "How to read a row" explains the columns. Every check of the library has a row, and no test compares the rows with the area files.
     *   When the row exists, use its id.
@@ -81,9 +81,10 @@ A new fact, step type or entry in a closed list of the helper needs a task of it
     *   [docs/agents.md](docs/agents.md)
     *   The case tables of [crates/range-test/README.md](crates/range-test/README.md)
 8.  Map the check, or mark it, as "Map a check to a benchmark" says.
-9.  Run the tests:
+9.  Run the tests. The first command writes `helper/SHA256SUMS`, which a new clone does not have and the tests need:
 
     ```sh
+    cargo run --locked -p xtask -- helper-build
     cargo test --workspace --locked
     ```
 
@@ -164,10 +165,11 @@ The owner makes a release. A release is a version tag `vX.Y.Z` and the GitHub re
 1.  A release task comes first. It runs as every other task and merges through the process.
     *   It adds or updates the version line of [docs/install.md](docs/install.md): one line that names the release tag to check out. The first release task adds this line.
     *   It runs `cargo run --locked -p data-tool -- providers` and commits the new provider list. Read the diff of [checks-library/providers/](checks-library/README.md#provider-files) first, because the list decides which addresses count as third party.
-    *   When `helper/SHA256SUMS` differs from the output of `git show <last tag>:helper/SHA256SUMS`, it replaces the content of `helper/SHA256SUMS.previous` with that output. These are the lines of the last release. `helper/SHA256SUMS` on `main` already holds the new lines.
+    *   It runs `cargo run --locked -p xtask -- helper-build` after its last change to an input of the helper. Then it copies `helper/SHA256SUMS` to `helper/SHA256SUMS.release`. This file holds the reviewed value of the release. Between releases, `main` holds no reviewed value for its helper.
+    *   It compares the new `helper/SHA256SUMS.release` with the output of `git show <last tag>:helper/SHA256SUMS.release`, the lines of the last release. When they differ, it replaces the content of `helper/SHA256SUMS.previous` with that output.
     *   At the first release, no earlier tag exists. `helper/SHA256SUMS.previous` stays empty.
-2.  Create a lightweight tag `vX.Y.Z` on a commit of `main`. Push it from a clean checkout of that commit. The pre-push hook refuses any ref other than the checked-out `HEAD`, and it runs `scripts/check.sh`.
-3.  The workflow checks that the tagged commit is on `main`. It rebuilds both helpers and compares them with `helper/SHA256SUMS`. The build job has no write token. A second job, which runs no build, compares the helpers again and holds the write token. It publishes the release only when they match, with both helpers, `helper/SHA256SUMS` and `helper/SHA256SUMS.previous`. GitHub refuses an empty file. While `helper/SHA256SUMS.previous` is empty, the release leaves it out, and its notes say so. A failed check publishes nothing.
+2.  Create a lightweight tag `vX.Y.Z` on a commit of `main` whose helper inputs are those of the release task. The merge commit of the task is one. After a later change to an input, the workflow refuses the tag. Push it from a clean checkout of that commit. The pre-push hook refuses any ref other than the checked-out `HEAD`, and it runs `scripts/check.sh`.
+3.  The workflow checks that the tagged commit is on `main`. It rebuilds both helpers and compares them with `helper/SHA256SUMS.release`. The build job has no write token. A second job, which runs no build, compares the helpers again and holds the write token. It publishes the release only when they match, with both helpers, `helper/SHA256SUMS.release` under the name `SHA256SUMS`, and `helper/SHA256SUMS.previous`. GitHub refuses an empty file. While `helper/SHA256SUMS.previous` is empty, the release leaves it out, and its notes say so. A failed check publishes nothing.
 4.  When an upload fails, the workflow can leave a draft release behind. A rerun then fails, because the release exists. Delete the draft with `gh release delete <tag>`, keep the tag, and rerun the job.
 
 An operator checks the binaries of a release as [helper/install.md](helper/install.md), "Rebuild and compare", says.

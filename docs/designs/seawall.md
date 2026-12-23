@@ -1295,6 +1295,7 @@ Crate order, each depending only on those before it: `evidence`.
 *   `CONTRIBUTING.md` (Create): contribution terms.
 *   `deny.toml` (Create): allowed licenses.
 *   `.github/workflows/ci.yml` (Create): runs `scripts/check.sh` (build, unit tests and lint) on pull requests, in the merge queue and on pushes to `main`, on a GitHub-hosted runner, with sccache on the GitHub Actions cache.
+    Its jobs `helper-build` and `helper-sums` build the helper on Linux and on macOS and fail when the checksums differ (`scripts/helper-sums.sh`).
     Range tests run where "Test range" says.
 *   `CLAUDE.md` (Create): points to `AGENTS.md` and `llms.txt`, for tools that read `CLAUDE.md` and not `AGENTS.md`.
     It holds no rule of its own.
@@ -1313,7 +1314,7 @@ Crate order, each depending only on those before it: `evidence`.
     `scripts/check.sh` checks them with everystate ([docs/dependencies.md](../dependencies.md)), a build-time tool that never ships.
 *   `crates/record-trace/` (Create): `seawall-record-trace`, a build-time program that converts the record of a run, and the helper calls of the `signed-plans` range case, into traces for `everystate conform`.
     It does not ship.
-*   `.github/workflows/release.yml` (Create): on a pushed version tag `vX.Y.Z`, rebuilds both helpers, checks them against `helper/SHA256SUMS` and publishes a GitHub release.
+*   `.github/workflows/release.yml` (Create): on a pushed version tag `vX.Y.Z`, rebuilds both helpers, checks them against `helper/SHA256SUMS.release` and publishes a GitHub release.
     Its job `publish`, which runs no build, has `contents: write`, and its build job has `contents: read`.
     `CONTRIBUTING.md` says how a release is made.
 *   `.github/workflows/advisory-feeds.yml` and `scripts/advisory-feeds.sh` (Create): once a week and by hand, run `seawall-fetch` on the live security feeds.
@@ -1323,7 +1324,8 @@ Crate order, each depending only on those before it: `evidence`.
 
 #### 2. `helper/`
 
-*   `helper/SHA256SUMS` and `helper/SHA256SUMS.previous` (Create): the SHA-256 lines of the helper binaries that `crates/helper` and `crates/xtask` build ([check_library.md](check_library.md), "The Rust helper").
+*   `helper/SHA256SUMS.release` and `helper/SHA256SUMS.previous` (Create): the SHA-256 lines of the helper binaries of the newest release and of the one before ([check_library.md](check_library.md), "The Rust helper").
+    `crates/xtask` generates `helper/SHA256SUMS` for the binaries of the tree, and Git ignores it.
 *   `helper/sudoers.d/seawall` (Create): the permission rule.
 *   `helper/seawall-firewall.service` (Create): the firewall boot unit, which runs `seawall-helper load-tables` before the network services and waits for no mount.
 *   `helper/nftables-seawall.conf` (Create): the drop-in of `nftables.service`, which runs `load-tables` after each start, reload and stop.
@@ -1382,6 +1384,7 @@ Crate order, each depending only on those before it: `evidence`.
 #### 5. `crates/gateway/`
 
 *   `crates/gateway/Cargo.toml` (Create): crate definition, with the binary `seawall-gatewayd` and a library target.
+*   `crates/gateway/build.rs` (Create): refuses missing helper checksums, and in a release build checksums of other helper sources.
 *   `crates/gateway/src/lib.rs` (Create): the library target with the public modules `scope` and `read`, which the gateway's binary and the executor share, so both check a target the same way, `approvers`, `config` and `lookup_client`, which only the gateway and its tests use, and `report` and `run_line`, which the gateway and `crates/web` share.
 *   `crates/gateway/README.md` (Create): the arguments of `seawall-gatewayd`, the files of the crate, its test command and its design sections.
 *   `crates/gateway/src/main.rs` (Create): the service, its socket, caller identity, the record writer and the refusals.
@@ -1797,7 +1800,8 @@ When a quiet machine with 8 cores misses the limit, a saved point to start from 
     `cargo deny check`.
 *   **Helper**: the tests of `crates/helper` run every case of the refused-input list with its exact words on the build machine, in the `test` step of `scripts/check.sh`, from the list in `crates/helper/tests/common/`.
     That includes the cases that SSH cannot carry: no words, an empty word and a blank inside a word.
-    The `helper-build` step of `scripts/check.sh` builds both binaries and compares them with `helper/SHA256SUMS`.
+    The `helper-build` step of `scripts/check.sh` builds both binaries and writes `helper/SHA256SUMS`.
+    The job `helper-sums` of `ci.yml` compares the Linux and the macOS build.
 *   **Range tests**: scripted runs against `range/`, which need a machine with hardware virtualisation: in CI a GitHub-hosted Linux runner, and otherwise the SSH range on the owner's first node, as "Test range" says.
     On the range, the helper's five modes work on each distribution.
     *   The check cases of the range test `seawall-range-test` (`crates/range-test`) check that each check that the base machines plant reports `finding` for its planted weakness and `clean` on a machine without it.

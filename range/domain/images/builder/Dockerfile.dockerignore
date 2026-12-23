@@ -1,4 +1,5 @@
-# Only the sources that the build reads. range/ stays out, and with it range/local.env.
+# Only the sources that the build reads, and rust-toolchain.toml, which the build script of the gateway
+# reads as an input of the helper. range/ stays out, and with it range/local.env.
 *
 !Cargo.toml
 !Cargo.lock
@@ -6,4 +7,5 @@
 !crates
 !helper
 !packaging
+!rust-toolchain.toml
 **/target

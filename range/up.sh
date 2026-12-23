@@ -42,10 +42,10 @@
 #                           /usr/share/edk2/ovmf/OVMF_VARS.fd)
 #   SEAWALL_RANGE_HELPER    the absolute path of an amd64 helper binary to install. When it is
 #                           unset or empty, up.sh builds the helper with
-#                           cargo run --locked -p xtask -- helper-build --target
-#                           x86_64-unknown-linux-musl. Either way, the binary's SHA-256 must
-#                           be the seawall-helper-x86_64 line of helper/SHA256SUMS. A variant
-#                           start and --variant-end install the run's copy of the helper instead.
+#                           cargo run --locked -p xtask -- helper-build, which also writes
+#                           helper/SHA256SUMS. Either way, the binary's SHA-256 must be the
+#                           seawall-helper-x86_64 line of that file. A variant start and
+#                           --variant-end install the run's copy of the helper instead.
 #   SEAWALL_RANGE_PLANTS    the absolute path of a folder of plant scripts that seawall-library
 #                           plants wrote, named <machine>.sh and <machine>.<variant>.sh, as in
 #                           crates/library-tool/tests/expected/. When it is unset or empty, up.sh
@@ -389,13 +389,25 @@ esac
 for tool in $tools; do
   command -v "$tool" >/dev/null 2>&1 || die "$tool is missing"
 done
-for f in "$ovmf_code" "$ovmf_vars" "$sums" "$sudoers" "$boot_unit" "$boot_drop_in" "$provision" "$package_lists"; do
+for f in "$ovmf_code" "$ovmf_vars" "$sudoers" "$boot_unit" "$boot_drop_in" "$provision" "$package_lists"; do
   [ -r "$f" ] || die "$f is missing"
 done
 
+# check_helper <binary>: dies unless the SHA-256 of the binary is the amd64 line of helper/SHA256SUMS, which
+# the gateway of this tree expects.
+check_helper() {
+  [ -r "$sums" ] || die "$sums is missing: run cargo run --locked -p xtask -- helper-build"
+  want_sum=$(awk '$2 == "seawall-helper-x86_64" { print $1; exit }' "$sums")
+  printf '%s\n' "$want_sum" | grep -Eqx '[0-9a-f]{64}' ||
+    die "$sums has no seawall-helper-x86_64 line"
+  got_sum=$(sha256sum "$1" | cut -d' ' -f1)
+  [ "$got_sum" = "$want_sum" ] ||
+    die "the helper $1 has SHA-256 $got_sum, helper/SHA256SUMS says $want_sum"
+}
+
 # The helper: the binary that SEAWALL_RANGE_HELPER names, or else the amd64 build of this
-# tree, or for a variant the copy of the running range. Its SHA-256 must be the amd64 line of
-# helper/SHA256SUMS, which the gateway of this tree expects.
+# tree, or for a variant the copy of the running range. The build is of both architectures,
+# because only that writes helper/SHA256SUMS.
 if [ "$mode" != all ]; then
   helper=$run/seawall-helper
   [ -f "$helper" ] || die "$run has no copy of the helper"
@@ -408,17 +420,12 @@ elif [ -n "$helper_var" ]; then
     die "SEAWALL_RANGE_HELPER is not a readable regular file: $helper_var"
   helper=$helper_var
 else
-  echo "up.sh: building the amd64 helper"
-  (cd "$repo" && cargo run --locked -p xtask -- helper-build --target x86_64-unknown-linux-musl) ||
+  echo "up.sh: building the helper"
+  (cd "$repo" && cargo run --locked -p xtask -- helper-build) ||
     die "the helper build failed"
   helper=$repo/target/helper/seawall-helper-x86_64
 fi
-want_sum=$(awk '$2 == "seawall-helper-x86_64" { print $1; exit }' "$sums")
-printf '%s\n' "$want_sum" | grep -Eqx '[0-9a-f]{64}' ||
-  die "$sums has no seawall-helper-x86_64 line"
-got_sum=$(sha256sum "$helper" | cut -d' ' -f1)
-[ "$got_sum" = "$want_sum" ] ||
-  die "the helper $helper has SHA-256 $got_sum, helper/SHA256SUMS says $want_sum"
+check_helper "$helper"
 
 images=""
 for m in $machines; do

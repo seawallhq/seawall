@@ -1187,6 +1187,7 @@ The gateway opens the record again before the next request.
 For each target, the gateway connects over SSH as `seawall-read` and accepts only the pinned host key.
 It compares the checksum of the installed helper with the lines of `helper/SHA256SUMS` and `helper/SHA256SUMS.previous` that the tool ships.
 `SHA256SUMS` has the current helper, one line for each architecture.
+The build of the helper generates it, and the build of the tool embeds it.
 `SHA256SUMS.previous` has the helper of the previous release, and no line before the first release.
 
 Two more refusals come before any connection, each with the refusal form and a `fingerprint`:

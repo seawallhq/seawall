@@ -3,6 +3,9 @@
 ARG RUST_IMAGE
 FROM ${RUST_IMAGE}
 WORKDIR /src
+# The sources hold rust-toolchain.toml, whose components and targets the image does not have. This keeps
+# rustup on the toolchain of the image, so it installs nothing.
+ENV RUSTUP_TOOLCHAIN=${RUST_VERSION}
 COPY . .
 RUN cargo build --release --locked -p lookup -p gateway -p cli -p range-stubs -p range-test \
       --features lookup/test-ranges,gateway/test-ranges,cli/test-ranges,range-stubs/test-ranges \
