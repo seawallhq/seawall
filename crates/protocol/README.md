@@ -77,7 +77,7 @@ The helper runs the programs of the program table, reads the files and passes th
     The syntaxes with include lines have their own files in [src/parse/config/](src/parse/config/): `chrony`, `rsyslog`, `ssh_client` and `aide`.
     The caller gives the texts of the included files.
 *   [src/parse/pam.rs](src/parse/pam.rs): `pam_stack`, the rules of a service with its includes expanded and its unknown arguments blanked.
-    A hash word of `pam_unix.so` and a number of `pam_faillock.so` print as the module reads them.
+    A hash word of `pam_unix.so` prints as the module reads it, and so does a number of `pam_unix.so` or `pam_faillock.so`.
 *   [src/parse/limits.rs](src/parse/limits.rs): `limits` from `limits.conf` and `limits.d`.
 *   [src/parse/sudoers.rs](src/parse/sudoers.rs): `sudo_defaults` and `sudo_rules` from the output of `cvtsudoers`, and the form of each field of their lines.
     It reads bytes, and prints a byte that is not UTF-8 as its own escape.

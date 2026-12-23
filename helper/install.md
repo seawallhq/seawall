@@ -405,7 +405,7 @@ The fields of `sudo_defaults`:
 
 *   `<name>`: the setting, with `!` in front when it is negated, such as `!use_pty`.
 *   `<value>`: `-` for a flag or a negated setting, and `set` for a setting with a value, because a value can hold a secret. The helper prints the value of two settings only. `logfile` gives its path. `timestamp_timeout` gives a whole number of minutes, rounded away from zero.
-*   `<scope>`: `all`, or `user`, `host`, `runas` or `command` for a setting that holds only for some of them. For the scope `all`, only the last entry of a name shows, the one that sudo uses.
+*   `<scope>`: `all`, or `user`, `host`, `runas` or `command` for a setting that holds only for some of them. An entry does not show when a later one replaces it. That is a later entry with the same scope and list, or a later entry for `all` after one for `user`, `host` or `runas`.
 
 The fields of `sudo_rules`:
 
@@ -518,7 +518,7 @@ Rules for single keys:
 
 A configuration file can hold a password or a token, and the helper never prints one. Of `URL`, only the scheme, the host and the port print. The user, the password, the path and the query print as `<blanked>`. With a `/`, `?` or `#` between the scheme and the last `@`, the helper cannot tell where the host is. It then prints only the scheme and `<blanked>`.
 
-In `pam_stack`, only known arguments print, such as `nullok` or `remember=5`. Any other argument prints as `<blanked>`. A hash word of `pam_unix.so` and a number of `pam_faillock.so` print as the module reads them. So `desX` prints as `des`, `fail_interval=60s` as `fail_interval=60`, and `unlock_time=never` as `unlock_time=0`. The arguments are one field, with commas between them. A `-` stands for no argument:
+In `pam_stack`, only known arguments print, such as `nullok` or `remember=5`. Any other argument prints as `<blanked>`. A hash word of `pam_unix.so` prints as the module reads it, and so does a number of `pam_unix.so` or `pam_faillock.so`. So `desX` prints as `des`, `remember=5x` as `remember=5`, `fail_interval=60s` as `fail_interval=60`, and `unlock_time=never` as `unlock_time=0`. The arguments are one field, with commas between them. A `-` stands for no argument:
 
 ```text
 auth [success=1,default=ignore] pam_unix.so nullok

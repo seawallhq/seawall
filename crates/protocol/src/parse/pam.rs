@@ -49,6 +49,9 @@ const UNIX_WORDS: [&str; 9] = [
     "yescrypt",
 ];
 
+/// The arguments of `pam_unix.so` that are a number.
+const UNIX_NUMBERS: [&str; 3] = ["remember", "minlen", "rounds"];
+
 /// The arguments of `pam_faillock.so` that are a number.
 const FAILLOCK_NUMBERS: [&str; 3] = ["deny", "unlock_time", "fail_interval"];
 
@@ -339,7 +342,15 @@ fn print_argument(module: &str, argument: &str) -> Option<String> {
         Some((name, value)) => (name, Some(value)),
         None => (argument, None),
     };
-    // The number that the module takes, so that a check compares what is in force.
+    // The number that the module takes, so that a check compares what is in force. The parser does not
+    // know the version of the module. Version 1.7.0 of pam_unix refuses `remember=5x`, and earlier ones
+    // take the 5, so the 5 is printed.
+    if module == "pam_unix.so"
+        && UNIX_NUMBERS.contains(&name)
+        && let Some(value) = value
+    {
+        return Some(format!("{name}={}", config::unix_number(value)));
+    }
     if module == "pam_faillock.so"
         && FAILLOCK_NUMBERS.contains(&name)
         && let Some(value) = value

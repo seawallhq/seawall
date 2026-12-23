@@ -426,6 +426,51 @@ fn pam_faillock_numbers_print_as_the_module_reads_them() {
     assert_eq!(arguments("pam_faillock.so", "minlen=5x"), "<blanked>");
 }
 
+/// A number of `pam_unix.so` prints as the module of linux-pam 1.4.0 to 1.5.3 reads it, whatever
+/// follows it. A value with no number is 0 there.
+#[test]
+fn pam_unix_numbers_print_as_the_module_reads_them() {
+    for (given, want) in [
+        ("5", "5"),
+        ("5x", "5"),
+        ("05", "5"),
+        ("+5", "5"),
+        ("-1", "-1"),
+        ("-1x", "-1"),
+        ("0x10", "0"),
+        ("abc", "0"),
+        ("", "0"),
+        ("-", "0"),
+        ("+-5", "0"),
+        // The module keeps the low 32 bits of a 64-bit number.
+        ("2147483647", "2147483647"),
+        ("2147483648", "-2147483648"),
+        ("4294967298", "2"),
+        ("-4294967294", "2"),
+        ("99999999999999999999", "-1"),
+        ("-99999999999999999999", "0"),
+    ] {
+        for name in ["remember", "minlen", "rounds"] {
+            for module in ["pam_unix.so", "/lib/security/pam_unix.so"] {
+                assert_eq!(
+                    arguments(module, &format!("{name}={given}")),
+                    format!("{name}={want}"),
+                    "{given}"
+                );
+            }
+        }
+    }
+    assert_eq!(arguments("pam_unix.so", "[remember= 5 x]"), "remember=5");
+    assert_eq!(
+        arguments("pam_unix.so", "remember=5 remember=x"),
+        "remember=5,remember=0"
+    );
+    // Without a value, and in another module.
+    assert_eq!(arguments("pam_unix.so", "remember"), "<blanked>");
+    assert_eq!(arguments("pam_unix.so", "deny=5x"), "<blanked>");
+    assert_eq!(arguments("pam_pwhistory.so", "remember=5x"), "<blanked>");
+}
+
 /// The options that the catalogue's rows on `pam_stack` name are printed, so that a check can find
 /// them. `groups` is the other fact that one of these rows reads.
 #[test]

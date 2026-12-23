@@ -358,6 +358,11 @@ fn the_pam_checks_on_stacks() {
         ("yescrypt desX", &finding),
         ("yescrypt md5_x", &finding),
         ("des yescrypt", &finding),
+        ("yescrypt remember=5x", &finding),
+        ("yescrypt remember=x", &finding),
+        ("yescrypt [remember= 5]", &finding),
+        ("yescrypt remember=-1x", &clean),
+        ("yescrypt remember=5x remember=-1", &clean),
     ] {
         let text = format!("password required pam_unix.so {words}");
         let stack = protocol::parse::pam::stack("s", |_, _| Ok(Some(text.clone()))).unwrap();

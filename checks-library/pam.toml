@@ -4,10 +4,11 @@
 # without the module, so each check of faillock.conf requires pam-faillock-present and each check
 # of pwquality.conf requires pam-pwquality-present. The advice names the main pwquality.conf,
 # because libpwquality reads it after its drop-ins. An argument on the line of a module beats the
-# file, so a read with module_line compares it too. The helper prints a number of pam_faillock.so as
-# the module reads it: fail_interval=60s as 60, and unlock_time=never as 0. It does not print the
-# arguments dictcheck, enforcing, maxrepeat and maxsequence, so the advice of their checks says that
-# the check does not see them. The values that the range plants are in range/plants.toml.
+# file, so a read with module_line compares it too. The helper prints a number of pam_faillock.so and
+# of pam_unix.so as the module reads it: fail_interval=60s as 60, unlock_time=never as 0, and
+# remember=5x as 5. It does not print the arguments dictcheck, enforcing, maxrepeat and maxsequence,
+# so the advice of their checks says that the check does not see them. The values that the range
+# plants are in range/plants.toml.
 
 [defaults]
 area = "pam"

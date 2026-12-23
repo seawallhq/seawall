@@ -78,25 +78,35 @@ const LIST_EXTRA: &[u8] = b",";
 const RUN_AS_EXTRA: &[u8] = b",():";
 
 /// The value of `sudo_defaults` from the plain output for `/etc/sudoers`: `none`, or one line
-/// `<name> <value> <scope>` per setting, sorted. For the scope `all` the last entry of a name wins,
-/// as in sudo.
+/// `<name> <value> <scope>` per setting, sorted. An entry that a later one replaces for sure is left
+/// out. sudo applies the entries for everyone, a host, a user and a run-as user in the order of the
+/// files, and the last one that matches wins. After them it applies those for a command. So an entry
+/// replaces an earlier one of the same scope and list, and one for everyone replaces an earlier one of
+/// each scope but `command`. Lists that differ in their text can overlap in part, so both entries stay.
 pub fn defaults(plain: impl AsRef<[u8]>) -> Result<String, ParseError> {
-    let mut global = BTreeMap::new();
-    let mut lines = BTreeSet::new();
+    // The entries in force of each name, by their scope and list.
+    let mut names: BTreeMap<String, BTreeMap<(&str, Vec<u8>), String>> = BTreeMap::new();
     for statement in statements(plain.as_ref(), false)? {
-        let Statement::Defaults { scope, settings } = statement else {
+        let Statement::Defaults {
+            scope,
+            list,
+            settings,
+        } = statement
+        else {
             continue;
         };
-        for Setting { name, line } in settings {
-            let line = format!("{line} {scope}");
-            if scope == "all" {
-                global.insert(name, line);
-            } else {
-                lines.insert(line);
+        for setting in settings {
+            let entries = names.entry(setting.name).or_default();
+            if scope == "all" && !setting.changes {
+                entries.retain(|(earlier, _), _| *earlier == "command");
             }
+            entries.insert((scope, list.clone()), format!("{} {scope}", setting.line));
         }
     }
-    lines.extend(global.into_values());
+    let lines: BTreeSet<String> = names
+        .into_values()
+        .flat_map(BTreeMap::into_values)
+        .collect();
     Ok(or_none(lines.into_iter().collect()))
 }
 
@@ -272,6 +282,8 @@ fn valid_alias(name: &str) -> bool {
 enum Statement {
     Defaults {
         scope: &'static str,
+        /// The text of the list that the scope binds, empty for `all`.
+        list: Vec<u8>,
         settings: Vec<Setting>,
     },
     Rule(Rule),
@@ -282,6 +294,8 @@ struct Setting {
     name: String,
     /// Fields 1 and 2 of its line.
     line: String,
+    /// Whether it adds to or removes from the earlier value, with `+=` or `-=`, and replaces none.
+    changes: bool,
 }
 
 struct Rule {
@@ -322,13 +336,15 @@ fn statements(output: &[u8], expanded: bool) -> Result<Vec<Statement>, ParseErro
         statements.push(match scope {
             Some(&(scope, _)) => {
                 cursor.at = "Defaults".len() + 1;
+                let (list, settings) = if expanded {
+                    Default::default()
+                } else {
+                    (cursor.binding(scope)?, cursor.settings()?)
+                };
                 Statement::Defaults {
                     scope,
-                    settings: if expanded {
-                        Vec::new()
-                    } else {
-                        cursor.defaults(scope)?
-                    },
+                    list,
+                    settings,
                 }
             }
             None => {
@@ -478,8 +494,9 @@ impl Cursor<'_> {
         }
     }
 
-    /// The settings of a `Defaults` line, after its scope character.
-    fn defaults(&mut self, scope: &str) -> Result<Vec<Setting>, ParseError> {
+    /// The text of the list of a `Defaults` line, after its scope character.
+    fn binding(&mut self, scope: &str) -> Result<Vec<u8>, ParseError> {
+        let start = self.at;
         match scope {
             "all" => {}
             "command" => self.command_binding()?,
@@ -487,6 +504,11 @@ impl Cursor<'_> {
                 self.members()?;
             }
         }
+        Ok(self.bytes[start..self.at].to_vec())
+    }
+
+    /// The settings of a `Defaults` line, after its list.
+    fn settings(&mut self) -> Result<Vec<Setting>, ParseError> {
         let mut settings = Vec::new();
         loop {
             settings.push(self.setting()?);
@@ -518,6 +540,7 @@ impl Cursor<'_> {
         if !valid_setting_name(&name) {
             return Err(FORM);
         }
+        let mut changes = false;
         let line = if negated {
             format!("!{name} -")
         } else if self.eat("=") {
@@ -525,11 +548,16 @@ impl Cursor<'_> {
             format!("{name} {}", setting_value(&name, &value))
         } else if self.eat("+=") || self.eat("-=") {
             self.word(WordKind::Value)?;
+            changes = true;
             format!("{name} set")
         } else {
             format!("{name} -")
         };
-        Ok(Setting { name, line })
+        Ok(Setting {
+            name,
+            line,
+            changes,
+        })
     }
 
     /// A rule: a user list, then one or more parts `<hosts> = <commands>` with ` : ` between them.

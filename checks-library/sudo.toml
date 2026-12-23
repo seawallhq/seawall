@@ -3,7 +3,8 @@
 # file_meta and glob_meta are in "Facts" there. A table of a line comparison joins its fields with
 # "and", so two conditions that are each a finding are two reads of one fact. A setting that must be
 # on has a second read, which finds a line that turns it off for one user, host, run-as user or
-# command. The first read finds the setting that is off for everyone.
+# command. The first read finds the setting that is off for everyone. sudo_defaults leaves out a line
+# that a later one replaces.
 #
 # sudo_rules leaves out the rules that helper/sudoers.d/seawall installs, so Seawall's own NOPASSWD
 # rules are no finding. The helper does not perform the fix steps of this area yet, so a finding

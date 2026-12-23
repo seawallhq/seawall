@@ -326,6 +326,12 @@ pub(super) fn faillock_number<'a>(name: &str, value: &'a str) -> Option<&'a str>
     if name == "unlock_time" && value == "never" {
         return Some("0");
     }
+    leading_number(value)
+}
+
+/// The number at the start of a value as the C library reads it: after white space, with one optional
+/// sign, whatever follows it. Without a leading `+`. `None` for a value with no number there.
+fn leading_number(value: &str) -> Option<&str> {
     let value = value.trim_start_matches(is_space);
     let digits = value.strip_prefix(['-', '+']).unwrap_or(value);
     let length = digits
@@ -333,6 +339,21 @@ pub(super) fn faillock_number<'a>(name: &str, value: &'a str) -> Option<&'a str>
         .unwrap_or(digits.len());
     let number = &value[..value.len() - digits.len() + length];
     (length > 0).then(|| number.strip_prefix('+').unwrap_or(number))
+}
+
+/// The number that `pam_unix` of linux-pam 1.4.0 to 1.5.3 takes for an argument on its line. It reads
+/// the number at the start of the value with `strtol` and keeps its low 32 bits. A value with no
+/// number is 0. Version 1.7.0 gives the same number for each value that it takes.
+pub(super) fn unix_number(value: &str) -> i32 {
+    let Some(number) = leading_number(value) else {
+        return 0;
+    };
+    let limit = if number.starts_with('-') {
+        i64::MIN
+    } else {
+        i64::MAX
+    };
+    number.parse().unwrap_or(limit) as i32
 }
 
 /// `faillock.conf`. A number that `pam_faillock` cannot read keeps the earlier one, and a flag

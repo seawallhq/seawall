@@ -88,7 +88,7 @@ The library must also stay true.
 A check that was right for one OpenSSH version can be wrong for the next, a distribution can change a default in a point release, and a benchmark renumbers its recommendations between versions.
 
 Two more problems come with the size.
-First, the helper: the shell helper that Seawall first shipped had 1609 lines for 7 facts and 3 step types, and the check library needs 46 facts, more than six times as many, with configuration parsing that is unsafe in root shell.
+First, the helper: the shell helper that Seawall first shipped had 1609 lines for 7 facts and 3 step types, and the check library needs 47 facts, more than six times as many, with configuration parsing that is unsafe in root shell.
 The owner decided that the helper becomes a Rust binary.
 Second, the reach of a compromised tool machine: with 18 step types, an attacker who holds the executor can apply many more changes than with the base design's 3.
 The owner decided (2026-12-18) that every change must carry an approver's signature, checked on the target.
@@ -97,7 +97,7 @@ The owner decided (2026-12-18) that every change must carry an approver's signat
 
 | Goal | Claim | Mechanism | Limit |
 | --- | --- | --- | --- |
-| CG1 Breadth | Seawall checks 17 areas of a Debian or Ubuntu server: `ssh`, `sudo`, `accounts`, `pam`, `sysctl`, `kmod`, `files`, `scans`, `services`, `time`, `logging`, `audit`, `cron`, `mounts`, `firewall`, `boot` and `packages`. 342 checks in the catalogue, against the owner's target of about 280. | 46 facts and 18 step types in the helper. Each check is an entry in an area file. | The count is the catalogue's. |
+| CG1 Breadth | Seawall checks 17 areas of a Debian or Ubuntu server: `ssh`, `sudo`, `accounts`, `pam`, `sysctl`, `kmod`, `files`, `scans`, `services`, `time`, `logging`, `audit`, `cron`, `mounts`, `firewall`, `boot` and `packages`. 342 checks in the catalogue, against the owner's target of about 280. | 47 facts and 18 step types in the helper. Each check is an entry in an area file. | The count is the catalogue's. |
 | CG2 Reversible where safe | Each check whose fix has a safe reverse gets one. Every other check is human-only, and the areas table states why. | Step types that change one object and save it. Property-gated steps. The lock-out guard on every step. An optional watch period. | A health check sees only what it tests. A failure later than the watch period is named on the fix card. |
 | CG3 Containment | A compromise of the tool's machine cannot run an arbitrary command on a target, and without an approver's private key it cannot change a target at all. | A Rust helper with closed tables, gated free arguments and no-follow file changes. Approver-signed plans checked by the helper. | An approver's key signs what its holder approves. A stolen key and an approver deceived about a plan are limits ("Approver-signed plans"). |
 | CG4 Defaults tracked | A change of default in a new pinned image or snapshot fails the `integration` job of the pull request that brings the new pin in. A weekly job reports a change in the newest image and notifies the maintainers. | Per-distribution expectations, default-machine expectations, the drift job. | A server can take an update that changes a default between two weekly runs. |
@@ -326,7 +326,7 @@ The changes against the base design:
 
 | Part | Base design | Check library |
 | --- | --- | --- |
-| Helper | Shell script, 7 facts, 3 step types | Rust binary per architecture, 46 facts, 18 step types |
+| Helper | Shell script, 7 facts, 3 step types | Rust binary per architecture, 47 facts, 18 step types |
 | Helper checksum | SHA-256 of `helper/seawall-helper`, embedded by `include_bytes!` | `helper/SHA256SUMS` (current, generated) and `helper/SHA256SUMS.previous`, embedded by `include_str!` |
 | `apply` | Words on the command line | The same words, and the signed plan block on standard input |
 | Approval | The approver's group membership | Group membership and a signature with the approver's enrolled key |
@@ -831,7 +831,7 @@ The facts `package_versions` and `apt_sources` are in [check_library_advisories.
 | `approver_keys` | None | `<key id> <SHA256 fingerprint>` per key of `/etc/seawall-target/approvers`, `none`, or `invalid <reason>` ("Approver-signed plans") |
 | `nonce` | The nonce of a plan block: 32 lower-case hex digits | `unused`, `held` or `used` ("Approver-signed plans") |
 
-That is 37 new facts here and 2 in the advisories document: 46 with the base design's 7.
+That is 38 new facts here and 2 in the advisories document: 47 with the base design's 7.
 [check_library_catalogue.md](check_library_catalogue.md) names the facts that each check reads.
 
 **Declared facts.** The closed list also has the facts that the helper does not read yet, each marked in its own file.
@@ -935,6 +935,12 @@ For `deny`, `unlock_time` and `fail_interval` of `pam_faillock.so`, the number t
 So `fail_interval=60s` prints `fail_interval=60`.
 `unlock_time=never` prints `unlock_time=0`, as in `faillock.conf`.
 A value with no number prints as `<blanked>`, because the module then keeps the earlier value.
+For `remember`, `minlen` and `rounds` of `pam_unix.so`, the number at the start of the value prints too, so `remember=5x` prints `remember=5`.
+The module of linux-pam 1.4.0, 1.5.2 and 1.5.3 reads a value with no number as 0 and keeps the low 32 bits of a longer number.
+So `remember=x` prints `remember=0`, and `remember=4294967298` prints `remember=2`.
+Version 1.7.0, which Debian 13 has, refuses these three values.
+They print the same there, because the parser does not know the version.
+So a check can find a value that this version does not use, and it never misses one that it uses.
 
 `limits` reads `/etc/security/limits.conf`, then the `*.conf` files of `/etc/security/limits.d` by name, and the last line for `*` wins.
 A line for a user or a group does not count.
@@ -980,8 +986,19 @@ A line of `sudo_defaults` has three fields, and the lines are sorted:
     `timestamp_timeout` is a whole number, rounded away from zero (`15.5` is `16`, `-0.5` is `-1`), and any text that is not a decimal number is `set`.
 3.  The scope: `all`, `user`, `host`, `runas` or `command`, from `Defaults`, `Defaults:`, `Defaults@`, `Defaults>` and `Defaults!`.
     A check for a setting that must hold for everyone also asks for `all`.
-    For the scope `all`, the last entry of a name wins, as in sudo.
-    Entries of the other scopes are all printed, without the names that they bind.
+    The names that an entry binds are not printed.
+
+sudo applies the entries of `all`, `host`, `user` and `runas` in the order of the files, and the last one that matches wins.
+After them it applies those of `command`.
+So `sudo_defaults` leaves out an entry that a later one of the same setting replaces for sure:
+
+*   A later entry with the same scope and the same list.
+    Two lists are the same when `cvtsudoers` prints the same text for them.
+*   A later entry of the scope `all`, when the earlier one has the scope `host`, `user` or `runas`.
+    An entry with `+=` or `-=` changes a value and replaces no entry of these scopes.
+
+Every other entry is printed, because two lists can overlap in part.
+So `Defaults:guest,bob !use_pty` before `Defaults:guest use_pty` still shows, and it holds for `bob`.
 
 A line of `sudo_rules` has five fields, and the lines are in the order that sudo reads them.
 Of identical lines only the last stays, because the last match wins:
@@ -1939,7 +1956,7 @@ Ubuntu 26.04 LTS adds three machines.
 
 ### Keeping the library's size manageable
 
-*   **Most checks are data.** 46 facts, 18 step types and 22 comparisons serve the 342 checks of [check_library_catalogue.md](check_library_catalogue.md).
+*   **Most checks are data.** 47 facts, 18 step types and 22 comparisons serve the 342 checks of [check_library_catalogue.md](check_library_catalogue.md).
     A new check in an existing fact and table is a few lines of TOML.
 *   **Root code changes are reviewed as root code.** A new fact, step type or table entry changes `crates/protocol` or `crates/helper`.
     AGENTS.md rule 3 gets a new condition: a change to either crate always needs the spec review.

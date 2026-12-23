@@ -342,6 +342,43 @@ fn a_setting_that_is_off_for_a_narrower_scope_is_an_item() {
     }
 }
 
+/// The lines as they stand in the files, through the parser of the helper: a later line for the same
+/// user decides, in both directions, and a line for a list that overlaps in part does not.
+#[test]
+fn the_last_line_for_a_user_decides() {
+    for (id, on, off) in [
+        ("sudo-use-pty", "use_pty", "!use_pty"),
+        ("sudo-logfile", "logfile=/x", "!logfile"),
+    ] {
+        for (lines, want) in [
+            (vec![("", on), (":guest", off)], State::Finding),
+            (
+                vec![("", on), (":guest", off), (":guest", on)],
+                State::Clean,
+            ),
+            (
+                vec![("", on), (":guest", on), (":guest", off)],
+                State::Finding,
+            ),
+            (vec![(":guest", off), ("", on)], State::Clean),
+            (vec![(":guest", on), ("", off)], State::Finding),
+            (vec![("!/bin/a", off), ("", on)], State::Finding),
+            (
+                vec![("", on), (":guest, bob", off), (":guest", on)],
+                State::Finding,
+            ),
+        ] {
+            let text: String = lines
+                .iter()
+                .map(|(list, setting)| format!("Defaults{list} {setting}\n"))
+                .collect();
+            let value = protocol::parse::sudoers::defaults(&text).unwrap();
+            let (state, reason, _) = sudo_state(id, &[(sudo_read(id), complete(&value))]);
+            assert_eq!((state, reason), (want, None), "{id} {text}");
+        }
+    }
+}
+
 /// Two reads of one file give one item.
 #[test]
 fn two_reads_of_one_file_give_one_item() {

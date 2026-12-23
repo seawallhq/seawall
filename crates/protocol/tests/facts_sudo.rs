@@ -90,7 +90,7 @@ fn sudoers_edge_machines() {
         let defaults = sudo_defaults(&part("plain")).unwrap();
         assert_eq!(
             defaults,
-            "!authenticate - command\n!authenticate - user\n!logfile - user\n!requiretty - user\n!use_pty - all\nbadpass_message set all\nenv_check set user\nenv_keep set runas\nenv_reset - all\nlog_output - command\nlogfile /var/log/a\\040b.log host\nlogfile /x\\040y user\nmail_badpass - all\npasswd_tries set command\nsecure_path set all\ntimestamp_timeout -1 all\ntimestamp_timeout 60 user\numask set user"
+            "!authenticate - command\n!authenticate - user\n!requiretty - user\n!use_pty - all\nbadpass_message set all\nenv_check set user\nenv_keep set runas\nenv_reset - all\nlog_output - command\nlogfile /var/log/a\\040b.log host\nlogfile /x\\040y user\nmail_badpass - all\npasswd_tries set command\nsecure_path set all\ntimestamp_timeout -1 all\numask set user"
         );
         let files = sudo_drop_ins(&[("10-a", &part("10-a")), ("seawall", &part("seawall"))]);
         let rules = sudoers::rules(&part("plain"), &part("expanded"), &files).unwrap();
@@ -179,7 +179,7 @@ fn sudoers_the_last_global_setting_wins() {
         ),
         // Scoped entries bind different lists, so each stays, once.
         (
-            "Defaults:guest use_pty\nDefaults:bob !use_pty\nDefaults:carol use_pty\nDefaults !use_pty",
+            "Defaults !use_pty\nDefaults:guest use_pty\nDefaults:bob !use_pty\nDefaults:carol use_pty",
             "!use_pty - all\n!use_pty - user\nuse_pty - user",
         ),
         (
@@ -193,6 +193,126 @@ fn sudoers_the_last_global_setting_wins() {
         ),
     ];
     for (text, want) in cases {
+        assert_eq!(sudo_defaults(text).as_deref(), Ok(want), "{text:?}");
+    }
+}
+
+/// What is left of the entries of a narrower scope, as the sudo of each supported release applies
+/// them: those for everyone, a host, a user and a run-as user in the order of the files, then those for
+/// a command.
+#[test]
+fn sudoers_the_last_entry_of_a_scope_and_list_wins() {
+    const ALL: &str = "Defaults";
+    for list in [":guest", ":guest, !bob", "@h1", ">root", "!SH, /bin/a\\ b"] {
+        let scoped = &format!("Defaults{list}");
+        let scope = match list.as_bytes()[0] {
+            b':' => "user",
+            b'@' => "host",
+            b'>' => "runas",
+            _ => "command",
+        };
+        let check = |entries: &[(&str, bool)], want: &[(bool, &str)]| {
+            for (on, off, on_line) in [
+                ("use_pty", "!use_pty", "use_pty -"),
+                ("logfile=/x", "!logfile", "logfile /x"),
+            ] {
+                let text: Vec<String> = entries
+                    .iter()
+                    .map(|(line, is_on)| format!("{line} {}", if *is_on { on } else { off }))
+                    .collect();
+                let mut want: Vec<String> = want
+                    .iter()
+                    .map(|(is_on, scope)| {
+                        let line = if *is_on {
+                            on_line.to_string()
+                        } else {
+                            format!("{off} -")
+                        };
+                        format!("{line} {scope}")
+                    })
+                    .collect();
+                want.sort();
+                assert_eq!(
+                    sudo_defaults(&text.join("\n")).unwrap(),
+                    want.join("\n"),
+                    "{text:?}"
+                );
+            }
+        };
+        // Off, then on again for the same list, and the other way round.
+        check(
+            &[(ALL, true), (scoped, false), (scoped, true)],
+            &[(true, "all"), (true, scope)],
+        );
+        check(
+            &[(ALL, true), (scoped, true), (scoped, false)],
+            &[(true, "all"), (false, scope)],
+        );
+        // An entry between them for another list changes nothing and stays.
+        let other = &format!("Defaults{}x", &list[..1]);
+        let other = if scope == "command" {
+            "Defaults!/x"
+        } else {
+            other
+        };
+        check(
+            &[(ALL, true), (scoped, false), (other, false), (scoped, true)],
+            &[(true, "all"), (true, scope), (false, scope)],
+        );
+        // A later entry for everyone replaces it, unless it is for a command.
+        if scope == "command" {
+            check(
+                &[(scoped, false), (ALL, true)],
+                &[(true, "all"), (false, scope)],
+            );
+            check(
+                &[(scoped, true), (ALL, false)],
+                &[(false, "all"), (true, scope)],
+            );
+        } else {
+            check(&[(scoped, false), (ALL, true)], &[(true, "all")]);
+            check(&[(scoped, true), (ALL, false)], &[(false, "all")]);
+        }
+    }
+    for (text, want) in [
+        // Lists that overlap in part, or that have the same members in another order.
+        (
+            "Defaults:guest, bob !use_pty\nDefaults:guest use_pty",
+            "!use_pty - user\nuse_pty - user",
+        ),
+        (
+            "Defaults:guest !use_pty\nDefaults:guest, bob use_pty",
+            "!use_pty - user\nuse_pty - user",
+        ),
+        (
+            "Defaults:guest, bob !use_pty\nDefaults:bob, guest use_pty",
+            "!use_pty - user\nuse_pty - user",
+        ),
+        // Another scope, and one text in two scopes.
+        (
+            "Defaults:guest !use_pty\nDefaults@h1 use_pty",
+            "!use_pty - user\nuse_pty - host",
+        ),
+        (
+            "Defaults:root !use_pty\nDefaults>root use_pty",
+            "!use_pty - user\nuse_pty - runas",
+        ),
+        // One line.
+        ("Defaults:guest !logfile, logfile=/x", "logfile /x user"),
+        // A change of a list for everyone leaves the entry of a user in force.
+        (
+            "Defaults:guest env_keep=A\nDefaults env_keep+=B",
+            "env_keep set all\nenv_keep set user",
+        ),
+        (
+            "Defaults:guest !env_keep\nDefaults env_keep-=B",
+            "!env_keep - user\nenv_keep set all",
+        ),
+        (
+            "Defaults:guest !env_keep\nDefaults env_keep=B",
+            "env_keep set all",
+        ),
+    ] {
         assert_eq!(sudo_defaults(text).as_deref(), Ok(want), "{text:?}");
     }
 }
