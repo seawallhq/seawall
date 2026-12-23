@@ -39,7 +39,6 @@ use nix::unistd::User;
 use protocol::args::valid_plan_id;
 use protocol::steps::StepType;
 use protocol::sums::{HelperSums, SumMatch};
-use russh::client;
 use russh::keys::PrivateKey;
 use serde_json::{Map, Value, json};
 
@@ -61,6 +60,9 @@ const WRITE_USER: &str = "seawall-write";
 /// How long a mode command may take once it is sent: the helper waits up to 60 seconds for its
 /// lock, plus the 30 seconds of a call.
 const MODE_TIMEOUT: Duration = Duration::from_secs(90);
+/// How long the SSH session of a mode may stay silent. It covers the whole mode command, because
+/// the helper prints nothing while it waits for its lock.
+const SESSION_INACTIVITY: Duration = MODE_TIMEOUT;
 /// The most bytes of the standard input of `apply`, the block and the signature together: the
 /// helper reads no more.
 const MAX_INPUT: usize = 8192;
@@ -378,16 +380,6 @@ fn mode_outcome(result: Result<Output, RunError>) -> Result<(), (&'static str, S
     }
 }
 
-/// The session config of the executor: its inactivity timeout covers the whole mode command,
-/// because the helper prints nothing while it waits for its lock.
-fn session_config() -> Arc<client::Config> {
-    Arc::new(client::Config {
-        preferred: read::preferred(),
-        inactivity_timeout: Some(MODE_TIMEOUT),
-        ..Default::default()
-    })
-}
-
 /// The gate's failure from the error of its read. The pin passed when the helper answered.
 fn gate_failure(error: ReadError, target: &Target) -> Failure {
     let reason = match error {
@@ -436,11 +428,10 @@ async fn gate_and_mode(
     attempts: &mut Attempts,
 ) -> Result<String, Failure> {
     let gate = async {
-        let config = session_config();
         let mut connection = if request.op == "apply" {
-            read::connect(target, WRITE_USER, key, config).await?
+            read::connect(target, WRITE_USER, key, SESSION_INACTIVITY).await?
         } else {
-            read::connect_again(target, WRITE_USER, key, config, attempts).await?
+            read::connect_again(target, WRITE_USER, key, SESSION_INACTIVITY, attempts).await?
         };
         match read::gate_checksum(&mut connection).await {
             Ok(installed) => Ok((connection, installed)),
@@ -1081,7 +1072,8 @@ mod tests {
 
     #[test]
     fn the_session_outlives_the_mode() {
-        let timeout = session_config().inactivity_timeout.unwrap();
+        let config = read::session_config(SESSION_INACTIVITY);
+        let timeout = config.inactivity_timeout.unwrap();
         assert!(timeout >= MODE_TIMEOUT);
         assert!(MODE_TIMEOUT >= read::CALL_TIMEOUT + Duration::from_secs(60));
     }
