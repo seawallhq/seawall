@@ -1420,7 +1420,8 @@ The catalogue holds the row of each check.
 4.  **A weekly drift job.** `.github/workflows/drift.yml` runs once a week and on demand, with `permissions: contents: read, issues: write`.
     It runs `range/up.sh --drift`, which boots the newest release build of each cloud image with the current distribution archive as the `default` machines only, and `seawall-range-test --case default-expected`.
     A difference fails the run, and the job then opens or updates one GitHub issue titled "Distribution drift" that names the checks, so a maintainer is notified.
-    The advisory feed job is built and opens its issue the same way ([check_library_advisories.md](check_library_advisories.md), "Testing").
+    The advisory feed workflow is built.
+    It opens its issue from a second job, so that its build has no write token ([check_library_advisories.md](check_library_advisories.md), "Testing").
     GitHub disables scheduled workflows after 60 days without repository activity, so `CONTRIBUTING.md` lists the scheduled jobs that are built and how to re-enable them.
 
 A new distribution release is a new value of `os_release`: three range machines, an expectations file, a `distributions` entry on each check that holds for it, advisory data and mapping files.

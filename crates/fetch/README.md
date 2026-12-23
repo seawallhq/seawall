@@ -2,7 +2,7 @@
 
 This crate is `seawall-fetch`. The program downloads the security feeds of Debian and Ubuntu, converts them with [crates/advisories](../advisories/README.md), and writes one checked generation of the data. It is the only part of Seawall that talks to the feeds. It implements the fetcher of "Fetch and conversion" in [docs/designs/check_library_advisories.md](../../docs/designs/check_library_advisories.md).
 
-No service runs the program yet. [crates/gateway](../gateway/README.md) reads the data at its start, at each run of checks and on request. A weekly job on GitHub runs it on the live feeds and opens an issue when a release fails ([CONTRIBUTING.md](../../CONTRIBUTING.md#scheduled-jobs), "Scheduled jobs").
+No service runs the program yet. [crates/gateway](../gateway/README.md) reads the data at its start, at each run of checks and on request. A weekly workflow on GitHub runs the program on the live feeds. It opens an issue when a release fails ([CONTRIBUTING.md](../../CONTRIBUTING.md#scheduled-jobs), "Scheduled jobs").
 
 ## Run
 
