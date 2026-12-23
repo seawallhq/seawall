@@ -1,0 +1,13 @@
+common 11
+own 0
+common { equals = "enabled" }
+common { not_equals = "none" }
+common { in = ["absent", "unlocked"] }
+common { equals = "absent" }
+common { has_line = "p1" }
+common { lacks_line = "p1" }
+common { has_line = "none" }
+common { not_empty = true }
+common { equals = "maybe" }
+common { equals = "not-installed" }
+common { equals = "not-found" }

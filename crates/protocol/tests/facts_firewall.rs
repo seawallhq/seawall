@@ -1,0 +1,757 @@
+//! The arguments of `firewall_input` and `seawall_tables`, and the parsers of the facts on
+//! recorded outputs and on inline cases.
+
+mod common;
+
+use std::collections::BTreeSet;
+
+use protocol::facts::Fact;
+use protocol::parse::ParseError;
+use protocol::parse::nft::Firewall;
+use protocol::parse::nft_input::{RuledPorts, firewall_input, seawall_tables};
+
+use common::{
+    each_file_has_a_secret, fixture, fixture_names, fw, holds_no_secret, input, open_chain, ruled,
+    takes_no_argument,
+};
+
+#[test]
+fn arguments() {
+    takes_no_argument(Fact::FirewallInput);
+    takes_no_argument(Fact::SeawallTables);
+}
+
+fn tables(names: &[&str]) -> BTreeSet<String> {
+    names.iter().map(|n| n.to_string()).collect()
+}
+
+/// The value of `firewall_input`, which must have its form.
+fn fi(ruleset: &str) -> String {
+    let value = firewall_input(ruleset).unwrap_or_else(|e| panic!("{e}: {ruleset}"));
+    assert!(Fact::FirewallInput.can_print(&value), "{value:?}");
+    value
+}
+
+/// One field of the value of `firewall_input`, from 1.
+fn field(ruleset: &str, number: usize) -> String {
+    fi(ruleset).split(' ').nth(number - 1).unwrap().to_string()
+}
+
+#[test]
+fn fixtures_firewall_input() {
+    let ports = [
+        21, 22, 25, 26, 53, 68, 80, 443, 5353, 5432, 8005, 8011, 9005,
+    ];
+    let cases: [(&str, &str, &[u16], &[u16]); 20] = [
+        ("debian-clean", "none accept no no", &[], &[]),
+        ("debian-planted", "none accept no no", &[], &[]),
+        ("ubuntu-clean", "none accept no no", &[], &[]),
+        ("ubuntu-planted", "none accept no no", &[], &[]),
+        (
+            "ufw-allow",
+            "ufw drop no no",
+            &[22, 80, 443, 5432],
+            &[22, 68, 5353],
+        ),
+        // 80 and 443 are open before the rule that drops loopback sources.
+        (
+            "ufw-limit",
+            "ufw drop no yes",
+            &[22, 80, 443, 5432],
+            &[68, 5353],
+        ),
+        // nftables 1.0.2 prints the match `recent` as a comment.
+        (
+            "ufw-allow-ubuntu-22.04",
+            "ufw drop no no",
+            &[22],
+            &[68, 5353],
+        ),
+        (
+            "ufw-limit-ubuntu-22.04",
+            "ufw drop no yes",
+            &[22],
+            &[68, 5353],
+        ),
+        ("ufw-guard", "ufw drop yes yes", &[22, 80, 443], &[68, 5353]),
+        ("ufw-ipv6-no", "ufw drop no yes", &[22], &[68, 5353]),
+        ("ufw-limit-interface", "ufw drop no no", &[22], &[68, 5353]),
+        ("ufw-limit-source", "ufw drop no no", &[22], &[68, 5353]),
+        ("ufw-deny-narrow", "ufw drop no no", &[22], &[68, 5353]),
+        (
+            "ufw-allow-interface",
+            "ufw accept no no",
+            &[22],
+            &[68, 5353],
+        ),
+        ("ufw-disabled", "none accept no no", &[], &[]),
+        ("debian-firewalld", "firewalld accept no no", &[22], &[]),
+        ("ubuntu-firewalld", "firewalld accept no no", &[22], &[]),
+        // The table of firewall_restrict_port accepts every port but one from everywhere.
+        ("restrict-port", "nftables accept no no", &[22], &[]),
+        ("restrict-port-flushed", "nftables drop yes no", &[], &[]),
+        (
+            "native",
+            "nftables drop yes no",
+            &[22, 25, 443, 5353, 8005, 9005],
+            &[53, 68, 5353],
+        ),
+    ];
+    let mut names: Vec<String> = cases.iter().map(|c| format!("{}.nft", c.0)).collect();
+    names.sort();
+    assert_eq!(names, fixture_names("nft", ""));
+    for (name, want, tcp, udp) in cases {
+        let ruleset = fixture("nft", &format!("{name}.nft"));
+        assert_eq!(fi(&ruleset), want, "{name}");
+        assert_eq!(ruled(&ruleset, "tcp", &ports), tcp, "{name}: tcp");
+        assert_eq!(ruled(&ruleset, "udp", &ports), udp, "{name}: udp");
+    }
+}
+
+/// The chain of the user's rules, with one line moved to its start.
+fn moved_first(ruleset: &str, chain: &str, line: &str) -> String {
+    let start = format!("\tchain {chain} {{\n");
+    let rule = format!("\t\t{line}\n");
+    assert!(ruleset.contains(&start) && ruleset.contains(&rule));
+    ruleset
+        .replace(&rule, "")
+        .replace(&start, &format!("{start}{rule}"))
+}
+
+#[test]
+fn firewall_input_of_ufw() {
+    let no_v6 = fixture("nft", "ufw-ipv6-no.nft");
+    let deny = "ip saddr 127.0.0.0/8 counter packets 0 bytes 0 drop";
+    let first = moved_first(&no_v6, "ufw-user-input", deny);
+    assert_eq!(fi(&first), "ufw drop yes yes");
+
+    // An accept before the limit rule. One for a source is an exemption, one for another port or
+    // for established connections does not matter.
+    let guard = fixture("nft", "ufw-guard.nft");
+    let start = "\tchain ufw-user-input {\n";
+    for (rule, want) in [
+        ("tcp dport 22 accept", "no"),
+        ("tcp dport { 20-30 } accept", "no"),
+        ("iifname \"eth0\" accept", "no"),
+        ("ct state new accept", "no"),
+        ("ip saddr 0.0.0.0/0 tcp dport 22 accept", "no"),
+        ("ip saddr 10.0.0.0/8 tcp dport 22 accept", "yes"),
+        ("tcp dport 23 accept", "yes"),
+        ("udp dport 22 accept", "yes"),
+        ("ct state established accept", "yes"),
+        // It can take the packet past the limit rule.
+        ("tcp dport 22 return", "no"),
+        ("tcp dport 23 return", "yes"),
+    ] {
+        let text = guard.replace(start, &format!("{start}\t\t{rule}\n"));
+        assert_eq!(field(&text, 4), want, "{rule}");
+    }
+    // An accept after the limit rule does not matter. A second rule of the same family does.
+    let limit = "tcp dport 22 ct state new xt match \"recent\" counter packets 0 bytes 0 jump ufw-user-limit\n";
+    for (extra, want) in [
+        ("ip saddr 10.0.0.0/8 ", "no"),
+        ("ip daddr 10.0.0.1 ", "no"),
+        ("iifname \"eth1\" ", "no"),
+        ("limit rate 1/second ", "no"),
+        ("meta l4proto tcp ", "yes"),
+    ] {
+        let text = guard.replace(limit, &format!("{extra}{limit}"));
+        assert_ne!(text, guard);
+        assert_eq!(field(&text, 4), want, "{extra}");
+    }
+    // One family without a limit rule, and SSH let in there.
+    let v6_only = guard.replace(limit, "");
+    assert_eq!(field(&v6_only, 4), "no");
+
+    // ufw beside another manager.
+    let with_table = format!("{guard}{}", fixture("nft", "restrict-port.nft"));
+    assert_eq!(field(&with_table, 1), "mixed");
+    let with_drop = format!(
+        "{guard}table inet f2b {{\n\tchain input {{\n\t\ttype filter hook input priority filter - 1; policy accept;\n\t\ttcp dport 22 ip saddr @banned reject with icmp port-unreachable\n\t\tip saddr 10.9.9.9 drop\n\t}}\n}}\n"
+    );
+    assert_eq!(fi(&with_drop), "ufw drop yes yes");
+}
+
+/// The comment that nftables 1.0.2 prints for the match `recent`.
+#[test]
+fn firewall_input_of_a_recent_comment() {
+    let guard = fixture("nft", "ufw-guard.nft");
+    let printed = "xt match \"recent\" counter packets 0 bytes 0 jump ufw-user-limit\n";
+    assert!(guard.contains(printed));
+    let with = |text: &str| guard.replace(printed, &format!("{text} jump ufw-user-limit\n"));
+    for (text, want) in [
+        (
+            "# recent: UPDATE seconds: 30 hit_count: 6 name: DEFAULT side: source mask: 255.255.255.255 counter packets 0 bytes 0",
+            "yes",
+        ),
+        // Parameters of another form are a match that is not known.
+        (
+            "# recent: UPDATE seconds: 30 name: DEFAULT counter packets 0 bytes 0",
+            "no",
+        ),
+        (
+            "# recent: UPDATE burst: 3 name: DEFAULT side: source counter packets 0 bytes 0",
+            "no",
+        ),
+        (
+            "# recent: UPDATE name: DEFAULT side: both counter packets 0 bytes 0",
+            "no",
+        ),
+        (
+            "# ! recent: UPDATE name: DEFAULT side: source counter packets 0 bytes 0",
+            "no",
+        ),
+        // Any other comment is a match that is not known.
+        ("# #conn src/32 > 3 counter packets 0 bytes 0", "no"),
+        ("# recent counter packets 0 bytes 0", "no"),
+    ] {
+        assert_eq!(field(&with(text), 4), want, "{text}");
+    }
+    // The name of the list is no verdict.
+    let named = "# recent: SET name: accept side: source counter packets 0 bytes 0";
+    let tcp = "tcp dport 22 ct state new";
+    assert_eq!(
+        fi(&input(&format!("{tcp} {named}"))),
+        "nftables drop yes no"
+    );
+    assert_eq!(ruled(&input(&format!("{tcp} {named}")), "tcp", &[22]), []);
+    assert_eq!(
+        ruled(&input(&format!("{tcp} {named} accept")), "tcp", &[22]),
+        [22]
+    );
+    // The match does not make an accept narrow. A rule with no match before the comment starts
+    // with it, and still counts.
+    for rule in [
+        format!("{named} accept"),
+        "# #conn src/32 <= 5 counter packets 0 bytes 0 accept".to_string(),
+    ] {
+        assert_eq!(field(&open_chain(&rule), 2), "accept", "{rule}");
+        assert_eq!(fw(&input(&rule), 22), Ok(Firewall::Allowed), "{rule}");
+    }
+}
+
+/// Other matches can follow the parameters of `recent`. Each form reads as `xt match "recent"`.
+#[test]
+fn firewall_input_of_matches_after_a_recent_comment() {
+    let xt = "xt match \"recent\"";
+    let forms = [
+        "# recent: SET name: DEFAULT side: source mask: 255.255.255.255",
+        "# recent: CHECK name: counter side: source mask: 255.255.255.255",
+        "# recent: REMOVE name: accept side: dest mask: 255.255.255.255",
+        "# recent: UPDATE seconds: 5 reap hit_count: 3 TTL-Match name: DEFAULT side: source mask: 255.255.255.0",
+        "# recent: CHECK name: side: side: source mask: 255.255.255.255",
+        "# recent: CHECK name: a drop side: source mask: ffff::",
+        "# recent: SET name: DEFAULT side: source",
+        "# recent: SET name: DEFAULT side: source # recent: UPDATE seconds: 3 name: DEFAULT side: source",
+    ];
+    for form in forms {
+        for (rule, want) in [
+            (
+                "meta l4proto tcp R tcp dport 8443 counter packets 0 bytes 0 accept",
+                "nftables drop no no",
+            ),
+            (
+                "R ct state established counter packets 0 bytes 0 accept",
+                "nftables drop yes no",
+            ),
+            (
+                "R ip saddr 10.0.0.1-10.0.0.9 counter packets 0 bytes 0 accept",
+                "nftables drop yes no",
+            ),
+            (
+                "R counter packets 0 bytes 0 accept",
+                "nftables accept no no",
+            ),
+        ] {
+            let [old, new] = [form, xt].map(|m| input(&rule.replace('R', m)));
+            assert_eq!(fi(&old), want, "{form}: {rule}");
+            assert_eq!(fi(&new), want, "{rule}");
+            assert_eq!(
+                ruled(&old, "tcp", &[22, 8443]),
+                ruled(&new, "tcp", &[22, 8443]),
+                "{form}: {rule}"
+            );
+        }
+        let ports = input(&format!("meta l4proto tcp {form} tcp dport 8443 accept"));
+        assert_eq!(ruled(&ports, "tcp", &[22, 8443]), [8443], "{form}");
+
+        // A limit rule for some sources only does not limit SSH.
+        let guard = fixture("nft", "ufw-guard.nft");
+        let limit = "xt match \"recent\" counter packets 0 bytes 0 jump ufw-user-limit\n";
+        for (extra, want) in [("", "yes"), ("ip saddr 10.0.0.1-10.0.0.9 ", "no")] {
+            let text = guard.replace(
+                limit,
+                &format!("{form} {extra}counter packets 0 bytes 0 jump ufw-user-limit\n"),
+            );
+            assert_ne!(text, guard);
+            assert_eq!(field(&text, 4), want, "{form} {extra}");
+        }
+    }
+    // The name of the list of a negated match is no verdict, so the accept still counts.
+    let negated = "# ! recent: CHECK name: reject side: source mask: 255.255.255.255 counter packets 0 bytes 0 accept";
+    assert_eq!(field(&input(negated), 2), "accept");
+}
+
+/// The words of a comment match are no part of the rule. nftables 1.0.2 printed each of these lines
+/// for a rule of iptables 1.8.7, whose verdict is the word at the end.
+#[test]
+fn the_words_of_a_comment_match_are_not_read() {
+    let counter = "counter packets 0 bytes 0";
+    let mask = "side: source mask: 255.255.255.255";
+    let mut comments = vec![
+        "# STRING match  \"x reject y\" ALGO name bm TO 65535".to_string(),
+        "# PHYSDEV match --physdev-in reject".to_string(),
+        "# OS fingerprint match reject".to_string(),
+        "# u32 \"0x0=0x1\"".to_string(),
+        "# socket --transparent".to_string(),
+        "# tos match0x10/0xff".to_string(),
+        "# #conn src/32 <= 5".to_string(),
+        "# match-set ports src,dst".to_string(),
+        "# match-set reject src return-nomatch packets-gt 5".to_string(),
+        format!("# match-set reject src # recent: SET name: accept {mask}"),
+        // Names with a blank, a brace, a counter or the text of a comment.
+        "# match-set a { src".to_string(),
+        "# match-set } src".to_string(),
+        "# match-set counter packets 0 bytes 0 x src".to_string(),
+        "# match-set x src # reject src".to_string(),
+        format!("# recent: CHECK name: {{ {mask}"),
+    ];
+    for name in [
+        "accept",
+        "jump",
+        "goto",
+        "reject",
+        "drop",
+        "counter",
+        "queue",
+        "a reject",
+        "x src reject",
+    ] {
+        for not in ["", "! "] {
+            comments.push(format!("# {not}match-set {name} src"));
+            comments.push(format!("# {not}recent: CHECK name: {name} {mask}"));
+        }
+    }
+    for comment in &comments {
+        // The verdict after the comment counts.
+        for (verdict, state, policy, ports) in [
+            ("accept", Firewall::Allowed, "accept", vec![]),
+            ("jump missing", Firewall::Allowed, "accept", vec![]),
+            ("drop", Firewall::Blocked, "drop", vec![]),
+            ("reject", Firewall::Blocked, "drop", vec![]),
+            ("", Firewall::Blocked, "drop", vec![]),
+        ] {
+            let text = input(&format!("{comment} {counter} {verdict}"));
+            assert_eq!(fw(&text, 22), Ok(state), "{comment} {verdict}");
+            assert_eq!(field(&text, 2), policy, "{comment} {verdict}");
+            assert_eq!(ruled(&text, "tcp", &[22]), ports, "{comment} {verdict}");
+        }
+        // The matches before it count, and so do the rules after it.
+        let text = input(&format!(
+            "meta l4proto tcp tcp dport 22 {comment} {counter} accept\ntcp dport 80 accept"
+        ));
+        assert_eq!(fw(&text, 22), Ok(Firewall::Allowed), "{comment}");
+        assert_eq!(fw(&text, 80), Ok(Firewall::Allowed), "{comment}");
+        assert_eq!(fw(&text, 81), Ok(Firewall::Blocked), "{comment}");
+        assert_eq!(field(&text, 2), "drop", "{comment}");
+        assert_eq!(ruled(&text, "tcp", &[22, 80, 81]), [22, 80], "{comment}");
+        // The output without the values of the counters.
+        let text = input(&format!("{comment} counter accept"));
+        assert_eq!(fw(&text, 22), Ok(Firewall::Allowed), "{comment}");
+        assert_eq!(field(&text, 2), "accept", "{comment}");
+    }
+    // A target that is printed as a comment has no verdict.
+    for target in [
+        "# add-set accept src",
+        "# add-set jump src",
+        "# timeout:5 label:accept",
+        "# name accept interval 250.0ms ewmalog 500.0ms",
+    ] {
+        let text = input(&format!("tcp dport 22 {counter} {target}"));
+        assert_eq!(fw(&text, 22), Ok(Firewall::Blocked), "{target}");
+        assert_eq!(field(&text, 2), "drop", "{target}");
+        assert_eq!(ruled(&text, "tcp", &[22]), [], "{target}");
+    }
+}
+
+/// The matches after a comment match count only when its end is clear.
+#[test]
+fn matches_after_a_comment_match() {
+    let after = "tcp dport 22 counter packets 0 bytes 0 accept";
+    let mask = "side: source mask: 255.255.255.255";
+    for comment in [
+        "# match-set jump src".to_string(),
+        "# ! match-set reject src,dst".to_string(),
+        "# #conn src/32 > 5".to_string(),
+        "# match-set accept src # match-set reject dst".to_string(),
+        format!("# match-set accept src # recent: SET name: drop {mask}"),
+        format!("# recent: SET name: a reject {mask}"),
+    ] {
+        let text = input(&format!("meta l4proto tcp {comment} {after}"));
+        assert_eq!(field(&text, 2), "drop", "{comment}");
+        assert_eq!(ruled(&text, "tcp", &[22, 80]), [22], "{comment}");
+        assert_eq!(fw(&text, 22), Ok(Firewall::Allowed), "{comment}");
+        assert_eq!(fw(&text, 80), Ok(Firewall::Blocked), "{comment}");
+    }
+    // The port can be a part of the name, so the accept is for every port.
+    for comment in [
+        "# match-set a tcp dport 22 src".to_string(),
+        "# match-set a src tcp dport 22 dst".to_string(),
+        "# match-set a src th dport 22 # b src".to_string(),
+        "# PHYSDEV match --physdev-in x tcp dport 22".to_string(),
+        format!("# recent: SET name: a side: source tcp dport 22 {mask}"),
+        format!("# recent: SET name: a side: source tcp dport 22 # b {mask}"),
+    ] {
+        let text = input(&format!("{comment} counter packets 0 bytes 0 accept"));
+        assert_eq!(field(&text, 2), "accept", "{comment}");
+        assert_eq!(ruled(&text, "tcp", &[22]), [], "{comment}");
+        assert_eq!(fw(&text, 80), Ok(Firewall::Allowed), "{comment}");
+    }
+}
+
+#[test]
+fn firewall_input_narrowing_matches() {
+    // Each kind of the closed list keeps the policy `drop`.
+    for rule in [
+        "iif \"lo\" accept",
+        "iifname \"lo\" accept",
+        "iifname { \"lo\" } accept",
+        "ip saddr 10.0.0.0/8 accept",
+        "ip6 saddr fe80::/10 accept",
+        "ip saddr @office accept",
+        "ip daddr 224.0.0.251 accept",
+        "ip daddr 255.255.255.255 accept",
+        "ip6 daddr ff02::fb accept",
+        "fib daddr type multicast accept",
+        "fib daddr type { broadcast, multicast } accept",
+        "tcp dport 22 accept",
+        "tcp dport { 22, 80-90 } accept",
+        "tcp dport 0-32767 accept",
+        "tcp dport @tcp_ports accept",
+        "tcp dport vmap { 22 : accept, 23 : drop }",
+        "ip protocol icmp accept",
+        "meta l4proto { icmp, 58 } accept",
+        "icmp type echo-request accept",
+        "ct state established,related accept",
+        "ct state vmap { established : accept, invalid : drop }",
+        "tcp dport 22 counter packets 1 bytes 2 log prefix \"a, { accept\" level warn accept",
+        "tcp dport 22 goto open",
+    ] {
+        let text = open_chain(rule);
+        assert_eq!(field(&text, 2), "drop", "{rule}");
+    }
+    // No other match narrows an accept.
+    for rule in [
+        "accept",
+        "counter packets 0 bytes 0 accept",
+        "ct state new accept",
+        "ct state established,new accept",
+        "ct state untracked accept",
+        "ct state != invalid accept",
+        "iifname \"eth0\" accept",
+        "iifname \"wg0\" accept",
+        "iifname { \"lo\", \"eth0\" } accept",
+        "iifname != \"lo\" accept",
+        "udp sport 53 accept",
+        "tcp sport 1024-65535 accept",
+        "limit rate 10/second accept",
+        "xt match \"recent\" accept",
+        "ip daddr 10.0.0.1 accept",
+        "ip daddr 224.0.0.0/3 accept",
+        "fib daddr type local accept",
+        "ip saddr 0.0.0.0/0 accept",
+        "ip saddr { 0.0.0.0/1, 128.0.0.0/1 } accept",
+        "ip saddr != 10.0.0.1 accept",
+        "ip saddr & 255.0.0.0 == 10.0.0.0 accept",
+        "tcp dport != 22 accept",
+        "tcp dport > 1024 accept",
+        "tcp dport 0-32768 accept",
+        "tcp dport { 0-21, 23-65535 } accept",
+        "tcp dport @absent accept",
+        "tcp dport 9-1 accept",
+        "meta l4proto tcp accept",
+        "meta l4proto { tcp, udp } accept",
+        "meta l4proto != tcp accept",
+        "meta mark 0x1 accept",
+        "ip saddr . tcp dport { 10.0.0.1 . 22 } accept",
+        "ct state vmap { new : accept }",
+        "ct state vmap @states",
+        "queue to 1",
+        "jump open",
+        "goto open",
+        "jump absent",
+        "jump loop",
+    ] {
+        assert_eq!(field(&open_chain(rule), 2), "accept", "{rule}");
+    }
+}
+
+#[test]
+fn firewall_input_policy_and_manager() {
+    let drop = input("iif \"lo\" accept\ntcp dport 22 accept");
+    assert_eq!(fi(&drop), "nftables drop no no");
+    for (text, want) in [
+        // One family only.
+        (drop.replace("table inet", "table ip"), "nftables accept"),
+        (drop.replace("table inet", "table ip6"), "nftables accept"),
+        // Two tables, one for each family.
+        (
+            format!(
+                "{}{}",
+                drop.replace("table inet", "table ip"),
+                drop.replace("table inet", "table ip6")
+            ),
+            "nftables drop",
+        ),
+        // Tables that filter no IP packet of this host's input.
+        (drop.replace("table inet", "table bridge"), "none accept"),
+        (drop.replace("table inet", "table netdev"), "none accept"),
+        (drop.replace("hook input", "hook forward"), "none accept"),
+        (
+            drop.replace("filter {\n\tchain", "filter {\n\tflags dormant\n\tchain"),
+            "none accept",
+        ),
+        (
+            drop.replace("policy drop", "policy accept"),
+            "nftables accept",
+        ),
+        // A chain that only drops or rejects is no manager.
+        (
+            input("ip saddr 10.0.0.1 drop\ntcp dport 23 reject with tcp reset")
+                .replace("policy drop", "policy accept"),
+            "none accept",
+        ),
+        (
+            input("").replace("policy drop", "policy accept"),
+            "none accept",
+        ),
+        (input(""), "nftables drop"),
+        // One chain that drops is enough, whatever another chain accepts.
+        (
+            format!(
+                "{}{}",
+                input("accept").replace("inet filter", "inet other"),
+                input("")
+            ),
+            "nftables drop",
+        ),
+        (
+            format!(
+                "{}{}",
+                input("").replace("inet filter", "inet firewalld"),
+                input("")
+            ),
+            "mixed drop",
+        ),
+        (String::new(), "none accept"),
+    ] {
+        let value = fi(&text);
+        assert!(value.starts_with(&format!("{want} ")), "{value}: {text}");
+    }
+    // Deep and long walks end, and count as an accept.
+    let mut deep = String::from("table inet filter {\n");
+    for i in 0..20 {
+        deep.push_str(&format!("\tchain c{i} {{\n\t\tjump c{}\n\t}}\n", i + 1));
+    }
+    deep.push_str("\tchain c20 {\n\t}\n\tchain input {\n\t\ttype filter hook input priority 0; policy drop;\n\t\tjump c0\n\t}\n}\n");
+    assert_eq!(fi(&deep), "nftables accept no no");
+    let mut wide = String::from("table inet filter {\n");
+    for i in 0..10 {
+        let jumps = format!("\t\tjump c{}\n", i + 1).repeat(10);
+        wide.push_str(&format!("\tchain c{i} {{\n{jumps}\t}}\n"));
+    }
+    wide.push_str("\tchain c10 {\n\t}\n\tchain input {\n\t\ttype filter hook input priority 0; policy drop;\n\t\tjump c0\n\t}\n}\n");
+    assert_eq!(fi(&wide), "nftables accept no no");
+}
+
+#[test]
+fn firewall_input_loopback_guard() {
+    let v6 = "ip6 saddr ::1 drop";
+    let v4 = "ip saddr 127.0.0.0/8 drop";
+    let guard = |before: &str, v4: &str, v6: &str| {
+        field(
+            &input(&format!(
+                "iif \"lo\" accept\n{before}\n{v4}\n{v6}\ntcp dport 22 accept"
+            )),
+            3,
+        )
+    };
+    assert_eq!(guard("", v4, v6), "yes");
+    assert_eq!(guard("", v4, ""), "no");
+    assert_eq!(guard("", "", v6), "no");
+    // Accepts before the drops.
+    for (accept, want) in [
+        ("ct state established,related accept", "yes"),
+        ("ip protocol icmp accept", "yes"),
+        ("icmpv6 type nd-router-advert accept", "yes"),
+        ("ip saddr 10.0.0.0/8 accept", "yes"),
+        (
+            "ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept",
+            "yes",
+        ),
+        ("ip saddr != 127.0.0.0/8 accept", "yes"),
+        ("udp sport 67 udp dport 68 accept", "yes"),
+        ("ip daddr 224.0.0.251 udp dport 5353 accept", "yes"),
+        ("ip6 daddr ff02::fb udp dport 5353 accept", "yes"),
+        ("tcp dport 23 drop", "yes"),
+        ("udp dport 5353 accept", "no"),
+        ("udp dport 68 accept", "no"),
+        ("tcp sport 67 tcp dport 68 accept", "no"),
+        ("tcp dport 80 accept", "no"),
+        ("ip saddr 0.0.0.0/0 accept", "no"),
+        ("ip saddr 126.0.0.0/7 accept", "no"),
+        ("ip saddr != 10.0.0.0/8 accept", "no"),
+        ("ip6 saddr ::/64 accept", "no"),
+        ("iifname \"eth0\" accept", "no"),
+        ("ct state new accept", "no"),
+        ("jump absent", "no"),
+        // It can take the packet past the drops, to the accept after them.
+        ("tcp dport 22 return", "no"),
+        ("ct state established return", "yes"),
+    ] {
+        assert_eq!(guard(accept, v4, v6), want, "{accept}");
+    }
+    // The drops that count.
+    for (drop, want) in [
+        ("iif != \"lo\" ip saddr 127.0.0.0/8 drop", "yes"),
+        (
+            "iifname != \"lo\" ip saddr 127.0.0.0/8 counter packets 0 bytes 0 drop",
+            "yes",
+        ),
+        ("ip saddr { 127.0.0.0/8, 10.0.0.0/8 } drop", "yes"),
+        ("ip saddr 127.0.0.1 drop", "no"),
+        ("ip saddr 127.0.0.0/9 drop", "no"),
+        ("ip saddr 127.0.0.0/8 tcp dport 80 drop", "no"),
+        ("ip saddr 127.0.0.0/8 iifname \"eth0\" drop", "no"),
+        ("ip saddr 127.0.0.0/8 ip protocol tcp drop", "no"),
+        ("ip saddr 127.0.0.0/8 ct state new drop", "no"),
+        ("ip saddr 127.0.0.0/8 limit rate 1/second drop", "no"),
+        ("ip saddr 127.0.0.0/8 xt match \"recent\" drop", "no"),
+        ("ip saddr 127.0.0.0/8 log prefix \"x\"", "no"),
+    ] {
+        assert_eq!(guard("", drop, v6), want, "{drop}");
+    }
+    // A chain that lets in no loopback source needs no drop rule.
+    let closed = input("iif \"lo\" accept\nip saddr 10.0.0.0/8 tcp dport 22 accept");
+    assert_eq!(field(&closed, 3), "yes");
+    let open = closed.replace("policy drop", "policy accept");
+    assert_eq!(field(&open, 3), "no");
+}
+
+/// Accepts that are each narrow, and what they let in together.
+#[test]
+fn firewall_input_accepts_together() {
+    let low = "tcp dport 0-32767";
+    let high = "tcp dport 32768-65535";
+    let (first, second) = ("ip saddr 0.0.0.0/1", "ip saddr 128.0.0.0/1");
+    for (rules, want) in [
+        (format!("{low} accept\n{high} accept"), "accept"),
+        // One port more than half.
+        (format!("{low} accept\ntcp dport 40000 accept"), "accept"),
+        (format!("{low} accept\ntcp dport 22 accept"), "drop"),
+        // Another match that does not narrow changes nothing.
+        (
+            format!("iifname \"eth0\" {low} accept\nct state new {high} jump open"),
+            "accept",
+        ),
+        // Each protocol on its own.
+        (
+            format!("{low} accept\nudp dport 32768-65535 accept"),
+            "drop",
+        ),
+        (
+            format!("{low} accept\nmeta l4proto {{ tcp, udp }} th dport 32768-65535 accept"),
+            "accept",
+        ),
+        (format!("{first} accept\n{second} accept"), "accept"),
+        (format!("{first} accept\n{first} accept"), "drop"),
+        (
+            "ip6 saddr ::/1 accept\nip6 saddr 8000::/1 accept".to_string(),
+            "accept",
+        ),
+        // One family each.
+        (format!("{first} accept\nip6 saddr 8000::/1 accept"), "drop"),
+        // Every source, for more than half of the ports and for fewer.
+        (
+            format!("{first} {low} accept\n{second} {low} accept\n{high} accept"),
+            "accept",
+        ),
+        (
+            format!("{first} accept\n{second} tcp dport 0-40000 accept"),
+            "accept",
+        ),
+        (
+            format!("{first} accept\n{second} tcp dport 0-1000 accept"),
+            "drop",
+        ),
+        (
+            format!("{first} {low} accept\n{second} {high} accept"),
+            "drop",
+        ),
+        // The matches of the jump count too.
+        (format!("{first} jump half\n{second} accept"), "drop"),
+        // A match that narrows in another way cannot be made up for.
+        (format!("iif \"lo\" {low} accept\n{high} accept"), "drop"),
+        (
+            format!("ct state established {first} accept\n{second} accept"),
+            "drop",
+        ),
+        (format!("ip saddr @absent accept\n{second} accept"), "drop"),
+    ] {
+        let text = open_chain(&rules).replace(
+            "\tchain open {\n",
+            "\tchain half {\n\t\tip saddr 0.0.0.0/2 accept\n\t}\n\tchain open {\n",
+        );
+        assert_eq!(field(&text, 2), want, "{rules}");
+    }
+}
+
+#[test]
+fn seawall_tables_of_a_ruleset() {
+    let loaded = fixture("nft", "restrict-port.nft");
+    let flushed = fixture("nft", "restrict-port-flushed.nft");
+    let read = |ruleset: &str, names: &[&str]| {
+        let value = seawall_tables(ruleset, &tables(names)).unwrap();
+        assert!(Fact::SeawallTables.can_print(&value), "{value:?}");
+        value
+    };
+    assert_eq!(read(&loaded, &["seawall-p1"]), "seawall-p1 loaded");
+    assert_eq!(read(&flushed, &["seawall-p1"]), "seawall-p1 missing");
+    assert_eq!(
+        read(&loaded, &["seawall-p2", "seawall-p1", "seawall-a"]),
+        "seawall-a missing\nseawall-p1 loaded\nseawall-p2 missing"
+    );
+    assert_eq!(read(&loaded, &[]), "none");
+    assert_eq!(read("", &["seawall-p1"]), "seawall-p1 missing");
+    for other in [
+        loaded.replace("table inet", "table ip"),
+        loaded.replace("hook input", "hook output"),
+        loaded.replace("seawall-p1 {\n", "seawall-p1 {\n\tflags dormant\n"),
+    ] {
+        assert_eq!(read(&other, &["seawall-p1"]), "seawall-p1 missing");
+    }
+}
+
+/// A ruleset that is cut off, or that has another structure, gives no value.
+#[test]
+fn nft_input_refuses() {
+    let whole = fixture("nft", "ufw-limit.nft");
+    let cut = &whole[..whole.len() / 2];
+    for text in [cut, "table inet filter {\n", "x\n", "table inet filter\n"] {
+        let form = ParseError("nft printed a ruleset of an unexpected form");
+        assert_eq!(firewall_input(text), Err(form));
+        assert_eq!(RuledPorts::read(text), Err(form));
+        assert_eq!(seawall_tables(text, &tables(&["seawall-p1"])), Err(form));
+    }
+}
+
+#[test]
+fn no_secret_in_any_output() {
+    each_file_has_a_secret("nft");
+    holds_no_secret(|text| {
+        vec![
+            format!("{:?}", firewall_input(text)),
+            format!("{:?}", seawall_tables(text, &tables(&["seawall-p1"]))),
+        ]
+    });
+}

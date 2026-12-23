@@ -1,0 +1,537 @@
+//! The fake machine of the unit tests, and the fixtures and calls that more than one fact's tests
+//! use.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use protocol::facts::Fact;
+use protocol::parse::approvers::ApproversError;
+use protocol::tables::Program;
+use rustix::fs::FileType;
+
+use super::accounts::{GROUP, PASSWD, SHADOW};
+use super::login_files::{BASH_BASHRC, ENVIRONMENT, PROFILE, PROFILE_D, ROOT_BASHRC, SHELLS};
+use super::packages::DPKG_FORMAT;
+use super::{Cannot, HELPER_PATH, Host, LOGIN_DEFS, STATE_DIR, TABLES_DIR, batch_on, run_on};
+use crate::BatchEntry;
+use crate::fsops::{FsError, Kind, Meta};
+use crate::run::{self, Output, RunError};
+
+pub(crate) const MACHINES: [&str; 4] = [
+    "debian-clean",
+    "debian-planted",
+    "ubuntu-clean",
+    "ubuntu-planted",
+];
+
+pub(crate) const DISTRIBUTIONS: [&str; 2] = ["debian-13", "ubuntu-24.04"];
+
+pub(crate) const LIST_UNITS: &str = "systemctl list-units --all --plain --no-legend --no-pager --type=timer seawall-reverse-*.timer";
+
+pub(crate) const SHOW_SSH: &str =
+    "systemctl show --no-pager -p LoadState,UnitFileState,ActiveState -- ssh.service";
+
+pub(crate) const SHOW_SERVICES: &str = "systemctl show --no-pager -p Id,Type,ActiveState,SubState,NRestarts --type=service --state=active,reloading,refreshing,activating,failed *";
+
+pub(crate) const RULESET: &str = "nft list ruleset";
+
+/// The words of an argument text, one space between them.
+pub(crate) fn words(arguments: Option<&str>) -> Vec<String> {
+    arguments
+        .into_iter()
+        .flat_map(|text| text.split(' '))
+        .map(str::to_string)
+        .collect()
+}
+
+/// A file of the range fixtures of crates/protocol.
+pub(crate) fn fixture(module: &str, name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../protocol/tests/fixtures")
+        .join(module)
+        .join(name);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+pub(crate) fn fixture_names(module: &str, prefix: &str) -> Vec<String> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../protocol/tests/fixtures")
+        .join(module);
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.starts_with(prefix))
+        .collect();
+    names.sort();
+    names
+}
+
+pub(crate) fn dpkg(name: &str) -> String {
+    format!("dpkg-query -W {DPKG_FORMAT} {name}")
+}
+
+/// How a fake program ends.
+#[derive(Clone)]
+pub(crate) enum Exit {
+    Code(i32, String),
+    Signal,
+}
+
+/// A machine in memory. A program with no entry is missing: it cannot be started.
+pub(crate) struct Fake {
+    pub(crate) programs: HashMap<String, Exit>,
+    pub(crate) files: HashMap<PathBuf, String>,
+    /// Paths that exist but cannot be read, such as a link to nothing.
+    pub(crate) unreadable: HashSet<PathBuf>,
+    /// The names in each folder.
+    pub(crate) folders: HashMap<PathBuf, Vec<String>>,
+    /// Files and folders that the helper may not open.
+    pub(crate) denied: HashSet<PathBuf>,
+    /// Paths that lead to the null device.
+    pub(crate) null: HashSet<PathBuf>,
+    /// Files that their owner can execute.
+    pub(crate) executable: HashSet<PathBuf>,
+    /// Files whose mode cannot be read, although their text can.
+    pub(crate) no_mode: HashSet<PathBuf>,
+    /// The metadata after links of each path, or the error of its `stat`. Any other is absent.
+    pub(crate) stats: HashMap<PathBuf, Result<Meta, io::ErrorKind>>,
+    pub(crate) stated: RefCell<Vec<PathBuf>>,
+    /// The target of each link, or the error of its `readlink`. Any other path is no link.
+    pub(crate) links: HashMap<PathBuf, Result<PathBuf, io::ErrorKind>>,
+    pub(crate) globs: HashMap<String, Vec<PathBuf>>,
+    pub(crate) helper: Option<Vec<u8>>,
+    pub(crate) plans: Option<Vec<String>>,
+    pub(crate) now: SystemTime,
+    pub(crate) read: RefCell<Vec<PathBuf>>,
+    pub(crate) approvers: Result<Vec<u8>, ApproversError>,
+    /// The cgroup file of each process.
+    pub(crate) cgroups: HashMap<u32, String>,
+    /// The pids whose cgroup file was read, in order.
+    pub(crate) cgroups_read: RefCell<Vec<u32>>,
+    /// The names in the tables folder, or how it fails.
+    pub(crate) tables: Result<Vec<String>, fn() -> FsError>,
+    /// The programs that ran, in order.
+    pub(crate) ran: RefCell<Vec<String>>,
+    /// The metadata of each path. A path with no entry is absent.
+    pub(crate) metas: HashMap<PathBuf, Meta>,
+    /// The matches of each pattern of `glob_existing`. A pattern with no entry has none.
+    pub(crate) matches: HashMap<String, Vec<PathBuf>>,
+    /// Patterns with a folder that cannot be read.
+    pub(crate) closed: HashSet<String>,
+}
+
+impl Fake {
+    pub(crate) fn new() -> Self {
+        Self {
+            programs: HashMap::new(),
+            files: HashMap::new(),
+            unreadable: HashSet::new(),
+            folders: HashMap::new(),
+            denied: HashSet::new(),
+            null: HashSet::new(),
+            executable: HashSet::new(),
+            no_mode: HashSet::new(),
+            stats: HashMap::new(),
+            stated: RefCell::new(Vec::new()),
+            links: HashMap::new(),
+            globs: HashMap::new(),
+            helper: None,
+            plans: Some(Vec::new()),
+            now: UNIX_EPOCH + Duration::from_secs(20_806 * 86_400 + 3600),
+            read: RefCell::new(Vec::new()),
+            approvers: Err(ApproversError::Missing),
+            cgroups: HashMap::new(),
+            cgroups_read: RefCell::new(Vec::new()),
+            tables: Err(|| FsError::Io(io::Error::from(io::ErrorKind::NotFound))),
+            ran: RefCell::new(Vec::new()),
+            metas: HashMap::new(),
+            matches: HashMap::new(),
+            closed: HashSet::new(),
+        }
+    }
+
+    pub(crate) fn program(mut self, command: &str, code: i32, out: &str) -> Self {
+        self.programs
+            .insert(command.to_string(), Exit::Code(code, out.to_string()));
+        self
+    }
+
+    pub(crate) fn signal(mut self, command: &str) -> Self {
+        self.programs.insert(command.to_string(), Exit::Signal);
+        self
+    }
+
+    pub(crate) fn file(mut self, path: &str, text: &str) -> Self {
+        self.files.insert(PathBuf::from(path), text.to_string());
+        self
+    }
+
+    pub(crate) fn unreadable(mut self, path: &str) -> Self {
+        self.unreadable.insert(PathBuf::from(path));
+        self
+    }
+
+    pub(crate) fn folder(mut self, path: &str, names: &[&str]) -> Self {
+        self.folders.insert(
+            PathBuf::from(path),
+            names.iter().map(|n| n.to_string()).collect(),
+        );
+        self
+    }
+
+    pub(crate) fn denied(mut self, path: &str) -> Self {
+        self.denied.insert(PathBuf::from(path));
+        self
+    }
+
+    pub(crate) fn null(mut self, path: &str) -> Self {
+        self.null.insert(PathBuf::from(path));
+        self
+    }
+
+    pub(crate) fn executable(mut self, path: &str) -> Self {
+        self.executable.insert(PathBuf::from(path));
+        self
+    }
+
+    pub(crate) fn no_mode(mut self, path: &str) -> Self {
+        self.no_mode.insert(PathBuf::from(path));
+        self
+    }
+
+    pub(crate) fn directory(mut self, path: &str, mode: u32, uid: u32, gid: u32) -> Self {
+        let meta = Meta {
+            kind: FileType::Directory,
+            mode,
+            uid,
+            gid,
+        };
+        self.stats.insert(PathBuf::from(path), Ok(meta));
+        self
+    }
+
+    pub(crate) fn stat_error(mut self, path: &str, kind: io::ErrorKind) -> Self {
+        self.stats.insert(PathBuf::from(path), Err(kind));
+        self
+    }
+
+    /// A link to nothing: a `stat` of the path finds no file.
+    pub(crate) fn link(mut self, path: &str, target: Result<&str, io::ErrorKind>) -> Self {
+        self.links
+            .insert(PathBuf::from(path), target.map(PathBuf::from));
+        self
+    }
+
+    pub(crate) fn glob_to(mut self, pattern: &str, paths: &[&str]) -> Self {
+        self.globs.insert(
+            pattern.to_string(),
+            paths.iter().map(PathBuf::from).collect(),
+        );
+        self
+    }
+
+    pub(crate) fn meta(
+        mut self,
+        path: impl AsRef<Path>,
+        kind: FileType,
+        mode: u32,
+        ids: u32,
+    ) -> Self {
+        let meta = Meta {
+            kind,
+            mode,
+            uid: ids,
+            gid: ids,
+        };
+        self.metas.insert(path.as_ref().to_path_buf(), meta);
+        self
+    }
+
+    pub(crate) fn matching(mut self, pattern: &str, paths: &[&str]) -> Self {
+        self.matches.insert(
+            pattern.to_string(),
+            paths.iter().map(PathBuf::from).collect(),
+        );
+        self
+    }
+
+    /// `getent` knows this id as this name, in both databases.
+    pub(crate) fn named(self, id: u32, name: &str) -> Self {
+        self.program(
+            &format!("getent passwd {id}"),
+            0,
+            &format!("{name}:x:{id}:{id}:{name}:/:/bin/sh\n"),
+        )
+        .program(
+            &format!("getent group {id}"),
+            0,
+            &format!("{name}:x:{id}:\n"),
+        )
+    }
+
+    /// The arguments are the words, with one space between them.
+    pub(crate) fn read(&self, fact: Fact, arguments: Option<&str>) -> Result<String, String> {
+        run_on(self, fact, &words(arguments)).map_err(|Cannot(r)| r)
+    }
+}
+
+impl Host for Fake {
+    fn run(&self, program: Program, args: &[&str]) -> Result<Output, RunError> {
+        let key = std::iter::once(program.name())
+            .chain(args.iter().copied())
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.ran.borrow_mut().push(key.clone());
+        match self.programs.get(&key) {
+            Some(Exit::Code(code, out)) => Ok(Output {
+                code: Some(*code),
+                stdout: run::text(out.as_bytes()),
+            }),
+            Some(Exit::Signal) => Ok(Output {
+                code: None,
+                stdout: String::new(),
+            }),
+            None => Err(RunError(io::Error::from(io::ErrorKind::NotFound))),
+        }
+    }
+
+    fn read_config(&self, path: &Path) -> Result<String, FsError> {
+        self.read.borrow_mut().push(path.to_path_buf());
+        if self.null.contains(path) || self.folders.contains_key(path) {
+            return Err(FsError::NotRegular);
+        }
+        if self.denied.contains(path) {
+            return Err(FsError::Io(io::ErrorKind::PermissionDenied.into()));
+        }
+        self.files
+            .get(path)
+            .cloned()
+            .ok_or_else(|| FsError::Io(io::Error::from(io::ErrorKind::NotFound)))
+    }
+
+    fn read_config_max(&self, path: &Path, max: usize) -> Result<Vec<u8>, FsError> {
+        let mut bytes = self.read_config(path)?.into_bytes();
+        bytes.truncate(max + 1);
+        Ok(bytes)
+    }
+
+    fn glob(&self, pattern: &str) -> Vec<PathBuf> {
+        self.globs
+            .get(pattern)
+            .cloned()
+            .unwrap_or_else(|| vec![PathBuf::from(pattern)])
+    }
+
+    fn exists_or_link(&self, path: &Path) -> bool {
+        self.files.contains_key(path) || self.unreadable.contains(path)
+    }
+
+    fn lstat(&self, path: &Path) -> Result<Option<Meta>, FsError> {
+        if self.unreadable.contains(path) {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
+        }
+        Ok(self.metas.get(path).copied())
+    }
+
+    fn glob_existing(&self, pattern: &str) -> Result<Vec<PathBuf>, FsError> {
+        if self.closed.contains(pattern) {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
+        }
+        Ok(self.matches.get(pattern).cloned().unwrap_or_default())
+    }
+
+    fn kind(&self, path: &Path) -> Result<Option<Kind>, FsError> {
+        // A path with a slash at its end is the same folder.
+        let path: PathBuf = path.components().collect();
+        Ok(if self.folders.contains_key(&path) {
+            Some(Kind::Folder)
+        } else if self.null.contains(&path) {
+            Some(Kind::Null)
+        } else if self.files.contains_key(&path) || self.denied.contains(&path) {
+            Some(Kind::File)
+        } else {
+            None
+        })
+    }
+
+    fn is_executable(&self, path: &Path) -> Result<bool, FsError> {
+        if self.no_mode.contains(path) {
+            return Err(FsError::Io(io::ErrorKind::PermissionDenied.into()));
+        }
+        Ok(self.executable.contains(path))
+    }
+
+    fn list_config(&self, dir: &Path) -> Result<Vec<String>, FsError> {
+        let dir: PathBuf = dir.components().collect();
+        if self.denied.contains(&dir) {
+            return Err(FsError::Io(io::ErrorKind::PermissionDenied.into()));
+        }
+        self.folders
+            .get(&dir)
+            .cloned()
+            .ok_or_else(|| FsError::Io(io::ErrorKind::NotFound.into()))
+    }
+
+    fn read_no_follow(&self, path: &Path, sink: &mut dyn FnMut(&[u8])) -> Result<(), FsError> {
+        assert_eq!(path, Path::new(HELPER_PATH));
+        let bytes = self.helper.as_ref().ok_or(FsError::NotRegular)?;
+        for piece in bytes.chunks(3) {
+            sink(piece);
+        }
+        Ok(())
+    }
+
+    fn stat(&self, path: &Path) -> Result<Option<Meta>, FsError> {
+        self.stated.borrow_mut().push(path.to_path_buf());
+        match self.stats.get(path) {
+            None => Ok(None),
+            Some(Ok(meta)) => Ok(Some(*meta)),
+            Some(Err(kind)) => Err(io::Error::from(*kind).into()),
+        }
+    }
+
+    fn read_link(&self, path: &Path) -> Result<Option<PathBuf>, FsError> {
+        match self.links.get(path) {
+            None => Ok(None),
+            Some(Ok(target)) => Ok(Some(target.clone())),
+            Some(Err(kind)) => Err(io::Error::from(*kind).into()),
+        }
+    }
+
+    fn plan_dirs(&self, dir: &Path) -> Result<Vec<String>, FsError> {
+        assert_eq!(dir, Path::new(STATE_DIR));
+        self.plans.clone().ok_or(FsError::NotDirectory)
+    }
+
+    fn now(&self) -> SystemTime {
+        self.now
+    }
+
+    fn approvers_file(&self) -> Result<Vec<u8>, ApproversError> {
+        self.approvers.clone()
+    }
+
+    fn cgroup(&self, pid: u32) -> Result<String, FsError> {
+        self.cgroups_read.borrow_mut().push(pid);
+        self.cgroups
+            .get(&pid)
+            .cloned()
+            .ok_or_else(|| FsError::Io(io::Error::from(io::ErrorKind::NotFound)))
+    }
+
+    fn list_names(&self, dir: &Path) -> Result<Vec<String>, FsError> {
+        assert_eq!(dir, Path::new(TABLES_DIR));
+        self.tables.clone().map_err(|e| e())
+    }
+}
+
+/// A clean machine with the recorded account and login files.
+pub(crate) fn clean_machine(distribution: &str) -> Fake {
+    let mut fake = Fake::new();
+    for (path, module, name) in [
+        (PASSWD, "passwd_shadow", "passwd"),
+        (SHADOW, "passwd_shadow", "shadow"),
+        (GROUP, "passwd_shadow", "group"),
+        (LOGIN_DEFS, "shell_settings", "login.defs"),
+        (ENVIRONMENT, "shell_settings", "environment"),
+        (SHELLS, "shell_settings", "shells"),
+        (PROFILE, "shell_settings", "profile"),
+        (BASH_BASHRC, "shell_settings", "bash.bashrc"),
+        ("/root/.profile", "shell_settings", "root.profile"),
+        (ROOT_BASHRC, "shell_settings", "root.bashrc"),
+    ] {
+        fake = fake.file(path, &fixture(module, &format!("{distribution}.{name}")));
+    }
+    let prefix = format!("{distribution}.profile.d.");
+    let mut paths = Vec::new();
+    for name in fixture_names("shell_settings", &prefix) {
+        let file = name.strip_prefix(&prefix).unwrap();
+        let file = file.strip_suffix(".txt").unwrap();
+        let path = format!("/etc/profile.d/{file}");
+        fake = fake.file(&path, &fixture("shell_settings", &name));
+        paths.push(path);
+    }
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    fake = fake
+        .glob_to(PROFILE_D, &paths)
+        .directory("/", 0o755, 0, 0)
+        .directory("/root", 0o700, 0, 0);
+    for folder in [
+        "/usr/local/sbin",
+        "/usr/local/bin",
+        "/usr/sbin",
+        "/usr/bin",
+        "/sbin",
+        "/bin",
+    ] {
+        fake = fake.directory(folder, 0o755, 0, 0);
+    }
+    fake
+}
+
+pub(crate) fn entry(fact: Fact, arguments: Option<&str>) -> BatchEntry {
+    BatchEntry::Fact {
+        fact,
+        arguments: words(arguments),
+    }
+}
+
+/// A clock that reads `t0` for its first `early` calls and `t0 + late` after them.
+pub(crate) fn clock(early: usize, late: Duration) -> impl FnMut() -> Instant {
+    let t0 = Instant::now();
+    let mut calls = 0;
+    move || {
+        calls += 1;
+        if calls <= early { t0 } else { t0 + late }
+    }
+}
+
+pub(crate) fn run_batch(
+    host: &Fake,
+    entries: &[BatchEntry],
+    now: impl FnMut() -> Instant,
+) -> String {
+    let mut out = Vec::new();
+    batch_on(host, entries, &mut out, now).unwrap();
+    String::from_utf8(out).unwrap()
+}
+
+/// Each file of each fact: missing, unreadable and not a regular file. No reason holds a text of a
+/// file. A fact comes with the files that must exist, then those that can be missing.
+pub(crate) fn file_errors(facts: &[(Fact, &[&str], &[&str])]) {
+    for (fact, required, optional) in facts {
+        for path in *required {
+            let mut missing = clean_machine("debian-13");
+            missing.files.remove(Path::new(path));
+            for fake in [
+                missing,
+                clean_machine("debian-13").denied(path),
+                clean_machine("debian-13").null(path),
+            ] {
+                assert_eq!(
+                    fake.read(*fact, None).unwrap_err(),
+                    format!("{path} is missing or unreadable"),
+                    "{fact:?}"
+                );
+            }
+        }
+        for path in *optional {
+            let mut missing = clean_machine("debian-13");
+            missing.files.remove(Path::new(path));
+            assert!(missing.read(*fact, None).is_ok(), "{fact:?} {path}");
+            for fake in [
+                clean_machine("debian-13").denied(path),
+                clean_machine("debian-13").null(path),
+            ] {
+                assert_eq!(
+                    fake.read(*fact, None).unwrap_err(),
+                    format!("{path} cannot be read"),
+                    "{fact:?}"
+                );
+            }
+        }
+    }
+}

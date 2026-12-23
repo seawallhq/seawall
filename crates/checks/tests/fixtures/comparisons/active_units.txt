@@ -1,0 +1,14 @@
+common 12
+own 0
+common { any_line = { 4 = { not_in = ["ssh"] } } }
+common { any_line = { 4 = { equals = "no" } } }
+common { has_line = "a.service simple active running 0" }
+common { lacks_line = "a.service simple active running 0" }
+common { any_line = { 3 = { equals = "active" } } }
+common { any_line = { 3 = { equals = "failed" } } }
+common { no_line = { 3 = { not_in = ["active", "activating"] } } }
+common { any_line = { 5 = { int_above = 0 } } }
+common { any_line = { 5 = { int_below = 9 } } }
+common { any_line = { 5 = { int_below = 1 } } }
+common { any_line = { 5 = { int_below = 4294967295 } } }
+common { any_line = { 5 = { int_above = 4294967294 } } }

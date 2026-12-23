@@ -1,0 +1,6 @@
+common 4
+own 0
+common { not_in = ["debian 13"] }
+common { support_ended = true }
+common { in = ["enabled active", "- active"] }
+common { equals = "enabled actve" }

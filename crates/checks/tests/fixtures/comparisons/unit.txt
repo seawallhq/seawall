@@ -1,0 +1,7 @@
+common 5
+own 0
+common { equals = "not-found" }
+common { in = ["enabled active", "- active"] }
+common { any_line = { 2 = { equals = "active" } } }
+common { no_line = { 2 = { not_equals = "active" } } }
+common { any_line = { 1 = { in = ["enabled", "static"] }, 2 = { equals = "active" } } }

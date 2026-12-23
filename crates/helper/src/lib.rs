@@ -1,7 +1,7 @@
 //! The Rust port of `helper/seawall-helper`, read and write sides, as
 //! docs/designs/check_library.md, "The Rust helper", says. [`parse_args`] checks the words of a
 //! call as the shell helper does, in its order and with its reasons. [`parse_batch`] checks the
-//! standard input of `inspect batch`, a list of facts. On Linux, [`inspect`] reads the helper's 29
+//! standard input of `inspect batch`, a list of facts. On Linux, [`inspect`] reads the helper's
 //! facts, alone or as a batch, and [`write`] runs `apply`, `confirm` and `reverse` of the 3 step
 //! types, and `load-tables`. [`signature`] checks the signed plan block that `apply` reads on its standard input, and keeps
 //! the nonces of the blocks that it used.
@@ -327,47 +327,13 @@ fn check_account(name: &str) -> Result<(), Refusal> {
     )))
 }
 
-/// The reason for an argument error of a fact, in the words of the shell helper's reasons.
+/// The reason for an argument error of a fact, in the words of the shell helper's reasons. The words
+/// of each fact are in its record in crates/protocol: the gateway reads the reason of an unknown id
+/// as a table from before the id, so both take it from there.
 pub fn argument_reason(fact: Fact, error: ArgError) -> String {
-    // The gateway reads this reason as a table from before the id, so both take it from
-    // crates/protocol.
-    let unknown_id = fact.unknown_id_reason().unwrap_or_default();
-    let (count, form) = match fact {
-        Fact::AccountState => ("one account name", "the account name is not valid"),
-        Fact::Listening => ("one port", "the port is not valid"),
-        Fact::PackageVersion => ("one package name", "the package name is not valid"),
-        Fact::SshdOption => ("one keyword", "the keyword is not valid"),
-        Fact::Unit => ("one unit name", "the unit name is not valid"),
-        Fact::FileMeta => ("one path id", unknown_id),
-        Fact::GlobMeta => ("one glob id", unknown_id),
-        Fact::ConfigValue => ("a file id and a key", unknown_id),
-        Fact::PamStack => ("one PAM service", unknown_id),
-        Fact::Limits => ("one limit item", "the limit item is not valid"),
-        Fact::SshPasswordLogin
-        | Fact::HelperChecksum
-        | Fact::Pending
-        | Fact::OsRelease
-        | Fact::ApproverKeys
-        | Fact::SshdMatchKeywords
-        | Fact::ListeningPorts
-        | Fact::FirewallInput
-        | Fact::SeawallTables
-        | Fact::ActiveUnits
-        | Fact::Accounts
-        | Fact::Groups
-        | Fact::Shells
-        | Fact::RootPath
-        | Fact::ShellSettings
-        | Fact::SudoDefaults
-        | Fact::SudoRules
-        | Fact::PackageVersions
-        | Fact::AptSources => {
-            return format!("{} takes no argument", fact.name());
-        }
-    };
-    match error {
-        ArgError::Count { .. } => format!("{} takes {count}", fact.name()),
-        ArgError::Form { .. } => form.to_string(),
+    match (error, fact.argument_refusal()) {
+        (ArgError::Form { .. }, Some(reason)) => reason.to_string(),
+        _ => format!("{} takes {}", fact.name(), fact.takes()),
     }
 }
 
@@ -382,108 +348,31 @@ mod tests {
         }
     }
 
+    /// The words of each fact are in the refused cases of its file in `tests/common/facts/`.
     #[test]
     fn argument_errors_map_to_the_shells_reasons() {
         let count = ArgError::Count {
             expected: 1,
             got: 2,
         };
-        let form = ArgError::Form { index: 1 };
-        let cases = [
+        let form = |index| ArgError::Form { index };
+        let pair = "the file id with its key is not valid";
+        for (fact, error, want) in [
+            (Fact::Pending, count, "pending takes no argument"),
             (
                 Fact::AccountState,
                 count,
                 "account_state takes one account name",
             ),
-            (Fact::AccountState, form, "the account name is not valid"),
-            (Fact::Listening, count, "listening takes one port"),
-            (Fact::Listening, form, "the port is not valid"),
-            (
-                Fact::PackageVersion,
-                count,
-                "package_version takes one package name",
-            ),
-            (Fact::PackageVersion, form, "the package name is not valid"),
-            (Fact::FileMeta, count, "file_meta takes one path id"),
-            (Fact::FileMeta, form, "the path id is not valid"),
-            (Fact::GlobMeta, count, "glob_meta takes one glob id"),
-            (Fact::GlobMeta, form, "the glob id is not valid"),
+            (Fact::AccountState, form(1), "the account name is not valid"),
             (
                 Fact::ConfigValue,
                 count,
                 "config_value takes a file id and a key",
             ),
-            (
-                Fact::ConfigValue,
-                form,
-                "the file id with its key is not valid",
-            ),
-            (
-                Fact::ConfigValue,
-                ArgError::Form { index: 2 },
-                "the file id with its key is not valid",
-            ),
-            (Fact::PamStack, count, "pam_stack takes one PAM service"),
-            (Fact::PamStack, form, "the PAM service is not valid"),
-            (Fact::Limits, count, "limits takes one limit item"),
-            (Fact::Limits, form, "the limit item is not valid"),
-            (
-                Fact::SshPasswordLogin,
-                count,
-                "ssh_password_login takes no argument",
-            ),
-            (
-                Fact::HelperChecksum,
-                count,
-                "helper_checksum takes no argument",
-            ),
-            (Fact::Pending, count, "pending takes no argument"),
-            (Fact::OsRelease, count, "os_release takes no argument"),
-            (Fact::ApproverKeys, count, "approver_keys takes no argument"),
-            (Fact::SshdOption, count, "sshd_option takes one keyword"),
-            (Fact::SshdOption, form, "the keyword is not valid"),
-            (
-                Fact::SshdMatchKeywords,
-                count,
-                "sshd_match_keywords takes no argument",
-            ),
-            (
-                Fact::ListeningPorts,
-                count,
-                "listening_ports takes no argument",
-            ),
-            (
-                Fact::FirewallInput,
-                count,
-                "firewall_input takes no argument",
-            ),
-            (
-                Fact::SeawallTables,
-                count,
-                "seawall_tables takes no argument",
-            ),
-            (Fact::Unit, count, "unit takes one unit name"),
-            (Fact::Unit, form, "the unit name is not valid"),
-            (Fact::ActiveUnits, count, "active_units takes no argument"),
-            (Fact::Accounts, count, "accounts takes no argument"),
-            (Fact::Groups, count, "groups takes no argument"),
-            (Fact::Shells, count, "shells takes no argument"),
-            (Fact::RootPath, count, "root_path takes no argument"),
-            (
-                Fact::ShellSettings,
-                count,
-                "shell_settings takes no argument",
-            ),
-            (Fact::SudoDefaults, count, "sudo_defaults takes no argument"),
-            (Fact::SudoRules, count, "sudo_rules takes no argument"),
-            (
-                Fact::PackageVersions,
-                count,
-                "package_versions takes no argument",
-            ),
-            (Fact::AptSources, count, "apt_sources takes no argument"),
-        ];
-        for (fact, error, want) in cases {
+            (Fact::ConfigValue, form(1), pair),
+            (Fact::ConfigValue, form(2), pair),
+        ] {
             assert_eq!(argument_reason(fact, error), want, "{fact:?} {error:?}");
         }
     }

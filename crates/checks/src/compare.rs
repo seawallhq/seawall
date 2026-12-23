@@ -10,7 +10,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use protocol::debver::{compare_debian_versions, valid_debian_version};
-use protocol::facts::{FieldForm, ValueForm};
+use protocol::facts::{Compares, FieldForm, ValueForm};
 use protocol::parse::sudoers::is_tag;
 use protocol::tables::{PAM_ARGUMENTS, PamArgument};
 
@@ -346,85 +346,56 @@ impl Comparison {
         COMPARISONS[index]
     }
 
-    /// Whether the comparison fits a fact of this value form, the check of the loader.
+    /// Whether the comparison fits a fact of this value form, the check of the loader. The form of
+    /// each fact says which comparisons of the whole value fit it ([`Compares`]) and which fields
+    /// its lines have, so a new fact changes nothing here.
+    ///
     /// `equals`, `not_equals`, `in` and `not_in` need values that the form can print.
-    /// `version_below` needs [`ValueForm::DebianVersionOrNotInstalled`] and a Debian version.
-    /// `has_line` and `lacks_line` need a form of several lines, and their text must be one line
-    /// that the form can print. `not_empty` needs a form of several lines that prints `none` for
-    /// no entry, so [`ValueForm::SshdOption`], which prints `unset`, [`ValueForm::GlobMeta`], which
-    /// prints `absent`, and [`ValueForm::ActiveUnits`], [`ValueForm::Accounts`],
-    /// [`ValueForm::Groups`], [`ValueForm::RootPath`], [`ValueForm::ShellSettings`] and
-    /// [`ValueForm::PackageVersions`], which always have a line, do not fit it. One line is no
-    /// value of [`ValueForm::ShellSettings`], which always has three, so `has_line` and `lacks_line`
-    /// do not fit it.
-    /// `int_below` and `int_above` need [`ValueForm::SshdOption`], [`ValueForm::ConfigValue`] or
-    /// [`ValueForm::LimitOrUnset`], and `list_has_any` needs one of the first two. Each word of
-    /// `list_has_any` must be one element of the split: not empty, with no comma, no line feed and
-    /// no blank at either end. `mode_exceeds`, `word_missing` and `word_present` need
-    /// [`ValueForm::ConfigValue`], and the word must be one word: not empty, with no blank and no
-    /// comma.
-    /// `support_ended` needs [`ValueForm::Distribution`].
+    /// `version_below` also needs a Debian version as its text. `has_line` and `lacks_line` need a
+    /// form of several lines, and their text must be one line that the form can print, so they do
+    /// not fit a form that always has more lines than one. `not_empty` needs a form that prints
+    /// `none` for no entry: a form with another word for it, or with at least one line in every
+    /// value, does not fit it. Each word of `list_has_any` must be one element of the split: not
+    /// empty, with no comma, no line feed and no blank at either end. The word of `word_missing` and
+    /// `word_present` must be one word: not empty, with no blank and no comma.
     /// `any_line` and `no_line` need a form whose lines have fields: each field number must exist,
     /// and each comparison must be able to match its field ([`Self::fits_field`]). `owner_not`,
-    /// `group_not_in`, `word_int_above` and `base_name` fit no form as a whole, and `base_name` fits
-    /// only the module of a PAM rule. `duplicate_field` needs [`ValueForm::Accounts`] or
-    /// [`ValueForm::Groups`], whose lines can repeat, and a field number that exists.
-    pub fn fits(&self, form: ValueForm) -> bool {
+    /// `group_not_in`, `word_int_above` and `base_name` fit no form as a whole. `duplicate_field`
+    /// needs a form whose lines can share a value, and a field number that exists.
+    pub fn fits(&self, form: &ValueForm) -> bool {
         // A text with a line feed can never equal one line.
         let one_line = |text: &String| !text.contains('\n') && form.check(text);
         match self {
             Self::Equals(v) | Self::NotEquals(v) => form.check(v),
             Self::In(values) | Self::NotIn(values) => values.iter().all(|v| form.check(v)),
             Self::VersionBelow(v) => {
-                form == ValueForm::DebianVersionOrNotInstalled && valid_debian_version(v)
+                form.compares(Compares::DebianVersion) && valid_debian_version(v)
             }
             // The text of a line comparison is one line that the form can print, so a typo is
             // refused at load and cannot fix the result.
             Self::HasLine(text) | Self::LacksLine(text) => form.multi_line() && one_line(text),
-            Self::NotEmpty => {
-                form.multi_line()
-                    && !matches!(
-                        form,
-                        ValueForm::SshdOption
-                            | ValueForm::ActiveUnits
-                            | ValueForm::GlobMeta
-                            | ValueForm::Accounts
-                            | ValueForm::Groups
-                            | ValueForm::RootPath
-                            | ValueForm::ShellSettings
-                            | ValueForm::PackageVersions
-                    )
-            }
-            Self::IntBelow(_) | Self::IntAbove(_) => matches!(
-                form,
-                ValueForm::SshdOption | ValueForm::ConfigValue | ValueForm::LimitOrUnset
-            ),
-            Self::SupportEnded => form == ValueForm::Distribution,
+            Self::NotEmpty => form.compares(Compares::NotEmpty),
+            Self::IntBelow(_) | Self::IntAbove(_) => form.compares(Compares::Number),
+            Self::SupportEnded => form.compares(Compares::Distribution),
             // Another word can never equal an element, so the check would always be clean.
             Self::ListHasAny(words) => {
-                matches!(form, ValueForm::SshdOption | ValueForm::ConfigValue)
+                form.compares(Compares::List)
                     && words
                         .iter()
                         .all(|w| one_line(w) && !w.contains(',') && w.trim() == w)
             }
             Self::AnyLine(table) | Self::NoLine(table) => {
                 table.iter().all(|(number, comparisons)| {
-                    let is_module = form == ValueForm::PamStack && *number == PAM_MODULE_FIELD;
-                    field_form(form, *number).is_some_and(|f| {
-                        comparisons.iter().all(|c| match c {
-                            Self::BaseName(name) => is_module && is_base_name(name),
-                            _ => c.fits_field(f),
-                        })
-                    })
+                    field_form(form, *number)
+                        .is_some_and(|f| comparisons.iter().all(|c| c.fits_field(f)))
                 })
             }
-            Self::ModeExceeds(_) => form == ValueForm::ConfigValue,
+            Self::ModeExceeds(_) => form.compares(Compares::Mode),
             Self::WordMissing(word) | Self::WordPresent(word) => {
-                form == ValueForm::ConfigValue && is_one_word(word)
+                form.compares(Compares::Words) && is_one_word(word)
             }
             Self::DuplicateField(number) => {
-                matches!(form, ValueForm::Accounts | ValueForm::Groups)
-                    && field_form(form, *number).is_some()
+                form.compares(Compares::DuplicateField) && field_form(form, *number).is_some()
             }
             Self::OwnerNot(_)
             | Self::GroupNotIn(_)
@@ -442,7 +413,7 @@ impl Comparison {
     /// `mode_exceeds` a mode, and `owner_not` and `group_not_in` the name of an owner or a group.
     /// `word_int_above` reads the arguments of a PAM rule, and its word must be one of
     /// [`PAM_ARGUMENTS`] that has a number. `list_has_any` reads them too, and each of its words must
-    /// be a flag of that table.
+    /// be a flag of that table. `base_name` reads the module of a PAM rule.
     fn fits_field(&self, form: FieldForm) -> bool {
         match self {
             Self::Equals(v) | Self::NotEquals(v) => form.check(v),
@@ -454,24 +425,25 @@ impl Comparison {
                 .numbers()
                 .is_some_and(|(min, max)| min <= *bound && *bound < max),
             Self::WordMissing(word) | Self::WordPresent(word) => {
-                (form == FieldForm::PamArguments && is_one_word(word))
-                    || (form == FieldForm::SudoTags && is_tag(word))
+                (matches!(form, FieldForm::PamArguments) && is_one_word(word))
+                    || (matches!(form, FieldForm::SudoTags) && is_tag(word))
             }
             Self::WordIntAbove(word, _) => {
-                form == FieldForm::PamArguments
+                matches!(form, FieldForm::PamArguments)
                     && PAM_ARGUMENTS.contains(&(word.as_str(), PamArgument::Number))
             }
             Self::ListHasAny(words) => {
-                form == FieldForm::PamArguments
+                matches!(form, FieldForm::PamArguments)
                     && words
                         .iter()
                         .all(|w| PAM_ARGUMENTS.contains(&(w.as_str(), PamArgument::Flag)))
             }
             Self::ModeExceeds(_) => matches!(form, FieldForm::ModeOr(_)),
-            Self::OwnerNot(name) => form == FieldForm::NameOrNone && form.check(name),
+            Self::OwnerNot(name) => matches!(form, FieldForm::NameOrNone) && form.check(name),
             Self::GroupNotIn(names) => {
-                form == FieldForm::NameOrNone && names.iter().all(|n| form.check(n))
+                matches!(form, FieldForm::NameOrNone) && names.iter().all(|n| form.check(n))
             }
+            Self::BaseName(name) => matches!(form, FieldForm::PamModule) && is_base_name(name),
             _ => false,
         }
     }
@@ -482,11 +454,8 @@ impl Comparison {
     ///
     /// *   `has_line`: one item per matching line, keyed by the line.
     /// *   `any_line`: one item per matching line, keyed by its field 1, with its fields. For a
-    ///     value form with no name in field 1, `finding_items` of `library.rs` replaces this key:
-    ///     by the key of the read, as for `unit` and `file_meta`, for `listening_ports` by
-    ///     `<protocol>/<port>`, for `package_versions` by `<name>:<architecture>`, or for
-    ///     `sudo_rules` and `apt_sources` by the whole line. The matching rules of a `pam_stack`
-    ///     become one item there.
+    ///     value form with another [`ItemKey`](protocol::facts::ItemKey), `finding_items` of
+    ///     `library.rs` replaces this key.
     /// *   `duplicate_field`: one item per shared value, keyed by it, with field 1 of each line
     ///     that shares it.
     /// *   `lacks_line` and `no_line`: one item keyed by `key`, with the given text or the
@@ -645,14 +614,14 @@ impl Comparison {
 }
 
 /// The form of field `number`, from 1, of a line of this form. `None` for a number that is not there.
-fn field_form(form: ValueForm, number: usize) -> Option<FieldForm> {
+fn field_form(form: &ValueForm, number: usize) -> Option<FieldForm> {
     number
         .checked_sub(1)
         .and_then(|i| form.fields().get(i))
         .copied()
 }
 
-/// The number of the field of a [`ValueForm::PamStack`] line that holds the module.
+/// The number of the field of a `pam_stack` line that holds the module.
 pub(crate) const PAM_MODULE_FIELD: usize = 3;
 
 /// The part of a path after its last `/`, or the whole word when it has none.

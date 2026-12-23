@@ -1,0 +1,5 @@
+common 3
+own 0
+common { not_equals = "0" }
+common { version_below = "1.0-1" }
+common { equals = "not-installed" }

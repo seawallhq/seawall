@@ -554,12 +554,12 @@ The failed case and the exit code stay the same.
 *   [src/agent.rs](src/agent.rs): the client of the admin channel.
     Its socket part is Linux only.
 
-`src/main.rs` reads the refused cases from `crates/helper/tests/common/mod.rs`, with `#[path]`.
-The helper's tests `refused_input.rs` and `binary.rs` read the same file, so the three runs use one list.
+`src/main.rs` reads the refused cases from `crates/helper/tests/common/mod.rs` and the folder `facts/` next to it, with `#[path]`.
+The helper's tests `refused_input.rs` and `binary.rs` read the same files, so the three runs use one list.
 
-That module uses only `protocol` and the standard library.
+Those files use only `protocol` and the standard library.
 A dev-dependency of `crates/helper` that this crate lacks breaks the build here.
-A unit test checks that the list holds `REFUSED_COUNT` cases.
+A unit test checks the number of cases of each mode and each fact.
 
 `src/domain/tests.rs` writes its stub scripts with [crates/cli/tests/support/script.rs](../cli/tests/support/script.rs), also with `#[path]`.
 That file uses only the standard library.

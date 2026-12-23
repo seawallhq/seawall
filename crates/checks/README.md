@@ -15,7 +15,7 @@ The crate also says whether a stored line counts as accepted for the exit code.
 ## Files
 
 *   [src/lib.rs](src/lib.rs): the class of a check and the re-exports of the library types.
-    It also re-exports the closed lists `FACTS`, `STEP_TYPES`, `HEALTH_TYPES` and `ACCOUNTS` and their types from [crates/protocol](../protocol/README.md).
+    It also re-exports `Fact` and the closed lists `STEP_TYPES`, `HEALTH_TYPES` and `ACCOUNTS` with their types from [crates/protocol](../protocol/README.md).
     The argument forms and Debian version order come from there too.
 *   [src/library.rs](src/library.rs): the library API: it loads the area files and gives the checks, their evaluation, their plans, the checks of built-in and custom profiles, and `counts_as_accepted`.
     "Check format", "Profiles" and "Exit codes" of the design define what each part does.
@@ -42,18 +42,22 @@ The crate also says whether a stored line counts as accepted for the exit code.
 *   [tests/format_tests.rs](tests/format_tests.rs): the area format and its refusals, and the closed lists of `crates/protocol` against the design documents.
     The test reads "Closed lists" of [docs/designs/seawall.md](../../docs/designs/seawall.md), and the Status cells of the fact, health type and step type tables of [docs/designs/check_library.md](../../docs/designs/check_library.md).
     So a new fact, health type or step type changes the code and the documents together.
-*   [tests/library_tests.rs](tests/library_tests.rs): each check of the built-in library against its expected keys, values and plan, and each function of the library.
-    Its fixed lists of the checks grow with each new check, as "Add a check" of [CONTRIBUTING.md](../../CONTRIBUTING.md) says.
+*   [tests/library_tests.rs](tests/library_tests.rs): the checks of each profile, the plans, and each function of the library.
+*   `tests/facts_*.rs`, one file for each area or group of facts: each check of the built-in library against its expected keys and values.
+    [tests/common/](tests/common/) holds the functions that they share, and the fixed lists of the checks of an area.
+    These lists grow with each new check, as "Add a check" of [CONTRIBUTING.md](../../CONTRIBUTING.md) says.
 *   [tests/profile_tests.rs](tests/profile_tests.rs): the checks that custom profiles give, and each reason and limit of their form.
 *   [tests/plant_tests.rs](tests/plant_tests.rs): each check of the built-in library on the planted and clean values of `range/plants.toml`, and the refusals of that format.
     A new check needs a plant and no new test, but its id goes into the fixed lists of this file, as "Add a check" of [CONTRIBUTING.md](../../CONTRIBUTING.md) says.
 *   [tests/draft_tests.rs](tests/draft_tests.rs): the exact bytes of a draft, its round trip, each refusal and the marks.
 *   [tests/osv_tests.rs](tests/osv_tests.rs): each rule and each limit of the import.
     The records in [tests/fixtures/osv/](tests/fixtures/osv/) are synthetic.
+*   [tests/comparison_tests.rs](tests/comparison_tests.rs): each comparison on values, and which comparisons fit which fact.
+    [tests/fixtures/comparisons/](tests/fixtures/comparisons/) holds the comparisons that every fact is tried with in `common.txt`, and one file for each fact.
 *   [tests/fixtures/range/](tests/fixtures/range/README.md): raw command outputs from the clean range machines of Debian 13 and Ubuntu 24.04, and the account and login files of the images of Debian 12 and Ubuntu 22.04.
     The parsers of the facts copy their fixtures from them.
     [crates/protocol/tests/tables_tests.rs](../protocol/tests/tables_tests.rs) reads the `stat-paths` and `stat-globs` files.
-    `library_tests.rs` reads the account and login files of the four releases.
+    `facts_accounts.rs` reads the account and login files of the four releases.
     No test reads the others.
 
 ## Distributions
@@ -66,7 +70,7 @@ A read can give another comparison for one distribution in `finding_when_by_dist
 `package-below-fixed` uses it for the fixed versions of Debian 13, Ubuntu 22.04 and Ubuntu 24.04.
 
 The gateway uses this crate in `crates/gateway/src/check_flow.rs`: it loads `Library::built_in` once at start, and evaluates each check with `Check::evaluate`.
-Its `crates/gateway/src/read.rs` takes `FACTS` and the argument forms from `crates/protocol`.
+Its `crates/gateway/src/read.rs` takes `Fact` and the argument forms from `crates/protocol`.
 
 ## Test
 

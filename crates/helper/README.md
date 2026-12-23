@@ -248,10 +248,14 @@ So each load replaces the table in one transaction.
     It builds on every host.
 *   [src/main.rs](src/main.rs): the thin binary.
     Off Linux, it prints `seawall-helper: Linux only` and exits 64.
-*   [src/inspect.rs](src/inspect.rs): the reads behind the facts and the batch, behind the `Host` trait, so that the unit tests can use a fake machine.
+*   [src/inspect/](src/inspect/): the reads behind the facts, one file for each fact or for facts that share a parser, each with its unit tests.
+    `mod.rs` calls the read of a fact, and runs the batch.
+    The reads are behind the `Host` trait, so that the unit tests can use a fake machine, which is in `testing.rs`.
+    The read of a declared fact opens nothing and returns an error.
+    No call reaches it, because `parse_args` and `parse_batch` refuse the fact.
 *   [src/files.rs](src/files.rs): the reads of `config_value`, `pam_stack` and `limits`.
     It holds which files each fact opens, in which order, and what a missing file means.
-    Its unit tests are in `src/inspect.rs`, with the fake machine.
+    Its unit tests use the same fake machine.
 *   [src/signature.rs](src/signature.rs): the checks of a signed plan behind the `SigEnv` trait, which build on every host, and on Linux the nonce store.
     Its unit tests sign blocks with keys made from a fixed seed.
 *   [src/write.rs](src/write.rs): `apply`, `confirm`, `reverse` and `load_tables`, behind the `Target` trait.
@@ -260,11 +264,14 @@ So each load replaces the table in one transaction.
 *   [src/fsops.rs](src/fsops.rs): all file access of both sides, with the owner and mode checks and the lock.
     `open_no_links` holds both ways to open with no link, and the unit tests compare them on the same paths.
     `stat_meta` follows a link at the end of a path, and `lstat_meta` does not.
-*   [tests/common/mod.rs](tests/common/mod.rs): the refused-input list, the inputs that the helper must refuse with exit 64, each with its reason.
+*   [tests/common/](tests/common/): the refused-input list, the inputs that the helper must refuse with exit 64, each with its reason, and the calls that it must accept.
+    `mod.rs` holds the cases of the modes and the steps.
+    `facts/` holds the cases of the facts, one file for each file of `src/facts/` in [crates/protocol](../protocol/README.md).
     Both test files below use it, and so does the case `refused-forced` of the range test [crates/range-test](../range-test/README.md).
-    So this module uses only `protocol` and the standard library.
+    So this folder uses only `protocol` and the standard library.
 *   [tests/refused_input.rs](tests/refused_input.rs): runs every case on `parse_args` and every refusal of `parse_batch`, each with its reason.
-    It asserts the number of refused cases, so a dropped case fails the test.
+    It asserts the number of cases of each mode and each fact, so a dropped case fails the test.
+    A fact with no cases fails it too.
     It also holds the reasons of a signed plan to the refusal table of the design.
 *   [tests/binary.rs](tests/binary.rs): runs the built binary on every case, and on inputs of `apply` and `inspect batch`.
     An accepted `apply` comes with no input, so it must be refused with exactly `signature_missing`.
@@ -272,7 +279,7 @@ So each load replaces the table in one transaction.
 *   [tests/dependencies.rs](tests/dependencies.rs): fails when `helper` has a direct dependency other than `protocol`, `rustix`, `sha2` and `ed25519-dalek`, or names `ed25519-dalek` as anything but a dev-dependency.
     The helper's code reaches it through `protocol`.
 
-`inspect.rs`, `files.rs`, `write.rs`, `run.rs` and `fsops.rs` are Linux only (`#[cfg(target_os = "linux")]`), and so are their unit tests, `tests/binary.rs` and `tests/dependencies.rs`.
+`inspect/`, `files.rs`, `write.rs`, `run.rs` and `fsops.rs` are Linux only (`#[cfg(target_os = "linux")]`), and so are their unit tests, `tests/binary.rs` and `tests/dependencies.rs`.
 `tests/refused_input.rs` and the tests of `lib.rs` and of the checks in `signature.rs` run on every host.
 
 ## Test

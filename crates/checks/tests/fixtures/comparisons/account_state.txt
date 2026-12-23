@@ -1,0 +1,4 @@
+common 2
+own 0
+common { in = ["absent", "unlocked"] }
+common { equals = "absent" }

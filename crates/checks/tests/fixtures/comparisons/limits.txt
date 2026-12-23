@@ -1,0 +1,6 @@
+common 4
+own 0
+common { not_equals = "0" }
+common { in = ["unlimited", "10"] }
+common { int_below = 1 }
+common { int_above = 1 }

@@ -25,9 +25,12 @@ The helper runs the programs of the program table, reads the files and passes th
 
 *   [src/lib.rs](src/lib.rs): the modules, the exit codes 0, 1, 2, 3 and 64, and the plan id and guard delay limits.
     Also `SIGNED_PLANS_REQUIRED`, which is `true`: the helper's `apply` refuses a plan that comes with no signature.
-*   [src/facts.rs](src/facts.rs): `FACTS` and `Fact`, with the form of each fact's arguments and of its value, and each fact's output limit.
+*   [src/facts/](src/facts/): one file for each fact, or for facts that share a parser, with the record of the fact.
+    The record holds the name, whether the helper reads the fact, the form of its arguments and of its value, and its output limit.
     "Batched reads" of [docs/designs/check_library.md](../../docs/designs/check_library.md) gives the limits.
-    `ValueForm` gives the lines, the fields and the unset words of a value, which the area-file loader checks a comparison against.
+    `mod.rs` holds the one list of the facts, sorted by name, and `Fact`.
+    `forms.rs` holds the parts that the records are made of, such as `ValueForm` and `FieldForm`.
+    The area-file loader reads there which comparisons fit a value.
 *   [src/batch.rs](src/batch.rs): the input rules of `inspect batch` and their reasons, and the framing of its output, which it writes and reads back.
     "Batched reads" of [docs/designs/check_library.md](../../docs/designs/check_library.md) gives both.
 *   [src/plan_block.rs](src/plan_block.rs): `PlanBlock`, which writes and parses the nine lines of the plan block, and `format_utc` and `parse_utc` for its `not-after` time.
@@ -78,7 +81,9 @@ The helper runs the programs of the program table, reads the files and passes th
 *   [tests/args_tests.rs](tests/args_tests.rs), [tests/sums_tests.rs](tests/sums_tests.rs) and [tests/debver_tests.rs](tests/debver_tests.rs): each form at its edges, each refused sums file and the Debian version order of `deb-version(7)`.
 *   [tests/tables_tests.rs](tests/tables_tests.rs): the tables against the Fix column of [docs/designs/check_library_catalogue.md](../../docs/designs/check_library_catalogue.md), both ways.
     The keys of `config_value` and the services of `pam_stack` must be those that the catalogue reads, and [helper/install.md](../../helper/install.md) must list the same keys.
-*   [tests/parse_tests.rs](tests/parse_tests.rs): each parser on the recorded outputs, on each rule of the shell helper that it ports and on each form that it refuses.
+*   `tests/facts_*.rs`, one file for each file of `src/facts/` whose facts the helper reads: the arguments of the facts and their parsers.
+    Each parser runs on the recorded outputs, on each rule of the shell helper that it ports and on each form that it refuses.
+    [tests/common/mod.rs](tests/common/mod.rs) reads the fixtures for them.
 *   [tests/config_tests.rs](tests/config_tests.rs) and [tests/pam_tests.rs](tests/pam_tests.rs): the rules of each configuration syntax, of the PAM files and of the limits files, on the files of the default machines and on made ones.
 *   [tests/batch_tests.rs](tests/batch_tests.rs): each input refusal at its edge, the round trip of the framing for each status, and each refused output.
 *   [tests/plan_block_tests.rs](tests/plan_block_tests.rs): the exact bytes of a block, the round trip both ways, each refused form and the UTC times at their edges.
@@ -91,6 +96,30 @@ The helper runs the programs of the program table, reads the files and passes th
 *   [tests/fixtures/sshsig/](tests/fixtures/sshsig/): the signature vectors, which serve no parser.
     They hold public keys, their `ssh-keygen -l` fingerprints, a plan block and its signatures, all made with `ssh-keygen`.
     The repository holds no private key.
+
+## Add a fact
+
+A declared fact is in the list, and the helper does not read it yet.
+Its record is `FactRecord::declared` with the name, and `Fact::from_name` does not give it.
+So the helper, the gateway and the area-file loader refuse it as an unknown fact.
+
+These steps build a declared fact.
+`<group>` is the name of its file in `src/facts/`.
+For a fact that is not in the list, first add its line to the list in [src/facts/mod.rs](src/facts/mod.rs) and its row to "Facts" and "Sources and parsers" of [docs/designs/check_library.md](../../docs/designs/check_library.md).
+
+1.  Write the parser in `src/parse/`, its fixtures in `tests/fixtures/` and its tests in `tests/facts_<group>.rs`.
+2.  Replace the declared record in `src/facts/<group>.rs` with the full one.
+    Add its unit tests there.
+    When the argument is an id, add its table to [src/tables.rs](src/tables.rs).
+3.  Write the read in `crates/helper/src/inspect/<group>.rs`, with its unit tests.
+4.  Replace the declared cases in `crates/helper/tests/common/facts/<group>.rs` with the refused and accepted calls of the fact, and give their counts.
+5.  Add `crates/checks/tests/fixtures/comparisons/<fact>.txt`.
+    It starts with the lines `common <n>` and `own <n>`, the numbers of the lines that follow.
+    Write a line `common <comparison>` for each line of `common.txt` that fits the fact, in the same order.
+    For a comparison that only this fact is tried with, write a line `own fits <comparison>` or `own refuses <comparison>`.
+6.  Set the Status of the fact to `built` in "Sources and parsers", and add the fact to "Closed lists" of [docs/designs/seawall.md](../../docs/designs/seawall.md).
+7.  Add the fact to the two tables of facts in [helper/install.md](../../helper/install.md): what it prints, and what the helper reads for it.
+8.  Write `helper/SHA256SUMS` again with `cargo run --locked -p xtask -- helper-build`, and commit it with the change.
 
 ## Test
 

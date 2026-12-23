@@ -313,6 +313,21 @@ fn an_unknown_fact_in_a_batch_is_status_64() {
     assert_eq!(single(&["scan"]), got[1]);
 }
 
+/// A batch of every fact that is only declared gives each its own refused entry.
+#[test]
+fn a_declared_fact_in_a_batch_is_status_64() {
+    write_cases_run();
+    let declared = Fact::ALL.iter().filter(|f| !f.is_implemented());
+    let names: Vec<&str> = declared.map(|f| f.name()).collect();
+    let out = batch_with(format!("{}\nos_release\n", names.join("\n")).as_bytes());
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stderr.is_empty());
+    let unknown = b"seawall-helper: unknown fact".to_vec();
+    let mut want = vec![(EntryStatus::Refused, unknown); names.len()];
+    want.push(single(&["os_release"]));
+    assert_eq!(entries(&out.stdout), want);
+}
+
 /// An id that the helper's table does not hold gets the answer of a single `inspect` in its own
 /// entry, and the entries around it are read.
 #[test]

@@ -10,10 +10,10 @@
 //! The types are in [`library`] and [`profile`] and re-exported here. [`tables`] holds the lists
 //! that several checks share.
 //!
-//! The closed lists of facts, step types, health types and accounts are [`FACTS`],
+//! The closed lists of facts, step types, health types and accounts are [`Fact::ALL`],
 //! [`STEP_TYPES`], [`HEALTH_TYPES`] and [`ACCOUNTS`]. They live in crates/protocol, the one copy
 //! of each in the tool, and this crate re-exports them with the types [`Fact`], [`StepType`] and
-//! [`Health`]. The argument forms and Debian version order also come from crates/protocol.
+//! [`Health`]. A check can read the facts that the helper implements ([`Fact::implemented`]). The argument forms and Debian version order also come from crates/protocol.
 //! tests/format_tests.rs checks the lists against "Closed lists" of docs/designs/seawall.md, whose
 //! step types are those that the helper performs, and against the fact, health type and step type
 //! tables of docs/designs/check_library.md.
@@ -21,7 +21,7 @@
 //! [`draft`] renders packages and their fixed versions into an area file that a person can read and
 //! approve. [`osv`] takes them from an advisory record in the OSV format.
 
-pub use protocol::facts::{FACTS, Fact};
+pub use protocol::facts::Fact;
 pub use protocol::steps::{HEALTH_TYPES, HealthType as Health, STEP_TYPES, StepType};
 pub use protocol::tables::ACCOUNTS;
 

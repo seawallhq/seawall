@@ -1,0 +1,33 @@
+common 31
+own 0
+common { not_equals = "none" }
+common { equals = "absent" }
+common { has_line = "none" }
+common { any_line = { 2 = { equals = "banner" } } }
+common { not_empty = true }
+common { no_line = { 2 = { equals = "loaded" } } }
+common { any_line = { 2 = { equals = "gone" } } }
+common { any_line = { 4 = { not_in = ["ssh.service", "-"] } } }
+common { any_line = { 4 = { not_in = ["ssh"] } } }
+common { any_line = { 4 = { equals = "no" } } }
+common { has_line = "auth required pam_unix.so -" }
+common { any_line = { 1 = { equals = "auth" }, 3 = { equals = "pam_unix.so" } } }
+common { no_line = { 1 = { equals = "auth" }, 4 = { word_present = "nullok" } } }
+common { any_line = { 4 = { word_missing = "yescrypt" } } }
+common { any_line = { 4 = [{ word_missing = "yescrypt" }, { word_missing = "sha512" }] } }
+common { no_line = { 4 = { word_int_above = { remember = -1 } } } }
+common { any_line = { 3 = { base_name = "pam_unix.so" } } }
+common { any_line = { 4 = { list_has_any = ["md5", "sha256"] } } }
+common { any_line = { 2 = { equals = "link" } } }
+common { any_line = { 2 = { not_in = ["027", "0", "unset"] } } }
+common { any_line = { 2 = { equals = "0027" } } }
+common { any_line = { 3 = { equals = "all" } } }
+common { any_line = { 4 = { word_present = "NOPASSWD" } } }
+common { any_line = { 4 = { word_present = "!authenticate" } } }
+common { any_line = { 2 = { equals = "active" } } }
+common { no_line = { 2 = { not_equals = "active" } } }
+common { any_line = { 2 = { equals = "actve" } } }
+common { any_line = { 3 = { equals = "active" } } }
+common { any_line = { 3 = { equals = "failed" } } }
+common { no_line = { 3 = { not_in = ["active", "activating"] } } }
+common { any_line = { 3 = { equals = "inactive" } } }

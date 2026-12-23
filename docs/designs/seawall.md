@@ -1224,7 +1224,7 @@ Crate order, each depending only on those before it: `evidence`.
 *   `helper/README.md` (Create): the files of the folder, its test command and its design sections.
 *   `helper/tests/refused_input.sh` (Create): cases the helper must refuse: unknown mode, unknown step type, port out of range, malformed address, account not in an allowed list, the seawall accounts, root, extra arguments, shell metacharacters in any parameter.
     It prints the list (`--list`), and the tests of `crates/helper` run the cases.
-    Removed since: the list lives in `crates/helper/tests/common/mod.rs`, which the tests of `crates/helper` and the case `refused-forced` of `seawall-range-test` read.
+    Removed since: the list lives in `crates/helper/tests/common/`, which the tests of `crates/helper` and the case `refused-forced` of `seawall-range-test` read.
 
 #### 3. `crates/evidence/`
 
@@ -1263,7 +1263,7 @@ Crate order, each depending only on those before it: `evidence`.
 *   `checks-library/boot.toml` (Create): the check `boot-os-supported`.
 *   `checks-library/packages.toml` (Create): the check `package-below-fixed`, with the one package the range plants.
 *   `checks-library/README.md` (Create): the area file format, the area files and their checks, what the range plants, and its test command.
-*   `crates/checks/tests/library_tests.rs` (Create): loads the built-in library and holds each check to its row of "Check files" and to what `range/README.md` and `range/machines.toml` plant.
+*   `crates/checks/tests/library_tests.rs` and `crates/checks/tests/facts_*.rs` (Create): load the built-in library and hold each check to its row of "Check files" and to what `range/README.md` and `range/machines.toml` plant.
     It tests the comparisons, `Check::evaluate`, `Check::plan`, the profiles and `counts_as_accepted`, and that each `.toml` file of `checks-library/` is an area of `src/areas.txt`.
 
 #### 5. `crates/gateway/`
@@ -1585,7 +1585,7 @@ Crate order, each depending only on those before it: `evidence`.
 *   **Lint**: `cargo fmt --check`.
     `cargo clippy --workspace --all-targets -- -D warnings`.
     `cargo deny check`.
-*   **Helper**: the tests of `crates/helper` run every case of the refused-input list with its exact words on the build machine, in the `test` step of `scripts/check.sh`, from the list in `crates/helper/tests/common/mod.rs`.
+*   **Helper**: the tests of `crates/helper` run every case of the refused-input list with its exact words on the build machine, in the `test` step of `scripts/check.sh`, from the list in `crates/helper/tests/common/`.
     That includes the cases that SSH cannot carry: no words, an empty word and a blank inside a word.
     The `helper-build` step of `scripts/check.sh` builds both binaries and compares them with `helper/SHA256SUMS`.
 *   **Range tests**: scripted runs against `range/`, which need a machine with hardware virtualisation: in CI a GitHub-hosted Linux runner, and otherwise the SSH range on the owner's first node, as "Test range" says.

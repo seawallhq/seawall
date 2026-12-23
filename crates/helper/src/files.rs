@@ -271,3 +271,618 @@ fn find(host: &dyn Host, path: &str) -> Read<Found> {
     }
     Ok(Found::Files(paths))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use protocol::facts::Fact;
+    use protocol::tables::{CONFIG_KEYS, PAM_SERVICES, config_file};
+
+    use crate::inspect::testing::*;
+
+    const CONFIG_FILE: &str = "a configuration file cannot be read";
+
+    const CONFIG_FOLDER: &str = "a configuration folder cannot be read";
+
+    const MISSING_INCLUDE: &str = "an included file is missing";
+
+    const PATTERN: &str = "an include has a path that the helper does not read";
+
+    fn unset() -> Result<String, String> {
+        Ok("unset".to_string())
+    }
+
+    fn value(text: &str) -> Result<String, String> {
+        Ok(text.to_string())
+    }
+
+    fn cannot(text: &str) -> Result<String, String> {
+        Err(text.to_string())
+    }
+
+    /// For each listed key: no file at all is `unset`, a main file that is a folder or that the
+    /// helper may not open is an error.
+    #[test]
+    fn config_value_tells_a_missing_file_from_an_unreadable_one() {
+        for (id, key) in CONFIG_KEYS {
+            let read = |fake: Fake| fake.read(Fact::ConfigValue, Some(&format!("{id} {key}")));
+            assert_eq!(read(Fake::new()), unset(), "{id} {key}");
+            let file = config_file(id).unwrap();
+            for main in file.main {
+                assert_eq!(
+                    read(Fake::new().denied(main)),
+                    cannot(CONFIG_FILE),
+                    "{main}"
+                );
+                assert_eq!(
+                    read(Fake::new().folder(main, &[])),
+                    cannot(CONFIG_FILE),
+                    "{main}"
+                );
+            }
+            for folder in file.drop_ins {
+                assert_eq!(read(Fake::new().folder(folder, &[])), unset(), "{folder}");
+                assert_eq!(
+                    read(Fake::new().denied(folder)),
+                    cannot(CONFIG_FOLDER),
+                    "{folder}"
+                );
+                // A drop-in that is gone since the listing, which is also a link to nothing.
+                assert_eq!(
+                    read(Fake::new().folder(folder, &["a.conf"])),
+                    cannot(CONFIG_FILE),
+                    "{folder}"
+                );
+                let path = format!("{folder}/a.conf");
+                assert_eq!(
+                    read(Fake::new().folder(folder, &["a.conf"]).denied(&path)),
+                    cannot(CONFIG_FILE),
+                    "{path}"
+                );
+                // A file with another suffix is not read.
+                assert_eq!(
+                    read(Fake::new().folder(folder, &["a.conf.bak"])),
+                    unset(),
+                    "{folder}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_main_pwquality_file_beats_its_drop_ins() {
+        const FOLDER: &str = "/etc/security/pwquality.conf.d";
+        let host = Fake::new()
+            .folder(FOLDER, &["20.conf", "10.conf"])
+            .file(&format!("{FOLDER}/10.conf"), "minlen = 10\ndifok = 1\n")
+            .file(&format!("{FOLDER}/20.conf"), "minlen = 20\ndifok = 2\n")
+            .file("/etc/security/pwquality.conf", "minlen = 14\n");
+        let read = |key: &str| host.read(Fact::ConfigValue, Some(&format!("pwquality {key}")));
+        assert_eq!(read("minlen"), value("14"));
+        assert_eq!(read("difok"), value("2"));
+        assert_eq!(read("minclass"), unset());
+    }
+
+    #[test]
+    fn systemd_files_of_the_four_folders() {
+        const FOLDERS: [&str; 4] = [
+            "/etc/systemd",
+            "/run/systemd",
+            "/usr/local/lib/systemd",
+            "/usr/lib/systemd",
+        ];
+        let storage = |host: &Fake| host.read(Fact::ConfigValue, Some("journald Storage"));
+        let text = |value: &str| format!("[Journal]\nStorage={value}\n");
+        // The first main file that exists is the only one.
+        let mut host = Fake::new();
+        for (folder, name) in FOLDERS
+            .iter()
+            .zip(["auto", "volatile", "none", "persistent"])
+            .rev()
+        {
+            host = host.file(&format!("{folder}/journald.conf"), &text(name));
+            assert_eq!(storage(&host), value(name), "{folder}");
+        }
+        // A main file that is a link to /dev/null is empty, and hides the ones after it.
+        let masked = Fake::new()
+            .null("/etc/systemd/journald.conf")
+            .file("/usr/lib/systemd/journald.conf", &text("none"));
+        assert_eq!(storage(&masked), unset());
+        // The drop-ins of all folders in the order of their names, the first folder first.
+        let host = Fake::new()
+            .file("/etc/systemd/journald.conf", &text("auto"))
+            .folder("/etc/systemd/journald.conf.d", &["50.conf"])
+            .file("/etc/systemd/journald.conf.d/50.conf", &text("volatile"))
+            .folder("/usr/lib/systemd/journald.conf.d", &["10.conf", "50.conf"])
+            .file(
+                "/usr/lib/systemd/journald.conf.d/10.conf",
+                &text("persistent"),
+            )
+            .file("/usr/lib/systemd/journald.conf.d/50.conf", &text("none"));
+        assert_eq!(storage(&host), value("volatile"));
+        // A drop-in that is a link to /dev/null hides the same name in the later folders.
+        let masked = Fake::new()
+            .folder("/etc/systemd/journald.conf.d", &["50.conf"])
+            .null("/etc/systemd/journald.conf.d/50.conf")
+            .folder("/usr/lib/systemd/journald.conf.d", &["10.conf", "50.conf"])
+            .file(
+                "/usr/lib/systemd/journald.conf.d/10.conf",
+                &text("persistent"),
+            )
+            .file("/usr/lib/systemd/journald.conf.d/50.conf", &text("none"));
+        assert_eq!(storage(&masked), value("persistent"));
+        // For any other program, the null device is no regular file.
+        let host = Fake::new().null("/etc/login.defs");
+        assert_eq!(
+            host.read(Fact::ConfigValue, Some("login_defs UMASK")),
+            cannot(CONFIG_FILE)
+        );
+    }
+
+    /// The two chrony folders of one line, and the `server` lines of a `sourcedir`.
+    #[test]
+    fn chrony_folders() {
+        let host = Fake::new()
+            .file(
+                "/etc/chrony/chrony.conf",
+                "sourcedir /run/s /etc/s /none\nserver main\n",
+            )
+            .folder("/run/s", &["a.sources", "b.conf"])
+            .folder("/etc/s", &["b.sources", "a.sources"])
+            .file("/run/s/a.sources", "server first maxpoll 14\n")
+            .file("/etc/s/a.sources", "server hidden maxpoll 20\n")
+            .file("/etc/s/b.sources", "pool second\n");
+        let read =
+            |host: &Fake, key: &str| host.read(Fact::ConfigValue, Some(&format!("chrony {key}")));
+        assert_eq!(read(&host, "server"), value("first main second"));
+        assert_eq!(read(&host, "maxpoll"), value("14"));
+        assert_eq!(
+            read(&host.denied("/etc/s"), "server"),
+            cannot(CONFIG_FOLDER)
+        );
+        let relative = Fake::new().file("/etc/chrony/chrony.conf", "confdir conf.d\n");
+        assert_eq!(read(&relative, "user"), cannot(PATTERN));
+    }
+
+    /// Each case of a missing include: the include line, the main file, the key, and the result
+    /// for a pattern with no match in a folder that exists, for a missing folder and for a
+    /// missing file.
+    #[test]
+    fn missing_includes() {
+        let missing = || cannot(MISSING_INCLUDE);
+        type Case = (
+            &'static str,
+            &'static str,
+            &'static str,
+            [Result<String, String>; 2],
+        );
+        let rsyslog = "/etc/rsyslog.conf";
+        let ssh = "/etc/ssh/ssh_config";
+        let chrony = "/etc/chrony/chrony.conf";
+        let aide = "/etc/aide/aide.conf";
+        let cases: [Case; 10] = [
+            (
+                rsyslog,
+                "rsyslog input_imtcp",
+                "$IncludeConfig /d/*.conf\n",
+                [unset(), unset()],
+            ),
+            (
+                rsyslog,
+                "rsyslog input_imtcp",
+                "include(file=\"/d/*.conf\")\n",
+                [unset(), unset()],
+            ),
+            (
+                ssh,
+                "ssh_client Ciphers",
+                "Include /d/*.conf\n",
+                [unset(), unset()],
+            ),
+            (
+                chrony,
+                "chrony user",
+                "include /d/*.conf\n",
+                [unset(), missing()],
+            ),
+            (chrony, "chrony user", "confdir /d\n", [unset(), unset()]),
+            (
+                chrony,
+                "chrony server",
+                "sourcedir /d\n",
+                [unset(), unset()],
+            ),
+            (
+                aide,
+                "aide /usr/sbin/auditctl",
+                "@@include /d .*\n",
+                [unset(), missing()],
+            ),
+            (
+                aide,
+                "aide /usr/sbin/auditctl",
+                "@@x_include /d .*\n",
+                [unset(), missing()],
+            ),
+            // The folder of a pattern is the one in front of its first metacharacter.
+            (
+                rsyslog,
+                "rsyslog input_imtcp",
+                "$IncludeConfig /d/*/x.conf\n",
+                [unset(), unset()],
+            ),
+            (
+                chrony,
+                "chrony user",
+                "include /d/x?/a.conf\n",
+                [unset(), missing()],
+            ),
+        ];
+        for (main, key, line, [empty, absent]) in cases {
+            let host = || Fake::new().file(main, line);
+            let read = |host: Fake| host.read(Fact::ConfigValue, Some(key));
+            assert_eq!(read(host().folder("/d", &[])), empty, "{line}");
+            assert_eq!(read(host()), absent, "{line}");
+            assert_eq!(read(host().denied("/d")), cannot(CONFIG_FOLDER), "{line}");
+        }
+        let optional = "include(file=\"/d/a.conf\" mode=\"optional\")\n";
+        for (main, key, line, want) in [
+            (
+                rsyslog,
+                "rsyslog input_imtcp",
+                "$IncludeConfig /d/a.conf\n",
+                missing(),
+            ),
+            (
+                rsyslog,
+                "rsyslog input_imtcp",
+                "include(file=\"/d/a.conf\")\n",
+                missing(),
+            ),
+            (rsyslog, "rsyslog input_imtcp", optional, unset()),
+            (ssh, "ssh_client Ciphers", "Include /d/a.conf\n", unset()),
+            (chrony, "chrony user", "include /d/a.conf\n", missing()),
+            (
+                aide,
+                "aide /usr/sbin/auditctl",
+                "@@include /d/a.conf\n",
+                missing(),
+            ),
+        ] {
+            let host = || Fake::new().file(main, line);
+            let read = |host: Fake| host.read(Fact::ConfigValue, Some(key));
+            assert_eq!(read(host().folder("/d", &[])), want, "{line}");
+            assert_eq!(read(host()), want, "{line}");
+            assert_eq!(
+                read(host().denied("/d/a.conf")),
+                cannot(CONFIG_FILE),
+                "{line}"
+            );
+        }
+    }
+
+    /// A path that the pattern found and that is gone at the read, also a link to nothing.
+    #[test]
+    fn an_included_file_that_is_gone() {
+        for (main, key, line) in [
+            (
+                "/etc/rsyslog.conf",
+                "rsyslog input_imtcp",
+                "$IncludeConfig /d/*.conf",
+            ),
+            (
+                "/etc/ssh/ssh_config",
+                "ssh_client Ciphers",
+                "Include /d/*.conf",
+            ),
+            (
+                "/etc/chrony/chrony.conf",
+                "chrony user",
+                "include /d/*.conf",
+            ),
+            ("/etc/chrony/chrony.conf", "chrony user", "confdir /d"),
+            (
+                "/etc/aide/aide.conf",
+                "aide /usr/sbin/auditctl",
+                "@@include /d .*",
+            ),
+        ] {
+            let host = Fake::new()
+                .file(main, &format!("{line}\n"))
+                .folder("/d", &["a.conf"])
+                .glob_to("/d/*.conf", &["/d/a.conf"]);
+            assert_eq!(
+                host.read(Fact::ConfigValue, Some(key)),
+                cannot(CONFIG_FILE),
+                "{line}"
+            );
+        }
+        // A file whose name is the pattern itself is a match.
+        let host = Fake::new()
+            .file("/etc/ssh/ssh_config", "Include /d/*.conf\n")
+            .folder("/d", &["*.conf"])
+            .file("/d/*.conf", "Ciphers a\n");
+        assert_eq!(
+            host.read(Fact::ConfigValue, Some("ssh_client Ciphers")),
+            value("a")
+        );
+    }
+
+    #[test]
+    fn included_files_are_read() {
+        let input = "input(type=\"imtcp\")\n";
+        let imtcp = |host: Fake| host.read(Fact::ConfigValue, Some("rsyslog input_imtcp"));
+        let main = |line: &str| {
+            Fake::new()
+                .file("/etc/rsyslog.conf", &format!("{line}\n"))
+                .folder("/d", &["a.conf", "sub"])
+                .folder("/d/sub", &["b.conf"])
+                .folder("/", &["d", "d.old"])
+                .folder("/d.old", &["c.conf"])
+                .glob_to("/d/*.conf", &["/d/a.conf"])
+                .glob_to("/d*", &["/d", "/d.old"])
+                .glob_to("/d/*", &["/d/a.conf", "/d/sub"])
+                .glob_to("/d/sub/*", &["/d/sub/b.conf"])
+                .glob_to("/d.old/*", &["/d.old/c.conf"])
+                .file("/d/a.conf", "# nothing\n")
+                .file("/d/sub/b.conf", "# nothing\n")
+                .file("/d.old/c.conf", "# nothing\n")
+        };
+        assert_eq!(
+            imtcp(main("$IncludeConfig /d/*.conf").file("/d/a.conf", input)),
+            value("present")
+        );
+        // A folder stands for the files in it, and for those of its folders.
+        for line in [
+            "$IncludeConfig /d",
+            "$IncludeConfig /d/",
+            "include(file=\"/d\")",
+        ] {
+            assert_eq!(imtcp(main(line)), unset(), "{line}");
+            for path in ["/d/a.conf", "/d/sub/b.conf"] {
+                assert_eq!(
+                    imtcp(main(line).file(path, input)),
+                    value("present"),
+                    "{line} {path}"
+                );
+            }
+        }
+        // rsyslog puts a * after the path as it is written.
+        let old = |line: &str| imtcp(main(line).file("/d.old/c.conf", input));
+        assert_eq!(old("$IncludeConfig /d"), value("present"));
+        assert_eq!(old("$IncludeConfig /d/"), unset());
+        // Folders that hold each other end.
+        let circle = Fake::new()
+            .file("/etc/rsyslog.conf", "$IncludeConfig /d/\n")
+            .folder("/d", &["d"])
+            .glob_to("/d/*", &["/d"]);
+        assert_eq!(
+            imtcp(circle),
+            cannot("the included folders are nested too deeply")
+        );
+        for line in [
+            "$IncludeConfig d/*.conf",
+            "$IncludeConfig a.conf",
+            "$IncludeConfig /d/[[:alpha:]]",
+        ] {
+            assert_eq!(imtcp(main(line)), cannot(PATTERN), "{line}");
+        }
+    }
+
+    #[test]
+    fn aide_reads_the_matching_files_of_a_folder() {
+        let line = "/usr/sbin/auditctl p+i+n\n";
+        let host = |include: &str| {
+            Fake::new()
+                .file("/etc/aide/aide.conf", &format!("{include}\n"))
+                .folder("/d", &["b", "a_1", "sub", "null"])
+                .folder("/d/sub", &[])
+                .null("/d/null")
+                .file("/d/a_1", "/bin R\n")
+                .file("/d/b", "/bin R\n")
+        };
+        let read = |host: Fake| host.read(Fact::ConfigValue, Some("aide /usr/sbin/auditctl"));
+        // A folder and a device in the folder are no error.
+        assert_eq!(read(host("@@include /d .*")), unset());
+        assert_eq!(
+            read(host("@@include /d .*").file("/d/b", line)),
+            value("present")
+        );
+        assert_eq!(
+            read(host("@@include /d ^[a-z_0-9]+$").file("/d/a_1", line)),
+            value("present")
+        );
+        assert_eq!(read(host("@@include /d ^a").file("/d/b", line)), unset());
+        assert_eq!(
+            read(host("@@include /d/b").file("/d/b", line)),
+            value("present")
+        );
+        // aide runs a file only for @@x_include, and only when its owner can execute it. The helper
+        // does not run it. In every other case, a `#!` line is a comment.
+        for text in [line.to_string(), format!("#!/bin/sh\n{line}")] {
+            for (include, runs) in [
+                ("@@x_include /d .*", true),
+                ("@@x_include /d/b", true),
+                ("@@include /d .*", false),
+                ("@@include /d/b", false),
+            ] {
+                let plain = host(include).file("/d/b", &text);
+                assert_eq!(read(plain), value("present"), "{include}: {text:?}");
+                let program = host(include).file("/d/b", &text).executable("/d/b");
+                let want = if runs { unset() } else { value("present") };
+                assert_eq!(read(program), want, "{include}, executable: {text:?}");
+            }
+        }
+        // An error at the read of the mode ends the fact. Only @@x_include reads the mode.
+        for (include, want) in [
+            ("@@x_include /d .*", cannot(CONFIG_FILE)),
+            ("@@x_include /d/b", cannot(CONFIG_FILE)),
+            ("@@include /d .*", value("present")),
+            ("@@include /d/b", value("present")),
+        ] {
+            let fake = host(include).file("/d/b", line).no_mode("/d/b");
+            assert_eq!(read(fake), want, "{include}, mode not readable");
+        }
+        // A folder has the execute bit too, and is no file.
+        assert_eq!(
+            read(host("@@x_include /d").executable("/d")),
+            cannot(CONFIG_FILE)
+        );
+        assert_eq!(read(host("@@include /d (a|b)")), cannot(PATTERN));
+        assert_eq!(read(host("@@include d .*")), cannot(PATTERN));
+        assert_eq!(read(host("@@include b")), cannot(PATTERN));
+    }
+
+    #[test]
+    fn limits_reads_the_main_file_then_the_folder() {
+        const MAIN: &str = "/etc/security/limits.conf";
+        const FOLDER: &str = "/etc/security/limits.d";
+        let core = |host: &Fake| host.read(Fact::Limits, Some("core"));
+        assert_eq!(core(&Fake::new()), unset());
+        let host = Fake::new()
+            .file(MAIN, "* hard core 1\n")
+            .folder(FOLDER, &["20.conf", "10.conf", "30.txt", ".40.conf"])
+            .file(&format!("{FOLDER}/10.conf"), "* hard core 10\n")
+            .file(&format!("{FOLDER}/20.conf"), "* hard core unlimited\n");
+        assert_eq!(core(&host), value("unlimited"));
+        assert_eq!(
+            *host.read.borrow(),
+            [
+                MAIN,
+                "/etc/security/limits.d/10.conf",
+                "/etc/security/limits.d/20.conf"
+            ]
+            .map(PathBuf::from)
+        );
+        assert_eq!(core(&Fake::new().denied(MAIN)), cannot(CONFIG_FILE));
+        assert_eq!(core(&Fake::new().folder(MAIN, &[])), cannot(CONFIG_FILE));
+        assert_eq!(core(&Fake::new().denied(FOLDER)), cannot(CONFIG_FOLDER));
+        assert_eq!(
+            core(&Fake::new().folder(FOLDER, &["a.conf"])),
+            cannot(CONFIG_FILE)
+        );
+    }
+
+    #[test]
+    fn pam_files_come_from_two_folders() {
+        const PAM_FILE: &str = "a PAM file cannot be read";
+        const PAM_MISSING: &str = "an included PAM file is missing";
+        let rule = |module: &str| format!("auth required {module}\n");
+        let login = |host: &Fake| host.read(Fact::PamStack, Some("login"));
+        assert_eq!(login(&Fake::new()), value("absent"));
+        assert_eq!(
+            login(&Fake::new().file("/etc/pam.d/login", "# none\n")),
+            value("none")
+        );
+        // The service: /usr/lib/pam.d counts only without a file in /etc/pam.d.
+        let vendor = Fake::new().file("/usr/lib/pam.d/login", &rule("vendor.so"));
+        assert_eq!(login(&vendor), value("auth required vendor.so -"));
+        let both = vendor.file("/etc/pam.d/login", &rule("etc.so"));
+        assert_eq!(login(&both), value("auth required etc.so -"));
+        // A file in /etc/pam.d that cannot be read never falls back.
+        assert_eq!(
+            login(
+                &Fake::new()
+                    .denied("/etc/pam.d/login")
+                    .file("/usr/lib/pam.d/login", &rule("v.so"))
+            ),
+            cannot(PAM_FILE)
+        );
+        assert_eq!(
+            login(&Fake::new().folder("/etc/pam.d/login", &[])),
+            cannot(PAM_FILE)
+        );
+        for (line, vendor_counts) in [
+            ("auth include extra", true),
+            ("auth substack extra", true),
+            ("@include extra", false),
+        ] {
+            let host = || Fake::new().file("/etc/pam.d/login", &format!("{line}\n"));
+            let in_vendor = host().file("/usr/lib/pam.d/extra", &rule("vendor.so"));
+            let want = if vendor_counts {
+                value("auth required vendor.so -")
+            } else {
+                cannot(PAM_MISSING)
+            };
+            assert_eq!(login(&in_vendor), want, "{line}");
+            let in_both = in_vendor.file("/etc/pam.d/extra", &rule("etc.so"));
+            assert_eq!(login(&in_both), value("auth required etc.so -"), "{line}");
+            assert_eq!(login(&host()), cannot(PAM_MISSING), "{line}");
+            assert_eq!(
+                login(&host().denied("/etc/pam.d/extra")),
+                cannot(PAM_FILE),
+                "{line}"
+            );
+        }
+        let path = Fake::new().file("/etc/pam.d/login", "auth include ../shadow\n");
+        assert_eq!(login(&path), cannot("a PAM include names a path"));
+    }
+
+    /// The stacks of the default machines, and the limits on their size.
+    #[test]
+    fn pam_stack_reads_the_fixtures() {
+        for machine in ["debian-13", "ubuntu-24.04", "debian-12", "ubuntu-22.04"] {
+            let mut host = Fake::new();
+            for name in fixture_names("pam", &format!("{machine}.")) {
+                let service = name.strip_prefix(&format!("{machine}.")).unwrap();
+                host = host.file(&format!("/etc/pam.d/{service}"), &fixture("pam", &name));
+            }
+            for service in PAM_SERVICES {
+                let stack = host.read(Fact::PamStack, Some(service)).unwrap();
+                assert!(
+                    stack.contains("pam_unix.so"),
+                    "{machine} {service}: {stack}"
+                );
+                assert!(!stack.contains("seawall-fixture-secret"), "{stack}");
+            }
+        }
+        let rules = |n: usize, module: &str| {
+            let text = format!("auth required {module}\n").repeat(n);
+            Fake::new()
+                .file("/etc/pam.d/su", &text)
+                .read(Fact::PamStack, Some("su"))
+        };
+        assert!(rules(4096, "pam_unix.so").is_ok());
+        assert_eq!(
+            rules(4097, "pam_unix.so"),
+            cannot("the PAM stack has too many rules")
+        );
+        // Fewer rules, over the output limit.
+        assert_eq!(
+            rules(4096, &"m".repeat(64)),
+            cannot("the value has an unexpected form")
+        );
+    }
+
+    /// No value and no reason of the three facts holds a secret of the files.
+    #[test]
+    fn no_secret_in_a_reason() {
+        let secret = "seawall-fixture-secret-0";
+        for (id, key) in CONFIG_KEYS {
+            let file = config_file(id).unwrap();
+            for text in [
+                format!("{key} {secret}\n"),
+                format!("{key} = \"{secret}\n"),
+                format!("{secret}\n"),
+                format!(
+                    "include /{secret}/*.conf\n$IncludeConfig {secret}\nInclude %{secret}\n@@include {secret}\n"
+                ),
+            ] {
+                let host = Fake::new().file(file.main[0], &text);
+                if let Err(reason) = host.read(Fact::ConfigValue, Some(&format!("{id} {key}"))) {
+                    assert!(!reason.contains(secret), "{id} {key}: {reason}");
+                }
+            }
+        }
+        for line in [
+            format!("auth include {secret}"),
+            format!("{secret} required pam_unix.so"),
+            format!("auth required pam_unix.so password={secret}"),
+        ] {
+            let host = Fake::new().file("/etc/pam.d/su", &line);
+            let (Ok(text) | Err(text)) = host.read(Fact::PamStack, Some("su"));
+            assert!(!text.contains(secret), "{text}");
+        }
+    }
+}

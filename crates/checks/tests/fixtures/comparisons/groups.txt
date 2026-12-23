@@ -1,0 +1,28 @@
+common 26
+own 0
+common { any_line = { 1 = { equals = "banner" } } }
+common { no_line = { 1 = { not_in = ["banner", "port"] } } }
+common { any_line = { 1 = { in = ["banner", "Port"] } } }
+common { any_line = { 1 = { equals = "a" } } }
+common { no_line = { 1 = { equals = "a" } } }
+common { any_line = { 1 = { equals = "tcp" } } }
+common { any_line = { 1 = { equals = "ufw" } } }
+common { no_line = { 1 = { equals = "seawall-p1" } } }
+common { any_line = { 2 = { int_below = 1024 } } }
+common { any_line = { 2 = { int_above = 1024 } } }
+common { any_line = { 2 = { int_below = 1 } } }
+common { any_line = { 2 = { int_above = 65535 } } }
+common { any_line = { 1 = { equals = "auth" }, 3 = { equals = "pam_unix.so" } } }
+common { any_line = { 1 = { equals = "AUTH" } } }
+common { has_line = "wheel 10 ann,bob" }
+common { duplicate_field = 1 }
+common { duplicate_field = 3 }
+common { any_line = { 1 = { equals = "!use_pty" } } }
+common { any_line = { 1 = { equals = "/etc/sudoers" } } }
+common { any_line = { 1 = { equals = "/etc/sudoers.d/a.b" } } }
+common { any_line = { 3 = { equals = "all" } } }
+common { any_line = { 1 = { in = ["enabled", "enabeld"] } } }
+common { any_line = { 3 = { equals = "active" } } }
+common { any_line = { 3 = { equals = "failed" } } }
+common { no_line = { 3 = { not_in = ["active", "activating"] } } }
+common { any_line = { 3 = { equals = "inactive" } } }

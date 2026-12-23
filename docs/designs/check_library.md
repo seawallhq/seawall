@@ -417,11 +417,14 @@ While `helper/SHA256SUMS.previous` is empty, `helper_too_old` cannot occur.
 A version 1 gate line keeps `outputs.expected` as one hex string: the line that matched, or else the current line of the target's architecture.
 
 **Shared argument checks.** `crates/protocol/src/args.rs` holds `valid_account_name`, `valid_port`, `valid_package_name`, `valid_plan_id`, `valid_guard_delay` and the other word forms, and `Fact::check_arguments(&[&str]) -> Result<(), ArgError>`, which `crates/gateway/src/read.rs` and the helper both call.
+`crates/protocol/src/facts/` holds one record for each fact, in the file of the fact or of the facts that share a parser: the name, the forms of the arguments and of the value, the output limit, and whether the helper reads the fact.
+`mod.rs` there holds the closed list, sorted by name, and `crates/helper/src/inspect/` holds the reads in files of the same names.
+Only `config_value`, `pam_stack` and `limits` share one file for their reads, `crates/helper/src/files.rs`.
 `crates/protocol/src/tables.rs` holds `ACCOUNTS`, `NEVER_LOCKED`, `NEVER_NOLOGIN` (the accounts that `account_nologin` never changes), `LISTENING_VALUES` and the 11 tables of "Step types".
 The executor and `crates/checks` use the same functions and tables and keep no copy.
 
 **Linux-only code.** `crates/helper/src/lib.rs` holds the argument and plan parsing, which is portable.
-`inspect.rs`, `write.rs`, `fsops.rs` and `run.rs` are `#[cfg(target_os = "linux")]`.
+`inspect/`, `files.rs`, `write.rs`, `fsops.rs` and `run.rs` are `#[cfg(target_os = "linux")]`.
 Off Linux, `main.rs` prints `seawall-helper: Linux only` to standard error and exits 64.
 `tests/refused_input.rs` runs everywhere.
 `tests/binary.rs` and `tests/dependencies.rs` start with `#![cfg(target_os = "linux")]`.
@@ -753,6 +756,11 @@ The facts `package_versions` and `apt_sources` are in [check_library_advisories.
 That is 36 new facts here and 2 in the advisories document: 45 with the base design's 7.
 [check_library_catalogue.md](check_library_catalogue.md) names the facts that each check reads.
 
+**Declared facts.** The closed list also has the facts that the helper does not read yet, each marked in its own file.
+`Fact::from_name` does not give a declared fact, so every part that takes a fact by its name refuses it as an unknown one: the helper with `unknown fact` and exit 64, or status 64 in a batch, the gateway with `invalid_fact`, and the loaders of the area files and of the plants.
+The mark changes in the same change that adds the read.
+`scan` is not in the list.
+
 `config_files` holds, for each file id, the main path, the drop-in folders if any, the parser and, for a systemd file, the section.
 Each program has its own parser, because each has its own comments, quotes and order of files.
 The file ids: `login_defs`, `useradd_defaults`, `pwquality`, `faillock`, `journald`, `coredump`, `timesyncd`, `chrony`, `auditd`, `rsyslog`, `grub_defaults`, `limits`, `ssh_client` (first value wins, as `ssh` reads it), `aide` and `journal_upload`.
@@ -892,7 +900,8 @@ A rule for `seawall-read` in another file shows too.
 The fact then cannot be read, and neither can it when the output has a form that the parser does not know.
 A rule is never skipped.
 
-**Sources and parsers.** Each new fact has a parser module in `crates/protocol/src/parse/` with fixtures in `crates/protocol/tests/fixtures/<module>/`, taken from both range images and with secrets added:
+**Sources and parsers.** Each fact has its record in `crates/protocol/src/facts/`.
+Each new fact has a parser module in `crates/protocol/src/parse/` with fixtures in `crates/protocol/tests/fixtures/<module>/`, taken from both range images and with secrets added:
 
 | Facts | Source on the target | Module | Status |
 | --- | --- | --- | --- |
@@ -1607,12 +1616,15 @@ It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root.
 
 *   `crates/protocol` unit tests: every argument form at its edges, every parser on its fixtures (drop-in order, `@include`, `@includedir`, globs in `sysctl.d`, line continuations), every secret in the fixtures left out, the plan block's form, `SSHSIG` parsing, and Ed25519 and hardware-key signatures checked against fixed vectors made with `ssh-keygen -Y sign`.
 *   `crates/helper/tests/refused_input.rs`: every refused case of the base design and of every new fact, step and signature reason, run on the library's argument and plan checks, on every host.
+    The cases are in `crates/helper/tests/common/`, with one file for each fact or group of facts and the number of cases of each fact, so a fact with no cases fails.
+    A declared fact has two cases, alone and with a word, each refused as an unknown fact.
     `crates/helper/tests/binary.rs`, Linux only: runs the built binary on each refused case and checks exit 64, no standard output and one stderr line, and on each accepted case, read-only or write, and checks that its exit is not 64.
     As root, it fails unless `SEAWALL_HELPER_TEST_AS_ROOT=1` is set, and then it skips the accepted write cases.
 *   `crates/helper/tests/dependencies.rs`: the direct dependencies.
 *   `cargo run --locked -p xtask -- helper-build --check`: the reproducible build, as "Why the bytes match on every host" of [crates/xtask/README.md](../../crates/xtask/README.md) explains.
 *   `cargo run --locked -p xtask -- release-check`: builds the gateway as packaging builds it and fails when the binary contains any test-only name (`SEAWALL_TEST_NOW`, `SEAWALL_TEST_FAULT`, `SEAWALL_TEST_WATCH_INTERVAL_SECONDS`, and every later name with the `SEAWALL_TEST_` prefix), so the `test-faults` feature never reaches a release.
 *   `crates/checks` tests: the format and its refusals, unique ids and no `requires` cycle among them, every comparison, the evaluation of a check, its plans, the built-in and custom profiles and `counts_as_accepted`, and `plant_tests.rs`, which evaluates every check on the planted and clean values of its entry in `range/plants.toml` for each distribution it lists, so a new check needs no new test.
+    `comparison_tests.rs` tries every comparison of `fixtures/comparisons/common.txt` on every fact that the helper reads, and the file of each fact there names those that fit.
     Some tests hold a fixed list of the checks, and a new check is added to them ([CONTRIBUTING.md](../../CONTRIBUTING.md), "Add a check").
     The tests of the area files check that each table key exists and that a check uses every table entry of an implemented step.
 *   `crates/evidence` tests: `lines_are_checked_under_their_own_version` (a line with a kind or a state of a later version is refused, and a version 2 `read` line is accepted, also as versions 3 and 4), `event_version_round_trips` (`Event.version` round-trips through write and read, and a lower version after a higher one is refused), and the tests of the four fixed samples, three of which hold lines of more than one version.

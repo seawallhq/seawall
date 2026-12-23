@@ -1,0 +1,416 @@
+//! The checks that read the settings and the files of the SSH server and of the SSH client, on values of their facts.
+
+mod common;
+
+use std::collections::BTreeSet;
+use std::fs;
+
+use checks::{Class, Fact, Library, NoPlan, PlanInputs, ReadKey, State};
+
+use common::{RELEASES, built_in, get, item, key, repo, sshd::SSHD_CHECKS, state_of};
+
+/// The state and the item keys of a built-in check that reads the files of one id.
+fn state_of_files(id: &str, fact: Fact, argument: &str, value: &str) -> (State, Vec<String>) {
+    let check = get(&built_in(), id);
+    let read = key(fact, &[argument]);
+    // The comparisons of the mode and the owner share one read.
+    assert_eq!(check.needed_reads(), std::slice::from_ref(&read), "{id}");
+    // The helper does not perform the steps of these checks yet.
+    assert_eq!(check.no_plan(), Some(NoPlan::NotYetAvailable), "{id}");
+    let (state, reason, items) = state_of(&check, "debian 13", &[(read, value)]);
+    assert_eq!(reason, None, "{id} {value:?}");
+    (state, items)
+}
+
+#[test]
+fn the_configuration_file_of_the_ssh_server() {
+    let state =
+        |value: &str| state_of_files("ssh-config-perms", Fact::FileMeta, "sshd_config", value);
+    for value in ["file 0600 root root", "file 0400 root root", "absent"] {
+        assert_eq!(state(value), (State::Clean, vec![]), "{value}");
+    }
+    // The item has the path id as its key, and a file that is wrong in every field is one item.
+    for value in [
+        "file 0644 root root",
+        "file 0640 root root",
+        "file 0700 root root",
+        "file 4600 root root",
+        "file 0600 admin root",
+        "file 0600 root admin",
+        "link 0777 root root",
+        "file 0666 admin admin",
+    ] {
+        let want = (State::Finding, vec!["sshd_config".to_string()]);
+        assert_eq!(state(value), want, "{value}");
+    }
+}
+
+#[test]
+fn the_other_files_of_the_ssh_server() {
+    // The most open mode that is clean, and one bit more.
+    for (id, glob, clean, open) in [
+        ("ssh-dropin-perms", "sshd_dropins", "0600", "0640"),
+        (
+            "ssh-host-private-keys",
+            "ssh_host_private_keys",
+            "0600",
+            "0604",
+        ),
+        (
+            "ssh-host-public-keys",
+            "ssh_host_public_keys",
+            "0644",
+            "0664",
+        ),
+    ] {
+        let state = |value: &str| state_of_files(id, Fact::GlobMeta, glob, value);
+        // sshd always has a host key, so no key at the default path is a finding.
+        let absent = if id == "ssh-host-private-keys" {
+            (State::Finding, vec![glob.to_string()])
+        } else {
+            (State::Clean, vec![])
+        };
+        assert_eq!(state("absent"), absent, "{id}");
+        for mode in [clean, "0400"] {
+            // The catalogue gives these checks no group.
+            let value = format!("/a file {mode} root root\n/b file {mode} root other");
+            assert_eq!(state(&value), (State::Clean, vec![]), "{id} {mode}");
+        }
+        // Only the bad file is an item, with its path as the key.
+        for bad in [
+            format!("file {open} root root"),
+            format!("file {clean} admin root"),
+            "link 0777 root root".to_string(),
+            format!("file {open} admin root"),
+        ] {
+            let value = format!("/a file {clean} root root\n/b\\040c {bad}");
+            let want = (State::Finding, vec!["/b\\040c".to_string()]);
+            assert_eq!(state(&value), want, "{id} {bad}");
+        }
+        let two = format!("/a file {open} root root\n/b file {clean} admin root");
+        // The items of the mode come before those of the owner.
+        let want = (State::Finding, vec!["/a".to_string(), "/b".to_string()]);
+        assert_eq!(state(&two), want, "{id}");
+    }
+}
+
+/// The items that a person can name for a check of files or of the client: the path id of
+/// `file_meta`, a path of `glob_meta`, and the file id with its key of `config_value`.
+#[test]
+fn the_items_of_the_file_and_client_checks() {
+    let library = built_in();
+    let config = get(&library, "ssh-config-perms");
+    let dropins = get(&library, "ssh-dropin-perms");
+    let keys = get(&library, "ssh-host-private-keys");
+    let ciphers = get(&library, "ssh-client-ciphers-fips");
+    for (check, item, can) in [
+        (&config, Some("sshd_config"), true),
+        (&config, Some("file"), false),
+        (&config, Some("/etc/ssh/sshd_config"), false),
+        (&config, None, false),
+        (&dropins, Some("/etc/ssh/sshd_config.d/a.conf"), true),
+        (&dropins, Some("a.conf"), false),
+        (&dropins, None, false),
+        (&keys, Some("/etc/ssh/ssh_host_ed25519_key"), true),
+        // The item of a server with no key at the default path.
+        (&keys, Some("ssh_host_private_keys"), true),
+        (&ciphers, Some("ssh_client Ciphers"), true),
+        (&ciphers, Some("ssh_client"), false),
+        (&ciphers, Some("Ciphers"), false),
+    ] {
+        assert_eq!(check.can_have_item(item), can, "{} {item:?}", check.id());
+    }
+}
+
+#[test]
+fn the_lists_of_the_ssh_client() {
+    let library = built_in();
+    for (id, name, list) in [
+        (
+            "ssh-client-ciphers-fips",
+            "Ciphers",
+            "aes256-ctr,aes256-gcm@openssh.com,aes192-ctr,aes128-ctr,aes128-gcm@openssh.com",
+        ),
+        (
+            "ssh-client-macs-fips",
+            "MACs",
+            "hmac-sha2-512,hmac-sha2-512-etm@openssh.com,hmac-sha2-256,hmac-sha2-256-etm@openssh.com",
+        ),
+    ] {
+        let check = get(&library, id);
+        let read = key(Fact::ConfigValue, &["ssh_client", name]);
+        assert_eq!(check.needed_reads(), std::slice::from_ref(&read), "{id}");
+        assert_eq!(check.no_plan(), Some(NoPlan::HumanOnly), "{id}");
+        let state = |value: &str| state_of(&check, "ubuntu 24.04", &[(read.clone(), value)]);
+        assert_eq!(state(list), (State::Clean, None, vec![]), "{id}");
+        let finding = (State::Finding, None, vec![format!("ssh_client {name}")]);
+        let longer = format!("{list},other");
+        for value in ["unset", "none", &longer, &format!("default,-{list}")] {
+            assert_eq!(state(value), finding, "{id} {value}");
+        }
+    }
+}
+
+#[test]
+fn the_sshd_checks_match_their_table() {
+    let library = built_in();
+    for (id, exposure, baseline, setting, keywords) in SSHD_CHECKS {
+        let check = get(&library, id);
+        assert_eq!(check.area(), "ssh", "{id}");
+        assert_eq!(check.exposure(), exposure, "{id}");
+        let profiles: &[&str] = if baseline {
+            &["baseline", "strict"]
+        } else {
+            &["strict"]
+        };
+        assert_eq!(check.profiles(), profiles, "{id}");
+        assert_eq!(check.distributions(), RELEASES, "{id}");
+        assert!(check.requires().is_empty(), "{id}");
+        assert_eq!(check.retest(), "findings", "{id}");
+        assert_eq!(check.setting(), setting, "{id}");
+        let reads: Vec<ReadKey> = if keywords.is_empty() {
+            vec![key(Fact::SshdMatchKeywords, &[])]
+        } else {
+            keywords
+                .iter()
+                .map(|k| key(Fact::SshdOption, &[k]))
+                .collect()
+        };
+        assert_eq!(check.needed_reads(), reads, "{id}");
+        // No sshd check becomes a plan: a person makes the change.
+        let (class, refusal) = match setting {
+            Some(_) => (Class::Reversible, NoPlan::NotYetAvailable),
+            None => (Class::HumanOnly, NoPlan::HumanOnly),
+        };
+        assert_eq!(check.class(), class, "{id}");
+        assert!(!check.step_is_performed(), "{id}");
+        assert_eq!(
+            check.plan(
+                &item(reads[0].words.first().map_or("x", |w| w), &["x"]),
+                &PlanInputs::default()
+            ),
+            Err(refusal),
+            "{id}"
+        );
+    }
+}
+
+/// The state of an `sshd_option` check whose one keyword has this value.
+fn sshd_state(library: &Library, id: &str, value: &str) -> State {
+    let check = get(library, id);
+    let reads = check.needed_reads();
+    assert_eq!(reads.len(), 1, "{id}");
+    state_of(&check, "debian 13", &[(reads[0].clone(), value)]).0
+}
+
+#[test]
+fn the_edge_values_of_the_sshd_checks() {
+    let library = built_in();
+    for (id, clean, finding) in [
+        (
+            "ssh-login-grace-time",
+            &["1", "60"][..],
+            &["0", "61", "120"][..],
+        ),
+        ("ssh-max-auth-tries", &["1", "4"], &["5", "6"]),
+        ("ssh-client-alive-interval", &["1", "600"], &["0", "601"]),
+        ("ssh-client-alive-count", &["1"], &["0", "2", "3"]),
+        ("ssh-max-sessions", &["0", "10"], &["11"]),
+        ("ssh-max-startups", &["10:30:60"], &["10:30:100", "5:30:60"]),
+        (
+            "ssh-root-login-off",
+            &["no"],
+            &["yes", "without-password", "forced-commands-only"],
+        ),
+        (
+            "ssh-log-level",
+            &["INFO", "VERBOSE"],
+            &["SILENT", "ERROR", "DEBUG1"],
+        ),
+        ("ssh-banner", &["/etc/issue.net", "/etc/issue"], &["none"]),
+        (
+            "ssh-tcp-forwarding-off",
+            &["no"],
+            &["yes", "local", "remote"],
+        ),
+        ("ssh-ignore-rhosts", &["yes"], &["no", "shosts-only"]),
+    ] {
+        for value in clean {
+            assert_eq!(
+                sshd_state(&library, id, value),
+                State::Clean,
+                "{id} {value}"
+            );
+        }
+        for value in finding {
+            assert_eq!(
+                sshd_state(&library, id, value),
+                State::Finding,
+                "{id} {value}"
+            );
+        }
+    }
+    // A keyword that the server does not have is a finding, but for GSSAPI, which a server built
+    // without it cannot offer.
+    for (id, _, _, _, keywords) in SSHD_CHECKS {
+        let expected = if keywords.is_empty() || id == "ssh-gssapi-off" {
+            State::Clean
+        } else {
+            State::Finding
+        };
+        let check = get(&library, id);
+        let unset = if keywords.is_empty() { "none" } else { "unset" };
+        let values: Vec<(ReadKey, &str)> = check
+            .needed_reads()
+            .into_iter()
+            .map(|k| (k, unset))
+            .collect();
+        assert_eq!(state_of(&check, "debian 13", &values).0, expected, "{id}");
+    }
+}
+
+#[test]
+fn each_weak_algorithm_alone_is_a_finding() {
+    let library = built_in();
+    let weak: [(&str, &str, &[&str]); 3] = [
+        (
+            "ssh-ciphers-no-weak",
+            "aes256-ctr",
+            &[
+                "3des-cbc",
+                "aes128-cbc",
+                "aes192-cbc",
+                "aes256-cbc",
+                "rijndael-cbc@lysator.liu.se",
+            ],
+        ),
+        (
+            "ssh-kex-no-weak",
+            "ecdh-sha2-nistp256",
+            &[
+                "diffie-hellman-group1-sha1",
+                "diffie-hellman-group14-sha1",
+                "diffie-hellman-group-exchange-sha1",
+            ],
+        ),
+        (
+            "ssh-macs-no-weak",
+            "hmac-sha2-256",
+            &[
+                "hmac-md5",
+                "hmac-md5-96",
+                "hmac-ripemd160",
+                "hmac-sha1",
+                "hmac-sha1-96",
+                "umac-64@openssh.com",
+                "hmac-md5-etm@openssh.com",
+                "hmac-md5-96-etm@openssh.com",
+                "hmac-ripemd160-etm@openssh.com",
+                "hmac-sha1-etm@openssh.com",
+                "hmac-sha1-96-etm@openssh.com",
+                "umac-64-etm@openssh.com",
+            ],
+        ),
+    ];
+    for (id, good, names) in weak {
+        assert_eq!(sshd_state(&library, id, good), State::Clean, "{id}");
+        for name in names {
+            for value in [name.to_string(), format!("{good},{name}")] {
+                assert_eq!(sshd_state(&library, id, &value), State::Finding, "{value}");
+            }
+        }
+    }
+    // The approved list in another order is a finding: the check compares the whole value.
+    for (id, list) in [
+        (
+            "ssh-ciphers-fips",
+            "aes256-ctr,aes256-gcm@openssh.com,aes192-ctr,aes128-ctr,aes128-gcm@openssh.com",
+        ),
+        (
+            "ssh-kex-fips",
+            "ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256",
+        ),
+        (
+            "ssh-macs-fips",
+            "hmac-sha2-512,hmac-sha2-512-etm@openssh.com,hmac-sha2-256,hmac-sha2-256-etm@openssh.com",
+        ),
+    ] {
+        assert_eq!(sshd_state(&library, id, list), State::Clean, "{id}");
+        let mut names: Vec<&str> = list.split(',').collect();
+        names.reverse();
+        assert_eq!(
+            sshd_state(&library, id, &names.join(",")),
+            State::Finding,
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn one_list_of_users_or_groups_limits_the_access() {
+    let library = built_in();
+    let check = get(&library, "ssh-access-limited");
+    for set in check.needed_reads() {
+        let values: Vec<(ReadKey, &str)> = check
+            .needed_reads()
+            .into_iter()
+            .map(|k| {
+                if k == set {
+                    (k, "admins")
+                } else {
+                    (k, "unset")
+                }
+            })
+            .collect();
+        assert_eq!(
+            state_of(&check, "debian 13", &values).0,
+            State::Clean,
+            "{set:?}"
+        );
+    }
+}
+
+/// `ssh-match-overrides` names each keyword that another check of the area reads, and the two
+/// keywords of `ssh_password_login`, so a later check cannot be forgotten.
+#[test]
+fn a_match_block_that_sets_a_checked_keyword_is_a_finding() {
+    let library = built_in();
+    let mut keywords: BTreeSet<String> = library
+        .profile("strict")
+        .unwrap()
+        .iter()
+        .filter(|c| c.area() == "ssh")
+        .flat_map(|c| c.needed_reads())
+        .filter(|k| k.fact == Fact::SshdOption)
+        .flat_map(|k| k.words)
+        .collect();
+    keywords.extend(["passwordauthentication", "kbdinteractiveauthentication"].map(String::from));
+    let text = fs::read_to_string(repo().join("checks-library/ssh.toml")).unwrap();
+    let area: toml::Table = toml::from_str(&text).unwrap();
+    let check = area["check"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"].as_str() == Some("ssh-match-overrides"))
+        .unwrap();
+    let listed: Vec<String> = check["read"][0]["finding_when"]["any_line"]["1"]["in"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| k.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(listed, keywords.into_iter().collect::<Vec<_>>());
+
+    let check = get(&library, "ssh-match-overrides");
+    let read = key(Fact::SshdMatchKeywords, &[]);
+    let state = |value: &str| state_of(&check, "debian 13", &[(read.clone(), value)]);
+    assert_eq!(
+        state("forcecommand\npermitrootlogin\nx11forwarding"),
+        (
+            State::Finding,
+            None,
+            vec!["permitrootlogin".to_string(), "x11forwarding".to_string()]
+        )
+    );
+    assert_eq!(state("chrootdirectory\nforcecommand").0, State::Clean);
+}

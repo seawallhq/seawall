@@ -1,0 +1,15 @@
+common 13
+own 0
+common { not_equals = "none" }
+common { has_line = "none" }
+common { not_empty = true }
+common { any_line = { 4 = { not_in = ["ssh.service", "-"] } } }
+common { any_line = { 4 = { not_in = ["ssh"] } } }
+common { any_line = { 4 = { equals = "no" } } }
+common { any_line = { 3 = { equals = "all" } } }
+common { any_line = { 3 = { equals = "active" } } }
+common { any_line = { 3 = { equals = "failed" } } }
+common { no_line = { 3 = { not_in = ["active", "activating"] } } }
+common { any_line = { 3 = { equals = "inactive" } } }
+common { any_line = { 1 = { equals = "deb" }, 2 = { equals = "http://***@h.example/***" } } }
+common { lacks_line = "deb http://h.example/*** trixie main,contrib" }

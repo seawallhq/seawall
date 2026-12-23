@@ -61,7 +61,14 @@ A new fact, step type or entry in a closed list of the helper needs a task of it
     ```
 
 6.  Add the check to the tests that hold a fixed list of the checks:
-    *   `the_checks_of_each_profile` in `crates/checks/tests/library_tests.rs`, `SSHD_CHECKS` in the same file for a check that reads `sshd_option` or `sshd_match_keywords`, `SERVICE_CHECKS` for a check of `services`, `PAM_CHECKS` for a check of `pam`, `LOGGING_CHECKS` for a check of `logging`, `ACCOUNT_CHECKS` for a new check of `accounts`, or `FILES_CHECKS` for a check of `files` that reads a mode
+    *   `the_checks_of_each_profile` in `crates/checks/tests/library_tests.rs`
+    *   The list of the check in the folder `crates/checks/tests/common/`, if it has one:
+        *   `SSHD_CHECKS` in `sshd.rs`, for a check that reads `sshd_option` or `sshd_match_keywords`
+        *   `SERVICE_CHECKS` in `services.rs`, for a check of `services`
+        *   `PAM_CHECKS` in `pam.rs`, for a check of `pam`
+        *   `LOGGING_CHECKS` in `logging.rs`, for a check of `logging`
+        *   `ACCOUNT_CHECKS` in `accounts.rs`, for a new check of `accounts`
+        *   `FILES_CHECKS` in `files.rs`, for a check of `files` that reads a mode
     *   `machine_selection` in `crates/checks/tests/plant_tests.rs`, when the check has a plant
     *   The unit tests of `crates/gateway/src/check_flow.rs`. A test there holds the limits of `crates/gateway/src/limits.rs`
     *   In `crates/gateway/tests/gateway_tests.rs`: for a check that a test gives a state of its own, `check_server`, `check_batch`, `assert_check_lines` with its callers, and one of two lists. `CHECKS`, sorted by id, holds a check of `baseline`, and `STRICT_ONLY` one of `strict` only. The clean values of every other check come from `range/plants.toml`. Checks that share a read must have the same clean value there. The totals of `status` and `report` count all of them

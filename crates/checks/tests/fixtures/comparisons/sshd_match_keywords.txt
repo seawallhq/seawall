@@ -1,0 +1,16 @@
+common 14
+own 0
+common { equals = "enabled" }
+common { not_equals = "none" }
+common { in = ["absent", "unlocked"] }
+common { equals = "absent" }
+common { has_line = "p1" }
+common { lacks_line = "p1" }
+common { has_line = "none" }
+common { any_line = { 1 = { equals = "banner" } } }
+common { no_line = { 1 = { not_in = ["banner", "port"] } } }
+common { not_empty = true }
+common { any_line = { 1 = { equals = "tcp" } } }
+common { any_line = { 1 = { equals = "ufw" } } }
+common { equals = "maybe" }
+common { any_line = { 1 = { in = ["enabled", "enabeld"] } } }
