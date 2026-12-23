@@ -293,9 +293,9 @@ EOF
 fi
 
 step accounts
-# Step 2: the two accounts.
+# Step 2: the two accounts. useradd on Debian 12 makes a home folder with mode 0755 by default.
 for account in seawall-read seawall-write; do
-  useradd --system --user-group --create-home --home-dir "/var/lib/$account" --shell /bin/sh --password '*' "$account"
+  useradd --system --user-group --create-home --home-dir "/var/lib/$account" --shell /bin/sh --password '*' --key HOME_MODE=0700 "$account"
 done
 
 # Step 4: the permission rule.

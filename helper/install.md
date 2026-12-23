@@ -38,13 +38,19 @@ Each account is a system account with a home folder and `/bin/sh` as its login s
 
 ```sh
 for account in seawall-read seawall-write; do
-  useradd --system --user-group --create-home --home-dir "/var/lib/$account" --shell /bin/sh --password '*' "$account"
+  useradd --system --user-group --create-home --home-dir "/var/lib/$account" --shell /bin/sh --password '*' --key HOME_MODE=0700 "$account"
 done
 ```
 
 The accounts get no password. `--password '*'` puts `*` in the password field, and no password matches `*`. A key still logs in to such an account, also on a server with `UsePAM no` in its SSH configuration. Without the option, `useradd` writes `!`, and a server with `UsePAM no` then refuses the key login too.
 
-An account from an earlier version of these steps has `!`. It works as before on a server with `UsePAM yes`, which Debian and Ubuntu set in `/etc/ssh/sshd_config`. Only on a server with `UsePAM no`, change it once for each account:
+`--key HOME_MODE=0700` closes the home folder to other accounts. Without the option, `useradd` on some releases, such as Debian 12, makes the folder with mode 0755. The check `accounts-home-owner-mode` then reports a finding. If the accounts come from an earlier version of these steps, close the folders once:
+
+```sh
+chmod 0700 /var/lib/seawall-read /var/lib/seawall-write
+```
+
+An account from an earlier version of these steps can also have `!`. It works as before on a server with `UsePAM yes`, which Debian and Ubuntu set in `/etc/ssh/sshd_config`. Only on a server with `UsePAM no`, change it once for each account:
 
 ```sh
 usermod -p '*' seawall-read
