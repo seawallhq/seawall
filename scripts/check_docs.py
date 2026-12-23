@@ -85,7 +85,7 @@ ONE_SENTENCE = (
 LINE_START = re.compile(r"^ *(?:(?:[*+-]|\d{1,9}[.)]) +)?(?:\*\*[^*]+\*\* +)?")
 # A sentence end with its closing marks, then more text. The number of a quoted heading, such as
 # "5. Name", ends no sentence.
-SENTENCE_END = re.compile(r"(?<!\"\d)[.!?][*_)\"']* +(?=\S)")
+SENTENCE_END = re.compile(r"(?<!\"\d)(?<!\"\d\d)[.!?][*_)\"']* +(?=\S)")
 TABLE_OR_HEADING = re.compile(r"^ *(?:\||#{1,6} )")
 
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")

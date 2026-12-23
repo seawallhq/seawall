@@ -30,10 +30,10 @@ mkdir -p docs
   printf '| A. B | C |\n| --- | --- |\n| One. Two. | Three. |\n\n## 1. A heading\n\n'
   printf '%stext\nOne. Two.\n%s\n\n' "$fence" "$fence"
   printf 'Read %sa. b%s and [the. guide](../guide.md) now.\n' '`' '`'
-  printf 'See "5. Name" in the design.\n'
+  printf 'See "5. Name" in the design.\nSee "12. Name" in the design.\n'
 } >docs/agents.md
 out="$(python3 "$root/scripts/check_docs.py" docs/agents.md)" || { echo "FAIL check_docs: one sentence per line reported problems: $out"; exit 1; }
-two_sentences=('One. Two.' '*   One. Two.' '*   **Label.** One. Two.' '    One. Two.' '(One.) Two.' '**One.** Two. Three.' 'One **two.** Three.' 'Is it? Yes.' 'Read %sa%s. Two.' 'One. %sa%s is two.' 'One. [The guide](../guide.md) is two.')
+two_sentences=('One. Two.' '*   One. Two.' '*   **Label.** One. Two.' '    One. Two.' '(One.) Two.' '**One.** Two. Three.' 'One **two.** Three.' 'Is it? Yes.' 'It has 12. Two.' 'Read %sa%s. Two.' 'One. %sa%s is two.' 'One. [The guide](../guide.md) is two.')
 for text in "${two_sentences[@]}"; do
   printf 'Text.\n\n%s\n' "${text//%s/$tick}" >docs/agents.md
   out="$(python3 "$root/scripts/check_docs.py" docs/agents.md)" && { echo "FAIL check_docs: two sentences on a line passed: $text"; exit 1; }
