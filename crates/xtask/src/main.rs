@@ -718,6 +718,42 @@ fn copy_mode(from: &Path, to: &Path) -> Result<(), Failure> {
         .map_err(|err| fail(format!("cannot set the mode of {}: {err}", to.display())))
 }
 
+/// The inputs below `crates/xtask`, as this program was compiled from them. The build settings,
+/// such as `SCHEME`, are part of the program, and a run can wait for the lock long after cargo
+/// compiled it.
+const SOURCES: [(&str, &[u8]); 5] = [
+    ("crates/xtask/Cargo.toml", include_bytes!("../Cargo.toml")),
+    (NO_COMMENT_LD, include_bytes!("../no-comment.ld")),
+    ("crates/xtask/src/inputs.rs", include_bytes!("inputs.rs")),
+    ("crates/xtask/src/lib.rs", include_bytes!("lib.rs")),
+    ("crates/xtask/src/main.rs", include_bytes!("main.rs")),
+];
+
+/// Refuses a run whose program is not the one of the tree, because it would build with other
+/// settings than the digest of the tree says.
+fn check_program(root: &Path) -> Result<(), Failure> {
+    for (path, compiled) in SOURCES {
+        let found =
+            fs::read(root.join(path)).map_err(|err| fail(format!("cannot read {path}: {err}")))?;
+        if found != compiled {
+            return Err(fail(format!(
+                "the running xtask was built from another {path}: run helper-build again"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Takes the lock and returns it with the digest of the inputs. The digest comes before the check
+/// of the program: a source that changes after the check then differs from the digest at the end of
+/// the build.
+fn start_build(root: &Path) -> Result<(fs::File, String), Failure> {
+    let lock = take_lock(root)?;
+    let digest = inputs::digest(root).map_err(fail)?;
+    check_program(root)?;
+    Ok((lock, digest))
+}
+
 /// Takes the lock `target/xtask/helper-build.lock`, so that two runs in one folder never mix their
 /// files. A second run says that it waits. The system frees the lock when the process ends.
 fn take_lock(root: &Path) -> Result<fs::File, Failure> {
@@ -803,13 +839,7 @@ fn run_step(root: &Path, step: &Step) -> Result<(), Failure> {
 
 fn helper_build(target: Option<Target>, check_release: bool) -> Result<(), Failure> {
     let root = workspace_root(std::env::var_os("CARGO_MANIFEST_DIR").as_deref()).map_err(fail)?;
-    let _lock = take_lock(&root)?;
-    // Without --target, the run writes the digest of the sources that it built from.
-    let digest = || inputs::digest(&root).map_err(fail);
-    let before = match target {
-        None => Some(digest()?),
-        Some(_) => None,
-    };
+    let (_lock, before) = start_build(&root)?;
     let ctx = Ctx::new()?;
     let targets: Vec<Target> = target.map_or_else(|| Target::ALL.to_vec(), |t| vec![t]);
     let mut built = Vec::new();
@@ -829,10 +859,11 @@ fn helper_build(target: Option<Target>, check_release: bool) -> Result<(), Failu
             return Err(fail(last));
         }
     }
-    let Some(before) = before else {
+    // With --target, the run knows one line only and writes neither file.
+    if target.is_some() {
         return Ok(());
-    };
-    if digest()? != before {
+    }
+    if inputs::digest(&root).map_err(fail)? != before {
         return Err(fail(
             "a source of the helper changed during the build: run helper-build again".to_string(),
         ));
@@ -1573,5 +1604,61 @@ mod tests {
         });
         // A run after both takes it at once.
         assert!(take_lock(&tree.0).is_ok());
+    }
+
+    /// A tree that holds the files that this program was compiled from.
+    fn tree_of_the_program(name: &str) -> Tree {
+        let tree = Tree::new(name);
+        fs::create_dir_all(tree.0.join("crates/xtask/src")).unwrap();
+        for (path, compiled) in SOURCES {
+            fs::write(tree.0.join(path), compiled).unwrap();
+        }
+        tree
+    }
+
+    #[test]
+    fn embeds_every_input_of_its_own_crate() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = inputs::files(&root).unwrap();
+        files.retain(|file| file.starts_with("crates/xtask/"));
+        assert_eq!(files, SOURCES.map(|(path, _)| path));
+    }
+
+    #[test]
+    fn refuses_a_program_of_other_sources() {
+        let tree = tree_of_the_program("program");
+        assert!(check_program(&tree.0).is_ok());
+        for (path, compiled) in SOURCES {
+            tree.write(path, "changed");
+            let error = check_program(&tree.0).err().unwrap();
+            assert_eq!(error.code, 1);
+            assert_eq!(
+                error.reason,
+                format!("the running xtask was built from another {path}: run helper-build again")
+            );
+            fs::remove_file(tree.0.join(path)).unwrap();
+            let error = check_program(&tree.0).err().unwrap();
+            assert!(error.reason.starts_with(&format!("cannot read {path}: ")));
+            fs::write(tree.0.join(path), compiled).unwrap();
+        }
+        assert!(check_program(&tree.0).is_ok());
+    }
+
+    #[test]
+    fn refuses_a_source_that_changed_during_the_wait_for_the_lock() {
+        let tree = tree_of_the_program("wait");
+        let (lock, digest) = start_build(&tree.0).unwrap_or_else(|f| panic!("{}", f.reason));
+        assert_eq!(digest, inputs::digest(&tree.0).unwrap());
+        std::thread::scope(|scope| {
+            let second = scope.spawn(|| start_build(&tree.0));
+            tree.write("crates/xtask/src/main.rs", "const SCHEME: &str = \"3\";");
+            drop(lock);
+            let error = second.join().unwrap().expect_err("a refused run");
+            assert!(
+                error.reason.contains("another crates/xtask/src/main.rs"),
+                "{}",
+                error.reason
+            );
+        });
     }
 }

@@ -402,7 +402,8 @@ The profile `helper` in the root `Cargo.toml` has `inherits = "release"`, `opt-l
 `helper-build` generates it, and Git ignores it, so two changes to the helper do not conflict in it.
 `helper/SHA256SUMS.inputs`, also generated and ignored, holds the SHA-256 digest of the inputs: `Cargo.lock`, `Cargo.toml`, `rust-toolchain.toml` and every file below `crates/helper`, `crates/protocol` and `crates/xtask`, without Markdown files and names that start with a dot.
 The digest covers the path, the length and the bytes of each file, so a copy of the tree gives the same value.
-`crates/gateway/build.rs` compares it with the tree, through the library of `crates/xtask`.
+`helper-build` refuses to run when the files of `crates/xtask` differ from the ones that the running program was compiled from, because the build settings are part of that program.
+`crates/gateway/build.rs` compares the digest with the tree, through the library of `crates/xtask`.
 Missing sums fail every build.
 An old or missing digest fails a release build and gives a warning in a debug build.
 The build script never compares the sums themselves, because the range case `helper-checksum` edits them in a scratch copy that must still build.

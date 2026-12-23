@@ -37,7 +37,9 @@ fn main() {
 EOS
 cd "$ws" || exit 1
 # Without the other crates, cargo drops their packages from the lock file, which is an input of the digest.
-if ! cargo metadata --offline --format-version 1 >/dev/null 2>"$work/log"; then
+# The filter keeps the call to the crates of this host, because a normal build downloads no others.
+host="$(rustc -vV | sed -n 's/^host: //p')"
+if ! cargo metadata --offline --format-version 1 --filter-platform "$host" >/dev/null 2>"$work/log"; then
   echo "test_gateway_sums: FAIL the temporary workspace does not resolve"
   cat "$work/log"
   exit 1

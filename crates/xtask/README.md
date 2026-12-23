@@ -62,7 +62,11 @@ Git ignores both files:
 
 The digest covers `Cargo.lock`, `Cargo.toml`, `rust-toolchain.toml` and every file below `crates/helper`, `crates/protocol` and `crates/xtask`. Markdown files and names that start with a dot stay out. A symbolic link among the inputs is an error. The digest holds the relative path, the length and the bytes of each file, and no time or mode. So a copy of the tree gives the same value. `ci.yml` has the same list of inputs, and a test compares the two.
 
-`helper-build` computes the digest before and after the build. When a source changed in between, it writes neither file and exits 1. It writes each file to a `.new` file first and then renames it. When the sums change, it removes the old digest before it replaces them and writes the new digest last. So after a run that was cut short, the build of the gateway takes the sums as old. A file that already has the right text stays untouched, so cargo does not rebuild the crates that embed it.
+`helper-build` computes the digest before and after the build. When a source changed in between, it writes neither file and exits 1.
+
+The build settings are part of the program `xtask`, so the program embeds the files of `crates/xtask` that it was compiled from. Before the build, `helper-build` compares them with the tree. A file can differ because it changed while the run waited for another one. `helper-build` then prints `xtask: the running xtask was built from another <file>: run helper-build again` and exits 1. The next `cargo run` compiles the changed program first. If the same line comes back, the file has an old modification time, and cargo did not see the change. In that case, run `touch <file>` and then `helper-build`.
+
+`helper-build` writes each file to a `.new` file first and then renames it. When the sums change, it removes the old digest before it replaces them and writes the new digest last. So after a run that was cut short, the build of the gateway takes the sums as old. A file that already has the right text stays untouched, so cargo does not rebuild the crates that embed it.
 
 One `helper-build` runs at a time in a folder. It holds a lock on `target/xtask/helper-build.lock`, and a second run prints `xtask: another helper-build is running, waiting for it`.
 
@@ -85,7 +89,7 @@ On an `x86_64` Linux host, the packages `qemu-user` and `qemu-user-binfmt` give 
 | Code | When |
 | --- | --- |
 | 0 | The command succeeded. |
-| 1 | A `cargo` run failed, an output is missing, a source changed during the build, a file cannot be read, written or locked, a `--check-release` line differs, or `helper-test` runs off Linux. |
+| 1 | A `cargo` run failed, an output is missing, a source changed during the build, the running `xtask` was built from other sources, a file cannot be read, written or locked, a `--check-release` line differs, or `helper-test` runs off Linux. |
 | 2 | A usage error: no subcommand, an unknown subcommand or option, a repeated option, a missing or unknown triple, or `helper-test` without `--target`. |
 
 Each failure prints one `xtask: <reason>` line on standard error, after the output of the `cargo` run. A usage error also prints the usage. The standard output and standard error of the child `cargo` go through to the caller.
