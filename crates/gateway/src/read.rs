@@ -1141,6 +1141,8 @@ mod tests {
             "shell_settings",
             "sudo_defaults",
             "sudo_rules",
+            "package_versions",
+            "apt_sources",
         ] {
             assert_eq!(command(fact, None).unwrap(), format!("inspect {fact}"));
             assert!(command(fact, Some("x")).is_err(), "{fact}");
@@ -1165,7 +1167,7 @@ mod tests {
             assert!(command(fact, None).is_err(), "{fact}");
         }
         assert_eq!(command("fly", None).unwrap_err().reason(), "invalid_fact");
-        assert_eq!(FACTS.len(), 27);
+        assert_eq!(FACTS.len(), 29);
         for fact in FACTS {
             let ok = [
                 "root",
@@ -1531,6 +1533,14 @@ mod tests {
                 "sudo_rules",
                 "/etc/sudoers root ALL:ALL - ALL\n/etc/sudoers %sudo ALL:ALL - ALL",
             ),
+            (
+                "package_versions",
+                "a all 1 a 1 installed\nb all 1 b 1 unpacked",
+            ),
+            (
+                "apt_sources",
+                "deb http://h.example/d x main\ndeb http://h.example/d ./ -",
+            ),
         ] {
             assert_eq!(
                 outcome(fact, Some(0), format!("{value}\n").as_bytes(), b""),
@@ -1584,6 +1594,8 @@ mod tests {
             "shell_settings",
             "sudo_defaults",
             "sudo_rules",
+            "package_versions",
+            "apt_sources",
         ];
         for fact in FACTS {
             let value = outcome(fact, Some(0), b"a\nb\n", b"");

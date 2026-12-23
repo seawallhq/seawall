@@ -1013,7 +1013,7 @@ A scope file with no target gives `"targets":[]` and a fingerprint.
 | `check_failed` | `unreachable` | A timeout, a refused connection or a failed sign-in |
 | `check_failed` | `cannot_read` | The helper exited 1, also when the helper or its `sudo` rule is missing. |
 | `check_failed` | `helper_refused` | The helper exited 64 for a reason other than an unknown fact or id. |
-| `check_failed` | `helper_failed` | Any other exit, no exit status, output over the fact's limit, output that is not UTF-8, no value, or more than one line for a fact of one line. The limit is 256 KiB for `listening_ports`, `active_units`, `glob_meta`, `pam_stack`, `accounts` and `groups`, and 64 KiB for every other fact. |
+| `check_failed` | `helper_failed` | Any other exit, no exit status, output over the fact's limit, output that is not UTF-8, no value, or more than one line for a fact of one line. The limit is 256 KiB for `listening_ports`, `active_units`, `glob_meta`, `pam_stack`, `accounts` and `groups`, 4 MiB for `package_versions`, and 64 KiB for every other fact. |
 
 The record line of a `helper_checksum_mismatch` refusal has kind `refusal` and `outputs` `{"reason":"helper_checksum_mismatch","expected":{"current":{"x86_64":"<hex>","aarch64":"<hex>"},"previous":{...}},"helper_arch":"none","helper_version":"none","installed":"<hex>"}`.
 `expected` holds the lines of `helper/SHA256SUMS` and `helper/SHA256SUMS.previous` by architecture, and `previous` is `{}` while that file has no line.
@@ -1161,7 +1161,8 @@ For `unit`, the key is the unit, the argument of the read.
 For `config_value`, it is the file id and the key in the file, such as `journald Compress` or `rsyslog $FileCreateMode`.
 For `file_meta`, it is the path id, also the argument of the read, such as `passwd`.
 For `glob_meta`, it is the path of the file.
-For `sudo_rules`, it is the whole line.
+For `package_versions`, it is the name and the architecture of the package, such as `libc6:amd64`.
+For `sudo_rules` and `apt_sources`, it is the whole line.
 For `listening_ports`, the key is the protocol and the port, such as `tcp/8081`.
 Two services on one port give two items with the same key.
 The `fields` are all fields of the line.

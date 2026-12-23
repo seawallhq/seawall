@@ -23,7 +23,8 @@ pub const FW_STEP: &str = "firewall_restrict_port";
 /// Then one refusal for each of the 3 facts of the network and the firewall. Then the cases of
 /// `unit`, 2 word counts, 13 names and 10 metacharacter cases, and 1 for `active_units`. Then come
 /// 1 for `load-tables`, 10 cases of `config_value`, 5 of `pam_stack` and 6 of `limits`, and one
-/// refusal for each of the 5 facts of the account and login files and the 2 of sudo.
+/// refusal for each of the 5 facts of the account and login files, the 2 of sudo and the 2 of the
+/// packages.
 pub const REFUSED_COUNT: usize = 5
     + 4
     + 9
@@ -45,6 +46,7 @@ pub const REFUSED_COUNT: usize = 5
     + 5
     + 6
     + 5
+    + 2
     + 2;
 
 /// The metacharacters of the shell test, each appended to a valid word. `None` stands for the
@@ -323,6 +325,14 @@ pub fn refused() -> Vec<Refused> {
         "sudo_rules takes no argument",
     );
     add(
+        &["inspect", "package_versions", "extra"],
+        "package_versions takes no argument",
+    );
+    add(
+        &["inspect", "apt_sources", "extra"],
+        "apt_sources takes no argument",
+    );
+    add(
         &["inspect", "account_state"],
         "account_state takes one account name",
     );
@@ -480,6 +490,8 @@ pub fn accepted_read_only() -> Vec<Vec<String>> {
         "active_units",
         "sudo_defaults",
         "sudo_rules",
+        "package_versions",
+        "apt_sources",
     ] {
         calls.push(owned(&["inspect", fact]));
     }

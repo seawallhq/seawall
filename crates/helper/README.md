@@ -78,6 +78,19 @@ The output does not name the file of a rule.
 So `sudo_rules` also runs `cvtsudoers` on each file of `/etc/sudoers.d` that sudo reads, and gives each rule the drop-in that holds the same text.
 When `cvtsudoers` fails on a drop-in, the rules of that drop-in show under `/etc/sudoers`.
 
+`package_versions` runs no program.
+It reads dpkg's journal, the numbered files of `/var/lib/dpkg/updates/`, before `/var/lib/dpkg/status`.
+dpkg removes a journal file only after the status file holds its content, so no state is lost between the two reads.
+When a listed journal file is gone, the helper uses the status file alone.
+It takes no lock.
+
+`apt_sources` reads `/etc/apt/sources.list` first and then the files of `/etc/apt/sources.list.d/`, sorted by name.
+It runs no program.
+As apt does, it ignores a path that leads to no regular file.
+
+The files of each of these two facts have a size limit and a count limit, and the fact exits 1 above them.
+[helper/install.md](../../helper/install.md), "The package facts", gives the values and the limits.
+
 A refusal prints `seawall-helper: <reason>` on stderr and exits 64.
 A fact that cannot be read prints `seawall-helper: cannot read <fact>: <reason>` on stderr and exits 1, with nothing on stdout.
 

@@ -1,4 +1,4 @@
-//! `inspect`: reads one of the helper's 27 facts, or each fact of a batch ([`batch_on`]). The
+//! `inspect`: reads one of the helper's 29 facts, or each fact of a batch ([`batch_on`]). The
 //! first 7 read as `run_fact` and the `fact_*` functions of `helper/seawall-helper` read them.
 //! `approver_keys` reads the approvers file with the file checks of a signed `apply`
 //! ([`crate::signature`]). `sshd_option` runs `sshd -T`, and `sshd_match_keywords` reads
@@ -7,7 +7,8 @@
 //! `systemctl show`. `file_meta` and `glob_meta` print the `lstat` of the paths behind a table
 //! key. `crate::files` reads `config_value`, `pam_stack` and `limits`. `accounts`, `groups`,
 //! `shells`, `root_path` and `shell_settings` read the account and login files and run no program.
-//! `sudo_defaults` and `sudo_rules` read the output of `cvtsudoers`.
+//! `sudo_defaults` and `sudo_rules` read the output of `cvtsudoers`. `package_versions` reads the
+//! files of dpkg and `apt_sources` those of apt, and neither runs a program.
 //! The programs run through [`crate::run`] and the files are read through [`crate::fsops`], behind
 //! the [`Host`] trait, so the unit tests drive every branch with a fake host. The parsers of
 //! `protocol::parse` turn the outputs into the values.
@@ -23,8 +24,8 @@ use protocol::batch::{self, DEADLINE_SECONDS, EntryStatus, UNKNOWN_FACT};
 use protocol::facts::{Fact, escape};
 use protocol::parse::approvers::{self, ApproversError};
 use protocol::parse::{
-    FileMeta, ParseError, cgroup, dpkg_status, nft, nft_input, os_release, passwd_shadow,
-    shell_settings, ss, sshd, sudoers, systemd_show,
+    FileMeta, ParseError, apt_sources, cgroup, dpkg_status, nft, nft_input, os_release,
+    passwd_shadow, shell_settings, ss, sshd, sudoers, systemd_show,
 };
 use protocol::tables::{Program, path_of, patterns_of};
 use rustix::fs::FileType;
@@ -72,6 +73,22 @@ pub const ROOT_BASHRC: &str = "/root/.bashrc";
 pub const SUDOERS: &str = "/etc/sudoers";
 /// The drop-ins of the sudoers file.
 pub const SUDOERS_DROP_INS: &str = "/etc/sudoers.d/*";
+/// The status of every package.
+pub const DPKG_STATUS: &str = "/var/lib/dpkg/status";
+/// The folder of dpkg's journal: the changes that are not in the status file yet, in files whose
+/// names are numbers.
+pub const DPKG_JOURNAL: &str = "/var/lib/dpkg/updates";
+/// The most bytes of the status file and the journal together. A real status file has about 900
+/// bytes for each package.
+pub const MAX_DPKG_BYTES: usize = 32 * 1024 * 1024;
+/// The main file of the package sources.
+pub const APT_SOURCES: &str = "/etc/apt/sources.list";
+/// The folder of the other files of package sources.
+pub const APT_SOURCES_D: &str = "/etc/apt/sources.list.d";
+/// The most bytes of all files of package sources together.
+pub const MAX_APT_BYTES: usize = 1024 * 1024;
+/// The most files that `package_versions` reads of the journal, and `apt_sources` of its folder.
+pub const MAX_LISTED_FILES: usize = 1024;
 
 /// The fact cannot be read: exit 1 with the line `seawall-helper: cannot read <fact>: <reason>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,6 +112,8 @@ pub trait Host {
     fn run(&self, program: Program, args: &[&str]) -> Result<Output, RunError>;
     /// The text of a configuration file: [`fsops::read_config`].
     fn read_config(&self, path: &Path) -> Result<String, FsError>;
+    /// The first bytes of a configuration file, `max` and one more: [`fsops::read_config_max`].
+    fn read_config_max(&self, path: &Path, max: usize) -> Result<Vec<u8>, FsError>;
     /// The pathname expansion of an `Include` pattern: [`fsops::glob`].
     fn glob(&self, pattern: &str) -> Vec<PathBuf>;
     /// `[ -e ] || [ -L ]`: [`fsops::exists_or_link`].
@@ -138,6 +157,10 @@ impl Host for RealHost {
 
     fn read_config(&self, path: &Path) -> Result<String, FsError> {
         fsops::read_config(path)
+    }
+
+    fn read_config_max(&self, path: &Path, max: usize) -> Result<Vec<u8>, FsError> {
+        fsops::read_config_max(path, max)
     }
 
     fn glob(&self, pattern: &str) -> Vec<PathBuf> {
@@ -252,6 +275,8 @@ pub fn run_on<T: AsRef<str>>(
         Fact::ShellSettings => shell_settings(host)?,
         Fact::SudoDefaults => sudo_defaults(host)?,
         Fact::SudoRules => sudo_rules(host)?,
+        Fact::PackageVersions => package_versions(host)?,
+        Fact::AptSources => apt_sources(host)?,
     };
     if !fact.can_print(&value) || value.len() + 1 > fact.max_output() {
         return Err(Cannot::new("the value has an unexpected form"));
@@ -648,6 +673,111 @@ fn sudo_rules(host: &dyn Host) -> Result<String, Cannot> {
         }
     }
     Ok(sudoers::rules(&plain, &expanded, &drop_ins)?)
+}
+
+/// The bytes that the files of one fact may still have.
+struct Budget {
+    left: usize,
+    /// The reason when the files have more.
+    over: &'static str,
+}
+
+impl Budget {
+    /// The text of a file, each invalid UTF-8 byte as U+FFFD. The first error is the file's own, and
+    /// the second is that the files are too large.
+    fn read(&mut self, host: &dyn Host, path: &Path) -> Result<Result<String, FsError>, Cannot> {
+        let bytes = match host.read_config_max(path, self.left) {
+            Ok(bytes) => bytes,
+            Err(e) => return Ok(Err(e)),
+        };
+        self.left = self
+            .left
+            .checked_sub(bytes.len())
+            .ok_or_else(|| Cannot::new(self.over))?;
+        Ok(Ok(String::from_utf8_lossy(&bytes).into_owned()))
+    }
+}
+
+fn dpkg_budget() -> Budget {
+    Budget {
+        left: MAX_DPKG_BYTES,
+        over: "the package status is too large",
+    }
+}
+
+/// dpkg removes its journal only after the status file holds it. So the journal is read first, and
+/// what is gone from it by then is in the status file that is read after it.
+fn package_versions(host: &dyn Host) -> Result<String, Cannot> {
+    let mut budget = dpkg_budget();
+    let journal = match dpkg_journal(host, &mut budget)? {
+        Some(journal) => journal,
+        None => {
+            budget = dpkg_budget();
+            Vec::new()
+        }
+    };
+    let status = budget
+        .read(host, Path::new(DPKG_STATUS))?
+        .map_err(|_| Cannot(format!("{DPKG_STATUS} is missing or unreadable")))?;
+    Ok(dpkg_status::package_versions(&status, &journal)?)
+}
+
+/// The texts of dpkg's journal in the order of their numbers, or `None` when a file is gone since
+/// the listing. An older file that was read may then be older than the status file, so none counts.
+fn dpkg_journal(host: &dyn Host, budget: &mut Budget) -> Result<Option<Vec<String>>, Cannot> {
+    let unreadable = || Cannot(format!("{DPKG_JOURNAL} cannot be read"));
+    let mut names = match host.list_config(Path::new(DPKG_JOURNAL)) {
+        Ok(names) => names,
+        Err(e) if e.is_missing() => return Ok(Some(Vec::new())),
+        Err(_) => return Err(unreadable()),
+    };
+    names.retain(|name| !name.is_empty() && name.bytes().all(|c| c.is_ascii_digit()));
+    if names.len() > MAX_LISTED_FILES {
+        return Err(Cannot(format!("{DPKG_JOURNAL} has too many files")));
+    }
+    // dpkg gives all names one length.
+    names.sort_by(|a, b| (a.len(), a).cmp(&(b.len(), b)));
+    let mut texts = Vec::new();
+    for name in names {
+        match budget.read(host, &Path::new(DPKG_JOURNAL).join(name))? {
+            Ok(text) => texts.push(text),
+            Err(e) if e.is_missing() => return Ok(None),
+            Err(_) => return Err(unreadable()),
+        }
+    }
+    Ok(Some(texts))
+}
+
+/// apt reads the main file first and then those of the folder, sorted by name. It ignores a path
+/// that leads to no regular file.
+fn apt_sources(host: &dyn Host) -> Result<String, Cannot> {
+    let mut names = match host.list_config(Path::new(APT_SOURCES_D)) {
+        Ok(names) => names,
+        Err(e) if e.is_missing() => Vec::new(),
+        Err(_) => return Err(Cannot(format!("{APT_SOURCES_D} cannot be read"))),
+    };
+    names.sort();
+    let mut paths = vec![(apt_sources::Format::OneLine, PathBuf::from(APT_SOURCES))];
+    paths.extend(names.iter().filter_map(|name| {
+        let format = apt_sources::source_format(name)?;
+        Some((format, Path::new(APT_SOURCES_D).join(name)))
+    }));
+    if paths.len() > MAX_LISTED_FILES + 1 {
+        return Err(Cannot(format!("{APT_SOURCES_D} has too many files")));
+    }
+    let unreadable = || Cannot::new("a file of package sources cannot be read");
+    let mut budget = Budget {
+        left: MAX_APT_BYTES,
+        over: "the files of package sources are too large",
+    };
+    let mut files = Vec::new();
+    for (format, path) in paths {
+        if host.kind(&path).map_err(|_| unreadable())? == Some(Kind::File) {
+            let text = budget.read(host, &path)?.map_err(|_| unreadable())?;
+            files.push((format, text));
+        }
+    }
+    Ok(apt_sources::apt_sources(&files)?)
 }
 
 fn os_release(host: &dyn Host) -> Result<String, Cannot> {
@@ -1177,6 +1307,12 @@ mod tests {
                 .get(path)
                 .cloned()
                 .ok_or_else(|| FsError::Io(io::Error::from(io::ErrorKind::NotFound)))
+        }
+
+        fn read_config_max(&self, path: &Path, max: usize) -> Result<Vec<u8>, FsError> {
+            let mut bytes = self.read_config(path)?.into_bytes();
+            bytes.truncate(max + 1);
+            Ok(bytes)
         }
 
         fn glob(&self, pattern: &str) -> Vec<PathBuf> {
@@ -3963,6 +4099,285 @@ mod tests {
             } else {
                 assert_eq!(value.unwrap_err(), "the value has an unexpected form");
             }
+        }
+    }
+
+    // --- package_versions ------------------------------------------------------------------
+
+    /// An entry of the status file, of `n` bytes when that is more than the entry needs.
+    fn package(name: &str, version: &str, state: &str, n: usize) -> String {
+        let entry = format!(
+            "Package: {name}\nStatus: install ok {state}\nArchitecture: all\nVersion: {version}\n"
+        );
+        let fill = n.saturating_sub(entry.len() + "X: \n\n".len());
+        format!("{entry}X: {}\n\n", "x".repeat(fill))
+    }
+
+    fn journal_path(name: &str) -> String {
+        format!("{DPKG_JOURNAL}/{name}")
+    }
+
+    #[test]
+    fn package_versions_reads_a_killed_upgrade() {
+        for release in ["debian-13", "ubuntu-24.04"] {
+            let text = |name: &str| fixture("dpkg_status", &format!("{release}.{name}"));
+            let mut fake = Fake::new()
+                .file(DPKG_STATUS, &text("status"))
+                .file(&journal_path("tmp.i"), "#padding\n")
+                .folder(DPKG_JOURNAL, &["tmp.i", "0002", "0000", "0001", "0001x"]);
+            for name in ["0000", "0001", "0002"] {
+                fake = fake.file(&journal_path(name), &text(&format!("updates.{name}")));
+            }
+            let value = fake.read(Fact::PackageVersions, None).unwrap();
+            assert_eq!(
+                value.lines().last(),
+                Some("seawall-fixture all 1.0 seawall-fixture-source 0.9 half-installed")
+            );
+            // The journal in the order of its numbers, and the status file after it.
+            let read: Vec<PathBuf> = ["0000", "0001", "0002"]
+                .map(journal_path)
+                .iter()
+                .map(PathBuf::from)
+                .chain([PathBuf::from(DPKG_STATUS)])
+                .collect();
+            assert_eq!(*fake.read.borrow(), read);
+            assert!(fake.ran.borrow().is_empty());
+        }
+    }
+
+    #[test]
+    fn package_versions_reasons() {
+        let status = package("a", "1", "installed", 0);
+        let read = |fake: Fake| fake.read(Fact::PackageVersions, None);
+        let missing = "/var/lib/dpkg/status is missing or unreadable";
+        let journal = "/var/lib/dpkg/updates cannot be read";
+        assert_eq!(read(Fake::new()).unwrap_err(), missing);
+        assert_eq!(read(Fake::new().denied(DPKG_STATUS)).unwrap_err(), missing);
+        assert_eq!(
+            read(Fake::new().folder(DPKG_STATUS, &[])).unwrap_err(),
+            missing
+        );
+        // No journal folder is no journal.
+        let fake = || Fake::new().file(DPKG_STATUS, &status);
+        assert_eq!(read(fake()).unwrap(), "a all 1 a 1 installed");
+        assert_eq!(read(fake().denied(DPKG_JOURNAL)).unwrap_err(), journal);
+        let listed = || fake().folder(DPKG_JOURNAL, &["0"]);
+        assert_eq!(
+            read(listed().denied(&journal_path("0"))).unwrap_err(),
+            journal
+        );
+        assert_eq!(
+            read(listed().null(&journal_path("0"))).unwrap_err(),
+            journal
+        );
+        assert_eq!(
+            read(listed().file(&journal_path("0"), "#padding\n")).unwrap_err(),
+            "a line of the package status has an unexpected form"
+        );
+        assert_eq!(
+            read(Fake::new().file(DPKG_STATUS, "")).unwrap_err(),
+            "the package status names no installed package"
+        );
+    }
+
+    /// dpkg removes a file of the journal once the status file holds all of them. So the status file
+    /// alone counts then, also when an older entry of the package was read.
+    #[test]
+    fn package_versions_with_a_journal_that_goes_away() {
+        let status = package("a", "2", "installed", 0);
+        let old = package("a", "1", "half-installed", 0);
+        let fake = || {
+            Fake::new()
+                .file(DPKG_STATUS, &status)
+                .folder(DPKG_JOURNAL, &["0000", "0001"])
+        };
+        for (name, text) in [("0001", &old), ("0000", &old)] {
+            let fake = fake().file(&journal_path(name), text);
+            assert_eq!(
+                fake.read(Fact::PackageVersions, None).unwrap(),
+                "a all 2 a 2 installed",
+                "{name}"
+            );
+            assert_eq!(
+                fake.read.borrow().last(),
+                Some(&PathBuf::from(DPKG_STATUS)),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn package_versions_has_limits_on_its_files() {
+        let journal = package("a", "1", "unpacked", 1000);
+        for (over, want) in [
+            (
+                0,
+                Ok("a all 1 a 1 unpacked\nb all 1 b 1 installed".to_string()),
+            ),
+            (1, Err("the package status is too large".to_string())),
+        ] {
+            let status = package("b", "1", "installed", MAX_DPKG_BYTES - 1000 + over);
+            let fake = Fake::new()
+                .file(DPKG_STATUS, &status)
+                .file(&journal_path("0"), &journal)
+                .folder(DPKG_JOURNAL, &["0"]);
+            assert_eq!(fake.read(Fact::PackageVersions, None), want);
+        }
+        let status = package("a", "1", "installed", 0);
+        for (files, want) in [
+            (MAX_LISTED_FILES, Ok("a all 1 a 1 unpacked".to_string())),
+            (
+                MAX_LISTED_FILES + 1,
+                Err("/var/lib/dpkg/updates has too many files".to_string()),
+            ),
+        ] {
+            let names: Vec<String> = (0..files).map(|n| format!("{n:04}")).collect();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            let mut fake = Fake::new()
+                .file(DPKG_STATUS, &status)
+                .folder(DPKG_JOURNAL, &[&names[..], &["tmp.i"]].concat());
+            for name in names {
+                fake = fake.file(&journal_path(name), &journal);
+            }
+            assert_eq!(fake.read(Fact::PackageVersions, None), want, "{files}");
+        }
+    }
+
+    /// The value with its line feed has at most `max_output` bytes.
+    #[test]
+    fn the_output_limits_of_the_package_facts() {
+        for (over, fits) in [(0, true), (1, false)] {
+            let max = Fact::PackageVersions.max_output() - 1 + over;
+            // The version stands in the line twice, so one of two states gives the exact length.
+            let line = |version: &str, state: &str| format!("a all {version} a {version} {state}");
+            let state = ["installed", "unpacked"]
+                .into_iter()
+                .find(|state| (max - line("", state).len()).is_multiple_of(2))
+                .unwrap();
+            let version = "1".repeat((max - line("", state).len()) / 2);
+            let fake = Fake::new().file(DPKG_STATUS, &package("a", &version, state, 0));
+            let value = fake.read(Fact::PackageVersions, None);
+            if fits {
+                assert_eq!(value.unwrap().len(), 4_194_303);
+            } else {
+                assert_eq!(value.unwrap_err(), "the value has an unexpected form");
+            }
+            let max = Fact::AptSources.max_output() - 1 + over;
+            let line = |suite: &str| format!("deb http://h.example {suite} main");
+            let suite = "x".repeat(max - line("").len());
+            let fake = Fake::new().file(APT_SOURCES, &line(&suite));
+            let value = fake.read(Fact::AptSources, None);
+            if fits {
+                assert_eq!(value.unwrap().len(), 65_535);
+            } else {
+                assert_eq!(value.unwrap_err(), "the value has an unexpected form");
+            }
+        }
+    }
+
+    // --- apt_sources -----------------------------------------------------------------------
+
+    fn source_path(name: &str) -> String {
+        format!("{APT_SOURCES_D}/{name}")
+    }
+
+    #[test]
+    fn apt_sources_reads_the_file_and_the_folder() {
+        let read = |fake: &Fake| fake.read(Fact::AptSources, None);
+        let line = |host: &str| format!("deb http://{host}.example x main");
+        assert_eq!(read(&Fake::new()).unwrap(), "none");
+        let main = || Fake::new().file(APT_SOURCES, &line("main"));
+        assert_eq!(read(&main()).unwrap(), line("main"));
+        let names = [
+            "z.list",
+            "b.sources",
+            "B.list",
+            "folder.list",
+            "null.list",
+            "gone.list",
+            "b.list.save",
+            ".h.list",
+        ];
+        let folder = |fake: Fake| {
+            fake.folder(APT_SOURCES_D, &names)
+                .file(&source_path("z.list"), &line("z"))
+                .file(
+                    &source_path("b.sources"),
+                    "Types: deb\nURIs: http://b.example\nSuites: x\nComponents: main\n",
+                )
+                .file(&source_path("B.list"), &line("upper"))
+                .folder(&source_path("folder.list"), &[])
+                .null(&source_path("null.list"))
+                .file(&source_path("b.list.save"), "not read")
+                .file(&source_path(".h.list"), "not read")
+        };
+        let sorted = format!("{}\n{}\n{}", line("upper"), line("b"), line("z"));
+        assert_eq!(read(&folder(Fake::new())).unwrap(), sorted);
+        let both = folder(main());
+        assert_eq!(read(&both).unwrap(), format!("{}\n{sorted}", line("main")));
+        assert_eq!(both.read.borrow().len(), 4);
+        assert!(both.ran.borrow().is_empty());
+        // A main file that is a link to the null device has no source.
+        assert_eq!(read(&Fake::new().null(APT_SOURCES)).unwrap(), "none");
+    }
+
+    #[test]
+    fn apt_sources_reasons() {
+        let read = |fake: Fake| fake.read(Fact::AptSources, None).unwrap_err();
+        let file = "a file of package sources cannot be read";
+        assert_eq!(read(Fake::new().denied(APT_SOURCES)), file);
+        assert_eq!(
+            read(
+                Fake::new()
+                    .folder(APT_SOURCES_D, &["a.list"])
+                    .denied(&source_path("a.list"))
+            ),
+            file
+        );
+        assert_eq!(
+            read(Fake::new().denied(APT_SOURCES_D)),
+            "/etc/apt/sources.list.d cannot be read"
+        );
+        let secret = "deb http://u:seawall-fixture-secret-1 x@h.example/ main";
+        assert_eq!(
+            read(Fake::new().file(APT_SOURCES, secret)),
+            "an apt source has a user or password in an unexpected place"
+        );
+    }
+
+    #[test]
+    fn apt_sources_has_limits_on_its_files() {
+        for (over, want) in [
+            (0, Ok("none".to_string())),
+            (
+                1,
+                Err("the files of package sources are too large".to_string()),
+            ),
+        ] {
+            let fake = Fake::new()
+                .file(APT_SOURCES, &"#".repeat(1000))
+                .folder(APT_SOURCES_D, &["a.sources"])
+                .file(
+                    &source_path("a.sources"),
+                    &"#".repeat(MAX_APT_BYTES - 1000 + over),
+                );
+            assert_eq!(fake.read(Fact::AptSources, None), want);
+        }
+        for (files, want) in [
+            (MAX_LISTED_FILES, Ok("none".to_string())),
+            (
+                MAX_LISTED_FILES + 1,
+                Err("/etc/apt/sources.list.d has too many files".to_string()),
+            ),
+        ] {
+            let mut names: Vec<String> = (0..files).map(|n| format!("{n}.list")).collect();
+            names.push("README".to_string());
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            let mut fake = Fake::new().folder(APT_SOURCES_D, &names);
+            for name in names {
+                fake = fake.file(&source_path(name), "");
+            }
+            assert_eq!(fake.read(Fact::AptSources, None), want, "{files}");
         }
     }
 

@@ -207,6 +207,7 @@ It has five modes:
     `pam_stack` prints one rule per line, `absent` or `none`.
     `accounts`, `groups`, `shells`, `root_path` and `shell_settings` print one account, group, shell, folder or setting per line, and only `shells` can be `none`.
     `sudo_defaults` and `sudo_rules` print one setting or one command of a rule per line, or `none`.
+    `package_versions` prints one package per line, and `apt_sources` one package source per line, or `none`.
     `config_value` takes two argument words, a file id and a key.
     `approver_keys` prints `invalid <reason>` for an approvers file it refuses.
     Changes nothing: it writes no file, creates no temporary file and starts no long-running process.
@@ -386,6 +387,12 @@ They live in `crates/protocol`, and [check_library.md](check_library.md) extends
     `sudo_defaults` (`<name> <value> <scope>` for each `Defaults` setting, one per line and sorted, or `none`).
     `sudo_rules` (`<file> <users> <run-as> <tags> <command>` for each command of each rule, without the rules that Seawall installs in `/etc/sudoers.d/seawall`, one per line in the order that sudo reads them, or `none`).
     [check_library.md](check_library.md), "Sudo values", gives the fields of both.
+    `package_versions` (`<name> <architecture> <version> <source> <source version> <state>` for each package that dpkg has in a state other than `not-installed` and `config-files`, one per line, sorted by the name and then the architecture.
+    A status file with no such package exits 1).
+    `apt_sources` (`<type> <URI> <suite> <components>` for each enabled package source, one per line in the order in which apt reads them, or `none`.
+    A user and password in a URI print as `***@`, and a query or a fragment does not print.
+    Except for the public archives of Debian and Ubuntu, a path prints as `/***`, and a suite or a component with a path in it as `***`).
+    [check_library_advisories.md](check_library_advisories.md), "Facts", gives the fields of both.
     The firewall part of `listening` reads `nft list ruleset` and leaves out tables with `flags dormant`: `blocked` when an input chain with `policy drop` has no accept rule for the port, `restricted` when every such accept rule carries a source-address match, and `allowed` otherwise or when the helper is unsure.
     A `ct state` verdict map that accepts only `established` and `related` does not count as an accept rule.
     A rule limited to one address family by an `ip` or `ip6` header match counts only for that family.
@@ -444,7 +451,8 @@ Its key is the argument of the read.
 For a read that takes no argument, the key is the fact's name.
 A finding of a line comparison has other keys: `any_line` gives one item for each matching line, keyed by field 1 of the line, such as a keyword of `sshd_match_keywords` or a service of `active_units`, with all fields of the line in `fields`.
 For `unit`, whose field 1 is the unit file state, and for `file_meta`, whose field 1 is the file type, the key is the argument of the read.
-For `sudo_rules`, the key is the whole line.
+For `package_versions`, the key is `<name>:<architecture>`.
+For `sudo_rules` and `apt_sources`, the key is the whole line.
 `has_line` gives one item for each matching line, keyed by the whole line, with empty `fields`.
 The plan of a finding item holds the words of the `apply` command form after the step type: none, the account name, or the port and the allowed addresses.
 

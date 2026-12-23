@@ -1,8 +1,9 @@
 //! The parsers of the helper's facts: each turns the raw output of a program, or the text of a
 //! file, into the value of a fact. The parsers of the first 7 facts port one awk program or shell
 //! function of `helper/seawall-helper` each, rule for rule, so the values stay the same.
-//! The other parsers read facts that the shell helper did not have. [`config`], [`limits`] and
-//! [`pam`] read a file as the program that owns it does.
+//! The other parsers read facts that the shell helper did not have. [`config`], [`limits`],
+//! [`pam`], [`apt_sources`] and `package_versions` of [`dpkg_status`] read a file as the program that
+//! owns it does.
 //!
 //! Every parser is a pure function over text. It runs no program, reads no file and asks no clock,
 //! so `cargo test --workspace` runs it on every host. The Rust helper runs the programs, reads the
@@ -21,6 +22,7 @@ use std::fmt;
 use crate::facts::escape;
 
 pub mod approvers;
+pub mod apt_sources;
 pub mod cgroup;
 pub mod config;
 pub mod dpkg_status;

@@ -25,6 +25,7 @@ use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
 use protocol::batch::{EntryStatus, parse_output};
+use protocol::facts::Fact;
 use protocol::plan_block::PlanBlock;
 use protocol::steps::StepType;
 
@@ -225,6 +226,41 @@ fn a_batch_prints_each_fact_as_a_single_inspect_does() {
         ]
     );
     assert_eq!(got[0].0, EntryStatus::Ok);
+}
+
+/// Each fact on the packages, alone and in a batch, on the files of this machine. On a machine with
+/// dpkg the packages are those of `dpkg-query`.
+#[test]
+fn the_package_facts_of_this_machine() {
+    write_cases_run();
+    let out = batch_with(b"package_versions\napt_sources\n");
+    assert_eq!(out.status.code(), Some(0));
+    let facts = [Fact::PackageVersions, Fact::AptSources];
+    let got = entries(&out.stdout);
+    assert_eq!(got, facts.map(|fact| single(&[fact.name()])));
+    for (fact, (status, bytes)) in facts.iter().zip(&got) {
+        assert!(bytes.len() < fact.max_output(), "{fact:?}");
+        assert_eq!(*status == EntryStatus::Ok, {
+            let text = String::from_utf8(bytes.clone()).unwrap();
+            fact.can_print(&text)
+        });
+        let out = run(&["inspect", fact.name(), "extra"].map(str::to_string));
+        assert_eq!(out.status.code(), Some(64), "{fact:?}");
+    }
+    let format = "-f=${Package} ${Architecture} ${Version} ${source:Package} ${source:Version} \
+                  ${db:Status-Status}\n";
+    let Ok(out) = Command::new("dpkg-query").args(["-W", format]).output() else {
+        return;
+    };
+    assert!(out.status.success());
+    let mut want: Vec<&str> = std::str::from_utf8(&out.stdout)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.ends_with(" not-installed") && !l.ends_with(" config-files"))
+        .collect();
+    want.sort_by_key(|line| line.split(' ').take(2).collect::<Vec<_>>());
+    let value = String::from_utf8(got[0].1.clone()).unwrap();
+    assert_eq!(value.lines().collect::<Vec<_>>(), want);
 }
 
 /// `/bin` is a link to `/usr/bin` on both distributions. The helper prints the link and not the

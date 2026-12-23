@@ -1,0 +1,9 @@
+# One line per source, with every form that apt takes.
+deb [arch=amd64 x-note="a #1 note" signed-by=/etc/apt/keyrings/example.gpg] http://deb.debian.org/options trixie main # a comment
+deb	[ arch=amd64,arm64 trusted=no ]	http://deb.debian.org/tabs	trixie  main	contrib
+  deb-src "http://deb.debian.org/a path" trixie main
+deb cdrom:[Debian GNU/Linux 12 _Bookworm_]/ bookworm main
+deb http://deb.debian.org/flat ./
+deb http://deb.debian.org/$(ARCH) $(ARCH)/
+deb http://deb.debian.org/comma trixie a%2Cb main
+#deb http://deb.debian.org/off trixie main

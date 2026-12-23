@@ -4065,13 +4065,15 @@ fn comparisons_fit_the_value_forms() {
         Fact::ShellSettings,
         Fact::SudoDefaults,
         Fact::SudoRules,
+        Fact::PackageVersions,
+        Fact::AptSources,
     ]
     .map(|f| (f, f.value_form()));
     assert_eq!(forms.len(), Fact::ALL.len());
-    // The facts that each comparison fits, of today's 27. A single word such as `enabled` is
+    // The facts that each comparison fits, of today's 29. A single word such as `enabled` is
     // also a plan id, a value of an SSH option, a keyword and a value of a configuration file,
     // values that `pending`, `sshd_option`, `sshd_match_keywords` and `config_value` can print.
-    let cases: [(&str, &[Fact]); 170] = [
+    let cases: [(&str, &[Fact]); 176] = [
         (
             "{ equals = \"enabled\" }",
             &[
@@ -4096,6 +4098,7 @@ fn comparisons_fit_the_value_forms() {
                 Fact::Shells,
                 Fact::SudoDefaults,
                 Fact::SudoRules,
+                Fact::AptSources,
             ],
         ),
         (
@@ -4195,6 +4198,7 @@ fn comparisons_fit_the_value_forms() {
                 Fact::Shells,
                 Fact::SudoDefaults,
                 Fact::SudoRules,
+                Fact::AptSources,
             ],
         ),
         ("{ has_line = \"plan 1\" }", &[Fact::SshdOption]),
@@ -4213,6 +4217,7 @@ fn comparisons_fit_the_value_forms() {
                 Fact::Groups,
                 Fact::RootPath,
                 Fact::SudoDefaults,
+                Fact::PackageVersions,
             ],
         ),
         (
@@ -4223,17 +4228,23 @@ fn comparisons_fit_the_value_forms() {
                 Fact::Groups,
                 Fact::RootPath,
                 Fact::SudoDefaults,
+                Fact::PackageVersions,
             ],
         ),
         // The control, the module and the arguments of a PAM rule can be any word, and a value of
         // a configuration file any line.
         (
             "{ any_line = { 2 = { equals = \"banner\" } } }",
-            &[Fact::PamStack, Fact::SudoDefaults, Fact::SudoRules],
+            &[
+                Fact::PamStack,
+                Fact::SudoDefaults,
+                Fact::SudoRules,
+                Fact::PackageVersions,
+            ],
         ),
         (
             "{ any_line = { 1 = { equals = \"banner\" }, 2 = { equals = \"port\" } } }",
-            &[Fact::SudoDefaults],
+            &[Fact::SudoDefaults, Fact::PackageVersions],
         ),
         ("{ any_line = { 1 = { int_above = 1 } } }", &[]),
         (
@@ -4253,6 +4264,7 @@ fn comparisons_fit_the_value_forms() {
                 Fact::Shells,
                 Fact::SudoDefaults,
                 Fact::SudoRules,
+                Fact::AptSources,
             ],
         ),
         (
@@ -4262,6 +4274,7 @@ fn comparisons_fit_the_value_forms() {
                 Fact::Groups,
                 Fact::RootPath,
                 Fact::SudoDefaults,
+                Fact::PackageVersions,
             ],
         ),
         (
@@ -4271,6 +4284,7 @@ fn comparisons_fit_the_value_forms() {
                 Fact::Groups,
                 Fact::RootPath,
                 Fact::SudoDefaults,
+                Fact::PackageVersions,
             ],
         ),
         // Each field number must exist, and each field must be able to have the word.
@@ -4283,6 +4297,7 @@ fn comparisons_fit_the_value_forms() {
                 Fact::Groups,
                 Fact::RootPath,
                 Fact::SudoDefaults,
+                Fact::PackageVersions,
             ],
         ),
         (
@@ -4294,6 +4309,7 @@ fn comparisons_fit_the_value_forms() {
                 Fact::Groups,
                 Fact::RootPath,
                 Fact::SudoDefaults,
+                Fact::PackageVersions,
             ],
         ),
         (
@@ -4303,6 +4319,7 @@ fn comparisons_fit_the_value_forms() {
                 Fact::PamStack,
                 Fact::SudoDefaults,
                 Fact::SudoRules,
+                Fact::PackageVersions,
             ],
         ),
         (
@@ -4312,15 +4329,21 @@ fn comparisons_fit_the_value_forms() {
                 Fact::Accounts,
                 Fact::Groups,
                 Fact::RootPath,
+                Fact::PackageVersions,
             ],
         ),
         (
             "{ any_line = { 2 = { equals = \"gone\" } } }",
-            &[Fact::PamStack, Fact::SudoDefaults, Fact::SudoRules],
+            &[
+                Fact::PamStack,
+                Fact::SudoDefaults,
+                Fact::SudoRules,
+                Fact::PackageVersions,
+            ],
         ),
         (
             "{ any_line = { 3 = { equals = \"non-local\" }, 5 = { equals = \"no\" } } }",
-            &[Fact::ListeningPorts],
+            &[Fact::ListeningPorts, Fact::PackageVersions],
         ),
         (
             "{ any_line = { 4 = { not_in = [\"ssh.service\", \"-\"] } } }",
@@ -4333,6 +4356,8 @@ fn comparisons_fit_the_value_forms() {
                 Fact::RootPath,
                 Fact::FileMeta,
                 Fact::GlobMeta,
+                Fact::PackageVersions,
+                Fact::AptSources,
             ],
         ),
         // Field 4 of active_units is a sub-state, which can be any lower-case word.
@@ -4347,6 +4372,8 @@ fn comparisons_fit_the_value_forms() {
                 Fact::RootPath,
                 Fact::FileMeta,
                 Fact::GlobMeta,
+                Fact::PackageVersions,
+                Fact::AptSources,
             ],
         ),
         (
@@ -4361,11 +4388,13 @@ fn comparisons_fit_the_value_forms() {
                 Fact::RootPath,
                 Fact::FileMeta,
                 Fact::GlobMeta,
+                Fact::PackageVersions,
+                Fact::AptSources,
             ],
         ),
         (
             "{ any_line = { 5 = { equals = \"maybe\" } } }",
-            &[Fact::RootPath, Fact::GlobMeta],
+            &[Fact::RootPath, Fact::GlobMeta, Fact::PackageVersions],
         ),
         ("{ any_line = { 6 = { equals = \"no\" } } }", &[]),
         (
@@ -4432,7 +4461,7 @@ fn comparisons_fit_the_value_forms() {
         ),
         (
             "{ any_line = { 1 = { equals = \"auth\" }, 3 = { equals = \"pam_unix.so\" } } }",
-            &[Fact::PamStack, Fact::Groups],
+            &[Fact::PamStack, Fact::Groups, Fact::PackageVersions],
         ),
         (
             "{ any_line = { 1 = { equals = \"AUTH\" } } }",
@@ -4512,7 +4541,7 @@ fn comparisons_fit_the_value_forms() {
         ("{ any_line = { 3 = { word_present = \"a\" } } }", &[]),
         (
             "{ any_line = { 5 = { equals = \"pam_unix.so\" } } }",
-            &[Fact::RootPath, Fact::GlobMeta],
+            &[Fact::RootPath, Fact::GlobMeta, Fact::PackageVersions],
         ),
         (
             "{ lacks_line = \"/bin/bash\" }",
@@ -4548,7 +4577,7 @@ fn comparisons_fit_the_value_forms() {
         ("{ any_line = { 16 = { equals = \"no\" } } }", &[]),
         (
             "{ any_line = { 5 = { equals = \"unlocked\" } } }",
-            &[Fact::RootPath, Fact::GlobMeta],
+            &[Fact::RootPath, Fact::GlobMeta, Fact::PackageVersions],
         ),
         (
             "{ any_line = { 13 = { mode_exceeds = \"0750\" } } }",
@@ -4578,6 +4607,7 @@ fn comparisons_fit_the_value_forms() {
                 Fact::SudoDefaults,
                 Fact::SudoRules,
                 Fact::GlobMeta,
+                Fact::PackageVersions,
             ],
         ),
         ("{ any_line = { 1 = { mode_exceeds = \"0600\" } } }", &[]),
@@ -4590,6 +4620,7 @@ fn comparisons_fit_the_value_forms() {
                 Fact::ShellSettings,
                 Fact::SudoDefaults,
                 Fact::SudoRules,
+                Fact::PackageVersions,
             ],
         ),
         (
@@ -4599,6 +4630,7 @@ fn comparisons_fit_the_value_forms() {
                 Fact::SudoDefaults,
                 Fact::SudoRules,
                 Fact::FileMeta,
+                Fact::PackageVersions,
             ],
         ),
         // Only the lines of accounts and groups can repeat a field.
@@ -4656,11 +4688,18 @@ fn comparisons_fit_the_value_forms() {
                 Fact::SudoDefaults,
                 Fact::SudoRules,
                 Fact::FileMeta,
+                Fact::PackageVersions,
+                Fact::AptSources,
             ],
         ),
         (
             "{ any_line = { 5 = { equals = \"ALL\" } } }",
-            &[Fact::RootPath, Fact::SudoRules, Fact::GlobMeta],
+            &[
+                Fact::RootPath,
+                Fact::SudoRules,
+                Fact::GlobMeta,
+                Fact::PackageVersions,
+            ],
         ),
         // The timeout of a sudo time stamp can be negative, and no other field 2 is below 0.
         (
@@ -4737,6 +4776,7 @@ fn comparisons_fit_the_value_forms() {
                 Fact::PamStack,
                 Fact::SudoDefaults,
                 Fact::SudoRules,
+                Fact::PackageVersions,
             ],
         ),
         (
@@ -4746,15 +4786,21 @@ fn comparisons_fit_the_value_forms() {
                 Fact::PamStack,
                 Fact::SudoDefaults,
                 Fact::SudoRules,
+                Fact::PackageVersions,
             ],
         ),
         (
             "{ any_line = { 1 = { in = [\"enabled\", \"static\"] }, 2 = { equals = \"active\" } } }",
-            &[Fact::Unit, Fact::SudoDefaults],
+            &[Fact::Unit, Fact::SudoDefaults, Fact::PackageVersions],
         ),
         (
             "{ any_line = { 2 = { equals = \"actve\" } } }",
-            &[Fact::PamStack, Fact::SudoDefaults, Fact::SudoRules],
+            &[
+                Fact::PamStack,
+                Fact::SudoDefaults,
+                Fact::SudoRules,
+                Fact::PackageVersions,
+            ],
         ),
         // Each word is also a keyword.
         (
@@ -4765,6 +4811,7 @@ fn comparisons_fit_the_value_forms() {
                 Fact::Groups,
                 Fact::RootPath,
                 Fact::SudoDefaults,
+                Fact::PackageVersions,
             ],
         ),
         (
@@ -4776,6 +4823,8 @@ fn comparisons_fit_the_value_forms() {
                 Fact::Groups,
                 Fact::SudoRules,
                 Fact::FileMeta,
+                Fact::PackageVersions,
+                Fact::AptSources,
             ],
         ),
         (
@@ -4787,6 +4836,8 @@ fn comparisons_fit_the_value_forms() {
                 Fact::Groups,
                 Fact::SudoRules,
                 Fact::FileMeta,
+                Fact::PackageVersions,
+                Fact::AptSources,
             ],
         ),
         (
@@ -4798,6 +4849,8 @@ fn comparisons_fit_the_value_forms() {
                 Fact::Groups,
                 Fact::SudoRules,
                 Fact::FileMeta,
+                Fact::PackageVersions,
+                Fact::AptSources,
             ],
         ),
         // The fact lists no inactive service.
@@ -4808,6 +4861,8 @@ fn comparisons_fit_the_value_forms() {
                 Fact::Groups,
                 Fact::SudoRules,
                 Fact::FileMeta,
+                Fact::PackageVersions,
+                Fact::AptSources,
             ],
         ),
         (
@@ -4845,6 +4900,28 @@ fn comparisons_fit_the_value_forms() {
         (
             "{ any_line = { 6 = { int_above = 0 } } }",
             &[Fact::Accounts],
+        ),
+        // The state of a package, and the type and the URI of a package source.
+        (
+            "{ any_line = { 6 = { not_equals = \"installed\" } } }",
+            &[Fact::PackageVersions],
+        ),
+        ("{ any_line = { 6 = { equals = \"config-files\" } } }", &[]),
+        (
+            "{ any_line = { 1 = { equals = \"deb\" }, 2 = { equals = \"http://***@h.example/***\" } } }",
+            &[Fact::SudoDefaults, Fact::PackageVersions, Fact::AptSources],
+        ),
+        (
+            "{ any_line = { 1 = { equals = \"deb\" }, 2 = { equals = \"http://u:p@h.example/d\" } } }",
+            &[Fact::SudoDefaults, Fact::PackageVersions],
+        ),
+        (
+            "{ has_line = \"bash arm64 5.2.15-2+b10 bash 5.2.15-2 installed\" }",
+            &[Fact::SshdOption, Fact::PackageVersions],
+        ),
+        (
+            "{ lacks_line = \"deb http://h.example/*** trixie main,contrib\" }",
+            &[Fact::SshdOption, Fact::AptSources],
         ),
         // One field that does not fit refuses the table.
         (
@@ -4969,6 +5046,69 @@ fn field_comparisons_read_the_sudo_facts() {
     assert_eq!(
         c.evaluate("sudo_defaults", &settings("set"), TODAY),
         Err(Unexpected::Value)
+    );
+}
+
+/// Two package sources of one type are two items with their own keys, so an exception for one does
+/// not cover the other. So are two architectures of one package.
+#[test]
+fn an_item_of_apt_sources_and_package_versions_has_its_own_key() {
+    let read = |fact: &str, table: &str, unset: &str| {
+        let any_line = format!("finding_when = {{ any_line = {table} }}");
+        format!("{{ fact = \"{fact}\", {any_line}{unset} }}")
+    };
+    let sources = read(
+        "apt_sources",
+        "{ 1 = { equals = \"deb\" } }",
+        ", unset_is = \"clean\"",
+    );
+    let packages = read(
+        "package_versions",
+        "{ 6 = { not_equals = \"installed\" } }",
+        "",
+    );
+    let first = "deb http://a.example/*** trixie main";
+    let second = "deb http://b.example/*** ./ -";
+    let keys = |read: &str, fact: Fact, value: &str| {
+        let library = Library::parse_area("ssh", &ssh_check("a-check", "", &[read])).unwrap();
+        let check = library.check("a-check").unwrap();
+        let evaluation = evaluate(
+            check,
+            Some("debian 13"),
+            &[(key(fact, &[]), complete(value))],
+            &[],
+        );
+        let keys: Vec<String> = evaluation.items.iter().map(|i| i.key.clone()).collect();
+        for key in &keys {
+            assert!(check.can_have_item(Some(key)), "{key}");
+        }
+        for other in [
+            "deb",
+            "none",
+            "",
+            ":amd64",
+            "libc6:",
+            "libc6",
+            "libc6:a b",
+            "Libc6:amd64",
+            &format!("{first}\n{second}"),
+        ] {
+            assert!(!check.can_have_item(Some(other)), "{other:?}");
+        }
+        keys
+    };
+    let value = format!("{first}\n{second}\ndeb-src http://a.example/*** trixie main");
+    assert_eq!(keys(&sources, Fact::AptSources, &value), [first, second]);
+    assert_eq!(keys(&sources, Fact::AptSources, "none"), [""; 0]);
+    // Two sources that print the same line are one item.
+    let value = format!("{first}\n{second}\n{first}");
+    assert_eq!(keys(&sources, Fact::AptSources, &value), [first, second]);
+    let value = "aa amd64 1 aa 1 installed\nbb - - bb - half-installed\n\
+                 libc6 amd64 2.41-12 glibc 2.41-12 unpacked\n\
+                 libc6 arm64 2.41-12 glibc 2.41-12 half-configured";
+    assert_eq!(
+        keys(&packages, Fact::PackageVersions, value),
+        ["bb:-", "libc6:amd64", "libc6:arm64"]
     );
 }
 
