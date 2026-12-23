@@ -555,6 +555,7 @@ With `--json`, the output is the response with `target` added.
 
 A finding whose fix the helper does not perform yet gets no plan either.
 Today these are the 25 checks with the step type `sshd_set` in [checks-library/ssh.toml](../checks-library/ssh.toml) and the 25 checks with `service_disable` in [checks-library/services.toml](../checks-library/services.toml).
+In [checks-library/pam.toml](../checks-library/pam.toml), they are the checks with the step type `config_set`.
 In [checks-library/firewall.toml](../checks-library/firewall.toml), they are `firewall-default-drop` and `firewall-loopback-only-local`.
 In [checks-library/accounts.toml](../checks-library/accounts.toml), they are the eight reversible checks other than `default-account-unlocked`, such as `accounts-empty-password`.
 In [checks-library/files.toml](../checks-library/files.toml), they are all checks except `files-hosts-equiv`, which is human-only.
@@ -1058,8 +1059,8 @@ The checks are the `[[check]]` entries of the area files of `checks-library/`, b
 Each target runs the checks of its profile, in id order.
 The profile is the target's `profile` key in the scope file, by default `baseline`, or the request's `profile` string for every target.
 The library has the profiles `baseline` and `strict`.
-`strict` has all 141 checks, and `baseline` has 111 of them.
-[checks-library/README.md](../checks-library/README.md) names the other 30.
+`strict` has all 162 checks, and `baseline` has 121 of them.
+[checks-library/README.md](../checks-library/README.md) names the other 41.
 
 These refusals come before the run starts, in this order, each with the refusal form and a `fingerprint`:
 
@@ -1160,6 +1161,7 @@ Two services on one port give two items with the same key.
 The `fields` are all fields of the line.
 For `pam_stack`, one item has the service as its key and each matching rule as a field.
 With `no_line`, no line matched, so the key is that of the read.
+For a `faillock` or `pwquality` setting that comes from the line of its PAM module, the field is the argument, such as `deny=100`.
 With `has_line`, the key is the whole line, and `fields` is `[]`.
 Any other state has `"items":[]`.
 
@@ -1369,6 +1371,7 @@ The gateway answers:
 
 A reversible check whose step type the helper does not perform yet takes the same path.
 Today these are the 25 checks with the step type `sshd_set`, the 25 with `service_disable` and the two with `firewall_default_drop`: `firewall-default-drop` and `firewall-loopback-only-local`.
+The checks of the login stack with the step type `config_set` are among them too.
 The accounts area has eight more.
 Six have `config_set`, `accounts-empty-password` has `account_lock_empty`, and `accounts-system-no-shell` has `account_nologin`.
 The files area adds each check with `file_restrict` or `glob_restrict`.

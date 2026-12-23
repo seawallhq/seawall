@@ -11,7 +11,9 @@
 //! value and the `items` of the finding. A value of the wrong form gives no items, and each of its
 //! bytes takes at most 6 bytes in JSON. The text of a failed read is cut to
 //! `gateway::read::MAX_DETAIL`. So 8 reads of facts of 256 KiB stay below [`MAX_LINE_BYTES`] for
-//! any helper, also a hostile one. A fact of 4 MiB, which is not built yet, could pass it when
+//! any helper, also a hostile one. A read with `module_line` adds the read of its PAM stack, and the
+//! loader takes at most 12 reads. The largest such line has 4 reads of 64 KiB and 8 of 256 KiB, at
+//! most 18 MiB. A fact of 4 MiB, which is not built yet, could pass it when
 //! every byte of its value is escaped. The command line then refuses the response and ends.
 
 use protocol::facts::Fact;

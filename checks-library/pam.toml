@@ -1,0 +1,227 @@
+# The pam area. The format is in "Check format" of docs/designs/check_library.md, and the rows
+# are in "`pam`" of docs/designs/check_library_catalogue.md. The step config_set is not performed
+# yet, so the advice of its checks says what a person writes. A setting of a module has no effect
+# without the module, so each check of faillock.conf requires pam-faillock-present and each check
+# of pwquality.conf requires pam-pwquality-present. The advice names the main pwquality.conf,
+# because libpwquality reads it after its drop-ins. An argument on the line of a module beats the
+# file, so a read with module_line compares it too. The helper does not print the arguments
+# dictcheck, enforcing, maxrepeat and maxsequence, so the advice of their checks says that the check
+# does not see them. The values that the range plants are in
+# range/plants.toml.
+
+[defaults]
+area = "pam"
+class = "reversible"
+distributions = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"]
+profiles = ["baseline", "strict"]
+exposure = "hardening"
+
+[[check]]
+id = "pam-faildelay"
+title = "A failed login waits 4 seconds before the next try"
+class = "human-only"
+profiles = ["strict"]
+read = [{ fact = "pam_stack", argument = "login", finding_when = { no_line = { 3 = { base_name = "pam_faildelay.so" }, 4 = { word_int_above = { delay = 3999999 } } } }, unset_is = "finding" }]
+advice = "A failed login at the console waits less than 4 seconds before the next try, so passwords can be guessed faster. To fix it, set delay=4000000 on the pam_faildelay.so line of /etc/pam.d/login, or add the line auth optional pam_faildelay.so delay=4000000 at its top. The number is in microseconds. Without delay=, the module takes FAIL_DELAY of /etc/login.defs, which this check does not read. Keep a root session open and test a console login before you close it, because an error in this file stops console logins. A person who mistypes a password then waits longer."
+
+[[check]]
+id = "pam-faillock-audit"
+title = "Locked-account events reach the audit log"
+profiles = ["strict"]
+exposure = "detection"
+read = [{ fact = "config_value", argument = "faillock audit", module_line = "common-auth", finding_when = { equals = "unset" }, unset_is = "finding" }]
+requires = ["pam-faillock-present"]
+fix = { step = "config_set", setting = "faillock audit" }
+advice = "pam_faillock does not log the name of an unknown user whose login fails, so a search for guessed names misses it. To fix it, write audit on a line of its own in /etc/security/faillock.conf. The word on each pam_faillock.so line of /etc/pam.d/common-auth does the same. The next login uses it. A password that a person types as the user name can then be read in the system log."
+
+[[check]]
+id = "pam-faillock-deny"
+title = "An account locks after 5 failed logins at most"
+exposure = "initial-access"
+read = [
+  { fact = "config_value", argument = "faillock deny", module_line = "common-auth", finding_when = { int_above = 5 }, unset_is = "clean" },
+  { fact = "config_value", argument = "faillock deny", module_line = "common-auth", finding_when = { equals = "0" }, unset_is = "clean" },
+]
+requires = ["pam-faillock-present"]
+fix = { step = "config_set", setting = "faillock deny-5" }
+advice = "An account locks only after more than 5 failed logins, or never, which is what 0 means. To fix it, write deny = 5 in /etc/security/faillock.conf. Without a number, the limit is 3. A deny= on a pam_faillock.so line of /etc/pam.d/common-auth beats the file, so remove it there. The next login uses the new number. A person who mistypes 5 times is then locked out for a time, and an attacker can lock an account by failing its logins on purpose. The command faillock --user <name> --reset opens the account again."
+
+[[check]]
+id = "pam-faillock-interval"
+title = "Failed logins count over a window of 15 minutes"
+profiles = ["strict"]
+read = [{ fact = "config_value", argument = "faillock fail_interval", module_line = "common-auth", finding_when = { int_below = 900 }, unset_is = "clean" }]
+requires = ["pam-faillock-present"]
+fix = { step = "config_set", setting = "faillock fail_interval-900" }
+advice = "Failed logins count together for less than 15 minutes, so an attacker who guesses slowly never reaches the limit. To fix it, write fail_interval = 900 in /etc/security/faillock.conf. A fail_interval= on a pam_faillock.so line of /etc/pam.d/common-auth beats the file, so remove it there. The next login uses it. A person or program that fails now and then is locked out sooner."
+
+[[check]]
+id = "pam-faillock-present"
+title = "Repeated failed logins lock the account"
+class = "human-only"
+exposure = "initial-access"
+read = [
+  { fact = "pam_stack", argument = "common-auth", finding_when = { no_line = { 3 = { base_name = "pam_faillock.so" }, 4 = { word_present = "authfail" } } }, unset_is = "finding" },
+  { fact = "pam_stack", argument = "common-auth", finding_when = { no_line = { 3 = { base_name = "pam_faillock.so" }, 4 = { word_missing = "authfail" } } }, unset_is = "finding" },
+]
+advice = "Nothing locks an account after failed logins, so an attacker can guess its password without end. To fix it, add the pam_faillock.so lines to /etc/pam.d/common-auth: preauth before pam_unix.so, authfail after it, which counts the failures, and authsucc at the end, as pam_faillock(8) shows. Raise success=1 of the pam_unix.so line to success=2, so that a good login skips authfail. An error in this file stops every password login and sudo, so keep a root session open and test a new login before you close it. An attacker can then lock an account by failing its logins on purpose."
+
+[[check]]
+id = "pam-faillock-root"
+title = "Failed logins count for root too"
+profiles = ["strict"]
+read = [{ fact = "config_value", argument = "faillock even_deny_root", module_line = "common-auth", finding_when = { equals = "unset" }, unset_is = "finding" }]
+requires = ["pam-faillock-present"]
+fix = { step = "config_set", setting = "faillock even_deny_root" }
+advice = "Failed logins never lock root, so an attacker can guess its password without end. To fix it, write even_deny_root on a line of its own in /etc/security/faillock.conf. The word on each pam_faillock.so line of /etc/pam.d/common-auth does the same. The next login uses it. An attacker who fails the logins of root then locks root out too, also at the console, so make sure that another account can use sudo."
+
+[[check]]
+id = "pam-faillock-unlock-time"
+title = "A locked account unlocks after 15 minutes or more"
+read = [
+  { fact = "config_value", argument = "faillock unlock_time", module_line = "common-auth", finding_when = { int_below = 900 }, unset_is = "finding" },
+  { fact = "config_value", argument = "faillock unlock_time", module_line = "common-auth", finding_when = { not_equals = "0" }, unset_is = "finding" },
+]
+combine = "all"
+requires = ["pam-faillock-present"]
+fix = { step = "config_set", setting = "faillock unlock_time-900" }
+advice = "A locked account opens again in less than 15 minutes, so an attacker can soon go on guessing. Without a setting, the time is 10 minutes. To fix it, write unlock_time = 900 in /etc/security/faillock.conf. An unlock_time= on a pam_faillock.so line of /etc/pam.d/common-auth beats the file, so remove it there. The check does not see unlock_time=never on that line. The next login uses it. An administrator who mistypes too often then waits 15 minutes, also during an outage, unless another administrator runs faillock --user <name> --reset."
+
+[[check]]
+id = "pam-lastlog"
+title = "Logins show the last login time"
+class = "human-only"
+profiles = ["strict"]
+exposure = "detection"
+read = [
+  { fact = "pam_stack", argument = "login", finding_when = { no_line = { 3 = { base_name = "pam_lastlog2.so" } } }, unset_is = "finding" },
+  { fact = "pam_stack", argument = "login", finding_when = { no_line = { 3 = { base_name = "pam_lastlog.so" }, 4 = { word_present = "showfailed" } } }, unset_is = "finding" },
+]
+combine = "all"
+advice = "A console login does not show the last login and the failed ones, so a person cannot notice that someone else used the account. On Debian 13, install libpam-lastlog2, which adds pam_lastlog2.so to the sessions. On the other releases, add showfailed to the pam_lastlog.so line of /etc/pam.d/login. The line shows nothing when the file pam_lastlog.so is not installed, and the packages of Ubuntu 24.04 do not have it. Keep a root session open and test a new login, because an error in this file stops console logins."
+
+[[check]]
+id = "pam-nullok-off"
+title = "PAM refuses empty passwords"
+class = "human-only"
+exposure = "initial-access"
+read = [{ fact = "pam_stack", argument = "common-auth", finding_when = { any_line = { 3 = { base_name = "pam_unix.so" }, 4 = { word_present = "nullok" } } }, unset_is = "clean" }]
+advice = "PAM accepts an empty password, so anyone can sign in to an account that has none. To fix it, remove nullok from the pam_unix.so line of /etc/pam.d/common-auth. pam-auth-update then leaves its files alone, so a package can no longer add its module there by itself. An error in this file stops every password login and sudo, so keep a root session open and test a new login before you close it. An account with an empty password can no longer sign in with it."
+
+[[check]]
+id = "pam-pwhistory-present"
+title = "Users cannot reuse their last 24 passwords"
+class = "human-only"
+profiles = ["strict"]
+read = [{ fact = "pam_stack", argument = "common-password", finding_when = { no_line = { 3 = { base_name = "pam_pwhistory.so" }, 4 = [{ word_int_above = { remember = 23 } }, { word_present = "enforce_for_root" }, { word_present = "use_authtok" }] } }, unset_is = "finding" }]
+advice = "A user can set an old password again, so a password that leaked can come back. To fix it, add the line password requisite pam_pwhistory.so remember=24 enforce_for_root use_authtok to /etc/pam.d/common-password, after the pam_pwquality.so line and before the pam_unix.so line. It needs a line before it that asks for the password, such as pam_pwquality.so, or no password can be changed. Keep a root session open and test a password change before you close it. A script that sets one of the last 24 passwords again then fails."
+
+[[check]]
+id = "pam-pwquality-classes"
+title = "New passwords mix character classes"
+profiles = ["strict"]
+read = [
+  { fact = "config_value", argument = "pwquality minclass", module_line = "common-password", finding_when = { int_below = 4 }, unset_is = "finding" },
+  { fact = "config_value", argument = "pwquality dcredit", module_line = "common-password", finding_when = { int_above = -1 }, unset_is = "finding" },
+  { fact = "config_value", argument = "pwquality ucredit", module_line = "common-password", finding_when = { int_above = -1 }, unset_is = "finding" },
+  { fact = "config_value", argument = "pwquality lcredit", module_line = "common-password", finding_when = { int_above = -1 }, unset_is = "finding" },
+  { fact = "config_value", argument = "pwquality ocredit", module_line = "common-password", finding_when = { int_above = -1 }, unset_is = "finding" },
+]
+combine = "first-and-any"
+requires = ["pam-pwquality-present"]
+fix = { step = "config_set", setting = "pwquality minclass-4" }
+advice = "A new password does not need a digit, an upper-case letter, a lower-case letter and another character. To fix it, write minclass = 4 in /etc/security/pwquality.conf. The settings dcredit, ucredit, lcredit and ocredit, each at -1, do the same. Each of them on the pam_pwquality.so line of /etc/pam.d/common-password beats the file, so remove it there. The next password change uses it. A long passphrase of plain words is then refused too."
+
+[[check]]
+id = "pam-pwquality-dictcheck"
+title = "New passwords are checked against a dictionary"
+read = [{ fact = "config_value", argument = "pwquality dictcheck", finding_when = { equals = "0" }, unset_is = "clean" }]
+requires = ["pam-pwquality-present"]
+fix = { step = "config_set", setting = "pwquality dictcheck-1" }
+advice = "New passwords are not compared with a dictionary, so a user can set one that a guessing program tries first. To fix it, write dictcheck = 1 in /etc/security/pwquality.conf, or remove the line that sets 0. A dictcheck= on the pam_pwquality.so line of /etc/pam.d/common-password beats the file, and this check does not see it. The next password change uses it. A script that sets a password with a dictionary word then fails."
+
+[[check]]
+id = "pam-pwquality-difok"
+title = "A new password differs from the old in 8 characters"
+profiles = ["strict"]
+read = [{ fact = "config_value", argument = "pwquality difok", module_line = "common-password", finding_when = { int_below = 8 }, unset_is = "finding" }]
+requires = ["pam-pwquality-present"]
+fix = { step = "config_set", setting = "pwquality difok-8" }
+advice = "A new password can be almost the same as the old one, so a person who knows the old one can guess it. To fix it, write difok = 8 in /etc/security/pwquality.conf. A difok= on the pam_pwquality.so line of /etc/pam.d/common-password beats the file, so remove it there. The next password change uses it. A user who changes only a few characters can then not renew an expired password."
+
+[[check]]
+id = "pam-pwquality-enforcing"
+title = "The quality check refuses a weak password"
+read = [{ fact = "config_value", argument = "pwquality enforcing", finding_when = { equals = "0" }, unset_is = "clean" }]
+requires = ["pam-pwquality-present"]
+fix = { step = "config_set", setting = "pwquality enforcing-1" }
+advice = "The quality check only warns about a weak password and then accepts it. To fix it, write enforcing = 1 in /etc/security/pwquality.conf, or remove the line that sets 0. An enforcing= on the pam_pwquality.so line of /etc/pam.d/common-password beats the file, and this check does not see it. The next password change uses it. A script that sets a weak password then fails."
+
+[[check]]
+id = "pam-pwquality-maxrepeat"
+title = "New passwords repeat a character 3 times at most"
+profiles = ["strict"]
+read = [
+  { fact = "config_value", argument = "pwquality maxrepeat", finding_when = { int_above = 3 }, unset_is = "clean" },
+  { fact = "config_value", argument = "pwquality maxrepeat", finding_when = { equals = "0" }, unset_is = "finding" },
+]
+requires = ["pam-pwquality-present"]
+fix = { step = "config_set", setting = "pwquality maxrepeat-3" }
+advice = "A new password can hold the same character more than 3 times in a row, which makes it easier to guess. To fix it, write maxrepeat = 3 in /etc/security/pwquality.conf. The value 0 turns the test off. A maxrepeat= on the pam_pwquality.so line of /etc/pam.d/common-password beats the file, and this check does not see it. The next password change uses it. A password generator that allows longer runs then fails at times."
+
+[[check]]
+id = "pam-pwquality-maxsequence"
+title = "New passwords hold a sequence of 3 characters at most"
+profiles = ["strict"]
+read = [
+  { fact = "config_value", argument = "pwquality maxsequence", finding_when = { int_above = 3 }, unset_is = "clean" },
+  { fact = "config_value", argument = "pwquality maxsequence", finding_when = { equals = "0" }, unset_is = "finding" },
+]
+requires = ["pam-pwquality-present"]
+fix = { step = "config_set", setting = "pwquality maxsequence-3" }
+advice = "A new password can hold a sequence of more than 3 characters, such as 1234, which makes it easier to guess. To fix it, write maxsequence = 3 in /etc/security/pwquality.conf. The value 0 turns the test off. A maxsequence= on the pam_pwquality.so line of /etc/pam.d/common-password beats the file, and this check does not see it. The next password change uses it. A script that sets a password with a longer sequence then fails."
+
+[[check]]
+id = "pam-pwquality-minlen"
+title = "New passwords have 14 characters or more"
+read = [{ fact = "config_value", argument = "pwquality minlen", module_line = "common-password", finding_when = { int_below = 14 }, unset_is = "finding" }]
+requires = ["pam-pwquality-present"]
+fix = { step = "config_set", setting = "pwquality minlen-14" }
+advice = "A new password can be shorter than 14 characters, so a stolen hash of it is quicker to crack. To fix it, write minlen = 14 in /etc/security/pwquality.conf. A minlen= on the pam_pwquality.so line of /etc/pam.d/common-password beats the file, so remove it there. The next password change uses it. A program whose passwords have a fixed shorter length can then not set one."
+
+[[check]]
+id = "pam-pwquality-present"
+title = "New passwords pass a quality check"
+class = "human-only"
+exposure = "privilege-escalation"
+read = [{ fact = "pam_stack", argument = "common-password", finding_when = { no_line = { 3 = { base_name = "pam_pwquality.so" } } }, unset_is = "finding" }]
+advice = "Nothing tests the quality of a new password, so a user can set one that is easy to guess. To fix it, install the package libpam-pwquality. It adds pam_pwquality.so to /etc/pam.d/common-password through pam-auth-update, unless a person changed the files that pam-auth-update writes. If a person changed them, add the line yourself: password requisite pam_pwquality.so retry=3 before the pam_unix.so line, and use_authtok to the pam_unix.so line. Keep a root session open and test a password change before you close it. A script that sets a weak password can then fail."
+
+[[check]]
+id = "pam-pwquality-root"
+title = "The quality check applies to root"
+profiles = ["strict"]
+read = [{ fact = "config_value", argument = "pwquality enforce_for_root", module_line = "common-password", finding_when = { equals = "unset" }, unset_is = "finding" }]
+requires = ["pam-pwquality-present"]
+fix = { step = "config_set", setting = "pwquality enforce_for_root" }
+advice = "Root can set a weak password for any account, because the quality check only warns root. To fix it, write enforce_for_root on a line of its own in /etc/security/pwquality.conf. The word on the pam_pwquality.so line of /etc/pam.d/common-password does the same. The next password change uses it. A script that runs as root and sets a simple first password then fails."
+
+[[check]]
+id = "pam-unix-present"
+title = "Password checks go through pam_unix"
+class = "human-only"
+exposure = "initial-access"
+read = [{ fact = "pam_stack", argument = "common-auth", finding_when = { no_line = { 3 = { base_name = "pam_unix.so" } } }, unset_is = "finding" }]
+advice = "The login stack does not check the passwords of the local accounts with pam_unix.so. Another module can replace it on purpose, such as one of a directory service. If nobody did this on purpose, run pam-auth-update --force as root, which writes the files of /etc/pam.d again from the installed profiles and drops changes made by hand. An error in these files stops every password login and sudo, so keep a root session open and test a new login before you close it."
+
+[[check]]
+id = "pam-unix-strong-hash"
+title = "pam_unix stores passwords with yescrypt or SHA-512"
+class = "human-only"
+exposure = "privilege-escalation"
+read = [
+  { fact = "pam_stack", argument = "common-password", finding_when = { any_line = { 3 = { base_name = "pam_unix.so" }, 4 = [{ word_missing = "yescrypt" }, { word_missing = "sha512" }] } }, unset_is = "clean" },
+  { fact = "pam_stack", argument = "common-password", finding_when = { any_line = { 3 = { base_name = "pam_unix.so" }, 4 = { list_has_any = ["bigcrypt", "blowfish", "gost_yescrypt", "md5", "sha256"] } } }, unset_is = "clean" },
+  { fact = "pam_stack", argument = "common-password", finding_when = { any_line = { 3 = { base_name = "pam_unix.so" }, 4 = { word_int_above = { remember = -1 } } } }, unset_is = "clean" },
+]
+advice = "pam_unix.so stores new passwords with a weak or unknown hash, or keeps old passwords itself with remember. To fix it, use yescrypt as the one hash word of the pam_unix.so line in /etc/pam.d/common-password, and remove remember, which pam_pwhistory.so does better. Without a hash word, the module takes ENCRYPT_METHOD of /etc/login.defs, which this check does not read. A password keeps its old hash until it is changed. Keep a root session open and test a password change before you close it. An older system that gets a copy of a yescrypt hash cannot check it."

@@ -3,7 +3,8 @@
 //!
 //! A comparison reads the value that it is given. On its own, that is the whole value of a read.
 //! Inside `any_line` and `no_line`, it is one field of a line: a line splits into fields on
-//! single spaces, and the table of the comparison names each field by its number, from 1.
+//! single spaces, and the table of the comparison names each field by its number, from 1. A field
+//! takes one comparison, or a list of comparisons that must all match.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -11,6 +12,7 @@ use std::collections::BTreeMap;
 use protocol::debver::{compare_debian_versions, valid_debian_version};
 use protocol::facts::{FieldForm, ValueForm};
 use protocol::parse::sudoers::is_tag;
+use protocol::tables::{PAM_ARGUMENTS, PamArgument};
 
 use crate::format::FormatError;
 use crate::library::FindingItem;
@@ -73,9 +75,9 @@ pub enum Comparison {
     /// `lacks_line`: no line equals the text.
     LacksLine(String),
     /// `any_line`: a line matches every field comparison of the table.
-    AnyLine(BTreeMap<usize, Comparison>),
+    AnyLine(FieldTable),
     /// `no_line`: no line matches every field comparison of the table.
-    NoLine(BTreeMap<usize, Comparison>),
+    NoLine(FieldTable),
     /// `not_empty`: the value has a line other than `none`.
     NotEmpty,
     /// `duplicate_field`: two lines share the value of this field.
@@ -86,10 +88,20 @@ pub enum Comparison {
     /// `support_ended`: the free security support of the release has ended, by the table
     /// `supported_releases` and the day of the evaluation.
     SupportEnded,
+    /// `word_int_above`: in the value split on blanks and commas, the last word `<name>=<number>` of
+    /// this name has a number above the bound. A value without the word is not a finding.
+    WordIntAbove(String, i64),
+    /// `base_name`: the part of the value after its last `/` is the text. A PAM rule can name its
+    /// module by path.
+    BaseName(String),
 }
 
+/// The comparisons of `any_line` and `no_line` by field number, from 1. Each field has one or more,
+/// and a line matches when all of them match.
+pub type FieldTable = BTreeMap<usize, Vec<Comparison>>;
+
 /// The names of the comparisons, in the order of the table of "Check format".
-pub const COMPARISONS: [&str; 20] = [
+pub const COMPARISONS: [&str; 22] = [
     "equals",
     "not_equals",
     "in",
@@ -110,6 +122,8 @@ pub const COMPARISONS: [&str; 20] = [
     "duplicate_field",
     "version_below",
     "support_ended",
+    "word_int_above",
+    "base_name",
 ];
 
 fn refused(message: String) -> FormatError {
@@ -170,8 +184,9 @@ fn fields(line: &str) -> Vec<&str> {
 impl Comparison {
     /// Parses the TOML table of one comparison, such as `{ not_equals = "0" }`. It refuses a
     /// value that is not a table of exactly one comparison, an unknown comparison, an argument
-    /// of the wrong type, an empty list, and for `any_line` and `no_line` a field number of 0
-    /// or a nested `any_line`, `no_line`, `duplicate_field` or `support_ended`.
+    /// of the wrong type, an empty list, for `any_line` and `no_line` a field number of 0 or a
+    /// nested `any_line`, `no_line`, `duplicate_field` or `support_ended`, and for
+    /// `word_int_above` a bound below -1.
     pub fn parse(value: &toml::Value) -> Result<Comparison, FormatError> {
         Self::parse_at(value, false)
     }
@@ -230,9 +245,9 @@ impl Comparison {
                 let mut table = BTreeMap::new();
                 for (field, comparison) in by_field {
                     let number = field_number(name, field)?;
-                    let comparison = Self::parse_at(comparison, true)
+                    let comparisons = Self::parse_field(comparison)
                         .map_err(|e| refused(format!("{name}.{field}: {e}")))?;
-                    table.insert(number, comparison);
+                    table.insert(number, comparisons);
                 }
                 if name == "any_line" {
                     Self::AnyLine(table)
@@ -260,8 +275,35 @@ impl Comparison {
                 )
             }
             "version_below" => Self::VersionBelow(text(name, argument)?),
+            "word_int_above" => {
+                let one = argument.as_table().filter(|table| table.len() == 1);
+                let Some((word, bound)) = one.and_then(|table| table.iter().next()) else {
+                    return Err(refused(format!(
+                        "{name} takes a table from one word to its bound"
+                    )));
+                };
+                let bound = integer(name, bound)?;
+                if bound < -1 {
+                    return Err(refused(format!("{name}: the bound {bound} is below -1")));
+                }
+                Self::WordIntAbove(word.clone(), bound)
+            }
+            "base_name" => Self::BaseName(text(name, argument)?),
             _ => return Err(refused(format!("unknown comparison {name:?}"))),
         })
+    }
+
+    /// The comparisons of one field: one table, or a list of one or more tables.
+    fn parse_field(value: &toml::Value) -> Result<Vec<Comparison>, FormatError> {
+        let toml::Value::Array(values) = value else {
+            return Ok(vec![Self::parse_at(value, true)?]);
+        };
+        if values.is_empty() {
+            return Err(refused(
+                "needs a list of one or more comparisons".to_string(),
+            ));
+        }
+        values.iter().map(|v| Self::parse_at(v, true)).collect()
     }
 
     /// Whether a finding on the complete lines of a partial value proves a finding of the whole
@@ -298,6 +340,8 @@ impl Comparison {
             Self::DuplicateField(_) => 17,
             Self::VersionBelow(_) => 18,
             Self::SupportEnded => 19,
+            Self::WordIntAbove(..) => 20,
+            Self::BaseName(_) => 21,
         };
         COMPARISONS[index]
     }
@@ -320,8 +364,9 @@ impl Comparison {
     /// comma.
     /// `support_ended` needs [`ValueForm::Distribution`].
     /// `any_line` and `no_line` need a form whose lines have fields: each field number must exist,
-    /// and each comparison must be able to match its field ([`Self::fits_field`]). `owner_not`
-    /// and `group_not_in` fit no form as a whole. `duplicate_field` needs [`ValueForm::Accounts`] or
+    /// and each comparison must be able to match its field ([`Self::fits_field`]). `owner_not`,
+    /// `group_not_in`, `word_int_above` and `base_name` fit no form as a whole, and `base_name` fits
+    /// only the module of a PAM rule. `duplicate_field` needs [`ValueForm::Accounts`] or
     /// [`ValueForm::Groups`], whose lines can repeat, and a field number that exists.
     pub fn fits(&self, form: ValueForm) -> bool {
         // A text with a line feed can never equal one line.
@@ -360,9 +405,17 @@ impl Comparison {
                         .iter()
                         .all(|w| one_line(w) && !w.contains(',') && w.trim() == w)
             }
-            Self::AnyLine(table) | Self::NoLine(table) => table
-                .iter()
-                .all(|(number, c)| field_form(form, *number).is_some_and(|f| c.fits_field(f))),
+            Self::AnyLine(table) | Self::NoLine(table) => {
+                table.iter().all(|(number, comparisons)| {
+                    let is_module = form == ValueForm::PamStack && *number == PAM_MODULE_FIELD;
+                    field_form(form, *number).is_some_and(|f| {
+                        comparisons.iter().all(|c| match c {
+                            Self::BaseName(name) => is_module && is_base_name(name),
+                            _ => c.fits_field(f),
+                        })
+                    })
+                })
+            }
             Self::ModeExceeds(_) => form == ValueForm::ConfigValue,
             Self::WordMissing(word) | Self::WordPresent(word) => {
                 form == ValueForm::ConfigValue && is_one_word(word)
@@ -371,7 +424,10 @@ impl Comparison {
                 matches!(form, ValueForm::Accounts | ValueForm::Groups)
                     && field_form(form, *number).is_some()
             }
-            Self::OwnerNot(_) | Self::GroupNotIn(_) => false,
+            Self::OwnerNot(_)
+            | Self::GroupNotIn(_)
+            | Self::WordIntAbove(..)
+            | Self::BaseName(_) => false,
         }
     }
 
@@ -382,6 +438,9 @@ impl Comparison {
     /// that it finds. `word_missing` and `word_present` read the arguments of a PAM rule
     /// or the tags of a sudo rule, and there the word must be a tag ([`is_tag`]),
     /// `mode_exceeds` a mode, and `owner_not` and `group_not_in` the name of an owner or a group.
+    /// `word_int_above` reads the arguments of a PAM rule, and its word must be one of
+    /// [`PAM_ARGUMENTS`] that has a number. `list_has_any` reads them too, and each of its words must
+    /// be a flag of that table.
     fn fits_field(&self, form: FieldForm) -> bool {
         match self {
             Self::Equals(v) | Self::NotEquals(v) => form.check(v),
@@ -395,6 +454,16 @@ impl Comparison {
             Self::WordMissing(word) | Self::WordPresent(word) => {
                 (form == FieldForm::PamArguments && is_one_word(word))
                     || (form == FieldForm::SudoTags && is_tag(word))
+            }
+            Self::WordIntAbove(word, _) => {
+                form == FieldForm::PamArguments
+                    && PAM_ARGUMENTS.contains(&(word.as_str(), PamArgument::Number))
+            }
+            Self::ListHasAny(words) => {
+                form == FieldForm::PamArguments
+                    && words
+                        .iter()
+                        .all(|w| PAM_ARGUMENTS.contains(&(w.as_str(), PamArgument::Flag)))
             }
             Self::ModeExceeds(_) => matches!(form, FieldForm::ModeOr(_)),
             Self::OwnerNot(name) => form == FieldForm::NameOrNone && form.check(name),
@@ -551,6 +620,16 @@ impl Comparison {
                     return Err(Unexpected::Value);
                 }
             }
+            Self::WordIntAbove(name, bound) => {
+                // A PAM module keeps the last of a repeated argument.
+                let words = words(&[' ', '\t', ',']);
+                let numbers = words.iter().filter_map(|w| w.split_once('='));
+                match numbers.rev().find(|(n, _)| n == name) {
+                    Some((_, number)) => whole_number(number)? > i128::from(*bound),
+                    None => false,
+                }
+            }
+            Self::BaseName(name) => base_name(value) == name,
             Self::HasLine(_)
             | Self::LacksLine(_)
             | Self::AnyLine(_)
@@ -570,6 +649,19 @@ fn field_form(form: ValueForm, number: usize) -> Option<FieldForm> {
         .copied()
 }
 
+/// The number of the field of a [`ValueForm::PamStack`] line that holds the module.
+pub(crate) const PAM_MODULE_FIELD: usize = 3;
+
+/// The part of a path after its last `/`, or the whole word when it has none.
+pub(crate) fn base_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Whether `base_name` can find the name: one word with no `/`.
+fn is_base_name(name: &str) -> bool {
+    is_one_word(name) && !name.contains('/')
+}
+
 /// Whether `word_missing` and `word_present` can find the word: they split a value on blanks and
 /// commas.
 fn is_one_word(word: &str) -> bool {
@@ -578,7 +670,7 @@ fn is_one_word(word: &str) -> bool {
 
 /// A whole number, with an optional leading `-`. `unlimited` is above every bound, so a limit that
 /// is not set to a number is too high and never too low. A limit can be over the largest `i64`.
-fn whole_number(value: &str) -> Result<i128, Unexpected> {
+pub(crate) fn whole_number(value: &str) -> Result<i128, Unexpected> {
     if value == "unlimited" {
         return Ok(i128::MAX);
     }
@@ -594,16 +686,18 @@ fn whole_number(value: &str) -> Result<i128, Unexpected> {
 /// another one cannot read its field, such as a number comparison on the word of another line.
 /// With no false comparison, a field that cannot be read is an error. Every field is compared,
 /// so the result does not depend on the order of the table.
-fn line_matches(table: &BTreeMap<usize, Comparison>, line: &str) -> Result<bool, Unexpected> {
+fn line_matches(table: &FieldTable, line: &str) -> Result<bool, Unexpected> {
     let fields = fields(line);
     let mut matches = Ok(true);
     let mut settled = false;
-    for (number, comparison) in table {
+    for (number, comparisons) in table {
         let field = fields.get(number - 1).ok_or(Unexpected::Value)?;
-        match comparison.finds(field) {
-            Ok(true) => {}
-            Ok(false) => settled = true,
-            Err(unexpected) => matches = Err(unexpected),
+        for comparison in comparisons {
+            match comparison.finds(field) {
+                Ok(true) => {}
+                Ok(false) => settled = true,
+                Err(unexpected) => matches = Err(unexpected),
+            }
         }
     }
     if settled { Ok(false) } else { matches }

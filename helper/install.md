@@ -117,6 +117,8 @@ A wildcard needs a word after the mode, so each mode also has a rule for the mod
 *   A mode of the other account, such as `apply` for `seawall-read`.
 *   `load-tables`, the mode of the firewall boot unit. Only root runs it.
 
+On Ubuntu 22.04, `sudo` also counts each of these refusals as a failed login when the login stack has `pam_faillock.so`. With the rule in place, Seawall sends no such call. Without the rule, each operation of Seawall on the target adds one failed login. When the account reaches the limit, `sudo` refuses with "sudo: 3 incorrect password attempts" and exit 1. Install the rule again to repair this. The lock does not stop the login with the key or a call that the rule allows, because neither needs a password.
+
 We made these attempts with the rule and the `authorized_keys` line of step 5. Each was refused, or reached the helper as literal words:
 
 | Attempt | Result |

@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::tools::{Distribution, Machine};
 
 /// The checks of the library. A full check must give a line for each of them, no more.
-pub const CHECKS: [&str; 141] = [
+pub const CHECKS: [&str; 162] = [
     "accounts-duplicate-name",
     "accounts-duplicate-uid",
     "accounts-empty-password",
@@ -89,6 +89,27 @@ pub const CHECKS: [&str; 141] = [
     "package-rsh-client-absent",
     "package-talk-absent",
     "package-telnet-client-absent",
+    "pam-faildelay",
+    "pam-faillock-audit",
+    "pam-faillock-deny",
+    "pam-faillock-interval",
+    "pam-faillock-present",
+    "pam-faillock-root",
+    "pam-faillock-unlock-time",
+    "pam-lastlog",
+    "pam-nullok-off",
+    "pam-pwhistory-present",
+    "pam-pwquality-classes",
+    "pam-pwquality-dictcheck",
+    "pam-pwquality-difok",
+    "pam-pwquality-enforcing",
+    "pam-pwquality-maxrepeat",
+    "pam-pwquality-maxsequence",
+    "pam-pwquality-minlen",
+    "pam-pwquality-present",
+    "pam-pwquality-root",
+    "pam-unix-present",
+    "pam-unix-strong-hash",
     "service-apport-off",
     "service-autofs-off",
     "service-avahi-off",
@@ -160,9 +181,10 @@ pub const CHECKS: [&str; 141] = [
 
 /// The checks that the range cannot plant (`not_on_range` in `range/plants.toml`). They are
 /// `clean` on a planted machine too.
-pub const NOT_PLANTED: [&str; 5] = [
+pub const NOT_PLANTED: [&str; 6] = [
     "accounts-root-gid0",
     "accounts-root-locked-or-set",
+    "pam-unix-present",
     "service-ssh-active",
     "ssh-pubkey-auth",
     "sudo-installed",
@@ -170,10 +192,12 @@ pub const NOT_PLANTED: [&str; 5] = [
 
 /// The checks that only a variant of `range/plants.toml` plants. They are `clean` on a planted
 /// machine that runs no variant.
-pub const VARIANT_ONLY: [&str; 3] = [
+pub const VARIANT_ONLY: [&str; 5] = [
     "boot-os-supported",
     "firewall-one-manager",
     "firewall-ufw-rate-limit",
+    "pam-faillock-present",
+    "pam-pwquality-present",
 ];
 
 /// The state of a check on a planted machine that runs no variant.
@@ -880,7 +904,7 @@ mod tests {
         assert!(
             full_check(&response(lines), &p, &c)
                 .unwrap_err()
-                .contains("563 lines, not 564")
+                .contains("647 lines, not 648")
         );
         let mut lines = full(&p, &c);
         lines[0]["state"] = json!("clean");

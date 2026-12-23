@@ -30,7 +30,7 @@ Each forward on `127.0.0.1` goes to port 22 of its machine. Each planted machine
 The files:
 
 *   `machines.toml`: the cloud images, the planted package and the machines. Each machine has a distribution and a role, and each planted machine has an address. The header comment lists the keys of a machine. "How a machine is provisioned" describes the optional keys `second_disk` and `boot_kernel`, and "Move a pin" describes the keys of an image. The advisory pins of an image are for `seawall-library advisories-fixture` ([crates/library-tool](../crates/library-tool/README.md)), which writes a fixed set of advisory data. No case of the range test reads that data (not built yet).
-*   `plants.toml`: the plants of "What is planted where" in the check library's format, for each check and distribution, and the variants `dpkg-unreadable`, `ufw-allow-ssh`, `two-managers` and `os-release-old`. `seawall-library plants` ([crates/library-tool](../crates/library-tool/README.md)) writes them as the plant script of a machine, and `provision.sh` runs that script.
+*   `plants.toml`: the plants of "What is planted where" in the check library's format, for each check and distribution, and the variants `dpkg-unreadable`, `ufw-allow-ssh`, `two-managers`, `os-release-old` and `pam-modules-off`. `seawall-library plants` ([crates/library-tool](../crates/library-tool/README.md)) writes them as the plant script of a machine, and `provision.sh` runs that script.
 *   `up.sh` and `down.sh`: start and stop the range, a part of it, or one machine.
 *   The range test `seawall-range-test` is not in this folder. It is the crate [crates/range-test](../crates/range-test/README.md), and "The range test" describes it.
 *   `package-lists.sh`: gets the apt package lists of a release at the dated snapshot, once for all machines of the release. `up.sh` runs it.
@@ -327,12 +327,13 @@ Each machine is one `qemu-kvm` process of the account that runs the range, with 
 
 ## What is planted where
 
-Each planted machine has one weakness for each check of `checks-library/`, except eight checks, which are `clean` there. Only a variant plants three of them. The range cannot plant the other five:
+Each planted machine has one weakness for each check of `checks-library/`, except eleven checks, which are `clean` there. Only a variant plants five of them. The range cannot plant the other six:
 
 *   `ssh-pubkey-auth` and `service-ssh-active`: the tool signs in with a key through `ssh.service`, so a machine without either refuses every read.
 *   `accounts-root-locked-or-set`: an empty root password opens the machine to the whole range network.
 *   `accounts-root-gid0`: the files that `root` makes get the wrong group, which breaks services of the image.
 *   `sudo-installed`: the tool runs the helper with sudo, so a machine without sudo refuses every read.
+*   `pam-unix-present`: a login stack without `pam_unix.so` refuses every password.
 
 A clean machine has none of the weaknesses. `plants.toml` holds these actions, and `seawall-library plants` writes them into the plant script of each machine.
 
@@ -467,6 +468,40 @@ The checks of `sudo` have these plants. Each file `10-seawall-range-<name>` is i
 
 sudo accepts a sudoers file of mode 0644, so the two plants with that mode do not stop the tool.
 
+The checks of the login stack read `pam_stack` and `config_value`. The files of the module settings hold these lines. Each file `11-seawall-range-<key>.conf` is in `/etc/security/pwquality.conf.d/`.
+
+| Check | File | Line and value on a planted machine | Line and value on a clean machine |
+| --- | --- | --- | --- |
+| `pam-faillock-audit` | `/etc/security/faillock.conf` | No line: `unset` | `audit`: `present` |
+| `pam-faillock-deny` | `/etc/security/faillock.conf` | `deny = 10`: `10` | `deny = 5`: `5` |
+| `pam-faillock-interval` | `/etc/security/faillock.conf` | `fail_interval = 60`: `60` | `fail_interval = 900`: `900` |
+| `pam-faillock-root` | `/etc/security/faillock.conf` | No line: `unset` | `even_deny_root`: `present` |
+| `pam-faillock-unlock-time` | `/etc/security/faillock.conf` | `unlock_time = 60`: `60` | `unlock_time = 900`: `900` |
+| `pam-pwquality-classes` | `11-seawall-range-minclass.conf` | A comment only: `unset` | `minclass = 4`: `4` |
+| `pam-pwquality-dictcheck` | `11-seawall-range-dictcheck.conf` | `dictcheck = 0`: `0` | A comment only: `unset` |
+| `pam-pwquality-difok` | `11-seawall-range-difok.conf` | A comment only: `unset` | `difok = 8`: `8` |
+| `pam-pwquality-enforcing` | `11-seawall-range-enforcing.conf` | `enforcing = 0`: `0` | A comment only: `unset` |
+| `pam-pwquality-maxrepeat` | `11-seawall-range-maxrepeat.conf` | A comment only: `unset` | `maxrepeat = 3`: `3` |
+| `pam-pwquality-maxsequence` | `11-seawall-range-maxsequence.conf` | A comment only: `unset` | `maxsequence = 3`: `3` |
+| `pam-pwquality-minlen` | `11-seawall-range-minlen.conf` | `minlen = 8`: `8` | `minlen = 14`: `14` |
+| `pam-pwquality-root` | `11-seawall-range-enforce_for_root.conf` | A comment only: `unset` | `enforce_for_root`: `present` |
+
+The other checks read the rules of a stack. The plants write whole files under `/etc/pam.d`:
+
+| Check | File | Planted machine | Clean machine |
+| --- | --- | --- | --- |
+| `pam-nullok-off` | `common-auth` | The `pam_unix.so` line has `nullok` | It does not |
+| `pam-unix-strong-hash` | `common-password` | The `pam_unix.so` line has `md5` | It has `yescrypt` |
+| `pam-pwhistory-present` | `common-password` | No `pam_pwhistory.so` line | `pam_pwhistory.so remember=24 enforce_for_root use_authtok` |
+| `pam-faildelay` | `login` | No `pam_faildelay.so` line | `pam_faildelay.so delay=4000000` |
+| `pam-lastlog` | `login` | Debian 13: no `pam_lastlog2.so` line. The others: a `pam_lastlog.so` line without `showfailed` | Debian 13: `pam_lastlog2.so`. The others: `pam_lastlog.so showfailed` |
+| `pam-unix-present` | `common-auth` | Not planted: `pam_unix.so` is there | `pam_unix.so` is there |
+
+*   Both machines have the `pam_faillock.so` lines in `common-auth` and the `pam_pwquality.so` line in `common-password`. Without the modules, the checks of their settings are `not_checked`.
+*   On Ubuntu 22.04, the plant of `pam-nullok-off` also writes `/etc/pam.d/sudo` with its own `auth` lines, without `pam_faillock.so`. The `sudo` of this release counts each refusal of `sudo -n` as a failed login. With the module, each refusal takes seconds, and the refused calls of `refused-forced` lock the Seawall accounts.
+*   `libpam-pwquality` comes from the snapshot on each machine, and `libpam-lastlog2` on `debian-clean`. Both packages run `pam-auth-update` when they install, so the installs come before the plants that write the files. `libpam-lastlog2` adds its module to `common-session`, and the plant writes the stock file back.
+*   Debian 12 and Ubuntu 22.04 have the module `pam_lastlog.so`. No package of Ubuntu 24.04 has it. The check reads only the line, so it is clean there while a login shows nothing.
+
 The checks of `services` read `unit`, `package_version`, `active_units` or `listening_ports`. Where the second column names a package, the planted machine has it from the snapshot, held, at the version of `plants.toml`. Most packages turn their service on when they are installed. A clean machine has none of these packages, except for `rsync` and `apport`, which the Ubuntu image has. A unit of a check that the table does not name is `not-found` on both machines, and a package that it does not name is `not-installed`.
 
 | Check | Planted machine | Fact and value on a planted machine | Value on a clean machine |
@@ -521,6 +556,8 @@ The Ubuntu images have ufw, and a variant installs it on Debian.
 
 The variant `os-release-old` plants `boot-os-supported` on each planted machine. It writes `/etc/os-release` with a release past its free support, Debian 10 or Ubuntu 18.04. The checks that name exact releases then write no line, so the target line comes before the finding.
 
+The variant `pam-modules-off` plants `pam-faillock-present` and `pam-pwquality-present` on each planted machine. It writes the stock `common-auth` and `common-password`, which have neither module. The checks of the module settings are then `not_checked` with `requirement_not_met`.
+
 ## The default role
 
 A `default` machine lets the checks read the state of a stock cloud image. It differs from the stock image in these ways only:
@@ -547,4 +584,5 @@ The images and the package versions are pins in `machines.toml`.
 *   `boot_kernel_old` is an older kernel release of the image's flavour, in the form of `uname -r`. The snapshot must have its package `linux-image-<release>`. No machine boots it (not built yet).
 *   `kernel_fixed_version` is a fixed version of the source `linux`. It is above the package version of `boot_kernel_old` and at most the kernel version of the image. `kernel_advisory_ids` are the ids that the data gives for it.
 *   The kernel table of `crates/library-tool/tests/advisories_fixture_tests.rs` holds the package version of `boot_kernel_old` and the kernel version of the image. Change it with the pins.
+*   The packages `libpam-pwquality` and `libpam-lastlog2` have their versions in `plants.toml` only. When `apt_snapshot` moves, read both from the new `Packages` indexes.
 *   A machine installs the package versions of `plants.toml`, not those of `machines.toml`. So the versions in `plants.toml` move with `planted_version` and `fixed_version`. These are the versions of the `install_package` actions and the `values` of `package-below-fixed`, in the base plants and in the variant `dpkg-unreadable`. The versions of the packages of `services` come from the same snapshot. Read each of them again from its `Packages` indexes. Then `SEAWALL_BLESS=1 cargo test --locked -p library-tool` rewrites the plant scripts in `crates/library-tool/tests/expected/`, which `SEAWALL_RANGE_PLANTS` copies.

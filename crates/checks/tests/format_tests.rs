@@ -762,6 +762,18 @@ fn area_combine_and_retest() {
         );
         assert!(Library::parse_area("ssh", &text).is_ok(), "{combine}");
     }
+    // first-and-any compares the first read with the others, so one read is too few.
+    let combine = |text: &str| with(text, "retest = \"always\"", "combine = \"first-and-any\"");
+    let error = area_refused(
+        "ssh",
+        &combine(SSH_AREA),
+        &["ssh", "ssh-no-pending-plan", "combine", "two or more reads"],
+    );
+    assert!(matches!(error, FormatError::BadCombine(_)));
+    let read =
+        "{ fact = \"pending\", finding_when = { not_equals = \"none\" }, unset_is = \"clean\" }";
+    let two = with(SSH_AREA, read, &format!("{read}, {read}"));
+    assert!(Library::parse_area("ssh", &combine(&two)).is_ok());
 }
 
 /// An area file of one check of `os_release`, with these distributions and more keys.
@@ -1113,6 +1125,76 @@ fn area_fix_with_a_setting() {
     );
     let error = area_refused("ssh", &text, &["ssh", "ssh-password-login", "fix.setting"]);
     assert!(matches!(error, FormatError::BadParameter(_)));
+}
+
+/// An area file with one check whose fix is `config_set`.
+fn config_set_area(argument: &str, fix: &str) -> String {
+    format!(
+        "[[check]]\nid = \"c\"\narea = \"pam\"\ntitle = \"A check\"\nclass = \"reversible\"\n\
+         exposure = \"hardening\"\ndistributions = [\"debian 13\"]\nprofiles = [\"strict\"]\n\
+         advice = \"Some advice.\"\nread = [{{ fact = \"config_value\", argument = \"{argument}\", \
+         finding_when = {{ equals = \"0\" }}, unset_is = \"finding\" }}]\nfix = {{ {fix} }}\n"
+    )
+}
+
+/// `module_line` takes a service of `pam_stack`, on a setting that the helper prints as an argument of
+/// the module.
+#[test]
+fn area_module_line() {
+    let area = |argument: &str, service: &str| {
+        let line = format!("module_line = \"{service}\", finding_when");
+        config_set_area(
+            argument,
+            "step = \"config_set\", setting = \"faillock audit\"",
+        )
+        .replace("finding_when", &line)
+    };
+    Library::parse_area("pam", &area("faillock audit", "common-auth")).unwrap();
+    for (argument, service) in [
+        ("faillock audit", "no-such-service"),
+        ("faillock audit", ""),
+        ("faillock audit", "common-auth login"),
+        ("pwquality maxrepeat", "common-password"),
+        ("journald Storage", "common-auth"),
+    ] {
+        let text = area(argument, service);
+        let error = area_refused("pam", &text, &["pam", "c", "read[0].module_line"]);
+        assert!(matches!(error, FormatError::BadModuleLine(_)), "{argument}");
+    }
+    let text = with(
+        SSH_AREA,
+        "fact = \"ssh_password_login\"",
+        "fact = \"ssh_password_login\", module_line = \"common-auth\"",
+    );
+    let error = area_refused("ssh", &text, &["ssh-password-login", "module_line"]);
+    assert!(matches!(error, FormatError::BadModuleLine(_)));
+}
+
+/// Each entry of the PAM modules in the table of `config_set` loads for the check that reads its key.
+#[test]
+fn area_fix_config_set_of_the_pam_modules() {
+    for (argument, setting) in [
+        ("faillock audit", "faillock audit"),
+        ("faillock deny", "faillock deny-5"),
+        ("faillock even_deny_root", "faillock even_deny_root"),
+        ("faillock fail_interval", "faillock fail_interval-900"),
+        ("faillock unlock_time", "faillock unlock_time-900"),
+        ("pwquality dictcheck", "pwquality dictcheck-1"),
+        ("pwquality difok", "pwquality difok-8"),
+        ("pwquality enforce_for_root", "pwquality enforce_for_root"),
+        ("pwquality enforcing", "pwquality enforcing-1"),
+        ("pwquality maxrepeat", "pwquality maxrepeat-3"),
+        ("pwquality maxsequence", "pwquality maxsequence-3"),
+        ("pwquality minclass", "pwquality minclass-4"),
+        ("pwquality minlen", "pwquality minlen-14"),
+    ] {
+        let fix = format!("step = \"config_set\", setting = \"{setting}\"");
+        let library = Library::parse_area("pam", &config_set_area(argument, &fix))
+            .unwrap_or_else(|e| panic!("{setting}: {e}"));
+        let check = library.check("c").unwrap();
+        assert_eq!(check.setting(), Some(setting));
+        assert!(!check.step_is_performed(), "{setting}");
+    }
 }
 
 /// An area file can name `firewall_default_drop`, which the helper does not perform yet.

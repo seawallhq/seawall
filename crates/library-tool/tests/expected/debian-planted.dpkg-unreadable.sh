@@ -246,6 +246,167 @@ WantedBy=multi-user.target
 systemctl daemon-reload
 systemctl enable --now -- 'seawall-range-www.service'
 
+# pam-pwquality-minlen
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'libpam-pwquality=1.4.5-5'
+apt-mark hold 'libpam-pwquality'
+mkdir -p '/etc/security/pwquality.conf.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/security/pwquality.conf.d/11-seawall-range-minlen.conf'
+printf '%s' 'minlen = 8
+' >'/etc/security/pwquality.conf.d/11-seawall-range-minlen.conf'
+
+# pam-pwquality-classes
+mkdir -p '/etc/security/pwquality.conf.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/security/pwquality.conf.d/11-seawall-range-minclass.conf'
+printf '%s' '# Seawall range: the default of minclass.
+' >'/etc/security/pwquality.conf.d/11-seawall-range-minclass.conf'
+
+# pam-pwquality-dictcheck
+mkdir -p '/etc/security/pwquality.conf.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/security/pwquality.conf.d/11-seawall-range-dictcheck.conf'
+printf '%s' 'dictcheck = 0
+' >'/etc/security/pwquality.conf.d/11-seawall-range-dictcheck.conf'
+
+# pam-pwquality-difok
+mkdir -p '/etc/security/pwquality.conf.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/security/pwquality.conf.d/11-seawall-range-difok.conf'
+printf '%s' '# Seawall range: the default of difok.
+' >'/etc/security/pwquality.conf.d/11-seawall-range-difok.conf'
+
+# pam-pwquality-enforcing
+mkdir -p '/etc/security/pwquality.conf.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/security/pwquality.conf.d/11-seawall-range-enforcing.conf'
+printf '%s' 'enforcing = 0
+' >'/etc/security/pwquality.conf.d/11-seawall-range-enforcing.conf'
+
+# pam-pwquality-maxrepeat
+mkdir -p '/etc/security/pwquality.conf.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/security/pwquality.conf.d/11-seawall-range-maxrepeat.conf'
+printf '%s' '# Seawall range: the default of maxrepeat.
+' >'/etc/security/pwquality.conf.d/11-seawall-range-maxrepeat.conf'
+
+# pam-pwquality-maxsequence
+mkdir -p '/etc/security/pwquality.conf.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/security/pwquality.conf.d/11-seawall-range-maxsequence.conf'
+printf '%s' '# Seawall range: the default of maxsequence.
+' >'/etc/security/pwquality.conf.d/11-seawall-range-maxsequence.conf'
+
+# pam-pwquality-root
+mkdir -p '/etc/security/pwquality.conf.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/security/pwquality.conf.d/11-seawall-range-enforce_for_root.conf'
+printf '%s' '# Seawall range: the default of enforce_for_root.
+' >'/etc/security/pwquality.conf.d/11-seawall-range-enforce_for_root.conf'
+
+# pam-lastlog
+mkdir -p '/etc/pam.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/pam.d/login'
+printf '%s' 'auth requisite pam_nologin.so
+session [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so close
+session required pam_loginuid.so
+session optional pam_motd.so motd=/run/motd.dynamic
+session optional pam_motd.so noupdate
+session [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so open
+session required pam_env.so readenv=1
+session required pam_env.so readenv=1 envfile=/etc/default/locale
+@include common-auth
+auth optional pam_group.so
+session required pam_limits.so
+session optional pam_mail.so standard
+session optional pam_keyinit.so force revoke
+@include common-account
+@include common-session
+@include common-password
+' >'/etc/pam.d/login'
+
+# pam-faildelay
+mkdir -p '/etc/pam.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/pam.d/login'
+printf '%s' 'auth requisite pam_nologin.so
+session [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so close
+session required pam_loginuid.so
+session optional pam_motd.so motd=/run/motd.dynamic
+session optional pam_motd.so noupdate
+session [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so open
+session required pam_env.so readenv=1
+session required pam_env.so readenv=1 envfile=/etc/default/locale
+@include common-auth
+auth optional pam_group.so
+session required pam_limits.so
+session optional pam_mail.so standard
+session optional pam_keyinit.so force revoke
+@include common-account
+@include common-session
+@include common-password
+' >'/etc/pam.d/login'
+
+# pam-faillock-audit
+mkdir -p '/etc/security'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/security/faillock.conf'
+printf '%s' 'deny = 10
+fail_interval = 60
+unlock_time = 60
+' >'/etc/security/faillock.conf'
+
+# pam-faillock-deny
+mkdir -p '/etc/security'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/security/faillock.conf'
+printf '%s' 'deny = 10
+fail_interval = 60
+unlock_time = 60
+' >'/etc/security/faillock.conf'
+
+# pam-faillock-interval
+mkdir -p '/etc/security'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/security/faillock.conf'
+printf '%s' 'deny = 10
+fail_interval = 60
+unlock_time = 60
+' >'/etc/security/faillock.conf'
+
+# pam-faillock-root
+mkdir -p '/etc/security'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/security/faillock.conf'
+printf '%s' 'deny = 10
+fail_interval = 60
+unlock_time = 60
+' >'/etc/security/faillock.conf'
+
+# pam-faillock-unlock-time
+mkdir -p '/etc/security'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/security/faillock.conf'
+printf '%s' 'deny = 10
+fail_interval = 60
+unlock_time = 60
+' >'/etc/security/faillock.conf'
+
+# pam-nullok-off
+mkdir -p '/etc/pam.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/pam.d/common-auth'
+printf '%s' 'auth requisite pam_faillock.so preauth
+auth [success=2 default=ignore] pam_unix.so nullok
+auth [default=die] pam_faillock.so authfail
+auth requisite pam_deny.so
+auth required pam_permit.so
+auth required pam_faillock.so authsucc
+' >'/etc/pam.d/common-auth'
+
+# pam-pwhistory-present
+mkdir -p '/etc/pam.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/pam.d/common-password'
+printf '%s' 'password requisite pam_pwquality.so retry=3
+password [success=1 default=ignore] pam_unix.so obscure use_authtok try_first_pass md5
+password requisite pam_deny.so
+password required pam_permit.so
+' >'/etc/pam.d/common-password'
+
+# pam-unix-strong-hash
+mkdir -p '/etc/pam.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/pam.d/common-password'
+printf '%s' 'password requisite pam_pwquality.so retry=3
+password [success=1 default=ignore] pam_unix.so obscure use_authtok try_first_pass md5
+password requisite pam_deny.so
+password required pam_permit.so
+' >'/etc/pam.d/common-password'
+
 # firewall-default-drop
 systemctl daemon-reload
 systemctl enable --now -- 'nftables.service'
