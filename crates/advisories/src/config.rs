@@ -14,12 +14,13 @@ const DEBIAN_URL: &str = "https://security-tracker.debian.org/tracker/data/json"
 const UBUNTU_URL: &str = "https://security-metadata.canonical.com/osv/osv-all.tar.xz";
 /// The releases with a default source. Debian 11 has none: Debian's own tracker no longer lists
 /// it.
-const DEFAULT_RELEASES: [&str; 5] = [
+const DEFAULT_RELEASES: [&str; 6] = [
     "debian-12",
     "debian-13",
     "ubuntu-20.04",
     "ubuntu-22.04",
     "ubuntu-24.04",
+    "ubuntu-26.04",
 ];
 
 const MAX_AGE_DAYS: u32 = 60;

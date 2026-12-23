@@ -7,7 +7,7 @@ use advisories::config::AdvisoriesConfig;
 use advisories::releases::{Feed, RELEASES, by_id, by_os_release};
 
 #[test]
-fn the_list_has_the_six_releases() {
+fn the_list_has_the_seven_releases() {
     assert_eq!(
         RELEASES.map(|r| r.id),
         [
@@ -17,6 +17,7 @@ fn the_list_has_the_six_releases() {
             "ubuntu-20.04",
             "ubuntu-22.04",
             "ubuntu-24.04",
+            "ubuntu-26.04",
         ]
     );
 }
@@ -32,7 +33,7 @@ fn each_release_is_found_by_its_two_names() {
         "debian",
         "debian-10",
         "debian 10",
-        "ubuntu-26.04",
+        "ubuntu-26.10",
         "Debian 13",
     ] {
         assert_eq!(by_id(unknown), None, "{unknown}");

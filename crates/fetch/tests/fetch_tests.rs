@@ -29,13 +29,19 @@ use support::{
 /// 2023-11-14T22:13:20Z
 const NOW: u64 = 1_700_000_000;
 const DEBIANS: [&str; 2] = ["debian-12", "debian-13"];
-const UBUNTUS: [&str; 3] = ["ubuntu-20.04", "ubuntu-22.04", "ubuntu-24.04"];
-const ALL: [&str; 5] = [
+const UBUNTUS: [&str; 4] = [
+    "ubuntu-20.04",
+    "ubuntu-22.04",
+    "ubuntu-24.04",
+    "ubuntu-26.04",
+];
+const ALL: [&str; 6] = [
     "debian-12",
     "debian-13",
     "ubuntu-20.04",
     "ubuntu-22.04",
     "ubuntu-24.04",
+    "ubuntu-26.04",
 ];
 
 // --- Folders ---------------------------------------------------------------------------------
@@ -885,6 +891,29 @@ fn a_release_that_left_the_configuration_is_not_carried() {
     let meta = meta(&setup.dir);
     assert_eq!(meta.releases.keys().collect::<Vec<_>>(), UBUNTUS);
     assert!(!current_file(&setup.dir, "debian-12.json").exists());
+}
+
+#[test]
+fn a_release_that_is_new_in_the_configuration_waits_for_its_first_data() {
+    let setup = Setup::new();
+    // The generation of a configuration without Ubuntu 26.04.
+    let before = ["debian-12", "ubuntu-24.04"];
+    setup.good(&before, NOW);
+    let ids = ["debian-12", "ubuntu-24.04", "ubuntu-26.04"];
+
+    let feed = setup.dir.join("feed");
+    copy(&feed, DEBIAN.as_bytes(), NOW + 60);
+    let outcome = setup.copied(&ids, &[("debian-12", &feed)], NOW + 60);
+    assert_eq!(outcome.failures, [""; 0]);
+    assert!(outcome.generation.is_some());
+    assert_eq!(meta(&setup.dir).releases.keys().collect::<Vec<_>>(), before);
+    assert!(!current_file(&setup.dir, "ubuntu-26.04.json").exists());
+
+    setup.good(&ids, NOW + 120);
+    assert_eq!(meta(&setup.dir).releases.keys().collect::<Vec<_>>(), ids);
+    let (bytes, time) = data(&setup.dir, "ubuntu-26.04");
+    assert_eq!(time, "2023-11-14T22:15:20Z");
+    assert!(!ReleaseFile::parse(&bytes).unwrap().entries.is_empty());
 }
 
 // --- The program -----------------------------------------------------------------------------

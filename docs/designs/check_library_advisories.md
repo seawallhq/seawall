@@ -125,6 +125,7 @@ sources = [
   { release = "ubuntu-20.04", format = "ubuntu-osv", url = "https://security-metadata.canonical.com/osv/osv-all.tar.xz" },
   { release = "ubuntu-22.04", format = "ubuntu-osv", url = "https://security-metadata.canonical.com/osv/osv-all.tar.xz" },
   { release = "ubuntu-24.04", format = "ubuntu-osv", url = "https://security-metadata.canonical.com/osv/osv-all.tar.xz" },
+  { release = "ubuntu-26.04", format = "ubuntu-osv", url = "https://security-metadata.canonical.com/osv/osv-all.tar.xz" },
 ]
 ```
 
@@ -132,7 +133,7 @@ sources = [
 | --- | --- | --- | --- |
 | `max_age_days` | Integer, 1 to 60 | 7 | No |
 | `feed_dir` | Absolute path, at most 200 bytes, no part `..`, no NUL | `/var/lib/seawall-feed` | No |
-| `sources` | 1 to 8 entries, at most one per release. `release` is a built one from "Releases". `format` is `debian-tracker` for Debian and `ubuntu-osv` for Ubuntu. `url` starts with `https://`, has a host and at most 512 bytes, all visible ASCII, and has no user name or password. A port after the host is 1 to 5 digits with a value of 1 to 65535. A host in `[...]` is an IPv6 address without a zone, and no other host has a `[` or `]` | The five entries above | No |
+| `sources` | 1 to 8 entries, at most one per release. `release` is a built one from "Releases". `format` is `debian-tracker` for Debian and `ubuntu-osv` for Ubuntu. `url` starts with `https://`, has a host and at most 512 bytes, all visible ASCII, and has no user name or password. A port after the host is 1 to 5 digits with a value of 1 to 65535. A host in `[...]` is an IPv6 address without a zone, and no other host has a `[` or `]` | The six entries above | No |
 
 A missing table gives every default. `/etc/seawall/config.toml` holds no secret and is installed `0644 root root`, so the fetcher can read it.
 
@@ -146,12 +147,13 @@ A missing table gives every default. `/etc/seawall/config.toml` holds no secret 
 | `ubuntu-20.04` | `ubuntu 20.04` | `focal` | none | `Ubuntu:20.04:LTS` | `Ubuntu:Pro:20.04:LTS`, `Ubuntu:Pro:FIPS-updates:20.04:LTS` | Yes | built |
 | `ubuntu-22.04` | `ubuntu 22.04` | `jammy` | none | `Ubuntu:22.04:LTS` | `Ubuntu:Pro:22.04:LTS`, `Ubuntu:Pro:FIPS-updates:22.04:LTS`, `Ubuntu:Pro:Realtime:22.04:LTS` | Yes | built |
 | `ubuntu-24.04` | `ubuntu 24.04` | `noble` | none | `Ubuntu:24.04:LTS` | `Ubuntu:Pro:24.04:LTS`, `Ubuntu:Pro:FIPS-updates:24.04:LTS`, `Ubuntu:Pro:Realtime:24.04:LTS` | Yes | built |
-| `ubuntu-26.04` | `ubuntu 26.04` | The suite of Ubuntu 26.04 | none | That of Ubuntu 26.04 | Those of Ubuntu 26.04 | No | not built yet |
+| `ubuntu-26.04` | `ubuntu 26.04` | `resolute` | none | `Ubuntu:26.04:LTS` | `Ubuntu:Pro:26.04:LTS` | Yes | built |
 
-`crates/advisories/src/releases.rs` holds the built rows. It has no date of support: `crates/checks/src/tables.rs` holds those.
+`crates/advisories/src/releases.rs` holds these rows. It has no date of support: `crates/checks/src/tables.rs` holds those.
 
 *   **Debian 11 has no default source.** Debian's own tracker no longer lists it. The extended-support tracker of Freexian does, but it belongs to a third party, and its records do not say which fix is in the paid channel only. An operator can add a source for `debian-11`. Without one, the release has no data, which is `no_advisory_data` and never `clean`.
 *   **The ecosystems of FIPS and Realtime count as Ubuntu Pro.** Without them, a server with such a kernel looks clean, because no other ecosystem has the later fixes of these kernels.
+*   **Ubuntu 26.04 has no FIPS and no Realtime ecosystem.** On 2026-12-23, neither the feed nor the Ubuntu Pro archive had one. Its `linux-realtime` is in the free archive, and the fixes are in the free ecosystem. When the feed adds an ecosystem for this release, the release is refused until its row has it ("Seawall's form", "Malformed data").
 
 ### Seawall's form
 
@@ -178,7 +180,7 @@ pub struct ReleaseMeta {
 
 | `DataError` | When | Reason |
 | --- | --- | --- |
-| `Missing` | No bytes, a release file with no entry, a `meta.json` with no release or without the release of the file, a FIPS version with no entry to compare it with, a `-fips` source with no entry, a source that the data does not cover | `no_advisory_data` |
+| `Missing` | No bytes, a release file with no entry, a `meta.json` with no release or without the release of the file, a FIPS version with no entry to compare it with, a `-fips` source with no entry, a source that the data does not cover, a signed Ubuntu kernel with no entry to compare it with, a listed kernel of Ubuntu 22.04, 24.04 or 26.04 with no entry, a source of kernel modules of Ubuntu 26.04 with no entry | `no_advisory_data` |
 | `Stale` | Data older than `max_age_days`, or dated more than one hour in the future | `advisory_data_stale` |
 | `TooLarge` | More bytes, entries or ids than a limit | `advisory_parse_failed` |
 | `UnknownForm` | `form_version` is not 1 | `advisory_parse_failed` |
@@ -246,7 +248,19 @@ For such a source, the caller passes the version of the binary package. The sign
 
 **Sources that the data does not cover.** `linux-bluefield` on Ubuntu 22.04 and 24.04 is `Missing`, also through `linux-signed-bluefield`. A constant in `index.rs` lists these sources by release. The change that adds their ecosystems to "Releases" removes them from it.
 
-So `no_advisory_data` also covers one FIPS package with no entry to compare it with and one source that the data does not cover, and `advisory_data_stale` also covers data dated more than one hour in the future. No check writes these lines yet. The change that first writes them also updates their rows in `docs/evidence-schema.md`.
+**Kernels without a fix in the feed.** The archive has kernels for which the feed lists no fix. Two empty lists for such a kernel read as "no fix is missing", so two rules answer `Missing`. Both apply only while the data has no entry to compare the version with, so a fix that the feed adds later is used at once.
+
+*   **By the signed name, on every Ubuntu release.** A source that `aliases.rs` maps is a kernel, so the rule needs no list and covers later kernel lines too. Of the signed kernel sources outside the `proposed` pocket, 6 of Ubuntu 24.04, such as `linux-signed-vmware-6.17`, and 5 of Ubuntu 22.04, such as `linux-signed-oracle-6.2`, had no fix in the feed of 2026-12-23.
+*   **By the kernel's own name, on Ubuntu 22.04, 24.04 and 26.04.** Packages such as `linux-image-unsigned-*` and `linux-modules-*` come from a source without `signed` in its name, and no rule on names separates such a source from `linux-base`. The data cannot give the rule either, because it holds fixes and not the sources of the archive. So a second constant in `index.rs` lists the kernels that the archive had on 2026-12-23, the `proposed` pocket included, and for which the feed of that day had no fix:
+    *   Ubuntu 22.04: `linux-allwinner-5.17`, `linux-azure-fde-5.19`, `linux-mtk`, `linux-nvidia-5.19`, `linux-oracle-5.19`, `linux-oracle-6.2`, `linux-starfive-5.17` and `linux-vmware-6.8`.
+    *   Ubuntu 24.04: `linux-aws-6.11`, `linux-azure-fde-6.14`, `linux-azure-nvidia-6.17`, `linux-nvidia-6.14`, `linux-nvidia-bos-7.0`, `linux-qcom`, `linux-realtime-6.11`, `linux-renesas` and `linux-vmware-6.17`.
+    *   Ubuntu 26.04: `linux-aws-7.3`, `linux-aws-nvidia`, `linux-azure-7.3`, `linux-gcp-nvidia`, `linux-hwe-7.3`, `linux-nvidia-7.3` and `linux-nvidia-tegra`.
+
+    A row that is out of date does no harm, because it counts only without an entry. Any other kernel without a fix gets two empty lists under its own name. On Ubuntu 20.04, the feed of 2026-12-23 lists no fix for `linux-azure-cvm`, `linux-raspi2`, `linux-raspi2-5.4` and `linux-riscv-5.13`.
+
+**Sources of kernel modules.** The sources `linux-main-modules*`, `linux-main-signed*`, `linux-restricted-modules*` and `linux-restricted-signatures*` build modules and no kernel, and they have no alias. The feed of 2026-12-23 lists none of them. On Ubuntu 26.04, such a source is `Missing` while the data has no entry to compare its version with, so a fix that the feed adds later is used at once. The rule goes by the start of the name, so it covers later kernel lines too. On the older releases, such a source gets two empty lists, which say nothing about its modules, unless its name ends in `-fips`.
+
+So `no_advisory_data` also covers one FIPS package with no entry to compare it with, one source that the data does not cover, and one kernel or source of kernel modules with no entry to compare it with. `advisory_data_stale` also covers data dated more than one hour in the future. No check writes these lines yet. The change that first writes them also updates their rows in `docs/evidence-schema.md`.
 
 The crate edges: `crates/advisories` depends on `protocol`, `serde`, `serde_json`, `toml`, `tar` and `lzma-rust2`. The last two read the Ubuntu archive, which is a tar.xz. Both are pure Rust and build no C code. `lzma-rust2` gives a reader with a limit on its memory. Its feature `optimization`, the only one with unsafe code, stays off. `lzma-rs` was not chosen: it only pushes into a writer, and its last release is of January 2023. `crates/checks` depends on `crates/advisories` and uses its releases. `crates/gateway` uses it directly, for the loader of the table, the form and the index. `crates/library-tool` uses it directly, for the form and the releases of the fixture generation. It does not use `crates/fetch`, because `range/up.sh` builds the tool on the range host, and that crate brings an HTTPS client into the build. `crates/fetch` uses it directly, for the converters, the form and the loader of the table. `crates/advisories` depends on none of them.
 
@@ -286,7 +300,7 @@ The limits, each `TooLarge`:
 | Bytes of one Ubuntu record | 64 MiB | 13808117 |
 | Memory of the xz decoder | 256 MiB | 67175032 bytes |
 | Entries of a release | 200000 | 12740 |
-| Ids of an entry | 10000 | 3859 |
+| Ids of an entry | 10000 | 3859 (4315 on 2026-12-23, with Ubuntu 26.04) |
 | Memory of the stored fixes of a release: sources, versions and ids, with 512 bytes more for each fix and 80 for each id | 128 MiB | 31273321 bytes |
 | Sources, versions and ids that a feed adds to a release, repeats counted | 256 MiB | 16575328 |
 | Finished file of a release as compact JSON | 64 MiB | 5558474 |
@@ -434,9 +448,9 @@ The checksum of each import is in the record, and the end line of a run names th
 
 The first five items are built. The others are not built yet.
 
-*   `crates/advisories/tests/form_tests.rs`, `releases_tests.rs`, `aliases_tests.rs`, `index_tests.rs`, `config_tests.rs`: the form's refusals and limits, the rows of "Releases", the signed kernel sources of each release, `fixes_above` with several fixes, free and subscription entries and FIPS versions, the age of the data, and every key of the table at its edges.
+*   `crates/advisories/tests/form_tests.rs`, `releases_tests.rs`, `aliases_tests.rs`, `index_tests.rs`, `config_tests.rs`: the form's refusals and limits, the rows of "Releases", the signed kernel sources of each release, `fixes_above` with several fixes, free and subscription entries and FIPS versions, the kernels and the sources of kernel modules with no entry, the age of the data, and every key of the table at its edges.
 *   `crates/advisories/tests/parse_tests.rs`: the converters on small excerpts of the real feeds in `crates/advisories/tests/fixtures/`, whose README gives their source and date. The excerpts have each case of the filter table. The tests make the malformed feeds themselves: states, records, ecosystems, cut and damaged archives, unexpected members, repeated keys, two spellings of a version and deep values. The limits have unit tests in `convert.rs`, `debian.rs` and `ubuntu.rs`, with small limits. No test uses the network.
-*   `crates/fetch/tests/fetch_tests.rs`: the generation folder, the switch of `current`, the failures that keep the old data, damaged and unreadable old data, the lock, what a killed run leaves, a switch that fails, the removal of old generations, `--from-file`, the refused servers, and each exit code, against a local HTTPS server with a test authority. The limits of size and time have unit tests in `src/`, with small limits.
+*   `crates/fetch/tests/fetch_tests.rs`: the generation folder, the switch of `current`, the failures that keep the old data, damaged and unreadable old data, the lock, what a killed run leaves, a switch that fails, the removal of old generations, `--from-file`, a release that is new in the configuration, the refused servers, and each exit code, against a local HTTPS server with a test authority. The limits of size and time have unit tests in `src/`, with small limits.
 *   `crates/library-tool/tests/advisories_fixture_tests.rs`: the command `seawall-library advisories-fixture --machines range/machines.toml --out <folder> [--data-time <time>] [--empty]`. The tests read its folder through `current` with the checks of `crates/advisories`, and compare the fixes with the pins of each image. They also cover the data time, `--empty`, each refusal, an `--out` that exists and two runs at once. The rules of the command:
     *   **Pins.** Each `[image.*]` table gives the release of the machines that name the image, with two free entries: `planted_source` at `fixed_version` with `advisory_ids`, and `linux` at `kernel_fixed_version` with `kernel_advisory_ids`. The kernel has ids of its own, because the form refuses an entry without an id and `advisory_ids` belong to another package. `boot_kernel_old` is required and not in the data.
     *   **Checks.** The parsers of `form.rs` accept the full data before the command makes the folder, also with `--empty`, which then lists each release with 0 entries.
@@ -496,9 +510,11 @@ The first five items are built. The others are not built yet.
 | A feed changes form | `advisory_parse_failed` in the fetcher, then `advisory_data_stale` after 7 days | The weekly feed job and its issue | Days without package findings, shown as `check_failed` |
 | Ubuntu adds an ecosystem for a covered release | No data for that release, shown as `check_failed` | The error names the ecosystem. The weekly feed job, not built yet, finds it | Days without package findings for that release, until "Releases" or the left-out list has the ecosystem |
 | A withdrawn Ubuntu record was the only one that states a free fix | The host is told of the higher Ubuntu Pro fix and not of the free one | On 2026-12-22 this was so for five free updates of Ubuntu 20.04: `frr`, `libbpf`, `docker.io-app`, `haproxy` and `libvirt`. For each, a record that is not withdrawn states a higher Ubuntu Pro fix | The free update is not named. A normal upgrade still installs it |
-| The alias rule does not fit a signed kernel source | A false clean for that kernel | A rule in place of a list. On 2026-12-22 it gave an existing source for every signed kernel source of the free and the subscription archives of the six releases. The range plant | A later source with another form of name |
+| The alias rule does not fit a signed kernel source | A false clean for that kernel | A rule in place of a list. On 2026-12-22 it gave an existing source for every signed kernel source of the free and the subscription archives of Debian 11 to 13 and Ubuntu 20.04 to 24.04, and on 2026-12-23 for each one in the free archive of Ubuntu 26.04. A signed Ubuntu kernel with no entry is `Missing`, so a name that does not fit gives no answer. The range plant | A later source with another form of name |
 | A FIPS package has no FIPS entry in the feed | No answer for that package | The error `Missing` for that package, never an empty answer | The operator checks the package by hand |
 | `linux-bluefield` on Ubuntu 22.04 and 24.04 has no entry | No answer for that kernel | The error `Missing` for that kernel, never an empty answer | The operator checks the kernel by hand, until its ecosystems are in "Releases" |
+| The feed lists no fix for a kernel of the archive | No answer for that kernel | The error `Missing` for a signed kernel on every Ubuntu release, and for the listed kernels of Ubuntu 22.04, 24.04 and 26.04 under their own name | The operator checks the kernel by hand. A kernel that is not in the list gets an empty answer under its own name |
+| The feed does not list the sources of kernel modules | No answer for these modules on Ubuntu 26.04, and an empty answer on the older releases | The error `Missing` for these sources on Ubuntu 26.04 | The operator checks the modules by hand |
 | A Pro-only fix confuses the operator | Wasted effort on an upgrade that cannot work | `ubuntu-pro-fix-available` | None |
 
 ## Additional Resources

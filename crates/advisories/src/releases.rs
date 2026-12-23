@@ -29,7 +29,7 @@ pub struct Release {
 }
 
 /// Every release, in the order of the table "Releases" of the design.
-pub const RELEASES: [Release; 6] = [
+pub const RELEASES: [Release; 7] = [
     Release {
         id: "debian-11",
         os_release: "debian 11",
@@ -81,6 +81,15 @@ pub const RELEASES: [Release; 6] = [
                 "Ubuntu:Pro:FIPS-updates:24.04:LTS",
                 "Ubuntu:Pro:Realtime:24.04:LTS",
             ],
+        },
+    },
+    Release {
+        id: "ubuntu-26.04",
+        os_release: "ubuntu 26.04",
+        suite: "resolute",
+        feed: Feed::UbuntuOsv {
+            free: "Ubuntu:26.04:LTS",
+            pro: &["Ubuntu:Pro:26.04:LTS"],
         },
     },
 ];

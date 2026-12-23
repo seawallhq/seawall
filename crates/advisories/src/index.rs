@@ -16,6 +16,45 @@ const NOT_COVERED: [(&str, &str); 2] = [
     ("ubuntu-22.04", "linux-bluefield"),
     ("ubuntu-24.04", "linux-bluefield"),
 ];
+/// The kernel sources, by release, that the archive has and for which the feed listed no fix on
+/// 2026-12-23. Each counts only while the data has no entry for it, so a fix that the feed adds
+/// later is used at once. A signed kernel source needs no row here: with no entry, it is missing
+/// on every Ubuntu release.
+const KERNELS_WITHOUT_A_FIX: [(&str, &str); 24] = [
+    ("ubuntu-22.04", "linux-allwinner-5.17"),
+    ("ubuntu-22.04", "linux-azure-fde-5.19"),
+    ("ubuntu-22.04", "linux-mtk"),
+    ("ubuntu-22.04", "linux-nvidia-5.19"),
+    ("ubuntu-22.04", "linux-oracle-5.19"),
+    ("ubuntu-22.04", "linux-oracle-6.2"),
+    ("ubuntu-22.04", "linux-starfive-5.17"),
+    ("ubuntu-22.04", "linux-vmware-6.8"),
+    ("ubuntu-24.04", "linux-aws-6.11"),
+    ("ubuntu-24.04", "linux-azure-fde-6.14"),
+    ("ubuntu-24.04", "linux-azure-nvidia-6.17"),
+    ("ubuntu-24.04", "linux-nvidia-6.14"),
+    ("ubuntu-24.04", "linux-nvidia-bos-7.0"),
+    ("ubuntu-24.04", "linux-qcom"),
+    ("ubuntu-24.04", "linux-realtime-6.11"),
+    ("ubuntu-24.04", "linux-renesas"),
+    ("ubuntu-24.04", "linux-vmware-6.17"),
+    ("ubuntu-26.04", "linux-aws-7.3"),
+    ("ubuntu-26.04", "linux-aws-nvidia"),
+    ("ubuntu-26.04", "linux-azure-7.3"),
+    ("ubuntu-26.04", "linux-gcp-nvidia"),
+    ("ubuntu-26.04", "linux-hwe-7.3"),
+    ("ubuntu-26.04", "linux-nvidia-7.3"),
+    ("ubuntu-26.04", "linux-nvidia-tegra"),
+];
+/// The sources of kernel modules on Ubuntu 26.04. Each stands for itself and for every name that
+/// goes on with `-`, such as `linux-main-modules-aws`. The feed listed none of them on 2026-12-23.
+/// Like the kernels above, a source counts only while the data has no entry for it.
+const MODULE_SOURCES: [&str; 4] = [
+    "linux-main-modules",
+    "linux-main-signed",
+    "linux-restricted-modules",
+    "linux-restricted-signatures",
+];
 
 /// The checked fixes of one release. Only [`AdvisoryIndex::fresh`] gives access to them.
 #[derive(Debug, Clone)]
@@ -102,7 +141,9 @@ pub struct FreshIndex<'a> {
 }
 
 /// The fixes above an installed version, the highest version first in each list. Both lists empty
-/// means that the data lists no fix above the version.
+/// means that the data lists no fix above the version. A kernel or a source of kernel modules for
+/// which the data has no entry to compare with can be an error instead, as
+/// [`FreshIndex::fixes_above`] says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fixes<'a> {
     /// The fixes in the free archive.
@@ -125,6 +166,11 @@ impl<'a> FreshIndex<'a> {
     ///   Ubuntu 22.04, is [`DataError::Missing`].
     /// * On Ubuntu, an installed FIPS version with no entry to compare it with is
     ///   [`DataError::Missing`]. So is any version of a `-fips` source with no entry.
+    /// * On Ubuntu, a signed kernel source with no entry to compare it with is
+    ///   [`DataError::Missing`]. So is a kernel source such as `linux-hwe-7.3` on Ubuntu 26.04,
+    ///   for which the feed listed no fix, while it has no entry.
+    /// * On Ubuntu 26.04, a source of kernel modules, such as `linux-main-modules-aws`, with no
+    ///   entry to compare it with is [`DataError::Missing`].
     pub fn fixes_above(&self, source: &str, installed: &str) -> Result<Fixes<'a>, DataError> {
         if !valid_debian_version(installed) {
             return Err(DataError::invalid(format_args!(
@@ -155,6 +201,15 @@ impl<'a> FreshIndex<'a> {
                     "no entry to compare the FIPS version of {source} with"
                 )));
             }
+            let not_listed = alias.is_some()
+                || KERNELS_WITHOUT_A_FIX.contains(&(index.release.id, source))
+                || (index.release.id == "ubuntu-26.04" && is_module_source(source));
+            if not_listed && entries.is_empty() {
+                return Err(DataError::missing(format_args!(
+                    "the data of {} has no entry to compare with the installed version of {source}",
+                    index.release.id
+                )));
+            }
         }
         let above =
             |e: &&Entry, version: &str| compare_debian_versions(&e.version, version).is_gt();
@@ -168,6 +223,15 @@ impl<'a> FreshIndex<'a> {
         }
         Ok(Fixes { free, subscription })
     }
+}
+
+/// Whether a source is one of [`MODULE_SOURCES`].
+fn is_module_source(source: &str) -> bool {
+    MODULE_SOURCES.iter().any(|name| {
+        source
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+    })
 }
 
 /// Whether a version of an Ubuntu package is from a FIPS archive, such as

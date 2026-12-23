@@ -26,7 +26,7 @@ macro_rules! records {
     };
 }
 
-const UBUNTU: [(&str, &str); 14] = records![
+const UBUNTU: [(&str, &str); 18] = records![
     "osv/cve/2020/UBUNTU-CVE-2020-8131.json",
     "osv/cve/2021/UBUNTU-CVE-2021-3449.json",
     "osv/cve/2022/UBUNTU-CVE-2022-3078.json",
@@ -35,12 +35,16 @@ const UBUNTU: [(&str, &str); 14] = records![
     "osv/cve/2024/UBUNTU-CVE-2024-24199.json",
     "osv/cve/2024/UBUNTU-CVE-2024-26979.json",
     "osv/cve/2025/UBUNTU-CVE-2025-31164.json",
+    "osv/cve/2025/UBUNTU-CVE-2025-32907.json",
     "osv/cve/2025/UBUNTU-CVE-2025-37818.json",
+    "osv/cve/2026/UBUNTU-CVE-2026-102560.json",
+    "osv/cve/2026/UBUNTU-CVE-2026-139015.json",
     "osv/cve/2026/UBUNTU-CVE-2026-41990.json",
     "osv/lsn/LSN-0071-1.json",
     "osv/usn/USN-4891-1.json",
     "osv/usn/USN-7604-2.json",
     "osv/usn/USN-8092-1.json",
+    "osv/usn/USN-8659-1.json",
 ];
 
 /// The excerpt of the Ubuntu feed, packed as the feed is.

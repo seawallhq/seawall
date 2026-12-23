@@ -6,7 +6,7 @@ use std::path::Path;
 
 use advisories::releases::{Feed, RELEASES};
 use checks::Library;
-use checks::draft::{DISTRIBUTIONS, Map, Triple, render};
+use checks::draft::{DISTRIBUTIONS, DraftError, Map, Triple, render};
 use checks::osv::{Import, OsvError, SkipReason, Skipped, convert};
 use serde_json::{Value, json};
 
@@ -205,8 +205,57 @@ fn every_release_that_a_draft_can_name_is_read() {
             "Ubuntu:22.04",
             "Ubuntu:24.04:LTS",
             "Ubuntu:24.04",
+            "Ubuntu:26.04:LTS",
+            "Ubuntu:26.04",
         ]
     );
+}
+
+#[test]
+fn a_fix_on_ubuntu_26_04_for_one_of_two_packages_refuses_the_draft_of_both() {
+    let record = json!({"id": "EXAMPLE-1", "affected": [
+        fixed("libde265", "Ubuntu:24.04:LTS", "5"),
+        fixed("libde265", "Ubuntu:26.04:LTS", "6"),
+        fixed("curl", "Ubuntu:24.04:LTS", "7"),
+        fixed("curl", "Ubuntu:Pro:26.04:LTS", "8"),
+    ]})
+    .to_string();
+    let import = convert(&record, &map()).unwrap();
+    assert_eq!(
+        import.skipped,
+        [skipped(
+            "curl",
+            "Ubuntu:Pro:26.04:LTS",
+            SkipReason::OtherEcosystem
+        )]
+    );
+    assert_eq!(
+        render("draft", &import.triples, &map()),
+        Err(DraftError::UnevenTriples(
+            "curl has no fixed version for ubuntu 26.04, which another package has".to_string()
+        ))
+    );
+
+    // Each package on its own gives its draft, with every release that it has a fix for.
+    for (source, triples) in [
+        (
+            "libde265",
+            vec![
+                triple("libde265", "ubuntu 24.04", "5"),
+                triple("libde265", "ubuntu 26.04", "6"),
+            ],
+        ),
+        ("curl", vec![triple("curl", "ubuntu 24.04", "7")]),
+    ] {
+        let mut one = map();
+        one.retain(|name, _| name == source);
+        let import = convert(&record, &one).unwrap();
+        assert_eq!(import.triples, triples);
+        let text = render("draft", &import.triples, &one).unwrap();
+        let library = Library::parse_area("packages", &text).unwrap();
+        let check = library.check("draft").unwrap();
+        assert_eq!(check.needed_reads()[0].words, one[source]);
+    }
 }
 
 #[test]
@@ -224,8 +273,7 @@ fn every_other_ecosystem_is_listed() {
         "Debian:13:LTS",
         "debian:13",
         "Ubuntu:20.04:LTS",
-        "Ubuntu:26.04:LTS",
-        "Ubuntu:26.04",
+        "Ubuntu:26.10",
         "Ubuntu",
         "Ubuntu:24.04:LTS:LTS",
         "PyPI",
