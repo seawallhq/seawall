@@ -735,6 +735,8 @@ fn is_line_key(form: ValueForm, key: &str) -> bool {
 ///     every rule of the file.
 /// *   In a line of [`ValueForm::AptSources`] that field is only the type of the source, so the item
 ///     gets the whole line as its key too: one accepted source would accept every source of its type.
+///     Lines that are equal are one item. A path that the fact hides can be all that differs between
+///     two sources.
 fn finding_items(
     read: &Read,
     comparison: &Comparison,
@@ -763,6 +765,10 @@ fn finding_items(
             _ if line_is_the_key(form) => item.key = item.fields.join(" "),
             _ => {}
         }
+    }
+    if form == ValueForm::AptSources {
+        let mut seen = BTreeSet::new();
+        items.retain(|item| seen.insert(item.key.clone()));
     }
     Ok(items)
 }

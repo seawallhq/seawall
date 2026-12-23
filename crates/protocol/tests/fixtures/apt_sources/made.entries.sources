@@ -2,7 +2,7 @@
  a line that goes on with nothing
 
 Types: deb deb-src
-URIs: http://deb.example.org/a http://deb.example.org/b
+URIs: http://deb.debian.org/a http://deb.debian.org/b
 Suites: trixie
 # a comment inside a field
  trixie-updates
@@ -12,18 +12,18 @@ Signed-By: /etc/apt/keyrings/example.gpg
 
 Enabled: no
 Types: deb
-URIs: http://deb.example.org/off
+URIs: http://deb.debian.org/off
 Suites: trixie
 Components: main
 
 types : deb
-uris: http://deb.example.org/first
-URIS: http://deb.example.org/last
+uris: http://deb.debian.org/first
+URIS: http://deb.debian.org/last
 suites: ./
  
 Enabled: yes
 
 Types: deb
-URIs: http://deb.example.org/after-cr
+URIs: http://deb.debian.org/after-cr
 Suites: trixie
 Components: a,b main

@@ -4263,7 +4263,7 @@ mod tests {
                 assert_eq!(value.unwrap_err(), "the value has an unexpected form");
             }
             let max = Fact::AptSources.max_output() - 1 + over;
-            let line = |suite: &str| format!("deb http://h.example/ {suite} main");
+            let line = |suite: &str| format!("deb http://h.example {suite} main");
             let suite = "x".repeat(max - line("").len());
             let fake = Fake::new().file(APT_SOURCES, &line(&suite));
             let value = fake.read(Fact::AptSources, None);
@@ -4284,7 +4284,7 @@ mod tests {
     #[test]
     fn apt_sources_reads_the_file_and_the_folder() {
         let read = |fake: &Fake| fake.read(Fact::AptSources, None);
-        let line = |host: &str| format!("deb http://{host}.example/ x main");
+        let line = |host: &str| format!("deb http://{host}.example x main");
         assert_eq!(read(&Fake::new()).unwrap(), "none");
         let main = || Fake::new().file(APT_SOURCES, &line("main"));
         assert_eq!(read(&main()).unwrap(), line("main"));
@@ -4303,7 +4303,7 @@ mod tests {
                 .file(&source_path("z.list"), &line("z"))
                 .file(
                     &source_path("b.sources"),
-                    "Types: deb\nURIs: http://b.example/\nSuites: x\nComponents: main\n",
+                    "Types: deb\nURIs: http://b.example\nSuites: x\nComponents: main\n",
                 )
                 .file(&source_path("B.list"), &line("upper"))
                 .folder(&source_path("folder.list"), &[])

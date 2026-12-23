@@ -22,7 +22,10 @@
 //!     nor a decimal, octal or hexadecimal zero. apt takes `2` for yes, `4294967296` for no, and
 //!     `0b0` for yes or no by its release.
 //!
-//! **No credential leaves the target.** [`uri`] replaces a user and password with `***@`. A password
+//! **No credential leaves the target.** [`hide`] replaces a user and password with `***@`. A path can
+//! hold a token, so it prints only for the public archives of Debian and Ubuntu ([`is_public`]) and
+//! for the schemes of [`LOCAL`]. A query and a fragment never print, except for those schemes, where
+//! they are a part of the path. A password
 //! with a blank in it splits, and its rest lands in another URI or in another field. So an `@` or
 //! `%40` in a URI after the first one, in a suite or in a component is refused, and so is a URI that
 //! looks like the first part of such a password.
@@ -42,6 +45,20 @@ const LOCAL: [&str; 6] = [
     "store",
     "mirror+file",
     "mirror+copy",
+];
+
+/// The hosts of the public archives of Debian and Ubuntu, next to the country mirrors of
+/// [`is_public`]. No path there is a secret.
+const PUBLIC_HOSTS: [&str; 9] = [
+    "deb.debian.org",
+    "security.debian.org",
+    "archive.debian.org",
+    "archive.ubuntu.com",
+    "security.ubuntu.com",
+    "ports.ubuntu.com",
+    "old-releases.ubuntu.com",
+    "esm.ubuntu.com",
+    "ppa.launchpadcontent.net",
 ];
 
 const FORM: ParseError = ParseError("an apt source has an unexpected form");
@@ -139,28 +156,87 @@ fn uri(word: &[u8]) -> Result<String, ParseError> {
     hide(&escape(word))
 }
 
-/// The URI, as [`escape`] prints it, without its secrets. Everything between `<scheme>:` or
-/// `<scheme>://` and the last `@` or `%40` is `***@`: a password can hold a `/` or an `@`, so the
-/// first `/` does not end it.
+/// The URI, as [`escape`] prints it, without its secrets.
+///
+/// *   A user and password are `***@`.
+/// *   A path that is not empty is `/***`, except on a host of [`is_public`].
+/// *   A query or a fragment is left out.
+/// *   The text after `//` is only `***` when it has no plain host, and when an `@` or `%40` comes
+///     after the first `/`, `?` or `#`. A password can hold a `/` and a path an `@`, so nothing
+///     says there where the host is.
+///
+/// A scheme of [`LOCAL`] has no host. There, only the text up to the last `@` or `%40` is `***@`.
 fn hide(word: &str) -> Result<String, ParseError> {
     let (scheme, rest) = word.split_once(':').ok_or(FORM)?;
-    if scheme.is_empty() {
-        return Err(FORM);
-    }
     if last_at(scheme.as_bytes()).is_some() {
         return Err(CREDENTIALS);
     }
-    let (slashes, rest) = match rest.strip_prefix("//") {
-        Some(rest) => ("//", rest),
-        None if LOCAL.contains(&scheme) => ("", rest),
-        None => return Err(FORM),
+    let plain = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.');
+    if scheme.is_empty() || !scheme.bytes().all(plain) {
+        return Err(FORM);
+    }
+    if LOCAL.contains(&scheme) {
+        let (slashes, rest) = match rest.strip_prefix("//") {
+            Some(rest) => ("//", rest),
+            None => ("", rest),
+        };
+        let (hidden, rest) = without_user(rest)?;
+        return Ok(format!("{scheme}:{slashes}{hidden}{rest}"));
+    }
+    let rest = rest.strip_prefix("//").ok_or(FORM)?;
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    if last_at(tail.as_bytes()).is_some() {
+        return Ok(format!("{scheme}://***"));
+    }
+    let (hidden, host) = without_user(authority)?;
+    let Some(name) = host_name(host) else {
+        return Ok(format!("{scheme}://***"));
     };
-    let (hidden, rest) = match last_at(rest.as_bytes()) {
-        Some((_, end)) => ("***@", &rest[end..]),
-        None if starts_a_password(rest.as_bytes()) => return Err(CREDENTIALS),
-        None => ("", rest),
+    let path = match tail.split(['?', '#']).next().unwrap_or_default() {
+        path if path.is_empty() || is_public(name) => path,
+        _ => "/***",
     };
-    Ok(format!("{scheme}:{slashes}{hidden}{rest}"))
+    Ok(format!("{scheme}://{hidden}{host}{path}"))
+}
+
+/// The text after the last `@` or `%40`, with `***@` for what stands before it.
+fn without_user(text: &str) -> Result<(&str, &str), ParseError> {
+    match last_at(text.as_bytes()) {
+        Some((_, end)) => Ok(("***@", &text[end..])),
+        None if starts_a_password(text.as_bytes()) => Err(CREDENTIALS),
+        None => Ok(("", text)),
+    }
+}
+
+/// The name or the address in brackets of `<host>` or `<host>:<port>`, or `None` for any other text.
+fn host_name(host: &str) -> Option<&str> {
+    let end = match host.strip_prefix('[') {
+        Some(address) => address.find(']')? + 2,
+        None => host.find(':').unwrap_or(host.len()),
+    };
+    let (name, port) = host.split_at(end);
+    let plain = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_');
+    let address = |c: u8| c.is_ascii_hexdigit() || matches!(c, b'.' | b':' | b'[' | b']');
+    let named = !name.is_empty() && name.bytes().all(plain);
+    let numbered = name.starts_with('[') && name.bytes().all(address);
+    let port = port.is_empty()
+        || port
+            .strip_prefix(':')
+            .is_some_and(|port| port.bytes().all(|c| c.is_ascii_digit()));
+    ((named || numbered) && port).then_some(name)
+}
+
+/// Whether the host is a public archive of Debian or Ubuntu: one of [`PUBLIC_HOSTS`], or a country
+/// mirror `<two letters>.archive.ubuntu.com` or `ftp.<two letters>.debian.org`.
+fn is_public(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let country = name.strip_suffix(".archive.ubuntu.com").or_else(|| {
+        name.strip_prefix("ftp.")
+            .and_then(|rest| rest.strip_suffix(".debian.org"))
+    });
+    PUBLIC_HOSTS.contains(&name.as_str())
+        || country.is_some_and(|c| c.len() == 2 && c.bytes().all(|c| c.is_ascii_lowercase()))
 }
 
 /// Whether a URI with no `@` can be the first part of a user and password that a blank cut: the

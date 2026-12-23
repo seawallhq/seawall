@@ -5016,79 +5016,74 @@ fn apt_sources_of_the_releases() {
 /// The files keep their order, and one source in two files gives two lines.
 #[test]
 fn apt_sources_keeps_the_order_of_the_files() {
-    let b = (
-        Format::OneLine,
-        "deb http://b.example/ x main\n".to_string(),
-    );
-    let a = (
-        Format::OneLine,
-        "deb http://a.example/ x main\n".to_string(),
-    );
+    let b = (Format::OneLine, "deb http://b.example x main\n".to_string());
+    let a = (Format::OneLine, "deb http://a.example x main\n".to_string());
     let value = apt_sources(&[b.clone(), a, b]).unwrap();
     assert_eq!(
         value,
-        "deb http://b.example/ x main\ndeb http://a.example/ x main\ndeb http://b.example/ x main"
+        "deb http://b.example x main\ndeb http://a.example x main\ndeb http://b.example x main"
     );
     assert!(Fact::AptSources.can_print(&value));
     assert_eq!(apt_sources(&[]).unwrap(), "none");
 }
 
-/// The made files, each with the sources that `apt-get indextargets` printed for it.
+/// The made files, each with the sources that `apt-get indextargets` printed for it, without their
+/// secrets.
 #[test]
 fn apt_sources_of_the_made_files() {
     for (name, want) in [
         (
             "made.options.list",
             &[
-                "deb http://deb.example.org/options trixie main",
-                "deb http://deb.example.org/tabs trixie main,contrib",
-                r"deb-src http://deb.example.org/a\040path trixie main",
+                "deb http://deb.debian.org/options trixie main",
+                "deb http://deb.debian.org/tabs trixie main,contrib",
+                r"deb-src http://deb.debian.org/a\040path trixie main",
                 r"deb cdrom:[Debian\040GNU/Linux\04012\040_Bookworm_]/ bookworm main",
-                "deb http://deb.example.org/flat ./ -",
-                "deb http://deb.example.org/$(ARCH) $(ARCH)/ -",
-                r"deb http://deb.example.org/comma trixie a\054b,main",
+                "deb http://deb.debian.org/flat ./ -",
+                "deb http://deb.debian.org/$(ARCH) $(ARCH)/ -",
+                r"deb http://deb.debian.org/comma trixie a\054b,main",
             ][..],
         ),
         (
             "made.crlf.list",
             &[
-                "deb http://deb.example.org/crlf trixie main,contrib",
-                "deb http://deb.example.org/crlf-flat ./ -",
+                "deb http://deb.debian.org/crlf trixie main,contrib",
+                "deb http://deb.debian.org/crlf-flat ./ -",
             ],
         ),
         (
             "made.credentials.list",
             &[
-                "deb http://***@deb.example.org/plain trixie main",
-                "deb http://***@deb.example.org/slash trixie main",
-                "deb http://***@deb.example.org/at trixie main",
-                "deb http://***@deb.example.org/blank trixie main",
-                "deb http://***@1 trixie main",
-                "deb mirror+http://***@deb.example.org/mirror trixie main",
-                "deb http://***@deb.example.org/user trixie main",
+                "deb http://***@deb.example.org/*** trixie main",
+                "deb http://*** trixie main",
+                "deb http://***@deb.example.org/*** trixie main",
+                "deb http://***@deb.example.org/*** trixie main",
+                "deb http://*** trixie main",
+                "deb mirror+http://***@deb.example.org/*** trixie main",
+                "deb http://***@deb.example.org/*** trixie main",
             ],
         ),
         (
             "made.credentials.sources",
             &[
-                "deb http://***@deb.example.org/plain trixie main",
-                "deb http://***@deb.example.org/slash trixie main",
-                "deb http://***@deb.example.org/at trixie main",
+                "deb http://***@deb.example.org/*** trixie main",
+                "deb http://***@deb.example.org/*** trixie main",
+                "deb http://***@deb.example.org/*** trixie main",
             ],
         ),
         (
             "made.entries.sources",
             &[
-                "deb http://deb.example.org/a trixie main,contrib",
-                "deb http://deb.example.org/a trixie-updates main,contrib",
-                "deb http://deb.example.org/b trixie main,contrib",
-                "deb http://deb.example.org/b trixie-updates main,contrib",
-                "deb-src http://deb.example.org/a trixie main,contrib",
-                "deb-src http://deb.example.org/a trixie-updates main,contrib",
-                "deb-src http://deb.example.org/b trixie main,contrib",
-                "deb-src http://deb.example.org/b trixie-updates main,contrib",
-                "deb http://deb.example.org/last ./ -",
-                r"deb http://deb.example.org/after-cr trixie a\054b,main",
+                "deb http://deb.debian.org/a trixie main,contrib",
+                "deb http://deb.debian.org/a trixie-updates main,contrib",
+                "deb http://deb.debian.org/b trixie main,contrib",
+                "deb http://deb.debian.org/b trixie-updates main,contrib",
+                "deb-src http://deb.debian.org/a trixie main,contrib",
+                "deb-src http://deb.debian.org/a trixie-updates main,contrib",
+                "deb-src http://deb.debian.org/b trixie main,contrib",
+                "deb-src http://deb.debian.org/b trixie-updates main,contrib",
+                "deb http://deb.debian.org/last ./ -",
+                r"deb http://deb.debian.org/after-cr trixie a\054b,main",
             ],
         ),
     ] {
@@ -5106,28 +5101,34 @@ const SOURCE_CREDENTIALS: ParseError =
 #[test]
 fn apt_sources_one_line_rules() {
     for (line, uri) in [
-        ("deb [] http://h.example/d x main", "http://h.example/d"),
-        ("deb [a=b]  http://h.example/d x main", "http://h.example/d"),
+        (
+            "deb [] http://deb.debian.org/d x main",
+            "http://deb.debian.org/d",
+        ),
+        (
+            "deb [a=b]  http://deb.debian.org/d x main",
+            "http://deb.debian.org/d",
+        ),
         // apt refuses this value of the option, which the parser does not check.
         (
-            "deb [signed-by=k] http://h.example/d x main",
-            "http://h.example/d",
+            "deb [signed-by=k] http://deb.debian.org/d x main",
+            "http://deb.debian.org/d",
         ),
         (
-            "deb [ a=b c=\"d ] e\" ] http://h.example/d x main",
-            "http://h.example/d",
+            "deb [ a=b c=\"d ] e\" ] http://deb.debian.org/d x main",
+            "http://deb.debian.org/d",
         ),
         (
-            "deb http://h.example/%zz%4 x main",
-            "http://h.example/%zz%4",
+            "deb http://deb.debian.org/%zz%4 x main",
+            "http://deb.debian.org/%zz%4",
         ),
         (
-            "deb\u{b}http://h.example/d\u{c}x main",
-            "http://h.example/d",
+            "deb\u{b}http://deb.debian.org/d\u{c}x main",
+            "http://deb.debian.org/d",
         ),
         (
-            "deb http://h.example/%C3%A9 x main",
-            r"http://h.example/\303\251",
+            "deb http://deb.debian.org/%C3%A9 x main",
+            r"http://deb.debian.org/\303\251",
         ),
     ] {
         assert_eq!(
@@ -5174,7 +5175,7 @@ fn apt_sources_deb822_rules() {
     let entry = |first: &str| {
         format!("{first}\nTypes: deb\nURIs: http://h.example/d\nSuites: x\nComponents: main\n")
     };
-    let one = "deb http://h.example/d x main";
+    let one = "deb http://h.example/*** x main";
     for off in [
         "no",
         "No",
@@ -5325,16 +5326,49 @@ fn apt_sources_deb822_rules() {
 fn apt_sources_prints_no_credentials() {
     let secret = "s3cret";
     for (uri, want) in [
-        ("http://u:s3cret@h.example/d", "http://***@h.example/d"),
-        ("http://u:a/s3cret@h.example/d", "http://***@h.example/d"),
-        ("http://u:s3cret%40h.example/d", "http://***@h.example/d"),
-        ("http://s3cret@h.example/d", "http://***@h.example/d"),
-        ("http://u:s3cret@h.example/@d", "http://***@d"),
-        ("http://u:s3cret@h.example/%40d", "http://***@d"),
-        ("http://h.example:8080/d", "http://h.example:8080/d"),
-        ("http://h.example:/d", "http://h.example:/d"),
-        ("http://[::1]:80/d", "http://[::1]:80/d"),
-        ("http://h.example/a:b", "http://h.example/a:b"),
+        ("http://u:s3cret@h.example/d", "http://***@h.example/***"),
+        ("http://u:s3cret%40h.example/d", "http://***@h.example/***"),
+        ("http://s3cret@h.example", "http://***@h.example"),
+        (
+            "http://u:s3cret@deb.debian.org/debian",
+            "http://***@deb.debian.org/debian",
+        ),
+        // An `@` after the first `/`, `?` or `#` is in a password or in a path.
+        ("http://u:a/s3cret@h.example/d", "http://***"),
+        ("http://u:a?s3cret@h.example/d", "http://***"),
+        ("http://u:s3cret@h.example/@d", "http://***"),
+        ("http://u:s3cret@h.example/%40d", "http://***"),
+        ("https://h.example/a@s3cret/d", "https://***"),
+        ("https://deb.debian.org/a@s3cret/d", "https://***"),
+        ("https://h.example?a@s3cret", "https://***"),
+        ("https://u@h.example/a%40s3cret", "https://***"),
+        // A token in the path or the query.
+        ("https://h.example/s3cret/d", "https://h.example/***"),
+        ("https://h.example/d/s3cret/", "https://h.example/***"),
+        ("https://h.example/d?t=s3cret", "https://h.example/***"),
+        ("https://h.example?t=s3cret", "https://h.example"),
+        ("https://h.example/?t=s3cret", "https://h.example/***"),
+        (
+            "https://deb.debian.org/debian?t=s3cret",
+            "https://deb.debian.org/debian",
+        ),
+        ("https://deb.debian.org?/s3cret", "https://deb.debian.org"),
+        (
+            "mirror+https://h.example/s3cret",
+            "mirror+https://h.example/***",
+        ),
+        // A text that is no plain host.
+        ("https:///s3cret", "https://***"),
+        ("https://s3cret!/d", "https://***"),
+        ("https://[s3cret]/d", "https://***"),
+        ("https://u@h:s3cret/d", "https://***"),
+        ("https://$(ARCH)/d", "https://***"),
+        ("http://h.example/", "http://h.example/***"),
+        ("http://h.example", "http://h.example"),
+        ("http://h.example:8080/d", "http://h.example:8080/***"),
+        ("http://h.example:/d", "http://h.example:/***"),
+        ("http://[::1]:80/d", "http://[::1]:80/***"),
+        ("http://h.example/a:b", "http://h.example/***"),
         ("file:/srv/repo", "file:/srv/repo"),
         ("file:///srv/repo", "file:///srv/repo"),
         ("copy:/srv/repo", "copy:/srv/repo"),
@@ -5354,7 +5388,7 @@ fn apt_sources_prints_no_credentials() {
     }
     // A password with a blank splits, and apt itself decodes one in a one-line entry.
     let decoded = one_line("deb http://u:a%20s3cret%2F@h.example/d x main").unwrap();
-    assert_eq!(decoded, "deb http://***@h.example/d x main");
+    assert_eq!(decoded, "deb http://*** x main");
     for text in [
         "deb http://u:s3cret x@h.example/d main",
         "deb http://u:1 s3cret@h.example/d main",
@@ -5386,6 +5420,45 @@ fn apt_sources_prints_no_credentials() {
             "Types: deb\nURIs: http://h.example/d\nSuites: {suites}\nComponents: {components}\n"
         );
         assert_eq!(deb822(&text), Err(SOURCE_CREDENTIALS), "{text}");
+    }
+}
+
+/// The path of a public archive prints, and that of any other host does not.
+#[test]
+fn apt_sources_prints_the_paths_of_public_archives() {
+    for (host, public) in [
+        ("deb.debian.org", true),
+        ("security.debian.org", true),
+        ("archive.debian.org", true),
+        ("archive.ubuntu.com", true),
+        ("security.ubuntu.com", true),
+        ("ports.ubuntu.com", true),
+        ("old-releases.ubuntu.com", true),
+        ("esm.ubuntu.com", true),
+        ("ppa.launchpadcontent.net", true),
+        ("pt.archive.ubuntu.com", true),
+        ("ftp.pt.debian.org", true),
+        ("Deb.Debian.ORG", true),
+        ("deb.debian.org:80", true),
+        ("private-ppa.launchpadcontent.net", false),
+        ("ftp.debian.org", false),
+        ("abc.archive.ubuntu.com", false),
+        ("1a.archive.ubuntu.com", false),
+        (".archive.ubuntu.com", false),
+        ("x.pt.archive.ubuntu.com", false),
+        ("ftp.x.pt.debian.org", false),
+        ("deb.debian.org.example", false),
+        ("x-deb.debian.org", false),
+        ("deb.debian.org.", false),
+        ("ubuntu.com", false),
+    ] {
+        let path = if public { "/debian/" } else { "/***" };
+        assert_eq!(
+            one_line(&format!("deb http://{host}/debian/ x main")).unwrap(),
+            format!("deb http://{host}{path} x main")
+        );
+        let field = format!("http://{host}/debian/");
+        assert_eq!(FieldForm::SourceUri.check(&field), public, "{host}");
     }
 }
 

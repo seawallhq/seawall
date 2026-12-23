@@ -506,12 +506,30 @@ dpkg writes each change to numbered files in `/var/lib/dpkg/updates/` first and 
 
 The fact does not check every rule of dpkg. It can print a line for an entry that `dpkg-query` refuses. Examples are an unknown value of `Multi-Arch` and the version `1-`.
 
-A line of `apt_sources` is, for example, `deb http://***@deb.example.org/debian trixie main,contrib`. Its fields are:
+A line of `apt_sources` is, for example, `deb http://***@deb.example.org/*** trixie main,contrib`. Its fields are:
 
 *   `<type>`: `deb` or `deb-src`.
-*   `<URI>`: as the file has it, with `***@` in place of a user and password. When the path of the URI has an `@`, everything before the last `@` is replaced, the host too.
+*   `<URI>`: the scheme, the host, the port and the path, with `***` for each part that can hold a secret.
 *   `<suite>`: such as `trixie-security`, or a path that ends in `/`.
 *   `<components>`: with commas between them, or `-` for a suite that is a path. A comma inside a component prints as `\054`.
+
+The fact hides these parts of a URI:
+
+*   A user and password print as `***@`.
+*   A path prints as `/***`, because it can hold a token. It prints in full only for a public archive of Debian or Ubuntu.
+*   A query and a fragment do not print, for any host.
+*   Everything after `//` prints as `***` when an `@` or `%40` comes after the first `/`, `?` or `#`. The same holds for a host with any character other than letters, digits, `.`, `-` and `_`. An address in brackets prints.
+
+The public archives are these hosts:
+
+*   `deb.debian.org`, `security.debian.org` and `archive.debian.org`
+*   `archive.ubuntu.com`, `security.ubuntu.com`, `ports.ubuntu.com`, `old-releases.ubuntu.com` and `esm.ubuntu.com`
+*   the country mirrors, such as `ftp.pt.debian.org` and `pt.archive.ubuntu.com`
+*   `ppa.launchpadcontent.net`
+
+The schemes `file`, `copy`, `cdrom`, `store`, `mirror+file` and `mirror+copy` name a path or a disc of the target. Their URIs print in full, except that `***@` replaces the text up to the last `@`.
+
+Two sources of one host can print the same line. In a finding they are one item, and an exception for that item covers both.
 
 A line of a `.list` file gives one line. An entry of a `.sources` file gives one line for each type, URI and suite, and none with `Enabled: no`. The options of a source, such as `signed-by`, do not print.
 
@@ -534,7 +552,6 @@ A missing file or folder counts as empty, as for apt. The fact exits 1 in these 
 *   It does not check the names or values of options. When apt refuses the value of an option, such as `signed-by`, the source still prints.
 *   It reads the default paths. A setting of apt that moves the source files, such as `Dir::Etc::sourcelist`, has no effect on it.
 *   It does not read `/etc/apt/auth.conf` or `/etc/apt/auth.conf.d/`, where apt also looks for passwords.
-*   It recognises only a user and password in front of an `@`. A token in the path or the query of a URI prints.
 
 ### A batch of facts
 

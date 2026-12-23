@@ -1788,17 +1788,20 @@ mod tests {
         assert!(form.check("none"));
         field_cases(
             form,
-            "deb http://deb.example.org/debian trixie main,contrib",
+            "deb http://deb.debian.org/debian trixie main,contrib",
             &[
                 (1, &["deb-src"], &["Deb", "rpm", "-"]),
                 (
                     2,
                     &[
                         "file:",
-                        "http://***@h.example/d",
+                        "http://***@h.example/***",
+                        "http://***@deb.debian.org/a\\040b",
+                        "http://h.example",
+                        "http://***",
                         "file:***@h.example/d",
                         "cdrom:[Debian\\040GNU/Linux]/",
-                        "http://h.example:8080/$(ARCH)",
+                        "http://deb.debian.org:8080/$(ARCH)",
                     ],
                     &[
                         "h.example",
@@ -1807,6 +1810,15 @@ mod tests {
                         "a:",
                         "http:***@h.example/d",
                         "http:h.example/d",
+                        "http://h.example/d",
+                        "http://h.example/",
+                        "http://***@h.example/d",
+                        "http://h.example/***?a",
+                        "http://deb.debian.org/debian?a",
+                        "http://deb.debian.org/debian#a",
+                        "http://a!b",
+                        "http://***/***",
+                        "a_b://h.example",
                         "http://u:p@h.example/d",
                         "http://u@h.example/d",
                         "http://***@***@h.example/d",

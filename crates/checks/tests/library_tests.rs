@@ -4700,7 +4700,7 @@ fn comparisons_fit_the_value_forms() {
         ),
         ("{ any_line = { 6 = { equals = \"config-files\" } } }", &[]),
         (
-            "{ any_line = { 1 = { equals = \"deb\" }, 2 = { equals = \"http://***@h.example/d\" } } }",
+            "{ any_line = { 1 = { equals = \"deb\" }, 2 = { equals = \"http://***@h.example/***\" } } }",
             &[Fact::SudoDefaults, Fact::PackageVersions, Fact::AptSources],
         ),
         (
@@ -4712,7 +4712,7 @@ fn comparisons_fit_the_value_forms() {
             &[Fact::SshdOption, Fact::PackageVersions],
         ),
         (
-            "{ lacks_line = \"deb http://h.example/d trixie main,contrib\" }",
+            "{ lacks_line = \"deb http://h.example/*** trixie main,contrib\" }",
             &[Fact::SshdOption, Fact::AptSources],
         ),
         // One field that does not fit refuses the table.
@@ -4859,8 +4859,8 @@ fn an_item_of_apt_sources_has_the_whole_line_as_its_key() {
         "{ 6 = { not_equals = \"installed\" } }",
         "",
     );
-    let first = "deb http://a.example/d trixie main";
-    let second = "deb http://b.example/d ./ -";
+    let first = "deb http://a.example/*** trixie main";
+    let second = "deb http://b.example/*** ./ -";
     let keys = |read: &str, fact: Fact, value: &str| {
         let library = Library::parse_area("ssh", &ssh_check("a-check", "", &[read])).unwrap();
         let check = library.check("a-check").unwrap();
@@ -4880,9 +4880,12 @@ fn an_item_of_apt_sources_has_the_whole_line_as_its_key() {
         }
         keys
     };
-    let value = format!("{first}\n{second}\ndeb-src http://a.example/d trixie main");
+    let value = format!("{first}\n{second}\ndeb-src http://a.example/*** trixie main");
     assert_eq!(keys(&sources, Fact::AptSources, &value), [first, second]);
     assert_eq!(keys(&sources, Fact::AptSources, "none"), [""; 0]);
+    // Two sources that print the same line are one item.
+    let value = format!("{first}\n{second}\n{first}");
+    assert_eq!(keys(&sources, Fact::AptSources, &value), [first, second]);
     let value = "aa amd64 1 aa 1 installed\nbb amd64 - bb - half-installed";
     assert_eq!(keys(&packages, Fact::PackageVersions, value), ["bb"]);
 }
