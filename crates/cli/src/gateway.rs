@@ -51,9 +51,28 @@ pub(crate) fn ask_map(
     request: Map<String, Value>,
     limits: &Limits,
 ) -> Result<Map<String, Value>, Outcome> {
+    ask_parsed(socket, request, limits, parse_gateway)
+}
+
+/// [`ask_map`] for an operation whose accepted answer can come without a fingerprint, because the
+/// gateway gives one only after a written line: the response line is parsed with [`parse_answer`].
+pub(crate) fn ask_answer(
+    socket: &Path,
+    request: Map<String, Value>,
+    limits: &Limits,
+) -> Result<Map<String, Value>, Outcome> {
+    ask_parsed(socket, request, limits, parse_answer)
+}
+
+fn ask_parsed(
+    socket: &Path,
+    request: Map<String, Value>,
+    limits: &Limits,
+    parse: impl FnOnce(&[u8]) -> Result<Map<String, Value>, String>,
+) -> Result<Map<String, Value>, Outcome> {
     match exchange(socket, &Value::Object(request).to_string(), limits) {
         Ok(Response::Line(line)) => {
-            parse_gateway(&line).map_err(|detail| Outcome::failure("bad_response", detail, None))
+            parse(&line).map_err(|detail| Outcome::failure("bad_response", detail, None))
         }
         Ok(Response::TooLong) => Err(Outcome::failure(
             "bad_response",
@@ -195,10 +214,20 @@ pub(crate) fn check_list(
     items.iter().try_for_each(check_item)
 }
 
-/// Parses a gateway response and checks the form of every response: a bool `ok`, a
-/// `fingerprint` of 64 lower-case hex when there is one, a string `error` in a refusal, and a
-/// `fingerprint` in an accepted response. An error is the text for `bad_response`.
+/// Parses a gateway response with [`parse_answer`], and requires a `fingerprint` in an accepted
+/// response. An error is the text for `bad_response`.
 pub(crate) fn parse_gateway(line: &[u8]) -> Result<Map<String, Value>, String> {
+    let map = parse_answer(line)?;
+    if map.get("ok") == Some(&Value::Bool(true)) && !map.contains_key("fingerprint") {
+        return Err("the response has no fingerprint".into());
+    }
+    Ok(map)
+}
+
+/// Parses a gateway response and checks the form of every response: a bool `ok`, a
+/// `fingerprint` of 64 lower-case hex when there is one, and a string `error` in a refusal. An
+/// error is the text for `bad_response`.
+pub(crate) fn parse_answer(line: &[u8]) -> Result<Map<String, Value>, String> {
     let value: Value =
         serde_json::from_slice(line).map_err(|e| format!("the response is not JSON: {e}"))?;
     let Value::Object(map) = value else {
@@ -212,14 +241,8 @@ pub(crate) fn parse_gateway(line: &[u8]) -> Result<Map<String, Value>, String> {
     {
         return Err("the response's fingerprint is not 64 lower-case hex".into());
     }
-    if !ok {
-        if !map.get("error").is_some_and(Value::is_string) {
-            return Err("a refusal has no string error".into());
-        }
-        return Ok(map);
-    }
-    if !map.contains_key("fingerprint") {
-        return Err("the response has no fingerprint".into());
+    if !ok && !map.get("error").is_some_and(Value::is_string) {
+        return Err("a refusal has no string error".into());
     }
     Ok(map)
 }
@@ -244,4 +267,53 @@ pub(crate) fn request(op: &str, fields: Vec<(&str, Value)>) -> Map<String, Value
         request.insert(key.into(), value);
     }
     request
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only `parse_answer` takes an accepted answer without a fingerprint, and both refuse one
+    /// whose fingerprint is malformed.
+    #[test]
+    fn an_accepted_answer_without_a_fingerprint() {
+        let none = br#"{"ok":true,"releases":[]}"#;
+        assert_eq!(parse_answer(none).unwrap()["ok"], true);
+        assert_eq!(
+            parse_gateway(none).unwrap_err(),
+            "the response has no fingerprint"
+        );
+        for fingerprint in [
+            "null",
+            "1",
+            r#""""#,
+            r#""ABCD""#,
+            &format!("\"{}\"", "A".repeat(64)),
+        ] {
+            let line = format!(r#"{{"ok":true,"fingerprint":{fingerprint}}}"#);
+            assert!(parse_answer(line.as_bytes()).is_err(), "{line}");
+            assert!(parse_gateway(line.as_bytes()).is_err(), "{line}");
+        }
+        let whole = format!(r#"{{"ok":true,"fingerprint":"{}"}}"#, "a1".repeat(32));
+        assert!(parse_answer(whole.as_bytes()).is_ok());
+        assert!(parse_gateway(whole.as_bytes()).is_ok());
+    }
+
+    /// The rest of the form is the same for both.
+    #[test]
+    fn the_form_of_every_response() {
+        for parse in [parse_answer, parse_gateway] {
+            assert!(parse(br#"{"ok":false,"error":"record_failed"}"#).is_ok());
+            for bad in [
+                "not json",
+                "[]",
+                "{}",
+                r#"{"ok":1}"#,
+                r#"{"ok":false}"#,
+                r#"{"ok":false,"error":1}"#,
+            ] {
+                assert!(parse(bad.as_bytes()).is_err(), "{bad}");
+            }
+        }
+    }
 }

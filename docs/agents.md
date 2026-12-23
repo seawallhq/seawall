@@ -6,9 +6,9 @@ It describes the code on `main`: setup, the scope check, the record, and the ope
 Then it describes the fix operations of the gateway: `fix_plan`, `fix_approve` and `fix_reverse`.
 Then it describes the operations `stop` and `resume`, and the recovery at start.
 Then it describes the commands that send these operations: `seawall fix plan`, `seawall fix approve`, `seawall fix reverse`, `seawall stop` and `seawall resume`.
-Then it describes the operation `retest`, the command `seawall retest` that its timer runs, and `seawall uninstall`.
-The operations `advisories_import` and `advisories_status`, for the security data of the distributions, have no command yet.
-Neither have the operations on check files, `draft_add`, `check_approve` and `check_withdraw`.
+It also describes the operation `retest`, the command `seawall retest` that its timer runs, and `seawall uninstall`.
+For the security data of the distributions, it describes the operations `advisories_import` and `advisories_status`, and their commands `seawall advisories import` and `seawall advisories status`.
+The operations on check files, `draft_add`, `check_approve` and `check_withdraw`, have no command yet.
 The design is [docs/designs/seawall.md](designs/seawall.md), and the record format is [docs/evidence-schema.md](evidence-schema.md).
 
 ## What an agent can do
@@ -33,9 +33,8 @@ Give the agent's user the operators group only:
 *   Never run `seawall uninstall`.
     It removes the tool from the machine, and it is for the person who installed it.
 
-An agent in the operators group can run the commands `seawall scope check`, `seawall check`, `seawall report`, `seawall retest`, `seawall fix plan` and `seawall stop`.
-They send the operations `scope_check`, `check`, `report`, `retest`, `fix_plan` and `stop`.
-It can also send `advisories_import` and `advisories_status` on the gateway socket.
+An agent in the operators group can run the commands `seawall scope check`, `seawall check`, `seawall report`, `seawall retest`, `seawall fix plan`, `seawall stop`, `seawall advisories import` and `seawall advisories status`.
+They send the operations `scope_check`, `check`, `report`, `retest`, `fix_plan`, `stop`, `advisories_import` and `advisories_status`.
 A plan from `fix plan` waits for a person in the approvers group to run `seawall fix approve`.
 An agent can stop the gateway, and only a person in the approvers group can resume it.
 An agent can also send `draft_add` on the gateway socket, to store a draft check file for a person to approve.
@@ -49,7 +48,7 @@ The files decide who can run them.
 
 The program is `seawall`.
 Its code is in [crates/cli/](../crates/cli/README.md), with one file for each command group in [crates/cli/src/commands/](../crates/cli/src/commands/mod.rs).
-It has eighteen commands:
+It has twenty commands:
 
 | Command | What it does |
 | --- | --- |
@@ -70,6 +69,8 @@ It has eighteen commands:
 | `seawall stop` | Stops the gateway: no new plan, and no further step of a running one |
 | `seawall resume` | Clears the stop. For a person in the approvers group only |
 | `seawall retest` | Asks the gateway to run again the checks behind closed findings and open findings that only a person can fix, and every check with `retest = "always"` on every target |
+| `seawall advisories import` | Makes the gateway read new security data of the distributions, and prints the result and the age of the data of each release |
+| `seawall advisories status` | Prints the time, the age and the source of the security data of each release |
 | `seawall uninstall` | Removes the tool's own files from this machine and prints the commands for each target. For the person who installed the tool only |
 
 There is no other command.
@@ -87,7 +88,7 @@ Each command prints in one of two forms:
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | The command did what it asked. For `scope check`, every target is `clean`, with no approver key line. For `retest`, the run completed and every result is `clean`. For `status`, every result is `clean`. For `check` and `status --run`, the run's `exit` is 0. For `report`, the answer's `exit` is 0. For `fix plan`, the gateway made a plan. For `key create`, the key pair is written, and for `key show`, the line is printed. For `fix approve`, every plan ended `applied`. For `fix export`, every file is written. For `fix reverse`, the plan state is `reversed`. For `stop` and `resume`, the gateway accepted the request. For `uninstall`, every removal and command succeeded. |
+| 0 | The command did what it asked. For `scope check`, every target is `clean`, with no approver key line. For `retest`, the run completed and every result is `clean`. For `status`, every result is `clean`. For `check` and `status --run`, the run's `exit` is 0. For `report`, the answer's `exit` is 0. For `fix plan`, the gateway made a plan. For `key create`, the key pair is written, and for `key show`, the line is printed. For `fix approve`, every plan ended `applied`. For `fix export`, every file is written. For `fix reverse`, the plan state is `reversed`. For `stop` and `resume`, the gateway accepted the request. For `advisories import` and `advisories status`, every release has data that is not stale. For `uninstall`, every removal and command succeeded. |
 | 1 | Any other result. `error` gives the reason. For `fix approve` and `fix reverse`, `state` gives the result when `error` is null. |
 | 2 | A usage error, such as an unknown command or a missing argument |
 
@@ -871,6 +872,93 @@ A failed `seawall-retest.service` in the system journal has one or more of these
     The output of `seawall retest` names the target: read it with `journalctl -u seawall-retest.service`.
 *   The re-test was stopped or interrupted, or the command failed.
     The journal names the run or the reason.
+
+### seawall advisories import
+
+```text
+seawall advisories import [--socket <path>]
+```
+
+An agent can run this command.
+It makes the gateway read the security data that `seawall-fetch` wrote to its folder.
+Then it prints how old the data in use is.
+It downloads nothing.
+"The advisories_import operation" describes the data and the folder.
+No check uses the data yet.
+
+The command sends `{"op":"advisories_import"}`, with a read timeout of 600 seconds, because the gateway does one import at a time.
+After an accepted answer, it sends `{"op":"advisories_status"}` on a second connection, with a read timeout of 60 seconds.
+A response line over 1 MiB is `bad_response`.
+
+The text output has one line for each release of the first answer, and then one line for each release of the second:
+
+*   `<release> import <result>`.
+    `<result>` is `imported` for new data, or the `reason` of the answer: `unchanged`, `advisory_parse_failed` or `no_advisory_data`.
+    When older data replaced newer data, the line ends with ` older_than=<time>`, the time of the replaced data.
+    It can also follow `unchanged`, when the same data now has an earlier time.
+*   `<release> <state> source=<source> data_time=<time> age_hours=<n>`, as `seawall advisories status` prints it.
+
+The last line is the fingerprint of the import, or `fingerprint: unknown` when the import wrote no record line.
+With `--json`, `imports` is `releases` of the first answer, and `releases` is that of the second:
+
+```json
+{"ok":true,"error":null,"detail":null,"imports":[{"release":"debian-13","imported":true,"reason":null,"sha256":"<hex>","data_time":"<time>","older_than":null,"entries":<number>}],"releases":[{"release":"debian-13","source":"feed","data_time":"<time>","age_hours":<number>,"stale":false,"entries":<number>,"sha256":"<hex>"}],"fingerprint":"<fp>"}
+```
+
+The exit code tells only the state of the data in use.
+When the gateway refuses the new data of a release or finds none, the data in use stays.
+So `advisory_parse_failed` and `no_advisory_data` exit 0 while the data in use is fresh.
+A script that needs the result of the import reads `reason` in `imports`.
+
+When the second request fails, the import is done and its lines stay on standard output.
+Standard error has `seawall: the import ended, and then the state of the data is not known: <reason>`.
+With `--json`, `ok` is then false, `imports` is there and `releases` is null.
+
+| Reason | Exit | When |
+| --- | --- | --- |
+| None | 0 | Every release of the configuration has data that is not stale. |
+| None | 1 | A release is stale or has no data. |
+| A refusal reason of the gateway | 1 | The gateway refused a request, such as `config_invalid` or `record_failed`. Standard error has `advisories import refused: <reason>`, or `advisories status refused: <reason>` for the second request. |
+| `gateway_unreachable` | 1 | A connection failed, the gateway closed it before it answered, or no answer came in time. After a timeout, the gateway can still be importing: `seawall advisories status` shows the data in use. |
+| `bad_response` | 1 | An answer is not of the gateway's form. |
+
+It is safe to run the command again: an import of the same data gives `unchanged` and writes no record line.
+
+### seawall advisories status
+
+```text
+seawall advisories status [--socket <path>]
+```
+
+An agent can run this command.
+It sends `{"op":"advisories_status"}`, with a read timeout of 60 seconds and a response line of at most 1 MiB.
+It imports nothing and writes no record line.
+
+The text output has one line for each release of the configuration: `<release> <state> source=<source> data_time=<time> age_hours=<n>`.
+
+| Part | Meaning |
+| --- | --- |
+| `<state>` | `fresh`, `stale` or `missing`. Data is stale when it is older than `max_age_days`, or dated more than one hour in the future. `missing` is a release without data |
+| `<source>` | `feed` for data from the download of `seawall-fetch`, or `kept_copy` for the gateway's own copy from before its last start |
+| `data_time` | The time of the data |
+| `age_hours` | The age of the data in whole hours, rounded down. It is 0 for a time in the future |
+
+A release without data has `-` in the last three parts.
+The last line is `fingerprint: unknown`, because the gateway gives no fingerprint with this answer.
+With `--json`, the output is the gateway's answer, with `error`, `detail` and `fingerprint` set to null.
+
+The exit codes and the reasons are those of `seawall advisories import`.
+Standard error has `seawall: advisories status refused: <reason>` after a refusal.
+
+What to do about the output of both commands:
+
+| Output | What to do |
+| --- | --- |
+| `missing` | Ask the person to run `seawall-fetch`, then run `seawall advisories import`. When the release is still `missing`, read the failure lines of `seawall-fetch`. Also compare `sources` with the releases of the targets |
+| `stale` | Do the same as for `missing`. When `data_time` stays the same, `seawall-fetch` does not run or fails for this release. A time in the future comes from a wrong clock or a wrong file time |
+| `advisory_parse_failed` | Read `cause` and `detail` in the `refusal` line of the record with action `import`, and report both to the person. The person runs `seawall-fetch` again. When `feed_dir` is a link, the person must name the real folder in the configuration file |
+| `no_advisory_data` with data in use | The import found no data of the release. Do the same as for `missing`. When the result stays, make sure that `feed_dir` is the folder that `seawall-fetch` writes, and that `sources` names the release |
+| `older_than` | Older data replaced newer data. Tell the person, and give both times |
 
 ### seawall uninstall
 
@@ -1733,6 +1821,7 @@ When the write fails, the response is `record_failed` and the stop state does no
 The security data says what each distribution fixed, and in which version.
 The program `seawall-fetch` ([crates/fetch](../crates/fetch/README.md)) downloads it and writes it to a folder on the tool's machine.
 `{"op":"advisories_import"}` makes the gateway read that folder.
+The command `seawall advisories import` sends it.
 The gateway also reads it at its start and before the first target of each run of `check` and `retest`.
 So the operation is only for new data that must count before the next run.
 No check uses the data yet.
@@ -1746,7 +1835,7 @@ The table `[advisories]` of the configuration file names the folder and the rele
 | --- | --- | --- |
 | `feed_dir` | `/var/lib/seawall-feed` | The folder that `seawall-fetch` writes. It must be a real folder and not a link. |
 | `max_age_days` | 7 | The age in days after which the data is stale, 1 to 60. |
-| `sources` | Debian 12 and 13, Ubuntu 20.04, 22.04 and 24.04 LTS | The releases, each with the form and the address of its feed. |
+| `sources` | Debian 12 and 13, Ubuntu 20.04, 22.04, 24.04 and 26.04 LTS | The releases, each with the form and the address of its feed. |
 
 "The `[advisories]` table" in [designs/check_library_advisories.md](designs/check_library_advisories.md) gives the form of each key.
 
@@ -1805,6 +1894,7 @@ When a record write fails, the response is `record_failed`, and the data in use 
 ### The advisories_status operation
 
 `{"op":"advisories_status"}` answers which security data is in use and how old it is.
+The command `seawall advisories status` sends it.
 An operator and an approver can run it, also while the gateway is stopped.
 It takes no field, reads no feed and writes no record line.
 
@@ -1998,6 +2088,7 @@ Each response and each command gives the fingerprint of the record.
 Check the record after each step:
 
 1.  Keep the fingerprint of each response, and the last line or the `fingerprint` field of each command.
+    After a command that prints `fingerprint: unknown`, the last fingerprint you kept still counts.
 2.  Run `seawall evidence verify`.
     It exits 0 and prints `record: whole` when the chain is whole.
     Its fingerprint equals the last fingerprint you kept, unless another caller wrote a line after you.
