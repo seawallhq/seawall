@@ -3563,6 +3563,470 @@ fn status_counts_a_retest_line() {
     assert_eq!(json["checks"][0]["seq"], 3);
 }
 
+// ---- advisories import and advisories status ----
+
+const DATA_TIME: &str = "2026-12-20T00:00:00Z";
+const NEWER_TIME: &str = "2026-12-22T00:00:00Z";
+const SHA: &str = "3333333333333333333333333333333333333333333333333333333333333333";
+
+/// Runs `seawall advisories <word>` as text and then with `--json`, each against a fake gateway
+/// that answers one connection with each response. Each response must get its request: the import
+/// first for `import`, and then the state. Both runs must have the same exit code. It returns the
+/// output as text and the JSON.
+fn advisories(word: &str, responses: &[&Value]) -> (Output, Value) {
+    let ops: &[&str] = match word {
+        "import" => &["advisories_import", "advisories_status"],
+        _ => &["advisories_status"],
+    };
+    let expected: Vec<Value> = ops[..responses.len()]
+        .iter()
+        .map(|op| json!({"op": op}))
+        .collect();
+    let responses: Vec<String> = responses.iter().map(|r| r.to_string()).collect();
+    let (text, requests) = exchange(&["advisories", word], responses.clone());
+    assert_eq!(requests, expected);
+    let (out, requests) = exchange(&["advisories", word, "--json"], responses);
+    assert_eq!(requests, expected);
+    assert_eq!(out.status.code(), text.status.code());
+    assert_eq!(stderr(&out), "");
+    (text, json_of(&out))
+}
+
+/// An accepted answer to either operation, as the gateway sends it when it wrote no line.
+fn releases(entries: Vec<Value>) -> Value {
+    json!({"ok": true, "releases": entries})
+}
+
+/// The state of a release with data.
+fn data_state(release: &str, source: &str, age_hours: u64, stale: bool) -> Value {
+    json!({
+        "release": release, "source": source, "data_time": DATA_TIME, "age_hours": age_hours,
+        "stale": stale, "entries": 2, "sha256": SHA,
+    })
+}
+
+/// The state of a release without data.
+fn no_data(release: &str) -> Value {
+    json!({
+        "release": release, "source": null, "data_time": null, "age_hours": null, "stale": null,
+        "entries": null, "sha256": null,
+    })
+}
+
+/// The entry of a release in the answer to an import, with data in use after it.
+fn import_entry(release: &str, reason: Option<&str>, older_than: Option<&str>) -> Value {
+    json!({
+        "release": release, "imported": reason.is_none(), "reason": reason, "sha256": SHA,
+        "data_time": DATA_TIME, "older_than": older_than, "entries": 2,
+    })
+}
+
+/// The entry of a release that has no data after the import.
+fn import_without_data(release: &str, reason: &str) -> Value {
+    json!({
+        "release": release, "imported": false, "reason": reason, "sha256": null,
+        "data_time": null, "older_than": null, "entries": null,
+    })
+}
+
+#[test]
+fn advisories_status_fresh() {
+    let state = releases(vec![
+        data_state("debian-13", "feed", 5, false),
+        data_state("ubuntu-24.04", "kept_copy", 30, false),
+    ]);
+    let (out, json) = advisories("status", &[&state]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(stderr(&out), "");
+    assert_eq!(
+        stdout(&out),
+        "debian-13 fresh source=feed data_time=2026-12-20T00:00:00Z age_hours=5\n\
+         ubuntu-24.04 fresh source=kept_copy data_time=2026-12-20T00:00:00Z age_hours=30\n\
+         fingerprint: unknown\n"
+    );
+    assert_eq!(
+        json,
+        json!({
+            "ok": true, "error": null, "detail": null, "releases": state["releases"],
+            "fingerprint": null,
+        })
+    );
+}
+
+#[test]
+fn advisories_status_old() {
+    let state = releases(vec![
+        data_state("debian-13", "feed", 544, true),
+        data_state("ubuntu-24.04", "feed", 5, false),
+    ]);
+    let (out, json) = advisories("status", &[&state]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(stderr(&out), "");
+    assert_eq!(
+        stdout(&out),
+        "debian-13 stale source=feed data_time=2026-12-20T00:00:00Z age_hours=544\n\
+         ubuntu-24.04 fresh source=feed data_time=2026-12-20T00:00:00Z age_hours=5\n\
+         fingerprint: unknown\n"
+    );
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["error"], Value::Null);
+    assert_eq!(json["releases"], state["releases"]);
+}
+
+#[test]
+fn advisories_status_missing() {
+    let state = releases(vec![
+        data_state("debian-13", "feed", 5, false),
+        no_data("ubuntu-20.04"),
+    ]);
+    let (out, json) = advisories("status", &[&state]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(stderr(&out), "");
+    assert_eq!(
+        stdout(&out),
+        "debian-13 fresh source=feed data_time=2026-12-20T00:00:00Z age_hours=5\n\
+         ubuntu-20.04 missing source=- data_time=- age_hours=-\n\
+         fingerprint: unknown\n"
+    );
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["releases"], state["releases"]);
+}
+
+#[test]
+fn advisories_import_fresh() {
+    let mut answer = releases(vec![import_entry("debian-13", None, None)]);
+    answer["fingerprint"] = json!(FP);
+    let state = releases(vec![data_state("debian-13", "feed", 5, false)]);
+    let (out, json) = advisories("import", &[&answer, &state]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(stderr(&out), "");
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "debian-13 import imported\n\
+             debian-13 fresh source=feed data_time=2026-12-20T00:00:00Z age_hours=5\n\
+             fingerprint: {FP}\n"
+        )
+    );
+    assert_eq!(
+        json,
+        json!({
+            "ok": true, "error": null, "detail": null, "imports": answer["releases"],
+            "releases": state["releases"], "fingerprint": FP,
+        })
+    );
+}
+
+/// An import that writes no line has no fingerprint. The same data with an earlier time is a step
+/// back that the gateway names, also without new data.
+#[test]
+fn advisories_import_unchanged() {
+    let answer = releases(vec![
+        import_entry("debian-13", Some("unchanged"), None),
+        import_entry("ubuntu-24.04", Some("unchanged"), Some(NEWER_TIME)),
+    ]);
+    let state = releases(vec![
+        data_state("debian-13", "feed", 5, false),
+        data_state("ubuntu-24.04", "feed", 5, false),
+    ]);
+    let (out, json) = advisories("import", &[&answer, &state]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(stderr(&out), "");
+    assert_eq!(
+        stdout(&out),
+        "debian-13 import unchanged\n\
+         ubuntu-24.04 import unchanged older_than=2026-12-22T00:00:00Z\n\
+         debian-13 fresh source=feed data_time=2026-12-20T00:00:00Z age_hours=5\n\
+         ubuntu-24.04 fresh source=feed data_time=2026-12-20T00:00:00Z age_hours=5\n\
+         fingerprint: unknown\n"
+    );
+    assert_eq!(json["imports"], answer["releases"]);
+    assert_eq!(json["fingerprint"], Value::Null);
+}
+
+#[test]
+fn advisories_import_old() {
+    let mut answer = releases(vec![import_entry("debian-13", None, Some(NEWER_TIME))]);
+    answer["fingerprint"] = json!(FP);
+    let state = releases(vec![data_state("debian-13", "feed", 200, true)]);
+    let (out, json) = advisories("import", &[&answer, &state]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(stderr(&out), "");
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "debian-13 import imported older_than=2026-12-22T00:00:00Z\n\
+             debian-13 stale source=feed data_time=2026-12-20T00:00:00Z age_hours=200\n\
+             fingerprint: {FP}\n"
+        )
+    );
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["imports"], answer["releases"]);
+    assert_eq!(json["releases"], state["releases"]);
+}
+
+/// An import that finds no data leaves the data in use, which decides the exit code.
+#[test]
+fn advisories_import_missing() {
+    let answer = releases(vec![import_without_data("debian-13", "no_advisory_data")]);
+    let state = releases(vec![no_data("debian-13")]);
+    let (out, json) = advisories("import", &[&answer, &state]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stdout(&out),
+        "debian-13 import no_advisory_data\n\
+         debian-13 missing source=- data_time=- age_hours=-\n\
+         fingerprint: unknown\n"
+    );
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["imports"], answer["releases"]);
+    assert_eq!(json["releases"], state["releases"]);
+
+    let answer = releases(vec![import_entry(
+        "debian-13",
+        Some("no_advisory_data"),
+        None,
+    )]);
+    let state = releases(vec![data_state("debian-13", "kept_copy", 30, false)]);
+    let (out, json) = advisories("import", &[&answer, &state]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        stdout(&out),
+        "debian-13 import no_advisory_data\n\
+         debian-13 fresh source=kept_copy data_time=2026-12-20T00:00:00Z age_hours=30\n\
+         fingerprint: unknown\n"
+    );
+    assert_eq!(json["imports"], answer["releases"]);
+}
+
+/// Refused data leaves the data in use, which decides the exit code.
+#[test]
+fn advisories_import_refused_data() {
+    let refused = import_entry("debian-13", Some("advisory_parse_failed"), None);
+    for (entry, state, line, code) in [
+        (
+            refused.clone(),
+            data_state("debian-13", "feed", 5, false),
+            "fresh source=feed data_time=2026-12-20T00:00:00Z age_hours=5",
+            0,
+        ),
+        (
+            refused,
+            data_state("debian-13", "feed", 200, true),
+            "stale source=feed data_time=2026-12-20T00:00:00Z age_hours=200",
+            1,
+        ),
+        (
+            import_without_data("debian-13", "advisory_parse_failed"),
+            no_data("debian-13"),
+            "missing source=- data_time=- age_hours=-",
+            1,
+        ),
+    ] {
+        let mut answer = releases(vec![entry]);
+        answer["fingerprint"] = json!(FP);
+        let state = releases(vec![state]);
+        let (out, json) = advisories("import", &[&answer, &state]);
+        assert_eq!(out.status.code(), Some(code), "{line}");
+        assert_eq!(stderr(&out), "");
+        assert_eq!(
+            stdout(&out),
+            format!(
+                "debian-13 import advisory_parse_failed\ndebian-13 {line}\nfingerprint: {FP}\n"
+            )
+        );
+        assert_eq!(json["ok"], true);
+        assert_eq!(json["imports"], answer["releases"]);
+        assert_eq!(json["releases"], state["releases"]);
+        assert_eq!(json["fingerprint"], FP);
+    }
+}
+
+/// The configuration can change between the two requests. The state is the newer answer.
+#[test]
+fn advisories_import_takes_the_exit_code_from_the_state() {
+    let answer = releases(vec![import_entry("debian-13", None, None)]);
+    let state = releases(vec![
+        data_state("debian-13", "feed", 5, false),
+        no_data("ubuntu-26.04"),
+    ]);
+    let (out, json) = advisories("import", &[&answer, &state]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stdout(&out),
+        "debian-13 import imported\n\
+         debian-13 fresh source=feed data_time=2026-12-20T00:00:00Z age_hours=5\n\
+         ubuntu-26.04 missing source=- data_time=- age_hours=-\n\
+         fingerprint: unknown\n"
+    );
+    assert_eq!(json["imports"], answer["releases"]);
+    assert_eq!(json["releases"], state["releases"]);
+}
+
+const STATE_UNKNOWN: &str =
+    "seawall: the import ended, and then the state of the data is not known: ";
+
+/// The import is done when the request for the state fails, so its result stays.
+#[test]
+fn advisories_import_without_its_state() {
+    let mut answer = releases(vec![import_entry("debian-13", None, None)]);
+    answer["fingerprint"] = json!(FP);
+    let mut unknown_source = releases(vec![data_state("debian-13", "download", 5, false)]);
+    unknown_source["fingerprint"] = json!(FP2);
+    for (second, error, reason, fingerprint) in [
+        (
+            json!({"ok": false, "error": "config_invalid", "fingerprint": FP2}),
+            "config_invalid",
+            "advisories status refused: config_invalid\n",
+            FP2,
+        ),
+        (
+            json!({"ok": false, "error": "record_failed"}),
+            "record_failed",
+            "advisories status refused: record_failed\n",
+            FP,
+        ),
+        (
+            unknown_source,
+            "bad_response",
+            "bad_response: a release of the state has no valid source\n",
+            FP,
+        ),
+    ] {
+        let (out, json) = advisories("import", &[&answer, &second]);
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(stderr(&out), format!("{STATE_UNKNOWN}{reason}"));
+        assert_eq!(
+            stdout(&out),
+            format!("debian-13 import imported\nfingerprint: {fingerprint}\n")
+        );
+        assert_eq!(json["ok"], false);
+        assert_eq!(json["error"], error);
+        assert_eq!(json["imports"], answer["releases"]);
+        assert_eq!(json.get("releases"), Some(&Value::Null));
+        assert_eq!(json["fingerprint"], fingerprint);
+    }
+
+    // The gateway is gone after the import.
+    let import = |extra: &[&str]| {
+        let dir = TempDir::new();
+        let socket = dir.path("gw.sock");
+        let gateway = fake_gateway(&socket, answer.to_string());
+        let mut args = vec!["advisories", "import", "--socket", socket.to_str().unwrap()];
+        args.extend_from_slice(extra);
+        let out = run(&args);
+        assert_eq!(gateway.join().unwrap(), "{\"op\":\"advisories_import\"}\n");
+        assert_eq!(out.status.code(), Some(1));
+        out
+    };
+    let out = import(&[]);
+    let start = format!("{STATE_UNKNOWN}gateway_unreachable: ");
+    assert!(stderr(&out).starts_with(&start), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        format!("debian-13 import imported\nfingerprint: {FP}\n")
+    );
+    let json = json_of(&import(&["--json"]));
+    assert_eq!(json["ok"], false);
+    assert_eq!(json["error"], "gateway_unreachable");
+    assert!(json["detail"].is_string());
+    assert_eq!(json["imports"], answer["releases"]);
+    assert_eq!(json.get("releases"), Some(&Value::Null));
+    assert_eq!(json["fingerprint"], FP);
+}
+
+/// A refused import asks for no state: the fake gateway has one response, and gets one request.
+#[test]
+fn advisories_refused() {
+    for word in ["import", "status"] {
+        let refusal = json!({"ok": false, "error": "config_invalid", "fingerprint": FP});
+        let (out, json) = advisories(word, &[&refusal]);
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(
+            stderr(&out),
+            format!("seawall: advisories {word} refused: config_invalid\n")
+        );
+        assert_eq!(stdout(&out), format!("fingerprint: {FP}\n"));
+        assert_eq!(
+            json,
+            json!({"ok": false, "error": "config_invalid", "detail": null, "fingerprint": FP})
+        );
+
+        let refusal = json!({"ok": false, "error": "record_failed"});
+        let (out, json) = advisories(word, &[&refusal]);
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(
+            stderr(&out),
+            format!("seawall: advisories {word} refused: record_failed\n")
+        );
+        assert_eq!(stdout(&out), "fingerprint: unknown\n");
+        assert_eq!(json["error"], "record_failed");
+        assert_eq!(json["fingerprint"], Value::Null);
+    }
+}
+
+#[test]
+fn advisories_with_no_gateway() {
+    let dir = TempDir::new();
+    let socket = dir.path("none.sock");
+    for word in ["import", "status"] {
+        let args = ["advisories", word, "--socket", socket.to_str().unwrap()];
+        let out = run(&args);
+        assert_eq!(out.status.code(), Some(1));
+        let start = "seawall: gateway_unreachable: cannot connect to ";
+        assert!(stderr(&out).starts_with(start), "{}", stderr(&out));
+        assert_eq!(stdout(&out), "fingerprint: unknown\n");
+        let out = run(&[&args[..], &["--json"]].concat());
+        assert_eq!(out.status.code(), Some(1));
+        let json = json_of(&out);
+        assert_eq!(json["error"], "gateway_unreachable");
+        assert_eq!(json["fingerprint"], Value::Null);
+    }
+}
+
+/// A malformed answer to the first request. `exchange` returns the one request that each command
+/// sent, so `import` asks for no state after it.
+#[test]
+fn advisories_bad_response() {
+    let no_releases = json!({"ok": true}).to_string();
+    let empty = releases(vec![]).to_string();
+    let with_fingerprint = |entry: Value| {
+        let mut answer = releases(vec![entry]);
+        answer["fingerprint"] = json!("ABCD");
+        answer.to_string()
+    };
+    let import = import_entry("debian-13", None, None);
+    let state = data_state("debian-13", "feed", 5, false);
+    let unknown_reason = import_entry("debian-13", Some("skipped"), None);
+    let unknown_source = data_state("debian-13", "download", 5, false);
+    for (word, bad_fingerprint, unknown) in [
+        ("import", with_fingerprint(import), unknown_reason),
+        ("status", with_fingerprint(state), unknown_source),
+    ] {
+        for response in [
+            "not json".to_string(),
+            no_releases.clone(),
+            empty.clone(),
+            bad_fingerprint,
+            releases(vec![unknown]).to_string(),
+        ] {
+            let (out, requests) = exchange(&["advisories", word], vec![response.clone()]);
+            assert_eq!(out.status.code(), Some(1), "{response}");
+            assert_eq!(requests, [json!({"op": format!("advisories_{word}")})]);
+            let start = "seawall: bad_response: ";
+            assert!(stderr(&out).starts_with(start), "{}", stderr(&out));
+            assert_eq!(stdout(&out), "fingerprint: unknown\n");
+            let words = ["advisories", word, "--json"];
+            let (out, requests) = exchange(&words, vec![response.clone()]);
+            assert_eq!(out.status.code(), Some(1), "{response}");
+            assert_eq!(requests.len(), 1);
+            let json = json_of(&out);
+            assert_eq!(json["error"], "bad_response", "{response}");
+            assert_eq!(json["fingerprint"], Value::Null);
+        }
+    }
+}
+
 // ---- uninstall ----
 
 /// A stub of a system command that logs its name and arguments to `$STUB_LOG`, one line per

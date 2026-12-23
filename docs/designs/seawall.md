@@ -1346,12 +1346,13 @@ Crate order, each depending only on those before it: `evidence`.
     Setup and record: `init` (creates the installation identifier and the two SSH key pairs, each readable only by its service user), `key create` and `key show` (the approver's signing key, in `src/commands/key.rs`), `scope check`, `evidence verify`, `evidence export <dir>`, `evidence anchor <file>`.
     Checks: `check [--target <name>]`, `status`, `report [--target <name>]`.
     Fixes and control: `fix plan <target> <check> [<argument>]`, `fix approve <plan>...`, `fix export <plan>... --out <folder>`, `fix reverse <plan>`, `retest`, `stop`, `resume`, `uninstall`.
+    Security data: `advisories import`, `advisories status`.
     Every command accepts `--json`.
     The commands work as follows:
     *   Output.
         Without `--json`, the result goes to standard output in lines, an error goes to standard error as `seawall: <text>`, and the last line of standard output is `fingerprint: <fp>` or `fingerprint: unknown`.
         With `--json`, a global flag that goes before or after the command words, standard output is one JSON object on one line with `ok`, `error` (a reason or null), `detail` (text or null), the fields of the command and `fingerprint` (null when unknown).
-        The exit code is 0 when the command did what it asked and, for `scope check`, `check`, `retest` and `status`, every result is `clean` (for `scope check`, with no approver key finding), and for `report` the answer's `exit` is 0.
+        The exit code is 0 when the command did what it asked and, for `scope check`, `check`, `retest` and `status`, every result is `clean` (for `scope check`, with no approver key finding), for `report` the answer's `exit` is 0, and for `advisories import` and `advisories status` every release has data that is not stale.
         It is 2 for a usage error, and 1 otherwise.
     *   `init [--etc <dir>] [--keys <dir>] [--record <dir>] [--gateway-user <name>] [--executor-user <name>]`, with the defaults `/etc/seawall`, `/var/lib/seawall/keys`, `/var/lib/seawall/record`, `seawall-gw` and `seawall-exec`.
         It looks up both users first.
@@ -1472,6 +1473,17 @@ Crate order, each depending only on those before it: `evidence`.
         It adds `corr` and `state` when the run did not complete or an error came after its start, and standard error then names the run.
         Exit 0 when the run completed and every entry is `clean`, also with no entry, else 1, so the unit of the timer fails (CUJ 5).
         An open finding that only a person can fix gives exit 1 at every run until that person fixes it.
+    *   `advisories import [--socket <path>]` and `advisories status [--socket <path>]`, in `crates/cli/src/commands/advisories.rs`, import the security data of the distributions and show its age ([check_library_advisories.md](check_library_advisories.md), "Import").
+        `status` sends `{"op":"advisories_status"}`, with a read timeout of 60 seconds.
+        `import` sends `{"op":"advisories_import"}`, with a read timeout of 600 seconds, and after an accepted answer the request of `status` on a second connection.
+        A response line is at most 1 MiB.
+        An accepted answer to either operation can come without a `fingerprint`, and the last line is then `fingerprint: unknown`.
+        `import` prints `<release> import <result>` for each release, with ` older_than=<time>` when older data replaced newer data.
+        Then both print `<release> <fresh, stale or missing> source=<source> data_time=<time> age_hours=<n>` for each release, with `-` for the values of a release without data.
+        With `--json`, `status` prints the gateway's answer, and `import` prints `imports`, the releases of the first answer, and `releases`, those of the second.
+        When the second request fails, the lines of the import stay, `releases` is null, and standard error says that the import ended.
+        A refusal prints `advisories import refused: <reason>` or `advisories status refused: <reason>`, and an answer that is not of the gateway's form is `bad_response`.
+        Exit 0 only when every release of the last answer has data that is not stale.
 *   `crates/cli/src/commands/uninstall.rs` (Create): `uninstall [--root <dir>]`.
     It runs as root on the tool's machine.
     `--root`, default `/`, goes before every path and to `userdel --root` and `groupdel --root`, for tests only, since `systemctl` and `chown` still act on the live host.
@@ -1500,6 +1512,7 @@ Crate order, each depending only on those before it: `evidence`.
     `stop` and its `record_failed`, `resume` and its `not_allowed`.
     `check`, `retest` and `status --results` with one page and with three, with pages that do not fit, with a count over the limit and with a second page that fails.
     `retest` all clean, with nothing to check, a finding, only a human-only finding, `skipped` and `skipped_checks`, a run that did not complete, a refusal, no gateway and a bad response, and `status` with a `retest` line that changes a state.
+    `advisories status` and `advisories import` with fresh, stale and missing data, and `advisories import` with unchanged, older and refused data and with a second request that fails, each with a refused request, no gateway and a bad response.
     `uninstall --root <temporary folder>` with every item laid out, a fake `etc/passwd` and `etc/group`, and stubs of `systemctl`, `chown`, `userdel` and `groupdel` first on `PATH` that log their arguments: the removed items and their order, the logged commands, the kept record and content folder given to root, the `placed` lines, the target commands, and a second run that removes nothing and runs no command.
     Also a group that `userdel` left, a stub that fails and a second run that goes on, an installation without the lookup service, a missing scope file and record, and a record and scope file that cannot be read.
 *   `crates/cli/tests/support/script.rs` (Create): writes a script that a test starts.

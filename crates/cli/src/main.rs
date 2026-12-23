@@ -9,7 +9,8 @@
 //! The fix commands are `fix plan`, `fix approve`, `fix export`, `fix reverse`, `stop` and `resume`, `retest`, which
 //! asks the gateway to run again the checks behind closed findings and open findings that only a
 //! person can fix, and every check with `retest = "always"` on every target, and `uninstall`, which removes the
-//! tool's own files. Every command accepts `--json` and ends by printing the latest
+//! tool's own files. The commands of the security data are `advisories import`, which makes the
+//! gateway read new data, and `advisories status`, which shows how old the data in use is. Every command accepts `--json` and ends by printing the latest
 //! fingerprint: `fingerprint: <64 hex>` as the last line of standard output, or
 //! `fingerprint: unknown` when the command did not learn it. With `--json`, standard output is
 //! one JSON object on one line with `ok`, `error`, `detail`, the fields of the command and
@@ -18,7 +19,8 @@
 //! Exit codes: 0 when the command did what it asked and, for `scope check`, `retest` and
 //! `status`, every result is `clean`. `check` and `status --run` exit with the run's `exit`,
 //! and `report` with the answer's, which the gateway gives. `commands/fix.rs` and `commands/control.rs` give the exit 0
-//! of the fix commands. 1 for any other result. 2 for a usage error.
+//! of the fix commands. `advisories import` and `advisories status` exit 0 when every release has
+//! data that is not stale. 1 for any other result. 2 for a usage error.
 //!
 //! This file holds the parser, the dispatch and the exit code. Each command group has its module
 //! in `commands/`. `gateway.rs` is the socket client, `output.rs` prints the text or the `--json`
@@ -157,6 +159,11 @@ enum Command {
         #[arg(long, default_value = DEFAULT_SOCKET)]
         socket: PathBuf,
     },
+    /// Import the security data of the distributions, or show how old it is.
+    Advisories {
+        #[command(subcommand)]
+        command: AdvisoriesCommand,
+    },
     /// Remove the tool's own files from this machine, as root, and print the commands that
     /// remove what the tool placed on each target. The record stays.
     Uninstall {
@@ -164,6 +171,23 @@ enum Command {
         /// this machine.
         #[arg(long, default_value = "/")]
         root: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum AdvisoriesCommand {
+    /// Make the gateway read the data that seawall-fetch wrote, and print the result and the
+    /// state of the data of each release.
+    Import {
+        /// The gateway's socket.
+        #[arg(long, default_value = DEFAULT_SOCKET)]
+        socket: PathBuf,
+    },
+    /// Print the time, the age and the source of the data of each release.
+    Status {
+        /// The gateway's socket.
+        #[arg(long, default_value = DEFAULT_SOCKET)]
+        socket: PathBuf,
     },
 }
 
@@ -393,6 +417,10 @@ fn main() -> ExitCode {
         Command::Stop { socket } => commands::control::stop(&socket),
         Command::Resume { socket } => commands::control::resume(&socket),
         Command::Retest { socket } => commands::retest::retest(&socket, cli.json),
+        Command::Advisories { command } => match command {
+            AdvisoriesCommand::Import { socket } => commands::advisories::import(&socket),
+            AdvisoriesCommand::Status { socket } => commands::advisories::status(&socket),
+        },
         Command::Uninstall { root } => commands::uninstall::uninstall(&root),
     };
     outcome.print(cli.json);
@@ -409,7 +437,7 @@ mod tests {
 
     #[test]
     fn json_goes_before_or_after_the_command_words() {
-        let commands: [&[&str]; 31] = [
+        let commands: [&[&str]; 33] = [
             &["init"],
             &["key", "create", "--id", "alice-laptop"],
             &["key", "show"],
@@ -448,6 +476,8 @@ mod tests {
             &["stop"],
             &["resume"],
             &["retest"],
+            &["advisories", "import"],
+            &["advisories", "status", "--socket", "s"],
             &["uninstall"],
             &["uninstall", "--root", "t"],
         ];
@@ -532,6 +562,9 @@ mod tests {
             &["resume", "now"],
             &["retest", "now"],
             &["retest", "--target", "web-1"],
+            &["advisories"],
+            &["advisories", "import", "now"],
+            &["advisories", "status", "--target", "web-1"],
             &["check", "--profile"],
             &["status", "--results"],
             &["status", "--run", "r1", "--results"],
@@ -725,6 +758,26 @@ mod tests {
             panic!("not uninstall");
         };
         assert_eq!(root, PathBuf::from("t"));
+    }
+
+    #[test]
+    fn advisories_import_and_status_parse() {
+        for (words, given) in [
+            (&["advisories", "import"][..], None),
+            (&["advisories", "status"], None),
+            (&["advisories", "import", "--socket", "s"], Some("s")),
+            (&["advisories", "status", "--socket", "s"], Some("s")),
+        ] {
+            let Command::Advisories { command } = parse(words).unwrap().command else {
+                panic!("not advisories");
+            };
+            let (word, socket) = match command {
+                AdvisoriesCommand::Import { socket } => ("import", socket),
+                AdvisoriesCommand::Status { socket } => ("status", socket),
+            };
+            assert_eq!(word, words[1]);
+            assert_eq!(socket, PathBuf::from(given.unwrap_or(DEFAULT_SOCKET)));
+        }
     }
 
     #[test]

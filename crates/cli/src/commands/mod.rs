@@ -2,8 +2,10 @@
 //! and `key show`), `scope` (`scope check`), `evidence` (`evidence verify`, `evidence export`
 //! and `evidence anchor`), `check`, `status`, `report`, `fix` (`fix plan`, `fix approve` and
 //! `fix reverse`), `approve` (the signing of `fix approve`, and `fix export`), `control` (`stop`
-//! and `resume`), `retest` and `uninstall`.
+//! and `resume`), `retest`, `advisories` (`advisories import` and `advisories status`) and
+//! `uninstall`.
 
+pub(crate) mod advisories;
 pub(crate) mod approve;
 pub(crate) mod check;
 pub(crate) mod control;
