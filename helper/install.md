@@ -241,7 +241,7 @@ After the install, step 7 prints the installed checksum, and `seawall scope chec
 
 ## The facts
 
-`seawall-helper inspect <fact> [<argument>...]` prints one fact and changes nothing on the target. Each fact is one line, except `pending`, `approver_keys`, `sshd_option`, `sshd_match_keywords`, `listening_ports`, `seawall_tables`, `active_units`, `glob_meta`, `pam_stack`, `accounts`, `groups`, `shells`, `root_path`, `shell_settings`, `sudo_defaults` and `sudo_rules`. These print one plan id, key, value, keyword, socket, table, service, file, rule, account, group, shell, folder, setting or command of a rule per line. `config_value` takes two arguments. Every other fact takes at most one.
+`seawall-helper inspect <fact> [<argument>...]` prints one fact and changes nothing on the target. Each fact is one line, except `pending`, `approver_keys`, `sshd_option`, `sshd_match_keywords`, `listening_ports`, `seawall_tables`, `active_units`, `glob_meta`, `pam_stack`, `accounts`, `groups`, `shells`, `root_path`, `shell_settings`, `sudo_defaults`, `sudo_rules`, `package_versions` and `apt_sources`. These print one plan id, key, value, keyword, socket, table, service, file, rule, account, group, shell, folder, setting, command of a rule, package or package source per line. `config_value` takes two arguments. Every other fact takes at most one.
 
 | Fact | Argument | Values |
 | --- | --- | --- |
@@ -272,6 +272,8 @@ After the install, step 7 prints the installed checksum, and `seawall scope chec
 | `shell_settings` | None | Three lines: `umask_system <value> -`, `umask_root <value> -` and `tmout <value> <readonly or not-readonly>`. The value is a number, `unset` when no file sets it, or `other` when the helper cannot tell it |
 | `sudo_defaults` | None | `<name> <value> <scope>` for each `Defaults` setting of sudo, one per line and sorted, or `none` |
 | `sudo_rules` | None | `<file> <users> <run-as> <tags> <command>` for each command of each sudo rule, one per line in the order that sudo reads them, or `none`. The rules that step 4 installs are left out |
+| `package_versions` | None | `<name> <architecture> <version> <source> <source version> <state>` for each installed or partly installed package, one per line, sorted by name and then architecture. "The package facts" gives the fields |
+| `apt_sources` | None | `<type> <URI> <suite> <components>` for each enabled package source, one per line in the order in which apt reads them, or `none` |
 
 `file_meta` and `glob_meta` print the metadata of files, never their content:
 
@@ -372,6 +374,8 @@ The helper reads each fact with these commands, the same on each release:
 | `shell_settings` | `/etc/profile`, `/etc/bash.bashrc`, `/etc/profile.d/*.sh`, the first of `.bash_profile`, `.bash_login` and `.profile` in `/root`, and `.bashrc` there |
 | `sudo_defaults` | `cvtsudoers -c '' -f sudoers /etc/sudoers` |
 | `sudo_rules` | The same command, the same with `-e`, which expands the aliases, and the first one again for each file of `/etc/sudoers.d/` that sudo reads |
+| `package_versions` | The numbered files of `/var/lib/dpkg/updates/`, then `/var/lib/dpkg/status`. It runs no command |
+| `apt_sources` | `/etc/apt/sources.list`, then the `*.list` and `*.sources` files of `/etc/apt/sources.list.d/`. It runs no command |
 
 Debian and Ubuntu use nftables as the firewall tool. On Ubuntu 22.04 and 24.04, and on Debian with `ufw` installed, an enabled `ufw` writes its rules through `iptables-nft`. `nft list ruleset` shows them as the tables `ip filter` and `ip6 filter`, and the helper reads them there.
 
@@ -478,6 +482,58 @@ The helper does not evaluate the shell code, so `shell_settings` can differ from
 *   Commands in parentheses or backquotes do not count, because they run in another shell.
 *   A umask or `TMOUT` in a pipeline or a background command counts, although bash runs it in another shell.
 *   A quote or a parenthesis can still be open at the end of a file. The umask and `TMOUT` of that file are then `other`. An apostrophe in a here-document can cause this. Two of them hide the lines between them.
+
+### The package facts
+
+No check reads `package_versions` or `apt_sources` yet. Both read files and run no program. In both, some bytes of a field print as a backslash and three octal digits: the space (`\040`), the backslash (`\134`) and each byte that is not printable ASCII.
+
+A line of `package_versions` is, for example, `bash arm64 5.2.15-2+b10 bash 5.2.15-2 installed`. Its fields are:
+
+*   `<name>`, `<architecture>` and `<version>`: those of the package. The version is `-` when a half-installed package has none, and the architecture is `-` when the entry has none.
+*   `<source>` and `<source version>`: the source package that the package was built from, and its version. They equal the name and the version of the package when dpkg records no other.
+*   `<state>`: `installed`, `half-installed`, `unpacked`, `half-configured`, `triggers-awaited` or `triggers-pending`. Every state except `installed` means that an install, an upgrade or a removal did not finish. A package that is on hold is `installed`. A removed package has no line, also when its configuration files are still there.
+
+dpkg writes each change to numbered files in `/var/lib/dpkg/updates/` first and merges them into `/var/lib/dpkg/status` later. The fact reads both, as `dpkg-query` does, so it shows the packages of a dpkg that was killed. While dpkg runs, a package can show a state that is a moment old. The fact exits 1 in these cases:
+
+*   The status file is missing or names no installed package.
+*   One of the files has a malformed entry. `dpkg-query` accepts two of these forms: an entry with no status, and a line of blanks inside a field.
+*   An entry has a package name that dpkg refuses, or repeats a field that the fact reads.
+*   The status of an entry does not have three words, or the third word is not a state of dpkg.
+*   A version is empty or has a blank in it, or a listed package has none and is not `half-installed`.
+*   The status file repeats a package. Only a `Multi-Arch: same` package can have an entry for each architecture. dpkg accepts some other repeats.
+*   The files have more than 32 MiB together, or the folder has more than 1,024 numbered files.
+*   The value has more than 4 MiB.
+
+The fact does not check every rule of dpkg. It can print a line for an entry that `dpkg-query` refuses. Examples are an unknown value of `Multi-Arch` and the version `1-`.
+
+A line of `apt_sources` is, for example, `deb http://***@deb.example.org/debian trixie main,contrib`. Its fields are:
+
+*   `<type>`: `deb` or `deb-src`.
+*   `<URI>`: as the file has it, with `***@` in place of a user and password. When the path of the URI has an `@`, everything before the last `@` is replaced, the host too.
+*   `<suite>`: such as `trixie-security`, or a path that ends in `/`.
+*   `<components>`: with commas between them, or `-` for a suite that is a path. A comma inside a component prints as `\054`.
+
+A line of a `.list` file gives one line. An entry of a `.sources` file gives one line for each type, URI and suite, and none with `Enabled: no`. The options of a source, such as `signed-by`, do not print.
+
+A missing file or folder counts as empty, as for apt. The fact exits 1 in these cases:
+
+*   A file cannot be read, or has a malformed entry, such as one with no suite or with an unknown type.
+*   A URI starts with a colon. apt accepts this.
+*   A suite or a component is empty, or a quote or a bracket stays open after the last component. apt accepts some of these.
+*   A line in an entry of a `.sources` file has no colon and does not continue a field. apt accepts some of these.
+*   A line of a `.sources` file starts with a carriage return and holds anything else. apt accepts some of these.
+*   `Enabled` in a `.sources` file is a single word that starts with a digit, other than `1` or a zero. An example is `2`. A sign in front of the digit changes nothing. apt accepts these words, but reads some of them as no.
+*   A user or password seems to continue in another field, because it has a blank in it. The reason on stderr does not quote it.
+*   The files have more than 1 MiB together, or the folder has more than 1,024 source files.
+*   The value has more than 64 KiB.
+
+`apt_sources` has these limits:
+
+*   It does not check the names or values of options. When apt refuses the value of an option, such as `signed-by`, the source still prints.
+*   It reads the default paths. A setting of apt that moves the source files, such as `Dir::Etc::sourcelist`, has no effect on it.
+*   It does not read `/etc/apt/auth.conf` or `/etc/apt/auth.conf.d/`, where apt also looks for passwords.
+*   It recognises only a user and password in front of an `@`. A token in the path or the query of a URI prints.
+*   In a `.sources` file, a blank ends a URI, also inside a user or password. The part before the blank prints when it looks like a host with no port or with a port of digits.
 
 ### A batch of facts
 

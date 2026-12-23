@@ -1,0 +1,29 @@
+# Entries of several fields, with every form that apt takes.
+ a line that goes on with nothing
+
+Types: deb deb-src
+URIs: http://deb.example.org/a http://deb.example.org/b
+Suites: trixie
+# a comment inside a field
+ trixie-updates
+Components: main
+	contrib
+Signed-By: /etc/apt/keyrings/example.gpg
+
+Enabled: no
+Types: deb
+URIs: http://deb.example.org/off
+Suites: trixie
+Components: main
+
+types : deb
+uris: http://deb.example.org/first
+URIS: http://deb.example.org/last
+suites: ./
+ 
+Enabled: yes
+
+Types: deb
+URIs: http://deb.example.org/after-cr
+Suites: trixie
+Components: a,b main

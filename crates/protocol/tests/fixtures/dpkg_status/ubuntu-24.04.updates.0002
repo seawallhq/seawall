@@ -1,0 +1,8 @@
+Package: seawall-fixture
+Status: install reinstreq half-installed
+Maintainer: Fixture <fixture@example.org>
+Architecture: all
+Source: seawall-fixture-source (0.9)
+Version: 1.0
+Config-Version: 1.0
+Description: a package that a test installs

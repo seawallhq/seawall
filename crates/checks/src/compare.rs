@@ -353,8 +353,8 @@ impl Comparison {
     /// that the form can print. `not_empty` needs a form of several lines that prints `none` for
     /// no entry, so [`ValueForm::SshdOption`], which prints `unset`, [`ValueForm::GlobMeta`], which
     /// prints `absent`, and [`ValueForm::ActiveUnits`], [`ValueForm::Accounts`],
-    /// [`ValueForm::Groups`], [`ValueForm::RootPath`] and [`ValueForm::ShellSettings`], which always
-    /// have a line, do not fit it. One line is no value of [`ValueForm::ShellSettings`], which always
+    /// [`ValueForm::Groups`], [`ValueForm::RootPath`], [`ValueForm::ShellSettings`] and
+    /// [`ValueForm::PackageVersions`], which always have a line, do not fit it. One line is no value of [`ValueForm::ShellSettings`], which always
     /// has three, so `has_line` and `lacks_line` do not fit it.
     /// `int_below` and `int_above` need [`ValueForm::SshdOption`], [`ValueForm::ConfigValue`] or
     /// [`ValueForm::LimitOrUnset`], and `list_has_any` needs one of the first two. Each word of
@@ -391,6 +391,7 @@ impl Comparison {
                             | ValueForm::Groups
                             | ValueForm::RootPath
                             | ValueForm::ShellSettings
+                            | ValueForm::PackageVersions
                     )
             }
             Self::IntBelow(_) | Self::IntAbove(_) => matches!(
@@ -482,8 +483,8 @@ impl Comparison {
     /// *   `any_line`: one item per matching line, keyed by its field 1, with its fields. For a
     ///     value form with no name in field 1, `finding_items` of `library.rs` replaces this key:
     ///     by the key of the read, as for `unit` and `file_meta`, for `listening_ports` by
-    ///     `<protocol>/<port>`, or for `sudo_rules` by the whole line. The matching rules of a
-    ///     `pam_stack` become one item there.
+    ///     `<protocol>/<port>`, or for `sudo_rules` and `apt_sources` by the whole line. The matching
+    ///     rules of a `pam_stack` become one item there.
     /// *   `duplicate_field`: one item per shared value, keyed by it, with field 1 of each line
     ///     that shares it.
     /// *   `lacks_line` and `no_line`: one item keyed by `key`, with the given text or the

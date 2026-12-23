@@ -253,6 +253,18 @@ pub fn read_config(path: &Path) -> Result<String, FsError> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// The bytes of a configuration file, read as [`read_config`] reads it: at most `max` bytes and one
+/// more, so that the caller can tell a longer file.
+pub fn read_config_max(path: &Path, max: usize) -> Result<Vec<u8>, FsError> {
+    let fd = rustix::fs::open(path, read_flags(), Mode::empty())?;
+    regular(&fd)?;
+    let mut bytes = Vec::new();
+    File::from(fd)
+        .take(max as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 /// Opens a regular file for reading without following any link on its path: [`open_no_links`],
 /// then `fstat`. `helper_checksum` hashes the file that this opens.
 pub fn open_no_follow(path: &Path) -> Result<OwnedFd, FsError> {
@@ -1402,6 +1414,27 @@ mod tests {
             read_config(&s.0.join("absent")),
             Err(FsError::Io(_))
         ));
+    }
+
+    #[test]
+    fn read_config_max_follows_links_and_stops() {
+        let s = Scratch::new("readmax");
+        s.file("a", "12345");
+        symlink(s.0.join("a"), s.0.join("link")).unwrap();
+        let read = |name: &str, max| read_config_max(&s.0.join(name), max);
+        for name in ["a", "link"] {
+            assert_eq!(read(name, 3).unwrap(), b"1234", "{name}");
+            assert_eq!(read(name, 4).unwrap(), b"12345", "{name}");
+            assert_eq!(read(name, 5).unwrap(), b"12345", "{name}");
+        }
+        rustix::fs::mkfifoat(CWD, s.0.join("fifo"), Mode::from_raw_mode(0o600)).unwrap();
+        for name in ["", "fifo"] {
+            assert!(
+                matches!(read(name, 3), Err(FsError::NotRegular)),
+                "{name:?}"
+            );
+        }
+        assert!(read("absent", 3).unwrap_err().is_missing());
     }
 
     #[test]

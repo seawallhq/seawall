@@ -13,7 +13,7 @@
 //! `gateway::read::MAX_DETAIL`. So 8 reads of facts of 256 KiB stay below [`MAX_LINE_BYTES`] for
 //! any helper, also a hostile one. A read with `module_line` adds the read of its PAM stack, and the
 //! loader takes at most 12 reads. The largest such line has 4 reads of 64 KiB and 8 of 256 KiB, at
-//! most 18 MiB. A fact of 4 MiB, which is not built yet, could pass it when
+//! most 18 MiB. A fact of 4 MiB, which no check reads yet, could pass it when
 //! every byte of its value is escaped. The command line then refuses the response and ends.
 
 use protocol::facts::Fact;

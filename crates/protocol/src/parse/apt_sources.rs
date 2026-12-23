@@ -1,0 +1,453 @@
+//! `apt_sources`: the package sources of `/etc/apt/sources.list` and of the files of
+//! `/etc/apt/sources.list.d`, as apt reads them. A file has one of two forms ([`Format`]): one
+//! line per source, or deb822 entries of several fields.
+//!
+//! A malformed entry makes the fact unreadable. The names and values of options are not checked, so
+//! the fact prints a source that apt refuses for a bad `signed-by`. Seven things that apt lets pass,
+//! always or in some entries, are refused:
+//!
+//! *   an empty suite or component
+//! *   a quote or bracket left open after the last component
+//! *   a NUL byte
+//! *   a URI that starts with a colon
+//! *   a line of a deb822 entry with no colon. apt joins it with the next field into one field name,
+//!     and refuses the entry only when it needs that field or when no field follows.
+//! *   a line of a deb822 file that starts with a carriage return and holds anything else. apt reads
+//!     it as an unknown field, as the field without the carriage return, or as more of the field
+//!     before it, by its place and text.
+//! *   an `Enabled` of one word that starts with a digit, after an optional sign, and is neither `1`
+//!     nor a decimal, octal or hexadecimal zero. apt takes `2` for yes, `4294967296` for no, and
+//!     `0b0` for yes or no by its release.
+//!
+//! **No credential leaves the target.** [`uri`] replaces a user and password with `***@`. A password
+//! with a blank in it splits, and its rest lands in another field, so an `@` or `%40` in a suite or
+//! a component, and a URI that looks like the first part of such a password, are refused.
+
+use super::{ParseError, is_space};
+use crate::facts::{MAX_OUTPUT, escape, escape_with, valid_escaped};
+
+/// The types of a source.
+pub(crate) const TYPES: [&str; 2] = ["deb", "deb-src"];
+
+const FORM: ParseError = ParseError("an apt source has an unexpected form");
+const TYPE: ParseError = ParseError("an apt source has an unknown type");
+const CREDENTIALS: ParseError =
+    ParseError("an apt source has a user or password in an unexpected place");
+/// The value is over the output limit: the reason that the helper gives for such a value.
+const TOO_LONG: ParseError = ParseError("the value has an unexpected form");
+
+/// The form of a file of package sources.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    /// One line per source, as in `sources.list` and `*.list`.
+    OneLine,
+    /// Entries of several fields with an empty line between them, as in `*.sources`.
+    Deb822,
+}
+
+/// The form of a file of `/etc/apt/sources.list.d` with this name, or `None` for a name that apt
+/// ignores: one that starts with `.`, holds a character other than ASCII letters, digits, `_`, `-`,
+/// `:` and `.`, or has another ending.
+pub fn source_format(name: &str) -> Option<Format> {
+    let plain = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b':' | b'.');
+    if name.starts_with('.') || !name.bytes().all(plain) {
+        return None;
+    }
+    if name.ends_with(".list") {
+        Some(Format::OneLine)
+    } else if name.ends_with(".sources") {
+        Some(Format::Deb822)
+    } else {
+        None
+    }
+}
+
+/// The fact's value from the texts of the files, in the order in which apt reads them: `none`, or
+/// one line `<type> <URI> <suite> <components>` per enabled source. A one-line entry gives one
+/// line, and a deb822 entry one per type, URI and suite.
+pub fn apt_sources(files: &[(Format, String)]) -> Result<String, ParseError> {
+    let mut value = Value(String::new());
+    for (format, text) in files {
+        if text.contains('\0') {
+            return Err(FORM);
+        }
+        match format {
+            Format::OneLine => {
+                for line in text.split('\n') {
+                    one_line(line, &mut value)?;
+                }
+            }
+            Format::Deb822 => deb822(text, &mut value)?,
+        }
+    }
+    if value.0.is_empty() {
+        return Ok("none".to_string());
+    }
+    Ok(value.0)
+}
+
+/// The lines of the value so far.
+struct Value(String);
+
+impl Value {
+    /// Adds a line of printed fields. It fails once the value, with its line feed, is over the
+    /// output limit, so a short file with a large product of fields ends at once.
+    fn add(&mut self, fields: [&str; 4]) -> Result<(), ParseError> {
+        if !self.0.is_empty() {
+            self.0.push('\n');
+        }
+        self.0.push_str(&fields.join(" "));
+        if self.0.len() >= MAX_OUTPUT {
+            return Err(TOO_LONG);
+        }
+        Ok(())
+    }
+}
+
+/// Whether the word is the URI of a source as this module prints it. An `@` is there only as the
+/// end of `<scheme>:***@` or `<scheme>://***@`, once, and no `%40` is.
+pub(crate) fn valid_uri(word: &str) -> bool {
+    let Some((scheme, rest)) = word.split_once(':') else {
+        return false;
+    };
+    let rest = rest.strip_prefix("//").unwrap_or(rest);
+    let rest = rest.strip_prefix("***@").unwrap_or(rest);
+    let plain = |text: &str| !text.contains('@') && !text.contains("%40");
+    valid_escaped(word) && !scheme.is_empty() && plain(scheme) && plain(rest)
+}
+
+/// Where the last `@` or `%40` of the text starts and ends.
+fn last_at(text: &[u8]) -> Option<(usize, usize)> {
+    let plain = text.iter().rposition(|&c| c == b'@').map(|i| (i, i + 1));
+    let encoded = text
+        .windows(3)
+        .rposition(|w| w == b"%40")
+        .map(|i| (i, i + 3));
+    plain.max(encoded)
+}
+
+/// The URI as the fact prints it. Everything between `<scheme>:` or `<scheme>://` and the last `@`
+/// or `%40` is `***@`: a password can hold a `/` or an `@`, so the first `/` does not end it.
+fn uri(word: &[u8]) -> Result<String, ParseError> {
+    let colon = word.iter().position(|&c| c == b':').ok_or(FORM)?;
+    let (scheme, rest) = word.split_at(colon + 1);
+    if colon == 0 {
+        return Err(FORM);
+    }
+    if last_at(scheme).is_some() {
+        return Err(CREDENTIALS);
+    }
+    let (slashes, rest) = match rest.strip_prefix(b"//") {
+        Some(rest) => ("//", rest),
+        None => ("", rest),
+    };
+    let (hidden, rest) = match last_at(rest) {
+        Some((_, end)) => ("***@", &rest[end..]),
+        None if starts_a_password(rest) => return Err(CREDENTIALS),
+        None => ("", rest),
+    };
+    Ok(format!(
+        "{}{slashes}{hidden}{}",
+        escape(scheme),
+        escape(rest)
+    ))
+}
+
+/// Whether a URI with no `@` can be the first part of a user and password that a blank cut: the
+/// text up to the first `/` has a colon with more than a port after it. The colons of an address
+/// in brackets do not count.
+fn starts_a_password(rest: &[u8]) -> bool {
+    let after_brackets = match rest.first() {
+        Some(b'[') => rest.iter().position(|&c| c == b']').map_or(0, |i| i + 1),
+        _ => 0,
+    };
+    let authority = rest[after_brackets..]
+        .split(|&c| c == b'/')
+        .next()
+        .unwrap_or_default();
+    authority
+        .iter()
+        .position(|&c| c == b':')
+        .is_some_and(|colon| !authority[colon + 1..].iter().all(u8::is_ascii_digit))
+}
+
+/// A suite or a component: not empty, and with no part of a password.
+fn checked(word: &[u8]) -> Result<&[u8], ParseError> {
+    if word.is_empty() {
+        return Err(FORM);
+    }
+    if last_at(word).is_some() {
+        return Err(CREDENTIALS);
+    }
+    Ok(word)
+}
+
+/// The components as one field, `-` for none. A comma inside a component has an escape.
+fn components(words: &[&[u8]]) -> Result<String, ParseError> {
+    if words.is_empty() {
+        return Ok("-".to_string());
+    }
+    let words = words
+        .iter()
+        .map(|word| Ok(escape_with(checked(word)?, b",")))
+        .collect::<Result<Vec<String>, ParseError>>()?;
+    Ok(words.join(","))
+}
+
+/// A suite that ends in `/` is a path and has no component. Any other has at least one.
+fn check_suite(suite: &[u8], has_components: bool) -> Result<(), ParseError> {
+    if checked(suite)?.ends_with(b"/") == has_components {
+        return Err(FORM);
+    }
+    Ok(())
+}
+
+fn is_blank(c: u8) -> bool {
+    is_space(char::from(c))
+}
+
+fn trim_start(text: &[u8]) -> &[u8] {
+    let blanks = text.iter().take_while(|c| is_blank(**c)).count();
+    &text[blanks..]
+}
+
+/// The line without its comment: from the first `#` that is not inside the options.
+fn without_comment(line: &str) -> &str {
+    let mut open = 0i64;
+    for (i, c) in line.bytes().enumerate() {
+        match c {
+            b'[' => open += 1,
+            b']' => open -= 1,
+            b'#' if open <= 0 => return &line[..i],
+            _ => {}
+        }
+    }
+    line
+}
+
+/// One line of a file of [`Format::OneLine`]: `<type> [<options>] <URI> <suite> <component>...`.
+fn one_line(line: &str, value: &mut Value) -> Result<(), ParseError> {
+    let line = without_comment(line).trim_matches([' ', '\t', '\r']);
+    if line.is_empty() {
+        return Ok(());
+    }
+    let Some(end) = line.find([' ', '\t', '\u{b}']) else {
+        return Err(FORM);
+    };
+    let (kind, rest) = line.split_at(end);
+    if !TYPES.contains(&kind) {
+        return Err(TYPE);
+    }
+    let mut rest = trim_start(rest.as_bytes());
+    if let Some(options) = rest.strip_prefix(b"[") {
+        rest = after_options(options)?;
+    }
+    let source = uri(&word(&mut rest)?.ok_or(FORM)?)?;
+    let suite = word(&mut rest)?.ok_or(FORM)?;
+    let mut words = Vec::new();
+    while let Some(word) = word(&mut rest)? {
+        words.push(word);
+    }
+    check_suite(&suite, !words.is_empty())?;
+    let words: Vec<&[u8]> = words.iter().map(Vec::as_slice).collect();
+    value.add([kind, &source, &escape(&suite), &components(&words)?])
+}
+
+/// The text after the options, which start after their `[`. Each option is `<key>=<value>`, and the
+/// last one can have the `]` at its end.
+fn after_options(options: &[u8]) -> Result<&[u8], ParseError> {
+    let mut rest = trim_start(options);
+    while rest.first() != Some(&b']') {
+        let mut option = word(&mut rest)?.ok_or(FORM)?;
+        if option.len() < 3 {
+            return Err(FORM);
+        }
+        if option.ends_with(b"]") {
+            option.pop();
+            // The word is read, so the `]` lies before the rest.
+            let read = options.len() - rest.len();
+            let end = options[..read]
+                .iter()
+                .rposition(|&c| c == b']')
+                .ok_or(FORM)?;
+            rest = &options[end..];
+        }
+        match option.iter().position(|&c| c == b'=') {
+            Some(at) if at > 0 && at + 1 < option.len() => {}
+            _ => return Err(FORM),
+        }
+    }
+    Ok(trim_start(&rest[1..]))
+}
+
+/// The next word as apt's `ParseQuoteWord` reads it, or `None` at the end. A blank inside `"..."`
+/// or `[...]` does not end the word. The quotes are left out, and `%xx` is the byte it stands for.
+fn word(rest: &mut &[u8]) -> Result<Option<Vec<u8>>, ParseError> {
+    let text = trim_start(rest);
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let mut end = 0;
+    while let Some(&c) = text.get(end).filter(|c| !is_blank(**c)) {
+        let close = match c {
+            b'"' => b'"',
+            b'[' => b']',
+            _ => {
+                end += 1;
+                continue;
+            }
+        };
+        let inside = &text[end + 1..];
+        end += 2 + inside.iter().position(|&c| c == close).ok_or(FORM)?;
+    }
+    let (raw, after) = text.split_at(end);
+    *rest = trim_start(after);
+    let mut word = Vec::with_capacity(raw.len());
+    let mut raw = raw;
+    while let Some((&c, tail)) = raw.split_first() {
+        raw = tail;
+        match (c, tail) {
+            (b'%', [high, low, after @ ..]) => match (hex(*high), hex(*low)) {
+                (Some(high), Some(low)) => {
+                    word.push(high * 16 + low);
+                    raw = after;
+                }
+                _ => word.push(c),
+            },
+            (b'"', _) => {}
+            _ => word.push(c),
+        }
+    }
+    Ok(Some(word))
+}
+
+fn hex(digit: u8) -> Option<u8> {
+    char::from(digit)
+        .to_digit(16)
+        .and_then(|d| u8::try_from(d).ok())
+}
+
+/// The fields of a deb822 entry that the fact reads, each as its words.
+#[derive(Default)]
+struct Entry<'a> {
+    types: Option<Vec<&'a str>>,
+    uris: Option<Vec<&'a str>>,
+    suites: Option<Vec<&'a str>>,
+    components: Option<Vec<&'a str>>,
+    enabled: Option<Vec<&'a str>>,
+}
+
+impl<'a> Entry<'a> {
+    fn field(&mut self, name: &str) -> Option<&mut Option<Vec<&'a str>>> {
+        let fields = [
+            ("Types", &mut self.types),
+            ("URIs", &mut self.uris),
+            ("Suites", &mut self.suites),
+            ("Components", &mut self.components),
+            ("Enabled", &mut self.enabled),
+        ];
+        fields
+            .into_iter()
+            .find(|(known, _)| known.eq_ignore_ascii_case(name))
+            .map(|(_, field)| field)
+    }
+
+    fn add_to(self, value: &mut Value) -> Result<(), ParseError> {
+        let types = self.types.ok_or(FORM)?;
+        if types.iter().any(|kind| !TYPES.contains(kind)) {
+            return Err(TYPE);
+        }
+        let enabled = self.enabled.unwrap_or_default();
+        if types.is_empty() || is_off(&enabled)? {
+            return Ok(());
+        }
+        let bytes = |words: Option<Vec<&'a str>>| -> Vec<&'a [u8]> {
+            words
+                .unwrap_or_default()
+                .into_iter()
+                .map(str::as_bytes)
+                .collect()
+        };
+        let (uris, suites) = (bytes(self.uris), bytes(self.suites));
+        let words = bytes(self.components);
+        if uris.is_empty() || suites.is_empty() {
+            return Err(FORM);
+        }
+        let uris = uris.into_iter().map(uri).collect::<Result<Vec<_>, _>>()?;
+        for suite in &suites {
+            check_suite(suite, !words.is_empty())?;
+        }
+        let components = components(&words)?;
+        for kind in types {
+            for uri in &uris {
+                for suite in &suites {
+                    value.add([kind, uri, &escape(suite), &components])?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether the value of `Enabled` turns an entry off: one of apt's words for no, or a zero in
+/// decimal, octal or hexadecimal form. A word that starts with a digit is read only when it is such
+/// a zero or `1`, each with an optional sign. Any other one, such as `2`, is refused: apt accepts it,
+/// but takes some of them for no. Any other text, also of several words, is yes, as for apt.
+fn is_off(words: &[&str]) -> Result<bool, ParseError> {
+    let [word] = words else {
+        return Ok(false);
+    };
+    let number = word.strip_prefix(['+', '-']).unwrap_or(word);
+    if !number.starts_with(|c: char| c.is_ascii_digit()) {
+        return Ok(["no", "false", "without", "off", "disable"]
+            .iter()
+            .any(|off| off.eq_ignore_ascii_case(word)));
+    }
+    if number == "1" {
+        return Ok(false);
+    }
+    let digits = number
+        .strip_prefix("0x")
+        .or_else(|| number.strip_prefix("0X"))
+        .unwrap_or(number);
+    if digits.is_empty() || digits.bytes().any(|c| c != b'0') {
+        return Err(FORM);
+    }
+    Ok(true)
+}
+
+/// The entries of a file of [`Format::Deb822`]. A line that is empty or holds only carriage returns
+/// ends an entry, and a line of other blanks does not. A line that starts with `#` is a comment,
+/// also inside a field. A line that starts with a blank goes on with the field before it. The last
+/// of a repeated field counts.
+fn deb822<'a>(text: &'a str, value: &mut Value) -> Result<(), ParseError> {
+    let mut entry: Option<Entry<'a>> = None;
+    // The name of the field that a line with a blank at its start goes on with.
+    let mut name = "";
+    for line in text.split('\n').filter(|line| !line.starts_with('#')) {
+        if line.bytes().all(|c| c == b'\r') {
+            if let Some(entry) = entry.take() {
+                entry.add_to(value)?;
+            }
+            continue;
+        }
+        if line.starts_with('\r') {
+            return Err(FORM);
+        }
+        let more = if line.starts_with(is_space) {
+            line
+        } else {
+            let (field, first) = line.split_once(':').ok_or(FORM)?;
+            name = field.trim_end_matches(is_space);
+            if let Some(field) = entry.get_or_insert_default().field(name) {
+                *field = Some(Vec::new());
+            }
+            first
+        };
+        // A line before the first field of an entry goes on with nothing.
+        if let Some(Some(words)) = entry.as_mut().and_then(|entry| entry.field(name)) {
+            words.extend(more.split(is_space).filter(|word| !word.is_empty()));
+        }
+    }
+    entry.map_or(Ok(()), |entry| entry.add_to(value))
+}

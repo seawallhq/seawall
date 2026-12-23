@@ -10,14 +10,14 @@ use crate::args::{
 use crate::debver::valid_debian_version;
 use crate::parse::approvers::{MAX_APPROVERS, REASONS};
 use crate::parse::cgroup::valid_unit;
-use crate::parse::sudoers;
+use crate::parse::{apt_sources, dpkg_status, sudoers};
 use crate::sshsig::{valid_fingerprint, valid_key_id};
 use crate::tables::{
     CONFIG_FILES, CONFIG_KEYS, LISTENING_VALUES, PAM_SERVICES, path_of, patterns_of,
 };
 
 /// The facts that the helper's `inspect` prints, in the order of "Closed lists".
-pub const FACTS: [&str; 27] = [
+pub const FACTS: [&str; 29] = [
     "ssh_password_login",
     "account_state",
     "listening",
@@ -45,6 +45,8 @@ pub const FACTS: [&str; 27] = [
     "shell_settings",
     "sudo_defaults",
     "sudo_rules",
+    "package_versions",
+    "apt_sources",
 ];
 
 /// The name of the fact `approver_keys`, whose value has the form [`ValueForm::ApproverKeys`]: the
@@ -59,6 +61,10 @@ pub const MAX_OUTPUT: usize = 64 * 1024;
 /// The most bytes of the facts with many lines: [`Fact::max_output`] of `listening_ports`,
 /// `active_units`, `glob_meta`, `pam_stack`, `accounts` and `groups`.
 pub const MAX_LONG_OUTPUT: usize = 256 * 1024;
+
+/// The most bytes of `package_versions`: [`Fact::max_output`] of a fact with one line per
+/// installed package.
+pub const MAX_PACKAGES_OUTPUT: usize = 4 * 1024 * 1024;
 
 /// The unit file states of `systemctl --state=help`. `-` stands for a unit with no unit file,
 /// such as a mount that systemd found in the kernel's mount table.
@@ -258,6 +264,11 @@ pub enum ValueForm {
     SudoDefaults,
     /// The rules of sudo: `none`, or lines `<file> <users> <run-as> <tags> <command>`.
     SudoRules,
+    /// 1 or more lines `<name> <architecture> <version> <source> <source version> <state>`, sorted
+    /// by the bytes of the name and then of the architecture, with no pair twice.
+    PackageVersions,
+    /// The sources of apt: `none`, or lines `<type> <URI> <suite> <components>`.
+    AptSources,
 }
 
 /// The form of one field of a line, for a [`ValueForm`] whose lines have fields.
@@ -288,7 +299,8 @@ pub enum FieldForm {
     Name,
     /// The name of an owner or a group, or `-`.
     NameOrNone,
-    /// The members of a group: words with escapes, joined by commas, or `-` for none.
+    /// The members of a group, or the components of a package source: words with escapes, also for
+    /// a comma inside a word, joined by commas, or `-` for none.
     Members,
     /// A word with escapes ([`valid_escaped`]).
     Escaped,
@@ -317,6 +329,10 @@ pub enum FieldForm {
     SudoTags,
     /// The command of a sudo rule, with no arguments.
     SudoCommand,
+    /// The name of an installed package, in lower case: `^[a-z0-9][a-z0-9+._-]*$`.
+    PackageName,
+    /// The URI of a package source, with escapes and with `***@` in place of a user and password.
+    SourceUri,
 }
 
 impl FieldForm {
@@ -336,9 +352,9 @@ impl FieldForm {
             }
             Self::Name => valid_name(word),
             Self::NameOrNone => word == "-" || valid_name(word),
-            Self::Members => {
-                valid_escaped(word) && word.split(',').all(|member| !member.is_empty())
-            }
+            Self::Members => word
+                .split(',')
+                .all(|member| valid_escaped_with(member, b",")),
             Self::Escaped => valid_escaped(word),
             Self::Path => word.starts_with('/') && valid_escaped(word),
             Self::Days => word == "-1" || valid_count(word),
@@ -353,6 +369,8 @@ impl FieldForm {
             Self::SudoRunAs => sudoers::valid_run_as(word),
             Self::SudoTags => sudoers::valid_tags(word),
             Self::SudoCommand => sudoers::valid_command(word),
+            Self::PackageName => dpkg_status::valid_name(word),
+            Self::SourceUri => apt_sources::valid_uri(word),
         }
     }
 
@@ -383,7 +401,9 @@ impl FieldForm {
             | Self::SudoUsers
             | Self::SudoRunAs
             | Self::SudoTags
-            | Self::SudoCommand => None,
+            | Self::SudoCommand
+            | Self::PackageName
+            | Self::SourceUri => None,
         }
     }
 }
@@ -490,6 +510,15 @@ impl ValueForm {
                         .split('\n')
                         .all(|line| self.split_fields(line).is_some() && seen.insert(line))
             }
+            Self::PackageVersions => {
+                sorted_lines(value, |line| self.split_fields(line).map(|f| (f[0], f[1])))
+            }
+            Self::AptSources => {
+                value == "none"
+                    || value
+                        .split('\n')
+                        .all(|line| self.split_fields(line).is_some())
+            }
         }
     }
 
@@ -511,7 +540,9 @@ impl ValueForm {
             | Self::RootPath
             | Self::ShellSettings
             | Self::SudoDefaults
-            | Self::SudoRules => true,
+            | Self::SudoRules
+            | Self::PackageVersions
+            | Self::AptSources => true,
             Self::OneOf(_)
             | Self::DebianVersionOrNotInstalled
             | Self::Sha256Hex
@@ -551,7 +582,9 @@ impl ValueForm {
             | Self::RootPath
             | Self::ShellSettings
             | Self::SudoDefaults
-            | Self::SudoRules => &["unset", "absent", "none", "not-found"],
+            | Self::SudoRules
+            | Self::PackageVersions
+            | Self::AptSources => &["unset", "absent", "none", "not-found"],
         }
     }
 
@@ -651,6 +684,20 @@ impl ValueForm {
                 FieldForm::SudoRunAs,
                 FieldForm::SudoTags,
                 FieldForm::SudoCommand,
+            ],
+            Self::PackageVersions => &[
+                FieldForm::PackageName,
+                FieldForm::Escaped,
+                FieldForm::Escaped,
+                FieldForm::Escaped,
+                FieldForm::Escaped,
+                FieldForm::OneOf(&dpkg_status::STATES),
+            ],
+            Self::AptSources => &[
+                FieldForm::OneOf(&apt_sources::TYPES),
+                FieldForm::SourceUri,
+                FieldForm::Escaped,
+                FieldForm::Members,
             ],
             Self::OneOf(_)
             | Self::DebianVersionOrNotInstalled
@@ -915,11 +962,15 @@ pub enum Fact {
     SudoDefaults,
     /// `sudo_rules`
     SudoRules,
+    /// `package_versions`
+    PackageVersions,
+    /// `apt_sources`
+    AptSources,
 }
 
 impl Fact {
     /// Every fact, in the order of [`FACTS`].
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 29] = [
         Self::SshPasswordLogin,
         Self::AccountState,
         Self::Listening,
@@ -947,6 +998,8 @@ impl Fact {
         Self::ShellSettings,
         Self::SudoDefaults,
         Self::SudoRules,
+        Self::PackageVersions,
+        Self::AptSources,
     ];
 
     /// The name of the fact, as in [`FACTS`].
@@ -989,7 +1042,9 @@ impl Fact {
             | Self::RootPath
             | Self::ShellSettings
             | Self::SudoDefaults
-            | Self::SudoRules => &[],
+            | Self::SudoRules
+            | Self::PackageVersions
+            | Self::AptSources => &[],
         }
     }
 
@@ -1023,6 +1078,8 @@ impl Fact {
             Self::ShellSettings => ValueForm::ShellSettings,
             Self::SudoDefaults => ValueForm::SudoDefaults,
             Self::SudoRules => ValueForm::SudoRules,
+            Self::PackageVersions => ValueForm::PackageVersions,
+            Self::AptSources => ValueForm::AptSources,
         }
     }
 
@@ -1034,8 +1091,8 @@ impl Fact {
 
     /// The most bytes of the fact's output, its line feed included, alone or as an entry of a
     /// batch. A longer value cannot be read. [`MAX_LONG_OUTPUT`] for `listening_ports`,
-    /// `active_units`, `glob_meta`, `pam_stack`, `accounts` and `groups`, and [`MAX_OUTPUT`] for
-    /// every other fact of [`FACTS`].
+    /// `active_units`, `glob_meta`, `pam_stack`, `accounts` and `groups`, [`MAX_PACKAGES_OUTPUT`]
+    /// for `package_versions`, and [`MAX_OUTPUT`] for every other fact of [`FACTS`].
     pub fn max_output(self) -> usize {
         match self {
             Self::SshPasswordLogin
@@ -1058,13 +1115,15 @@ impl Fact {
             | Self::RootPath
             | Self::ShellSettings
             | Self::SudoDefaults
-            | Self::SudoRules => MAX_OUTPUT,
+            | Self::SudoRules
+            | Self::AptSources => MAX_OUTPUT,
             Self::ListeningPorts
             | Self::ActiveUnits
             | Self::GlobMeta
             | Self::PamStack
             | Self::Accounts
             | Self::Groups => MAX_LONG_OUTPUT,
+            Self::PackageVersions => MAX_PACKAGES_OUTPUT,
         }
     }
 
@@ -1129,7 +1188,9 @@ impl Fact {
             | Self::RootPath
             | Self::ShellSettings
             | Self::SudoDefaults
-            | Self::SudoRules => None,
+            | Self::SudoRules
+            | Self::PackageVersions
+            | Self::AptSources => None,
         }
     }
 }
@@ -1192,6 +1253,8 @@ mod tests {
                 "shell_settings",
                 "sudo_defaults",
                 "sudo_rules",
+                "package_versions",
+                "apt_sources",
             ]
         );
         assert_eq!(Fact::ALL.map(Fact::name), FACTS);
@@ -1201,18 +1264,15 @@ mod tests {
         assert_eq!(Fact::from_name("ssh_password"), None);
         assert_eq!(MAX_OUTPUT, 65_536);
         for fact in Fact::ALL {
-            let want = if matches!(
-                fact,
+            let want = match fact {
                 Fact::ListeningPorts
-                    | Fact::ActiveUnits
-                    | Fact::GlobMeta
-                    | Fact::PamStack
-                    | Fact::Accounts
-                    | Fact::Groups
-            ) {
-                262_144
-            } else {
-                65_536
+                | Fact::ActiveUnits
+                | Fact::GlobMeta
+                | Fact::PamStack
+                | Fact::Accounts
+                | Fact::Groups => 262_144,
+                Fact::PackageVersions => 4_194_304,
+                _ => 65_536,
             };
             assert_eq!(fact.max_output(), want, "{fact:?}");
         }
@@ -1332,6 +1392,11 @@ mod tests {
         assert_eq!(Fact::ShellSettings.value_form(), ValueForm::ShellSettings);
         assert_eq!(Fact::SudoDefaults.value_form(), ValueForm::SudoDefaults);
         assert_eq!(Fact::SudoRules.value_form(), ValueForm::SudoRules);
+        assert_eq!(
+            Fact::PackageVersions.value_form(),
+            ValueForm::PackageVersions
+        );
+        assert_eq!(Fact::AptSources.value_form(), ValueForm::AptSources);
         for fact in Fact::ALL {
             let form = fact.value_form();
             let several = [
@@ -1351,6 +1416,8 @@ mod tests {
                 Fact::ShellSettings,
                 Fact::SudoDefaults,
                 Fact::SudoRules,
+                Fact::PackageVersions,
+                Fact::AptSources,
             ];
             assert_eq!(form.multi_line(), several.contains(&fact), "{fact:?}");
             let fields = match fact {
@@ -1369,6 +1436,8 @@ mod tests {
                 Fact::RootPath => 5,
                 Fact::SudoDefaults => 3,
                 Fact::SudoRules => 5,
+                Fact::PackageVersions => 6,
+                Fact::AptSources => 4,
                 _ => 0,
             };
             assert_eq!(form.fields().len(), fields, "{fact:?}");
@@ -1652,6 +1721,106 @@ mod tests {
             ],
         );
         assert!(!ValueForm::Groups.check("none"));
+    }
+
+    #[test]
+    fn package_versions_value_form() {
+        let form = ValueForm::PackageVersions;
+        let good = "bash arm64 5.2.15-2+b10 bash 5.2.15-2 installed";
+        assert!(form.check(good));
+        for (n, accepted, refused) in [
+            (
+                1,
+                &["a", "0ad", "g++", "lib_x.y-1"][..],
+                &["Bash", "-a", "+a", "a:b", "a\\040b", ""][..],
+            ),
+            (2, &["-", "all", "a\\040b"], &["", "a\\141"]),
+            (3, &["-", "1:2~3", "\\303\\251"], &["", "\u{e9}"]),
+            (4, &["ss\\011(4)", "(4)"], &["", "a\tb"]),
+            (5, &["-", "4"], &["", "a\\"]),
+            (
+                6,
+                &[
+                    "half-installed",
+                    "unpacked",
+                    "half-configured",
+                    "triggers-awaited",
+                    "triggers-pending",
+                ],
+                &["not-installed", "config-files", "Installed", "-", ""],
+            ),
+        ] {
+            for field in accepted {
+                let line = with(good, n, field);
+                assert!(form.check(&line), "{line:?}");
+            }
+            for field in refused {
+                let line = with(good, n, field);
+                assert!(!form.check(&line), "{line:?}");
+            }
+        }
+        let lines = |keys: &[&str]| {
+            let lines: Vec<String> = keys
+                .iter()
+                .map(|k| format!("{k} 1 a 1 installed"))
+                .collect();
+            lines.join("\n")
+        };
+        // Sorted by the name, then by the architecture, each by its bytes.
+        assert!(form.check(&lines(&[
+            "a amd64", "a arm64", "a-b all", "a.b -", "ab all"
+        ])));
+        for keys in [
+            &["a arm64", "a amd64"][..],
+            &["a amd64", "a amd64"],
+            &["b all", "a all"],
+        ] {
+            assert!(!form.check(&lines(keys)), "{keys:?}");
+        }
+        for value in ["", "none", &format!("{good}\n"), &format!("{good} x")] {
+            assert!(!form.check(value), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn apt_sources_value_form() {
+        let form = ValueForm::AptSources;
+        assert!(form.check("none"));
+        field_cases(
+            form,
+            "deb http://deb.example.org/debian trixie main,contrib",
+            &[
+                (1, &["deb-src"], &["Deb", "rpm", "-"]),
+                (
+                    2,
+                    &[
+                        "a:",
+                        "http://***@h.example/d",
+                        "http:***@h.example/d",
+                        "cdrom:[Debian\\040GNU/Linux]/",
+                        "http://h.example:8080/$(ARCH)",
+                    ],
+                    &[
+                        "h.example",
+                        ":",
+                        ":x",
+                        "http://u:p@h.example/d",
+                        "http://u@h.example/d",
+                        "http://***@***@h.example/d",
+                        "http://***@h.example/a@b",
+                        "http://x***@h.example/d",
+                        "http:///***@h.example/d",
+                        "http://h.example/***@",
+                        "http://u:p%40h.example/d",
+                        "http://***@h.example/%40",
+                        "u@x:***@h.example",
+                        "u%40x://h.example",
+                    ],
+                ),
+                (3, &["/", "./", "$(ARCH)/", "-"], &["a\\054b"]),
+                (4, &["-", "main", "a\\054b,c"], &[",", "a,", ",a", "a,,b"]),
+            ],
+        );
     }
 
     #[test]
@@ -2092,6 +2261,8 @@ mod tests {
             Fact::ShellSettings,
             Fact::SudoDefaults,
             Fact::SudoRules,
+            Fact::PackageVersions,
+            Fact::AptSources,
         ] {
             assert!(fact.arguments().is_empty(), "{fact:?}");
         }

@@ -54,6 +54,10 @@ The helper runs the programs of the program table, reads the files and passes th
 *   [src/parse/shell_settings.rs](src/parse/shell_settings.rs): `shells`, `root_path` and `shell_settings`, and `UID_MIN` for `accounts`.
     `read_script` finds the commands of a shell file that change the umask or `TMOUT` or source another file, and runs nothing.
 *   [src/parse/dpkg_status.rs](src/parse/dpkg_status.rs): `package_version` from `dpkg-query`.
+    Also `package_versions` from the texts of `/var/lib/dpkg/status` and of dpkg's journal, whose files it applies in the order that the caller gives.
+    Its module comment lists the rules of dpkg that it does not check, and the entries that it refuses and dpkg accepts.
+*   [src/parse/apt_sources.rs](src/parse/apt_sources.rs): `apt_sources` from the files of package sources, in both forms, `.list` and `.sources`.
+    It hides each part of a source that can hold a password or a token, and refuses a source whose password seems to continue in another field.
 *   [src/parse/ss.rs](src/parse/ss.rs): who can reach a port, from `ss -Hltn`, the first half of `listening`.
     Also `sockets`, which reads each socket of `ss -Hlntup` with its processes for `listening_ports`.
 *   [src/parse/cgroup.rs](src/parse/cgroup.rs): the systemd unit of a process, from `/proc/<pid>/cgroup`, for `listening_ports`.
@@ -80,6 +84,7 @@ The helper runs the programs of the program table, reads the files and passes th
 *   [tests/sshsig_tests.rs](tests/sshsig_tests.rs): the `ssh-keygen` signatures, each refused signature with its reason, a signature in another namespace, hardware-key signatures built from a fixed seed, and the fingerprints of an RSA and an Ed25519 public key file.
 *   [tests/fixtures/](tests/fixtures/): the recorded outputs, one folder per parser, and a made file (`made.*`, and the `rsyslog.conf` of Debian) for a program that an image does not have.
     The outputs come from Debian 13 and Ubuntu 24.04, the firewall rulesets from containers, and two ufw rulesets from a container of Ubuntu 22.04.
+    The files of the package facts come from containers of Debian 12 and 13 and Ubuntu 22.04 and 24.04.
     Each fake secret `seawall-fixture-secret-<n>` stands in for a secret of a real file, and the tests check that no value and no error holds one.
 *   [tests/fixtures/approvers/](tests/fixtures/approvers/): approvers files made from the committed public keys.
 *   [tests/fixtures/sshsig/](tests/fixtures/sshsig/): the signature vectors, which serve no parser.

@@ -1,0 +1,4 @@
+deb http://deb.example.org/crlf trixie main contrib
+
+# a comment
+deb http://deb.example.org/crlf-flat ./

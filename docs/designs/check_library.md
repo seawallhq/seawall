@@ -609,7 +609,10 @@ The base design, `docs/agents.md` and `docs/threat-model.md` describe these chan
     `config_value` and `apt_setting` read only the keys their tables list, and no listed key holds a secret.
     `sudo_rules` prints command paths without arguments.
     `kernel_cmdline` reads only the parameters of its table.
-    URLs that a fact prints, such as the sources of [check_library_advisories.md](check_library_advisories.md), have their user and password part blanked (`http://<blanked>@proxy`).
+    URLs that a fact prints have their user and password part blanked (`http://<blanked>@proxy`).
+    `apt_sources` of [check_library_advisories.md](check_library_advisories.md) prints `***@` in their place.
+    A path or a query of a package source can hold a token.
+    So it prints a path, also one in a suite or a component, only for the public archives of Debian and Ubuntu, and it never prints a query or a fragment.
     Fixture tests hold secrets in every parsed file and check that none is printed.
 4.  **Files are changed through a no-follow descriptor.** A step opens its object with no link on its path ("Opens with no link on the path" of "The Rust helper"), refuses anything but the expected file type, changes mode and owner with `fchmod` and `fchown` on that descriptor, and writes a new file with `O_CREAT | O_EXCL` into a folder it opened the same way, then renames it.
     The saved state records the device and inode.
@@ -897,6 +900,7 @@ A rule is never skipped.
 | `config_value`, `limits` | The files of `config_files` | `config`, `limits` | built |
 | `pam_stack` | `/etc/pam.d`, `/usr/lib/pam.d` | `pam` | built |
 | `sudo_defaults`, `sudo_rules` | `cvtsudoers -c '' -f sudoers` [Assumption A8] | `sudoers` | built |
+| `package_versions`, `apt_sources` | `/var/lib/dpkg/status`, `/var/lib/dpkg/updates`, `/etc/apt/sources.list`, `/etc/apt/sources.list.d` | `dpkg_status`, `apt_sources` | built |
 | `accounts`, `groups` | `/etc/passwd`, `/etc/shadow`, `/etc/group`, `/etc/login.defs` | `passwd_shadow`, and `shell_settings` for `UID_MIN` | built |
 | `shells`, `root_path`, `shell_settings` | `/etc/shells`, `/etc/login.defs`, `/etc/environment`, the login shell's files, and `/etc/passwd` and `/etc/group` for the names of `root_path` | `shell_settings`, and `passwd_shadow` for the names | built |
 | `file_meta`, `glob_meta` | `lstat`, `getent passwd <uid>`, `getent group <gid>` | none | built |
@@ -1291,7 +1295,7 @@ Facts arrive normalised, so no comparison parses a file:
 | `base_name` | The module of a PAM rule only, as a field comparison: the part after the last `/` is the given name. A rule can name its module by path, such as `/usr/lib/x86_64-linux-gnu/security/pam_unix.so` |
 | `list_has_any` | The value split on commas and line feeds holds any given word. As a field comparison, it reads the arguments of a PAM rule, and each word is a flag of `PAM_ARGUMENTS` |
 | `has_line`, `lacks_line` | A line equals, or no line equals, the given text |
-| `any_line`, `no_line` | Any line, or no line, matches every field comparison of the table, by field number. A field comparison is one of the comparisons above, or a list of one or more of them that must all match. The item of `any_line` is field 1 of the line. For `pam_stack` it is the service, with all matching rules as its fields. For `file_meta` it is the path id of the read. For `sudo_rules` it is the whole line, because many rules share the file in field 1. A false one settles the line, also when another cannot read its field, such as `int_above` on `unset`. A line without a field of the table is `unexpected_value`. A value of exactly `none` has no line |
+| `any_line`, `no_line` | Any line, or no line, matches every field comparison of the table, by field number. A field comparison is one of the comparisons above, or a list of one or more of them that must all match. The item of `any_line` is field 1 of the line. For `pam_stack` it is the service, with all matching rules as its fields. For `file_meta` it is the path id of the read. For `package_versions` it is `<name>:<architecture>`, because a package can be installed for several architectures. For `sudo_rules` and `apt_sources` it is the whole line, because many rules share the file in field 1, and many sources the type. A false one settles the line, also when another cannot read its field, such as `int_above` on `unset`. A line without a field of the table is `unexpected_value`. A value of exactly `none` has no line |
 | `not_empty` | The fact printed a line other than `none` |
 | `duplicate_field` | Two lines share the value of the given field. A value of exactly `none` has no line |
 | `support_ended` | `os_release` only, written `support_ended = true`: the free security support of the release has ended on the day of the check, by the table `supported_releases` |
@@ -1339,7 +1343,9 @@ The item's key is field 1 of the line, such as the service of `active_units`.
 For `unit`, whose field 1 is the unit file state, the key is the argument of the read, the unit.
 For `file_meta`, whose field 1 is the file type, it is the argument of the read too, such as `passwd`.
 For `glob_meta`, field 1 is the path of the file.
-For `sudo_rules`, the key is the whole line, because many rules share the file in field 1.
+For `package_versions`, the key is `<name>:<architecture>`, such as `libc6:amd64`, because a package can be installed for several architectures.
+For `sudo_rules` and `apt_sources`, the key is the whole line, because many rules share the file in field 1, and many sources the type.
+Equal lines of `apt_sources` are one item.
 For `listening_ports`, whose field 1 is only the protocol, the key is `<protocol>/<port>`.
 A finding of `duplicate_field` has one item per shared value, with that value as its key and field 1 of each of its lines as its fields.
 `fix_plan` takes the key as its argument ([seawall.md](seawall.md)).

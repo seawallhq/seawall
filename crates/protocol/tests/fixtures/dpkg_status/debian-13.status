@@ -1,0 +1,131 @@
+Package: bsdutils
+Essential: yes
+Status: install ok installed
+Priority: required
+Section: utils
+Installed-Size: 553
+Maintainer: Chris Hofstaedtler <zeha@debian.org>
+Architecture: arm64
+Multi-Arch: foreign
+Source: util-linux (2.41.5-0+deb13u1)
+Version: 1:2.41.5-0+deb13u1
+Pre-Depends: libc6 (>= 2.38), libsystemd0 (>= 254)
+Recommends: bsdextrautils
+Description: basic utilities from 4.4BSD-Lite
+ This package contains the bare minimum of BSD utilities needed for a Debian
+ system: logger, renice, script, scriptlive, scriptreplay and wall. The
+ remaining standard BSD utilities are provided by bsdextrautils.
+Homepage: https://github.com/util-linux/util-linux
+
+Package: cron
+Status: deinstall ok config-files
+Priority: important
+Section: admin
+Installed-Size: 273
+Maintainer: Georges Khaznadar <georgesk@debian.org>
+Architecture: arm64
+Multi-Arch: foreign
+Version: 3.0pl1-197
+Config-Version: 3.0pl1-197
+Replaces: bcron, cronie, systemd-cron
+Provides: cron-daemon
+Depends: libc6 (>= 2.34), libpam0g (>= 0.99.7.1), libselinux1 (>= 3.1~), sensible-utils, libpam-runtime
+Pre-Depends: init-system-helpers (>= 1.54~), cron-daemon-common
+Recommends: default-mta | mail-transport-agent
+Suggests: anacron, logrotate, checksecurity, supercat, bat
+Conflicts: bcron, cronie, systemd-cron
+Conffiles:
+ /etc/default/cron c3a7b773d9234e1948c5885753bb7c05
+ /etc/init.d/cron af02c6044a6166137218843d7556e2fd
+ /etc/pam.d/cron 11e788a7f7cd5477b10da2c7fd5ecdf0
+ /etc/supercat/spcrc-crontab f4a36df1ac8298dc249f712026bafff8
+ /etc/supercat/spcrc-crontab-light ed8b59882050d7de508a1eab088734e9
+Description: process scheduling daemon
+ The cron daemon is a background process that runs particular programs at
+ particular times (for example, every minute, day, week, or month), as
+ specified in a crontab. By default, users may also create crontabs of
+ their own so that processes are run on their behalf.
+ .
+ Output from the commands is usually mailed to the system administrator
+ (or to the user in question); you should probably install a mail system
+ as well so that you can receive these messages.
+ .
+ This cron package does not provide any system maintenance tasks. Basic
+ periodic maintenance tasks are provided by other packages, such
+ as checksecurity.
+Homepage: https://ftp.isc.org/isc/cron/
+
+Package: dpkg
+Essential: yes
+Status: install ok installed
+Priority: required
+Section: admin
+Installed-Size: 6906
+Maintainer: Dpkg Developers <debian-dpkg@lists.debian.org>
+Architecture: arm64
+Multi-Arch: foreign
+Version: 1.22.22
+Depends: tar (>= 1.28-1)
+Pre-Depends: libbz2-1.0, libc6 (>= 2.38), liblzma5 (>= 5.4.0), libmd0 (>= 0.0.0), libselinux1 (>= 3.1~), libzstd1 (>= 1.5.5), zlib1g (>= 1:1.1.4)
+Suggests: apt, debsig-verify
+Breaks: libapt-pkg5.0 (<< 1.7~b), lsb-base (<< 10.2019031300)
+Conffiles:
+ /etc/alternatives/README 7be88b21f7e386c8d5a8790c2461c92b
+ /etc/cron.daily/dpkg 94bb6c1363245e46256908a5d52ba4fb
+ /etc/dpkg/dpkg.cfg f4413ffb515f8f753624ae3bb365b81b
+ /etc/logrotate.d/alternatives 5fe0af6ce1505fefdc158d9e5dbf6286
+ /etc/logrotate.d/dpkg 9e25c8505966b5829785f34a548ae11f
+Description: Debian package management system
+ This package provides the low-level infrastructure for handling the
+ installation and removal of Debian software packages.
+ .
+ For Debian package development tools, install dpkg-dev.
+Homepage: https://wiki.debian.org/Teams/Dpkg
+
+Package: gcc-14-base
+Status: install ok installed
+Priority: optional
+Section: libs
+Installed-Size: 112
+Maintainer: Debian GCC Maintainers <debian-gcc@lists.debian.org>
+Architecture: arm64
+Multi-Arch: same
+Source: gcc-14
+Version: 14.2.0-19
+Breaks: gnat (<< 7)
+Description: GCC, the GNU Compiler Collection (base package)
+ This package contains files common to all languages and libraries
+ contained in the GNU Compiler Collection (GCC).
+Homepage: http://gcc.gnu.org/
+
+Package: linux-image-6.12.122+deb13-arm64
+Status: install ok installed
+Priority: optional
+Section: kernel
+Installed-Size: 174448
+Maintainer: Debian Kernel Team <debian-kernel@lists.debian.org>
+Architecture: arm64
+Source: linux-signed-arm64 (6.12.122+1)
+Version: 6.12.122-1
+Replaces: linux-image-6.12.122+deb13-arm64-unsigned
+Depends: kmod, initramfs-tools (>= 0.120+deb8u2) | linux-initramfs-tool
+Pre-Depends: linux-base (>= 4.12~)
+Recommends: apparmor
+Suggests: firmware-linux-free, linux-doc-6.12, debian-kernel-handbook
+Breaks: fwupdate (<< 12-7), initramfs-tools (<< 0.120+deb8u2), wireless-regdb (<< 2019.06.03-1~)
+Conflicts: linux-image-6.12.122+deb13-arm64-unsigned
+Description: Linux 6.12 for 64-bit ARMv8 machines (signed)
+ The Linux kernel 6.12 and modules for use on 64-bit ARMv8 machines.
+ .
+ The kernel image is signed for use with Secure Boot.
+Built-Using: linux (= 6.12.122-1)
+Homepage: https://www.kernel.org/
+
+Package: seawall-fixture
+Status: install ok installed
+Maintainer: Fixture <fixture@example.org>
+Architecture: all
+Source: seawall-fixture-source (0.9)
+Version: 1.0
+Description: a package that a test installs
+
