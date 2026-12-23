@@ -14,8 +14,9 @@
 //!     `http:host/path` as `http://host/path`.
 //! *   a URI whose scheme has a character other than ASCII letters, digits, `+`, `-` and `.`
 //! *   an entry with several URIs in which one after the first has an `@` or `%40`
-//! *   a line of a one-line file with an `@` or `%40` in its comment, when the host of its URI is not
-//!     one of [`is_public`]
+//! *   a line of a one-line file with an `@` or `%40` in its comment, when its URI is [`Host::Other`]
+//!     and the `#` can stand inside a password: it is not at the start of a word, or the URI
+//!     [`can_be_cut`]
 //! *   a line of a deb822 entry with no colon. apt joins it with the next field into one field name,
 //!     and refuses the entry only when it needs that field or when no field follows.
 //! *   a line of a deb822 file that starts with a carriage return and holds anything else. apt reads
@@ -31,11 +32,17 @@
 //! they are a part of the path. apt puts the suite and the components into the path too, so
 //! [`hide_word`] hides them by the same hosts. A password with a blank in it splits, and its rest
 //! lands in another URI, in another field or, after a `#`, in a comment. So an `@` or `%40` in a URI
-//! after the first one, in a suite, in a component or in the comment of a source is refused, and so is
-//! a URI that looks like the first part of such a password.
+//! after the first one, in a suite or in a component is refused, and so is a URI that looks like the
+//! first part of such a password. One in a comment is refused only when the `#` can stand inside a
+//! password, so a note such as `# ask admin@example.org` changes nothing. No comment prints.
+//!
+//! **The work is bounded, and not only the output.** Each word of an entry is read a fixed number of
+//! times, before the lines are built ([`Words`]). Each line then costs only what it prints, and the
+//! lines stop at the output limit. So a long word that is hidden or refused costs no more than one that
+//! prints.
 
 use super::{ParseError, is_space};
-use crate::facts::{MAX_OUTPUT, escape, escape_with, valid_escaped};
+use crate::facts::{MAX_OUTPUT, escape_with, valid_escaped};
 
 /// The types of a source.
 pub(crate) const TYPES: [&str; 2] = ["deb", "deb-src"];
@@ -126,13 +133,39 @@ pub fn apt_sources(files: &[(Format, String)]) -> Result<String, ParseError> {
 struct Value(String);
 
 impl Value {
+    /// Adds one line per type, URI and suite. The URIs are printed ones.
+    fn add_all(
+        &mut self,
+        kinds: &[&str],
+        uris: &[String],
+        words: &Words,
+    ) -> Result<(), ParseError> {
+        let [local, public, other] =
+            [Host::Local, Host::Public, Host::Other].map(|host| words.printed(host));
+        for kind in kinds {
+            for uri in uris {
+                let (suites, components) = match Host::of(uri) {
+                    Host::Local => &local,
+                    Host::Public => &public,
+                    Host::Other => &other,
+                };
+                for suite in suites {
+                    self.add([kind, uri, suite, components])?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Adds a line of printed fields. It fails once the value, with its line feed, is over the
     /// output limit, so a short file with a large product of fields ends at once.
     fn add(&mut self, fields: [&str; 4]) -> Result<(), ParseError> {
         if !self.0.is_empty() {
             self.0.push('\n');
         }
-        self.0.push_str(&fields.join(" "));
+        let line = fields.join(" ");
+        count(line.len());
+        self.0.push_str(&line);
         if self.0.len() >= MAX_OUTPUT {
             return Err(TOO_LONG);
         }
@@ -146,15 +179,33 @@ pub(crate) fn valid_uri(word: &str) -> bool {
 }
 
 /// Whether the suite and the components of a line are printed as this module prints them after its
-/// URI: [`hide_word`] changes nothing in them.
+/// URI: [`checked`] accepts each one, [`hide_word`] changes nothing in them, and a suite that is a
+/// path has no component. `-` can also be the name of a component, so it fits any suite.
 pub(crate) fn valid_words(uri: &str, suite: &str, components: &str) -> bool {
     let host = Host::of(uri);
-    let same = |word: &str| hide_word(word, host) == word;
-    same(suite) && components.split(',').all(same)
+    let same = |word: &str| checked(word).is_ok() && hide_word(word, host) == word;
+    same(suite)
+        && components.split(',').all(same)
+        && (components == "-" || check_suite(suite, true).is_ok())
+}
+
+/// Counts the bytes that a step reads or prints, for the tests of the limit on work.
+fn count(bytes: usize) {
+    #[cfg(test)]
+    tests::WORK.with(|work| work.set(work.get() + bytes));
+    #[cfg(not(test))]
+    let _ = bytes;
+}
+
+/// The word as [`escape_with`] prints it.
+fn escaped(word: &[u8], extra: &[u8]) -> String {
+    count(word.len());
+    escape_with(word, extra)
 }
 
 /// Where the last `@` or `%40` of the text starts and ends.
 fn last_at(text: &[u8]) -> Option<(usize, usize)> {
+    count(text.len());
     let plain = text.iter().rposition(|&c| c == b'@').map(|i| (i, i + 1));
     let encoded = text
         .windows(3)
@@ -165,10 +216,10 @@ fn last_at(text: &[u8]) -> Option<(usize, usize)> {
 
 /// The URI as the fact prints it.
 fn uri(word: &[u8]) -> Result<String, ParseError> {
-    hide(&escape(word))
+    hide(&escaped(word, b""))
 }
 
-/// The URI, as [`escape`] prints it, without its secrets.
+/// The URI, as [`escaped`] prints it, without its secrets.
 ///
 /// *   A user and password are `***@`.
 /// *   A path that is not empty is `/***`, except on a host of [`is_public`].
@@ -179,6 +230,7 @@ fn uri(word: &[u8]) -> Result<String, ParseError> {
 ///
 /// A scheme of [`LOCAL`] has no host. There, only the text up to the last `@` or `%40` is `***@`.
 fn hide(word: &str) -> Result<String, ParseError> {
+    count(word.len());
     let (scheme, rest) = word.split_once(':').ok_or(FORM)?;
     if last_at(scheme.as_bytes()).is_some() {
         return Err(CREDENTIALS);
@@ -240,7 +292,7 @@ impl Host {
     }
 }
 
-/// A suite or a component, as [`escape`] prints it, without its secrets. apt puts it into the path
+/// A suite or a component, as [`escaped`] prints it, without its secrets. apt puts it into the path
 /// of the URL, so a path or a query can stand in it.
 ///
 /// *   After a URI of [`Host::Local`], it prints as it is.
@@ -250,6 +302,7 @@ impl Host {
 ///
 /// Otherwise it is `***`, or `***/` when it ends in `/`.
 fn hide_word(word: &str, host: Host) -> &str {
+    count(word.len());
     let plain = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_' | b'+' | b'~');
     let prints = match host {
         Host::Local => true,
@@ -267,7 +320,7 @@ fn hide_word(word: &str, host: Host) -> &str {
 fn without_user(text: &str) -> Result<(&str, &str), ParseError> {
     match last_at(text.as_bytes()) {
         Some((_, end)) => Ok(("***@", &text[end..])),
-        None if starts_a_password(text.as_bytes()) => Err(CREDENTIALS),
+        None if starts_a_password(text) => Err(CREDENTIALS),
         None => Ok(("", text)),
     }
 }
@@ -302,56 +355,84 @@ fn is_public(name: &str) -> bool {
         || country.is_some_and(|c| c.len() == 2 && c.bytes().all(|c| c.is_ascii_lowercase()))
 }
 
-/// Whether a URI with no `@` can be the first part of a user and password that a blank cut: the
-/// text up to the first `/` has a colon with more than a port after it. The colons of an address
-/// in brackets do not count.
-fn starts_a_password(rest: &[u8]) -> bool {
-    let after_brackets = match rest.first() {
-        Some(b'[') => rest.iter().position(|&c| c == b']').map_or(0, |i| i + 1),
-        _ => 0,
+/// The text after the first colon of an authority. The colons of an address in brackets at its start
+/// do not count.
+fn after_colon(authority: &str) -> Option<&str> {
+    let after_brackets = match authority.strip_prefix('[') {
+        Some(address) => address.split_once(']').map_or(authority, |(_, rest)| rest),
+        None => authority,
     };
-    let authority = rest[after_brackets..]
-        .split(|&c| c == b'/')
-        .next()
-        .unwrap_or_default();
-    authority
-        .iter()
-        .position(|&c| c == b':')
-        .is_some_and(|colon| !authority[colon + 1..].iter().all(u8::is_ascii_digit))
+    after_brackets.split_once(':').map(|(_, rest)| rest)
 }
 
-/// A suite or a component: not empty, and with no part of a password.
-fn checked(word: &[u8]) -> Result<&[u8], ParseError> {
+/// Whether a URI with no `@` can be the first part of a user and password that a blank cut: the
+/// text up to the first `/` has a colon with more than a port after it.
+fn starts_a_password(rest: &str) -> bool {
+    let authority = rest.split('/').next().unwrap_or_default();
+    after_colon(authority).is_some_and(|port| !port.bytes().all(|c| c.is_ascii_digit()))
+}
+
+/// Whether a URI that [`hide`] accepts can still be the first part of a cut password, such as
+/// `https://user:12`: its authority has a colon, and no path follows it. [`escaped`] printed the URI,
+/// and nothing in it is hidden yet.
+fn can_be_cut(uri: &str) -> bool {
+    let rest = uri.split_once("//").map_or(uri, |(_, rest)| rest);
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    after_colon(authority).is_some() && !tail.starts_with('/')
+}
+
+/// A suite or a component, as [`escaped`] prints it: not empty, and with no part of a password.
+fn checked(word: &str) -> Result<&str, ParseError> {
     if word.is_empty() {
         return Err(FORM);
     }
-    if last_at(word).is_some() {
+    if last_at(word.as_bytes()).is_some() {
         return Err(CREDENTIALS);
     }
     Ok(word)
 }
 
-/// The components as one field, `-` for none. A comma inside a component has an escape.
-fn components(words: &[&[u8]], host: Host) -> Result<String, ParseError> {
-    if words.is_empty() {
-        return Ok("-".to_string());
-    }
-    let words = words
-        .iter()
-        .map(|word| {
-            let word = escape_with(checked(word)?, b",");
-            Ok(hide_word(&word, host).to_string())
-        })
-        .collect::<Result<Vec<String>, ParseError>>()?;
-    Ok(words.join(","))
-}
-
 /// A suite that ends in `/` is a path and has no component. Any other has at least one.
-fn check_suite(suite: &[u8], has_components: bool) -> Result<(), ParseError> {
-    if checked(suite)?.ends_with(b"/") == has_components {
+fn check_suite(suite: &str, has_components: bool) -> Result<(), ParseError> {
+    if checked(suite)?.ends_with('/') == has_components {
         return Err(FORM);
     }
     Ok(())
+}
+
+/// The suites and the components of an entry, checked, and as [`escaped`] prints them. A comma inside
+/// a component has an escape.
+struct Words {
+    suites: Vec<String>,
+    components: Vec<String>,
+}
+
+impl Words {
+    fn new(suites: &[&[u8]], components: &[&[u8]]) -> Result<Self, ParseError> {
+        let suites: Vec<String> = suites.iter().map(|word| escaped(word, b"")).collect();
+        for suite in &suites {
+            check_suite(suite, !components.is_empty())?;
+        }
+        let components: Vec<String> = components.iter().map(|word| escaped(word, b",")).collect();
+        for component in &components {
+            checked(component)?;
+        }
+        Ok(Self { suites, components })
+    }
+
+    /// The suites and the field of the components, `-` for none, as they print after a URI of this
+    /// kind.
+    fn printed<'a>(&'a self, host: Host) -> (Vec<&'a str>, String) {
+        let hidden = |words: &'a [String]| -> Vec<&'a str> {
+            words.iter().map(|word| hide_word(word, host)).collect()
+        };
+        let components = match hidden(&self.components) {
+            none if none.is_empty() => "-".to_string(),
+            words => words.join(","),
+        };
+        (hidden(&self.suites), components)
+    }
 }
 
 fn is_blank(c: u8) -> bool {
@@ -380,6 +461,7 @@ fn split_comment(line: &str) -> (&str, &str) {
 /// One line of a file of [`Format::OneLine`]: `<type> [<options>] <URI> <suite> <component>...`.
 fn one_line(line: &str, value: &mut Value) -> Result<(), ParseError> {
     let (line, comment) = split_comment(line);
+    let inside_a_word = !line.ends_with(is_space);
     let line = line.trim_matches([' ', '\t', '\r']);
     if line.is_empty() {
         return Ok(());
@@ -395,22 +477,23 @@ fn one_line(line: &str, value: &mut Value) -> Result<(), ParseError> {
     if let Some(options) = rest.strip_prefix(b"[") {
         rest = after_options(options)?;
     }
-    let source = uri(&word(&mut rest)?.ok_or(FORM)?)?;
+    let source = escaped(&word(&mut rest)?.ok_or(FORM)?, b"");
+    let printed = hide(&source)?;
     let suite = word(&mut rest)?.ok_or(FORM)?;
-    let mut words = Vec::new();
+    let mut components = Vec::new();
     while let Some(word) = word(&mut rest)? {
-        words.push(word);
+        components.push(word);
     }
-    check_suite(&suite, !words.is_empty())?;
-    let host = Host::of(&source);
+    let components: Vec<&[u8]> = components.iter().map(Vec::as_slice).collect();
+    let words = Words::new(&[&suite], &components)?;
     // The `#` can be a part of a password, and its `@` then stands in the comment.
-    if host == Host::Other && last_at(comment.as_bytes()).is_some() {
+    if Host::of(&printed) == Host::Other
+        && last_at(comment.as_bytes()).is_some()
+        && (inside_a_word || can_be_cut(&source))
+    {
         return Err(CREDENTIALS);
     }
-    let words: Vec<&[u8]> = words.iter().map(Vec::as_slice).collect();
-    let suite = escape(&suite);
-    let components = components(&words, host)?;
-    value.add([kind, &source, hide_word(&suite, host), &components])
+    value.add_all(&[kind], &[printed], &words)
 }
 
 /// The text after the options, which start after their `[`. Each option is `<key>=<value>`, and the
@@ -529,7 +612,7 @@ impl<'a> Entry<'a> {
                 .collect()
         };
         let (uris, suites) = (bytes(self.uris), bytes(self.suites));
-        let words = bytes(self.components);
+        let components = bytes(self.components);
         if uris.is_empty() || suites.is_empty() {
             return Err(FORM);
         }
@@ -538,19 +621,7 @@ impl<'a> Entry<'a> {
             return Err(CREDENTIALS);
         }
         let uris = uris.into_iter().map(uri).collect::<Result<Vec<_>, _>>()?;
-        for suite in &suites {
-            check_suite(suite, !words.is_empty())?;
-        }
-        for kind in types {
-            for uri in &uris {
-                let host = Host::of(uri);
-                let components = components(&words, host)?;
-                for suite in &suites {
-                    value.add([kind, uri, hide_word(&escape(suite), host), &components])?;
-                }
-            }
-        }
-        Ok(())
+        value.add_all(&types, &uris, &Words::new(&suites, &components)?)
     }
 }
 
@@ -615,4 +686,100 @@ fn deb822<'a>(text: &'a str, value: &mut Value) -> Result<(), ParseError> {
         }
     }
     entry.map_or(Ok(()), |entry| entry.add_to(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    thread_local! {
+        /// The bytes that [`count`] added up in this thread.
+        pub(super) static WORK: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// The result and the counted work of one file.
+    fn work(format: Format, text: &str) -> (Result<String, ParseError>, usize) {
+        WORK.set(0);
+        let result = apt_sources(&[(format, text.to_string())]);
+        (result, WORK.get())
+    }
+
+    fn entry(types: usize, uris: &str, suites: &str, components: &str) -> String {
+        let types = "deb ".repeat(types);
+        format!("Types: {types}\nURIs: {uris}\nSuites: {suites}\nComponents: {components}\n")
+    }
+
+    /// An escape has four bytes, and a word is read at most seven times.
+    fn most(text: &str) -> usize {
+        4 * 7 * text.len() + 2 * MAX_OUTPUT
+    }
+
+    /// Hidden or refused words cost no more than twice what the same words cost where they print,
+    /// however many types and URIs the entry has. The `***` of a short word is longer than the word.
+    #[test]
+    fn hidden_words_cost_what_printed_ones_do() {
+        const LONG: usize = 300_000;
+        let hidden = "https://h.example ".repeat(60);
+        let printed = "http://deb.debian.org ".repeat(60);
+        for filler in ["a", ",", "/"] {
+            let long = filler.repeat(LONG);
+            for (suites, components) in [
+                (format!("x/{long}/"), String::new()),
+                (format!("x/{long}x"), "main".to_string()),
+                ("x".to_string(), format!("main/{long}")),
+                (
+                    "x".to_string(),
+                    format!("main {}", format!("{filler}/ ").repeat(LONG / 3)),
+                ),
+            ] {
+                let text = entry(60, &hidden, &suites, &components);
+                let (result, cost) = work(Format::Deb822, &text);
+                let starts = result
+                    .as_deref()
+                    .unwrap_or_default()
+                    .starts_with("deb https://h.example ");
+                assert!(starts || result == Err(TOO_LONG), "{filler}");
+                assert!(cost <= most(&text), "{filler}: {cost}");
+
+                let text = entry(60, &printed, &suites, &components);
+                let (result, limit) = work(Format::Deb822, &text);
+                assert_eq!(result, Err(TOO_LONG), "{filler}");
+                assert!(cost <= 2 * limit, "{filler}: {cost} over {limit}");
+
+                let text = entry(60, &hidden, &format!("{suites} a@b"), &components);
+                let (result, cost) = work(Format::Deb822, &text);
+                assert!(matches!(result, Err(CREDENTIALS | FORM)), "{filler}");
+                assert!(cost <= most(&text), "{filler}: {cost}");
+
+                let text = format!("deb https://h.example {suites} {components}\n");
+                let (result, cost) = work(Format::OneLine, &text.repeat(3));
+                assert!(result.is_ok() || result == Err(TOO_LONG), "{filler}");
+                assert!(cost <= 3 * most(&text), "{filler}: {cost}");
+            }
+        }
+    }
+
+    /// The product of types, URIs and suites stops at the output limit, hidden or not.
+    #[test]
+    fn many_types_uris_and_suites_stop_at_the_output_limit() {
+        for uri in [
+            "https://h.example/s ",
+            "http://deb.debian.org/s ",
+            "file:/s ",
+        ] {
+            for suite in ["x/y ", "x "] {
+                let text = entry(
+                    50_000,
+                    &uri.repeat(20_000),
+                    &suite.repeat(50_000),
+                    "main a/b",
+                );
+                let (result, cost) = work(Format::Deb822, &text);
+                assert_eq!(result, Err(TOO_LONG), "{uri}{suite}");
+                assert!(cost <= most(&text), "{uri}{suite}: {cost}");
+            }
+        }
+    }
 }

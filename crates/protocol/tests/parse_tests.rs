@@ -5511,6 +5511,14 @@ fn apt_sources_prints_no_token_of_a_suite_or_component() {
         (public, "x", "main#a", false),
         ("http://***@deb.debian.org", "a/", "-", true),
         ("file:/srv", "a/", "-", true),
+        (other, "x", "-", true),
+        (public, "x@T0KEN", "main", false),
+        (public, "x", "a%40b", false),
+        ("file:/srv", "s3cret@h", "main", false),
+        ("file:/srv", "x", "main,s@h", false),
+        (other, "./", "main", false),
+        (other, "***/", "main", false),
+        (public, "x/", "main", false),
     ] {
         let line = format!("deb {uri} {suite} {components}");
         assert_eq!(Fact::AptSources.can_print(&line), valid, "{line}");
@@ -5527,16 +5535,192 @@ fn apt_sources_prints_no_token_of_a_suite_or_component() {
         "deb https://u:12 x two#s3cret@h.example/d x main",
         "deb https://u:12 x two #s3cret@h.example/d x main",
         "deb https://u:12 x two # s3cret%40h.example/d x main",
+        "deb https://h.example x two#s3cret@h.example/d x main",
+        "deb https://h.example/d x two#s3cret@h.example/d x main",
+        "deb https://u!v:12 x two #s3cret@h.example/d x main",
+        "deb https://u:12?a/b x two #s3cret@h.example/d x main",
+        "deb https://u:p@h.example x two #s3cret@h.example/d x main",
     ] {
         assert_eq!(one_line(line), Err(SOURCE_CREDENTIALS), "{line}");
     }
     for line in [
         format!("deb {public} x main # ask a@h.example"),
+        format!("deb {public} x main#ask a@h.example"),
+        "deb file:/srv/repo x main#ask a@h.example".to_string(),
+        format!("deb {other} x main # ask a@h.example"),
+        format!("deb {other} x main\t#ask a%40h.example"),
+        format!("deb {other}/debian x main # ask a@h.example"),
+        format!("deb {other}:8080/debian x main # ask a@h.example"),
+        "deb https://[::1] x main # ask a@h.example".to_string(),
         format!("deb {other} x main # a comment"),
+        format!("deb {other}:8080 x main# a comment"),
         "# deb https://u:s3cret@h.example x main".to_string(),
     ] {
         assert!(!one_line(&line).unwrap().contains('@'), "{line}");
     }
+}
+
+/// The bytes of a printed word: each `\ooo` is one byte, and any other text stands for itself.
+fn unescaped(word: &str) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut rest = word;
+    while let Some(c) = rest.chars().next() {
+        let octal = rest.get(1..4).filter(|_| c == '\\');
+        let (byte, read) = match octal.and_then(|digits| u8::from_str_radix(digits, 8).ok()) {
+            Some(byte) => (byte, 4),
+            None => (u8::try_from(c).unwrap(), 1),
+        };
+        bytes.push(byte);
+        rest = &rest[read..];
+    }
+    bytes
+}
+
+/// A one-line entry whose words are these bytes: apt decodes each `%xx`, and `""` is an empty word.
+fn encoded_entry(uri: &str, suite: &str, components: &str) -> String {
+    let encoded = |word: &str| -> String {
+        let bytes = unescaped(word);
+        let encoded: String = bytes.iter().map(|byte| format!("%{byte:02x}")).collect();
+        format!(" \"\"{encoded}")
+    };
+    let mut entry = format!("deb{}{}", encoded(uri), encoded(suite));
+    // Behind a suite that is a path, `-` says that there is no component.
+    if !(components == "-" && suite.ends_with('/')) {
+        entry.extend(components.split(',').map(encoded));
+    }
+    entry
+}
+
+/// The form of the fact accepts exactly the lines that the parser prints. The entry of the words of
+/// a line gives that line when the line is valid, and an error or another line when it is not.
+#[test]
+fn apt_sources_form_is_what_the_parser_prints() {
+    let uris = [
+        "https://h.example",
+        "https://h.example/",
+        "https://h.example/***",
+        "https://h.example/a",
+        "https://h.example:80",
+        "https://h.example:s3cret",
+        "https://[::1]:80/***",
+        "https://***",
+        "https://***/***",
+        "https://a!b",
+        "https://***@h.example",
+        "https://***@h.example/***",
+        "https://u@h.example",
+        "https://u:p%40h.example/***",
+        "https://h.example/***?a",
+        "https:h.example",
+        "https:///",
+        "http://deb.debian.org",
+        "http://deb.debian.org/debian",
+        "http://***@deb.debian.org/a\\040b",
+        "http://deb.debian.org/a b",
+        "http://deb.debian.org/a\\141",
+        "http://deb.debian.org/a@b",
+        "http://deb.debian.org/a?b",
+        "http://deb.debian.org:x/a",
+        "file:/srv",
+        "file:///srv?a#b",
+        "file:***@h/d",
+        "file:u@h/d",
+        "file:u:p",
+        "cdrom:[a\\040b]/",
+        "store:",
+        "a_b://h.example",
+        ":x",
+        "x",
+        "",
+    ];
+    let words = [
+        "x",
+        "-",
+        "/",
+        "./",
+        "a/",
+        "/a/",
+        "***",
+        "***/",
+        "****",
+        "***/a",
+        "a/b",
+        "a?b",
+        "a#b/",
+        "a%2fb",
+        "a@b",
+        "@",
+        "a@b/",
+        "a%40b",
+        "%40/",
+        "%4",
+        "a~b+c_d.e-1",
+        "$(ARCH)/",
+        "a\\040b",
+        "a\\054b",
+        "a\\054b/",
+        "a\\100b",
+        "a\\141",
+        "a\\04",
+        "a\\",
+        "\\000",
+        "\\377/",
+        "a b",
+        ",",
+        "a,b",
+        "a,",
+        "a,b/",
+        "a,***",
+        "a,a@b",
+        "-,-",
+        "a!b",
+        "",
+    ];
+    let (mut valid, mut refused, mut changed) = (0, 0, 0);
+    let mut check = |uri: &str, suite: &str, components: &str| {
+        let line = format!("deb {uri} {suite} {components}");
+        let printed = one_line(&encoded_entry(uri, suite, components));
+        let same = printed.as_ref() == Ok(&line);
+        assert_eq!(
+            Fact::AptSources.can_print(&line),
+            same,
+            "{line:?}: {printed:?}"
+        );
+        match printed {
+            Ok(_) if same => valid += 1,
+            Ok(printed) => {
+                assert!(
+                    Fact::AptSources.can_print(&printed),
+                    "{line:?}: {printed:?}"
+                );
+                changed += 1;
+            }
+            Err(_) => refused += 1,
+        }
+    };
+    for uri in uris {
+        for suite in words {
+            for components in words {
+                check(uri, suite, components);
+            }
+        }
+    }
+    // Each byte in each field, as itself and as an escape.
+    for uri in ["https://h.example", "http://deb.debian.org/d", "file:/srv"] {
+        for byte in 0..=u8::MAX {
+            let plain = byte.is_ascii().then(|| char::from(byte).to_string());
+            for text in [Some(format!("\\{byte:03o}")), plain].into_iter().flatten() {
+                check(&format!("{uri}{text}"), "x", "main");
+                check(uri, &format!("x{text}"), "main");
+                check(uri, &format!("x{text}/"), "-");
+                check(uri, "x", &format!("main{text}"));
+            }
+        }
+    }
+    assert!(
+        valid > 1000 && refused > 1000 && changed > 1000,
+        "{valid} {refused} {changed}"
+    );
 }
 
 #[test]

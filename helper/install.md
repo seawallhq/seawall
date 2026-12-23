@@ -543,7 +543,8 @@ A missing file or folder counts as empty, as for apt. The fact exits 1 in these 
 *   A URI starts with a colon. apt accepts this.
 *   A URI has no `//` after its scheme, as in `http:deb.example.org/debian`. apt accepts this for some schemes. The fact accepts it only for `file`, `copy`, `cdrom`, `store`, `mirror+file` and `mirror+copy`.
 *   The scheme of a URI has a character other than letters, digits, `+`, `-` and `.`. apt accepts this.
-*   A line of a `.list` file has an `@` or `%40` in its comment, and its host is not a public archive. The text can be the rest of a password with a `#` in it. Put such a comment on a line of its own.
+*   A line of a `.list` file has an `@` or `%40` in a comment with no blank before the `#`, as in `main#ask`. The text can be the rest of a password with a `#` in it. Put such a comment on a line of its own.
+*   The comment of a line has an `@` or `%40`, and its URI has a port or a password, and no path. Such a URI, as in `https://deb.example.org:8080`, can be the start of a password. Add a `/` at the end of the URI. This case and the one before do not apply to a public archive or to a scheme such as `file`.
 *   An entry of a `.sources` file has several URIs, and one after the first has an `@` or `%40`. apt accepts this. The text can be the rest of a password with a blank in it. Give each such URI its own entry.
 *   A suite or a component is empty, or a quote or a bracket stays open after the last component. apt accepts some of these.
 *   A line in an entry of a `.sources` file has no colon and does not continue a field. apt accepts some of these.
