@@ -974,7 +974,7 @@ Built today: `Cargo.toml`, `src/lib.rs`, `src/wire.rs`, `src/config.rs`, `src/op
 #### 6. `crates/gateway/`
 
 *   `Cargo.toml` (Modify): `model`.
-*   `src/main.rs` (Modify): `--content <dir>`, default `/var/lib/seawall/content`. `--model-socket <path>` and `--model-user <name>`, default `seawall-model`. A `--model-user` that does not exist is skipped with one log line, so a machine with no model service starts. With no `--model-socket`, `draft_new`, `model_test` and `model_evaluate` are `model_off`. `OPERATIONS` grows to 16, `APPROVER_ONLY` gains `check_approve` and `check_withdraw`. `identify` gives the model user no role. `peer_uid` comes from `model::wire`, and the gateway's copy is removed.
+*   `src/main.rs` (Modify): `--content <dir>`, default `/var/lib/seawall/content`. `--model-socket <path>` and `--model-user <name>`, default `seawall-model`. A `--model-user` that does not exist is skipped with one log line, so a machine with no model service starts. With no `--model-socket`, `draft_new`, `model_test` and `model_evaluate` are `model_off`. `OPERATIONS` grows by 4, `APPROVER_ONLY` gains `check_approve` and `check_withdraw`. `identify` gives the model user no role. `peer_uid` comes from `model::wire`, and the gateway's copy is removed.
 *   `src/content.rs` (Create): write and read by digest.
 *   `src/startup.rs` (Create): the start-up read.
 *   `src/drafts.rs` (Create): `draft_add`, `check_approve`, `check_withdraw`, then `draft_new`.

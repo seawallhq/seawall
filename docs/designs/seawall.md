@@ -500,9 +500,14 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     A target's `profile` key in the scope file names the profile that `check` runs on it.
     The area files of the check library are built into the gateway, as the helper is, so the gateway takes no argument for them.
     For a fix it writes the intent, sends the plan to the executor, runs the health check, and writes the outcome.
-    Two more arguments serve the fix flow, both optional: `--config <file>` (default `/etc/seawall/config.toml`), read at each `check` and `retest` for the check deadline and at each `fix_plan` for the guard delay and the plan expiry, and `--executor-socket <path>` (default `/run/seawall-executor/executor.sock`).
-    A last optional argument, `--lookup-socket <path>` (default `/run/seawall-lookup/lookup.sock`), names the socket of the lookup service, and no operation uses it yet.
-    The packaged unit passes none of the three, because the defaults are the packaged paths.
+    Four more arguments are optional.
+    `--config <file>` (default `/etc/seawall/config.toml`) is read at each `fix_plan` for the guard delay and the plan expiry, at each `check` and `retest` for the check deadline and the table `[advisories]`, and at start and at each `advisories_import` and `advisories_status` for that table.
+    `--executor-socket <path>` (default `/run/seawall-executor/executor.sock`) names the socket of the executor.
+    `--lookup-socket <path>` (default `/run/seawall-lookup/lookup.sock`) names the socket of the lookup service, and no operation uses it yet.
+    `--advisories-dir <dir>` (default `/var/lib/seawall/advisories`) is the folder of the gateway's own copy of the security data ([check_library_advisories.md](check_library_advisories.md), "Import").
+    The packaged unit passes none of the four, because the defaults are the packaged paths.
+    The unit does not let the gateway create the folder of that copy yet (not built yet).
+    At start, after it settles unfinished actions and before it answers, the gateway imports the security data.
     At start it takes an exclusive lock on the file `gateway.lock` in the record folder and holds it until it exits, so a second gateway on the same record exits with code 1.
     A second gateway on a socket that a gateway listens on also exits with code 1.
     The probe of an existing socket never waits, so on Linux a process that accepts nothing on it counts as listening too.
@@ -558,13 +563,15 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     A user is in a group when the group is the user's primary group or the user is in its member list.
     A member of the approvers group is an approver, also when it is in the operators group too.
     An approver can run every gateway operation.
-    An operator can run `scope_check`, `check`, `status`, `report`, `fix_plan`, `plan_show`, `retest`, `stop` and `evidence_export`.
+    An operator can run `scope_check`, `check`, `status`, `report`, `fix_plan`, `plan_show`, `retest`, `stop`, `advisories_import`, `advisories_status` and `evidence_export`.
     Only an approver can run `fix_approve`, `fix_reverse` and `resume`.
     Any other user has no role.
 *   **Messages** on the sockets of the gateway and the executor are one JSON object per line: a request with `op` and its arguments, and a response with `ok` or `error` and a result.
-    Gateway operations: `scope_check`, `check`, `status`, `report`, `fix_plan`, `plan_show`, `fix_approve`, `fix_reverse`, `retest`, `stop`, `resume`, `evidence_export`.
+    Gateway operations: `scope_check`, `check`, `status`, `report`, `fix_plan`, `plan_show`, `fix_approve`, `fix_reverse`, `retest`, `stop`, `resume`, `advisories_import`, `advisories_status`, `evidence_export`.
+    `advisories_import` and `advisories_status` import the security data of the distributions and give its state ([check_library_advisories.md](check_library_advisories.md), "Import").
     Executor operations: `apply`, `confirm`, `reverse`.
-    On the gateway socket, every request but an answered `plan_show`, an answered `status` and an answered `report` writes at least one record line, a `scope_check` of several targets writes one line for each target, a run of `check` writes its `run` lines, one `read` line for each read and one line for each check and target, or one target line for a target on which no check has a line, and a `retest` writes its `run` lines and one line for each check that it runs ("Re-test").
+    On the gateway socket, every request but an answered `plan_show`, `status`, `report`, `advisories_status` and `advisories_import` that finds no change writes at least one record line, a `scope_check` of several targets writes one line for each target, a run of `check` writes its `run` lines, one `read` line for each read and one line for each check and target, or one target line for a target on which no check has a line, and a `retest` writes its `run` lines and one line for each check that it runs ("Re-test").
+    An import of security data writes one line for each release whose data changed or was refused, or one for a generation that was refused as a whole.
     Every response after a written line carries `fingerprint`, the fingerprint of the last line the request wrote.
     A refused request gets `error` with one of these reasons, checked in this order: `line_too_long` (a line over 64 KiB, after which the gateway closes the connection), `no_role`, `malformed_request`, `unknown_operation`, `not_allowed` and `not_available` (an operation that this version does not build).
     The fields of `fix_plan`, `fix_approve` and `fix_reverse` are checked after `not_allowed`, as `malformed_request`.
@@ -615,11 +622,11 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     Operators and approvers can run it.
     Each target runs the checks of its profile, in id order: the request's `profile`, else the target's `profile` key in the scope file, `baseline` by default ([check_library.md](check_library.md), "Profiles").
     Every record line of a run has component `gateway`, action `check` and the run's id as `corr`:
-    *   Refusals, each one `refusal` line, in this order, before the run starts: `scope_file_invalid` and `not_in_scope`, as for `scope_check`, `config_invalid` (the configuration file is read at each `check` and `retest` for `check_deadline_seconds` only, a missing file or a file without the key gives 900 seconds, and the keys of `fix_plan` are not required), `profile_unknown` (a profile that `Library::profile` does not know, with `profile` in `outputs` and the target when its scope-file key named it), `run_in_progress` (one run of `check` goes at a time, beside at most one run of `retest`, and the line and the response hold the `corr` of the running run) and `run_id_failed` (`/dev/urandom` cannot give the run's id).
+    *   Refusals, each one `refusal` line, in this order, before the run starts: `scope_file_invalid` and `not_in_scope`, as for `scope_check`, `config_invalid` (the configuration file is read at each `check` and `retest` for `check_deadline_seconds` and the table `[advisories]` only, a missing file or a file without them gives 900 seconds and the defaults of the table, and the keys of `fix_plan` are not required), `profile_unknown` (a profile that `Library::profile` does not know, with `profile` in `outputs` and the target when its scope-file key named it), `run_in_progress` (one run of `check` goes at a time, beside at most one run of `retest`, and the line and the response hold the `corr` of the running run) and `run_id_failed` (`/dev/urandom` cannot give the run's id).
         The lock of the run table is held from the test of `run_in_progress` until the new run is in the table, so two concurrent `check` requests cannot both start a run.
     *   The run's id is `r` and 16 lower-case hexadecimal digits.
         The gateway writes the `run` line `started`, with `outputs` `{"phase":"started","targets":[<names>],"profiles":{<name>:<profile>},"hosts":{<name>:{"host","port","host_key"}}}`, with `host_key` the SHA-256 fingerprint of the pinned key, and answers at once: `{"ok":true,"corr":<id>,"targets":[{"target":<name>,"profile":<profile>}...],"fingerprint":<fp>}`.
-        A thread of the gateway then checks the targets.
+        A thread of the gateway then imports the security data, with lines of action `import` and the run's `corr`, and checks the targets.
         One key and one runtime serve the whole run, and the SSH calls run with no record lock held.
         A scope file with no target writes `started` and `complete` at once.
     *   Each target gets one connection and one `inspect batch` call ("The helper"), which ends at the target's deadline: `check_deadline_seconds` of the configuration file, 900 by default, from the start of the target.
@@ -651,6 +658,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         When the `os_release` read failed, every check is `check_failed` with `no_distribution`, and the line holds `os_release_reason` and `os_release_detail` too, so the record says why the distribution is unknown.
     *   After the last target, the run writes its `run` line `complete`.
         A `stop` during the run stops it before its next target, and the run writes its `run` line `stopped` ("Stop").
+        Both lines have `advisories` in `outputs`: the SHA-256 of the security data that the run used, by release.
         A record write that fails ends the run with no end line.
     *   `fix_plan` keeps the flow of one call for each read: the gate, then `os_release`, then each read of the checks once, skipping the reads of a check that does not list the target's distribution.
         When `os_release` gives no distribution, the gateway makes no further call to the target: every check is `check_failed` with `no_distribution`, and each of its reads has `value` null, the `read_reason` of the `os_release` read (`helper_failed` for a value of another form) and the detail "not tried without a distribution".
@@ -716,6 +724,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     A request can leave `argument` out.
     The gateway reads the configuration file: TOML of at most 64 KiB with `guard_delay_seconds` (30 to 3600) and `plan_expiry_seconds` (1 to 604800), both required.
     `check_deadline_seconds` (60 to 3600, default 900) is allowed and checked, and `check` and `retest` use it ([check_library.md](check_library.md), "Configuration file").
+    The table `[advisories]` is allowed and checked too ([check_library_advisories.md](check_library_advisories.md), "The `[advisories]` table").
     `record_dir` and `record_file_bytes` are allowed and ignored, and any other key makes the file invalid.
     Every line has component `gateway`, and every line of a plan has `corr` the plan id once the plan id exists:
     *   Refusals, each one `refusal` line, in this order, before any connection: `stopped` (the gateway is stopped), `config_invalid` (with the error in `detail`), `scope_file_invalid`, `not_in_scope`, `unknown_check` (no built-in check with that id), `argument_not_in_file` (no item of the check can have the argument as its key, or, for a null argument, the check has no item of a read that takes no argument), then, only for a check whose fix the helper performs, `target_busy` (the target has a plan that is pending and not expired, running, in plan state `reverse_failed`, or ended `unknown`, or another `fix_plan` of the target runs).
@@ -935,7 +944,7 @@ A finding is identified by check id and target.
     `package-below-fixed` is one.
     A check with `retest = "findings"`, the default, runs only for a closed pair or an open human-only pair.
 *   **The operation.** `{"op":"retest"}`, with no field, by an operator or an approver, also while the gateway is stopped.
-    The gateway reads its record as `report` does (`record_unreadable` when it cannot), finds the pairs in `crates/gateway/src/retest.rs`, then loads the scope file (`scope_file_invalid`) and reads `check_deadline_seconds` (`config_invalid`).
+    The gateway reads its record as `report` does (`record_unreadable` when it cannot), finds the pairs in `crates/gateway/src/retest.rs`, then loads the scope file (`scope_file_invalid`) and reads `check_deadline_seconds` and the table `[advisories]` (`config_invalid`).
     It then starts a run, as `check` does, and answers at once.
     The run table has one place for a run of `check` and one for a run of `retest`, so a `check` never blocks the timer.
     A second `retest` during a re-test is refused with `run_in_progress` and the `corr` of that run.
@@ -1128,7 +1137,7 @@ Crate order, each depending only on those before it: `evidence`.
 `checks` (uses `advisories` and `protocol`).
 `domain` (uses `protocol`).
 `lookup` (uses `domain`).
-`gateway` (uses `checks`, `domain`, `evidence` and `protocol`).
+`gateway` (uses `advisories`, `checks`, `domain`, `evidence` and `protocol`).
 `executor` (uses `gateway` and `protocol`).
 `cli` (uses `domain`, `evidence`, `gateway` and `protocol`).
 `helper` (uses `protocol`).
@@ -1241,7 +1250,8 @@ Crate order, each depending only on those before it: `evidence`.
     The gate of `scope_check` and the fix flow read each fact with its own call.
     The text of a failed read is cut at 4 KiB.
 *   `crates/gateway/src/check_flow.rs` (Create): the reads of a batch, the evaluation of the checks of a profile or of a re-test from the batch's results, the per-read flow of `fix_plan`, the checks that `retest` runs on a target (the checks of its pairs and every `always` check), and the run id.
-*   `crates/gateway/src/config.rs` (Create): the configuration file: its size limit, its keys, their ranges and their defaults, read at each `check`, `retest` and `fix_plan`.
+*   `crates/gateway/src/config.rs` (Create): the configuration file: its size limit, its keys, their ranges and their defaults, read at start and at each `check`, `retest`, `fix_plan`, `advisories_import` and `advisories_status`.
+*   `crates/gateway/src/advisories.rs` (Create): the import of the security data, the gateway's own copy of it, and the answers to `advisories_import` and `advisories_status` ([check_library_advisories.md](check_library_advisories.md), "Import").
 *   `crates/gateway/src/fix_flow.rs` (Create): plan, approval, intent, call to the executor, health check, outcome, reverse.
     It holds the plan table with its reservation, expiry and busy targets, the plan id, the executor client, the state map and the run of `fix_approve` and `fix_reverse` against a trait for the executor, a trait for the health checks and a record write, so its unit tests fake each one.
 *   `crates/gateway/src/retest.rs` (Create): the pairs of target and check id of the record that `retest` runs ("Re-test"), as a pure scan of the record lines, and the closed pairs whose check id names no built-in check.
@@ -1252,6 +1262,7 @@ Crate order, each depending only on those before it: `evidence`.
 *   `crates/gateway/src/lookup_client.rs` (Create): the client of the lookup service, with its tests in `crates/gateway/tests/lookup_client_tests.rs` ([domain_assessment.md](domain_assessment.md), "The lookup service").
 *   `crates/gateway/tests/scope_domain_tests.rs` and `crates/gateway/tests/test_hooks_off.rs` (Create): the rules of the `[[domain]]` tables, and a build without the feature `test-ranges` that has no test hook ([domain_assessment.md](domain_assessment.md), "Test hooks").
 *   `crates/gateway/tests/support/signing.rs` (Create): signs plan blocks for the tests of the gateway.
+*   `crates/gateway/tests/support/feed.rs` (Create): writes generations of made-up security data for the tests of the import.
 *   `crates/gateway/src/clock.rs` (Create): the time of the tool's machine and its day in UTC, for the record, the plans and the release check.
 *   `crates/gateway/src/health.rs` (Create): the two health types, `ssh_reconnect` and `tcp_connect`, each with its time limit and its outcome.
     Its unit tests cover a pass, a fail and a timeout of each against the test SSH server and a local listener.
@@ -1272,6 +1283,7 @@ Crate order, each depending only on those before it: `evidence`.
     A resume by an operator is refused and recorded.
     An unfinished action found at start: an apply intent with no outcome, settled `unknown` or `failed` from `pending`, and `unknown` for a target that is not reachable.
     `retest`: the answer before the run ends, a second `retest` and two at once, a `check` and a `stop` beside it, a restart and a failed record write during it, `config_invalid`, `report` and `fix_plan` after it, a weakness that returns after a fix (CUJ 5), with the exact batch, an `always` check on every target at each `retest` and a `findings` check only with a closed finding, an empty scope file, a package finding that `retest` reports until the version changes (CUJ 4), a check id with no built-in check (`skipped_checks`), a target that left the scope file (`skipped`), a target that fails the gate with and without a line in the record, `scope_file_invalid`, `retest` while stopped and `record_unreadable`.
+    The import of security data: the cases of [check_library_advisories.md](check_library_advisories.md), "Testing".
     The batch read of `read.rs` against the test SSH server: values, limits, framing, the old-helper fallback and its channel timeout, the deadline, a channel open that the target never answers, the channel timeout and a channel that closes with no exit status.
     A command run whose channel open gets no answer is not started.
 
@@ -1490,9 +1502,9 @@ Crate order, each depending only on those before it: `evidence`.
 *   `packaging/approvers` and `packaging/approvers-revoked` (Create): installed as `/etc/seawall/approvers` and `/etc/seawall/approvers-revoked` (root, 0644), with comments only.
     The approver keys of the tool's machine and the revoked keys, which the gateway reads at each `fix_approve` (`--approvers`, `--approvers-revoked`).
 *   `packaging/config.toml` (Create): installed as `/etc/seawall/config.toml` (root, 0644): `guard_delay_seconds = 300`, `plan_expiry_seconds = 86400` (24 hours), `record_dir = "/var/lib/seawall/record"` and `record_file_bytes = 16777216` (16 MiB, the gateway's `RECORD_FILE_BYTES`).
-    The gateway reads the check deadline at each `check` and `retest`, and the guard delay and the plan expiry at each `fix_plan` (`--config`), and allows and ignores the two record keys: it takes its record folder from `--record` and its file size from its constant.
+    The gateway reads the check deadline and the table `[advisories]` at each `check` and `retest`, and the guard delay and the plan expiry at each `fix_plan` (`--config`), and allows and ignores the two record keys: it takes its record folder from `--record` and its file size from its constant.
     It also allows and checks the optional `check_deadline_seconds` (60 to 3600, default 900), the time of one target in a run of `check` or `retest` ([check_library.md](check_library.md), "Configuration file").
-    The packaged file leaves it out.
+    The packaged file leaves it out, and the table `[advisories]` too.
 *   `scripts/tests/test_packaging.sh` (Create): checks that the values of `config.toml`, the units, `sysusers.conf`, the gateway's `RECORD_FILE_BYTES` and the command line's default socket agree.
     It also checks that the retest service runs `/usr/local/bin/seawall retest` as `seawall-retest`, that `sysusers.conf` has the user and its `m` line for `seawall-operators`, that `TimeoutStartSec` is `infinity` and that `retest` follows its run within the bounds of `check`, and that the timer names the service.
     For the lookup unit, it checks each key of its sandbox, that `IPAddressDeny=` holds exactly the reserved blocks of [domain_assessment.md](domain_assessment.md), and that `sysusers.conf` has its user and the `m` line for `seawall-gw`.

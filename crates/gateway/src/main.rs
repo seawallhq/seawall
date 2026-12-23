@@ -2,11 +2,12 @@
 //!
 //! It listens on a Unix socket and answers one JSON object per line. It reads the caller's user
 //! from the socket and maps it to the role operator or approver by group. It is the only writer
-//! of the record, and every request but an answered `plan_show`, `status` or `report` writes one
-//! or more record lines through the `evidence` crate.
+//! of the record, and every request but an answered `plan_show`, `status`, `report` or
+//! `advisories_status` writes one or more record lines through the `evidence` crate. An
+//! `advisories_import` that finds no new data and refuses none writes none either.
 //!
-//! Eleven operations are built so far, of the twelve that the gateway knows. `scope_check` reads
-//! the scope file, connects to each target over SSH as `seawall-read` with the read key, accepts
+//! Thirteen operations are built so far, of the fourteen that the gateway knows. `scope_check`
+//! reads the scope file, connects to each target over SSH as `seawall-read` with the read key, accepts
 //! only the pinned host key and compares the checksum of the installed helper with the helper that
 //! ships with the tool. On each target that passes, it then reads `approver_keys` and compares it
 //! with the approvers files (`scope::approver_report`).
@@ -30,14 +31,19 @@
 //! `retest`: it runs again the checks behind closed findings and open human-only findings
 //! (`retest.rs`), and every check with `retest = "always"` on every target of the scope file
 //! (`check_flow::retest_checks`). One run of `check` and one of `retest` go at a time.
+//! `advisories_import` reads the security data that `seawall-fetch` wrote, and
+//! `advisories_status` tells which data is in use and how old it is (`advisories.rs`). A run
+//! imports the data too, before its first target, and keeps that one set to its end.
 //! The gateway refuses every other operation with a reason, records the refusal and answers with
 //! the fingerprint of the new record line.
 //!
 //! At start, after it locks and opens the record and before it binds the socket, the gateway
 //! reads the whole record, takes the stop state from the last `control` line and settles the
-//! unfinished fix actions (`recover.rs`). A record that cannot be read, or a recovery line that
-//! cannot be written, ends the start with code 1.
+//! unfinished fix actions (`recover.rs`). Then it takes its kept copy of the security data into use
+//! and imports the current data. A record that cannot be read, or a line of the recovery or of the
+//! import that cannot be written, ends the start with code 1.
 
+mod advisories;
 mod check_flow;
 mod clock;
 mod fix_flow;
@@ -63,6 +69,7 @@ use checks::{
 };
 use evidence::{Event, Kind, State, VERSION, Writer};
 use gateway::approvers::Approvers;
+use gateway::config::CheckSettings;
 use gateway::limits::PAGE_BYTES;
 use gateway::read::{self, ReadError};
 use gateway::scope;
@@ -75,6 +82,7 @@ use russh::keys::PrivateKey;
 use serde_json::{Map, Value, json};
 use tokio::runtime::Runtime;
 
+use crate::advisories::NotWritten;
 use crate::clock::unix_secs;
 
 /// The longest request line, without its line feed.
@@ -101,10 +109,10 @@ const USAGE: &str = "usage: seawall-gatewayd --socket <path> --record <dir> --in
                      --read-key <file> \
                      [--operators-group <name>] [--approvers-group <name>] \
                      [--config <file>] [--executor-socket <path>] \
-                     [--lookup-socket <path>]";
+                     [--lookup-socket <path>] [--advisories-dir <dir>]";
 
 /// The gateway operations of the design, in its order.
-const OPERATIONS: [&str; 12] = [
+const OPERATIONS: [&str; 14] = [
     "scope_check",
     "check",
     "status",
@@ -117,6 +125,8 @@ const OPERATIONS: [&str; 12] = [
     "stop",
     "resume",
     "evidence_export",
+    "advisories_import",
+    "advisories_status",
 ];
 
 /// The operations that only an approver can run.
@@ -140,12 +150,15 @@ struct Config {
     approvers_revoked: PathBuf,
     operators_group: String,
     approvers_group: String,
-    /// The configuration file, read at each `check` and `fix_plan` request.
+    /// The configuration file, read at the start and at each `check`, `retest`, `fix_plan`,
+    /// `advisories_import` and `advisories_status` request.
     config_file: PathBuf,
     /// The socket of the executor.
     executor_socket: PathBuf,
     /// The socket of the lookup service. No operation asks the service yet.
     lookup_socket: PathBuf,
+    /// The folder of the kept copy of the security data.
+    advisories_dir: PathBuf,
 }
 
 /// Parses the arguments after the program name. An unknown, repeated or missing argument is an
@@ -163,6 +176,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> 
     let mut config_file = None;
     let mut executor_socket = None;
     let mut lookup_socket = None;
+    let mut advisories_dir = None;
     let mut args = args.into_iter();
     while let Some(name) = args.next() {
         let slot = match name.as_str() {
@@ -178,6 +192,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> 
             "--config" => &mut config_file,
             "--executor-socket" => &mut executor_socket,
             "--lookup-socket" => &mut lookup_socket,
+            "--advisories-dir" => &mut advisories_dir,
             _ => return Err(format!("unknown argument {name}")),
         };
         let value = args.next().ok_or_else(|| format!("{name} needs a value"))?;
@@ -205,6 +220,9 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> 
             .into(),
         lookup_socket: lookup_socket
             .unwrap_or_else(|| "/run/seawall-lookup/lookup.sock".into())
+            .into(),
+        advisories_dir: advisories_dir
+            .unwrap_or_else(|| "/var/lib/seawall/advisories".into())
             .into(),
     })
 }
@@ -387,6 +405,10 @@ enum Verdict {
     Resume,
     /// Start a run of `retest`.
     Retest,
+    /// Run `advisories_import`.
+    AdvisoriesImport,
+    /// Answer `advisories_status`.
+    AdvisoriesStatus,
 }
 
 /// What the gateway decided about one request.
@@ -421,9 +443,9 @@ fn lossy(bytes: &[u8]) -> Value {
 /// and a `fix_plan` without a `target` and a `check` string or with an `argument` that is not a
 /// string or `null`, and a `plan_show`, `fix_approve` or `fix_reverse` without a `plan_id`
 /// string. A `fix_approve` without a `signature` string that is not empty is refused later, with
-/// `signature_missing`. `stop`, `resume` and `retest` take no field, and other fields are
-/// ignored. A `status` without `corr` asks for the current state of a target, which is not built
-/// yet. It and every other operation that is not built yet are refused as `not_available`.
+/// `signature_missing`. `stop`, `resume`, `retest`, `advisories_import` and
+/// `advisories_status` take no field, and other fields are ignored. A `status` without `corr`
+/// asks for the current state of a target, which is not built yet. It and every other operation that is not built yet are refused as `not_available`.
 fn decide(line: &Line, role: Option<Role>) -> Decision {
     let bytes = match line {
         Line::TooLong(bytes) => {
@@ -539,6 +561,8 @@ fn decide(line: &Line, role: Option<Role>) -> Decision {
         (Some(_), Some(op)) if op == "stop" => Verdict::Stop,
         (Some(_), Some(op)) if op == "resume" => Verdict::Resume,
         (Some(_), Some(op)) if op == "retest" => Verdict::Retest,
+        (Some(_), Some(op)) if op == "advisories_import" => Verdict::AdvisoriesImport,
+        (Some(_), Some(op)) if op == "advisories_status" => Verdict::AdvisoriesStatus,
         _ => Verdict::Refuse("not_available"),
     };
     Decision {
@@ -675,6 +699,26 @@ fn run_outputs(phase: &str, runs: &[RunTarget]) -> Value {
         }
     }
     outputs
+}
+
+/// The `outputs` of the `run` line that ends a run: those of `run_outputs`, and under
+/// `advisories` the SHA-256 of the security data of each release that the run used.
+fn end_outputs(phase: &str, runs: &[RunTarget], data: &advisories::Data) -> Value {
+    let mut outputs = run_outputs(phase, runs);
+    outputs["advisories"] = data.checksums();
+    outputs
+}
+
+/// The `inputs` of a record line of a request.
+fn request_inputs(caller: &Caller, request: &Value) -> Value {
+    json!({
+        "caller": {
+            "uid": caller.uid,
+            "user": caller.user,
+            "role": caller.role.map(Role::name),
+        },
+        "request": request,
+    })
 }
 
 /// The response when a record line could not be written.
@@ -915,6 +959,8 @@ struct Gateway {
     /// The runs that are going, at most one of each [`RunKind`]. A run enters the table before its
     /// thread starts and leaves it after its last line.
     runs: Mutex<Vec<ActiveRun>>,
+    /// The security data in use and its kept copy.
+    advisories: advisories::Store,
 }
 
 /// A run that is going.
@@ -1279,6 +1325,13 @@ impl Gateway {
             Verdict::Stop => self.control(caller, &request, "stop", true),
             Verdict::Resume => self.control(caller, &request, "resume", false),
             Verdict::Retest => self.retest(caller, &request),
+            Verdict::AdvisoriesImport => self.advisories_import(caller, &request),
+            Verdict::AdvisoriesStatus => {
+                match self.check_settings(caller, Some("advisories_status"), &request) {
+                    Ok(settings) => self.advisories.status(&settings.advisories, unix_secs()),
+                    Err(response) => response,
+                }
+            }
         }
     }
 
@@ -1380,6 +1433,18 @@ impl Gateway {
         corr: Option<&str>,
         entry: Entry,
     ) -> Option<(String, u64)> {
+        self.write_inputs(action, request_inputs(caller, request), corr, entry)
+    }
+
+    /// Writes one record line with these `inputs` and this `corr`. It returns the fingerprint and
+    /// the `seq` of the line, or `None` when the write failed.
+    fn write_inputs(
+        &self,
+        action: Option<&str>,
+        inputs: Value,
+        corr: Option<&str>,
+        entry: Entry,
+    ) -> Option<(String, u64)> {
         let mut event = Event {
             version: VERSION,
             installation: self.config.installation.clone(),
@@ -1389,14 +1454,7 @@ impl Gateway {
             component: Some("gateway".into()),
             target: entry.target,
             action: action.map(str::to_owned),
-            inputs: json!({
-                "caller": {
-                    "uid": caller.uid,
-                    "user": caller.user,
-                    "role": caller.role.map(Role::name),
-                },
-                "request": request,
-            }),
+            inputs,
             outputs: entry.outputs,
             state: entry.state,
         };
@@ -1587,8 +1645,8 @@ impl Gateway {
             Ok(targets) => targets,
             Err(response) => return response,
         };
-        let deadline = match self.check_deadline(caller, action, request) {
-            Ok(deadline) => deadline,
+        let settings = match self.check_settings(caller, action, request) {
+            Ok(settings) => settings,
             Err(response) => return response,
         };
         let mut runs = Vec::with_capacity(targets.len());
@@ -1604,24 +1662,115 @@ impl Gateway {
             let work = Work::Profile(name);
             runs.push(RunTarget { target, work });
         }
-        self.start_run(RunKind::Check, caller, request, runs, Map::new(), deadline)
+        self.start_run(RunKind::Check, caller, request, runs, Map::new(), settings)
     }
 
-    /// `check_deadline_seconds` of the configuration file, the time that a run has for each
-    /// target, or the refusal response `config_invalid`.
-    fn check_deadline(
+    /// What the runs and the imports read of the configuration file, or the refusal response
+    /// `config_invalid`.
+    fn check_settings(
         &self,
         caller: &Caller,
         action: Option<&str>,
         request: &Value,
-    ) -> Result<Duration, Value> {
-        gateway::config::load_check_deadline(&self.config.config_file)
-            .map(Duration::from_secs)
-            .map_err(|detail| {
-                let reason = "config_invalid";
-                let outputs = json!({ "reason": reason, "detail": detail });
-                self.refuse(caller, action, request, None, reason, outputs)
+    ) -> Result<CheckSettings, Value> {
+        gateway::config::load_check_settings(&self.config.config_file).map_err(|detail| {
+            let reason = "config_invalid";
+            let outputs = json!({ "reason": reason, "detail": detail });
+            self.refuse(caller, action, request, None, reason, outputs)
+        })
+    }
+
+    /// Runs `advisories_import`: it imports the current security data and answers with what
+    /// changed for each release of the configuration, and with the last fingerprint when it wrote a
+    /// line. Its lines have a new `corr`. It changes no target, so it needs no approver and runs
+    /// while the gateway is stopped.
+    fn advisories_import(&self, caller: &Caller, request: &Value) -> Value {
+        let action = Some("advisories_import");
+        let settings = match self.check_settings(caller, action, request) {
+            Ok(settings) => settings,
+            Err(response) => return response,
+        };
+        let corr = match check_flow::new_run_id() {
+            Ok(corr) => corr,
+            Err(e) => {
+                let reason = "run_id_failed";
+                let outputs =
+                    json!({ "reason": reason, "detail": format!("reading /dev/urandom: {e}") });
+                return self.refuse(caller, action, request, None, reason, outputs);
+            }
+        };
+        let inputs = request_inputs(caller, request);
+        let mut last = None;
+        let write = &mut |line| {
+            last = Some(self.write_import(&inputs, &corr, line)?);
+            Ok(())
+        };
+        match self.advisories.import(&settings.advisories, write) {
+            Ok((mut answer, _)) => {
+                if let Some(fingerprint) = last {
+                    answer["fingerprint"] = json!(fingerprint);
+                }
+                answer
+            }
+            Err(NotWritten) => record_failed(),
+        }
+    }
+
+    /// Imports the security data for a run and gives the set that the run uses to its end, or
+    /// `None` when a record line could not be written. The lines have the `corr` of the run and
+    /// action `import`, so `status` and `report` do not count them as lines of a target. That is
+    /// why they do not go through `write_run`.
+    fn import_for_run(
+        &self,
+        run: &RunContext,
+        settings: &CheckSettings,
+    ) -> Option<Arc<advisories::Data>> {
+        let inputs = request_inputs(run.caller, run.request);
+        let write = &mut |line| self.write_import(&inputs, run.corr, line).map(drop);
+        let imported = self.advisories.import(&settings.advisories, write);
+        imported.ok().map(|(_, data)| data)
+    }
+
+    /// Takes the kept copy of the security data into use and imports the current data, before the
+    /// socket binds. An invalid configuration file leaves the kept copy in use. The error is the
+    /// reason why the gateway cannot start.
+    fn import_at_start(&self, recorded: advisories::Recorded) -> Result<(), String> {
+        let settings = gateway::config::load_check_settings(&self.config.config_file)
+            .inspect_err(|e| {
+                eprintln!("seawall-gatewayd: no import of security data at start: {e}");
             })
+            .ok();
+        let corr = check_flow::new_run_id().map_err(|e| format!("reading /dev/urandom: {e}"))?;
+        // No caller asked for these lines.
+        let inputs = json!({ "op": "import" });
+        let config = settings.as_ref().map(|settings| &settings.advisories);
+        let write = &mut |line| self.write_import(&inputs, &corr, line).map(drop);
+        self.advisories
+            .start(recorded, config, write)
+            .map_err(|NotWritten| "cannot write the import to the record".to_string())
+    }
+
+    /// Writes one record line of an import with these `inputs` and this `corr`, and gives its
+    /// fingerprint.
+    fn write_import(
+        &self,
+        inputs: &Value,
+        corr: &str,
+        line: advisories::Line,
+    ) -> Result<String, NotWritten> {
+        let mut inputs = inputs.clone();
+        if let Some(generation) = line.generation {
+            inputs["generation"] = json!(generation);
+        }
+        let entry = Entry {
+            kind: line.kind,
+            target: line.release,
+            outputs: line.outputs,
+            state: None,
+        };
+        self.write_inputs(Some("import"), inputs, Some(corr), entry)
+            .map(|(fingerprint, _)| fingerprint)
+            .ok_or(NotWritten)
     }
 
     /// Starts a run over these targets and answers at once with its `corr`. The refusals are
@@ -1636,7 +1785,7 @@ impl Gateway {
         request: &Value,
         runs: Vec<RunTarget>,
         extra: Map<String, Value>,
-        deadline: Duration,
+        settings: CheckSettings,
     ) -> Value {
         let action = Some(kind.action());
         // The lock is held from the test to the entry of the new run, so two requests cannot
@@ -1695,7 +1844,8 @@ impl Gateway {
             .map(|run| json!({ "target": run.target.name, "profile": run.profile() }))
             .collect();
         if runs.is_empty() {
-            let complete = run_line(run_outputs("complete", &runs));
+            // The run has no target, so it imports nothing and uses no data.
+            let complete = run_line(end_outputs("complete", &runs, &Default::default()));
             let Some(last) = self.write_corr(caller, action, request, Some(&corr), complete) else {
                 return record_failed();
             };
@@ -1722,7 +1872,7 @@ impl Gateway {
                     request: &request,
                     corr: &id,
                 };
-                gateway.run_targets(&run, &runs, deadline);
+                gateway.run_targets(&run, &runs, &settings);
             });
             if let Err(e) = spawned {
                 // The run has no end line, so `status` answers `interrupted`.
@@ -1738,11 +1888,16 @@ impl Gateway {
         answer
     }
 
-    /// Checks the targets of a run one after the other, then writes its `run` line `complete`,
-    /// or `stopped` when a `stop` came during the run: the run looks for it before each target,
+    /// Imports the security data, then checks the targets of a run one after the other, then writes
+    /// its `run` line `complete`, or `stopped` when a `stop` came during the run: the run looks for it before each target,
     /// so the target in progress ends first. A failed record write ends the run with no further
     /// line. The thread's `RunEnd` then removes the run from the run table.
-    fn run_targets(&self, run: &RunContext, runs: &[RunTarget], deadline: Duration) {
+    fn run_targets(&self, run: &RunContext, runs: &[RunTarget], settings: &CheckSettings) {
+        // This set stays the one of the run, whatever another import does meanwhile.
+        let Some(data) = self.import_for_run(run, settings) else {
+            return;
+        };
+        let deadline = Duration::from_secs(settings.check_deadline);
         let ended = with_ssh(&self.config.read_key, |ssh| {
             for target in runs {
                 {
@@ -1763,7 +1918,7 @@ impl Gateway {
             let entry = Entry {
                 kind: Kind::Run,
                 target: None,
-                outputs: run_outputs(phase, runs),
+                outputs: end_outputs(phase, runs, &data),
                 state: None,
             };
             self.write_run(run, entry);
@@ -2191,11 +2346,11 @@ impl Gateway {
         extra.insert("skipped".into(), json!(skipped));
         extra.insert("skipped_checks".into(), json!(skipped_checks));
         if !runs.is_empty() {
-            let deadline = match self.check_deadline(caller, action, request) {
-                Ok(deadline) => deadline,
+            let settings = match self.check_settings(caller, action, request) {
+                Ok(settings) => settings,
                 Err(response) => return response,
             };
-            return self.start_run(RunKind::Retest, caller, request, runs, extra, deadline);
+            return self.start_run(RunKind::Retest, caller, request, runs, extra, settings);
         }
         let mut outputs = extra.clone();
         outputs.insert("targets".into(), json!(0));
@@ -3032,10 +3187,16 @@ impl recover::ReadPending for LivePending<'_> {
 /// Reads the whole record, sets the stop state from the last `control` line, settles the
 /// unfinished fix actions, writes one `outcome` line for each, and keeps the plans that stay
 /// open in the plan table. A record that cannot be read or a line that cannot be written ends
-/// the start: a gateway that started anyway would forget the unfinished actions.
-fn recover(config: &Config, writer: &mut Writer, plans: &fix_flow::Table) {
+/// the start: a gateway that started anyway would forget the unfinished actions. It returns what
+/// the record says about the imports of security data, from the same read.
+fn recover(config: &Config, writer: &mut Writer, plans: &fix_flow::Table) -> advisories::Recorded {
     let mut scanner = recover::Scanner::default();
-    if let Err(e) = evidence::read_chain(&config.record, |line| scanner.line(&line)) {
+    let mut recorded = advisories::Recorded::default();
+    let read = evidence::read_chain(&config.record, |line| {
+        scanner.line(&line);
+        recorded.line(&line);
+    });
+    if let Err(e) = read {
         fail(format_args!("cannot read the record: {e}"));
     }
     let scan = scanner.finish();
@@ -3043,7 +3204,7 @@ fn recover(config: &Config, writer: &mut Writer, plans: &fix_flow::Table) {
         plans.stop();
     }
     if scan.open.is_empty() {
-        return;
+        return recorded;
     }
     let resolution = with_ssh(&config.read_key, |ssh| {
         let mut read = LivePending {
@@ -3079,6 +3240,7 @@ fn recover(config: &Config, writer: &mut Writer, plans: &fix_flow::Table) {
     for (plan, state) in resolution.restore {
         plans.restore(plan, state);
     }
+    recorded
 }
 
 /// Checks that the library has checks in the profile `strict`, which holds every check. Without
@@ -3110,9 +3272,9 @@ fn main() {
     }
     // Recovery ends before the socket binds, so no request runs before it.
     let plans = fix_flow::Table::default();
-    recover(&config, &mut writer, &plans);
-    let listener = bind(&config.socket);
+    let recorded = recover(&config, &mut writer, &plans);
     let gateway = Arc::new(Gateway {
+        advisories: advisories::Store::new(config.advisories_dir.clone()),
         config,
         library,
         record: Mutex::new(Some(writer)),
@@ -3120,6 +3282,11 @@ fn main() {
         control: Mutex::new(()),
         runs: Mutex::new(Vec::new()),
     });
+    // The import ends before the socket binds too, so the first request finds the data.
+    if let Err(e) = gateway.import_at_start(recorded) {
+        fail(e);
+    }
+    let listener = bind(&gateway.config.socket);
     let slots = Slots::default();
     for stream in listener.incoming() {
         let stream = match stream {
@@ -3907,6 +4074,20 @@ mod tests {
     }
 
     #[test]
+    fn the_advisories_operations_run_for_both_roles() {
+        for (op, verdict) in [
+            ("advisories_import", Verdict::AdvisoriesImport),
+            ("advisories_status", Verdict::AdvisoriesStatus),
+        ] {
+            let line = complete(&json!({ "op": op, "release": 5 }).to_string());
+            for role in [Role::Operator, Role::Approver] {
+                assert_eq!(decide(&line, Some(role)).verdict, verdict);
+            }
+            assert_eq!(decide(&line, None).verdict, Verdict::Refuse("no_role"));
+        }
+    }
+
+    #[test]
     fn stop_runs_for_both_roles_and_resume_for_an_approver() {
         for role in [Role::Operator, Role::Approver] {
             assert_eq!(
@@ -3985,13 +4166,25 @@ mod tests {
             config.lookup_socket,
             PathBuf::from("/run/seawall-lookup/lookup.sock")
         );
+        assert_eq!(
+            config.advisories_dir,
+            PathBuf::from("/var/lib/seawall/advisories")
+        );
         let config = parse_args(args(&format!(
-            "{base} --config f.toml --executor-socket x.sock --lookup-socket l.sock"
+            "{base} --config f.toml --executor-socket x.sock --lookup-socket l.sock \
+             --advisories-dir d"
         )))
         .unwrap();
         assert_eq!(config.config_file, PathBuf::from("f.toml"));
         assert_eq!(config.executor_socket, PathBuf::from("x.sock"));
         assert_eq!(config.lookup_socket, PathBuf::from("l.sock"));
+        assert_eq!(config.advisories_dir, PathBuf::from("d"));
+        assert!(
+            parse_args(args(&format!(
+                "{base} --advisories-dir a --advisories-dir b"
+            )))
+            .is_err()
+        );
         assert!(parse_args(args(&format!("{base} --lookup-socket a --lookup-socket b"))).is_err());
         assert!(parse_args(args(&format!("{base} --config a --config b"))).is_err());
         assert!(parse_args(args(&format!("{base} --executor-socket"))).is_err());
@@ -4105,7 +4298,9 @@ mod tests {
                 config_file: dir.join("config.toml"),
                 executor_socket: dir.join("x.sock"),
                 lookup_socket: dir.join("l.sock"),
+                advisories_dir: dir.join("kept"),
             },
+            advisories: advisories::Store::new(dir.join("kept")),
             library: Library::built_in().unwrap(),
             record: Mutex::new(Some(writer)),
             plans: fix_flow::Table::default(),
@@ -4113,6 +4308,65 @@ mod tests {
             runs: Mutex::new(Vec::new()),
         };
         (Arc::new(gateway), dir)
+    }
+
+    /// Writes the configuration file of a [`test_gateway`] with the feed folder `feed` beside it,
+    /// and loads it.
+    fn check_settings(dir: &Path) -> CheckSettings {
+        let file = dir.join("config.toml");
+        let feed = dir.join("feed");
+        let text = format!("advisories.feed_dir = \"{}\"\n", feed.display());
+        fs::write(&file, text).unwrap();
+        gateway::config::load_check_settings(&file).unwrap()
+    }
+
+    /// The import of a run and the one at start stop when their record line cannot be written.
+    #[test]
+    fn an_import_whose_line_cannot_be_written_ends_the_run_and_the_start() {
+        let (gateway, dir) = test_gateway("import-write");
+        let settings = check_settings(&dir);
+        // A link that names no generation gives a refusal line.
+        fs::create_dir(&settings.advisories.feed_dir).unwrap();
+        std::os::unix::fs::symlink("elsewhere", settings.advisories.feed_dir.join("current"))
+            .unwrap();
+        let saved = dir.join("saved");
+        fs::rename(&gateway.config.record, &saved).unwrap();
+        *gateway.lock_record() = None;
+
+        let caller = Caller {
+            uid: 0,
+            user: None,
+            role: Some(Role::Operator),
+        };
+        let run = RunContext {
+            kind: RunKind::Check,
+            caller: &caller,
+            request: &json!({ "op": "check" }),
+            corr: "r1",
+        };
+        assert!(gateway.import_for_run(&run, &settings).is_none());
+        assert_eq!(
+            gateway.import_at_start(advisories::Recorded::default()),
+            Err("cannot write the import to the record".to_string())
+        );
+
+        // The run ends there: with the record back, it has no end line.
+        gateway.run_targets(&run, &[], &settings);
+        fs::rename(&saved, &gateway.config.record).unwrap();
+        assert!(
+            evidence::read_all(&gateway.config.record)
+                .unwrap()
+                .is_empty()
+        );
+        // With the record, the same run imports and ends.
+        gateway.run_targets(&run, &[], &settings);
+        let lines = evidence::read_all(&gateway.config.record).unwrap();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["kind"], "refusal");
+        assert_eq!(lines[0]["action"], "import");
+        assert_eq!(lines[0]["corr"], "r1");
+        assert_eq!(lines[1]["outputs"]["advisories"], json!({}));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     fn status(gateway: &Arc<Gateway>) -> Value {
@@ -4177,7 +4431,7 @@ mod tests {
             &json!({ "op": "retest" }),
             vec![run],
             Map::new(),
-            Duration::from_secs(60),
+            check_settings(&dir),
         );
         assert_eq!(answer, record_failed());
         assert!(gateway.lock_runs().is_empty());

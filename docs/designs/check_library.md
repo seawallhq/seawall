@@ -307,7 +307,7 @@ The change that builds a part of this table deletes its row.
 | The keys `evaluator`, `refs` and `refs_reason` | "Check format" | not built yet |
 | The current state in `status` without `corr` and its `exit`, in `fix_plan` and in the re-test timer | "Changes to the gateway's check flow", "Exit codes" | not built yet |
 | Exceptions, with the record kind `exception` | "Exit codes", "Record" | not built yet |
-| Lines of the kind `data_import`, of the states `not_started`, `watch_passed` and `watch_failed`, and with `placed.files` | "Record" | not built yet |
+| Lines of the states `not_started`, `watch_passed` and `watch_failed`, and with `placed.files` | "Record" | not built yet |
 | `xtask release-check` | "Testing" | not built yet |
 | The tests of the area files | "Testing" | not built yet |
 | The Cargo feature `test-faults` with its switches | "Testing" | not built yet |
@@ -1517,7 +1517,7 @@ The exit of `report` follows the same rule, and a target with no complete run gi
 ### Configuration file
 
 The gateway keeps the base design's `/etc/seawall/config.toml`, its path and its loader's rules (at most 64 KiB, unknown keys refused, `config_invalid` when missing or invalid).
-`check` and `retest` read only `check_deadline_seconds`, with the default when the file is missing, so a gateway that only checks needs no file.
+`check`, `retest`, `advisories_import` and `advisories_status` check only `check_deadline_seconds` and `[advisories]`, with the defaults when the file is missing, so a gateway that only checks needs no file.
 The loader is in `crates/gateway/src/config.rs`.
 It reads the keys whose Status is `built`.
 The record folder comes only from the `--record` argument.
@@ -1531,7 +1531,7 @@ Tests pass the file's path as the fix flow tests do.
 | `check_deadline_seconds` | Integer, 60 to 3600 | 900 | No | built |
 | `profiles_dir` | Absolute path | `/etc/seawall/profiles` | No | not built yet |
 | `watch_hours_default` | Integer, 0 to 72 | 0 | No | not built yet |
-| `[advisories]` | Table, [check_library_advisories.md](check_library_advisories.md) | | No | not built yet |
+| `[advisories]` | Table, [check_library_advisories.md](check_library_advisories.md) | The defaults of its keys | No | built |
 
 ### Record
 
@@ -1551,12 +1551,12 @@ Version 2 is defined below in full, and the reader and `scripts/verify_chain.py`
     Every field and reason of the four kinds below is defined, so the advisories and the exceptions only write lines that the reader and `scripts/verify_chain.py` already accept.
 *   **States**, version 2: the check states of version 1.
     The outcome states of version 1 and `not_started`, `watch_passed` and `watch_failed`.
-*   **New fields live in `outputs`.** `run`: `phase` (`started`, `complete` or `stopped`), `targets`, `profiles`, and on the `started` line `hosts` (`host`, `port` and the fingerprint `host_key` of each target).
+*   **New fields live in `outputs`.** `run`: `phase` (`started`, `complete` or `stopped`), `targets`, `profiles`, on the `started` line `hosts` (`host`, `port` and the fingerprint `host_key` of each target), and on the `complete` or `stopped` line `advisories` (the SHA-256 of the advisory data that the run used, by release).
     `read`: `fact`, `argument`, `status`, and `value` when it is at most 16 KiB, or `value_head` (its first 16 KiB), `bytes` and `sha256`.
     `check`: `profile`, `reads` (the `seq` of each read line used), `results` (at most 200 items, or 500 for packages, then `result_count`), `reason`, `exceptions` (the `seq` of each exception line that covered items at write time) and `uncovered_items` (the item keys that no exception covered then).
     `exception`: `component` `gateway`, `target` the target's name, `corr` a new correlation id per request, `action` `add` or `remove`, `inputs` with `check`, `items` (a list of item keys, or `["*"]` for every item), `reason` (1 to 600 characters), `expires` (a date, `YYYY-MM-DD`) and `by` (the approver's user name) for `add`, or `exception` (the `seq` of the line it removes), `reason` and `by` for `remove`, and `outputs` empty.
     Expiry writes no line: it is evaluated at answer time.
-    `data_import`: `component` `gateway`, `target` the release (`debian-13`, `ubuntu-24.04`), `corr` per import request, `action` `import`, `inputs` with `generation` (the folder name), `outputs` with `url`, `sha256`, `fetch_time`, `feed_time` (or `null`), `data_time`, `entries` and `form_version`.
+    `data_import`: `component` `gateway`, `target` the release (`debian-13`, `ubuntu-24.04`), `corr` per import, which is the run's id for an import in a run, `action` `import`, `inputs` with `generation` (the folder name), `outputs` with `url`, `sha256`, `fetch_time`, `feed_time` (or `null`), `data_time`, `entries` and `form_version`.
     `approval`: `key_id`, `key_fingerprint`, `block_sha256`, `signature`, `watch_hours`.
     Plan lines: `block`.
     Gate lines: `expected` (`{"current":{"x86_64":<hex>,"aarch64":<hex>},"previous":{...}}`), `helper_arch`, `helper_version`, and on the passing gate line of `scope_check` only, `approver_keys` (`{"missing":[<key id>...],"revoked":[<fingerprint>...],"invalid":<reason or null>,"error":<reason or null>,"detail":<text or null>}`), the key findings of "Approver-signed plans" with key ids and fingerprints only.

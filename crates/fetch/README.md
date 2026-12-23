@@ -2,7 +2,7 @@
 
 This crate is `seawall-fetch`. The program downloads the security feeds of Debian and Ubuntu, converts them with [crates/advisories](../advisories/README.md), and writes one checked generation of the data. It is the only part of Seawall that talks to the feeds. It implements the fetcher of "Fetch and conversion" in [docs/designs/check_library_advisories.md](../../docs/designs/check_library_advisories.md).
 
-No service runs the program yet, and the gateway does not read its data yet.
+No service runs the program yet. [crates/gateway](../gateway/README.md) reads the data at its start, at each run of checks and on request.
 
 ## Run
 
@@ -14,7 +14,7 @@ cargo run --locked -p fetch -- [--config <file>] [--from-file <release id>=<file
 
 The program reads the table `[advisories]` of the configuration, by default `/etc/seawall/config.toml`. It ignores the other keys. Without the table, it uses the default sources and the folder `/var/lib/seawall-feed`. "The `[advisories]` table" of the design lists the keys.
 
-The gateway still refuses a configuration with an `[advisories]` table. To set a key of the table, write it to a file of its own and pass the file with `--config`.
+The gateway reads the same table from its own configuration file. When `--config` names another file here, give both files the same table, so that the gateway finds the folder and the releases.
 
 The folder `feed_dir` must exist. Always run the program as the owner of `feed_dir`. A run as another user, such as root, leaves files that the owner cannot write. The program needs no root.
 

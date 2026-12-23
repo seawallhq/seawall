@@ -1,18 +1,21 @@
 //! The configuration file of the gateway: `/etc/seawall/config.toml`, or the file that the
 //! gateway's `--config` argument names.
 //!
-//! The gateway reads the file at each `check`, `retest` and `fix_plan`. The file is at most 64 KiB
-//! of UTF-8 TOML. For `fix_plan`, any key that is not read here makes the file invalid, and so does
-//! a value out of its range. `check` and `retest` read only `check_deadline_seconds`: a missing
-//! file or a file without the key gives 900 seconds. The gateway refuses a request whose file is invalid with
-//! `config_invalid`. See docs/designs/seawall.md, "Processes
-//! on the tool's machine", and docs/designs/check_library.md, "Configuration file".
+//! The gateway reads the file at its start and at each `check`, `retest`, `fix_plan`,
+//! `advisories_import` and `advisories_status`. The file is at most 64 KiB of UTF-8 TOML. For
+//! `fix_plan`, any key that is not read here makes the file invalid, and so does a value out of its
+//! range. The others read only `check_deadline_seconds` and the table `[advisories]`, whose loader
+//! is `AdvisoriesConfig` of `crates/advisories`: a missing file or a file without them gives their
+//! defaults. The gateway refuses a request whose file is invalid with `config_invalid`. See
+//! docs/designs/seawall.md, "Processes on the tool's machine", and docs/designs/check_library.md,
+//! "Configuration file".
 
 use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::ops::RangeInclusive;
 use std::path::Path;
 
+use advisories::config::AdvisoriesConfig;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
@@ -42,6 +45,8 @@ struct RawSettings {
     guard_delay_seconds: i64,
     plan_expiry_seconds: i64,
     check_deadline_seconds: Option<i64>,
+    // Checked here and used by the runs and the imports.
+    advisories: Option<toml::Table>,
     // The packaged file holds these two. The gateway takes them from its arguments and a
     // constant, so it allows them and ignores them.
     #[serde(rename = "record_dir")]
@@ -70,6 +75,7 @@ pub fn parse_settings(text: &str) -> Result<Settings, String> {
         ));
     }
     let check_deadline = check_deadline(raw.check_deadline_seconds)?;
+    advisories_config(raw.advisories)?;
     // The expiry is positive after its range check.
     Ok(Settings {
         guard_delay,
@@ -89,29 +95,50 @@ fn check_deadline(seconds: Option<i64>) -> Result<u64, String> {
     }
 }
 
-/// The one key that `check` and `retest` read. Other keys are left to `fix_plan`.
+/// The checked `[advisories]` table, or its defaults without one.
+fn advisories_config(table: Option<toml::Table>) -> Result<AdvisoriesConfig, String> {
+    match table {
+        None => Ok(AdvisoriesConfig::default()),
+        Some(table) => AdvisoriesConfig::from_table(table).map_err(|e| e.to_string()),
+    }
+}
+
+/// The values that the runs and the imports read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckSettings {
+    /// Seconds that the check of one target in a run may take, connection included.
+    pub check_deadline: u64,
+    /// The security data: its folder, its sources and its greatest age.
+    pub advisories: AdvisoriesConfig,
+}
+
+/// The keys of [`CheckSettings`]. Other keys are left to `fix_plan`.
 #[derive(Deserialize)]
-struct RawDeadline {
+struct RawCheckSettings {
     check_deadline_seconds: Option<i64>,
+    advisories: Option<toml::Table>,
 }
 
-/// Checks the text of a configuration file for `check` and `retest`: only
-/// `check_deadline_seconds`. The error is a text for the record.
-pub fn parse_check_deadline(text: &str) -> Result<u64, String> {
-    let raw: RawDeadline = toml::from_str(text).map_err(|e| e.message().to_string())?;
-    check_deadline(raw.check_deadline_seconds)
+/// Checks the text of a configuration file for everything but `fix_plan`: only the keys of
+/// [`CheckSettings`]. The error is a text for the record.
+pub fn parse_check_settings(text: &str) -> Result<CheckSettings, String> {
+    let raw: RawCheckSettings = toml::from_str(text).map_err(|e| e.message().to_string())?;
+    Ok(CheckSettings {
+        check_deadline: check_deadline(raw.check_deadline_seconds)?,
+        advisories: advisories_config(raw.advisories)?,
+    })
 }
 
-/// Reads the check deadline of the configuration file at `path`, in seconds. A missing file
-/// gives 900 seconds, so a gateway with no configuration file still checks. The error is a text
-/// for the record.
-pub fn load_check_deadline(path: &Path) -> Result<u64, String> {
+/// Reads the check settings of the configuration file at `path`. A missing file gives the
+/// defaults, so a gateway with no configuration file still checks. The error is a text for the
+/// record.
+pub fn load_check_settings(path: &Path) -> Result<CheckSettings, String> {
     let file = match File::open(path) {
         Ok(file) => file,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(CHECK_DEADLINE_DEFAULT),
+        Err(e) if e.kind() == ErrorKind::NotFound => return parse_check_settings(""),
         Err(e) => return Err(format!("opening {}: {e}", path.display())),
     };
-    parse_check_deadline(&read_text(path, file)?)
+    parse_check_settings(&read_text(path, file)?)
 }
 
 /// Reads and checks the configuration file at `path`. The error is a text for the record.
@@ -192,17 +219,13 @@ mod tests {
     }
 
     #[test]
-    fn check_reads_only_the_check_deadline() {
-        assert_eq!(parse_check_deadline(""), Ok(900));
-        assert_eq!(
-            parse_check_deadline("check_deadline_seconds = 60\n"),
-            Ok(60)
-        );
+    fn check_reads_only_its_own_keys() {
+        let deadline = |text: &str| parse_check_settings(text).map(|s| s.check_deadline);
+        assert_eq!(deadline(""), Ok(900));
+        assert_eq!(deadline("check_deadline_seconds = 60\n"), Ok(60));
         // The keys of fix_plan are neither required nor checked.
         assert_eq!(
-            parse_check_deadline(
-                "guard_delay_seconds = 1\nother = 1\ncheck_deadline_seconds = 3600\n"
-            ),
+            deadline("guard_delay_seconds = 1\nother = 1\ncheck_deadline_seconds = 3600\n"),
             Ok(3600)
         );
         for text in [
@@ -211,11 +234,40 @@ mod tests {
             "check_deadline_seconds = \"900\"\n",
             "not toml",
         ] {
-            assert!(parse_check_deadline(text).is_err(), "{text}");
+            assert!(parse_check_settings(text).is_err(), "{text}");
         }
         assert_eq!(
-            load_check_deadline(Path::new("/nonexistent/seawall/config.toml")),
-            Ok(900)
+            load_check_settings(Path::new("/nonexistent/seawall/config.toml")),
+            Ok(CheckSettings {
+                check_deadline: 900,
+                advisories: AdvisoriesConfig::default(),
+            })
         );
+    }
+
+    #[test]
+    fn both_loaders_check_the_advisories_table() {
+        let base = "guard_delay_seconds = 60\nplan_expiry_seconds = 60\n";
+        let table = "[advisories]\nmax_age_days = 3\nfeed_dir = \"/srv/feed\"\n";
+        assert!(parse_settings(&format!("{base}{table}")).is_ok());
+        let settings = parse_check_settings(table).unwrap();
+        assert_eq!(settings.check_deadline, 900);
+        assert_eq!(settings.advisories.max_age_days, 3);
+        assert_eq!(settings.advisories.feed_dir, Path::new("/srv/feed"));
+        assert_eq!(
+            settings.advisories.sources,
+            AdvisoriesConfig::default().sources
+        );
+        for text in [
+            "advisories = 1\n",
+            "[advisories]\nother = 1\n",
+            "[advisories]\nmax_age_days = 0\n",
+            "[advisories]\nmax_age_days = 61\n",
+            "[advisories]\nfeed_dir = \"feed\"\n",
+            "[advisories]\nsources = []\n",
+        ] {
+            let error = parse_check_settings(text).unwrap_err();
+            assert_eq!(parse_settings(&format!("{base}{text}")), Err(error));
+        }
     }
 }

@@ -7,6 +7,8 @@
 #[cfg(target_os = "linux")]
 #[path = "support/backlog.rs"]
 mod backlog;
+#[path = "support/feed.rs"]
+mod feed;
 #[path = "support/signing.rs"]
 mod signing;
 #[path = "support/ssh_server.rs"]
@@ -105,6 +107,8 @@ fn command(socket: &Path, record: &Path, operators: &str, approvers: &str) -> Co
         .arg(dir.join("config.toml"))
         .arg("--executor-socket")
         .arg(dir.join("x.sock"))
+        .arg("--advisories-dir")
+        .arg(dir.join("kept"))
         .args(["--operators-group", operators])
         .args(["--approvers-group", approvers])
         .stdin(Stdio::null());
@@ -198,7 +202,7 @@ fn user_name() -> String {
 /// `key` is given.
 fn prepare(scope: Option<&str>, key: Option<&PrivateKey>) -> TempDir {
     let dir = TempDir::new();
-    fs::write(dir.path("config.toml"), config(30, 3600)).unwrap();
+    fs::write(dir.path("config.toml"), config(&dir, 30, 3600)).unwrap();
     let approvers = signing::approvers_line("test-approver", &user_name(), APPROVER);
     fs::write(dir.path("approvers"), format!("# test\n{approvers}")).unwrap();
     fs::write(dir.path("approvers-revoked"), "# none\n").unwrap();
@@ -2015,7 +2019,7 @@ fn check_of_a_target_not_in_scope_and_of_no_target() {
     assert_eq!(lines.len(), 2);
     let outputs = [
         json!({"phase": "started", "targets": [], "profiles": {}, "hosts": {}}),
-        json!({"phase": "complete", "targets": [], "profiles": {}}),
+        json!({"phase": "complete", "targets": [], "profiles": {}, "advisories": {}}),
     ];
     for (line, outputs) in lines.iter().zip(outputs) {
         assert_eq!(line["kind"], "run");
@@ -2173,7 +2177,7 @@ fn check_reads_the_configuration_at_each_request() {
     let file = gw.dir.path("config.toml");
     fs::write(
         &file,
-        format!("{}check_deadline_seconds = 59\n", config(30, 3600)),
+        format!("{}check_deadline_seconds = 59\n", config(&gw.dir, 30, 3600)),
     )
     .unwrap();
     refused(&client.send(r#"{"op":"check"}"#), "config_invalid");
@@ -2189,7 +2193,7 @@ fn check_reads_the_configuration_at_each_request() {
     // The shortest deadline still checks a target that answers at once.
     fs::write(
         &file,
-        format!("{}check_deadline_seconds = 60\n", config(30, 3600)),
+        format!("{}check_deadline_seconds = 60\n", config(&gw.dir, 30, 3600)),
     )
     .unwrap();
     let response = run_check(&mut client, r#"{"op":"check"}"#);
@@ -2199,8 +2203,9 @@ fn check_reads_the_configuration_at_each_request() {
     );
 
     let checks = profile_checks("baseline").len();
-    // check reads only check_deadline_seconds: the keys of fix_plan are not required.
-    fs::write(&file, "check_deadline_seconds = 60\n").unwrap();
+    // The keys of fix_plan are not required.
+    let deadline = format!("{}check_deadline_seconds = 60\n", feed_dir(&gw.dir));
+    fs::write(&file, deadline).unwrap();
     let response = run_check(&mut client, r#"{"op":"check"}"#);
     assert_eq!(check_lines(&gw, &response).len(), checks);
     assert_eq!(server.connections(), 2);
@@ -2677,7 +2682,7 @@ fn a_stop_during_a_run_stops_it_between_two_targets() {
     assert_eq!(end["kind"], "run");
     assert_eq!(
         end["outputs"],
-        json!({"phase": "stopped", "targets": ["web-1", "web-2"], "profiles": {"web-1": "baseline", "web-2": "baseline"}})
+        json!({"phase": "stopped", "targets": ["web-1", "web-2"], "profiles": {"web-1": "baseline", "web-2": "baseline"}, "advisories": {}})
     );
     assert_eq!(server.commands(), ["inspect batch"]);
 
@@ -3140,9 +3145,18 @@ fn an_id_that_the_helper_does_not_know_is_helper_too_old() {
 
 // --- fix_plan, fix_approve and fix_reverse ----------------------------------------------------
 
-/// A configuration file with this guard delay and plan expiry.
-fn config(guard_delay: u64, plan_expiry: u64) -> String {
-    format!("guard_delay_seconds = {guard_delay}\nplan_expiry_seconds = {plan_expiry}\n")
+/// A configuration file with this guard delay and plan expiry, and the feed folder of the test.
+fn config(dir: &TempDir, guard_delay: u64, plan_expiry: u64) -> String {
+    format!(
+        "guard_delay_seconds = {guard_delay}\nplan_expiry_seconds = {plan_expiry}\n{}",
+        feed_dir(dir)
+    )
+}
+
+/// The line of the configuration file that names the folder `feed` of the test as `feed_dir`, so
+/// no test reads the default folder of the machine.
+fn feed_dir(dir: &TempDir) -> String {
+    format!("advisories.feed_dir = \"{}\"\n", dir.path("feed").display())
 }
 
 /// What the fake executor answers to one request.
@@ -3559,7 +3573,7 @@ fn health_checks_pass_then_the_fix_reverses() {
 fn a_plan_expires() {
     let (gw, _server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
     let executor = FakeExecutor::ok(&gw);
-    fs::write(gw.dir.path("config.toml"), config(30, 1)).unwrap();
+    fs::write(gw.dir.path("config.toml"), config(&gw.dir, 30, 1)).unwrap();
     let mut client = gw.connect();
     let id = plan_id(&mut client);
     thread::sleep(Duration::from_secs(2));
@@ -3574,7 +3588,10 @@ fn the_check_deadline_of_the_configuration_has_a_range() {
     let _executor = FakeExecutor::ok(&gw);
     let mut client = gw.connect();
     for seconds in [59, 3601] {
-        let text = format!("{}check_deadline_seconds = {seconds}\n", config(30, 1));
+        let text = format!(
+            "{}check_deadline_seconds = {seconds}\n",
+            config(&gw.dir, 30, 1)
+        );
         fs::write(gw.dir.path("config.toml"), text).unwrap();
         refused(&client.send(PLAN), "config_invalid");
         let lines = gw.records();
@@ -3582,7 +3599,10 @@ fn the_check_deadline_of_the_configuration_has_a_range() {
         assert!(detail.contains("check_deadline_seconds"), "{detail}");
     }
     for seconds in [60, 3600] {
-        let text = format!("{}check_deadline_seconds = {seconds}\n", config(30, 1));
+        let text = format!(
+            "{}check_deadline_seconds = {seconds}\n",
+            config(&gw.dir, 30, 1)
+        );
         fs::write(gw.dir.path("config.toml"), text).unwrap();
         plan_id(&mut client);
         // The plan expires, so the next plan of web-1 is not refused with target_busy.
@@ -3592,7 +3612,7 @@ fn the_check_deadline_of_the_configuration_has_a_range() {
 
 #[test]
 fn the_check_deadline_defaults_to_900_seconds() {
-    let settings = gateway::config::parse_settings(&config(30, 3600)).unwrap();
+    let settings = gateway::config::parse_settings(&config(&TempDir::new(), 30, 3600)).unwrap();
     assert_eq!(settings.check_deadline, 900);
 }
 
@@ -3651,7 +3671,7 @@ fn fix_plan_refusals() {
     for (request, reason) in cases {
         refused(&client.send(request), reason);
     }
-    fs::write(gw.dir.path("config.toml"), config(29, 60)).unwrap();
+    fs::write(gw.dir.path("config.toml"), config(&gw.dir, 29, 60)).unwrap();
     refused(&client.send(PLAN), "config_invalid");
     let lines = gw.records();
     assert_eq!(lines[5]["corr"], "p0");
@@ -4568,7 +4588,7 @@ fn retest_lines(gw: &Gateway, response: &Value, from: usize) -> Vec<Value> {
     assert_eq!(complete["kind"], "run");
     assert_eq!(
         complete["outputs"],
-        json!({ "phase": "complete", "targets": targets })
+        json!({ "phase": "complete", "targets": targets, "advisories": {} })
     );
     let clean = entries.iter().all(|entry| entry["state"] == "clean");
     assert_eq!(response["status"]["exit"], u8::from(!clean));
@@ -5187,8 +5207,9 @@ fn retest_with_an_invalid_configuration() {
     assert_eq!(line["action"], "retest");
     assert_eq!(line["outputs"]["reason"], "config_invalid");
     assert_eq!(server.connections(), 0);
-    // It reads only check_deadline_seconds.
-    fs::write(&file, "check_deadline_seconds = 60\n").unwrap();
+    // The keys of fix_plan are not required.
+    let deadline = format!("{}check_deadline_seconds = 60\n", feed_dir(&gw.dir));
+    fs::write(&file, deadline).unwrap();
     let response = run_retest(&mut gw.connect());
     assert_eq!(response["status"]["state"], "complete");
 }
@@ -5275,6 +5296,826 @@ fn retest_runs_while_stopped_and_refuses_an_unreadable_record() {
     assert_eq!(last["outputs"]["reason"], "record_unreadable");
     assert!(last["outputs"]["detail"].is_string());
     assert_eq!(server.commands().len(), seen);
+}
+
+// --- advisories_import and advisories_status --------------------------------------------------
+
+const IMPORT: &str = r#"{"op":"advisories_import"}"#;
+const ADVISORIES: &str = r#"{"op":"advisories_status"}"#;
+
+/// The two releases of [`feed_config`], in its order.
+const RELEASES: [&str; 2] = [feed::DEBIAN, feed::UBUNTU];
+
+/// A configuration file with the feed folder of the test and one source for each of [`RELEASES`].
+fn feed_config(dir: &TempDir) -> String {
+    let url = "https://feed.invalid/data";
+    format!(
+        "{}advisories.sources = [\n\
+         {{ release = \"{}\", format = \"debian-tracker\", url = \"{url}\" }},\n\
+         {{ release = \"{}\", format = \"ubuntu-osv\", url = \"{url}\" }},\n]\n",
+        config(dir, 30, 3600),
+        feed::DEBIAN,
+        feed::UBUNTU,
+    )
+}
+
+/// A folder of [`prepare`] with the configuration file of [`feed_config`] and no feed yet.
+fn feed_folder(scope: Option<&str>, key: Option<&PrivateKey>) -> TempDir {
+    let dir = prepare(scope, key);
+    fs::write(dir.path("config.toml"), feed_config(&dir)).unwrap();
+    dir
+}
+
+/// A gateway in the folder, for an operator.
+fn feed_gateway(dir: TempDir) -> Gateway {
+    Gateway::start_in(dir, &primary_group(), NO_GROUP)
+}
+
+/// Writes a generation with these versions of the data of [`RELEASES`] into the feed folder.
+fn publish(dir: &TempDir, name: &str, debian: &str, ubuntu: &str) {
+    let versions = [(feed::DEBIAN, debian), (feed::UBUNTU, ubuntu)];
+    feed::good_generation(&dir.path("feed"), name, feed::TIME, &versions);
+}
+
+/// The SHA-256 of the test data of a release with this version.
+fn data_sum(id: &str, version: &str) -> String {
+    feed::sha256(&feed::release_file(id, version))
+}
+
+/// The `releases` of a good answer to one of the two requests.
+fn releases(client: &mut Client, request: &str) -> Vec<Value> {
+    let answer = client.send(request);
+    assert_eq!(answer["ok"], true, "{answer}");
+    let releases = answer["releases"].as_array().unwrap().clone();
+    let ids: Vec<&Value> = releases.iter().map(|r| &r["release"]).collect();
+    assert_eq!(ids, RELEASES);
+    releases
+}
+
+/// The reason of each release in the answer to `advisories_import`.
+fn import_reasons(client: &mut Client) -> Vec<Value> {
+    let answered = releases(client, IMPORT);
+    answered.iter().map(|r| r["reason"].clone()).collect()
+}
+
+/// The record lines with action `import`.
+fn import_lines(gw: &Gateway) -> Vec<Value> {
+    let mut lines = gw.records();
+    lines.retain(|line| line["action"] == "import");
+    lines
+}
+
+/// The answers of both requests when there is no data.
+fn assert_no_data(client: &mut Client) {
+    for (i, release) in releases(client, IMPORT).iter().enumerate() {
+        let expected = json!({
+            "release": RELEASES[i],
+            "imported": false,
+            "reason": "no_advisory_data",
+            "sha256": null,
+            "data_time": null,
+            "entries": null,
+        });
+        assert_eq!(*release, expected);
+    }
+    for (i, release) in releases(client, ADVISORIES).iter().enumerate() {
+        let expected = json!({
+            "release": RELEASES[i],
+            "source": null,
+            "data_time": null,
+            "age_hours": null,
+            "stale": null,
+            "entries": null,
+            "sha256": null,
+        });
+        assert_eq!(*release, expected);
+    }
+}
+
+#[test]
+fn an_import_on_request_writes_one_line_for_each_release() {
+    let gw = feed_gateway(feed_folder(Some(""), None));
+    let mut client = gw.connect();
+    publish(&gw.dir, feed::FIRST, "1.0-1", "1.0-2");
+    let sums = [
+        data_sum(feed::DEBIAN, "1.0-1"),
+        data_sum(feed::UBUNTU, "1.0-2"),
+    ];
+    let answer = client.send(IMPORT);
+    for (i, release) in answer["releases"].as_array().unwrap().iter().enumerate() {
+        let expected = json!({
+            "release": RELEASES[i],
+            "imported": true,
+            "reason": null,
+            "sha256": sums[i],
+            "data_time": feed::TIME,
+            "entries": 1,
+        });
+        assert_eq!(*release, expected);
+    }
+
+    let lines = gw.records();
+    assert_eq!(lines.len(), 2);
+    for (i, line) in lines.iter().enumerate() {
+        assert_eq!(line["kind"], "data_import");
+        assert_eq!(line["action"], "import");
+        assert_eq!(line["component"], "gateway");
+        assert_eq!(line["target"], RELEASES[i]);
+        assert_eq!(line["state"], Value::Null);
+        assert_eq!(line["corr"], lines[0]["corr"]);
+        assert_eq!(line["corr"].as_str().unwrap().len(), 17);
+        assert_eq!(line["inputs"]["generation"], feed::FIRST);
+        assert_eq!(line["inputs"]["caller"]["role"], "operator");
+        assert_eq!(
+            line["inputs"]["request"],
+            json!({ "op": "advisories_import" })
+        );
+        let expected = json!({
+            "url": "https://feed.invalid/data",
+            "sha256": sums[i],
+            "fetch_time": feed::TIME,
+            "feed_time": null,
+            "data_time": feed::TIME,
+            "entries": 1,
+            "form_version": 1,
+        });
+        assert_eq!(line["outputs"], expected);
+    }
+
+    for (i, release) in releases(&mut client, ADVISORIES).iter().enumerate() {
+        assert_eq!(release["source"], "feed");
+        assert_eq!(release["data_time"], feed::TIME);
+        assert!(release["age_hours"].is_u64(), "{release}");
+        assert!(release["stale"].is_boolean(), "{release}");
+        assert_eq!(release["entries"], 1);
+        assert_eq!(release["sha256"], sums[i].as_str());
+    }
+    // The status writes no line, and both readers accept the record.
+    assert_eq!(gw.records().len(), 2);
+    let last = evidence::verify_chain(&gw.record).unwrap();
+    assert_eq!(answer["fingerprint"], last.as_str());
+    // An import that finds no change writes no line, so its answer has no fingerprint.
+    assert!(client.send(IMPORT).get("fingerprint").is_none());
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/verify_chain.py");
+    let out = Command::new("python3")
+        .arg(script)
+        .arg(&gw.record)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains(&last), "{text}");
+}
+
+/// Sends an import that the gateway refuses, and asserts that the data in use stays. It returns
+/// the refusal line, which is the only new line of the record.
+fn refused_import(gw: &Gateway, client: &mut Client, cause: &str) -> Value {
+    let before = releases(client, ADVISORIES);
+    let count = gw.records().len();
+    let answer = client.send(IMPORT);
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(
+        answer["releases"][0]["reason"], "advisory_parse_failed",
+        "{answer}"
+    );
+    assert_eq!(answer["releases"][0]["imported"], false);
+    assert_eq!(answer["releases"][0]["sha256"], before[0]["sha256"]);
+    let after = releases(client, ADVISORIES);
+    assert_eq!(after[0]["sha256"], before[0]["sha256"]);
+    assert_eq!(after[0]["data_time"], before[0]["data_time"]);
+    assert_eq!(after[0]["source"], before[0]["source"]);
+    let mut lines = gw.records().split_off(count);
+    let refusals = lines.iter().filter(|l| l["kind"] == "refusal").count();
+    assert_eq!(refusals, 1, "{lines:?}");
+    let line = lines.remove(0);
+    assert_eq!(line["kind"], "refusal");
+    assert_eq!(line["action"], "import");
+    assert_eq!(line["state"], Value::Null);
+    let outputs = &line["outputs"];
+    assert_eq!(outputs["reason"], "advisory_parse_failed");
+    assert_eq!(outputs["cause"], cause, "{line}");
+    assert_eq!(outputs["source"], "feed");
+    let detail = outputs["detail"].as_str().unwrap();
+    assert!((1..=200).contains(&detail.len()), "{detail}");
+    line
+}
+
+/// A link that leads outside the feed folder is refused, and nothing outside it is read: the
+/// folder there holds complete good data with a version that must not appear anywhere.
+#[test]
+fn a_link_out_of_the_feed_folder_is_refused() {
+    let dir = feed_folder(Some(""), None);
+    publish(&dir, feed::FIRST, "1.0-1", "1.0-1");
+    let gw = feed_gateway(dir);
+    let mut client = gw.connect();
+    let feed = gw.dir.path("feed");
+    let outside = gw.dir.path("outside");
+    let versions = [(feed::DEBIAN, "6.6.6-1"), (feed::UBUNTU, "6.6.6-1")];
+    let good = feed::good_generation(&outside, feed::SECOND, feed::TIME, &versions);
+    let absolute = good.to_str().unwrap().to_string();
+    for target in [
+        "../outside/generations/20261202T000000Z",
+        absolute.as_str(),
+        "generations/../../outside/generations/20261202T000000Z",
+        "generations/20261201T000000Z/../../../outside",
+        "generations/.new",
+        "generations/20261201T000000Z/",
+        "generations",
+        "20261201T000000Z",
+    ] {
+        feed::link_current(&feed, target);
+        let line = refused_import(&gw, &mut client, "bad_current");
+        assert_eq!(line["target"], Value::Null, "{target}");
+        assert!(line["outputs"].get("generation").is_none(), "{target}");
+    }
+
+    // `current` is a file.
+    fs::remove_file(feed.join("current")).unwrap();
+    fs::write(feed.join("current"), "generations/20261201T000000Z").unwrap();
+    refused_import(&gw, &mut client, "bad_current");
+
+    // The generation is a link, and then its parent is one.
+    let named = |line: Value| assert_eq!(line["outputs"]["generation"], feed::SECOND);
+    let inside = feed::generation(&feed, feed::SECOND);
+    std::os::unix::fs::symlink(&good, &inside).unwrap();
+    feed::link_current(&feed, "generations/20261202T000000Z");
+    named(refused_import(&gw, &mut client, "bad_current"));
+    fs::rename(feed.join("generations"), feed.join("aside")).unwrap();
+    named(refused_import(&gw, &mut client, "bad_current"));
+    std::os::unix::fs::symlink(outside.join("generations"), feed.join("generations")).unwrap();
+    named(refused_import(&gw, &mut client, "bad_current"));
+
+    let sum = data_sum(feed::DEBIAN, "6.6.6-1");
+    let text = json!([gw.records(), client.send(ADVISORIES)]).to_string();
+    assert!(!text.contains("6.6.6-1"), "{text}");
+    assert!(!text.contains(&sum), "{text}");
+    assert!(!text.contains("outside"), "{text}");
+}
+
+/// A `meta.json` that breaks the form refuses the whole generation.
+#[test]
+fn a_bad_meta_file_refuses_the_generation() {
+    let dir = feed_folder(Some(""), None);
+    publish(&dir, feed::FIRST, "1.0-1", "1.0-1");
+    let gw = feed_gateway(dir);
+    let mut client = gw.connect();
+    publish(&gw.dir, feed::SECOND, "2.0-1", "2.0-1");
+    let path = feed::generation(&gw.dir.path("feed"), feed::SECOND).join("meta.json");
+    let good = fs::read_to_string(&path).unwrap();
+    let cases = [
+        (" ".repeat(64 * 1024 + 1), "too_large"),
+        (String::new(), "form"),
+        ("{".into(), "form"),
+        (
+            good.replace("\"form_version\":1", "\"form_version\":2"),
+            "form",
+        ),
+        (good.replace(feed::SECOND, feed::THIRD), "form"),
+        (good.replace("\"entries\":1", "\"entries\":200001"), "form"),
+    ];
+    for (text, cause) in cases {
+        assert_ne!(text, good);
+        fs::write(&path, text).unwrap();
+        let line = refused_import(&gw, &mut client, cause);
+        assert_eq!(line["target"], Value::Null);
+        assert_eq!(line["outputs"]["generation"], feed::SECOND);
+        let ubuntu = &releases(&mut client, ADVISORIES)[1];
+        assert_eq!(ubuntu["sha256"], data_sum(feed::UBUNTU, "1.0-1"));
+    }
+    fs::remove_file(&path).unwrap();
+    refused_import(&gw, &mut client, "form");
+    fs::write(&path, good).unwrap();
+    assert_eq!(import_reasons(&mut client), [Value::Null, Value::Null]);
+}
+
+/// A bad release file refuses its release, and the good release beside it is imported.
+#[test]
+fn a_bad_release_file_refuses_only_its_release() {
+    let dir = feed_folder(Some(""), None);
+    publish(&dir, feed::FIRST, "1.0-1", "1.0-1");
+    let gw = feed_gateway(dir);
+    let mut client = gw.connect();
+    let feed_path = gw.dir.path("feed");
+    let mut n = 0;
+    // Writes a generation whose Debian file has these bytes. The Ubuntu data is new each time.
+    let mut write = |debian: Vec<u8>| {
+        n += 1;
+        let ubuntu = feed::release_file(feed::UBUNTU, &format!("2.0-{n}"));
+        let sum = feed::sha256(&ubuntu);
+        let files = [(feed::DEBIAN, debian), (feed::UBUNTU, ubuntu)];
+        let meta = feed::meta(feed::SECOND, feed::TIME, &files);
+        let folder = feed::write_generation(&feed_path, feed::SECOND, &meta, &files);
+        (folder, meta, sum)
+    };
+    let mut check = |cause: &str, ubuntu: &str| {
+        let line = refused_import(&gw, &mut client, cause);
+        assert_eq!(line["target"], feed::DEBIAN);
+        assert_eq!(line["outputs"]["generation"], feed::SECOND);
+        let status = releases(&mut client, ADVISORIES);
+        assert_eq!(status[1]["sha256"], ubuntu, "{status:?}");
+        assert_eq!(status[0]["sha256"], data_sum(feed::DEBIAN, "1.0-1"));
+        line
+    };
+    let good = feed::release_file(feed::DEBIAN, "2.0-1");
+    let debian = "debian-13.json";
+
+    let mut ids: Value = serde_json::from_slice(&good).unwrap();
+    ids["entries"][0]["ids"] = (0..10_001).map(|i| format!("CVE-2026-{i:05}")).collect();
+    let bad_files = [
+        b"{".to_vec(),
+        ids.to_string().into_bytes(),
+        feed::release_file(feed::UBUNTU, "2.0-1"),
+        feed::release_file(feed::DEBIAN, "not a version"),
+    ];
+    for (i, bytes) in bad_files.into_iter().enumerate() {
+        let (_, _, ubuntu) = write(bytes);
+        let line = check("form", &ubuntu);
+        if i == 1 {
+            let detail = line["outputs"]["detail"].as_str().unwrap();
+            assert!(detail.contains("10000"), "{detail}");
+        }
+    }
+
+    // The file is not the one that `meta.json` describes.
+    let (folder, _, ubuntu) = write(good.clone());
+    fs::write(folder.join(debian), &good[..good.len() - 1]).unwrap();
+    check("checksum", &ubuntu);
+    let (folder, mut meta, ubuntu) = write(good.clone());
+    meta["releases"][feed::DEBIAN]["entries"] = json!(2);
+    fs::write(folder.join("meta.json"), meta.to_string()).unwrap();
+    check("form", &ubuntu);
+
+    // The file is too large, absent, a link and a FIFO, which must not make the gateway wait.
+    let (folder, _, ubuntu) = write(good.clone());
+    let large = fs::File::create(folder.join(debian)).unwrap();
+    large.set_len(64 * 1024 * 1024 + 1).unwrap();
+    check("too_large", &ubuntu);
+    let (folder, _, ubuntu) = write(good.clone());
+    fs::remove_file(folder.join(debian)).unwrap();
+    check("form", &ubuntu);
+    let (folder, _, ubuntu) = write(good.clone());
+    fs::rename(folder.join(debian), gw.dir.path("good.json")).unwrap();
+    std::os::unix::fs::symlink(gw.dir.path("good.json"), folder.join(debian)).unwrap();
+    check("form", &ubuntu);
+    let (folder, _, ubuntu) = write(good.clone());
+    fs::remove_file(folder.join(debian)).unwrap();
+    let made = Command::new("mkfifo")
+        .arg(folder.join(debian))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    check("form", &ubuntu);
+}
+
+/// A release that the generation does not list, or lists with no entry, is no refusal.
+#[test]
+fn a_release_with_no_data_in_the_generation_keeps_its_data() {
+    let dir = feed_folder(Some(""), None);
+    publish(&dir, feed::FIRST, "1.0-1", "1.0-1");
+    let gw = feed_gateway(dir);
+    let mut client = gw.connect();
+    let count = gw.records().len();
+    let feed_path = gw.dir.path("feed");
+    let files = [(feed::UBUNTU, feed::release_file(feed::UBUNTU, "1.0-1"))];
+    let mut meta = feed::meta(feed::SECOND, feed::TIME, &files);
+    for listed in [false, true] {
+        if listed {
+            meta["releases"][feed::DEBIAN] = feed::release_meta(b"", feed::TIME);
+            meta["releases"][feed::DEBIAN]["entries"] = json!(0);
+        }
+        feed::write_generation(&feed_path, feed::SECOND, &meta, &files);
+        let reasons = import_reasons(&mut client);
+        assert_eq!(reasons, ["no_advisory_data", "unchanged"]);
+        let status = releases(&mut client, ADVISORIES);
+        assert_eq!(status[0]["sha256"], data_sum(feed::DEBIAN, "1.0-1"));
+    }
+    assert_eq!(gw.records().len(), count);
+}
+
+#[test]
+fn the_kept_copy_is_in_use_after_a_restart_without_the_feed() {
+    let dir = feed_folder(Some(""), None);
+    publish(&dir, feed::FIRST, "1.0-1", "1.0-1");
+    let mut gw = feed_gateway(dir);
+    let lines = import_lines(&gw);
+    assert_eq!(lines.len(), 2);
+    for line in &lines {
+        assert_eq!(line["kind"], "data_import");
+        assert_eq!(
+            line["inputs"],
+            json!({ "op": "import", "generation": feed::FIRST })
+        );
+        assert_eq!(line["corr"], lines[0]["corr"]);
+    }
+    fs::remove_dir_all(gw.dir.path("feed")).unwrap();
+    gw.restart(&primary_group(), NO_GROUP);
+    let mut client = gw.connect();
+    for (id, release) in RELEASES.iter().zip(releases(&mut client, ADVISORIES)) {
+        assert_eq!(release["source"], "kept_copy");
+        assert_eq!(release["sha256"], data_sum(id, "1.0-1"));
+        assert_eq!(release["data_time"], feed::TIME);
+    }
+    let reasons = import_reasons(&mut client);
+    assert_eq!(reasons, ["no_advisory_data", "no_advisory_data"]);
+    assert_eq!(import_lines(&gw).len(), 2);
+
+    // The feed is back with the same data: its source changes, and no line comes.
+    publish(&gw.dir, feed::SECOND, "1.0-1", "1.0-1");
+    assert_eq!(import_reasons(&mut client), ["unchanged", "unchanged"]);
+    assert_eq!(releases(&mut client, ADVISORIES)[0]["source"], "feed");
+    assert_eq!(import_lines(&gw).len(), 2);
+}
+
+#[test]
+fn a_gateway_without_any_data_starts_and_says_so() {
+    let key = random_key();
+    let server = one_finding_server(&key);
+    let scope = server.target("web-1", &server.host_key);
+    let gw = feed_gateway(feed_folder(Some(&scope), Some(&key)));
+    let mut client = gw.connect();
+    assert_no_data(&mut client);
+    let run = run_check(&mut client, r#"{"op":"check"}"#);
+    assert_eq!(run["status"]["state"], "complete");
+    // A feed folder with no link says the same.
+    fs::create_dir(gw.dir.path("feed")).unwrap();
+    assert_no_data(&mut client);
+    assert!(import_lines(&gw).is_empty());
+    // The next request finds the data, with no restart.
+    publish(&gw.dir, feed::FIRST, "1.0-1", "1.0-1");
+    assert_eq!(import_reasons(&mut client), [Value::Null, Value::Null]);
+}
+
+/// The `advisories` of the end line of a run.
+fn data_of_run(gw: &Gateway, corr: &str) -> Value {
+    let lines = gw.records();
+    let end = lines.iter().rfind(|l| l["corr"] == corr).unwrap();
+    assert_eq!(end["outputs"]["phase"], "complete", "{end}");
+    end["outputs"]["advisories"].clone()
+}
+
+/// The `advisories` of a run that used these versions.
+fn data_sums(debian: &str, ubuntu: &str) -> Value {
+    json!({
+        feed::DEBIAN: data_sum(feed::DEBIAN, debian),
+        feed::UBUNTU: data_sum(feed::UBUNTU, ubuntu),
+    })
+}
+
+#[test]
+fn an_import_during_a_run_does_not_change_the_data_of_the_run() {
+    let key = random_key();
+    let server = one_finding_server(&key);
+    let scope = server.target("web-1", &server.host_key);
+    let dir = feed_folder(Some(&scope), Some(&key));
+    publish(&dir, feed::FIRST, "1.0-1", "1.0-1");
+    let gw = feed_gateway(dir);
+    let mut client = gw.connect();
+    server.hold_command("inspect batch");
+    let corr = corr_of(&client.send(r#"{"op":"check"}"#));
+    wait_checking(&mut client, &corr);
+
+    publish(&gw.dir, feed::SECOND, "2.0-1", "1.0-1");
+    assert_eq!(
+        import_reasons(&mut client),
+        [Value::Null, json!("unchanged")]
+    );
+    let status = releases(&mut client, ADVISORIES);
+    assert_eq!(status[0]["sha256"], data_sum(feed::DEBIAN, "2.0-1"));
+
+    server.release_command("inspect batch");
+    wait_run(&mut client, &corr);
+    assert_eq!(data_of_run(&gw, &corr), data_sums("1.0-1", "1.0-1"));
+    let next = run_check(&mut client, r#"{"op":"check"}"#);
+    let next = next["corr"].as_str().unwrap();
+    assert_eq!(data_of_run(&gw, next), data_sums("2.0-1", "1.0-1"));
+}
+
+#[test]
+fn the_same_data_writes_no_second_line() {
+    let gw = feed_gateway(feed_folder(Some(""), None));
+    let mut client = gw.connect();
+    publish(&gw.dir, feed::FIRST, "1.0-1", "1.0-1");
+    assert_eq!(import_reasons(&mut client), [Value::Null, Value::Null]);
+    assert_eq!(import_reasons(&mut client), ["unchanged", "unchanged"]);
+
+    // A new download of the same bytes moves the data time only.
+    let versions = [(feed::DEBIAN, "1.0-1"), (feed::UBUNTU, "1.0-1")];
+    let feed_path = gw.dir.path("feed");
+    feed::good_generation(&feed_path, feed::SECOND, feed::LATER, &versions);
+    let answer = releases(&mut client, IMPORT);
+    assert_eq!(answer[0]["reason"], "unchanged");
+    assert_eq!(answer[0]["imported"], false);
+    assert_eq!(answer[0]["data_time"], feed::LATER);
+    assert_eq!(import_lines(&gw).len(), 2);
+
+    // The kept copy has the new time too.
+    fs::remove_dir_all(&feed_path).unwrap();
+    drop(client);
+    let mut gw = gw;
+    gw.restart(&primary_group(), NO_GROUP);
+    let status = releases(&mut gw.connect(), ADVISORIES);
+    assert_eq!(status[0]["source"], "kept_copy");
+    assert_eq!(status[0]["data_time"], feed::LATER);
+    assert_eq!(import_lines(&gw).len(), 2);
+}
+
+#[test]
+fn both_advisories_requests_need_a_role_and_no_approver() {
+    let group = primary_group();
+    for (operators, approvers) in [(group.as_str(), NO_GROUP), (NO_GROUP, group.as_str())] {
+        let dir = feed_folder(Some(""), None);
+        let gw = Gateway::start_in(dir, operators, approvers);
+        let mut client = gw.connect();
+        assert_no_data(&mut client);
+        controlled(&client.send(STOP), true);
+        assert_no_data(&mut client);
+    }
+    let dir = feed_folder(Some(""), None);
+    publish(&dir, feed::FIRST, "1.0-1", "1.0-1");
+    let gw = Gateway::start_in(dir, NO_GROUP, NO_GROUP);
+    let mut client = gw.connect();
+    for request in [IMPORT, ADVISORIES] {
+        let answer = client.send(request);
+        refused(&answer, "no_role");
+        assert!(answer.get("releases").is_none(), "{answer}");
+    }
+}
+
+#[test]
+fn every_reader_of_the_configuration_checks_the_advisories_table() {
+    let key = random_key();
+    let server = one_finding_server(&key);
+    let scope = server.target("web-1", &server.host_key);
+    let dir = feed_folder(Some(&scope), Some(&key));
+    publish(&dir, feed::FIRST, "1.0-1", "1.0-1");
+    let mut gw = feed_gateway(dir);
+    let file = gw.dir.path("config.toml");
+    let good = fs::read_to_string(&file).unwrap();
+    let mut client = gw.connect();
+    assert_eq!(client.send(PLAN)["ok"], true);
+    for request in [r#"{"op":"check"}"#, RETEST] {
+        let run = client.send(request);
+        wait_run(&mut client, &corr_of(&run));
+    }
+    for (line, word) in [
+        ("advisories.other = 1\n", "other"),
+        ("advisories.max_age_days = 0\n", "max_age_days"),
+        ("advisories.max_age_days = 61\n", "max_age_days"),
+        // A file that is half saved.
+        ("advisories.max_age_days = ", ""),
+    ] {
+        fs::write(&file, format!("{good}{line}")).unwrap();
+        for request in [r#"{"op":"check"}"#, RETEST, PLAN, IMPORT, ADVISORIES] {
+            refused(&client.send(request), "config_invalid");
+            let lines = gw.records();
+            let detail = lines.last().unwrap()["outputs"]["detail"].as_str().unwrap();
+            assert!(detail.contains(word), "{detail}");
+        }
+    }
+
+    // A bad table does not stop the start. The kept copy is in use, and no feed is read.
+    let count = gw.records().len();
+    publish(&gw.dir, feed::SECOND, "2.0-1", "2.0-1");
+    gw.restart(&primary_group(), NO_GROUP);
+    assert_eq!(gw.records().len(), count);
+    fs::write(&file, good).unwrap();
+    let status = releases(&mut gw.connect(), ADVISORIES);
+    assert_eq!(status[0]["source"], "kept_copy");
+    assert_eq!(status[0]["sha256"], data_sum(feed::DEBIAN, "1.0-1"));
+    assert_eq!(
+        import_reasons(&mut gw.connect()),
+        [Value::Null, Value::Null]
+    );
+}
+
+/// The import of a run writes its lines with the `corr` of the run and action `import`. No reader
+/// counts them for a target, also not for one with the name of a release.
+#[test]
+fn the_import_of_a_run_is_no_result_of_a_target() {
+    let key = random_key();
+    let server = one_finding_server(&key);
+    let scope = server.target(feed::DEBIAN, &server.host_key);
+    let gw = feed_gateway(feed_folder(Some(&scope), Some(&key)));
+    let mut client = gw.connect();
+    // A run without data, for the counts of one with data.
+    let plain = run_check(&mut client, r#"{"op":"check"}"#);
+    let report = client.send(r#"{"op":"report"}"#);
+    let mut n = 0;
+    for request in [r#"{"op":"check"}"#, RETEST] {
+        // The Debian file is damaged, so the run writes a refusal and a `data_import` line.
+        n += 1;
+        publish(&gw.dir, feed::FIRST, "1.0-1", &format!("1.0-{n}"));
+        let folder = feed::generation(&gw.dir.path("feed"), feed::FIRST);
+        fs::write(folder.join("debian-13.json"), "{").unwrap();
+        server.hold_command("inspect batch");
+        let answer = client.send(request);
+        let corr = corr_of(&answer);
+        let going = wait_checking(&mut client, &corr);
+        assert_eq!(going["targets"][0]["counts"]["refused"], 0, "{going}");
+        server.release_command("inspect batch");
+        let run = follow_run(&mut client, &answer);
+        assert_eq!(run["status"]["state"], "complete");
+        assert_eq!(run["status"]["targets"][0]["counts"]["refused"], 0, "{run}");
+        let entries = run["lines"].as_array().unwrap();
+        assert!(entries.iter().all(|e| e["state"] != "refused"), "{run}");
+        if n == 1 {
+            let counts = |run: &Value| run["status"]["targets"][0]["counts"].clone();
+            assert_eq!(counts(&run), counts(&plain));
+            assert_eq!(entries.len(), plain["lines"].as_array().unwrap().len());
+        }
+
+        let mut lines = gw.records();
+        lines.retain(|l| l["corr"] == corr.as_str());
+        let shape: Vec<(&Value, &Value, &Value)> = lines[..3]
+            .iter()
+            .map(|l| (&l["kind"], &l["action"], &l["target"]))
+            .collect();
+        let action = json!(serde_json::from_str::<Value>(request).unwrap()["op"]);
+        assert_eq!(
+            shape,
+            [
+                (&json!("run"), &action, &Value::Null),
+                (&json!("refusal"), &json!("import"), &json!(feed::DEBIAN)),
+                (
+                    &json!("data_import"),
+                    &json!("import"),
+                    &json!(feed::UBUNTU)
+                ),
+            ]
+        );
+        assert_eq!(lines[1]["inputs"]["request"]["op"], action);
+        let ubuntu = data_sum(feed::UBUNTU, &format!("1.0-{n}"));
+        assert_eq!(
+            data_of_run(&gw, &corr),
+            json!({ feed::UBUNTU: ubuntu }),
+            "the refused release has no data"
+        );
+    }
+    let after = client.send(r#"{"op":"report"}"#);
+    assert_eq!(after["exit"], report["exit"]);
+    assert_eq!(
+        after["targets"][0]["counts"],
+        report["targets"][0]["counts"]
+    );
+    assert_eq!(
+        after["targets"][0]["findings"],
+        report["targets"][0]["findings"]
+    );
+}
+
+#[test]
+fn a_damaged_kept_copy_is_refused_at_start() {
+    let dir = feed_folder(Some(""), None);
+    publish(&dir, feed::FIRST, "1.0-1", "1.0-1");
+    let mut gw = feed_gateway(dir);
+    fs::rename(gw.dir.path("feed"), gw.dir.path("feed.away")).unwrap();
+    let kept = gw.dir.path("kept");
+    let data = kept.join(format!(
+        "{}.{}.json",
+        feed::DEBIAN,
+        data_sum(feed::DEBIAN, "1.0-1")
+    ));
+    let meta = kept.join(format!("{}.meta.json", feed::DEBIAN));
+    let (good_data, good_meta) = (fs::read(&data).unwrap(), fs::read(&meta).unwrap());
+    type Damage<'a> = (&'a str, Box<dyn Fn() + 'a>);
+    let cases: [Damage; 5] = [
+        ("checksum", Box::new(|| fs::write(&data, "{").unwrap())),
+        ("form", Box::new(|| fs::remove_file(&data).unwrap())),
+        ("form", Box::new(|| fs::write(&meta, "{").unwrap())),
+        (
+            "form",
+            Box::new(|| fs::write(&meta, r#"{"form_version":2}"#).unwrap()),
+        ),
+        ("form", Box::new(|| fs::remove_file(&meta).unwrap())),
+    ];
+    for (cause, damage) in cases {
+        let count = gw.records().len();
+        damage();
+        gw.restart(&primary_group(), NO_GROUP);
+        let lines = gw.records().split_off(count);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["kind"], "refusal");
+        assert_eq!(lines[0]["action"], "import");
+        assert_eq!(lines[0]["target"], feed::DEBIAN);
+        assert_eq!(lines[0]["outputs"]["reason"], "advisory_parse_failed");
+        assert_eq!(lines[0]["outputs"]["cause"], cause);
+        assert_eq!(lines[0]["outputs"]["source"], "kept_copy");
+        let status = releases(&mut gw.connect(), ADVISORIES);
+        assert_eq!(status[0]["sha256"], Value::Null);
+        assert_eq!(status[1]["source"], "kept_copy");
+        fs::write(&data, &good_data).unwrap();
+        fs::write(&meta, &good_meta).unwrap();
+    }
+    // The feed gives the data again, and the next import writes the copy.
+    fs::remove_file(&meta).unwrap();
+    fs::rename(gw.dir.path("feed.away"), gw.dir.path("feed")).unwrap();
+    gw.restart(&primary_group(), NO_GROUP);
+    assert_eq!(releases(&mut gw.connect(), ADVISORIES)[0]["source"], "feed");
+    assert!(meta.is_file());
+}
+
+#[test]
+fn an_import_without_a_kept_copy_stays_in_use() {
+    let dir = feed_folder(Some(""), None);
+    publish(&dir, feed::FIRST, "1.0-1", "1.0-1");
+    // A file in the place of the folder: nothing can be written there.
+    fs::write(dir.path("kept"), "").unwrap();
+    let gw = feed_gateway(dir);
+    let mut client = gw.connect();
+    assert_eq!(import_reasons(&mut client), ["unchanged", "unchanged"]);
+    assert_eq!(releases(&mut client, ADVISORIES)[0]["source"], "feed");
+    let kept = gw.dir.path("kept");
+    fs::remove_file(&kept).unwrap();
+    assert_eq!(import_reasons(&mut client), ["unchanged", "unchanged"]);
+    assert_eq!(fs::read_dir(&kept).unwrap().count(), 4);
+    let imports = import_lines(&gw);
+    let imports = imports.iter().filter(|l| l["kind"] == "data_import");
+    assert_eq!(imports.count(), 2);
+}
+
+#[test]
+fn a_kept_copy_with_a_new_record_gets_its_lines() {
+    let dir = feed_folder(Some(""), None);
+    publish(&dir, feed::FIRST, "1.0-1", "1.0-1");
+    let mut gw = feed_gateway(dir);
+    let first: Vec<Value> = import_lines(&gw)
+        .iter()
+        .map(|l| json!([l["kind"], l["target"], l["inputs"], l["outputs"]]))
+        .collect();
+    fs::remove_dir_all(gw.dir.path("feed")).unwrap();
+    let _ = gw.child.kill();
+    let _ = gw.child.wait();
+    fs::remove_dir_all(&gw.record).unwrap();
+    for _ in 0..2 {
+        gw.restart(&primary_group(), NO_GROUP);
+        let lines: Vec<Value> = import_lines(&gw)
+            .iter()
+            .map(|l| json!([l["kind"], l["target"], l["inputs"], l["outputs"]]))
+            .collect();
+        assert_eq!(lines, first);
+        let status = releases(&mut gw.connect(), ADVISORIES);
+        assert_eq!(status[0]["source"], "kept_copy");
+    }
+}
+
+#[test]
+fn an_import_that_cannot_be_recorded_changes_no_data() {
+    let dir = feed_folder(Some(""), None);
+    publish(&dir, feed::FIRST, "1.0-1", "1.0-1");
+    let gw = feed_gateway(dir);
+    let mut client = gw.connect();
+    let before = releases(&mut client, ADVISORIES);
+    publish(&gw.dir, feed::SECOND, "2.0-1", "2.0-1");
+    let away = gw.dir.path("away");
+    fs::rename(&gw.record, &away).unwrap();
+    fs::write(&gw.record, b"not a folder").unwrap();
+    while client.send(r#"{"op":"status"}"#)["error"] != "record_failed" {}
+    assert_eq!(
+        client.send(IMPORT),
+        json!({ "ok": false, "error": "record_failed" })
+    );
+    let after = releases(&mut client, ADVISORIES);
+    assert_eq!(after[0]["sha256"], before[0]["sha256"]);
+    fs::remove_file(&gw.record).unwrap();
+    fs::rename(&away, &gw.record).unwrap();
+    assert_eq!(import_reasons(&mut client), [Value::Null, Value::Null]);
+    evidence::verify_chain(&gw.record).unwrap();
+}
+
+/// Two requests at once, and a request beside the start of a run, write one line for each changed
+/// release.
+#[test]
+fn imports_at_once_write_one_line_for_each_change() {
+    let key = random_key();
+    let server = one_finding_server(&key);
+    let scope = server.target("web-1", &server.host_key);
+    let gw = feed_gateway(feed_folder(Some(&scope), Some(&key)));
+    for (n, (name, requests)) in [
+        (feed::FIRST, [IMPORT, IMPORT]),
+        (feed::SECOND, [IMPORT, r#"{"op":"check"}"#]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let version = format!("{}.0-1", n + 1);
+        publish(&gw.dir, name, &version, &version);
+        let answers: Vec<Value> = thread::scope(|s| {
+            let sent: Vec<_> = requests
+                .iter()
+                .map(|request| s.spawn(|| gw.connect().send(request)))
+                .collect();
+            sent.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        if let Some(corr) = answers[1]["corr"].as_str() {
+            wait_run(&mut gw.connect(), corr);
+            assert_eq!(data_of_run(&gw, corr), data_sums(&version, &version));
+        }
+        let lines = import_lines(&gw);
+        assert_eq!(lines.len(), 2 * (n + 1), "{lines:?}");
+        assert!(lines.iter().all(|l| l["kind"] == "data_import"));
+        let status = releases(&mut gw.connect(), ADVISORIES);
+        assert_eq!(status[0]["sha256"], data_sum(feed::DEBIAN, &version));
+    }
 }
 
 // The batch read of `gateway::read` against the test SSH server, called directly.

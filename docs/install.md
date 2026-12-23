@@ -47,7 +47,7 @@ The file holds four settings with these defaults:
 *   The record folder: `/var/lib/seawall/record`.
 *   The record file size: 16777216 bytes, 16 MiB.
 
-The gateway reads the guard delay and the plan expiry at each `fix_plan`. A missing or invalid file makes `fix_plan` refuse with `config_invalid`. The gateway takes its record folder from the unit and its record file size from a constant. Both match the file.
+The gateway reads the guard delay and the plan expiry at each `fix_plan`. A missing or invalid file makes `fix_plan` refuse with `config_invalid`. The file can also hold the table `[advisories]`, for the security data of the distributions. The gateway and `seawall-fetch` both read it, and without it they use its defaults. [agents.md](agents.md), "The advisories_import operation", lists its keys. The gateway takes its record folder from the unit and its record file size from a constant. Both match the file.
 
 Install the two approvers files too. They hold no key yet: step 10 adds the keys.
 

@@ -32,7 +32,7 @@ Checked on 2026-12-23. The version is the one in `Cargo.lock`. The newest releas
 | System calls of the helper: `open`, `openat`, `openat2`, `fstat`, `lstat`, `stat` and `statat` on the read side, and `flock`, `mkdirat`, `renameat`, `unlinkat`, `fchown`, `fchmod`, `futimens` and `umask` on the write side | `rustix` | 1.1.6 | `default-features = false`, `fs`, `process`, `system`, `std`, on Linux only | `helper` | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 1.1.7 |
 | Caller's user and groups, record lock, owners and modes of `init` | `nix` | 0.32.0 | `fs`, `socket` and `user` in `gateway`, `socket` and `user` in `executor`, `fs` and `user` in `cli` | `gateway`, `executor`, `cli` | MIT | 0.32.0 |
 
-Cargo joins the features of a library over all crates of one build. So `raw_value` is on for every crate of a build that includes `advisories`. That holds for the whole workspace, and for `gateway` alone (`-p gateway`), which uses `advisories` through `checks`. With the feature, `serde_json::Value` reads an object whose first key is `$serde_json::private::RawValue` as the JSON text in that key's value.
+Cargo joins the features of a library over all crates of one build. So `raw_value` is on for every crate of a build that includes `advisories`. That holds for the whole workspace, and for `gateway` alone (`-p gateway`), which uses `advisories` directly and through `checks`. With the feature, `serde_json::Value` reads an object whose first key is `$serde_json::private::RawValue` as the JSON text in that key's value.
 
 Three updates are open: `russh` 0.67.1, `ssh-key` 0.7.1 and `rustix` 1.1.7. Every other locked version is the newest stable release on the check date.
 

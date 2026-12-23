@@ -6,7 +6,8 @@ It describes the code on `main`: setup, the scope check, the record, and the ope
 Then it describes the fix operations of the gateway: `fix_plan`, `fix_approve` and `fix_reverse`.
 Then it describes the operations `stop` and `resume`, and the recovery at start.
 Then it describes the commands that send these operations: `seawall fix plan`, `seawall fix approve`, `seawall fix reverse`, `seawall stop` and `seawall resume`.
-Last, it describes the operation `retest`, the command `seawall retest` that its timer runs, and `seawall uninstall`.
+It also describes the operation `retest`, the command `seawall retest` that its timer runs, and `seawall uninstall`.
+The operations `advisories_import` and `advisories_status`, for the security data of the distributions, have no command yet.
 The design is [docs/designs/seawall.md](designs/seawall.md), and the record format is [docs/evidence-schema.md](evidence-schema.md).
 
 ## What an agent can do
@@ -30,6 +31,7 @@ Give the agent's user the operators group only:
 
 An agent in the operators group can run the commands `seawall scope check`, `seawall check`, `seawall report`, `seawall retest`, `seawall fix plan` and `seawall stop`.
 They send the operations `scope_check`, `check`, `report`, `retest`, `fix_plan` and `stop`.
+It can also send `advisories_import` and `advisories_status` on the gateway socket.
 A plan from `fix plan` waits for a person in the approvers group to run `seawall fix approve`.
 An agent can stop the gateway, and only a person in the approvers group can resume it.
 The gateway answers the operation `status` for one run of `check` or `retest` only, and refuses `evidence_export` with `not_available` for now.
@@ -910,7 +912,7 @@ The gateway reads the caller's user from the socket and gives the user a role by
 
 | Role | Group | Operations |
 | --- | --- | --- |
-| Approver | `seawall-approvers`, or the name in `--approvers-group` | All twelve |
+| Approver | `seawall-approvers`, or the name in `--approvers-group` | All fourteen |
 | Operator | `seawall-operators`, or the name in `--operators-group` | All but `fix_approve`, `fix_reverse` and `resume` |
 | None | Neither group | None: every request is `no_role` |
 
@@ -950,8 +952,11 @@ The gateway ignores any other field.
 | `stop` | Yes | Yes | Built |
 | `resume` | No: `not_allowed` | Yes | Built |
 | `evidence_export` | Yes | Yes | `not_available` |
+| `advisories_import` | Yes | Yes | Built |
+| `advisories_status` | Yes | Yes | Built |
 
-Every request but an answered `plan_show`, an answered `status` and an answered `report` writes at least one record line.
+An answered `plan_show`, `status`, `report` or `advisories_status` writes no record line, and neither does an `advisories_import` that finds no new data and refuses none.
+Every other request writes at least one.
 A response after a written line carries `fingerprint`, the fingerprint of the last line that the request wrote.
 A refusal has this form:
 
@@ -970,7 +975,7 @@ The gateway checks the refusal reasons in this order:
     So is a `status` with `results` true and no `target`.
     So is a `fix_plan` without a `target` string and a `check` string, or with an `argument` that is not a string or `null`, and a `plan_show`, `fix_approve` or `fix_reverse` without a `plan_id` string.
     The gateway checks these fields after `not_allowed`, so an operator's `fix_approve` is `not_allowed` whatever its fields.
-4.  `unknown_operation`: `op` is not one of the twelve operations.
+4.  `unknown_operation`: `op` is not one of the fourteen operations.
 5.  `not_allowed`: the role cannot run the operation.
 6.  `not_available`: this version does not build the operation.
 
@@ -1072,8 +1077,9 @@ These refusals come before the run starts, in this order, each with the refusal 
 
 *   `scope_file_invalid` and `not_in_scope`, as for `scope_check`.
 *   `config_invalid`: the configuration file is invalid.
-    The gateway reads it at each `check` and `retest` for `check_deadline_seconds` and for no other key.
-    A missing file, or a file without the key, gives 900 seconds.
+    The gateway reads it at each `check` and `retest` for `check_deadline_seconds` and the table `[advisories]`, and for no other key.
+    Without the file or the key, a target has 900 seconds.
+    Without the table, its defaults hold ("The advisories_import operation").
     `check` and `retest` do not require the keys of `fix_plan`.
 *   `profile_unknown`: a profile names no profile of the library.
     The line's `outputs` hold the `profile`, and its `target` is the target whose scope-file key named it.
@@ -1209,6 +1215,10 @@ Each record line of a run has component `gateway`, action `check` or `retest`, a
 A `run` line has kind `run`, no target, and `outputs` `{"phase":"<phase>","targets":["<name>"],"profiles":{"<name>":"<profile>"}}`.
 The `started` line also has `"hosts":{"<name>":{"host":"<host>","port":<port>,"host_key":"SHA256:<base64>"}}`, with the values of the scope file and the fingerprint of the pinned host key.
 The phase is `started` when the run starts, then `complete` after the last target, or `stopped` after a `stop`.
+The `complete` or `stopped` line also has `"advisories":{"<release>":"<sha256>"}`, the security data that the run used.
+It is `{}` when the run had no data or no target.
+Before its first target, a run imports the security data, as "The advisories_import operation" says.
+The lines of that import have the run's `corr` and action `import`, and `status` and `report` do not count them.
 A `read` line has kind `read`, the target, and `outputs` `{"fact":"<fact>","argument":"<argument or null>","status":"complete","value":"<value>"}`.
 A value over 16 KiB keeps its first 16 KiB in `value_head`, with its length in `bytes` and its SHA-256 in `sha256`.
 A failed read has the read's reason as `status`, `value` null and `detail`.
@@ -1640,7 +1650,7 @@ The gateway picks two kinds of pair:
 *   An open human-only pair: its check id names a built-in check of class `human-only`, such as `package-below-fixed`, a line of the pair has state `finding`, and the latest line of the pair is not `clean`.
     So the timer writes the `clean` line that closes a package finding once a person upgrades the package.
 
-Then the gateway loads the scope file and reads `check_deadline_seconds`, as `check` does.
+Then the gateway loads the scope file and reads `check_deadline_seconds` and the table `[advisories]`, as `check` does.
 It starts a run and answers at once.
 The run goes over every target in scope-file order, also a target with no line in the record.
 Each target gets one connection and one `inspect batch` call within its deadline, as in `check`.
@@ -1665,7 +1675,7 @@ They have the run's `corr`.
 A re-test writes no `read` lines, and its check lines have no `profile` and no `reads`.
 The `started` line has `checks`, `skipped` and `skipped_checks` in place of `profiles`.
 `checks` gives the check ids of each target: `{"<name>":["<id>"]}`.
-The other `run` lines have the phase and the targets only.
+The other `run` lines have the phase, the targets and `advisories`, as in a run of `check`.
 
 If the scope file holds no target, there is nothing to check, and the gateway starts no run.
 It writes one line, as `scope_check` does: kind `check`, action `retest`, `target` null, state `clean`, and `outputs` `{"targets":0,"skipped":[<names>],"skipped_checks":[<pairs>]}`.
@@ -1676,7 +1686,7 @@ The refusals:
 *   `record_unreadable`: the record cannot be read, a broken chain or a malformed line included.
     The `refusal` line holds the error in `outputs.detail`, and no check runs.
 *   `scope_file_invalid`: the scope file does not load.
-*   `config_invalid`: the configuration file has an invalid `check_deadline_seconds`, as for `check`.
+*   `config_invalid`: the configuration file has an invalid `check_deadline_seconds` or an invalid table `[advisories]`, as for `check`.
 *   `run_in_progress`: a re-test is going.
     The response and the refusal line hold its `corr`.
 *   `run_id_failed`: the gateway failed to make the run's id.
@@ -1693,6 +1703,92 @@ It takes no field.
 The gateway writes one `control` line, action `resume`, with `outputs` `{"stopped":false,"was_stopped":<true or false>}`, and answers `{"ok":true,"stopped":false,"fingerprint":"<fp>"}`.
 A resume of a gateway that is not stopped is answered `ok` and recorded too.
 When the write fails, the response is `record_failed` and the stop state does not change.
+
+### The advisories_import operation
+
+The security data says what each distribution fixed, and in which version.
+The program `seawall-fetch` ([crates/fetch](../crates/fetch/README.md)) downloads it and writes it to a folder on the tool's machine.
+`{"op":"advisories_import"}` makes the gateway read that folder.
+The gateway also reads it at its start and before the first target of each run of `check` and `retest`.
+So the operation is only for new data that must count before the next run.
+No check uses the data yet.
+
+An operator and an approver can run it, also while the gateway is stopped.
+It takes no field and connects to no target.
+
+The table `[advisories]` of the configuration file names the folder and the releases:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `feed_dir` | `/var/lib/seawall-feed` | The folder that `seawall-fetch` writes. |
+| `max_age_days` | 7 | The age in days after which the data is stale, 1 to 60. |
+| `sources` | Debian 12 and 13, Ubuntu 20.04, 22.04 and 24.04 LTS | The releases, each with the form and the address of its feed. |
+
+"The `[advisories]` table" in [designs/check_library_advisories.md](designs/check_library_advisories.md) gives the form of each key.
+
+The answer has one entry for each release of `sources`, in the order of the file:
+
+```json
+{"ok":true,"releases":[{"release":"debian-13","imported":<true or false>,"reason":<reason or null>,"sha256":"<hex or null>","data_time":"<time or null>","entries":<number or null>}],"fingerprint":"<fp>"}
+```
+
+`fingerprint` is there only when the import wrote a record line.
+`imported` is true when the release now has other data than before.
+`sha256`, `data_time` and `entries` describe the data in use after the import, and are null when the release has none.
+
+| `reason` | Meaning |
+| --- | --- |
+| null | The release has new data. |
+| `unchanged` | The folder has the data that is in use already. A newer `data_time` counts, and no line is written. |
+| `advisory_parse_failed` | The gateway refused the data, and the data in use stays. The record line gives the cause. |
+| `no_advisory_data` | The folder is missing, or it has no data of the release. The data in use stays. |
+
+A run that is going keeps the data that it started with.
+The new data is for the runs that start after the import.
+
+**The record lines** have component `gateway`, action `import` and one `corr` for the whole import.
+A release with new data gets a line with kind `data_import`, the release as `target`, and `outputs` `{"url","sha256","fetch_time","feed_time","data_time","entries","form_version"}`.
+Its `inputs` have `generation`, the name of the folder that held the data.
+A refused release gets a line with kind `refusal` and `outputs` `{"reason":"advisory_parse_failed","cause":"<cause>","detail":"<text>","source":"<source>","generation":"<name>"}`.
+`target` is null when the gateway refused the data of all releases.
+`source` is `feed`, or `kept_copy` for the gateway's own copy.
+`generation` is missing when the gateway does not know it.
+
+| `cause` | Meaning |
+| --- | --- |
+| `bad_current` | The link `current` of the folder does not lead to a folder of data inside it. |
+| `too_large` | A file has more bytes than its limit, 64 KiB for `meta.json` and 64 MiB for a release. |
+| `checksum` | A file is not the one that `meta.json` describes. |
+| `form` | A file is missing, cannot be read or breaks a rule of its form. |
+
+After a refusal, report the `cause` and the `detail` to the person.
+The next run of `seawall-fetch` writes a new folder of data.
+
+The refusals of the request:
+
+*   `config_invalid`: the configuration file has an invalid table `[advisories]` or an invalid `check_deadline_seconds`.
+*   `run_id_failed`: the gateway failed to make the `corr` of the import.
+
+When a record write fails, the response is `record_failed`, and the data in use stays.
+
+### The advisories_status operation
+
+`{"op":"advisories_status"}` answers which security data is in use and how old it is.
+An operator and an approver can run it, also while the gateway is stopped.
+It takes no field, reads no feed and writes no record line.
+
+```json
+{"ok":true,"releases":[{"release":"debian-13","source":"<source or null>","data_time":"<time or null>","age_hours":<number or null>,"stale":<true, false or null>,"entries":<number or null>,"sha256":"<hex or null>"}]}
+```
+
+There is one entry for each release of `sources`.
+A release without data has null in every other field.
+`source` is `feed` for data that the gateway read from the folder of `seawall-fetch`.
+It is `kept_copy` when the gateway still uses its own copy from before its last start.
+`stale` is true when the data is older than `max_age_days`, or dated more than one hour in the future.
+Tell the person when a release is stale or has no data.
+
+The one refusal is `config_invalid`, as for `advisories_import`.
 
 ### Recovery at start
 
@@ -1742,6 +1838,16 @@ Leave the recovery to the person:
     Anchor it first with `seawall evidence anchor <file>` when that command still accepts it.
 3.  Check `pending` on each target by hand, and settle each plan id that it lists.
 4.  Start the gateway on a new record folder.
+
+After the recovery, and before it answers on its socket, the gateway imports the security data.
+First it takes its own copy in `/var/lib/seawall/advisories` into use, then it reads the folder of `seawall-fetch`.
+The packaged unit does not let the gateway create the folder of its copy yet (not built yet).
+So a packaged gateway has no copy.
+The lines have `inputs` `{"op":"import"}`, because no caller asked for them, and a `data_import` line also has `generation`.
+A copy that the record does not name gets its `data_import` line here, such as after a move to a new record folder.
+Missing or refused data does not stop the start, and neither does an invalid configuration file.
+With an invalid file, the gateway uses its copy and does not read the folder.
+An import line that cannot be written stops the start with exit code 1.
 
 ## The executor socket
 

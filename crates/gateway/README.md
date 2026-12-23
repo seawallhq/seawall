@@ -31,15 +31,21 @@ It also stops the runs that are going, each before its next target.
 `retest` reads the record and starts a run of the checks behind closed findings and open human-only findings (`src/retest.rs`).
 It also runs every check with `retest = "always"` on every target (`src/check_flow.rs`).
 The packaged timer runs it once a day.
+`advisories_import` reads the security data that [crates/fetch](../fetch/README.md) wrote to its folder (`src/advisories.rs`).
+The gateway also imports that data at start and before the first target of each run.
+It keeps a copy of its own.
+A run uses one set of data to its end.
+`advisories_status` answers which data is in use and how old it is.
+No check uses the data yet.
 At start, before it binds the socket, the gateway reads the record and takes the stop state from it.
-Then it settles each fix action that the record leaves unfinished (`src/recover.rs`).
-It implements "Processes on the tool's machine" and "5. `crates/gateway/`" of [docs/designs/seawall.md](../../docs/designs/seawall.md).
+Then it settles each fix action that the record leaves unfinished (`src/recover.rs`), and imports the security data.
+It implements "Processes on the tool's machine" and "5. `crates/gateway/`" of [docs/designs/seawall.md](../../docs/designs/seawall.md), and "Import" of [docs/designs/check_library_advisories.md](../../docs/designs/check_library_advisories.md).
 The socket protocol is in [docs/agents.md](../../docs/agents.md).
 
 ## Run
 
 ```text
-seawall-gatewayd --socket <path> --record <dir> --installation <id> --scope <file> --approvers <file> --approvers-revoked <file> --read-key <file> [--operators-group <name>] [--approvers-group <name>] [--config <file>] [--executor-socket <path>] [--lookup-socket <path>]
+seawall-gatewayd --socket <path> --record <dir> --installation <id> --scope <file> --approvers <file> --approvers-revoked <file> --read-key <file> [--operators-group <name>] [--approvers-group <name>] [--config <file>] [--executor-socket <path>] [--lookup-socket <path>] [--advisories-dir <dir>]
 ```
 
 | Argument | Default | Meaning |
@@ -53,12 +59,13 @@ seawall-gatewayd --socket <path> --record <dir> --installation <id> --scope <fil
 | `--read-key` | Required | The private key of `seawall-read`, read at each `scope_check`, `check`, `retest`, `fix_plan` and `fix_approve`, and at start when the record leaves plans open |
 | `--operators-group` | `seawall-operators` | The group of the operator role |
 | `--approvers-group` | `seawall-approvers` | The group of the approver role |
-| `--config` | `/etc/seawall/config.toml` | The configuration file. The gateway reads it at each `check` and `retest` for `check_deadline_seconds`, the time for one target of a run. At each `fix_plan`, it reads the guard delay and the plan expiry from the file. `check` and `retest` read no other key, and a missing file gives them 900 seconds. |
+| `--config` | `/etc/seawall/config.toml` | The configuration file. The gateway reads it at start and at each `check`, `retest`, `advisories_import` and `advisories_status`. These use two parts of it. `check_deadline_seconds` is the time for one target of a run. The table `[advisories]` gives the folder and the releases of the security data. At each `fix_plan`, it reads the guard delay and the plan expiry, and checks the whole file. Only `fix_plan` needs the file: without it, the others use 900 seconds and the defaults of the table. |
 | `--executor-socket` | `/run/seawall-executor/executor.sock` | The socket of the executor `seawall-executord` |
 | `--lookup-socket` | `/run/seawall-lookup/lookup.sock` | The socket of the lookup service `seawall-lookupd`. No operation asks it yet. |
+| `--advisories-dir` | `/var/lib/seawall/advisories` | The folder of the gateway's own copy of the security data. The gateway uses the copy at start when the folder of `seawall-fetch` is missing or bad. The gateway creates it. When it cannot, it says so on standard error and works without the copy. The packaged unit does not let it create the folder yet (not built yet). |
 
 It exits 2 for a usage error, and 1 when it cannot start.
-For example, another gateway holds the record lock, the record cannot be read, or a recovery line cannot be written.
+For example, another gateway holds the record lock, the record cannot be read, or a line of the recovery or of the import cannot be written.
 A build whose profile `strict` has no check does not start either.
 A socket that another process listens on stops the start too.
 On Linux, that includes a process that accepts nothing and has a full backlog.
@@ -78,6 +85,9 @@ The gateway never waits for it.
     "Connections" and "Checks on both sides" of [domain_assessment.md](../../docs/designs/domain_assessment.md) give its limits and its refusals.
 *   [src/approvers.rs](src/approvers.rs): the two approvers files of the tool's machine, and the check of a signature for `fix_approve`.
 *   [src/config.rs](src/config.rs): the configuration file: its size limit, its keys, their ranges and their defaults.
+    The loader of the table `[advisories]` is in [crates/advisories](../advisories/README.md).
+*   [src/advisories.rs](src/advisories.rs): the import of the security data, the data in use, the gateway's own copy, and the answers to `advisories_import` and `advisories_status`.
+    It trusts nothing in the folder of `seawall-fetch`: it follows no link out of it, reads at most the limits of a file, and compares each checksum.
 *   [src/limits.rs](src/limits.rs): the limits of one page of results, of the line of one check, of a response line and of the calls of a `fix_plan`.
     The command line takes its limits from them.
     They follow from the limits of one check, so a new check does not change them.
@@ -108,6 +118,8 @@ The gateway never waits for it.
 *   [tests/support/fake_lookup.rs](tests/support/fake_lookup.rs): the fake lookup service.
     The test accepts each connection and sends what comes back.
 *   [tests/support/backlog.rs](tests/support/backlog.rs): a socket whose backlog is full, for the tests on Linux.
+*   [tests/support/feed.rs](tests/support/feed.rs): folders of security data as `seawall-fetch` writes them, with small made-up data.
+    The unit tests of `src/advisories.rs` use it too.
 *   [tests/support/signing.rs](tests/support/signing.rs): approver keys made from fixed seeds, their approvers lines and their signatures over a block.
 *   [tests/support/ssh_server.rs](tests/support/ssh_server.rs): the test SSH server on `127.0.0.1`.
     The integration tests, the unit tests of `src/health.rs` and `src/read.rs`, and the unit tests of [crates/range-test](../range-test/README.md) share it.

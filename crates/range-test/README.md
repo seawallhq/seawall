@@ -136,8 +136,11 @@ The test's own SSH calls go to the forwards on `127.0.0.1` of the run's `scope.t
 The cases write two records, each with its own gateways:
 
 *   The check cases, `default-expected`, `one-sudo` and `time` write `record-inspect` with the installation `test-inspect`.
-    Their gateways take no `--config`, so `check` reads the default `/etc/seawall/config.toml`, or uses the default check deadline of 900 seconds when that file is missing.
 *   The fix cases write `record-fixes` with the installation `test-fixes`.
+
+Every gateway takes the `config.toml` of the scratch folder with `--config`, so `check` uses the default check deadline of 900 seconds.
+The table `[advisories]` of that file names a folder that does not exist, and `--advisories-dir` names one in the scratch folder.
+So no case reads the security data of the machine that runs the test or writes to its folders.
 
 `verify-chain` stops the gateways, exports each record with `seawall evidence export`, and runs `scripts/verify_chain.py` on each export.
 With `--export`, it copies the export of `record-fixes`, so the export that the step `conform` reads holds only the lines of the fix cases.
