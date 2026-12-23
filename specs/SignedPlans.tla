@@ -4,8 +4,9 @@
 (* revoked keys read at each fix_approve, and the helper's checks of a     *)
 (* signed block: the signature over the exact block by an enrolled key,    *)
 (* the expiry read before the lock and again under it, and the nonce file  *)
-(* created with O_EXCL under the lock right before the first change, in a  *)
-(* folder that survives a restart and that apply prunes.                   *)
+(* created with O_EXCL as the first act under the lock, in a folder that   *)
+(* survives a restart and that apply prunes. apply cancel makes the same   *)
+(* checks and creates the file without the lock.                           *)
 (*                                                                         *)
 (* It follows docs/designs/check_library.md, "Approver-signed plans", and  *)
 (* the code of crates/helper/src/signature.rs, crates/helper/src/write.rs  *)
@@ -29,6 +30,8 @@ CONSTANTS
     CheckSignature,         \* OnlyValidPlansApply: the signature is checked before the lock
     ClaimNonce,             \* OnlyValidPlansApply: the nonce file is created with O_EXCL
     RecheckExpiry,          \* OnlyValidPlansApply: the clock is read again under the lock
+    CancelClaims,           \* OnlyValidPlansApply: apply cancel creates the nonce file before it exits 0
+    CancelChecks,           \* OnlySignedBlocksClaim: apply cancel makes the checks of apply first
     ReadRevokedEachApprove  \* RevokedKeyStops: the gateway reads the revoked keys at each fix_approve
 
 ASSUME Blocks \subseteq Nat /\ Day \in Nat /\ MaxClock \in Nat
@@ -51,7 +54,7 @@ VARIABLES
     msg,        \* msg[s]: the message of the helper process in slot s
     lock,       \* the slots that hold the lock of the write modes
     nonces,     \* the nonce files: the blocks whose nonce is claimed and not pruned
-    used,       \* the blocks that ever applied a change (never pruned)
+    used,       \* the blocks that ever applied a change or were cancelled (never pruned)
     applied     \* every apply that changed the target: [block, ok]
 
 vars == <<clock, revoked, gwRevoked, signedBy, seen, gwBad, pc, msg, lock,
@@ -133,10 +136,13 @@ TakeLock(s) ==
     /\ UNCHANGED <<clock, revoked, gwRevoked, signedBy, seen, gwBad, msg, nonces,
                    used, applied>>
 
-\* Under the lock, right before the first change: the clock again, then the
-\* nonce file with O_EXCL, then the removal of the files whose not-after
-\* passed more than Day ago, then the step. From the nonce file on, the
-\* block is used, also when its step fails.
+\* First under the lock: the clock again, then the nonce file with O_EXCL,
+\* then the removal of the files whose not-after passed more than Day ago,
+\* then the preconditions and the step. From the nonce file on, the block is
+\* used, also when a precondition or its step fails. The model leaves out the
+\* preconditions, and the wait of a firewall step for the lock of the table
+\* files with the clock read after it: a run that they end changes nothing,
+\* like Cancel.
 Claim(s) ==
     /\ pc[s] = "locked"
     /\ LET b == msg[s].block IN
@@ -150,6 +156,17 @@ Claim(s) ==
     /\ pc' = [pc EXCEPT ![s] = "idle"]
     /\ lock' = {}
     /\ UNCHANGED <<clock, revoked, gwRevoked, signedBy, seen, gwBad, msg>>
+
+\* apply cancel: the checks of apply before the lock, then the nonce file with
+\* O_EXCL. It takes no lock, changes nothing else and removes no old file. A
+\* block that it cancelled never applies later.
+Cancel(m) ==
+    /\ m \in Adversary
+    /\ (CancelChecks => Valid(m)) /\ clock <= NotAfter(m.block)
+    /\ m.block \notin nonces
+    /\ nonces' = IF CancelClaims THEN nonces \cup {m.block} ELSE nonces
+    /\ used' = used \cup {m.block}
+    /\ UNCHANGED <<clock, revoked, gwRevoked, signedBy, seen, gwBad, pc, msg, lock, applied>>
 
 \* The helper is killed or the target restarts: the processes end and the
 \* lock goes. The nonce folder is on disk and stays.
@@ -174,6 +191,7 @@ Next ==
           \/ \E m \in Adversary : Start(s, m)
           \/ TakeLock(s)
           \/ Claim(s)
+    \/ \E m \in Adversary : Cancel(m)
     \/ Restart
     \/ Tick
 
@@ -187,6 +205,10 @@ Spec == Init /\ [][Next]_vars
 \* applied before: also with two applies at once, a restart between the
 \* check and the apply, and the pruning of old nonce files.
 OnlyValidPlansApply == \A a \in applied : a.ok
+
+\* Only a block that an approver signed gets a nonce file, so nobody else can
+\* use up a plan or fill the folder.
+OnlySignedBlocksClaim == \A b \in nonces : \E x \in signedBy : x[1] = b
 
 \* From the first fix_approve after a key is revoked, the gateway sends no
 \* block signed by it. A block that it sent before can still reach a target

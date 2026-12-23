@@ -8,8 +8,8 @@ The models follow the code and the design. When the model checker finds that the
 
 | Spec | Models | Follows |
 | --- | --- | --- |
-| [FixFlow.tla](FixFlow.tla) | The fix flow on one target: the gateway's run of each plan, the helper processes of `apply`, `confirm` and `reverse` with their lock, the saved state, the guard timer, the person's reverse, a lost connection, a crash of a helper process, a reboot and the uninstall commands | [docs/designs/seawall.md](../docs/designs/seawall.md), "The helper", "Processes on the tool's machine" and "Non-Functional Requirements" (Uninstall). `crates/helper/src/write.rs` and `crates/gateway/src/fix_flow.rs` |
-| [SignedPlans.tla](SignedPlans.tla) | Approver-signed plans: the gateway's checks at `fix_approve`, with the revoked keys read at each `fix_approve`, and the helper's checks of a signed block: the signature, the expiry read before the lock and again under it, and the nonce file. The adversary is a compromised gateway or executor | [docs/designs/check_library.md](../docs/designs/check_library.md), "Approver-signed plans". `crates/helper/src/signature.rs`, `crates/helper/src/write.rs` and `crates/gateway/src/approvers.rs` |
+| [FixFlow.tla](FixFlow.tla) | The fix flow on one target: the gateway's run of each plan, the helper processes of `apply`, `confirm` and `reverse` with their lock, the saved state, the guard timer, the person's reverse, a lost connection, a crash of a helper process, a reboot and the uninstall commands. Also a restart of the gateway with the steps of its recovery, while the requests that it sent before go on | [docs/designs/seawall.md](../docs/designs/seawall.md), "The helper", "Processes on the tool's machine", "Record" (Unfinished actions) and "Non-Functional Requirements" (Uninstall). `crates/helper/src/write.rs`, `crates/gateway/src/fix_flow.rs` and `crates/gateway/src/recover.rs` |
+| [SignedPlans.tla](SignedPlans.tla) | Approver-signed plans: the gateway's checks at `fix_approve`, with the revoked keys read at each `fix_approve`, and the helper's checks of a signed block: the signature, the expiry read before the lock and again under it, and the nonce file. Also `apply cancel`, which uses up a block without the lock. The adversary is a compromised gateway or executor | [docs/designs/check_library.md](../docs/designs/check_library.md), "Approver-signed plans". `crates/helper/src/signature.rs`, `crates/helper/src/write.rs` and `crates/gateway/src/approvers.rs` |
 | [Record.tla](Record.tla) | The order of the record lines that the gateway writes for a plan: `fix_plan`, `fix_approve`, `fix_reverse`, a stop, failed record writes, and the recovery of unfinished actions after a restart | [docs/designs/seawall.md](../docs/designs/seawall.md), "Processes on the tool's machine" and "Record" (Write order, Unfinished actions). `crates/gateway/src/main.rs`, `fix_flow.rs` and `recover.rs` |
 
 ## The invariants
@@ -19,23 +19,26 @@ Each spec has one constant for each guard of the code that an invariant depends 
 | Spec | Invariant | What it says | Seeded config: the guard set to `FALSE` |
 | --- | --- | --- | --- |
 | FixFlow | `NoHalfApplied` | While no helper process runs, no step stays applied without its saved state | `FixFlow.SaveBeforeStep.cfg`: `apply` runs the step before the saved state is in place |
-| FixFlow | `AppliedConfirmedOrReversed` | Once nothing moves, an applied step belongs to a plan that the gateway holds as `applied`, `reverse_failed` or `unknown`. Nothing moves when no helper process runs, no timer is armed and the gateway runs no plan. It never belongs to a plan that the gateway counts as `failed`, `reversed` or not applied, which frees the target | `FixFlow.MapUnknown.cfg`: the gateway takes `no_result` and exit 2 of `apply` as `failed`. `FixFlow.MarkInUse.cfg`: `apply` exits 1, not 3, when a replayed copy holds the plan id or the lock, and claims no nonce after the lock wait. The gateway then records `failed` while the copy's step is applied |
+| FixFlow | `AppliedConfirmedOrReversed` | Once nothing moves, an applied step belongs to a plan that the gateway holds as `applied`, `reverse_failed` or `unknown`. Nothing moves when no helper process runs, no timer is armed and the gateway runs no plan. It never belongs to a plan that the gateway counts as `failed`, `reversed` or not applied, which frees the target | `FixFlow.MapUnknown.cfg`: the gateway takes `no_result` and exit 2 of `apply` as `failed`. `FixFlow.MarkInUse.cfg`: `apply` exits 1, not 3, when a replayed copy holds the plan id or the lock, and claims no nonce after the lock wait. The gateway then records `failed` while the copy's step is applied. `FixFlow.ClaimFirst.cfg`: `apply` claims the nonce after the checks under the lock. A check that fails then leaves a block that a copy can use. `FixFlow.RecoverUsed.cfg`: recovery settles a plan whose block is neither used nor expired. `FixFlow.RecoverLock.cfg`: recovery settles a used block while a run holds the lock. `FixFlow.RecoverReads.cfg`: recovery takes the executor's answer to `cancel` for the state of the nonce |
 | FixFlow | `ReverseRestoresFact` | A reverse that exits 0 leaves the fact as it was before the apply | `FixFlow.RefuseUsed.cfg`: `apply` does not refuse a plan id with a saved state, a loaded timer or a used nonce |
 | FixFlow | `OneApplyAtATime` | Two applies of one plan id never both pass the check. The gateway never runs two plans of one target at once | `FixFlow.Exclusive.cfg`: no lock of the write modes and no `target_busy` |
 | FixFlow | `NoActAfterUninstall` | Once the uninstall commands removed the saved states, no guard timer is left to fire | `FixFlow.StopTimersFirst.cfg`: uninstall removes the saved states without stopping the guard timers |
-| SignedPlans | `OnlyValidPlansApply` | A step changes the target only for an unaltered block that an enrolled key signed. The block is inside its `not-after` at the second clock read, and its nonce never applied before. This holds with two applies at once, with a helper restart between the check and the apply, and with the removal of old nonce files | `SignedPlans.CheckSignature.cfg`: no signature check, so an altered, unsigned or rogue-signed block reaches the lock. `SignedPlans.ClaimNonce.cfg`: no nonce file. `SignedPlans.RecheckExpiry.cfg`: no second clock read under the lock |
+| SignedPlans | `OnlyValidPlansApply` | A step changes the target only for an unaltered block that an enrolled key signed. The block is inside its `not-after` at the second clock read, and its nonce never applied before. This holds with two applies at once, with a helper restart between the check and the apply, and with the removal of old nonce files | `SignedPlans.CheckSignature.cfg`: no signature check, so an altered, unsigned or rogue-signed block reaches the lock. `SignedPlans.ClaimNonce.cfg`: no nonce file. `SignedPlans.RecheckExpiry.cfg`: no second clock read under the lock. `SignedPlans.CancelClaims.cfg`: `apply cancel` exits 0 and claims nothing, so a cancelled block still applies |
+| SignedPlans | `OnlySignedBlocksClaim` | Only a block that an approver signed gets a nonce file | `SignedPlans.CancelChecks.cfg`: `apply cancel` claims the nonce without the checks |
 | SignedPlans | `RevokedKeyStops` | From the first `fix_approve` after a key is revoked, the gateway sends no block that the key signed | `SignedPlans.ReadRevokedEachApprove.cfg`: the gateway reads the revoked keys once |
 | Record | `ApprovalBeforeApply` | Every `outcome` line, action `apply`, state `applied`, has the plan's `approval` line and its `intent` line, action `apply`, earlier in the record. Every apply that goes to the executor has an approval line of its own | `Record.WriteApprovalFirst.cfg`: `fix_approve` goes on when the approval line fails to write |
 | Record | `IntentBeforeAction` | No apply reaches the executor before its intent line. A reverse needs no intent of its own, because the apply intent authorises it | `Record.WriteIntentFirst.cfg`: the apply goes out when its intent line fails to write |
 
 `TypeOK` of FixFlow checks the ranges of its variables and has no seeded config.
 
+`FixFlow.Recovery.cfg` is a second main config of FixFlow, with every guard on. It checks every invariant with one restart of the gateway at any point. `FixFlow.cfg` has no restart.
+
 ### Where AppliedConfirmedOrReversed is weaker than its name
 
 The invariant does not say that every applied step is confirmed or reversed. It allows the outcomes that the design documents, where a step stays applied and the target stays busy until a person acts:
 
 *   `reverse_failed`: "A reverse that exits 2, and an `apply` that exits 2 because the restore of a failed step failed, leave the marker file `reverse-failed` in the saved state" (seawall.md, "The helper"). The plan ends `reverse_failed`, and `fix_reverse` can try again.
-*   `unknown` with the target busy: "`unknown` keeps it busy until `fix_reverse` or until the next start settles it" (seawall.md, "Processes on the tool's machine"). A lost connection, a crash of a helper process, a failed `confirm` and an `apply` that exits 3 (`plan_in_use`) end here.
+*   `unknown` with the target busy: "`unknown` keeps it busy until `fix_reverse` or a later start settles it" (seawall.md, "Processes on the tool's machine"). A lost connection, a crash of a helper process, a failed `confirm` and an `apply` that exits 3 (`plan_in_use`) end here. So does a plan that recovery cannot settle: its block is neither used nor expired, a run holds the lock, a read failed, or `pending` lists the plan.
 *   A reboot inside the guard delay: "A transient timer does not survive a reboot either: after a reboot inside the guard delay, the saved state stays and `pending` lists the plan id" (seawall.md, "The helper"). The plan then ends `unknown` or, after a `confirm` that finds no timer, `applied`. For the firewall step, the reboot also removed the table, so `confirm` fails and the plan ends `unknown`.
 *   Uninstall: "`seawall uninstall` reverses nothing on a target: a step that stays applied stays, except that a firewall step lasts only until the next reboot" (seawall.md, "Non-Functional Requirements"). `NoHalfApplied` and `AppliedConfirmedOrReversed` hold only before the uninstall commands run.
 
@@ -46,10 +49,11 @@ The invariant holds with a replayed apply too. `Replay` requires `toolUp`, becau
 The constants stay small, so that the whole suite finishes well inside a minute:
 
 *   FixFlow: two plans on one target, the first of which can be replayed, one crash or reboot. About 620,000 distinct states.
-*   SignedPlans: two blocks, two enrolled keys and a rogue key, and two helper processes at once. The clock runs from 0 to 4, with a day of 1. About 270,000 distinct states.
+*   FixFlow with a restart (`FixFlow.Recovery.cfg`): one plan that can be replayed, one restart of the gateway, one crash or reboot. About 206,000 distinct states. With two plans, a check did not end in 4 minutes.
+*   SignedPlans: two blocks, two enrolled keys and a rogue key, and two helper processes at once. The clock runs from 0 to 4, with a day of 1. About 511,000 distinct states.
 *   Record: one plan, one restart of the gateway, and plan logs of at most 7 lines. Every record write can fail. About 404,000 distinct states.
 
-On a laptop with 10 cores, `everystate test specs/suite.json` checks the 15 configs in about 10 seconds. The slowest configs, `FixFlow.cfg` and `SignedPlans.cfg`, take about 9 seconds each and run side by side.
+On a laptop with 10 cores, `everystate test specs/suite.json` checks the 22 configs in about 19 seconds. The slowest configs, `SignedPlans.cfg` and `FixFlow.cfg`, take about 18 and 13 seconds and run side by side.
 
 ## Run the checks
 
@@ -61,7 +65,7 @@ everystate test specs/suite.json
 
 [suite.json](suite.json) lists each config with the outcome it expects: `ok` for a main config and `safety` for a seeded config. The directory form, `everystate test specs/`, checks `SPEC.cfg` and every `SPEC.*.cfg` beside a spec. It expects one outcome for all of them, `ok` by default. It cannot expect a violation from the seeded configs only, and it also checks the conform configs. So the step runs the manifest.
 
-The manifest leaves out the conform configs: `Record.conform.cfg`, `FixFlow.conform.cfg` and `SignedPlans.conform.cfg`. The first two have no `CONSTRAINT`, so that a long record is not cut short, and the plan log grows without bound. A full check of them does not end. `SignedPlans.conform.cfg` has six blocks, one for each plan of the range case. That makes its model too large for the suite. [scripts/tests/test_record_conform.sh](../scripts/tests/test_record_conform.sh) checks the three configs against real and altered traces instead.
+The manifest leaves out the conform configs: `Record.conform.cfg`, `FixFlow.conform.cfg` and `SignedPlans.conform.cfg`. The first two have no `CONSTRAINT`, so that a long record is not cut short, and the plan log grows without bound. A full check of them does not end. `SignedPlans.conform.cfg` has seven blocks, one for each plan of the range case. That makes its model too large for the suite. [scripts/tests/test_record_conform.sh](../scripts/tests/test_record_conform.sh) checks the three configs against real and altered traces instead.
 
 Check one config:
 
@@ -102,7 +106,7 @@ A record holds only the lines that the gateway writes. Record.tla sends requests
 
 *   Record: every plan conforms from 1 unlogged step. The check uses 3, for a stop and a resume around a send.
 *   FixFlow: every plan conforms from 9 unlogged steps. A plan with a guard delay needs 9 between its apply intent and its `applied` outcome. They are 5 steps of `apply` on the target, the ok response, the `confirm` request and 2 steps of `confirm`. The check uses 12.
-*   SignedPlans: the trace holds every step of the model, so it conforms from 0 unlogged steps. The check uses 1. The measurement ran on the fixture of [crates/record-trace](../crates/record-trace/README.md), with the state of "The signed-plans trace" below on each line. With 3, more than 100,000 states of the spec match the `Sign` lines, and everystate stops without a verdict.
+*   SignedPlans: the trace holds every step of the model, so it conforms from 0 unlogged steps. The check uses 1. The measurement ran on the fixture of [crates/record-trace](../crates/record-trace/README.md), with the state of "The signed-plans trace" below on each line. With 2, more than 100,000 states of the spec match the first lines, and everystate stops without a verdict.
 
 With a large bound, the search can run a whole flow of the gateway as unlogged steps. It then accepts a record whose lines are out of order. So each FixFlow observation also gives `lines`, the count of the plan's record lines so far. Each gateway action of FixFlow that writes a line raises `lines`, so no unlogged step can stand in for a line. The model checker leaves `lines` out of the state it compares (`VIEW View` in the configs), because no action depends on it.
 
@@ -138,9 +142,9 @@ The `signed-plans` range case sends its plans to the helper directly, so the gat
 everystate conform -config specs/SignedPlans.conform.cfg -hidden 1 -trace signed-plans.signedplans.jsonl specs/SignedPlans.tla
 ```
 
-[SignedPlans.conform.cfg](SignedPlans.conform.cfg) has six blocks, the enrolled key `k1`, the rogue key `k3`, one helper process and a clock up to 6. Every guard is `TRUE`, and the config checks `OnlyValidPlansApply`.
+[SignedPlans.conform.cfg](SignedPlans.conform.cfg) has seven blocks, the enrolled key `k1`, the rogue key `k3`, one helper process and a clock up to 6. Every guard is `TRUE`, and the config checks `OnlyValidPlansApply`.
 
-The converter gives each plan id a block number, 1 to 6, in the order of its first `apply`. The range's approver key becomes `k1`, and the key that no approvers file enrolls becomes `k3`. The role of a call gives only its message: the block, the signer, and whether the block was altered.
+The converter gives each plan id a block number, 1 to 7, in the order of its first `apply` or `cancel`. The range's approver key becomes `k1`, and the key that no approvers file enrolls becomes `k3`. The role of a call gives only its message: the block, the signer, and whether the block was altered.
 
 | Role | Message |
 | --- | --- |
@@ -149,34 +153,38 @@ The converter gives each plan id a block number, 1 to 6, in the order of its fir
 | `plan_expired` | Signer `k1` |
 | `key_unknown` | Signer `k3` |
 | `host_key_mismatch` | Signer `k1`, altered. The signature covers the host key fingerprint, and SignedPlans.tla has no guard of its own for the host key |
-| `signed` and `replayed` | Signer `k1` |
+| `signed`, `replayed`, `cancel` and `cancelled` | Signer `k1` |
 
 The observed fields give the outcome:
 
-*   Refused: exit 64, no standard output, a standard error of `seawall-helper: refused: <reason>`, and an unchanged object. The trace has a `Start` that leaves the helper process idle. For `replayed`, it has a `Start`, a `TakeLock` and a `Claim` that changes nothing. The helper refuses a used nonce under the lock.
+*   Refused: exit 64, no standard output, a standard error of `seawall-helper: refused: <reason>`, and an unchanged object. The trace has a `Start` that leaves the helper process idle. For `replayed` and `cancelled`, it has a `Start`, a `TakeLock` and a `Claim` that changes nothing. The helper refuses a used nonce under the lock.
 *   Applied: exit 0, no output on either stream, and a changed object. The trace has a `Start`, a `TakeLock` and a `Claim` that adds the apply to `applied`. The `ok` of the new entry is what the model computes for the message. So the apply of an invalid message adds an entry that `Claim` never adds with every guard on. The trace then does not conform.
+*   Cancelled, for the role `cancel` only: exit 0, no output on either stream, and an unchanged object. The trace has one `Cancel`, which adds the block to `used` and `nonces`.
 *   Any other combination, or a null `changed`, stops the converter with exit 1.
 
-everystate cannot name `Start` in a trace, because the spec applies it under an `\E` over a set that depends on the state. So a `Start` line names `Next`, and its `pc` and `msg` say which step it is.
+everystate cannot name `Start` or `Cancel` in a trace, because the spec applies them under an `\E`. The set of that `\E` depends on the state. So their lines name `Next`. The `pc` and `msg` of a `Start` and the new nonce of a `Cancel` say which step it is.
 
-Each `Start` and `Claim` line gives `pc` and `msg`. Each `Claim` line also gives `applied`, `used` and `nonces`, and every line gives `clock`. So no unlogged step can stand in for an observed call.
+Each `Start` and `Claim` line gives `pc` and `msg`. Every line gives `applied`, `used`, `nonces` and `clock`. So no unlogged step can stand in for an observed call.
 
 The case signs its blocks itself, outside the gateway. The trace starts with a `Sign` and an `Approve` at clock 0 for each block that the enrolled key signed. They stand for the case's own signing, and only put the message into `seen`. `Approve` needs a clock up to the block's `not-after`, so every `Sign` and `Approve` comes before any `Tick` and any helper call.
 
 `NotAfter(b)` is `2b - 1`. Before the call of the `plan_expired` block, the trace ticks the clock to one past that block's `not-after`. In the range case, that block is block 3, and the clock reaches 6. Every other block is valid at its call.
 
-[scripts/tests/test_record_conform.sh](../scripts/tests/test_record_conform.sh) converts the fixture `crates/record-trace/tests/fixtures/signed-plans.jsonl`, which must conform. Four altered copies must not conform. In each, one plan applied: the replayed plan, the unsigned plan, the expired plan, or the unsigned plan right before the signed plan, while the signed block is in `seen`.
+[scripts/tests/test_record_conform.sh](../scripts/tests/test_record_conform.sh) converts the fixture `crates/record-trace/tests/fixtures/signed-plans.jsonl`, which must conform. Five altered copies must not conform. In four of them, the replayed, the unsigned, the expired or the cancelled plan applied. In the fifth, the unsigned plan applied right before the signed plan, while the signed block is in `seen`.
 
 ## Known gaps
 
 *   Revocation: a compromised executor can still send a block that the approver signed before the revocation. The block works on a target until its `not-after`, unless a person removes the key's line on the target (check_library.md, "Approver-signed plans", "Revocation"). `RevokedKeyStops` covers the gateway's path only.
 *   The signed-plans trace leaves out the reverse call, which SignedPlans.tla does not model. The converter checks that the reverse exits 0 with no output and restores the object, skips it and prints a line for it. The trace also leaves out the real clock. The converter numbers the blocks and ticks a small clock, so that only the expired block is expired at its call.
-*   FixFlow does not model a restart of the gateway. So a FixFlow trace ends before the first recovery line of its plan, and the converter prints a line for it. Record.tla models the restart and its recovery lines.
+*   The conform config of FixFlow has no restart of the gateway. So a FixFlow trace ends before the first recovery line of its plan, and the converter prints a line for it. `FixFlow.Recovery.cfg` checks the recovery steps in the model only. Record.tla models the restart and its recovery lines.
+*   FixFlow does not model the lock of the table files, `/etc/seawall-target/.lock`, and SignedPlans does not either. Only an `apply`, `confirm` or `reverse` of the firewall step takes it, always after the write lock, which it keeps. So no other write mode runs during that wait. When an `apply` does not get the lock, it exits 1 with its nonce used and nothing changed. FixFlow has that end as a precondition that fails. `load-tables` takes only this lock and changes no saved state, timer or nonce. The tests of `crates/helper` cover the wait.
+*   SignedPlans does not model the clock read after the wait for the lock of the table files. `OnlyValidPlansApply` speaks of the read before the claim. The later read can only refuse more blocks. An `apply` whose block expired during that wait ends with `plan_expired`, its nonce used and nothing changed. No other process takes part in that check, so a unit test of `crates/helper` covers it.
+*   FixFlow does not model the clocks. A plan expires in one step, for the gateway and the target at once. A target clock that is more than 5 minutes behind the gateway's is a limit of the design.
 *   Record.tla models the stop flag, not the `control` lines of `stop` and `resume`, which have no `corr`.
 *   FixFlow keeps the fact of a step over a reboot. For the firewall step, this holds only once `confirm` has written its table file. A reboot before that removes the table (seawall.md, "The helper"). The model leaves that out.
 *   SignedPlans leaves out the upper bound of the expiry check, 7 days and 5 minutes. Its clock is too small for it.
 *   FixFlow takes a step, its take-effect check and the restore of a failed step as one action. So the model never crashes between them. The saved state is in place before the step either way.
-*   A `failed` outcome whose `apply` did not claim the nonce is not detected. Such an outcome comes from a refusal before the mode. It also comes from a helper exit 1 or 64 before the claim, such as `getent failed` or `nft list tables failed`. A copy sent later applies the step while the record says `failed`. FixFlow does not model these failures before the claim. A follow-up task covers them.
+*   FixFlow does not model a `failed` outcome whose `apply` never reached the lock. The gateway or the executor ended the request before the mode, or a compromised executor says so. Or the helper refused the block with exit 64. The block stays unused, so a copy sent later applies the step while the record says `failed`. [docs/threat-model.md](../docs/threat-model.md), "Limits", names these cases.
 
 ## Model findings
 
