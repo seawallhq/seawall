@@ -705,12 +705,14 @@ pub async fn gate_checksum(connection: &mut Connection) -> Result<String, ReadEr
 }
 
 /// Runs `seawall-helper inspect <fact> [<argument>]` on the target as `seawall-read` and
-/// returns the value. The fact and its argument are checked before any connection.
+/// returns the value. The whole call ends after `limit`, connect included. The fact and its
+/// argument are checked before any connection.
 pub async fn inspect(
     target: &Target,
     key: Arc<PrivateKey>,
     fact: &str,
     argument: Option<&str>,
+    limit: Duration,
 ) -> Result<String, ReadError> {
     let command = command(fact, argument)?;
     // `command` refuses a fact that is not on the closed list.
@@ -721,9 +723,9 @@ pub async fn inspect(
         connection.disconnect().await;
         result
     };
-    match tokio::time::timeout(CALL_TIMEOUT, call).await {
+    match tokio::time::timeout(limit, call).await {
         Ok(result) => result,
-        Err(_) => Err(no_result(CALL_TIMEOUT)),
+        Err(_) => Err(no_result(limit)),
     }
 }
 
@@ -1159,6 +1161,7 @@ mod tests {
             ("config_value", "rsyslog $FileCreateMode"),
             ("pam_stack", "common-auth"),
             ("limits", "core"),
+            ("nonce", "0123456789abcdef0123456789abcdef"),
         ] {
             assert_eq!(
                 command(fact, Some(arg)).unwrap(),

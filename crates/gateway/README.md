@@ -47,7 +47,7 @@ One such run goes at a time, one more can wait, and `stop` ends both at once.
 At start, before it binds the socket, the gateway reads the record once (`src/startup.rs`).
 It takes the stop state, the state of the domains, the approved check files, the taken ids and the imports of security data from it.
 It removes the unfinished files that a stopped gateway left in the content folder (`src/content.rs`).
-Then it writes the outcome of each interrupted run of `domain_daily` and settles each fix action that the record leaves unfinished (`src/recover.rs`).
+Then it writes the outcome of each interrupted run of `domain_daily` and settles the fix actions that the record leaves unfinished, as far as it can (`src/recover.rs`).
 After that, it imports the security data.
 It implements "Processes on the tool's machine" and "5. `crates/gateway/`" of [docs/designs/seawall.md](../../docs/designs/seawall.md), and "Import" of [docs/designs/check_library_advisories.md](../../docs/designs/check_library_advisories.md).
 The three domain operations implement "Ownership proof" and "Runs" of [docs/designs/domain_assessment.md](../../docs/designs/domain_assessment.md).
@@ -109,6 +109,7 @@ The gateway never waits for it.
     The command line takes its limits from them.
     They follow from the limits of one check, so a new check does not change them.
 *   [src/fix_flow.rs](src/fix_flow.rs): the plan table, the stop flag, the plan block with its nonce, the executor client, and the run of `fix_approve` and `fix_reverse`.
+    `call` sends one request to the executor with one deadline for the connect, the write and the read together.
 *   [src/startup.rs](src/startup.rs): the one read of the record at start, for the recovery, the check files, the state of the domains and the imports of security data.
 *   [src/drafts.rs](src/drafts.rs): the drafts, the approved check files and the taken ids, built from the record lines.
     It holds the validation of a draft and the rules of `check_approve` and `check_withdraw`.
@@ -118,7 +119,10 @@ The gateway never waits for it.
 *   [src/recover.rs](src/recover.rs): the recovery at start.
     It scans the record for the fix actions with no settled outcome and for the stop state.
     It also finds the runs of `domain_daily` with no outcome, and the domains that have their line of the run.
-    It maps the helper's fact `pending` on each target to an outcome state, and gives the plans to keep in the plan table.
+    For each target, it runs the gate and uses up the signed blocks of the open plans with the executor's `cancel`.
+    Then it reads the helper's facts `nonce` and `pending`.
+    It settles a plan only when its block can never run again and `pending` does not list it.
+    It gives the outcome lines, and the plans to keep in the plan table.
 *   [src/check_flow.rs](src/check_flow.rs): the reads and the evaluation of the checks on one target that passed the gate.
     A run of `check` or `retest` reads a target with one batch, and `fix_plan` reads each fact with its own call.
 *   [src/clock.rs](src/clock.rs): the clock of the gateway, the one place that reads the time of the tool's machine.
@@ -150,6 +154,7 @@ The gateway never waits for it.
 *   [tests/support/domain_gateway.rs](tests/support/domain_gateway.rs): a gateway in a temporary folder with the fake lookup service.
     Each test ends with a check of the record by [scripts/verify_chain.py](../../scripts/verify_chain.py).
 *   [tests/support/backlog.rs](tests/support/backlog.rs): a socket whose backlog is full, for the tests on Linux.
+    The unit tests of `src/fix_flow.rs` use it too.
 *   [tests/support/feed.rs](tests/support/feed.rs): folders of security data as `seawall-fetch` writes them, with small made-up data.
     The unit tests of `src/advisories.rs` use it too.
 *   [tests/support/signing.rs](tests/support/signing.rs): approver keys made from fixed seeds, their approvers lines and their signatures over a block.

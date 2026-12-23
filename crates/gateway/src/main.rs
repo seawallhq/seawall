@@ -50,11 +50,15 @@
 //! reads the whole record once (`startup.rs`). It takes from it the drafts, the approved files,
 //! the taken ids, the imports of security data, the state of the domains and the stop state of the
 //! last `control` line. It settles the open runs of `domain_daily` and the unfinished fix actions
-//! (`recover.rs`). Then it takes its kept copy of the security data into use and imports the
-//! current data. A record that cannot be read, a `proof` line that the gateway does not know, or a
-//! line of the recovery or of the import that cannot be written, ends the start with code 1.
+//! (`recover.rs`), for which it asks the executor to use up their signed blocks and reads the
+//! target. Then it takes its kept copy of the security data into use and imports the current data.
+//! A record that cannot be read, a `proof` line that the gateway does not know, or a line of the
+//! recovery or of the import that cannot be written, ends the start with code 1.
 
 mod advisories;
+#[cfg(test)]
+#[path = "../tests/support/backlog.rs"]
+mod backlog;
 mod check_flow;
 mod clock;
 mod content;
@@ -1003,8 +1007,9 @@ fn gate_fields(sums: &HelperSums, matched: SumMatch) -> Map<String, Value> {
 
 /// The gate of one target: it reads `helper_checksum` with the pinned host key and compares it
 /// with the checksums of the helper that ships with the tool. `scope_check`, `check`,
-/// `retest`, `fix_plan` and the recovery read all use it, so they never differ.
-fn gate(target: &scope::Target, ssh: &Ssh, use_: GateUse) -> Gate {
+/// `retest`, `fix_plan` and the recovery all use it, so they never differ. The read ends after
+/// `limit`.
+fn gate(target: &scope::Target, ssh: &Ssh, use_: GateUse, limit: Duration) -> Gate {
     let result = match ssh {
         Err(e) => Err(e.clone()),
         Ok((key, runtime)) => runtime.block_on(read::inspect(
@@ -1012,6 +1017,7 @@ fn gate(target: &scope::Target, ssh: &Ssh, use_: GateUse) -> Gate {
             Arc::clone(key),
             "helper_checksum",
             None,
+            limit,
         )),
     };
     gate_outcome(target, result, use_, scope::expected_helper_checksums())
@@ -1031,6 +1037,7 @@ fn approver_keys(target: &scope::Target, ssh: &Ssh, tool: &Result<Approvers, Str
                 Arc::clone(key),
                 protocol::facts::APPROVER_KEYS,
                 None,
+                read::CALL_TIMEOUT,
             ))
             .map_err(|e| (e.reason(), e.detail())),
     };
@@ -2067,7 +2074,7 @@ impl Gateway {
                     reason,
                 }
             } else {
-                gate(target, ssh, GateUse::Read)
+                gate(target, ssh, GateUse::Read, read::CALL_TIMEOUT)
             };
             let (entry, state, reason, keys) = match gated {
                 Gate::Passed {
@@ -3222,7 +3229,7 @@ impl<'a> Fix<'a> {
         check: &Check,
         ssh: &Ssh,
     ) -> Result<Vec<check_flow::Line>, Value> {
-        let (key, runtime) = match (gate(target, ssh, GateUse::FixPlan), ssh) {
+        let (key, runtime) = match (gate(target, ssh, GateUse::FixPlan, read::CALL_TIMEOUT), ssh) {
             (Gate::Passed { .. }, Ok((key, runtime))) => (key, runtime),
             (Gate::Passed { .. }, Err(_)) => unreachable!("a gate that passed read the target"),
             (
@@ -3240,7 +3247,13 @@ impl<'a> Fix<'a> {
             }
         };
         let read = |fact: &str, argument: Option<&str>| {
-            runtime.block_on(read::inspect(target, Arc::clone(key), fact, argument))
+            runtime.block_on(read::inspect(
+                target,
+                Arc::clone(key),
+                fact,
+                argument,
+                read::CALL_TIMEOUT,
+            ))
         };
         let today = clock::today_utc().to_string();
         Ok(check_flow::run(
@@ -3655,34 +3668,91 @@ fn bind(socket: &Path) -> UnixListener {
     listener
 }
 
-/// Reads `pending` on the targets of the scope file for recovery: the gate of `scope_check` as
-/// `seawall-read`, then `inspect pending`, with the timeouts of a read.
-struct LivePending<'a> {
+/// The steps of the recovery on the targets of the scope file: the gate of `scope_check` and the
+/// reads as `seawall-read`, and the `cancel` through the executor.
+struct LiveRecovery<'a> {
     scope: Result<scope::Scope, String>,
     ssh: &'a Ssh,
+    executor: &'a Path,
+    /// What is left of the time to wait for the executor's socket.
+    executor_wait: Duration,
+    start: Instant,
 }
 
-impl recover::ReadPending for LivePending<'_> {
-    fn pending(&mut self, name: &str) -> Result<Vec<String>, &'static str> {
+impl LiveRecovery<'_> {
+    fn target(&self, name: &str) -> Result<&scope::Target, &'static str> {
         let scope = self.scope.as_ref().map_err(|_| "scope_file_invalid")?;
-        let target = scope.get(name).ok_or("not_in_scope")?;
-        if let Gate::Stopped { reason, .. } = gate(target, self.ssh, GateUse::Read) {
-            return Err(reason);
-        }
+        scope.get(name).ok_or("not_in_scope")
+    }
+
+    /// Reads a fact on a target that passed the gate.
+    fn read(
+        &self,
+        name: &str,
+        fact: &str,
+        argument: Option<&str>,
+        limit: Duration,
+    ) -> Result<String, &'static str> {
+        let target = self.target(name)?;
         // A gate that passed read the target, so the key and the runtime are there.
         let Ok((key, runtime)) = self.ssh else {
             return Err("read_key_invalid");
         };
-        match runtime.block_on(read::inspect(target, Arc::clone(key), "pending", None)) {
-            Ok(value) => Ok(recover::parse_pending(&value)),
-            Err(e) => {
-                eprintln!(
-                    "seawall-gatewayd: reading pending on {name}: {}",
-                    e.detail()
-                );
-                Err(e.reason())
+        let call = read::inspect(target, Arc::clone(key), fact, argument, limit);
+        runtime.block_on(call).map_err(|e| {
+            eprintln!(
+                "seawall-gatewayd: recovery: reading {fact} on {name}: {}",
+                e.detail()
+            );
+            e.reason()
+        })
+    }
+}
+
+impl recover::Live for LiveRecovery<'_> {
+    fn gate(&mut self, name: &str, limit: Duration) -> Result<(), &'static str> {
+        match gate(self.target(name)?, self.ssh, GateUse::Read, limit) {
+            Gate::Passed { .. } => Ok(()),
+            Gate::Stopped { reason, .. } => {
+                eprintln!("seawall-gatewayd: recovery: the gate of {name}: {reason}");
+                Err(reason)
             }
         }
+    }
+
+    fn cancel(&mut self, request: &Value, limit: Duration) -> fix_flow::Reply {
+        let reply = fix_flow::call(self.executor, request, limit, &mut self.executor_wait);
+        if fix_flow::effect(&reply) != fix_flow::Effect::Done {
+            let outputs = reply.outputs();
+            eprintln!(
+                "seawall-gatewayd: recovery: the cancel of plan {} on {}: {}: {}",
+                request["plan_id"], request["target"], outputs["error"], outputs["detail"]
+            );
+        }
+        reply
+    }
+
+    fn nonce(
+        &mut self,
+        name: &str,
+        nonce: &str,
+        limit: Duration,
+    ) -> Result<&'static str, &'static str> {
+        let value = self.read(name, "nonce", Some(nonce), limit)?;
+        recover::parse_nonce(&value).ok_or("helper_failed")
+    }
+
+    fn pending(&mut self, name: &str, limit: Duration) -> Result<Vec<String>, &'static str> {
+        let value = self.read(name, "pending", None, limit)?;
+        Ok(recover::parse_pending(&value))
+    }
+
+    fn now(&mut self) -> u64 {
+        unix_secs()
+    }
+
+    fn elapsed(&mut self) -> Duration {
+        self.start.elapsed()
     }
 }
 
@@ -3718,11 +3788,14 @@ fn recover(config: &Config, scan: recover::Scan, writer: &mut Writer, plans: &fi
         return;
     }
     let resolution = with_ssh(&config.read_key, |ssh| {
-        let mut read = LivePending {
+        let mut live = LiveRecovery {
             scope: scope::load(&config.scope),
             ssh,
+            executor: &config.executor_socket,
+            executor_wait: EXECUTOR_START_WAIT,
+            start: Instant::now(),
         };
-        recover::resolve(&scan.open, &mut read)
+        recover::resolve(&scan.open, &mut live, RECOVERY_LIMITS)
     });
     for line in resolution.lines {
         write(Event {
@@ -3749,6 +3822,18 @@ fn recover(config: &Config, scan: recover::Scan, writer: &mut Writer, plans: &fi
         plans.restore(plan, state);
     }
 }
+
+/// The limits of the recovery. The start of the gateway waits for it, so a target or an executor
+/// that does not answer holds the start for the time of one target at most, and never the next
+/// target.
+const RECOVERY_LIMITS: recover::Limits = recover::Limits {
+    target: Duration::from_secs(150),
+    read: read::CALL_TIMEOUT,
+    cancel: Duration::from_secs(60),
+};
+/// How long one start of the gateway waits for the socket of the executor, all targets together.
+/// At boot the executor can start listening after the gateway starts.
+const EXECUTOR_START_WAIT: Duration = Duration::from_secs(10);
 
 /// Checks that the library has checks in the profile `strict`, which holds every check. Without
 /// one, a run and a `retest` would check nothing, and an empty `retest` reads as clean.

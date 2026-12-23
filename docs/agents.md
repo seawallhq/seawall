@@ -1698,7 +1698,7 @@ The gateway maps each executor response to an outcome state:
 That run can apply the step, for example a copy of the same signed block that a compromised executor sent.
 The plan ends `unknown`, never `failed`, so the target stays busy.
 When the copy's step failed and was restored, `fix_reverse` changes nothing and leaves the plan `unknown`.
-The next start of the gateway settles it.
+A later start of the gateway settles it ("Recovery at start").
 A copy that ended before the apply and left no saved state gives `plan_replayed` and `failed` instead.
 The target is then as before.
 
@@ -1714,7 +1714,7 @@ The plan ends in one of five states:
 | `reversed` | The step was reversed. | Free |
 | `failed` | The apply failed. The step is not applied. | Free |
 | `reverse_failed` | A reverse failed, and no guard timer can reverse the step. The step is still applied. Its `outcome` line has action `reverse` and state `failed`. `fix_reverse` can try again. | Busy |
-| `unknown` | The result is not known. | Busy until `fix_reverse`, or until the next start settles it |
+| `unknown` | The result is not known. | Busy until `fix_reverse`, or until a later start settles it |
 
 The response is `{"ok":true,"plan_id":"<id>","target":"<name>","state":"<plan state>","health":[],"fingerprint":"<fp>"}`.
 `health` lists only the checks that ran.
@@ -1749,7 +1749,8 @@ The response is the one of `fix_approve` without `health`.
 A plan in state `unknown` can have no saved state on the target, for example when the apply never ran.
 The helper's `reverse` then changes nothing, and the executor answers `mode_failed`.
 So a reverse of a plan in state `unknown` that changes nothing leaves the plan `unknown`, with outcome state `unknown`.
-The next start reads `pending` on the target and settles it.
+Only a start of the gateway can then settle the plan, and nothing starts it by itself.
+"Recovery at start" says when a start settles it, and what to repair when it does not.
 
 ### The stop operation
 
@@ -1772,6 +1773,8 @@ While the gateway is stopped:
     After `resume`, an approver can reverse the plan with `fix_reverse`.
 *   A failed health check still runs its reverse, because the reverse restores a state in which the tool was connected.
     `fix_reverse`, `scope_check`, `check` and `retest` still run.
+*   A start of the gateway still sends the executor the `cancel` of each open plan ("Recovery at start").
+    It only stops a signed plan from running later.
 *   A run of `check` and a re-test that are going each stop before their next target.
     The target in progress ends first, within its deadline.
     The run writes its `run` line `stopped`.
@@ -2186,24 +2189,57 @@ Then it looks for each plan whose last fix line leaves the action open:
     The gateway resolves it as a reverse.
 *   An `outcome` line, action `reverse`, state `failed`: the plan ended `reverse_failed`.
 
-For each target of those plans, one target after the other, the gateway runs the gate of `scope_check`.
-Then it reads the helper's fact `pending`: the plan ids with a saved state or an armed timer on the target.
+An `apply` that the last gateway sent can still be on its way to the target.
+So the gateway settles a plan only when its signed block can never run again.
+It takes these steps for each target of those plans, one target after the other:
+
+1.  It runs the gate of `scope_check`.
+2.  It sends the executor a `cancel` for each plan, which uses up the signed block on the target.
+    It sends none when the block's `not-after` passed more than 5 minutes ago.
+3.  It reads the helper's fact `nonce` for each plan, which says whether the block is used.
+    The answer to the `cancel` alone settles nothing.
+4.  It reads the helper's fact `pending`: the plan ids with a saved state or an armed timer on the target.
+
 Then it writes one `outcome` line for each open action, with `corr` the plan id:
 
 | What the gateway finds | Outcome state |
 | --- | --- |
-| The scope file or the read key is invalid, the target is not in scope, the gate fails, or the read of `pending` fails | `unknown`, with the reason |
+| The scope file or the read key is invalid, the target is not in scope, or the gate or a read fails | `unknown`, with the reason |
+| `nonce` is `held`: the block is used, and a run of the helper still works on the target | `unknown`, with the reason `write_lock_held` |
+| `nonce` is `unused`, and the `not-after` passed less than 5 minutes ago or not yet | `unknown`, with the reason `block_not_used` |
 | `pending` lists the plan id: the step is applied, or the timer can still reverse it | `unknown` |
-| `pending` does not list the plan id | `failed` for an apply, `reversed` for a reverse |
+| `pending` does not list the plan id, and `nonce` is `used`, or `unused` more than 5 minutes after the `not-after` | `failed` for an apply, `reversed` for a reverse |
 
-The line has `inputs` `{"op":"recover"}`, because no caller asked for it, and `outputs` `{"plan_id":"<id>","recovered":true,"pending":[<ids>] or null,"reason":<reason or null>}`.
+The steps for one target take at most 150 seconds.
+After that, its open plans stay `unknown` with the reason `recovery_timeout`, and the next target starts.
+The gateway answers on its socket only after the last target.
+
+The line has `inputs` `{"op":"recover"}`, because no caller asked for it, and `outputs` `{"plan_id":"<id>","recovered":true,"nonce":<value or null>,"cancel":<executor response or null>,"pending":[<ids>] or null,"reason":<reason or null>}`.
 
 A plan that ends `unknown` goes back into the plan table in plan state `unknown`, so its target stays busy.
-An approver can reverse it with `fix_reverse`.
-A plan that ended `reverse_failed` gets no new line when `pending` lists it or its read fails.
+When the target holds a saved state of the plan, an approver can reverse it with `fix_reverse`.
+A plan that ended `reverse_failed` gets no new line when the gateway cannot settle it.
 It goes back into the plan table in plan state `reverse_failed`.
-When `pending` does not list it, the gateway writes an `outcome` line, action `reverse`, state `reversed`, and the target is free.
+When the gateway can settle it, it writes an `outcome` line, action `reverse`, state `reversed`, and the target is free.
 So a person who removed the saved state by hand frees the target with a restart.
+
+Without a saved state, `fix_reverse` changes nothing and leaves the plan `unknown`.
+Only another start of the gateway can then settle it.
+Tell the person what to do first, by the `reason` of the `outcome` line:
+
+| Reason | What to repair or wait for |
+| --- | --- |
+| `block_not_used` | `outputs.cancel` says why the block is not used. Start the executor, or repair the write access, the approvers file or the helper on the target. If that is not possible, wait until 5 minutes after the block's `not-after` time. |
+| `write_lock_held` | A run of the helper works on the target. Wait until it ends. If it does not end, a person looks at that process on the target. |
+| `recovery_timeout` | The target or the executor answers too slowly. Repair the connection or the executor. |
+| `helper_too_old` | Install the current helper on the target. |
+| Any other reason | Do what "The scope_check operation" says for that reason. |
+
+Then the person restarts the gateway:
+
+```sh
+sudo systemctl restart seawall-gatewayd.service
+```
 
 A `domain_daily` run with no `outcome` line gets one with state `unknown`, before the gateway connects to any target.
 The gateway does not start that run again, and a new `domain_daily` can start at once.

@@ -608,6 +608,13 @@ fn a_line_over_64_kib_closes_the_connection() {
 const BLOCK: &str = "seawall-plan 1\ntarget web-1\n";
 const SIGNATURE: &str = "-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----\n";
 
+/// The `cancel` request with the fields of an `apply` request.
+fn cancel_of(apply: &str) -> String {
+    let mut request: Value = serde_json::from_str(apply).unwrap();
+    request["op"] = "cancel".into();
+    request.to_string()
+}
+
 /// An `apply` request on `web-1` with the block and the signature.
 fn apply_request(plan: &str, step: &str, params: &[&str], guard_delay: Option<u64>) -> String {
     serde_json::json!({
@@ -654,6 +661,14 @@ fn apply_confirm_and_reverse_run_the_gate_then_the_mode() {
             apply_request("p6", fw, &["5432", "10.0.0.0/8,fd00::/8"], Some(3600)),
             "apply firewall_restrict_port 5432 10.0.0.0/8,fd00::/8 p6 3600",
         ),
+        (
+            cancel_of(&apply_request("p1", ssh, &[], Some(300))),
+            "apply cancel ssh_disable_password_login p1 300",
+        ),
+        (
+            cancel_of(&apply_request("p3", "account_lock", &["guest"], None)),
+            "apply cancel account_lock guest p3",
+        ),
         (CONFIRM.to_string(), "confirm p1"),
         (
             r#"{"op":"reverse","target":"web-1","plan_id":"p1"}"#.to_string(),
@@ -669,14 +684,17 @@ fn apply_confirm_and_reverse_run_the_gate_then_the_mode() {
         assert_eq!(response["ok"], true, "{response}");
         assert_eq!(response["error"], Value::Null, "{response}");
         assert_eq!(response["detail"], Value::Null, "{response}");
-        let op = command.split(' ').next().unwrap();
+        let op = match command.strip_prefix("apply ") {
+            Some(words) if words.starts_with("cancel ") => "cancel",
+            _ => command.split(' ').next().unwrap(),
+        };
         assert_eq!(response["op"], op);
         assert_eq!(response["target"], "web-1");
         assert_eq!(response["host_key"], pin.as_str());
         assert_eq!(response["helper_checksum"], helper_checksum().as_str());
-        // The gate gets no input. `apply` gets the exact bytes of the block and the signature,
-        // and `confirm` and `reverse` get none.
-        let input: Vec<u8> = if op == "apply" {
+        // The gate gets no input. `apply` and `cancel` get the exact bytes of the block and
+        // the signature, and `confirm` and `reverse` get none.
+        let input: Vec<u8> = if matches!(op, "apply" | "cancel") {
             [BLOCK, SIGNATURE].concat().into_bytes()
         } else {
             Vec::new()
@@ -709,26 +727,29 @@ fn a_connection_reset_before_the_host_key_is_tried_again_and_each_command_runs_o
 }
 
 #[test]
-fn an_apply_connects_once() {
+fn an_apply_and_a_cancel_connect_once() {
     let (server, executor) = setup(HashMap::new());
     let mut client = executor.connect();
-    let request = apply_request("p1", "ssh_disable_password_login", &[], Some(300));
-    server.reset_next(2);
-    let response = client.send(&request);
-    refused(&response, "unreachable");
-    let detail = response["detail"].as_str().unwrap();
-    assert!(detail.starts_with("connecting: "), "{detail}");
-    assert!(!detail.contains("attempts"), "{detail}");
-    // The server resets one connection, so one more reset is left.
-    assert_eq!(server.resets.load(Ordering::SeqCst), 1);
-    assert!(server.take_commands().is_empty());
-    // Nothing was sent, so the same request can still run.
-    server.reset_next(0);
-    assert_eq!(client.send(&request)["ok"], true);
-    assert_eq!(
-        server.take_commands(),
-        [GATE, "apply ssh_disable_password_login p1 300"]
-    );
+    let apply = apply_request("p1", "ssh_disable_password_login", &[], Some(300));
+    let cancel = cancel_of(&apply);
+    for (request, command) in [
+        (apply, "apply ssh_disable_password_login p1 300"),
+        (cancel, "apply cancel ssh_disable_password_login p1 300"),
+    ] {
+        server.reset_next(2);
+        let response = client.send(&request);
+        refused(&response, "unreachable");
+        let detail = response["detail"].as_str().unwrap();
+        assert!(detail.starts_with("connecting: "), "{detail}");
+        assert!(!detail.contains("attempts"), "{detail}");
+        // The server resets one connection, so one more reset is left.
+        assert_eq!(server.resets.load(Ordering::SeqCst), 1);
+        assert!(server.take_commands().is_empty());
+        // Nothing was sent, so the same request can still run.
+        server.reset_next(0);
+        assert_eq!(client.send(&request)["ok"], true);
+        assert_eq!(server.take_commands(), [GATE, command]);
+    }
 }
 
 #[test]
@@ -750,10 +771,10 @@ fn a_mode_failure_after_resets_counts_the_attempts_to_connect() {
 }
 
 #[test]
-fn an_apply_without_a_signature_connects_nowhere() {
+fn an_apply_or_a_cancel_without_a_signature_connects_nowhere() {
     let (server, executor) = setup(HashMap::new());
     let mut client = executor.connect();
-    let base = r#""op":"apply","target":"web-1","plan_id":"p1","step":"ssh_disable_password_login","params":[],"guard_delay":null"#;
+    let base = r#""target":"web-1","plan_id":"p1","step":"ssh_disable_password_login","params":[],"guard_delay":null"#;
     let too_long = "b".repeat(8192);
     for fields in [
         String::new(),
@@ -764,10 +785,12 @@ fn an_apply_without_a_signature_connects_nowhere() {
             serde_json::json!(SIGNATURE)
         ),
     ] {
-        refused(
-            &client.send(&format!("{{{base}{fields}}}")),
-            "malformed_request",
-        );
+        for op in ["apply", "cancel"] {
+            refused(
+                &client.send(&format!(r#"{{"op":"{op}",{base}{fields}}}"#)),
+                "malformed_request",
+            );
+        }
     }
     assert!(server.take_commands().is_empty());
 }
@@ -821,11 +844,40 @@ fn a_helper_checksum_mismatch_runs_no_mode() {
         Some(&server.scope(&server.host_key)),
         Some(&key),
     );
-    let response = executor.connect().send(CONFIRM);
-    refused(&response, "helper_checksum_mismatch");
-    assert_eq!(response["helper_checksum"], wrong.as_str());
-    assert!(response["host_key"].is_string(), "{response}");
-    assert_eq!(server.take_commands(), [GATE]);
+    let apply = apply_request("p1", "ssh_disable_password_login", &[], None);
+    for request in [CONFIRM, &cancel_of(&apply)] {
+        let response = executor.connect().send(request);
+        refused(&response, "helper_checksum_mismatch");
+        assert_eq!(response["helper_checksum"], wrong.as_str());
+        assert!(response["host_key"].is_string(), "{response}");
+        assert_eq!(server.take_commands(), [GATE]);
+    }
+}
+
+#[test]
+fn a_cancel_exit_1_and_64_map_to_their_reasons() {
+    let command = "apply cancel ssh_disable_password_login p1".to_string();
+    let request = cancel_of(&apply_request(
+        "p1",
+        "ssh_disable_password_login",
+        &[],
+        None,
+    ));
+    for (exit, detail, reason) in [
+        (1, "seawall-helper: cannot sync x", "mode_failed"),
+        (
+            64,
+            "seawall-helper: refused: plan_replayed",
+            "helper_refused",
+        ),
+    ] {
+        let reply = Reply::exit(exit, &format!("{detail}\n"));
+        let (server, executor) = setup(HashMap::from([(command.clone(), reply)]));
+        let response = executor.connect().send(&request);
+        refused(&response, reason);
+        assert_eq!(response["detail"], detail, "{response}");
+        assert_eq!(server.take_commands(), [GATE, &command]);
+    }
 }
 
 #[test]

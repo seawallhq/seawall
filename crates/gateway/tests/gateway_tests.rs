@@ -4,7 +4,6 @@
 //! read of `gateway::read` directly. The fix cases answer the gateway from a
 //! fake executor on a Unix socket in the same folder, never the real executor.
 
-#[cfg(target_os = "linux")]
 #[path = "support/backlog.rs"]
 mod backlog;
 #[path = "support/feed.rs"]
@@ -3190,7 +3189,12 @@ struct FakeExecutor {
 
 impl FakeExecutor {
     fn start(gw: &Gateway, answer: Answer) -> FakeExecutor {
-        let listener = UnixListener::bind(gw.dir.path("x.sock")).unwrap();
+        FakeExecutor::start_in(&gw.dir, answer)
+    }
+
+    /// The same for a folder whose gateway did not start yet.
+    fn start_in(dir: &TempDir, answer: Answer) -> FakeExecutor {
+        let listener = UnixListener::bind(dir.path("x.sock")).unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
         let kept = Arc::clone(&requests);
         thread::spawn(move || {
@@ -4424,12 +4428,17 @@ fn plan_json(id: &str) -> Value {
 /// Writes the `approval` and the apply `intent` of the plan `id` on `web-1` into the record
 /// of the folder, with no outcome, as a gateway that stopped during the apply leaves them.
 fn interrupted_record(dir: &TempDir, id: &str) {
+    interrupted_record_of(dir, id, plan_json(id), plan_json(id));
+}
+
+/// The same with these `outputs` of the approval and of the intent.
+fn interrupted_record_of(dir: &TempDir, id: &str, approval: Value, intent: Value) {
     let record = dir.path("record");
     fs::create_dir_all(&record).unwrap();
     let mut writer = evidence::Writer::open(&record, 16 * 1024 * 1024).unwrap();
-    for (kind, action) in [
-        (evidence::Kind::Approval, "fix_approve"),
-        (evidence::Kind::Intent, "apply"),
+    for (kind, action, outputs) in [
+        (evidence::Kind::Approval, "fix_approve", approval),
+        (evidence::Kind::Intent, "apply", intent),
     ] {
         let event = evidence::Event {
             version: evidence::VERSION,
@@ -4441,7 +4450,7 @@ fn interrupted_record(dir: &TempDir, id: &str) {
             target: Some("web-1".into()),
             action: Some(action.into()),
             inputs: json!({}),
-            outputs: plan_json(id),
+            outputs,
             state: None,
         };
         writer.append(&event).unwrap();
@@ -4494,8 +4503,17 @@ fn an_unfinished_action_is_found_at_start() {
         };
         assert_eq!(
             outcome["outputs"],
-            json!({ "plan_id": id, "recovered": true, "pending": listed, "reason": reason })
+            json!({
+                "plan_id": id,
+                "recovered": true,
+                "nonce": null,
+                "cancel": null,
+                "pending": listed,
+                "reason": reason,
+            })
         );
+        // The plan has no block, so nothing goes to the executor and no nonce is read. Its expiry
+        // passed.
         if pending.is_some() {
             assert_eq!(
                 server.commands(),
@@ -4514,6 +4532,236 @@ fn an_unfinished_action_is_found_at_start() {
         }
         evidence::verify_chain(&gw.record).unwrap();
     }
+}
+
+/// The nonce of the block of `signed_record`.
+const NONCE: &str = "00112233445566778899aabbccddeeff";
+
+/// The record of `interrupted_record` with a signed block that expires in a day. It returns the
+/// request that recovery sends to the executor for it.
+fn signed_record(dir: &TempDir, id: &str) -> Value {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let block = PlanBlock {
+        target: "web-1".into(),
+        host_key: format!("SHA256:{}", "A".repeat(43)),
+        plan_id: id.into(),
+        step: StepType::SshDisablePasswordLogin,
+        args: Vec::new(),
+        guard: Some(30),
+        not_after: now.as_secs() + 24 * 3600,
+        nonce: NONCE.into(),
+    };
+    let block = String::from_utf8(block.to_bytes().unwrap()).unwrap();
+    let mut intent = plan_json(id);
+    intent["block"] = json!(block);
+    let mut approval = intent.clone();
+    approval["signature"] = json!("the signature");
+    interrupted_record_of(dir, id, approval, intent);
+    json!({
+        "op": "cancel",
+        "target": "web-1",
+        "plan_id": id,
+        "step": "ssh_disable_password_login",
+        "params": [],
+        "guard_delay": 30,
+        "block": block,
+        "signature": "the signature",
+    })
+}
+
+/// The commands on the target when every step of the recovery runs.
+fn recovery_commands() -> [String; 3] {
+    [
+        "inspect helper_checksum".into(),
+        format!("inspect nonce {NONCE}"),
+        "inspect pending".into(),
+    ]
+}
+
+/// A target with these answers of `nonce` and `pending`, and the folder of a gateway that has it in
+/// scope as `web-1`.
+fn recovery_target(nonce: Reply, pending: &str) -> (SshServer, TempDir) {
+    let key = random_key();
+    let server = check_server(
+        &key,
+        Reply::value("enabled"),
+        "absent",
+        "not-listening",
+        "1.1.3-0+deb13u1",
+    );
+    server.set_reply(&format!("inspect nonce {NONCE}"), nonce);
+    server.set_reply("inspect pending", Reply::value(pending));
+    let dir = prepare(Some(&server.target("web-1", &server.host_key)), Some(&key));
+    (server, dir)
+}
+
+#[test]
+fn an_action_with_a_signed_block_settles_by_its_nonce_and_pending() {
+    let id = "p00112233aabbccdd";
+    let refusal = json!({ "ok": false, "error": "helper_refused", "detail": "plan_replayed" });
+    let old_helper = Reply {
+        exit: 64,
+        stdout: String::new(),
+        stderr: "seawall-helper: unknown fact\n".into(),
+    };
+    let ok = ok_answer(&json!({ "op": "cancel", "target": "web-1", "plan_id": id }));
+    // The nonce, `pending` when it is read, the answer to the cancel, the state and the reason.
+    let cases = [
+        (Reply::value("used"), Some("none"), &ok, "failed", None),
+        (Reply::value("used"), Some("none"), &refusal, "failed", None),
+        (Reply::value("used"), Some(id), &ok, "unknown", None),
+        // The answer `ok` does not stand in for the nonce: the apply can still be on its way.
+        (
+            Reply::value("unused"),
+            None,
+            &ok,
+            "unknown",
+            Some("block_not_used"),
+        ),
+        (
+            Reply::value("held"),
+            None,
+            &ok,
+            "unknown",
+            Some("write_lock_held"),
+        ),
+        (
+            old_helper,
+            None,
+            &refusal,
+            "unknown",
+            Some("helper_too_old"),
+        ),
+        (
+            Reply::value("maybe"),
+            None,
+            &ok,
+            "unknown",
+            Some("helper_failed"),
+        ),
+    ];
+    for (nonce, pending, answer, state, reason) in cases {
+        let word = nonce.stdout.trim_end().to_string();
+        let case = format!("{word} {pending:?}");
+        let (server, dir) = recovery_target(nonce, pending.unwrap_or("none"));
+        let request = signed_record(&dir, id);
+        let given = answer.clone();
+        let executor = FakeExecutor::start_in(&dir, Box::new(move |_| given.clone()));
+        let gw = Gateway::start_in(dir, NO_GROUP, &primary_group());
+
+        let lines = gw.records();
+        assert_eq!(lines.len(), 3, "{case}");
+        assert_eq!(lines[2]["state"], state, "{case}");
+        let known = matches!(word.as_str(), "unused" | "held" | "used");
+        let listed = match pending {
+            Some("none") => json!([]),
+            Some(id) => json!([id]),
+            None => Value::Null,
+        };
+        assert_eq!(
+            lines[2]["outputs"],
+            json!({
+                "plan_id": id,
+                "recovered": true,
+                "nonce": known.then_some(word),
+                "cancel": answer,
+                "pending": listed,
+                "reason": reason,
+            }),
+            "{case}"
+        );
+        assert_eq!(executor.requests(), [request], "{case}");
+        let steps = if pending.is_some() { 3 } else { 2 };
+        assert_eq!(server.commands(), recovery_commands()[..steps], "{case}");
+
+        let mut client = gw.connect();
+        if state == "unknown" {
+            refused(&client.send(PLAN), "target_busy");
+        } else {
+            plan_id(&mut client);
+        }
+        evidence::verify_chain(&gw.record).unwrap();
+    }
+}
+
+#[test]
+fn a_later_start_settles_an_action_that_stayed_unknown() {
+    let id = "p00112233aabbccdd";
+    let (server, dir) = recovery_target(Reply::value("unused"), "none");
+    signed_record(&dir, id);
+    let executor = FakeExecutor::start_in(&dir, Box::new(ok_answer));
+    let mut gw = Gateway::start_in(dir, NO_GROUP, &primary_group());
+    server.set_reply(&format!("inspect nonce {NONCE}"), Reply::value("used"));
+    gw.restart(NO_GROUP, &primary_group());
+    let states: Vec<Value> = gw.records()[2..]
+        .iter()
+        .map(|l| l["state"].clone())
+        .collect();
+    assert_eq!(states, ["unknown", "failed"]);
+    // Each start sends one request.
+    assert_eq!(executor.ops(), ["cancel", "cancel"]);
+    plan_id(&mut gw.connect());
+}
+
+#[test]
+fn a_stopped_gateway_still_sends_the_cancel_at_start() {
+    let id = "p00112233aabbccdd";
+    let (_server, dir) = recovery_target(Reply::value("used"), "none");
+    let mut gw = Gateway::start_in(dir, &primary_group(), NO_GROUP);
+    controlled(&gw.connect().send(STOP), true);
+    let request = signed_record(&gw.dir, id);
+    let executor = FakeExecutor::ok(&gw);
+    gw.restart(&primary_group(), NO_GROUP);
+    assert_eq!(executor.requests(), [request]);
+    assert_eq!(gw.records()[3]["state"], "failed");
+    refused(&gw.connect().send(PLAN), "stopped");
+}
+
+/// An executor that accepts no connection, or that is not there, holds the start for its wait and
+/// no longer, and the read of the nonce follows.
+#[test]
+fn a_start_goes_on_without_an_executor() {
+    let id = "p00112233aabbccdd";
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .build()
+        .unwrap();
+    // Both starts wait at the same time.
+    let starts: Vec<_> = [true, false]
+        .into_iter()
+        .map(|full| {
+            let (server, dir) = recovery_target(Reply::value("used"), "none");
+            signed_record(&dir, id);
+            let backlog =
+                full.then(|| runtime.block_on(backlog::full_backlog(&dir.path("x.sock"))));
+            let (socket, record) = (dir.path("s.sock"), dir.path("record"));
+            let child = spawn(&socket, &record, NO_GROUP, &primary_group());
+            let gw = Gateway {
+                child,
+                socket,
+                record,
+                dir,
+            };
+            (gw, server, backlog)
+        })
+        .collect();
+    let start = Instant::now();
+    for (gw, server, _backlog) in &starts {
+        while UnixStream::connect(&gw.socket).is_err() {
+            // The wait for the executor is 10 seconds, and the start does the reads after it.
+            assert!(start.elapsed() < Duration::from_secs(40), "no start");
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(server.commands(), recovery_commands());
+        let lines = gw.records();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[2]["state"], "failed");
+        let outputs = &lines[2]["outputs"];
+        assert_eq!(outputs["nonce"], "used");
+        assert_eq!(outputs["cancel"]["ok"], false);
+        assert_eq!(outputs["cancel"]["error"], "executor_unreachable");
+    }
+    assert!(start.elapsed() >= Duration::from_secs(9));
 }
 
 // --- retest ------------------------------------------------------------------------------------
@@ -6337,6 +6585,7 @@ fn single_reads(
                 Arc::new(key.clone()),
                 r.fact.name(),
                 argument,
+                read::CALL_TIMEOUT,
             ))
         })
         .collect()

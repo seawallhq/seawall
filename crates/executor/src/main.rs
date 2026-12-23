@@ -1,8 +1,9 @@
 //! `seawall-executord`: the executor service of Seawall.
 //!
-//! It holds the write key and does one thing: it runs `seawall-helper apply`, `confirm` or `reverse`
-//! over SSH as `seawall-write` on the target that a request names. It listens on a Unix socket that
-//! only the gateway's user may use, and answers one JSON object per line.
+//! It holds the write key and does one thing: it runs `seawall-helper apply`, `apply cancel`,
+//! `confirm` or `reverse` over SSH as `seawall-write` on the target that a request names. It
+//! listens on a Unix socket that only the gateway's user may use, and answers one JSON object per
+//! line.
 //!
 //! A request names the target by its name in the scope file, which the executor reads at each
 //! request, so the host, the port and the pinned host key come from the operator's file and not
@@ -15,13 +16,15 @@
 //! The target can refuse, reset or close the connection before it shows its host key, as sshd does
 //! while it reloads. For `confirm` and `reverse`, the executor then connects again, until the gate's
 //! time limit ends. For `apply` it connects once, so a change that the operator stopped does not
-//! reach the target on a later attempt. It sends no command before the connection is open, and it
-//! sends each command once.
+//! reach the target on a later attempt. For `cancel` it connects once too, because the gateway
+//! gives that request a short limit of its own. It sends no command before the connection is open,
+//! and it sends each command once.
 //!
 //! An `apply` request carries the plan block and the approver's armored signature over it. The
 //! executor writes both to the helper's standard input, which checks them before any change
-//! ("Approver-signed plans" of docs/designs/check_library.md). `confirm` and `reverse` send no
-//! input.
+//! ("Approver-signed plans" of docs/designs/check_library.md). A `cancel` request carries the same
+//! fields and runs `seawall-helper apply cancel`, which uses up the block and changes nothing else.
+//! `confirm` and `reverse` send no input.
 
 use std::fs;
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
@@ -63,12 +66,12 @@ const MODE_TIMEOUT: Duration = Duration::from_secs(90);
 /// How long the SSH session of a mode may stay silent. It covers the whole mode command, because
 /// the helper prints nothing while it waits for its lock.
 const SESSION_INACTIVITY: Duration = MODE_TIMEOUT;
-/// The most bytes of the standard input of `apply`, the block and the signature together: the
-/// helper reads no more.
+/// The most bytes of the standard input of `apply` and `cancel`, the block and the signature
+/// together: the helper reads no more.
 const MAX_INPUT: usize = 8192;
 
 /// The executor operations of the design.
-const OPERATIONS: [&str; 3] = ["apply", "confirm", "reverse"];
+const OPERATIONS: [&str; 4] = ["apply", "cancel", "confirm", "reverse"];
 
 const USAGE: &str = "usage: seawall-executord --socket <path> --write-key <file> --scope <file> \
                      --gateway-user <name>";
@@ -194,19 +197,27 @@ struct Request {
     op: &'static str,
     target: String,
     plan_id: String,
-    /// For `apply`: the step type and its words.
+    /// For `apply` and `cancel`: the step type and its words.
     step: Option<(StepType, Vec<String>)>,
-    /// For `apply`: the guard delay in seconds.
+    /// For `apply` and `cancel`: the guard delay in seconds.
     guard_delay: Option<u64>,
-    /// For `apply`: the standard input of the helper, the block's bytes and then the armored
-    /// signature, which ends in one line feed.
+    /// For `apply` and `cancel`: the standard input of the helper, the block's bytes and then the
+    /// armored signature, which ends in one line feed.
     input: Option<Vec<u8>>,
 }
 
 impl Request {
+    /// Whether the request carries a signed plan block with the words of its step.
+    fn carries_block(&self) -> bool {
+        matches!(self.op, "apply" | "cancel")
+    }
+
     /// The helper's words for this request.
     fn command(&self) -> String {
-        let mut words = vec![self.op.to_string()];
+        let mut words = match self.op {
+            "cancel" => vec!["apply".to_string(), "cancel".to_string()],
+            op => vec![op.to_string()],
+        };
         if let Some((step, params)) = &self.step {
             words.push(step.name().to_string());
             words.extend(params.iter().cloned());
@@ -229,9 +240,9 @@ fn string<'a>(object: &'a Map<String, Value>, name: &str) -> Result<&'a str, &'s
 
 /// Checks one request line. The reasons come in this order: `line_too_long`,
 /// `malformed_request` (not a JSON object, or `op` not a string), `unknown_operation`, then
-/// `malformed_request` for a missing field or a field of the wrong form. An `apply` needs
-/// `block` and `signature`, strings that are not empty and hold at most [`MAX_INPUT`] bytes
-/// together, with the line feed that ends the signature.
+/// `malformed_request` for a missing field or a field of the wrong form. An `apply` and
+/// a `cancel` need `block` and `signature`, strings that are not empty and hold at most
+/// [`MAX_INPUT`] bytes together, with the line feed that ends the signature.
 fn parse_request(line: &Line) -> Result<Request, &'static str> {
     let Line::Complete(bytes) = line else {
         return Err("line_too_long");
@@ -259,7 +270,7 @@ fn parse_request(line: &Line) -> Result<Request, &'static str> {
         guard_delay: None,
         input: None,
     };
-    if op != "apply" {
+    if !request.carries_block() {
         return Ok(request);
     }
     let step = string(object, "step")?;
@@ -289,8 +300,9 @@ fn parse_request(line: &Line) -> Result<Request, &'static str> {
     Ok(request)
 }
 
-/// The helper's standard input of an `apply`: the block's bytes, then the armored signature with
-/// one line feed at its end. The helper checks both, so here only their presence and their size.
+/// The helper's standard input of an `apply` or a `cancel`: the block's bytes, then the armored
+/// signature with one line feed at its end. The helper checks both, so here only their presence and
+/// their size.
 fn apply_input(object: &Map<String, Value>) -> Result<Vec<u8>, &'static str> {
     let block = string(object, "block")?;
     let signature = string(object, "signature")?;
@@ -372,7 +384,8 @@ fn mode_outcome(result: Result<Output, RunError>) -> Result<(), (&'static str, S
         Some(0) => Ok(()),
         Some(1) => Err(("mode_failed", first_line(&output.stderr))),
         Some(2) => Err(("mode_failed_changed", first_line(&output.stderr))),
-        // Only `apply` exits 3: another run of the helper holds the plan id or its nonce.
+        // Only an `apply` of a step exits 3: another run of the helper holds the plan id or its
+        // nonce.
         Some(3) => Err(("plan_in_use", first_line(&output.stderr))),
         Some(64) => Err(("helper_refused", first_line(&output.stderr))),
         Some(n) => Err(("no_result", format!("the helper exited {n}"))),
@@ -418,8 +431,9 @@ async fn execute(
 
 /// The gate and the mode command of `execute`. Only the connect is tried again, so each command is
 /// sent at most once. The connect of an `apply` is not tried again: the gateway reads its stop flag
-/// before it sends the request, and the executor does not know the flag. `confirm` and `reverse` end
-/// a change that is already on the target.
+/// before it sends the request, and the executor does not know the flag. Nor is that of a `cancel`,
+/// for which the gateway waits only a short time. `confirm` and `reverse` end a change that is
+/// already on the target.
 async fn gate_and_mode(
     target: &Target,
     key: Arc<PrivateKey>,
@@ -428,7 +442,7 @@ async fn gate_and_mode(
     attempts: &mut Attempts,
 ) -> Result<String, Failure> {
     let gate = async {
-        let mut connection = if request.op == "apply" {
+        let mut connection = if request.carries_block() {
             read::connect(target, WRITE_USER, key, SESSION_INACTIVITY).await?
         } else {
             read::connect_again(target, WRITE_USER, key, SESSION_INACTIVITY, attempts).await?
@@ -882,6 +896,14 @@ mod tests {
         ];
         for (step, params, delay, command) in cases {
             assert_eq!(apply(step, params, delay).unwrap().command(), command);
+            // A `cancel` has the fields of its `apply` and is another command.
+            let request = format!(
+                r#"{{"op":"cancel","target":"a","plan_id":"p1","step":"{step}","params":{params},"guard_delay":{delay},"block":"b","signature":"s"}}"#
+            );
+            let cancel = parse(&request).unwrap();
+            let words = command.strip_prefix("apply ").unwrap();
+            assert_eq!(cancel.command(), format!("apply cancel {words}"));
+            assert_eq!(cancel.input.as_deref(), Some(&b"bs\n"[..]));
         }
     }
 

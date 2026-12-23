@@ -7,9 +7,21 @@
 //! plan is unsettled when its last fix line is an `intent`, an `outcome` with state `unknown`,
 //! or an `outcome` apply `failed` after an `ok` apply (a failed health check whose reverse did
 //! not reach the record). A plan whose last fix line is an `outcome` reverse `failed` is checked
-//! too. `resolve` reads the helper's fact `pending` once for each target of those plans,
-//! through the `ReadPending` trait, so the unit tests fake it, and gives the `outcome` lines to
-//! write and the plans to keep in the plan table.
+//! too.
+//!
+//! An apply that the last gateway sent can still be on its way, so a target without a saved state
+//! of the plan proves nothing alone. A plan is settled only when its signed block can never run
+//! again and the target does not list the plan. `resolve` does this for each target, through the
+//! trait `Live`, so the unit tests fake it:
+//!
+//! 1. The gate, as for every read.
+//! 2. The executor's operation `cancel` for each plan, which uses up the nonce of its block.
+//! 3. The helper's fact `nonce` for each plan. It alone says whether the block is used and no run
+//!    of the helper holds the write lock: the answer to the `cancel` decides nothing. A block that
+//!    is not used counts as dead only some time after its expiry.
+//! 4. The fact `pending` once, when a plan can be settled.
+//!
+//! `resolve` gives the `outcome` lines to write and the plans to keep in the plan table.
 //!
 //! A run of domains is open when its `intent` line has no `outcome` line, whether it was going or
 //! waiting. It gets the `outcome` `unknown` and does not start again: docs/designs/
@@ -21,12 +33,25 @@
 //! "Detailed Implementation Plan", "5. `crates/gateway/`".
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use evidence::State;
+use protocol::facts::NONCE_VALUES;
+use protocol::plan_block::{PlanBlock, parse_utc};
 use serde_json::{Value, json};
 
-use crate::fix_flow::{Plan, PlanState};
+use crate::fix_flow::{Plan, PlanState, Reply, cancel_request};
 use crate::runs::{DOMAIN_DAILY, RUN};
+
+/// The seconds after its expiry from which a block that is not used counts as dead: the target
+/// refuses it by its own clock then, unless that clock is further behind the clock of the gateway.
+const EXPIRY_MARGIN: u64 = 5 * 60;
+/// The reason of a plan whose block is not used and can still run.
+const BLOCK_NOT_USED: &str = "block_not_used";
+/// The reason of a plan whose nonce is used while a run of the helper holds the write lock.
+const WRITE_LOCK_HELD: &str = "write_lock_held";
+/// The reason of a plan that was not settled in the time for its target.
+const RECOVERY_TIMEOUT: &str = "recovery_timeout";
 
 /// What a plan found at start still needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,7 +62,7 @@ pub enum Open {
     ReverseFailed,
 }
 
-/// A plan that recovery reads `pending` for.
+/// A plan that recovery tries to settle.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OpenPlan {
     pub plan_id: String,
@@ -46,6 +71,8 @@ pub struct OpenPlan {
     pub open: Open,
     /// The `outputs` of the plan's apply intent, which hold the plan.
     pub plan: Option<Value>,
+    /// The signature of the last approval line before that intent.
+    pub signature: Option<String>,
 }
 
 /// A run of domains with no `outcome` line.
@@ -80,6 +107,7 @@ struct Last {
 struct Track {
     target: Option<String>,
     plan: Option<Value>,
+    signature: Option<String>,
     last: Last,
 }
 
@@ -89,6 +117,8 @@ pub struct Scanner {
     order: Vec<String>,
     plans: HashMap<String, Track>,
     runs: Vec<OpenRun>,
+    /// The signature of the last approval line of each plan.
+    signatures: HashMap<String, Option<String>>,
     stopped: bool,
 }
 
@@ -120,6 +150,14 @@ impl Scanner {
                 }
                 _ => {}
             }
+        }
+        if kind == Some("approval") && text("action") == Some("fix_approve") {
+            if let Some(plan_id) = text("corr") {
+                let signature = line.pointer("/outputs/signature").and_then(Value::as_str);
+                self.signatures
+                    .insert(plan_id.to_string(), signature.map(str::to_owned));
+            }
+            return;
         }
         let intent = match kind {
             Some("intent") => true,
@@ -154,6 +192,7 @@ impl Scanner {
                 self.plans.entry(plan_id.to_string()).or_insert(Track {
                     target: None,
                     plan: None,
+                    signature: None,
                     last,
                 })
             }
@@ -163,6 +202,7 @@ impl Scanner {
         }
         if intent && action == "apply" {
             track.plan = Some(outputs.clone());
+            track.signature = self.signatures.get(plan_id).cloned().flatten();
         }
     }
 
@@ -190,6 +230,7 @@ impl Scanner {
                 target: track.target,
                 open: kind,
                 plan: track.plan,
+                signature: track.signature,
             });
         }
         Scan {
@@ -200,9 +241,42 @@ impl Scanner {
     }
 }
 
-/// Reads the fact `pending` on a target: the plan ids, or the reason it could not.
-pub trait ReadPending {
-    fn pending(&mut self, target: &str) -> Result<Vec<String>, &'static str>;
+/// The longest time of each part of the recovery.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// All steps for one target together.
+    pub target: Duration,
+    /// The gate, and each read of a fact.
+    pub read: Duration,
+    /// One `cancel`.
+    pub cancel: Duration,
+}
+
+/// The steps of the recovery on a target, each with the time it may take at most. A step that fails
+/// gives its reason.
+pub trait Live {
+    /// The gate of a read.
+    fn gate(&mut self, target: &str, limit: Duration) -> Result<(), &'static str>;
+    /// Sends the `cancel` request of a plan to the executor.
+    fn cancel(&mut self, request: &Value, limit: Duration) -> Reply;
+    /// Reads the fact `nonce`: one of its values.
+    fn nonce(
+        &mut self,
+        target: &str,
+        nonce: &str,
+        limit: Duration,
+    ) -> Result<&'static str, &'static str>;
+    /// Reads the fact `pending`: the plan ids.
+    fn pending(&mut self, target: &str, limit: Duration) -> Result<Vec<String>, &'static str>;
+    /// The current time in Unix seconds.
+    fn now(&mut self) -> u64;
+    /// The time since a fixed moment, from a clock that nobody can set.
+    fn elapsed(&mut self) -> Duration;
+}
+
+/// The value of the fact `nonce`, or `None` for a text that is not one.
+pub fn parse_nonce(value: &str) -> Option<&'static str> {
+    NONCE_VALUES.into_iter().find(|known| *known == value)
 }
 
 /// The plan ids of a value of `pending`: one per line, or `none`.
@@ -238,25 +312,172 @@ pub struct Resolution {
     pub unparsed: Vec<String>,
 }
 
-/// The outcome state of an unsettled `action` of `plan_id` from the read of `pending`.
-pub fn outcome_state(
-    action: &str,
-    plan_id: &str,
-    read: &Result<Vec<String>, &'static str>,
-) -> State {
-    match read {
-        // The target holds a saved state or a timer of the plan.
-        Ok(ids) if ids.iter().any(|id| id == plan_id) => State::Unknown,
-        // No saved state: the step is not applied, or the timer reversed it.
-        Ok(_) if action == "apply" => State::Failed,
-        Ok(_) => State::Reversed,
-        Err(_) => State::Unknown,
+/// The outcome state of an unsettled `action` of a plan. It is `settled` when the block can never
+/// run again and the target does not list the plan: the step is not applied, or the timer reversed
+/// it.
+fn outcome_state(action: &str, settled: bool) -> State {
+    match action {
+        _ if !settled => State::Unknown,
+        "apply" => State::Failed,
+        _ => State::Reversed,
     }
 }
 
-/// Reads `pending` once for each target of the open plans, one target after the other, and
-/// gives the lines and the plans to keep.
-pub fn resolve(open: &[OpenPlan], read: &mut dyn ReadPending) -> Resolution {
+/// The time of one target.
+struct Clock {
+    start: Duration,
+    limits: Limits,
+}
+
+impl Clock {
+    /// The time of a step: its own limit or what is left, whichever is less.
+    fn step(&self, live: &mut dyn Live, own: Duration) -> Result<Duration, &'static str> {
+        let spent = live.elapsed().saturating_sub(self.start);
+        match self.limits.target.saturating_sub(spent) {
+            Duration::ZERO => Err(RECOVERY_TIMEOUT),
+            left => Ok(own.min(left)),
+        }
+    }
+
+    /// Runs a gate or a read in the time of its step. A failure after which no time is left is
+    /// `recovery_timeout`, because the end of the time can have caused it.
+    fn read<T>(
+        &self,
+        live: &mut dyn Live,
+        read: impl FnOnce(&mut dyn Live, Duration) -> Result<T, &'static str>,
+    ) -> Result<T, &'static str> {
+        let limit = self.step(live, self.limits.read)?;
+        read(live, limit).map_err(|reason| match self.step(live, self.limits.read) {
+            Ok(_) => reason,
+            Err(timeout) => timeout,
+        })
+    }
+}
+
+/// What recovery knows of the block of an open plan.
+struct Block<'a> {
+    /// The block and its text. `None` for an intent without a block of this plan and target. The
+    /// helper refuses the apply of such a plan.
+    block: Option<(PlanBlock, &'a str)>,
+    /// The expiry of the block, or of the plan when there is no block.
+    expires: Option<u64>,
+}
+
+impl Block<'_> {
+    fn of(plan: &OpenPlan) -> Block<'_> {
+        let text = |key: &str| plan.plan.as_ref()?.get(key)?.as_str();
+        let block = text("block").and_then(|text| {
+            let block = PlanBlock::parse(text.as_bytes()).ok()?;
+            let same = block.plan_id == plan.plan_id
+                && Some(block.target.as_str()) == plan.target.as_deref();
+            same.then_some((block, text))
+        });
+        let expires = match &block {
+            Some((block, _)) => Some(block.not_after),
+            None => text("expires").and_then(|time| parse_utc(time).ok()),
+        };
+        Block { block, expires }
+    }
+
+    /// Whether the target refuses the block by its expiry.
+    fn expired(&self, now: u64) -> bool {
+        self.expires
+            .is_some_and(|expires| now > expires.saturating_add(EXPIRY_MARGIN))
+    }
+}
+
+/// What the steps for one plan gave.
+#[derive(Default)]
+struct Found {
+    /// The executor's reply to the `cancel`, when one was sent.
+    cancel: Option<Reply>,
+    /// The value of the fact `nonce`, when it was read.
+    nonce: Option<&'static str>,
+    /// Why the block can still run, or `None` when it cannot.
+    open: Option<&'static str>,
+}
+
+/// What the steps for one target gave: one `Found` for each plan, and `pending` when it was read.
+struct Steps {
+    found: Vec<Found>,
+    pending: Option<Vec<String>>,
+}
+
+/// Runs the steps for the open plans of one target.
+fn steps(target: &str, plans: &[&OpenPlan], live: &mut dyn Live, limits: Limits) -> Steps {
+    let clock = Clock {
+        start: live.elapsed(),
+        limits,
+    };
+    if let Err(reason) = clock.read(live, |live, limit| live.gate(target, limit)) {
+        return Steps::failed(plans, reason);
+    }
+    let blocks: Vec<Block> = plans.iter().map(|plan| Block::of(plan)).collect();
+    let mut found = Vec::new();
+    for (plan, block) in plans.iter().zip(&blocks) {
+        let mut one = Found::default();
+        if let (Some((parsed, text)), Some(signature)) = (&block.block, &plan.signature)
+            && !block.expired(live.now())
+            && let Ok(limit) = clock.step(live, limits.cancel)
+        {
+            one.cancel = Some(live.cancel(&cancel_request(parsed, text, signature), limit));
+        }
+        found.push(one);
+    }
+    for (one, block) in found.iter_mut().zip(&blocks) {
+        // The time comes before the read. A block that is not used then stays so.
+        let expired = block.expired(live.now());
+        let nonce = match &block.block {
+            Some((parsed, _)) => {
+                match clock.read(live, |live, limit| live.nonce(target, &parsed.nonce, limit)) {
+                    Ok(value) => Some(value),
+                    Err(reason) => {
+                        one.open = Some(reason);
+                        continue;
+                    }
+                }
+            }
+            None => None,
+        };
+        one.nonce = nonce;
+        one.open = match nonce {
+            Some("used") => None,
+            Some("held") => Some(WRITE_LOCK_HELD),
+            _ if expired => None,
+            _ => Some(BLOCK_NOT_USED),
+        };
+    }
+    let mut pending = None;
+    if found.iter().any(|one| one.open.is_none()) {
+        match clock.read(live, |live, limit| live.pending(target, limit)) {
+            Ok(ids) => pending = Some(ids),
+            Err(reason) => {
+                for one in &mut found {
+                    one.open = one.open.or(Some(reason));
+                }
+            }
+        }
+    }
+    Steps { found, pending }
+}
+
+impl Steps {
+    /// The steps ended before the first of a plan.
+    fn failed(plans: &[&OpenPlan], reason: &'static str) -> Steps {
+        let found = plans.iter().map(|_| Found {
+            open: Some(reason),
+            ..Found::default()
+        });
+        Steps {
+            found: found.collect(),
+            pending: None,
+        }
+    }
+}
+
+/// Runs the steps for each target of the open plans, one target after the other, and gives the
+/// lines and the plans to keep.
+pub fn resolve(open: &[OpenPlan], live: &mut dyn Live, limits: Limits) -> Resolution {
     let mut targets: Vec<Option<&str>> = Vec::new();
     for plan in open {
         if !targets.contains(&plan.target.as_deref()) {
@@ -265,50 +486,42 @@ pub fn resolve(open: &[OpenPlan], read: &mut dyn ReadPending) -> Resolution {
     }
     let mut resolution = Resolution::default();
     for target in targets {
-        let pending = match target {
-            Some(name) => read.pending(name),
-            None => Err("no_target"),
+        let plans: Vec<&OpenPlan> = open
+            .iter()
+            .filter(|p| p.target.as_deref() == target)
+            .collect();
+        let Steps { found, pending } = match target {
+            Some(name) => steps(name, &plans, live, limits),
+            None => Steps::failed(&plans, "no_target"),
         };
-        for plan in open.iter().filter(|p| p.target.as_deref() == target) {
-            let listed = matches!(&pending, Ok(ids) if ids.contains(&plan.plan_id));
+        for (plan, found) in plans.into_iter().zip(found) {
+            let listed = pending
+                .as_ref()
+                .is_some_and(|ids| ids.contains(&plan.plan_id));
+            let settled = found.open.is_none() && !listed;
             let outputs = json!({
                 "plan_id": plan.plan_id,
                 "recovered": true,
-                "pending": pending.as_ref().ok(),
-                "reason": pending.as_ref().err(),
+                "nonce": found.nonce,
+                "cancel": found.cancel.as_ref().map(Reply::outputs),
+                "pending": pending,
+                "reason": found.open,
             });
-            let (line, keep) = match plan.open {
-                Open::Unsettled(action) => {
-                    let state = outcome_state(action, &plan.plan_id, &pending);
-                    let line = OutcomeLine {
-                        plan_id: plan.plan_id.clone(),
-                        target: plan.target.clone(),
-                        action,
-                        state,
-                        outputs,
-                    };
-                    (
-                        Some(line),
-                        (state == State::Unknown).then_some(PlanState::Unknown),
-                    )
-                }
-                // Listed, or not read: the step can still be applied.
-                Open::ReverseFailed if listed || pending.is_err() => {
-                    (None, Some(PlanState::ReverseFailed))
-                }
-                Open::ReverseFailed => {
-                    let line = OutcomeLine {
-                        plan_id: plan.plan_id.clone(),
-                        target: plan.target.clone(),
-                        action: "reverse",
-                        state: State::Reversed,
-                        outputs,
-                    };
-                    (Some(line), None)
-                }
+            let (action, keep) = match plan.open {
+                Open::Unsettled(action) => (Some(action), PlanState::Unknown),
+                // The step can still be applied, as the last line of the plan says.
+                Open::ReverseFailed => (settled.then_some("reverse"), PlanState::ReverseFailed),
             };
-            resolution.lines.extend(line);
-            if let Some(state) = keep {
+            if let Some(action) = action {
+                resolution.lines.push(OutcomeLine {
+                    plan_id: plan.plan_id.clone(),
+                    target: plan.target.clone(),
+                    action,
+                    state: outcome_state(action, settled),
+                    outputs,
+                });
+            }
+            if !settled {
                 let restored = match (&plan.target, &plan.plan) {
                     (Some(target), Some(outputs)) => {
                         Plan::from_json(target, outputs).filter(|p| p.id == plan.plan_id)
@@ -316,7 +529,7 @@ pub fn resolve(open: &[OpenPlan], read: &mut dyn ReadPending) -> Resolution {
                     _ => None,
                 };
                 match restored {
-                    Some(restored) => resolution.restore.push((restored, state)),
+                    Some(restored) => resolution.restore.push((restored, keep)),
                     None => resolution.unparsed.push(plan.plan_id.clone()),
                 }
             }
@@ -331,8 +544,27 @@ mod tests {
 
     use std::collections::HashMap;
 
-    /// The plan of password login on `web-1`, as an intent line holds it.
-    fn plan_json(id: &str) -> Value {
+    /// The time of the recovery in these tests, and the expiry of every block.
+    const NOW: u64 = 1_800_000_000;
+    const EXPIRES: u64 = NOW + 3_600;
+
+    /// The nonce of the block of a plan: the digits of its id after zeros.
+    fn nonce_of(id: &str) -> String {
+        format!("{:0>32}", id.trim_start_matches('p'))
+    }
+
+    /// The plan of password login on `target`, as an intent line holds it.
+    fn plan_on(id: &str, target: &str) -> Value {
+        let block = PlanBlock {
+            target: target.into(),
+            host_key: format!("SHA256:{}", "A".repeat(43)),
+            plan_id: id.into(),
+            step: checks::StepType::SshDisablePasswordLogin,
+            args: Vec::new(),
+            guard: Some(30),
+            not_after: EXPIRES,
+            nonce: nonce_of(id),
+        };
         json!({
             "plan_id": id,
             "check": "ssh-password-login",
@@ -342,8 +574,20 @@ mod tests {
             "reachability_affecting": true,
             "guard_delay": 30,
             "health": [{ "health": "ssh_reconnect", "argument": null }],
-            "expires": "2026-12-18T10:00:00Z",
+            "expires": crate::rfc3339(EXPIRES),
+            "block": String::from_utf8(block.to_bytes().unwrap()).unwrap(),
         })
+    }
+
+    fn plan_json(id: &str) -> Value {
+        plan_on(id, "web-1")
+    }
+
+    /// The approval line of a plan. `signature` is null when an earlier gateway wrote none.
+    fn approval(id: &str, signature: Value) -> Value {
+        let mut outputs = plan_json(id);
+        outputs["signature"] = signature;
+        line("approval", "fix_approve", Some(id), None, outputs)
     }
 
     /// A record line with these fields. The other keys do not matter to the scan.
@@ -477,6 +721,36 @@ mod tests {
     }
 
     #[test]
+    fn the_last_approval_before_the_last_apply_intent_gives_the_signature() {
+        let signature = |lines: &[Value]| scan(lines).open[0].signature.clone();
+        let first = approval("p1", json!("first"));
+        let second = approval("p1", json!("second"));
+        let apply = intent("p1", "apply");
+        // The write of the first intent failed, so the plan was approved again.
+        let both = [first.clone(), second.clone(), apply.clone()];
+        assert_eq!(signature(&both).as_deref(), Some("second"));
+        // An approval after the intent, and the approval of another plan.
+        let after = [
+            first.clone(),
+            approval("p2", json!("other")),
+            apply.clone(),
+            second.clone(),
+        ];
+        assert_eq!(signature(&after).as_deref(), Some("first"));
+        // A reverse has no approval line of its own.
+        let reverse = [first.clone(), apply.clone(), intent("p1", "reverse")];
+        assert_eq!(signature(&reverse).as_deref(), Some("first"));
+        // The last approval counts also when it has no signature.
+        for none in [Value::Null, json!(5)] {
+            let lines = [first.clone(), approval("p1", none), apply.clone()];
+            assert_eq!(signature(&lines), None);
+        }
+        assert_eq!(signature(&[apply]), None);
+        // An approval alone opens nothing.
+        assert!(scan(&[first]).open.is_empty());
+    }
+
+    #[test]
     fn the_last_control_line_gives_the_stop_state() {
         let control = |action: &str| json!({ "kind": "control", "action": action, "corr": null });
         assert!(!scan(&[]).stopped);
@@ -524,154 +798,619 @@ mod tests {
         assert!(scan(&lines).runs.is_empty());
     }
 
-    /// Answers `pending` from a map, and counts the reads of each target.
-    #[derive(Default)]
-    struct FakePending {
-        answers: HashMap<String, Result<Vec<String>, &'static str>>,
-        reads: Vec<String>,
+    /// The answers of a target. The default is a target where the `cancel` ran: each nonce is used,
+    /// no run holds the lock and `pending` lists no plan.
+    #[derive(Clone)]
+    struct Answers {
+        gate: Result<(), &'static str>,
+        nonce: Result<&'static str, &'static str>,
+        pending: Result<Vec<String>, &'static str>,
     }
 
-    impl FakePending {
-        fn with(mut self, target: &str, answer: Result<&[&str], &'static str>) -> Self {
-            let answer = answer.map(|ids| ids.iter().map(|s| s.to_string()).collect());
-            self.answers.insert(target.into(), answer);
-            self
+    impl Default for Answers {
+        fn default() -> Answers {
+            Answers {
+                gate: Ok(()),
+                nonce: Ok("used"),
+                pending: Ok(Vec::new()),
+            }
         }
     }
 
-    impl ReadPending for FakePending {
-        fn pending(&mut self, target: &str) -> Result<Vec<String>, &'static str> {
-            self.reads.push(target.to_string());
-            self.answers
-                .get(target)
-                .cloned()
-                .unwrap_or(Err("unreachable"))
+    /// Answers from a map by target, keeps each call and its limit, and moves its own clock.
+    struct FakeLive {
+        targets: HashMap<String, Answers>,
+        reply: Reply,
+        now: u64,
+        elapsed: Duration,
+        /// The time that each step takes, by the first word of its call.
+        takes: HashMap<&'static str, Duration>,
+        calls: Vec<String>,
+        limits: Vec<Duration>,
+        requests: Vec<Value>,
+        /// What the executor does with a request, apart from its reply.
+        acts: Option<fn(&Value, &mut Answers)>,
+    }
+
+    impl FakeLive {
+        fn new(targets: &[(&str, Answers)]) -> FakeLive {
+            FakeLive {
+                targets: targets
+                    .iter()
+                    .map(|(name, answers)| (name.to_string(), answers.clone()))
+                    .collect(),
+                reply: Reply::Response(ok_apply()),
+                now: NOW,
+                elapsed: Duration::from_secs(7),
+                takes: HashMap::new(),
+                calls: Vec::new(),
+                limits: Vec::new(),
+                requests: Vec::new(),
+                acts: None,
+            }
+        }
+
+        /// Keeps the call and lets the step take its time, at most its limit.
+        fn call(&mut self, step: &'static str, rest: &str, limit: Duration) {
+            self.calls.push(format!("{step} {rest}"));
+            self.limits.push(limit);
+            let takes = self.takes.get(step).copied().unwrap_or_default();
+            self.elapsed += takes.min(limit);
         }
     }
+
+    impl Live for FakeLive {
+        fn gate(&mut self, target: &str, limit: Duration) -> Result<(), &'static str> {
+            self.call("gate", target, limit);
+            self.targets[target].gate
+        }
+
+        fn cancel(&mut self, request: &Value, limit: Duration) -> Reply {
+            self.call("cancel", request["plan_id"].as_str().unwrap(), limit);
+            if let Some(acts) = self.acts {
+                let target = request["target"].as_str().unwrap();
+                acts(request, self.targets.get_mut(target).unwrap());
+            }
+            self.requests.push(request.clone());
+            self.reply.clone()
+        }
+
+        fn nonce(
+            &mut self,
+            target: &str,
+            nonce: &str,
+            limit: Duration,
+        ) -> Result<&'static str, &'static str> {
+            self.call("nonce", nonce.trim_start_matches('0'), limit);
+            self.targets[target].nonce
+        }
+
+        fn pending(&mut self, target: &str, limit: Duration) -> Result<Vec<String>, &'static str> {
+            self.call("pending", target, limit);
+            self.targets[target].pending.clone()
+        }
+
+        fn now(&mut self) -> u64 {
+            self.now
+        }
+
+        fn elapsed(&mut self) -> Duration {
+            self.elapsed
+        }
+    }
+
+    const LIMITS: Limits = Limits {
+        target: Duration::from_secs(150),
+        read: Duration::from_secs(30),
+        cancel: Duration::from_secs(60),
+    };
 
     fn open(id: &str, target: &str, open: Open) -> OpenPlan {
         OpenPlan {
             plan_id: id.into(),
             target: Some(target.into()),
             open,
-            plan: Some(plan_json(id)),
+            plan: Some(plan_on(id, target)),
+            signature: Some(format!("signature of {id}")),
+        }
+    }
+
+    /// The plan id, the state and the reason of each line.
+    fn settled(resolution: &Resolution) -> Vec<(&str, State, Option<&str>)> {
+        resolution
+            .lines
+            .iter()
+            .map(|l| (l.plan_id.as_str(), l.state, l.outputs["reason"].as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn a_plan_settles_only_when_its_block_is_dead_and_it_is_not_listed() {
+        // The state of a plan that settles, by what it needs.
+        let kinds = [
+            (Open::Unsettled("apply"), State::Failed),
+            (Open::Unsettled("reverse"), State::Reversed),
+            (Open::ReverseFailed, State::Reversed),
+        ];
+        let nonces = [Ok("unused"), Ok("held"), Ok("used"), Err("helper_too_old")];
+        let margin = EXPIRES + EXPIRY_MARGIN;
+        for (kind, end) in kinds {
+            for nonce in nonces {
+                for now in [NOW, EXPIRES + 1, margin, margin + 1] {
+                    for listed in [false, true] {
+                        let case = format!("{kind:?} {nonce:?} {now} {listed}");
+                        let pending: &[&str] = if listed { &["p1"] } else { &[] };
+                        let answers = Answers {
+                            nonce,
+                            pending: Ok(pending.iter().map(|s| s.to_string()).collect()),
+                            ..Answers::default()
+                        };
+                        let mut live = FakeLive::new(&[("web-1", answers)]);
+                        live.now = now;
+                        let resolution = resolve(&[open("p1", "web-1", kind)], &mut live, LIMITS);
+
+                        let expired = now > margin;
+                        let reason = match nonce {
+                            Err(reason) => Some(reason),
+                            Ok("held") => Some("write_lock_held"),
+                            Ok("unused") if !expired => Some("block_not_used"),
+                            _ => None,
+                        };
+                        // An expired block gets no cancel, and `pending` is read only when it can
+                        // settle the plan.
+                        let mut calls = vec!["gate web-1"];
+                        calls.extend((!expired).then_some("cancel p1"));
+                        calls.push("nonce 1");
+                        calls.extend(reason.is_none().then_some("pending web-1"));
+                        assert_eq!(live.calls, calls, "{case}");
+
+                        let settles = reason.is_none() && !listed;
+                        let state = if settles { end } else { State::Unknown };
+                        if kind == Open::ReverseFailed && !settles {
+                            assert!(resolution.lines.is_empty(), "{case}");
+                        } else {
+                            assert_eq!(settled(&resolution), [("p1", state, reason)], "{case}");
+                            let cancel = if expired { Value::Null } else { ok_apply() };
+                            let pending = match reason {
+                                None => json!(pending),
+                                Some(_) => Value::Null,
+                            };
+                            assert_eq!(
+                                resolution.lines[0].outputs,
+                                json!({
+                                    "plan_id": "p1",
+                                    "recovered": true,
+                                    "nonce": nonce.ok(),
+                                    "cancel": cancel,
+                                    "pending": pending,
+                                    "reason": reason,
+                                }),
+                                "{case}"
+                            );
+                        }
+                        let kept: Vec<PlanState> =
+                            resolution.restore.iter().map(|(_, state)| *state).collect();
+                        let keeps = match kind {
+                            Open::ReverseFailed => PlanState::ReverseFailed,
+                            Open::Unsettled(_) => PlanState::Unknown,
+                        };
+                        assert_eq!(kept, if settles { vec![] } else { vec![keeps] }, "{case}");
+                    }
+                }
+            }
         }
     }
 
     #[test]
-    fn pending_maps_to_an_outcome_state() {
-        let listed: Result<Vec<String>, &'static str> = Ok(vec!["p1".into(), "p2".into()]);
-        let none = Ok(parse_pending("none"));
-        assert_eq!(outcome_state("apply", "p1", &listed), State::Unknown);
-        assert_eq!(outcome_state("reverse", "p2", &listed), State::Unknown);
-        assert_eq!(outcome_state("apply", "p3", &listed), State::Failed);
-        assert_eq!(outcome_state("reverse", "p3", &listed), State::Reversed);
-        assert_eq!(outcome_state("apply", "p1", &none), State::Failed);
-        assert_eq!(outcome_state("reverse", "p1", &none), State::Reversed);
-        assert_eq!(
-            outcome_state("apply", "p1", &Err("unreachable")),
-            State::Unknown
-        );
-        assert_eq!(
-            outcome_state("reverse", "p1", &Err("unreachable")),
-            State::Unknown
-        );
-        assert_eq!(parse_pending("none"), Vec::<String>::new());
-        assert_eq!(parse_pending("p1\np2"), ["p1", "p2"]);
-    }
-
-    #[test]
-    fn an_unreachable_target_gives_unknown_with_the_reason() {
-        let mut read = FakePending::default().with("web-1", Err("unreachable"));
-        let resolution = resolve(&[open("p1", "web-1", Open::Unsettled("apply"))], &mut read);
+    fn a_step_that_fails_gives_unknown_with_its_reason() {
+        let plans = [open("p1", "web-1", Open::Unsettled("apply"))];
+        let gate = Answers {
+            gate: Err("unreachable"),
+            ..Answers::default()
+        };
+        let mut live = FakeLive::new(&[("web-1", gate)]);
+        let resolution = resolve(&plans, &mut live, LIMITS);
+        // Nothing goes to the executor when the gate fails.
+        assert_eq!(live.calls, ["gate web-1"]);
         let line = &resolution.lines[0];
-        assert_eq!(line.state, State::Unknown);
         assert_eq!(line.action, "apply");
-        assert_eq!(line.plan_id, "p1");
         assert_eq!(line.target.as_deref(), Some("web-1"));
+        assert_eq!(line.state, State::Unknown);
         assert_eq!(
             line.outputs,
-            json!({ "plan_id": "p1", "recovered": true, "pending": null, "reason": "unreachable" })
+            json!({
+                "plan_id": "p1",
+                "recovered": true,
+                "nonce": null,
+                "cancel": null,
+                "pending": null,
+                "reason": "unreachable",
+            })
         );
         assert_eq!(resolution.restore.len(), 1);
-        assert_eq!(resolution.restore[0].1, PlanState::Unknown);
-    }
 
-    #[test]
-    fn a_listed_plan_stays_unknown_and_an_unlisted_one_settles() {
-        let plans = [
-            open("p1", "web-1", Open::Unsettled("apply")),
-            open("p2", "web-1", Open::Unsettled("reverse")),
-            open("p3", "web-1", Open::Unsettled("apply")),
-            open("p4", "web-1", Open::Unsettled("reverse")),
-        ];
-        let mut read = FakePending::default().with("web-1", Ok(&["p1", "p2"]));
-        let resolution = resolve(&plans, &mut read);
-        // Two plans of one target read `pending` once.
-        assert_eq!(read.reads, ["web-1"]);
-        let states: Vec<(&str, &str, State)> = resolution
-            .lines
-            .iter()
-            .map(|l| (l.plan_id.as_str(), l.action, l.state))
-            .collect();
+        let pending = Answers {
+            pending: Err("cannot_read"),
+            ..Answers::default()
+        };
+        let mut live = FakeLive::new(&[("web-1", pending)]);
+        let resolution = resolve(&plans, &mut live, LIMITS);
         assert_eq!(
-            states,
-            [
-                ("p1", "apply", State::Unknown),
-                ("p2", "reverse", State::Unknown),
-                ("p3", "apply", State::Failed),
-                ("p4", "reverse", State::Reversed),
-            ]
+            settled(&resolution),
+            [("p1", State::Unknown, Some("cannot_read"))]
         );
-        assert_eq!(resolution.lines[2].outputs["pending"], json!(["p1", "p2"]));
-        assert_eq!(resolution.lines[2].outputs["reason"], Value::Null);
-        let kept: Vec<&str> = resolution
-            .restore
-            .iter()
-            .map(|(p, _)| p.id.as_str())
-            .collect();
-        assert_eq!(kept, ["p1", "p2"]);
+        assert_eq!(resolution.lines[0].outputs["nonce"], "used");
+        assert_eq!(resolution.lines[0].outputs["pending"], Value::Null);
     }
 
     #[test]
-    fn none_lists_no_plan() {
-        let mut read = FakePending::default().with("web-1", Ok(&[]));
-        let resolution = resolve(&[open("p1", "web-1", Open::Unsettled("apply"))], &mut read);
-        assert_eq!(resolution.lines[0].state, State::Failed);
-        assert_eq!(resolution.lines[0].outputs["pending"], json!([]));
-        assert!(resolution.restore.is_empty());
-    }
-
-    #[test]
-    fn each_target_is_read_once_in_order() {
+    fn the_plans_of_a_target_share_the_gate_and_the_read_of_pending() {
         let plans = [
             open("p1", "web-1", Open::Unsettled("apply")),
             open("p2", "web-2", Open::Unsettled("apply")),
-            open("p3", "web-1", Open::Unsettled("apply")),
+            open("p3", "web-1", Open::Unsettled("reverse")),
+            open("p4", "web-1", Open::Unsettled("apply")),
         ];
-        let mut read = FakePending::default()
-            .with("web-1", Ok(&[]))
-            .with("web-2", Ok(&[]));
-        resolve(&plans, &mut read);
-        assert_eq!(read.reads, ["web-1", "web-2"]);
+        let listed = Answers {
+            pending: Ok(vec!["p1".into()]),
+            ..Answers::default()
+        };
+        let mut live = FakeLive::new(&[("web-1", listed), ("web-2", Answers::default())]);
+        let resolution = resolve(&plans, &mut live, LIMITS);
+        assert_eq!(
+            live.calls,
+            [
+                "gate web-1",
+                "cancel p1",
+                "cancel p3",
+                "cancel p4",
+                "nonce 1",
+                "nonce 3",
+                "nonce 4",
+                "pending web-1",
+                "gate web-2",
+                "cancel p2",
+                "nonce 2",
+                "pending web-2",
+            ]
+        );
+        assert_eq!(
+            settled(&resolution),
+            [
+                ("p1", State::Unknown, None),
+                ("p3", State::Reversed, None),
+                ("p4", State::Failed, None),
+                ("p2", State::Failed, None),
+            ]
+        );
+        assert_eq!(resolution.lines[1].outputs["pending"], json!(["p1"]));
+        assert_eq!(resolution.restore.len(), 1);
+        assert_eq!(resolution.restore[0].0.id, "p1");
     }
 
     #[test]
-    fn a_reverse_failed_plan_is_settled_by_pending() {
-        let plans = [open("p1", "web-1", Open::ReverseFailed)];
-        let mut read = FakePending::default().with("web-1", Ok(&[]));
-        let resolution = resolve(&plans, &mut read);
-        assert_eq!(resolution.lines.len(), 1);
-        assert_eq!(resolution.lines[0].action, "reverse");
-        assert_eq!(resolution.lines[0].state, State::Reversed);
-        assert!(resolution.restore.is_empty());
+    fn a_plan_without_a_target_stays_unknown() {
+        let mut plan = open("p1", "web-1", Open::Unsettled("apply"));
+        plan.target = None;
+        let mut live = FakeLive::new(&[]);
+        let resolution = resolve(&[plan], &mut live, LIMITS);
+        assert!(live.calls.is_empty());
+        assert_eq!(
+            settled(&resolution),
+            [("p1", State::Unknown, Some("no_target"))]
+        );
+        assert_eq!(resolution.unparsed, ["p1"]);
+    }
 
-        for answer in [Ok(&["p1"][..]), Err("unreachable")] {
-            let mut read = FakePending::default().with("web-1", answer);
-            let resolution = resolve(&plans, &mut read);
-            assert!(resolution.lines.is_empty());
-            assert_eq!(resolution.restore.len(), 1);
-            assert_eq!(resolution.restore[0].1, PlanState::ReverseFailed);
+    #[test]
+    fn the_cancel_carries_the_signed_block_and_its_words() {
+        let plan = open("p1", "web-1", Open::Unsettled("apply"));
+        let mut live = FakeLive::new(&[("web-1", Answers::default())]);
+        resolve(std::slice::from_ref(&plan), &mut live, LIMITS);
+        assert_eq!(
+            live.requests,
+            [json!({
+                "op": "cancel",
+                "target": "web-1",
+                "plan_id": "p1",
+                "step": "ssh_disable_password_login",
+                "params": [],
+                "guard_delay": 30,
+                "block": plan.plan.unwrap()["block"],
+                "signature": "signature of p1",
+            })]
+        );
+    }
+
+    #[test]
+    fn the_answer_to_the_cancel_decides_nothing() {
+        let plans = [open("p1", "web-1", Open::Unsettled("apply"))];
+        let error = |reason: &str| Reply::Response(json!({ "ok": false, "error": reason }));
+        let replies = [
+            Reply::Response(ok_apply()),
+            // The next start after a cancel that ran: the nonce is used already.
+            error("helper_refused"),
+            error("mode_failed"),
+            error("plan_in_use"),
+            // An executor from before the operation, and a helper that is not current.
+            error("unknown_operation"),
+            error("helper_checksum_mismatch"),
+            Reply::NotSent("no socket".into()),
+            Reply::Lost("no answer".into()),
+        ];
+        for reply in replies {
+            for (nonce, state, reason) in [
+                ("used", State::Failed, None),
+                ("unused", State::Unknown, Some("block_not_used")),
+            ] {
+                let answers = Answers {
+                    nonce: Ok(nonce),
+                    ..Answers::default()
+                };
+                let mut live = FakeLive::new(&[("web-1", answers)]);
+                live.reply = reply.clone();
+                let resolution = resolve(&plans, &mut live, LIMITS);
+                assert_eq!(settled(&resolution), [("p1", state, reason)], "{reply:?}");
+                assert_eq!(resolution.lines[0].outputs["cancel"], reply.outputs());
+            }
+        }
+    }
+
+    #[test]
+    fn an_old_outcome_line_does_not_stand_in_for_the_nonce() {
+        let in_use = json!({ "ok": false, "error": "plan_in_use" });
+        for apply in [ok_apply(), in_use] {
+            let lines = [
+                approval("p1", json!("the signature")),
+                intent("p1", "apply"),
+                outcome("p1", "apply", "unknown", json!({ "apply": apply })),
+            ];
+            let answers = Answers {
+                nonce: Ok("unused"),
+                ..Answers::default()
+            };
+            let mut live = FakeLive::new(&[("web-1", answers)]);
+            let resolution = resolve(&scan(&lines).open, &mut live, LIMITS);
+            assert_eq!(live.requests.len(), 1);
+            assert_eq!(
+                settled(&resolution),
+                [("p1", State::Unknown, Some("block_not_used"))]
+            );
+        }
+    }
+
+    /// An executor that a person took over sends `apply` with the block of the `cancel`.
+    #[test]
+    fn a_block_applied_in_place_of_the_cancel_is_not_failed() {
+        let runs: fn(&Value, &mut Answers) = |request, target| {
+            assert!(request["block"].is_string() && request["signature"].is_string());
+            target.nonce = Ok("held");
+        };
+        let applied: fn(&Value, &mut Answers) = |request, target| {
+            target.nonce = Ok("used");
+            target.pending = Ok(vec![request["plan_id"].as_str().unwrap().into()]);
+        };
+        let unused = Answers {
+            nonce: Ok("unused"),
+            ..Answers::default()
+        };
+        for (acts, reason) in [(runs, Some("write_lock_held")), (applied, None)] {
+            for reply in [
+                Reply::Response(ok_apply()),
+                Reply::Response(json!({ "ok": false, "error": "mode_failed" })),
+                Reply::Lost("no answer".into()),
+            ] {
+                let mut live = FakeLive::new(&[("web-1", unused.clone())]);
+                live.acts = Some(acts);
+                live.reply = reply;
+                let plans = [open("p1", "web-1", Open::Unsettled("apply"))];
+                let resolution = resolve(&plans, &mut live, LIMITS);
+                assert_eq!(settled(&resolution), [("p1", State::Unknown, reason)]);
+                assert_eq!(resolution.restore.len(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn a_plan_without_a_block_or_a_signature_gets_no_cancel() {
+        let other = |key: &str, value: Value| {
+            let mut plan = open("p1", "web-1", Open::Unsettled("apply"));
+            plan.plan.as_mut().unwrap()[key] = value;
+            plan
+        };
+        // No signature: the fact is still read.
+        let mut plan = open("p1", "web-1", Open::Unsettled("apply"));
+        plan.signature = None;
+        let mut live = FakeLive::new(&[("web-1", Answers::default())]);
+        let resolution = resolve(&[plan], &mut live, LIMITS);
+        assert_eq!(live.calls, ["gate web-1", "nonce 1", "pending web-1"]);
+        assert_eq!(settled(&resolution), [("p1", State::Failed, None)]);
+        assert_eq!(resolution.lines[0].outputs["cancel"], Value::Null);
+
+        // No block, one that does not parse, and one of another plan or another target: the time
+        // alone decides.
+        for block in [
+            Value::Null,
+            json!("seawall-plan 1\n"),
+            plan_json("p2")["block"].clone(),
+            plan_on("p1", "web-2")["block"].clone(),
+        ] {
+            for (now, state, reason) in [
+                (NOW, State::Unknown, Some("block_not_used")),
+                (EXPIRES + EXPIRY_MARGIN + 1, State::Failed, None),
+            ] {
+                let mut live = FakeLive::new(&[("web-1", Answers::default())]);
+                live.now = now;
+                let resolution = resolve(&[other("block", block.clone())], &mut live, LIMITS);
+                let calls: &[&str] = match reason {
+                    Some(_) => &["gate web-1"],
+                    None => &["gate web-1", "pending web-1"],
+                };
+                assert_eq!(live.calls, calls, "{block}");
+                assert_eq!(settled(&resolution), [("p1", state, reason)], "{block}");
+                assert_eq!(resolution.lines[0].outputs["nonce"], Value::Null);
+            }
+        }
+
+        // No block and an expiry that is missing or malformed.
+        for expires in [Value::Null, json!("tomorrow"), json!(5)] {
+            let mut plan = other("block", Value::Null);
+            plan.plan.as_mut().unwrap()["expires"] = expires;
+            let mut live = FakeLive::new(&[("web-1", Answers::default())]);
+            live.now = u64::MAX;
+            let resolution = resolve(&[plan], &mut live, LIMITS);
+            assert_eq!(
+                settled(&resolution),
+                [("p1", State::Unknown, Some("block_not_used"))]
+            );
+        }
+    }
+
+    #[test]
+    fn the_time_of_a_target_ends_its_steps_and_the_next_target_starts() {
+        let secs = Duration::from_secs;
+        let plans = [
+            open("p1", "web-1", Open::Unsettled("apply")),
+            open("p2", "web-1", Open::Unsettled("apply")),
+            open("p3", "web-2", Open::Unsettled("apply")),
+        ];
+        let targets = [("web-1", Answers::default()), ("web-2", Answers::default())];
+        let states = [
+            ("p1", State::Unknown, Some("recovery_timeout")),
+            ("p2", State::Unknown, Some("recovery_timeout")),
+            ("p3", State::Failed, None),
+        ];
+        // The gate and two cancels use up the 150 seconds, so no read starts.
+        let mut live = FakeLive::new(&targets);
+        live.takes = HashMap::from([("gate", secs(30)), ("cancel", secs(60))]);
+        let resolution = resolve(&plans, &mut live, LIMITS);
+        assert_eq!(settled(&resolution), states);
+        assert_eq!(
+            live.calls,
+            [
+                "gate web-1",
+                "cancel p1",
+                "cancel p2",
+                "gate web-2",
+                "cancel p3",
+                "nonce 3",
+                "pending web-2",
+            ]
+        );
+        assert_eq!(
+            live.limits,
+            [30, 60, 60, 30, 60, 30, 30].map(secs),
+            "{:?}",
+            live.calls
+        );
+
+        // A step gets what is left when that is less than its own limit: 150 - 20 - 2 * 58 = 14. A
+        // read that this time cut off is a `recovery_timeout` too.
+        let mut live = FakeLive::new(&targets);
+        live.takes = HashMap::from([
+            ("gate", secs(20)),
+            ("cancel", secs(58)),
+            ("nonce", secs(40)),
+        ]);
+        live.targets.get_mut("web-1").unwrap().nonce = Err("unreachable");
+        let resolution = resolve(&plans, &mut live, LIMITS);
+        assert_eq!(settled(&resolution), states);
+        assert_eq!(live.calls[3], "nonce 1");
+        assert_eq!(live.limits[..5], [30, 60, 60, 14, 30].map(secs));
+
+        // A read that fails while time is left keeps its reason.
+        let mut live = FakeLive::new(&targets);
+        live.takes = HashMap::from([("nonce", secs(30))]);
+        live.targets.get_mut("web-1").unwrap().nonce = Err("unreachable");
+        let resolution = resolve(&plans, &mut live, LIMITS);
+        assert_eq!(settled(&resolution)[0].2, Some("unreachable"));
+    }
+
+    /// The reads of `FakeLive` with the real call to an executor's socket.
+    struct RealExecutor {
+        reads: FakeLive,
+        socket: std::path::PathBuf,
+        wait: Duration,
+    }
+
+    impl Live for RealExecutor {
+        fn gate(&mut self, target: &str, limit: Duration) -> Result<(), &'static str> {
+            self.reads.gate(target, limit)
+        }
+
+        fn cancel(&mut self, request: &Value, limit: Duration) -> Reply {
+            self.reads.calls.push("cancel".into());
+            crate::fix_flow::call(&self.socket, request, limit, &mut self.wait)
+        }
+
+        fn nonce(
+            &mut self,
+            target: &str,
+            nonce: &str,
+            limit: Duration,
+        ) -> Result<&'static str, &'static str> {
+            self.reads.nonce(target, nonce, limit)
+        }
+
+        fn pending(&mut self, target: &str, limit: Duration) -> Result<Vec<String>, &'static str> {
+            self.reads.pending(target, limit)
+        }
+
+        fn now(&mut self) -> u64 {
+            self.reads.now()
+        }
+
+        fn elapsed(&mut self) -> Duration {
+            self.reads.elapsed()
+        }
+    }
+
+    #[test]
+    fn an_executor_that_never_answers_does_not_stop_the_reads() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .unwrap();
+        let folder = crate::fix_flow::peers::Folder::new("recover");
+        let bytes = folder.path("bytes.sock");
+        crate::fix_flow::peers::send_single_bytes(&bytes);
+        let full = folder.path("full.sock");
+        let _full = runtime.block_on(crate::backlog::full_backlog(&full));
+        for (socket, error) in [
+            (bytes, "executor_no_response"),
+            (full, "executor_unreachable"),
+        ] {
+            let mut live = RealExecutor {
+                reads: FakeLive::new(&[("web-1", Answers::default())]),
+                socket,
+                wait: Duration::from_secs(60),
+            };
+            let limits = Limits {
+                cancel: Duration::from_millis(500),
+                ..LIMITS
+            };
+            let start = std::time::Instant::now();
+            let plans = [open("p1", "web-1", Open::Unsettled("apply"))];
+            let resolution = resolve(&plans, &mut live, limits);
+            assert!(start.elapsed() < Duration::from_secs(5), "{error}");
+            assert_eq!(
+                live.reads.calls,
+                ["gate web-1", "cancel", "nonce 1", "pending web-1"]
+            );
+            assert_eq!(settled(&resolution), [("p1", State::Failed, None)]);
+            assert_eq!(resolution.lines[0].outputs["cancel"]["error"], error);
+        }
+    }
+
+    #[test]
+    fn the_values_of_the_facts() {
+        assert_eq!(parse_pending("none"), Vec::<String>::new());
+        assert_eq!(parse_pending("p1\np2"), ["p1", "p2"]);
+        for value in ["unused", "held", "used"] {
+            assert_eq!(parse_nonce(value), Some(value));
+        }
+        for value in ["", "Used", "used ", "none"] {
+            assert_eq!(parse_nonce(value), None, "{value:?}");
         }
     }
 
@@ -761,8 +1500,12 @@ mod tests {
             assert!(Plan::from_json("web-1", &outputs).is_none(), "{outputs}");
             let mut plan = open("p1", "web-1", Open::Unsettled("apply"));
             plan.plan = Some(outputs);
-            let mut read = FakePending::default().with("web-1", Ok(&["p1"]));
-            let resolution = resolve(&[plan], &mut read);
+            let listed = Answers {
+                pending: Ok(vec!["p1".into()]),
+                ..Answers::default()
+            };
+            let mut live = FakeLive::new(&[("web-1", listed)]);
+            let resolution = resolve(&[plan], &mut live, LIMITS);
             // The outcome is still written.
             assert_eq!(resolution.lines.len(), 1);
             assert!(resolution.restore.is_empty());

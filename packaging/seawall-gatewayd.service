@@ -10,6 +10,9 @@ After=network-online.target
 # The gateway also runs without the lookup service.
 Wants=seawall-lookupd.service
 After=seawall-lookupd.service
+# At its start the gateway can send the executor requests for unfinished plans. It also runs without
+# the executor.
+After=seawall-executord.service
 AssertPathExists=/etc/seawall/installation
 
 [Service]

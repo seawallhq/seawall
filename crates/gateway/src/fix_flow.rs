@@ -18,7 +18,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -43,6 +43,8 @@ const EXECUTOR_WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long the gateway waits for the executor's response: the executor's connect (10 s), gate
 /// (30 s) and mode (90 s), plus margin.
 const EXECUTOR_READ_TIMEOUT: Duration = Duration::from_secs(180);
+/// How long [`call`] waits before it tries to connect again.
+const CONNECT_PAUSE: Duration = Duration::from_millis(250);
 
 /// A new plan id: `p` and 16 lower-case hex digits from 8 bytes of `/dev/urandom`.
 pub fn new_plan_id() -> io::Result<String> {
@@ -636,14 +638,96 @@ impl Executor for SocketExecutor<'_> {
     }
 }
 
+/// The most bytes to read of a response line, its line feed included.
+const RESPONSE_BYTES: u64 = MAX_RESPONSE as u64 + 1;
+
+/// Sends one request to the executor on one connection and returns its reply. The connect, the
+/// write and the read end together after `limit`, whatever the executor does: also when it accepts
+/// no connection, takes no request or sends its answer one byte at a time.
+///
+/// The connect does not wait for a place in the backlog. A socket that is missing, refuses the
+/// connection or has a full backlog is tried again every [`CONNECT_PAUSE`], and each new try takes
+/// that pause from `retry`, which the caller can keep for its next call. With nothing left in
+/// `retry` the connect is tried once. Once a connection exists, the request is sent once.
+pub fn call(socket: &Path, request: &Value, limit: Duration, retry: &mut Duration) -> Reply {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build();
+    let runtime = match runtime {
+        Ok(runtime) => runtime,
+        Err(e) => return Reply::NotSent(format!("starting the runtime of the socket: {e}")),
+    };
+    let mut text = request.to_string();
+    text.push('\n');
+    let mut connected = false;
+    let result = runtime.block_on(async {
+        let whole = async {
+            let stream = connect(socket, retry).await?;
+            connected = true;
+            exchange(stream, text.as_bytes()).await
+        };
+        tokio::time::timeout(limit, whole)
+            .await
+            .unwrap_or_else(|_| Err(format!("no result within {} seconds", limit.as_secs())))
+    });
+    match result {
+        Ok(value) => Reply::Response(value),
+        Err(detail) if connected => Reply::Lost(detail),
+        Err(detail) => Reply::NotSent(format!("connecting to {}: {detail}", socket.display())),
+    }
+}
+
+/// The connection of [`call`].
+async fn connect(socket: &Path, retry: &mut Duration) -> Result<tokio::net::UnixStream, String> {
+    loop {
+        let error = match tokio::net::UnixStream::connect(socket).await {
+            Ok(stream) => return Ok(stream),
+            Err(e) => e,
+        };
+        // A full backlog is `WouldBlock` on Linux and `ConnectionRefused` on macOS.
+        let again = matches!(
+            error.kind(),
+            ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::WouldBlock
+        );
+        match retry.checked_sub(CONNECT_PAUSE) {
+            Some(left) if again => *retry = left,
+            _ => return Err(error.to_string()),
+        }
+        tokio::time::sleep(CONNECT_PAUSE).await;
+    }
+}
+
+/// The write and the read of [`call`]. As in `SocketExecutor`, a write that fails can still have a
+/// response to read.
+async fn exchange(mut stream: tokio::net::UnixStream, request: &[u8]) -> Result<Value, String> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+    let written = stream.write_all(request).await;
+    let mut line = Vec::new();
+    let response = tokio::io::BufReader::new(stream)
+        .take(RESPONSE_BYTES)
+        .read_until(b'\n', &mut line)
+        .await
+        .map_err(|e| format!("reading the response: {e}"))
+        .and_then(|_| parse_response(line));
+    match (written, response) {
+        (Err(e), Err(_)) => Err(format!("sending the request: {e}")),
+        (_, response) => response,
+    }
+}
+
 /// Reads one response line of at most `MAX_RESPONSE` bytes that holds a JSON object.
 fn read_response(stream: &UnixStream) -> Result<Value, String> {
     let mut line = Vec::new();
-    let limit = u64::try_from(MAX_RESPONSE).unwrap_or(u64::MAX) + 1;
     BufReader::new(stream)
-        .take(limit)
+        .take(RESPONSE_BYTES)
         .read_until(b'\n', &mut line)
         .map_err(|e| format!("reading the response: {e}"))?;
+    parse_response(line)
+}
+
+/// The response in what was read of a response line, up to `RESPONSE_BYTES`.
+fn parse_response(mut line: Vec<u8>) -> Result<Value, String> {
     if line.last() != Some(&b'\n') {
         return Err(if line.len() > MAX_RESPONSE {
             format!("a response line over {MAX_RESPONSE} bytes")
@@ -726,6 +810,21 @@ fn apply_request(plan: &Plan, signature: &str) -> Value {
     request["block"] = json!(plan.block_text());
     request["signature"] = json!(signature);
     request
+}
+
+/// The executor's `cancel` request for a plan block and the approver's signature of it, with the
+/// fields of the `apply` request. `text` is the block that `block` was read from.
+pub fn cancel_request(block: &PlanBlock, text: &str, signature: &str) -> Value {
+    json!({
+        "op": "cancel",
+        "target": block.target,
+        "plan_id": block.plan_id,
+        "step": block.step.name(),
+        "params": block.args,
+        "guard_delay": block.guard,
+        "block": text,
+        "signature": signature,
+    })
 }
 
 /// The approval of a plan: the key that signed its block and the armored signature.
@@ -812,8 +911,9 @@ pub fn approve(
         let state = outcome_state(applied, State::Applied);
         let mut outputs = json!({ "plan_id": plan.id, "apply": apply.outputs(), "health": [] });
         // Another run held the plan id or its nonce: the step can be applied by that run, so the
-        // record and the response say why the outcome is `unknown`. The next start or a
-        // `fix_reverse` settles it.
+        // record and the response say why the outcome is `unknown`. A `fix_reverse` settles it when
+        // the target holds a saved state of the plan. A start of the gateway settles it once the
+        // target can no longer run the block (`recover.rs`).
         let in_use = matches!(&apply, Reply::Response(value)
             if value.get("error").and_then(Value::as_str) == Some(PLAN_IN_USE));
         if in_use {
@@ -923,7 +1023,7 @@ pub fn reverse(
         last: None,
     };
     // A plan in state `unknown` can have no saved state on the target, so a reverse that
-    // changes nothing leaves it `unknown` for the next start to settle, not `reverse_failed`.
+    // changes nothing leaves it `unknown` for a later start to settle, not `reverse_failed`.
     let end = run_reverse(plan, plan.state == PlanState::Unknown, executor, &mut lines);
     table.set_state(&plan.id, end);
     lines.response(plan, end, None)
@@ -970,6 +1070,9 @@ mod tests {
 
     use std::collections::VecDeque;
     use std::fs;
+    use std::os::unix::net::UnixListener;
+    use std::thread;
+    use std::time::Instant;
 
     use gateway::config::load_settings;
 
@@ -1648,8 +1751,8 @@ mod tests {
     #[test]
     fn a_reverse_that_changes_nothing_keeps_a_plan_in_use_unknown() {
         // A copy of the block claimed the nonce, and its step failed and was restored, so the
-        // target holds no saved state for it: the reverse exits 1, and only the next start
-        // settles the plan.
+        // target holds no saved state for it: the reverse exits 1, and only a start of
+        // the gateway settles the plan.
         let plan = password_plan("p1");
         let table = table_with(&plan);
         let mut executor = FakeExecutor::default()
@@ -1991,9 +2094,6 @@ mod tests {
 
     #[test]
     fn the_socket_executor_reads_one_response() {
-        use std::os::unix::net::UnixListener;
-        use std::thread;
-
         let dir = std::env::temp_dir().join(format!("gwf-{}-sock", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -2030,5 +2130,213 @@ mod tests {
         let requests = server.join().unwrap();
         assert_eq!(requests[0], format!("{request}\n"));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Longer than each limit of these tests, and shorter than a call that does not end.
+    const SOON: Duration = Duration::from_secs(5);
+    const SHORT: Duration = Duration::from_millis(600);
+
+    /// A call that tries the connect once.
+    fn call_once(socket: &Path, request: &Value, limit: Duration) -> Reply {
+        let mut retry = Duration::ZERO;
+        call(socket, request, limit, &mut retry)
+    }
+
+    #[test]
+    fn a_call_sends_its_request_once_and_reads_one_response() {
+        let folder = peers::Folder::new("call");
+        let socket = folder.path("x.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        // The last peer closes without an answer.
+        let answers: [&[u8]; 5] = [
+            b"{\"ok\":true}\n",
+            b"[1]\n",
+            b"{\"ok\":tr",
+            &[b' '; MAX_RESPONSE + 10],
+            b"",
+        ];
+        let server = thread::spawn(move || {
+            let mut requests = Vec::new();
+            for answer in answers {
+                let (stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                requests.push(line);
+                let _ = (&stream).write_all(answer);
+            }
+            (listener, requests)
+        });
+        let request = json!({ "op": "cancel", "target": "web-1", "plan_id": "p1" });
+        let mut retry = SOON;
+        assert_eq!(
+            call(&socket, &request, SOON, &mut retry),
+            Reply::Response(json!({ "ok": true }))
+        );
+        for _ in 0..4 {
+            let reply = call(&socket, &request, SOON, &mut retry);
+            assert!(matches!(reply, Reply::Lost(_)), "{reply:?}");
+        }
+        assert_eq!(retry, SOON);
+        let (listener, requests) = server.join().unwrap();
+        assert_eq!(requests, vec![format!("{request}\n"); 5]);
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            ErrorKind::WouldBlock,
+            "a request went out twice"
+        );
+    }
+
+    #[test]
+    fn the_connect_waits_for_a_socket_that_appears_late() {
+        let folder = peers::Folder::new("late");
+        let socket = folder.path("x.sock");
+        // A stale socket file, which refuses connections until the new listener is there.
+        drop(UnixListener::bind(&socket).unwrap());
+        let late = socket.clone();
+        let server = thread::spawn(move || {
+            thread::sleep(SHORT);
+            fs::remove_file(&late).unwrap();
+            thread::sleep(SHORT);
+            let (stream, _) = UnixListener::bind(&late).unwrap().accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            (&stream).write_all(b"{\"ok\":true}\n").unwrap();
+        });
+        let mut retry = Duration::from_secs(10);
+        let reply = call(&socket, &json!({}), Duration::from_secs(20), &mut retry);
+        assert_eq!(reply, Reply::Response(json!({ "ok": true })));
+        assert!(retry <= Duration::from_secs(9), "{retry:?}");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn the_wait_for_a_socket_ends_and_is_shared_by_the_calls() {
+        let folder = peers::Folder::new("wait");
+        let socket = folder.path("x.sock");
+        let mut retry = CONNECT_PAUSE * 3;
+        let start = Instant::now();
+        let reply = call(&socket, &json!({}), SOON * 2, &mut retry);
+        assert!(matches!(reply, Reply::NotSent(_)), "{reply:?}");
+        assert!(start.elapsed() >= CONNECT_PAUSE * 3);
+        assert!(start.elapsed() < SOON);
+        assert_eq!(retry, Duration::ZERO);
+        // The next call tries once.
+        let start = Instant::now();
+        let reply = call(&socket, &json!({}), SOON, &mut retry);
+        assert!(matches!(reply, Reply::NotSent(_)), "{reply:?}");
+        assert!(start.elapsed() < CONNECT_PAUSE);
+
+        // The limit of the call ends the wait too.
+        let mut retry = Duration::from_secs(60);
+        let start = Instant::now();
+        let reply = call(&socket, &json!({}), SHORT, &mut retry);
+        assert!(matches!(reply, Reply::NotSent(_)), "{reply:?}");
+        assert!(start.elapsed() < SOON);
+    }
+
+    #[test]
+    fn another_connect_error_is_not_tried_again() {
+        let folder = peers::Folder::new("error");
+        // A path below a file.
+        fs::write(folder.path("file"), "").unwrap();
+        let mut retry = SOON;
+        let reply = call(&folder.path("file/x.sock"), &json!({}), SOON, &mut retry);
+        assert!(matches!(reply, Reply::NotSent(_)), "{reply:?}");
+        assert_eq!(retry, SOON);
+    }
+
+    #[test]
+    fn a_peer_that_sends_single_bytes_ends_at_the_deadline() {
+        let folder = peers::Folder::new("bytes");
+        let socket = folder.path("x.sock");
+        peers::send_single_bytes(&socket);
+        let start = Instant::now();
+        let reply = call_once(&socket, &json!({}), SHORT);
+        assert!(matches!(reply, Reply::Lost(_)), "{reply:?}");
+        assert!(start.elapsed() >= SHORT);
+        assert!(start.elapsed() < SOON, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn a_request_that_the_peer_does_not_take_ends_at_the_deadline() {
+        let folder = peers::Folder::new("take");
+        let socket = folder.path("x.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let peer = thread::spawn(move || listener.accept().unwrap());
+        let request = json!({ "block": "b".repeat(8 * 1024 * 1024) });
+        let start = Instant::now();
+        let reply = call_once(&socket, &request, SHORT);
+        assert!(matches!(reply, Reply::Lost(_)), "{reply:?}");
+        assert!(start.elapsed() < SOON, "{:?}", start.elapsed());
+        drop(peer.join().unwrap());
+    }
+
+    #[test]
+    fn a_full_backlog_ends_at_the_deadline() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .unwrap();
+        let folder = peers::Folder::new("full");
+        let socket = folder.path("x.sock");
+        let _full = runtime.block_on(crate::backlog::full_backlog(&socket));
+        let mut retry = Duration::from_secs(60);
+        let start = Instant::now();
+        let reply = call(&socket, &json!({}), SHORT, &mut retry);
+        assert!(matches!(reply, Reply::NotSent(_)), "{reply:?}");
+        assert!(start.elapsed() >= SHORT);
+        assert!(start.elapsed() < SOON, "{:?}", start.elapsed());
+        // The backlog was tried again, and with no time to wait it is an error at once.
+        assert!(retry < Duration::from_secs(60));
+        let start = Instant::now();
+        let reply = call_once(&socket, &json!({}), SOON);
+        assert!(matches!(reply, Reply::NotSent(_)), "{reply:?}");
+        assert!(start.elapsed() < CONNECT_PAUSE);
+    }
+}
+
+/// Peers at the executor's socket, for the tests of the call and of the recovery.
+#[cfg(test)]
+pub mod peers {
+    use std::fs;
+    use std::io::Write;
+    use std::os::unix::net::UnixListener;
+    use std::path::{Path, PathBuf};
+    use std::thread;
+    use std::time::Duration;
+
+    /// A new folder for the sockets of one test. The test removes it at its end.
+    pub struct Folder(PathBuf);
+
+    impl Folder {
+        pub fn new(name: &str) -> Folder {
+            let dir = std::env::temp_dir().join(format!("gwf-{}-{name}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Folder(dir)
+        }
+
+        pub fn path(&self, name: &str) -> PathBuf {
+            self.0.join(name)
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Accepts one connection at the path and sends it one byte every 50 ms, with no line feed,
+    /// until the other side closes.
+    pub fn send_single_bytes(socket: &Path) {
+        let listener = UnixListener::bind(socket).unwrap();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            while stream.write_all(b" ").is_ok() {
+                thread::sleep(Duration::from_millis(50));
+            }
+        });
     }
 }

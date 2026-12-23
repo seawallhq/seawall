@@ -163,7 +163,7 @@ Follow these steps on a machine that already runs Seawall, with or without the l
 
 7.  Run `seawall scope check`. If it prints `helper_checksum_mismatch` for a target, install the new helper there as [helper/install.md](../helper/install.md) says.
 
-The restarts start the new programs. Until its restart, a running lookup service keeps the program and the view of `/run` that it started with. The gateway gets the group `seawall-lookup` at its restart. It needs that group to connect to the lookup service.
+The restarts start the new programs. systemd starts the executor before the gateway. At its start, the gateway asks the executor to use up the signed plans of unfinished fixes. Until its restart, a running lookup service keeps the program and the view of `/run` that it started with. The gateway gets the group `seawall-lookup` at its restart. It needs that group to connect to the lookup service.
 
 ## 10. Give people their roles
 

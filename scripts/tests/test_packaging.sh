@@ -133,6 +133,14 @@ lookup_socket="$(unit_value "$lk" ExecStart | sed -n 's/.*--socket \([^ ]*\).*/\
 grep -qxF "            .unwrap_or_else(|| \"$lookup_socket\".into())" "$root/crates/gateway/src/main.rs" ||
   fail "the gateway's default --lookup-socket is not $lookup_socket, the socket of the lookup unit"
 
+# The gateway starts after the executor, which it can ask to use up signed blocks at its start, and
+# it does not need it.
+grep -qxF 'After=seawall-executord.service' "$gw" ||
+  fail "the gateway unit has no line After=seawall-executord.service"
+if grep -qE '^(Wants|Requires|Requisite|BindsTo)=.*seawall-executord' "$gw"; then
+  fail "the gateway unit wants or requires seawall-executord.service"
+fi
+
 # The service users are the init defaults.
 [ "$(unit_value "$gw" User)" = seawall-gw ] || fail "the gateway User= is not seawall-gw"
 [ "$(unit_value "$ex" User)" = seawall-exec ] || fail "the executor User= is not seawall-exec"

@@ -310,13 +310,32 @@ The last `control` line of the record decides whether the gateway starts stopped
 
 ### Recovered outcome lines
 
-At start, the gateway writes an `outcome` line for each fix action that the record leaves open. It first reads the helper's fact `pending` on the target. Such a line has:
+At start, the gateway writes an `outcome` line for each fix action that the record leaves open. It first asks the executor to use up the plan's signed block with `cancel`. Then it reads the helper's facts `nonce` and `pending` on the target. Such a line has:
 
 *   `action` `apply` or `reverse`, the action that it settles.
 *   `corr` the plan id, and `target` the plan's target.
 *   `inputs` `{"op":"recover"}`, because no caller asked for it.
-*   `outputs` `{"plan_id":"<id>","recovered":true,"pending":[<plan ids>] or null,"reason":<reason or null>}`. When the read of `pending` failed, `pending` is null and `reason` holds the reason.
-*   `state` `unknown` when `pending` lists the plan id or its read failed, else `failed` for an apply and `reversed` for a reverse.
+*   `outputs` `{"plan_id":"<id>","recovered":true,"nonce":<value or null>,"cancel":<executor response or null>,"pending":[<plan ids>] or null,"reason":<reason or null>}`.
+*   `state` `failed` for an apply and `reversed` for a reverse when the plan is settled, else `unknown`.
+
+The keys of `outputs` that recovery fills:
+
+| Key | Value |
+| --- | --- |
+| `nonce` | `unused`, `held` or `used`, or null when the gateway did not read it |
+| `cancel` | The executor's response in the form of `outputs.apply`, or null when the gateway sent no `cancel`. No other line records the `cancel` |
+| `pending` | The plan ids, or null when the gateway did not read them |
+| `reason` | Why the plan's block can still run, or why a step failed. Null for a settled plan and for a plan that `pending` lists |
+
+These reasons appear only on such a line:
+
+| Reason | Meaning |
+| --- | --- |
+| `block_not_used` | `nonce` is `unused`, and the block's `not-after` passed less than 5 minutes ago or not yet |
+| `write_lock_held` | `nonce` is `held`: the block is used, and a run of the helper still holds the write lock of the target |
+| `recovery_timeout` | The 150 seconds for the target ended first |
+
+Any other reason is the one of the gate or of the read that failed.
 
 A run of `domain_daily` with no `outcome` line gets one too, whether it was going or waiting. That line has `action` `run`, the run id as `corr`, `target` `null`, `inputs` `{}` and state `unknown`. Its `outputs` are those of "Lines of domain assessment". `domains` lists the domains that got their line before the gateway ended, so it is empty for a waiting run.
 
