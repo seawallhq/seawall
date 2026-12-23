@@ -2858,13 +2858,19 @@ impl Gateway {
     /// Reads the record for a state that can be behind it. It gives the number of the opening
     /// ([`Gateway::openings`]) and the fingerprint of the last line.
     fn read_again(&self, f: impl FnMut(Value)) -> Result<(u64, String), String> {
-        let opening = {
+        let (opening, snapshot) = {
             let mut record = self.lock_record();
-            // A failed append can have left a torn tail, which an open removes and a read refuses.
+            // The open writer can belong to a folder that is no longer in the place of the record. So
+            // the record is opened anew, and its end is fixed under the same lock: the record that is
+            // read is the one that the next line goes to. The open also removes the torn tail of a
+            // failed append, which a read refuses.
+            *record = None;
             self.open_writer(&mut record)?;
-            self.openings.load(Ordering::Relaxed)
+            let snapshot =
+                evidence::Snapshot::take(&self.config.record).map_err(|e| e.to_string())?;
+            (self.openings.load(Ordering::Relaxed), snapshot)
         };
-        let last = self.read_record(f).map_err(|e| e.to_string())?;
+        let last = snapshot.read_chain(f).map_err(|e| e.to_string())?;
         Ok((opening, last))
     }
 

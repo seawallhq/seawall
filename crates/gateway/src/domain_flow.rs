@@ -414,8 +414,8 @@ impl Gateway {
     }
 
     /// Reads the state of the domains from the record. It refuses a record without the line with the
-    /// fingerprint `known`: a record only grows, so that is another one, such as an empty folder or an
-    /// older copy.
+    /// fingerprint `known`: a record only grows, so that is another one, such as an empty folder or a
+    /// copy from before that line.
     fn read_domains(&self, known: &str) -> Result<HeldDomains, String> {
         let mut domains = self.config.no_domains();
         let mut folded = Ok(());

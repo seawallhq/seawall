@@ -674,6 +674,72 @@ fn another_record_gets_no_line_of_the_domains() {
     }
 }
 
+/// Loses the record, lets another operation write to a new folder in its place, and then puts the
+/// record back, as a person repairs it.
+fn repair_after_another_folder(gateway: &Gateway) {
+    let saved = gateway.lose_record();
+    fs::create_dir(gateway.record()).expect("an empty folder");
+    let answer = gateway.send(&json!({ "op": "status" }));
+    assert!(answer["fingerprint"].is_string(), "{answer}");
+    fs::rename(gateway.record(), gateway.folder.path("other")).expect("the other folder");
+    fs::rename(saved, gateway.record()).expect("the record folder");
+}
+
+/// The gateway still has the other folder open when the record is back. The next line of a domain
+/// follows the last line of the record all the same.
+#[test]
+fn a_token_follows_the_record_that_is_back() {
+    let mut gateway = Gateway::start(&[A, B]);
+    let first = gateway.add(A);
+    repair_after_another_folder(&gateway);
+    let second = gateway.add(B);
+    let lines = [token_line(A, &first), token_line(B, &second)];
+    assert_eq!(gateway.bare_lines(), lines);
+    gateway.restart();
+    for (domain, token) in [(A, first), (B, second)] {
+        let again = gateway.send(&add(domain));
+        refused(&again, "domain_exists");
+        assert_eq!(again["value"], format!("seawall-proof={token}"));
+    }
+    gateway.verify();
+}
+
+/// The same for the lines of a daily run, with the repair before the run and during it.
+#[test]
+fn a_daily_run_follows_the_record_that_is_back() {
+    for during in [false, true] {
+        let mut gateway = Gateway::start(&[A, B]);
+        let tokens = [A, B].map(|domain| token_line(domain, &gateway.add(domain)));
+        let mut service = gateway.service();
+        if !during {
+            repair_after_another_folder(&gateway);
+        }
+        let run = start_daily(&gateway, &mut service, false);
+        let call = service.proof(&run, A);
+        if during {
+            repair_after_another_folder(&gateway);
+        }
+        service.answer(call, &good(A));
+        let call = service.proof(&run, B);
+        service.answer(call, &bad(B));
+        let lines = gateway.after_outcomes(1);
+        assert_eq!(lines[..2], tokens);
+        assert_eq!(
+            lines[2..],
+            [
+                intent_line(&run, &Value::Null, &[A, B]),
+                proof_line(A, "daily", &run, "token", false),
+                proof_line(B, "daily", &run, "none", false),
+                outcome_line(&run, "completed", &[A, B]),
+            ]
+        );
+        // The start reads the record and has no open run to settle.
+        gateway.restart();
+        assert_eq!(gateway.bare_lines(), lines);
+        gateway.verify();
+    }
+}
+
 /// A run whose record is replaced ends without a line there. The gateway goes on, and the next
 /// start on the record of the run writes the outcomes.
 #[test]

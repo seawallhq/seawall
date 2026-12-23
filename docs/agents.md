@@ -2051,7 +2051,7 @@ When the record write of one of the three operations fails, the response is `rec
 The line can still be in the record.
 After a failed write of any operation, the gateway reads the tokens and the proof results again before it uses them.
 While the record is missing, or another one is in its place, a request that needs them gets `record_failed`.
-An older copy of the record counts as another one.
+An older copy that lacks the last line that the gateway knows for the domains counts as another one.
 A refusal that needs neither, such as `not_in_scope`, is written as usual.
 
 ### The domain_prove operation
