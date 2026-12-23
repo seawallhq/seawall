@@ -590,13 +590,34 @@ fn run_status(state: &str, exit: u8, targets: Vec<Value>) -> String {
         .to_string()
 }
 
-/// The answer to `status` of the run with the results of one target.
-fn run_results(target: &str, lines: Vec<Value>) -> String {
+/// The answer to `status` of the run with a page of the results of one target: `item` is the
+/// target in `targets`, and `next` the index of the line after the page.
+fn page(state: &str, item: &Value, lines: &[Value], from: usize, next: Option<usize>) -> Value {
     json!({
-        "ok": true, "corr": RUN, "state": "complete", "exit": 1, "targets": [],
-        "target": target, "lines": lines, "fingerprint": FP2,
+        "ok": true, "corr": RUN, "state": state, "exit": 1, "targets": [item],
+        "target": item["target"], "lines": lines, "from": from, "next": next,
+        "fingerprint": FP2,
     })
-    .to_string()
+}
+
+/// The target of these lines in an answer to `status` of the run.
+fn target_of(target: &str, profile: &str, lines: &[Value]) -> Value {
+    let count = |state: &str| lines.iter().filter(|l| l["state"] == state).count() as u64;
+    let counts = ["clean", "finding", "check_failed", "not_checked", "refused"].map(count);
+    run_target(target, profile, "done", counts, Value::Null)
+}
+
+/// The answer to `status` of the run with all results of one target on one page.
+fn run_results(target: &str, lines: Vec<Value>) -> String {
+    let item = target_of(target, "baseline", &lines);
+    page("complete", &item, &lines, 0, None).to_string()
+}
+
+/// The fingerprint of the entry of this check on this target. No two lines of a record have the
+/// same one.
+fn entry_fp(target: &str, check: Option<&str>) -> String {
+    let hash = Sha256::digest(format!("{target} {check:?}"));
+    hash.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn check_entry(target: &str, check: Option<&str>, state: &str, reason: Option<&str>) -> Value {
@@ -607,7 +628,7 @@ fn check_entry(target: &str, check: Option<&str>, state: &str, reason: Option<&s
         "reason": reason,
         "items": [],
         "results": [],
-        "fingerprint": FP,
+        "fingerprint": entry_fp(target, check),
     })
 }
 
@@ -625,7 +646,9 @@ fn check(responses: Vec<String>, extra: &[&str]) -> (Output, Vec<Value>) {
 
 fn status_request(results: Option<&str>) -> Value {
     match results {
-        Some(target) => json!({"op": "status", "corr": RUN, "results": true, "target": target}),
+        Some(target) => {
+            json!({"op": "status", "corr": RUN, "results": true, "target": target, "from": 0})
+        }
         None => json!({"op": "status", "corr": RUN}),
     }
 }
@@ -686,7 +709,10 @@ fn check_of_a_run_complete_at_the_first_status() {
     assert_eq!(json["exit"], 0);
     assert_eq!(json["targets"][0]["counts"]["clean"], 2);
     assert_eq!(json["lines"][1]["check"], "ssh-password-login");
-    assert_eq!(json["lines"][1]["fingerprint"], FP);
+    assert_eq!(
+        json["lines"][1]["fingerprint"],
+        entry_fp("web-1", Some("ssh-password-login"))
+    );
     assert_eq!(json["fingerprint"], FP2);
 }
 
@@ -1113,9 +1139,250 @@ fn status_of_one_target_of_a_run() {
     assert_eq!(
         stdout(&out),
         format!(
-            "run {RUN} complete\nweb-1 open-port clean\nweb-1 ssh-password-login finding\nfingerprint: {FP2}\n"
+            "run {RUN} complete\nweb-1 baseline clean=1 finding=1 check_failed=0 not_checked=0\nweb-1 open-port clean\nweb-1 ssh-password-login finding\nfingerprint: {FP2}\n"
         )
     );
+}
+
+/// Runs `seawall <words>` against a fake gateway that answers one connection with each response,
+/// and returns the output and the requests.
+fn exchange(words: &[&str], responses: Vec<String>) -> (Output, Vec<Value>) {
+    let dir = TempDir::new();
+    let socket = dir.path("gw.sock");
+    let gateway = Gateway::start(&socket, responses);
+    let mut args = words.to_vec();
+    args.extend_from_slice(&["--socket", socket.to_str().unwrap()]);
+    let out = run(&args);
+    (out, gateway.requests())
+}
+
+/// The commands that read pages, each with the answers that come before the first page when
+/// web-1 has these counts.
+fn page_readers(item: &Value) -> [(&'static [&'static str], Vec<String>); 3] {
+    let status = run_status("complete", 1, vec![item.clone()]);
+    let check = started(json!([{"target": "web-1", "profile": "baseline"}]));
+    let retest = json!({
+        "ok": true, "corr": RUN, "targets": [{"target": "web-1", "profile": null}],
+        "skipped": [], "skipped_checks": [], "fingerprint": FP,
+    });
+    [
+        (&["check"], vec![check, status.clone()]),
+        (&["retest"], vec![retest.to_string(), status]),
+        (
+            &["status", "--run", RUN, "--results", "--target", "web-1"],
+            Vec::new(),
+        ),
+    ]
+}
+
+/// Five entries of web-1. The first three are the lines of the target.
+fn five_entries() -> Vec<Value> {
+    ["a", "b", "c", "d", "e"]
+        .iter()
+        .map(|id| check_entry("web-1", Some(id), "clean", None))
+        .collect()
+}
+
+#[test]
+fn one_page_and_three_pages_give_the_same_output() {
+    let lines = &five_entries()[..3];
+    let item = target_of("web-1", "baseline", lines);
+    let one = [page("complete", &item, lines, 0, None)];
+    let three = [
+        page("complete", &item, &lines[..1], 0, Some(1)),
+        page("complete", &item, &lines[1..2], 1, Some(2)),
+        page("complete", &item, &lines[2..], 2, None),
+    ];
+    for (words, before) in page_readers(&item) {
+        let read = |pages: &[Value], extra: &[&str]| {
+            let mut responses = before.clone();
+            responses.extend(pages.iter().map(Value::to_string));
+            let (out, requests) = exchange(&[words, extra].concat(), responses);
+            assert_eq!(stderr(&out), "", "{words:?}");
+            assert_eq!(requests.len(), before.len() + pages.len());
+            for (from, request) in requests[before.len()..].iter().enumerate() {
+                let mut expected = status_request(Some("web-1"));
+                expected["from"] = json!(from);
+                assert_eq!(request, &expected);
+            }
+            (out.status.code(), stdout(&out))
+        };
+        let text = read(&one, &[]);
+        assert!(
+            text.1
+                .contains("web-1 a clean\nweb-1 b clean\nweb-1 c clean\n")
+        );
+        assert_eq!(read(&three, &[]), text, "{words:?}");
+        let json = read(&one, &["--json"]);
+        assert_eq!(read(&three, &["--json"]), json, "{words:?}");
+        let json: Value = serde_json::from_str(&json.1).unwrap();
+        assert_eq!(json["lines"], json!(lines));
+        for key in ["from", "next"] {
+            assert_eq!(json.get(key), None, "{words:?}");
+        }
+    }
+}
+
+/// A gateway that gives other pages than it should gets `bad_response`, and the command ends.
+#[test]
+fn pages_that_do_not_fit_are_a_bad_response() {
+    let lines = five_entries();
+    let item = target_of("web-1", "baseline", &lines[..3]);
+    let of = |lines: &[Value], from, next| page("complete", &item, lines, from, next);
+    let first = of(&lines[..1], 0, Some(1));
+    let without = |key: &str| {
+        let mut page = of(&lines[..3], 0, None);
+        page.as_object_mut().unwrap().remove(key);
+        page
+    };
+    let cases = [
+        ("the same page again", vec![first.clone(), first.clone()]),
+        (
+            "the same line on the next page",
+            vec![first.clone(), of(&lines[..1], 1, Some(2))],
+        ),
+        ("back", vec![first.clone(), of(&lines[1..2], 1, Some(0))]),
+        ("no step", vec![first.clone(), of(&lines[1..2], 1, Some(1))]),
+        ("a skip", vec![of(&lines[..1], 0, Some(2))]),
+        ("empty, and it goes on", vec![of(&[], 0, Some(1))]),
+        ("empty, and the same again", vec![of(&[], 0, Some(0))]),
+        (
+            "no end",
+            vec![
+                first.clone(),
+                of(&lines[1..2], 1, Some(2)),
+                of(&lines[2..3], 2, Some(3)),
+            ],
+        ),
+        ("too many", vec![of(&lines[..4], 0, None)]),
+        ("too few", vec![first, of(&lines[1..2], 1, None)]),
+        ("a next that is text", {
+            let mut page = of(&lines[..1], 0, None);
+            page["next"] = json!("1");
+            vec![page]
+        }),
+        ("no from", vec![without("from")]),
+        ("no next", vec![without("next")]),
+        ("no corr", vec![without("corr")]),
+        ("no lines", vec![without("lines")]),
+    ];
+    for (name, pages) in cases {
+        for (words, before) in page_readers(&item) {
+            let mut responses = before.clone();
+            responses.extend(pages.iter().map(Value::to_string));
+            let (out, requests) = exchange(words, responses.clone());
+            assert_eq!(out.status.code(), Some(1), "{name}: {words:?}");
+            assert!(stderr(&out).contains("bad_response"), "{name}: {words:?}");
+            assert_eq!(last_line(&out), "fingerprint: unknown");
+            assert_eq!(requests.len(), responses.len(), "{name}: {words:?}");
+            let (out, _) = exchange(&[words, &["--json"]].concat(), responses);
+            let json = json_of(&out);
+            assert_eq!(json["error"], "bad_response", "{name}: {words:?}");
+            assert_eq!(json.get("lines"), None);
+            assert_eq!(json["fingerprint"], Value::Null);
+            if words != ["status", "--run", RUN, "--results", "--target", "web-1"] {
+                assert_eq!(json["corr"], RUN, "{name}: {words:?}");
+            }
+        }
+    }
+}
+
+/// The number of lines is held to a limit before the command asks for the next page.
+#[test]
+fn a_count_over_the_limit_is_a_bad_response() {
+    let lines = &five_entries()[..1];
+    for (counts, refused) in [
+        ([10_000, 0, 0, 0, 0], false),
+        ([10_000, 1, 0, 0, 0], true),
+        ([u64::MAX, u64::MAX, 0, 0, 0], true),
+    ] {
+        let item = run_target("web-1", "baseline", "done", counts, Value::Null);
+        let first = page("complete", &item, lines, 0, Some(1)).to_string();
+        for (words, before) in page_readers(&item) {
+            // The answer that gives the count: the last one before the pages, or the first page.
+            let of_count = before.len().max(1);
+            let mut responses = before;
+            responses.push(first.clone());
+            responses.push(r#"{"ok":false,"error":"record_unreadable"}"#.into());
+            let (out, requests) = exchange(words, responses.clone());
+            let text = stderr(&out);
+            assert_eq!(out.status.code(), Some(1));
+            if refused {
+                assert!(text.contains("bad_response"), "{text}");
+                assert_eq!(requests.len(), of_count, "{words:?}");
+            } else {
+                assert!(text.contains("record_unreadable"), "{text}");
+                assert_eq!(requests.len(), responses.len(), "{words:?}");
+            }
+        }
+    }
+}
+
+/// A run that goes can write lines between two pages. The output holds the lines that the first
+/// page counted.
+#[test]
+fn the_results_of_a_running_run_end_at_the_first_count() {
+    let lines = five_entries();
+    let item = target_of("web-1", "baseline", &lines[..3]);
+    let later = target_of("web-1", "baseline", &lines);
+    let words = ["status", "--run", RUN, "--results", "--target", "web-1"];
+    for (state, end) in [("running", None), ("complete", None), ("running", Some(5))] {
+        let mut second = page(state, &later, &lines[2..], 2, end);
+        second["fingerprint"] = json!(FP);
+        let pages = |first: &str| {
+            vec![
+                page(first, &item, &lines[..2], 0, Some(2)).to_string(),
+                second.to_string(),
+            ]
+        };
+        let (out, _) = exchange(&words, pages("running"));
+        assert_eq!(stderr(&out), "");
+        assert_eq!(
+            stdout(&out),
+            format!(
+                "run {RUN} running\nweb-1 baseline clean=3 finding=0 check_failed=0 not_checked=0\nweb-1 a clean\nweb-1 b clean\nweb-1 c clean\nfingerprint: {FP2}\n"
+            )
+        );
+        let (out, _) = exchange(&[&words[..], &["--json"]].concat(), pages("running"));
+        let json = json_of(&out);
+        assert_eq!(json["state"], "running");
+        assert_eq!(json["targets"], json!([item]));
+        assert_eq!(json["lines"], json!(lines[..3]));
+        assert_eq!(json["fingerprint"], FP2);
+        // After a first page of an ended run, the same second page has too many lines.
+        let (out, _) = exchange(&words, pages("complete"));
+        assert!(stderr(&out).contains("bad_response"), "{}", stderr(&out));
+    }
+}
+
+/// The lines of the first page are printed when the second one fails.
+#[test]
+fn a_second_page_that_fails_leaves_the_lines_of_the_first() {
+    let lines = &five_entries()[..3];
+    let item = target_of("web-1", "baseline", lines);
+    for (words, before) in page_readers(&item) {
+        let mut responses = before;
+        responses.push(page("complete", &item, &lines[..2], 0, Some(2)).to_string());
+        responses.push(r#"{"ok":false,"error":"record_unreadable","detail":"x"}"#.into());
+        let (out, _) = exchange(words, responses.clone());
+        assert_eq!(out.status.code(), Some(1));
+        assert!(
+            stdout(&out).ends_with("web-1 a clean\nweb-1 b clean\nfingerprint: unknown\n"),
+            "{}",
+            stdout(&out)
+        );
+        let text = stderr(&out);
+        assert!(text.contains("record_unreadable"), "{text}");
+        assert_eq!(
+            text.contains("has ended: seawall status"),
+            words[0] != "status"
+        );
+        let (out, _) = exchange(&[words, &["--json"]].concat(), responses);
+        assert_eq!(out.status.code(), Some(1));
+        let json = json_of(&out);
+        assert_eq!(json["error"], "record_unreadable");
+        assert_eq!(json.get("lines"), None);
+    }
 }
 
 #[test]
@@ -2936,118 +3203,245 @@ fn resume_and_its_refusal() {
 
 // ---- retest ----
 
-fn retest_response(lines: Vec<Value>, skipped: Value, skipped_checks: Value) -> String {
+/// The answer to `retest` that started a run over these targets.
+fn retest_started(targets: &[&str], skipped: Value, skipped_checks: Value) -> Value {
+    let targets: Vec<Value> = targets
+        .iter()
+        .map(|name| json!({"target": name, "profile": null}))
+        .collect();
     json!({
-        "ok": true,
-        "lines": lines,
-        "skipped": skipped,
-        "skipped_checks": skipped_checks,
-        "fingerprint": FP2,
+        "ok": true, "corr": RUN, "targets": targets, "skipped": skipped,
+        "skipped_checks": skipped_checks, "fingerprint": FP,
     })
-    .to_string()
+}
+
+/// The answers to `retest` and to the requests that follow its run, for a complete run with
+/// these lines, which are sorted by target.
+fn retest_run(lines: &[Value], skipped: Value, skipped_checks: Value) -> Vec<String> {
+    let mut names: Vec<&str> = lines
+        .iter()
+        .map(|l| l["target"].as_str().unwrap())
+        .collect();
+    names.dedup();
+    let mut items = Vec::new();
+    let mut pages = Vec::new();
+    for name in &names {
+        let own: Vec<Value> = lines
+            .iter()
+            .filter(|l| l["target"] == *name)
+            .cloned()
+            .collect();
+        let mut item = target_of(name, "-", &own);
+        item["profile"] = Value::Null;
+        pages.push(page("complete", &item, &own, 0, None).to_string());
+        items.push(item);
+    }
+    let exit = u8::from(lines.iter().any(|l| l["state"] != "clean"));
+    let mut responses = vec![
+        retest_started(&names, skipped, skipped_checks).to_string(),
+        run_status("complete", exit, items),
+    ];
+    responses.extend(pages);
+    responses
+}
+
+/// The JSON of a complete re-test: the fingerprint is that of its last line.
+fn retest_json(lines: &[Value], skipped: Value, skipped_checks: Value) -> Value {
+    json!({
+        "ok": true, "error": null, "detail": null, "lines": lines, "skipped": skipped,
+        "skipped_checks": skipped_checks, "fingerprint": lines.last().unwrap()["fingerprint"],
+    })
 }
 
 #[test]
 fn retest_all_clean() {
-    let response = retest_response(
-        vec![check_entry(
-            "web-1",
-            Some("ssh-password-login"),
-            "clean",
-            None,
-        )],
-        json!([]),
-        json!([]),
+    let lines = [check_entry(
+        "web-1",
+        Some("ssh-password-login"),
+        "clean",
+        None,
+    )];
+    let fp = entry_fp("web-1", Some("ssh-password-login"));
+    let responses = retest_run(&lines, json!([]), json!([]));
+    let (out, requests) = exchange(&["retest"], responses.clone());
+    assert_eq!(
+        requests,
+        [
+            json!({"op": "retest"}),
+            status_request(None),
+            status_request(Some("web-1")),
+        ]
     );
-    let (out, request) = ask_gateway(&["retest"], response.clone(), &[]);
-    assert_eq!(request, json!({"op": "retest"}));
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(
         stdout(&out),
-        format!("web-1 ssh-password-login clean\nfingerprint: {FP2}\n")
+        format!("web-1 ssh-password-login clean\nfingerprint: {fp}\n")
     );
-    let (out, _) = ask_gateway(&["--json", "retest"], response.clone(), &[]);
+    let (out, _) = exchange(&["--json", "retest"], responses);
     assert_eq!(out.status.code(), Some(0));
-    assert_eq!(json_of(&out), as_printed(&response));
+    assert_eq!(json_of(&out), retest_json(&lines, json!([]), json!([])));
+}
 
-    // No closed finding: no entry, exit 0.
-    let response = retest_response(vec![], json!([]), json!([]));
-    let (out, _) = ask_gateway(&["retest"], response, &[]);
+/// With nothing to check, the gateway starts no run.
+#[test]
+fn retest_with_nothing_to_check() {
+    let response = json!({
+        "ok": true, "corr": null, "targets": [], "skipped": ["web-9"], "skipped_checks": [],
+        "fingerprint": FP2,
+    });
+    let (out, requests) = exchange(&["retest"], vec![response.to_string()]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(requests, [json!({"op": "retest"})]);
+    assert_eq!(
+        stdout(&out),
+        format!("skipped: web-9\nfingerprint: {FP2}\n")
+    );
+    let (out, _) = exchange(&["retest", "--json"], vec![response.to_string()]);
     assert_eq!(out.status.code(), Some(0));
-    assert_eq!(stdout(&out), format!("fingerprint: {FP2}\n"));
+    assert_eq!(
+        json_of(&out),
+        json!({
+            "ok": true, "error": null, "detail": null, "lines": [], "skipped": ["web-9"],
+            "skipped_checks": [], "fingerprint": FP2,
+        })
+    );
 }
 
 #[test]
 fn retest_with_a_returned_finding() {
-    let response = retest_response(
-        vec![
-            check_entry("web-1", Some("ssh-password-login"), "finding", None),
-            check_entry("db-1", None, "check_failed", Some("unreachable")),
-        ],
-        json!([]),
-        json!([]),
-    );
-    let (out, request) = ask_gateway(&["retest"], response.clone(), &[]);
-    assert_eq!(request, json!({"op": "retest"}));
+    let lines = [
+        check_entry("web-1", Some("ssh-password-login"), "finding", None),
+        check_entry("db-1", None, "check_failed", Some("unreachable")),
+    ];
+    let responses = retest_run(&lines, json!([]), json!([]));
+    let (out, _) = exchange(&["retest"], responses.clone());
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(
         stdout(&out),
         format!(
-            "web-1 ssh-password-login finding\ndb-1 - check_failed unreachable\nfingerprint: {FP2}\n"
+            "web-1 ssh-password-login finding\ndb-1 - check_failed unreachable\nfingerprint: {}\n",
+            entry_fp("db-1", None)
         )
     );
     assert_eq!(stderr(&out), "");
-    let (out, _) = ask_gateway(&["retest"], response.clone(), &["--json"]);
+    let (out, _) = exchange(&["retest", "--json"], responses);
     assert_eq!(out.status.code(), Some(1));
-    assert_eq!(json_of(&out), as_printed(&response));
+    assert_eq!(json_of(&out), retest_json(&lines, json!([]), json!([])));
 }
 
 #[test]
 fn retest_with_only_a_human_only_finding() {
-    let response = retest_response(
-        vec![check_entry(
-            "web-1",
-            Some("package-below-fixed"),
-            "finding",
-            None,
-        )],
-        json!([]),
-        json!([]),
-    );
-    let (out, _) = ask_gateway(&["retest"], response.clone(), &[]);
+    let lines = [check_entry(
+        "web-1",
+        Some("package-below-fixed"),
+        "finding",
+        None,
+    )];
+    let responses = retest_run(&lines, json!([]), json!([]));
+    let (out, _) = exchange(&["retest"], responses.clone());
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(
         stdout(&out),
-        format!("web-1 package-below-fixed finding\nfingerprint: {FP2}\n")
+        format!(
+            "web-1 package-below-fixed finding\nfingerprint: {}\n",
+            entry_fp("web-1", Some("package-below-fixed"))
+        )
     );
-    let (out, _) = ask_gateway(&["retest"], response.clone(), &["--json"]);
+    let (out, _) = exchange(&["retest", "--json"], responses);
     assert_eq!(out.status.code(), Some(1));
-    assert_eq!(json_of(&out), as_printed(&response));
+    assert_eq!(json_of(&out), retest_json(&lines, json!([]), json!([])));
 }
 
 #[test]
 fn retest_with_skipped_targets_and_checks() {
-    let response = retest_response(
-        vec![check_entry(
-            "web-1",
-            Some("ssh-password-login"),
-            "clean",
-            None,
-        )],
-        json!(["web-9"]),
-        json!([{"target": "web-1", "check": "removed-check"}]),
-    );
-    let (out, _) = ask_gateway(&["retest"], response.clone(), &[]);
+    let lines = [check_entry(
+        "web-1",
+        Some("ssh-password-login"),
+        "clean",
+        None,
+    )];
+    let skipped = json!(["web-9"]);
+    let checks = json!([{"target": "web-1", "check": "removed-check"}]);
+    let responses = retest_run(&lines, skipped.clone(), checks.clone());
+    let (out, _) = exchange(&["retest"], responses.clone());
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(
         stdout(&out),
         format!(
-            "web-1 ssh-password-login clean\nskipped: web-9\nskipped check: web-1 removed-check\nfingerprint: {FP2}\n"
+            "web-1 ssh-password-login clean\nskipped: web-9\nskipped check: web-1 removed-check\nfingerprint: {}\n",
+            entry_fp("web-1", Some("ssh-password-login"))
         )
     );
-    let (out, _) = ask_gateway(&["retest"], response.clone(), &["--json"]);
+    let (out, _) = exchange(&["retest", "--json"], responses);
     assert_eq!(out.status.code(), Some(0));
-    assert_eq!(json_of(&out), as_printed(&response));
+    assert_eq!(json_of(&out), retest_json(&lines, skipped, checks));
+}
+
+/// A re-test that did not end by itself prints what it has and names its run.
+#[test]
+fn retest_of_a_run_that_did_not_complete() {
+    let lines = [check_entry("web-1", Some("a"), "clean", None)];
+    let mut first = target_of("web-1", "-", &lines);
+    let mut second = run_target("web-2", "-", "not_run", [0; 5], Value::Null);
+    for item in [&mut first, &mut second] {
+        item["profile"] = Value::Null;
+    }
+    for state in ["stopped", "interrupted"] {
+        let responses = vec![
+            retest_started(&["web-1", "web-2"], json!(["web-9"]), json!([])).to_string(),
+            run_status(state, 1, vec![first.clone(), second.clone()]),
+            page(state, &first, &lines, 0, None).to_string(),
+        ];
+        let (out, requests) = exchange(&["retest"], responses.clone());
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(requests.len(), 3);
+        assert_eq!(
+            stdout(&out),
+            format!(
+                "web-1 a clean\nskipped: web-9\nfingerprint: {}\n",
+                entry_fp("web-1", Some("a"))
+            )
+        );
+        assert_eq!(
+            stderr(&out),
+            format!("seawall: the run {RUN} is {state}: seawall status --run {RUN} shows it\n")
+        );
+        let (out, _) = exchange(&["retest", "--json"], responses);
+        let mut expected = retest_json(&lines, json!(["web-9"]), json!([]));
+        expected["corr"] = json!(RUN);
+        expected["state"] = json!(state);
+        assert_eq!(json_of(&out), expected);
+    }
+}
+
+#[test]
+fn retest_during_another_retest_names_its_run() {
+    let response = json!({"ok": false, "error": "run_in_progress", "corr": RUN, "fingerprint": FP});
+    let (out, _) = exchange(&["retest"], vec![response.to_string()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stderr(&out),
+        format!(
+            "seawall: retest refused: run_in_progress: the run {RUN} is going. seawall status --run {RUN} follows it\n"
+        )
+    );
+}
+
+/// The gateway starts the re-test and then goes: the command names the run.
+#[test]
+fn retest_that_loses_the_gateway_names_the_run() {
+    let dir = TempDir::new();
+    let socket = dir.path("gw.sock");
+    let answer = retest_started(&["web-1"], json!(["web-9"]), json!([])).to_string();
+    let gateway = fake_gateway(&socket, answer);
+    let out = run(&["retest", "--json", "--socket", socket.to_str().unwrap()]);
+    gateway.join().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let json = json_of(&out);
+    assert_eq!(json["error"], "gateway_unreachable");
+    assert_eq!(json["corr"], RUN);
+    assert_eq!(json["state"], Value::Null);
+    assert_eq!(json.get("skipped"), None);
 }
 
 #[test]
@@ -3098,25 +3492,36 @@ fn retest_with_no_gateway() {
 
 #[test]
 fn retest_bad_response() {
-    let clean = vec![check_entry(
-        "web-1",
-        Some("ssh-password-login"),
-        "clean",
-        None,
-    )];
+    let started = |skipped, checks| retest_started(&["web-1"], skipped, checks);
+    let without = |key: &str| {
+        let mut answer = started(json!([]), json!([]));
+        answer.as_object_mut().unwrap().remove(key);
+        answer.to_string()
+    };
     for response in [
         "not json".to_string(),
-        json!({"ok": true, "lines": clean, "fingerprint": FP2}).to_string(),
-        retest_response(clean.clone(), json!([1]), json!([])),
-        retest_response(clean.clone(), json!([]), json!([{"target": "web-1"}])),
-        retest_response(clean.clone(), json!([]), json!(["web-1"])),
-        json!({"ok": true, "skipped": [], "skipped_checks": [], "fingerprint": FP2}).to_string(),
+        without("corr"),
+        without("targets"),
+        without("skipped"),
+        without("skipped_checks"),
+        started(json!([1]), json!([])).to_string(),
+        started(json!([]), json!([{"target": "web-1"}])).to_string(),
+        started(json!([]), json!(["web-1"])).to_string(),
+        // No run, and a target to check.
+        {
+            let mut answer = started(json!([]), json!([]));
+            answer["corr"] = Value::Null;
+            answer.to_string()
+        },
+        // The answer of an older gateway, which sent the results at once.
+        json!({"ok": true, "lines": [], "skipped": [], "skipped_checks": [], "fingerprint": FP2})
+            .to_string(),
     ] {
-        let (out, _) = ask_gateway(&["retest"], response.clone(), &[]);
+        let (out, _) = exchange(&["retest"], vec![response.clone()]);
         assert_eq!(out.status.code(), Some(1), "{response}");
         assert!(stderr(&out).contains("bad_response"), "{}", stderr(&out));
         assert_eq!(last_line(&out), "fingerprint: unknown");
-        let (out, _) = ask_gateway(&["retest"], response.clone(), &["--json"]);
+        let (out, _) = exchange(&["retest", "--json"], vec![response.clone()]);
         let json = json_of(&out);
         assert_eq!(json["error"], "bad_response", "{response}");
         assert_eq!(json["fingerprint"], Value::Null);

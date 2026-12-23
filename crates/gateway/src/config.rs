@@ -1,10 +1,10 @@
 //! The configuration file of the gateway: `/etc/seawall/config.toml`, or the file that the
 //! gateway's `--config` argument names.
 //!
-//! The gateway reads the file at each `check` and `fix_plan`. The file is at most 64 KiB of UTF-8 TOML.
-//! For `fix_plan`, any key that is not read here makes the file invalid, and so does a value out
-//! of its range. `check` reads only `check_deadline_seconds`: a missing file or a file without
-//! the key gives 900 seconds. The gateway refuses a request whose file is invalid with
+//! The gateway reads the file at each `check`, `retest` and `fix_plan`. The file is at most 64 KiB
+//! of UTF-8 TOML. For `fix_plan`, any key that is not read here makes the file invalid, and so does
+//! a value out of its range. `check` and `retest` read only `check_deadline_seconds`: a missing
+//! file or a file without the key gives 900 seconds. The gateway refuses a request whose file is invalid with
 //! `config_invalid`. See docs/designs/seawall.md, "Processes
 //! on the tool's machine", and docs/designs/check_library.md, "Configuration file".
 
@@ -32,7 +32,7 @@ pub struct Settings {
     pub guard_delay: u64,
     /// Seconds before a plan expires.
     pub plan_expiry: u64,
-    /// Seconds that the check of one target in a run of `check` may take, connection included.
+    /// Seconds that the check of one target in a run of `check` or `retest` may take, connection included.
     pub check_deadline: u64,
 }
 
@@ -89,14 +89,14 @@ fn check_deadline(seconds: Option<i64>) -> Result<u64, String> {
     }
 }
 
-/// The one key that `check` reads. Other keys are left to `fix_plan`.
+/// The one key that `check` and `retest` read. Other keys are left to `fix_plan`.
 #[derive(Deserialize)]
 struct RawDeadline {
     check_deadline_seconds: Option<i64>,
 }
 
-/// Checks the text of a configuration file for `check`: only `check_deadline_seconds`. The
-/// error is a text for the record.
+/// Checks the text of a configuration file for `check` and `retest`: only
+/// `check_deadline_seconds`. The error is a text for the record.
 pub fn parse_check_deadline(text: &str) -> Result<u64, String> {
     let raw: RawDeadline = toml::from_str(text).map_err(|e| e.message().to_string())?;
     check_deadline(raw.check_deadline_seconds)

@@ -1184,6 +1184,32 @@ fn results_of(corr: &str, target: &str) -> String {
     json!({ "op": "status", "corr": corr, "results": true, "target": target }).to_string()
 }
 
+/// The `status` request of a run with the page of the results of one target from `from` on.
+fn page_of(corr: &str, target: &str, from: u64) -> String {
+    json!({ "op": "status", "corr": corr, "results": true, "target": target, "from": from })
+        .to_string()
+}
+
+/// The pages of the results of one target of a run, until `next` is null.
+fn pages_of(client: &mut Client, corr: &str, target: &str) -> Vec<Value> {
+    let mut pages = Vec::new();
+    let mut from = Some(0);
+    while let Some(index) = from {
+        let page = client.send(&page_of(corr, target, index));
+        assert_eq!(page["ok"], true, "{page}");
+        assert_eq!(page["target"], target);
+        assert_eq!(page["from"], index);
+        let count = page["lines"].as_array().unwrap().len() as u64;
+        from = page["next"].as_u64();
+        match from {
+            Some(next) => assert!(count > 0 && next == index + count, "{index} {next}"),
+            None => assert_eq!(page["next"], Value::Null),
+        }
+        pages.push(page);
+    }
+    pages
+}
+
 /// Asks `status` of the run until it is no longer `running`, for at most `TIMEOUT`, and returns
 /// the last answer.
 fn wait_run(client: &mut Client, corr: &str) -> Value {
@@ -1223,15 +1249,19 @@ fn run_check(client: &mut Client, request: &str) -> Value {
     if answer["ok"] != true {
         return answer;
     }
+    follow_run(client, &answer)
+}
+
+/// Follows the run of an answer to `check` or `retest`, as [`run_check`] says.
+fn follow_run(client: &mut Client, answer: &Value) -> Value {
     assert_fingerprint(&answer["fingerprint"]);
     let corr = answer["corr"].as_str().unwrap().to_string();
     let status = wait_run(client, &corr);
     let mut lines = Vec::new();
     for target in status["targets"].as_array().unwrap() {
-        let results = client.send(&results_of(&corr, target["target"].as_str().unwrap()));
-        assert_eq!(results["ok"], true, "{results}");
-        assert_eq!(results["target"], target["target"], "{results}");
-        lines.extend(results["lines"].as_array().unwrap().iter().cloned());
+        for page in pages_of(client, &corr, target["target"].as_str().unwrap()) {
+            lines.extend(page["lines"].as_array().unwrap().iter().cloned());
+        }
     }
     json!({
         "ok": true,
@@ -1635,8 +1665,8 @@ fn assert_target_line(response: &Value, line: &Value, release: &str, count: usiz
         "reason": "no_checks_for_distribution",
         "os_release": release,
     });
-    // A run's target line also has its profile and the read line of os_release.
-    if line["corr"].is_string() {
+    // The target line of a `check` also has its profile and the read line of os_release.
+    if line["action"] == "check" {
         outputs["profile"] = json!("baseline");
         outputs["reads"] = line["outputs"]["reads"].clone();
         assert_eq!(outputs["reads"].as_array().unwrap().len(), 1);
@@ -1652,11 +1682,6 @@ fn assert_target_line(response: &Value, line: &Value, release: &str, count: usiz
     assert_eq!(entry["items"], json!([]));
     assert_eq!(entry["results"], json!([]));
     assert_fingerprint(&entry["fingerprint"]);
-    // A run ends with its run line after the target line.
-    if !line["corr"].is_string() {
-        let last = entries.last().unwrap();
-        assert_eq!(response["fingerprint"], last["fingerprint"]);
-    }
 }
 
 /// The line of [`RELEASE_CHECK`] on a release that no other check lists.
@@ -1749,7 +1774,7 @@ fn a_target_on_an_old_release_gets_the_finding_and_the_target_line() {
     // Each retest writes both lines again.
     for _ in 0..2 {
         let from = gw.records().len();
-        let response = client.send(RETEST);
+        let response = run_retest(&mut client);
         let lines = retest_lines(&gw, &response, from);
         assert_eq!(lines.len(), 2);
         assert_target_line(&response, &lines[0], "debian 10", 2);
@@ -1771,7 +1796,7 @@ fn retest_of_a_target_of_another_distribution_gets_the_target_line() {
     let dir = prepare(Some(&server.target("web-1", &server.host_key)), Some(&key));
     checked_record(&dir, &closed("web-1", "ssh-password-login"));
     let gw = Gateway::start_in(dir, &primary_group(), NO_GROUP);
-    let response = gw.connect().send(RETEST);
+    let response = run_retest(&mut gw.connect());
     let lines = retest_lines(&gw, &response, 2);
     assert_eq!(lines.len(), 2);
     assert_target_line(&response, &lines[0], "debian 12", 2);
@@ -2647,38 +2672,52 @@ fn a_run_cut_by_a_restart_is_interrupted() {
     assert_eq!(response["status"]["state"], "complete");
 }
 
-/// Writes a run `r1` of three targets into the record of the folder, with these lines of its
-/// targets after the `started` line and no end line, as a gateway that stopped leaves it.
-fn cut_run_record(dir: &TempDir, lines: &[(evidence::Kind, &str, Value, Option<evidence::State>)]) {
+/// A line of a run in a record that a test writes: its kind, target, `outputs` and state.
+type RunLine<'a> = (
+    evidence::Kind,
+    Option<&'a str>,
+    Value,
+    Option<evidence::State>,
+);
+
+/// Writes lines with this action and the `corr` `r1` into the record of the folder.
+fn run_record(dir: &TempDir, action: &str, lines: &[RunLine]) {
     let record = dir.path("record");
     fs::create_dir_all(&record).unwrap();
     let mut writer = evidence::Writer::open(&record, 16 * 1024 * 1024).unwrap();
-    let names = ["web-1", "web-2", "web-3"];
-    let started = json!({
-        "phase": "started",
-        "targets": names,
-        "profiles": {"web-1": "baseline", "web-2": "strict", "web-3": "baseline"},
-    });
-    let first = (evidence::Kind::Run, None, started, None);
-    let rest = lines
-        .iter()
-        .map(|(kind, target, outputs, state)| (*kind, Some(*target), outputs.clone(), *state));
-    for (kind, target, outputs, state) in std::iter::once(first).chain(rest) {
+    for (kind, target, outputs, state) in lines {
         let event = evidence::Event {
             version: evidence::VERSION,
             installation: "test-install".into(),
             time: "2026-12-18T09:00:00Z".into(),
             corr: Some("r1".into()),
-            kind,
+            kind: *kind,
             component: Some("gateway".into()),
             target: target.map(str::to_owned),
-            action: Some("check".into()),
+            action: Some(action.into()),
             inputs: json!({}),
-            outputs,
-            state,
+            outputs: outputs.clone(),
+            state: *state,
         };
         writer.append(&event).unwrap();
     }
+}
+
+/// Writes a run `r1` of three targets into the record of the folder, with these lines of its
+/// targets after the `started` line and no end line, as a gateway that stopped leaves it.
+fn cut_run_record(dir: &TempDir, lines: &[(evidence::Kind, &str, Value, Option<evidence::State>)]) {
+    let started = json!({
+        "phase": "started",
+        "targets": ["web-1", "web-2", "web-3"],
+        "profiles": {"web-1": "baseline", "web-2": "strict", "web-3": "baseline"},
+    });
+    let mut all = vec![(evidence::Kind::Run, None, started, None)];
+    all.extend(
+        lines
+            .iter()
+            .map(|(kind, target, outputs, state)| (*kind, Some(*target), outputs.clone(), *state)),
+    );
+    run_record(dir, "check", &all);
 }
 
 #[test]
@@ -2811,6 +2850,132 @@ fn an_interrupted_run_shows_a_target_with_missing_lines_as_partial() {
     }
 }
 
+/// The lines of a run of web-1 whose results take this many bytes: five lines of web-1 and one
+/// of web-2.
+fn paged_lines(bytes: usize) -> Vec<RunLine<'static>> {
+    use evidence::{Kind, State};
+    let check = |target, id: &str, bytes: usize| {
+        let results = json!([{ "fact": "os_release", "value": "x".repeat(bytes) }]);
+        let outputs = json!({ "check": id, "class": "human-only", "reason": null, "items": [], "results": results });
+        (Kind::Check, Some(target), outputs, Some(State::Clean))
+    };
+    let started = json!({
+        "phase": "started",
+        "targets": ["web-1", "web-2"],
+        "profiles": { "web-1": "baseline", "web-2": "baseline" },
+    });
+    vec![
+        (Kind::Run, None, started, None),
+        check("web-1", "a", 1),
+        check("web-1", "b", bytes),
+        check("web-1", "c", bytes),
+        check("web-2", "a", 1),
+        check("web-1", "d", bytes),
+        check("web-1", "e", 1),
+    ]
+}
+
+/// The end line of the run of `paged_lines`.
+fn paged_end() -> RunLine<'static> {
+    let outputs = json!({ "phase": "complete", "targets": ["web-1", "web-2"] });
+    (evidence::Kind::Run, None, outputs, None)
+}
+
+#[test]
+fn the_results_of_a_target_come_in_pages() {
+    let key = random_key();
+    let server = one_finding_server(&key);
+    let dir = prepare(Some(&server.target("web-1", &server.host_key)), Some(&key));
+    // Two of the long lines pass the page size.
+    let mut lines = paged_lines(2_200_000);
+    lines.push(paged_end());
+    run_record(&dir, "check", &lines);
+    let gw = Gateway::start_in(dir, &primary_group(), NO_GROUP);
+    let mut client = gw.connect();
+    let pages = pages_of(&mut client, "r1", "web-1");
+    let ids: Vec<Vec<&str>> = pages
+        .iter()
+        .map(|page| {
+            let lines = page["lines"].as_array().unwrap();
+            lines.iter().map(|l| l["check"].as_str().unwrap()).collect()
+        })
+        .collect();
+    assert_eq!(ids, [vec!["a", "b"], vec!["c"], vec!["d", "e"]]);
+    // The joined pages are the lines of the target in the record.
+    let records = gw.records();
+    let own: Vec<usize> = (0..records.len())
+        .filter(|i| records[*i]["target"] == "web-1")
+        .collect();
+    let joined: Vec<&Value> = pages
+        .iter()
+        .flat_map(|page| page["lines"].as_array().unwrap())
+        .collect();
+    assert_eq!(joined.len(), own.len());
+    for (entry, i) in joined.iter().zip(own) {
+        assert_eq!(entry["check"], records[i]["outputs"]["check"]);
+        assert_eq!(entry["results"], records[i]["outputs"]["results"]);
+        assert_eq!(entry["fingerprint"], fingerprint_at(&gw, &records, i));
+    }
+    // Each page has the whole `status` of the run.
+    for page in &pages {
+        assert_eq!(page["state"], "complete");
+        assert_eq!(page["corr"], "r1");
+        assert_eq!(page["targets"][0]["counts"]["clean"], 5);
+        assert_eq!(page["fingerprint"], pages[0]["fingerprint"]);
+    }
+    // With no `from`, the page is the first one. The same page asked twice is the same.
+    assert_eq!(client.send(&results_of("r1", "web-1")), pages[0]);
+    assert_eq!(client.send(&page_of("r1", "web-1", 2)), pages[1]);
+    // A page can start at any line.
+    let page = client.send(&page_of("r1", "web-1", 4));
+    assert_eq!(page["lines"][0]["check"], "e");
+    assert_eq!(page["next"], Value::Null);
+
+    // An index past the last line writes no line, as every `status` of a run.
+    for from in [5, u64::from(u32::MAX)] {
+        assert_eq!(
+            client.send(&page_of("r1", "web-1", from)),
+            json!({ "ok": false, "error": "no_such_line" })
+        );
+    }
+    assert_eq!(gw.records().len(), records.len());
+    let malformed = r#"{"op":"status","corr":"r1","results":true,"target":"web-1","from":-1}"#;
+    refused(&client.send(malformed), "malformed_request");
+
+    // The lines of another run between two pages move no index.
+    let other = run_check(&mut client, r#"{"op":"check"}"#);
+    assert_eq!(other["status"]["state"], "complete");
+    let page = client.send(&page_of("r1", "web-1", 2));
+    for key in ["lines", "from", "next", "targets"] {
+        assert_eq!(page[key], pages[1][key], "{key}");
+    }
+
+    // A chain that breaks between two pages: the next page has a reason and no lines.
+    let file = gw.record.join("evidence-000001.jsonl");
+    let text = fs::read_to_string(&file).unwrap();
+    fs::write(&file, text.replacen("human-only", "reversible", 1)).unwrap();
+    let page = client.send(&page_of("r1", "web-1", 3));
+    assert_eq!(page["error"], "record_unreadable");
+    assert_eq!(page.get("lines"), None);
+}
+
+#[test]
+fn a_target_with_no_line_has_one_empty_page() {
+    let dir = prepare(None, None);
+    run_record(&dir, "check", &paged_lines(1)[..4]);
+    let gw = Gateway::start_in(dir, NO_GROUP, &primary_group());
+    let mut client = gw.connect();
+    // The run was cut off, and its lines come in pages too.
+    let page = client.send(&page_of("r1", "web-1", 1));
+    assert_eq!(page["state"], "interrupted");
+    assert_eq!(page["lines"].as_array().unwrap().len(), 2);
+    let pages = pages_of(&mut client, "r1", "web-2");
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0]["lines"], json!([]));
+    let page = client.send(&page_of("r1", "web-2", 1));
+    assert_eq!(page, json!({ "ok": false, "error": "no_such_line" }));
+}
+
 /// A read whose fact is newer than the helper leaves only its own check open, with one batch, with
 /// one `inspect` per fact, and in `retest`.
 #[test]
@@ -2836,7 +3001,7 @@ fn a_fact_that_the_helper_does_not_know_is_helper_too_old() {
         assert_check_lines(&lines, &[("ssh-password-login", "not_checked")]);
         assert_eq!(response["status"]["exit"], 1, "{response}");
         let from = gw.records().len();
-        let retested = client.send(RETEST);
+        let retested = run_retest(&mut client);
         let retest = retest_lines(&gw, &retested, from);
         assert_retest_lines(
             &retest,
@@ -4195,52 +4360,108 @@ fn closed(
     ]
 }
 
-/// Asserts a `retest` response whose entries match the record lines from line `from` on, one
-/// for one, with action `retest`, and returns those lines.
+/// Sends `retest` and follows its run as `seawall retest` does. It returns the answer of
+/// [`run_check`] with `skipped` and `skipped_checks`. A refusal comes back as the gateway gave it,
+/// and an answer with no run with empty `lines`.
+fn run_retest(client: &mut Client) -> Value {
+    let answer = client.send(RETEST);
+    if answer["ok"] != true {
+        return answer;
+    }
+    let mut response = if answer["corr"].is_null() {
+        assert_eq!(answer["targets"], json!([]), "{answer}");
+        json!({ "ok": true, "corr": null, "lines": [], "fingerprint": answer["fingerprint"] })
+    } else {
+        follow_run(client, &answer)
+    };
+    for key in ["skipped", "skipped_checks"] {
+        response[key] = answer[key].clone();
+    }
+    response
+}
+
+/// Asserts the record lines from line `from` on: the `run` line `started` of the re-test, one
+/// line for each entry of the `run_retest` answer, and the `run` line `complete`, all with action
+/// `retest` and the run's `corr`. It returns the lines of the entries.
 fn retest_lines(gw: &Gateway, response: &Value, from: usize) -> Vec<Value> {
     assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(response["status"]["state"], "complete", "{response}");
     let entries = response["lines"].as_array().unwrap();
-    let lines = gw.records()[from..].to_vec();
-    assert_eq!(entries.len(), lines.len(), "{response}");
-    for (entry, line) in entries.iter().zip(&lines) {
+    let records = gw.records();
+    for line in &records[from..] {
         assert_eq!(line["action"], "retest");
+        assert_eq!(line["corr"], response["corr"]);
         assert_eq!(line["component"], "gateway");
         assert_eq!(line["inputs"]["request"], json!({ "op": "retest" }));
+    }
+    let [started, lines @ .., complete] = &records[from..] else {
+        panic!("no run in {response}");
+    };
+    assert_eq!(started["kind"], "run");
+    let outputs = &started["outputs"];
+    assert_eq!(outputs["phase"], "started");
+    assert_eq!(outputs["skipped"], response["skipped"]);
+    assert_eq!(outputs["skipped_checks"], response["skipped_checks"]);
+    assert!(outputs.get("profiles").is_none(), "{outputs}");
+    let targets = outputs["targets"].as_array().unwrap();
+    for (target, answered) in targets.iter().zip(response["targets"].as_array().unwrap()) {
+        assert_eq!(answered, &json!({ "target": target, "profile": null }));
+        let name = target.as_str().unwrap();
+        assert!(outputs["hosts"][name]["host_key"].is_string(), "{outputs}");
+        assert!(!outputs["checks"][name].as_array().unwrap().is_empty());
+    }
+    assert_eq!(complete["kind"], "run");
+    assert_eq!(
+        complete["outputs"],
+        json!({ "phase": "complete", "targets": targets })
+    );
+    let clean = entries.iter().all(|entry| entry["state"] == "clean");
+    assert_eq!(response["status"]["exit"], u8::from(!clean));
+    assert_eq!(entries.len(), lines.len(), "{response}");
+    for (i, (entry, line)) in entries.iter().zip(lines).enumerate() {
         assert_eq!(entry["target"], line["target"]);
         if line["kind"] == "refusal" {
             assert_eq!(entry["state"], "refused");
             assert_eq!(entry["check"], Value::Null);
         } else {
+            assert_eq!(line["kind"], "check", "{line}");
             assert_eq!(entry["state"], line["state"], "{response}");
             assert_eq!(entry["check"], line["outputs"]["check"]);
             let items = line["outputs"].get("items").cloned().unwrap_or(json!([]));
             assert_eq!(entry["items"], items);
             let results = line["outputs"].get("results").cloned().unwrap_or(json!([]));
             assert_eq!(entry["results"], results);
+            // A re-test has no profile and writes no `read` line to name.
+            for key in ["profile", "reads"] {
+                assert!(line["outputs"].get(key).is_none(), "{line}");
+            }
+        }
+        if entry["check"].is_string() {
+            let keys: Vec<&String> = line["outputs"].as_object().unwrap().keys().collect();
+            assert_eq!(
+                keys,
+                ["check", "class", "items", "os_release", "reason", "results"],
+                "{line}"
+            );
         }
         assert_eq!(entry["reason"], line["outputs"]["reason"]);
+        assert_eq!(
+            entry["fingerprint"],
+            fingerprint_at(gw, &records, from + 1 + i)
+        );
     }
     let last = evidence::verify_chain(&gw.record).unwrap();
     assert_eq!(response["fingerprint"], last);
-    lines
+    lines.to_vec()
 }
 
-/// The helper commands of a `retest` that runs only the `always` checks on a target.
-const ALWAYS_COMMANDS: [&str; 4] = [
-    "inspect helper_checksum",
-    "inspect os_release",
-    "inspect seawall_tables",
-    "inspect package_version libde265-0",
-];
+/// The batch of a `retest` that runs only the `always` checks on a target.
+const ALWAYS_BATCH: &str =
+    "helper_checksum\nos_release\nseawall_tables\npackage_version libde265-0\n";
 
-/// The helper commands of a `retest` that runs the `always` checks and `ssh-password-login`.
-const ALWAYS_AND_SSH_COMMANDS: [&str; 5] = [
-    "inspect helper_checksum",
-    "inspect os_release",
-    "inspect seawall_tables",
-    "inspect package_version libde265-0",
-    "inspect ssh_password_login",
-];
+/// The batch of a `retest` that runs the `always` checks and `ssh-password-login`.
+const ALWAYS_AND_SSH_BATCH: &str =
+    "helper_checksum\nos_release\nseawall_tables\npackage_version libde265-0\nssh_password_login\n";
 
 /// Asserts the target, check id and state of each line, in order.
 fn assert_retest_lines(lines: &[Value], expected: &[(&str, &str, &str)]) {
@@ -4289,7 +4510,7 @@ fn retest_runs_an_always_check_on_every_target() {
     );
     let gw = Gateway::start_in(dir, &primary_group(), NO_GROUP);
     let mut client = gw.connect();
-    let response = client.send(RETEST);
+    let response = run_retest(&mut client);
     let lines = retest_lines(&gw, &response, 2);
     assert_retest_lines(
         &lines,
@@ -4304,8 +4525,12 @@ fn retest_runs_an_always_check_on_every_target() {
     );
     assert_eq!(response["skipped"], json!([]));
     assert_eq!(response["skipped_checks"], json!([]));
-    assert_eq!(one.commands(), ALWAYS_COMMANDS);
-    assert_eq!(two.commands(), ALWAYS_COMMANDS);
+    for server in [&one, &two] {
+        // One connection and one batch for each target.
+        assert_eq!(server.connections(), 1);
+        assert_eq!(server.commands(), ["inspect batch"]);
+        assert_eq!(server.inputs(), [ALWAYS_BATCH]);
+    }
 
     // The weakness of web-1 is gone, and a run of check closes its pair.
     one.set_reply("inspect ssh_password_login", Reply::value("disabled"));
@@ -4317,8 +4542,8 @@ fn retest_runs_an_always_check_on_every_target() {
     // Both later re-tests run the always checks again, also after their clean lines.
     for _ in 0..2 {
         let from = gw.records().len();
-        let seen = (one.commands().len(), two.commands().len());
-        let response = client.send(RETEST);
+        let seen = (one.inputs().len(), two.inputs().len());
+        let response = run_retest(&mut client);
         let lines = retest_lines(&gw, &response, from);
         assert_retest_lines(
             &lines,
@@ -4332,8 +4557,8 @@ fn retest_runs_an_always_check_on_every_target() {
                 ("web-2", "package-below-fixed", "clean"),
             ],
         );
-        assert_eq!(one.commands()[seen.0..], ALWAYS_AND_SSH_COMMANDS);
-        assert_eq!(two.commands()[seen.1..], ALWAYS_COMMANDS);
+        assert_eq!(one.inputs()[seen.0..], [ALWAYS_AND_SSH_BATCH]);
+        assert_eq!(two.inputs()[seen.1..], [ALWAYS_BATCH]);
     }
 }
 
@@ -4358,7 +4583,7 @@ fn retest_reports_a_weakness_that_returns() {
     server.set_reply("inspect ssh_password_login", Reply::value("enabled"));
     let from = gw.records().len();
     let seen = server.commands().len();
-    let response = client.send(RETEST);
+    let response = run_retest(&mut client);
     let lines = retest_lines(&gw, &response, from);
     let expected = [
         ("web-1", RELEASE_CHECK, release_state("debian 13")),
@@ -4372,11 +4597,11 @@ fn retest_reports_a_weakness_that_returns() {
     }
     assert_eq!(response["skipped"], json!([]));
     assert_eq!(response["skipped_checks"], json!([]));
-    assert_eq!(server.commands()[seen..], ALWAYS_AND_SSH_COMMANDS);
+    assert_eq!(server.inputs()[seen..], [ALWAYS_AND_SSH_BATCH]);
 
     // The pair stays closed, so the next retest runs it again.
     let from = gw.records().len();
-    let response = client.send(RETEST);
+    let response = run_retest(&mut client);
     let lines = retest_lines(&gw, &response, from);
     assert_retest_lines(&lines, &expected);
 }
@@ -4384,7 +4609,7 @@ fn retest_reports_a_weakness_that_returns() {
 #[test]
 fn retest_of_an_empty_scope_file_writes_one_line() {
     let gw = scope_gateway(Some(""), Some(&random_key()));
-    let response = gw.connect().send(RETEST);
+    let response = run_retest(&mut gw.connect());
     assert_eq!(response["ok"], true, "{response}");
     assert_eq!(response["lines"], json!([]));
     assert_eq!(response["skipped"], json!([]));
@@ -4424,13 +4649,13 @@ fn retest_reports_a_package_finding_until_it_is_fixed() {
 
     let from = gw.records().len();
     let seen = server.commands().len();
-    let response = client.send(RETEST);
+    let response = run_retest(&mut client);
     let lines = retest_lines(&gw, &response, from);
     assert_eq!(lines.len(), 3);
     let package = line_of(&lines, "package-below-fixed");
     assert_eq!(package["state"], "finding");
     assert_eq!(package["outputs"]["os_release"], "debian 13");
-    assert_eq!(server.commands()[seen..], ALWAYS_COMMANDS);
+    assert_eq!(server.inputs()[seen..], [ALWAYS_BATCH]);
 
     // A person upgrades the package: the next retest writes the clean line.
     server.set_reply(
@@ -4439,12 +4664,12 @@ fn retest_reports_a_package_finding_until_it_is_fixed() {
     );
     let from = gw.records().len();
     let seen = server.commands().len();
-    let response = client.send(RETEST);
+    let response = run_retest(&mut client);
     let lines = retest_lines(&gw, &response, from);
     assert_eq!(lines.len(), 3);
     let package = line_of(&lines, "package-below-fixed");
     assert_eq!(package["state"], "clean");
-    assert_eq!(server.commands()[seen..], ALWAYS_COMMANDS);
+    assert_eq!(server.inputs()[seen..], [ALWAYS_BATCH]);
 }
 
 #[test]
@@ -4464,7 +4689,7 @@ fn retest_skips_unknown_check_ids_and_targets_out_of_scope() {
     lines.extend(closed("web-1", "ssh-password-login"));
     checked_record(&dir, &lines);
     let gw = Gateway::start_in(dir, &primary_group(), NO_GROUP);
-    let response = gw.connect().send(RETEST);
+    let response = run_retest(&mut gw.connect());
     let lines = retest_lines(&gw, &response, 6);
     assert_retest_lines(
         &lines,
@@ -4480,7 +4705,7 @@ fn retest_skips_unknown_check_ids_and_targets_out_of_scope() {
         response["skipped_checks"],
         json!([{ "target": "web-1", "check": "removed-check" }])
     );
-    assert_eq!(server.commands(), ALWAYS_AND_SSH_COMMANDS);
+    assert_eq!(server.inputs(), [ALWAYS_AND_SSH_BATCH]);
 
     // With no target in the scope file, the one line of no target names what was skipped.
     let dir = prepare(Some(""), Some(&key));
@@ -4490,7 +4715,7 @@ fn retest_skips_unknown_check_ids_and_targets_out_of_scope() {
     checked_record(&dir, &lines);
     let gw = Gateway::start_in(dir, &primary_group(), NO_GROUP);
     let connections = server.connections();
-    let response = gw.connect().send(RETEST);
+    let response = run_retest(&mut gw.connect());
     assert_eq!(response["ok"], true, "{response}");
     assert_eq!(response["lines"], json!([]));
     assert_eq!(response["skipped"], json!(["web-9"]));
@@ -4518,7 +4743,7 @@ fn retest_of_a_target_that_fails_the_gate() {
         );
         checked_record(&dir, &record);
         let gw = Gateway::start_in(dir, &primary_group(), NO_GROUP);
-        let response = gw.connect().send(RETEST);
+        let response = run_retest(&mut gw.connect());
         let lines = retest_lines(&gw, &response, record.len());
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0]["kind"], "refusal");
@@ -4527,6 +4752,312 @@ fn retest_of_a_target_that_fails_the_gate() {
         assert_eq!(response["lines"][0]["reason"], "host_key_mismatch");
         assert!(server.commands().is_empty());
     }
+}
+
+/// A gateway with two targets on one server, and the record lines of a closed pair on web-1.
+fn two_target_gateway(key: &PrivateKey, server: &SshServer) -> Gateway {
+    let scope = format!(
+        "{}{}",
+        server.target("web-1", &server.host_key),
+        server.target("web-2", &server.host_key)
+    );
+    let dir = prepare(Some(&scope), Some(key));
+    checked_record(&dir, &closed("web-1", "ssh-password-login"));
+    Gateway::start_in(dir, &primary_group(), NO_GROUP)
+}
+
+/// The `corr` of the answer to a request that started a run.
+fn corr_of(answer: &Value) -> String {
+    assert_eq!(answer["ok"], true, "{answer}");
+    answer["corr"].as_str().unwrap().to_string()
+}
+
+/// Waits until the first target of the run is `checking`.
+fn wait_checking(client: &mut Client, corr: &str) -> Value {
+    wait_status(client, corr, |s| s["targets"][0]["progress"] == "checking")
+}
+
+#[test]
+fn retest_answers_before_its_run_ends() {
+    let key = random_key();
+    let server = one_finding_server(&key);
+    let gw = two_target_gateway(&key, &server);
+    server.hold_command("inspect batch");
+    let mut client = gw.connect();
+    let answer = client.send(RETEST);
+    let corr = corr_of(&answer);
+    assert_eq!(
+        answer["targets"],
+        json!([{ "target": "web-1", "profile": null }, { "target": "web-2", "profile": null }])
+    );
+    let started = gw.records().pop().unwrap();
+    assert_eq!(started["corr"], corr.as_str());
+    assert_eq!(
+        started["outputs"]["checks"],
+        json!({
+            "web-1": [RELEASE_CHECK, "firewall-seawall-tables-loaded", "package-below-fixed", "ssh-password-login"],
+            "web-2": [RELEASE_CHECK, "firewall-seawall-tables-loaded", "package-below-fixed"],
+        })
+    );
+    let status = wait_checking(&mut client, &corr);
+    assert_eq!(status["state"], "running");
+    assert_eq!(status["targets"][1]["progress"], "waiting");
+    // A page of a run that goes holds the lines so far.
+    let page = client.send(&page_of(&corr, "web-1", 0));
+    assert_eq!(page["state"], "running");
+    assert_eq!(page["lines"], json!([]));
+    assert_eq!(page["next"], Value::Null);
+
+    // A second re-test is refused with the run that goes.
+    let second = gw.connect().send(RETEST);
+    refused(&second, "run_in_progress");
+    assert_eq!(second["corr"], corr.as_str());
+    let refusal = gw.records().pop().unwrap();
+    assert_eq!(refusal["kind"], "refusal");
+    assert_eq!(refusal["action"], "retest");
+    assert_eq!(refusal["corr"], corr.as_str());
+
+    // The client goes away, and the run ends by itself.
+    drop(client);
+    server.release_command("inspect batch");
+    let mut client = gw.connect();
+    let status = wait_run(&mut client, &corr);
+    assert_eq!(status["state"], "complete");
+    assert_eq!(status["exit"], 1, "the finding of web-1");
+    assert_eq!(status["targets"][0]["counts"]["finding"], 1);
+    assert_eq!(status["targets"][1]["counts"]["clean"], 3);
+    // One connection and one batch for each target.
+    assert_eq!(server.connections(), 2);
+    assert_eq!(server.commands(), ["inspect batch", "inspect batch"]);
+    // The slot is free again.
+    let from = gw.records().len();
+    let response = run_retest(&mut client);
+    assert_eq!(retest_lines(&gw, &response, from).len(), 7);
+}
+
+#[test]
+fn two_retests_at_once_start_one_run() {
+    let key = random_key();
+    let server = one_finding_server(&key);
+    let gw = two_target_gateway(&key, &server);
+    server.hold_command("inspect batch");
+    let answers: Vec<Value> = thread::scope(|s| {
+        let sent: Vec<_> = (0..2)
+            .map(|_| s.spawn(|| gw.connect().send(RETEST)))
+            .collect();
+        sent.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    let (started, refusals): (Vec<&Value>, Vec<&Value>) =
+        answers.iter().partition(|a| a["ok"] == true);
+    assert_eq!((started.len(), refusals.len()), (1, 1), "{answers:?}");
+    assert_eq!(refusals[0]["error"], "run_in_progress");
+    assert_eq!(refusals[0]["corr"], started[0]["corr"]);
+    server.release_command("inspect batch");
+    wait_run(&mut gw.connect(), &corr_of(started[0]));
+}
+
+/// A `check` and a re-test go at once, each with its own lines. `stop` ends both between two
+/// targets.
+#[test]
+fn a_retest_goes_beside_a_check_and_stop_ends_both() {
+    let key = random_key();
+    let server = one_finding_server(&key);
+    let gw = two_target_gateway(&key, &server);
+    let checks = profile_checks("baseline").len() as u64;
+    let clean_and_finding = |status: &Value, target: usize| {
+        let counts = &status["targets"][target]["counts"];
+        counts["clean"].as_u64().unwrap() + counts["finding"].as_u64().unwrap()
+    };
+    let mut client = gw.connect();
+    for stop in [false, true] {
+        server.hold_command("inspect batch");
+        let check = corr_of(&client.send(r#"{"op":"check"}"#));
+        let retest = corr_of(&client.send(RETEST));
+        assert_ne!(check, retest);
+        wait_checking(&mut client, &check);
+        wait_checking(&mut client, &retest);
+        if stop {
+            controlled(&client.send(STOP), true);
+        }
+        server.release_command("inspect batch");
+        for (corr, first, second) in [(&check, checks, checks), (&retest, 4, 3)] {
+            let status = wait_run(&mut client, corr);
+            assert_eq!(clean_and_finding(&status, 0), first, "{status}");
+            let (state, second) = if stop {
+                ("stopped", 0)
+            } else {
+                ("complete", second)
+            };
+            assert_eq!(status["state"], state);
+            assert_eq!(status["exit"], 1);
+            assert_eq!(clean_and_finding(&status, 1), second, "{status}");
+        }
+    }
+}
+
+#[test]
+fn a_retest_cut_by_a_restart_is_interrupted() {
+    let key = random_key();
+    let server = one_finding_server(&key);
+    let mut gw = two_target_gateway(&key, &server);
+    server.hold_command("inspect batch");
+    let mut client = gw.connect();
+    let corr = corr_of(&client.send(RETEST));
+    wait_checking(&mut client, &corr);
+    gw.restart(NO_GROUP, &primary_group());
+    server.release_command("inspect batch");
+    let mut client = gw.connect();
+    let status = client.send(&status_of(&corr));
+    assert_eq!(status["state"], "interrupted", "{status}");
+    assert_eq!(status["exit"], 1);
+    assert_eq!(status["targets"][0]["progress"], "not_run");
+    let from = gw.records().len();
+    let response = run_retest(&mut client);
+    assert_eq!(retest_lines(&gw, &response, from).len(), 7);
+}
+
+/// In a re-test, the `checks` of the `started` line say which lines a target gets.
+#[test]
+fn an_interrupted_retest_shows_a_target_with_missing_lines_as_partial() {
+    use evidence::{Kind, State};
+    const CHECKS: [&str; 2] = ["package-below-fixed", "ssh-password-login"];
+    // The check line of `id`, or the target line.
+    let line = |id: Option<&str>, release: &str| {
+        let (outputs, state) = match id {
+            Some(id) => (
+                json!({ "check": id, "class": "human-only", "reason": null, "items": [], "results": [], "os_release": release }),
+                State::Clean,
+            ),
+            None => (
+                json!({ "check": null, "checks": 0, "reason": "no_checks_for_distribution", "os_release": release }),
+                State::NotChecked,
+            ),
+        };
+        (Kind::Check, Some("web-1"), outputs, Some(state))
+    };
+    let listed = |count: usize| CHECKS[..count].iter().map(|id| Some(*id)).collect();
+    let with_release = [RELEASE_CHECK, CHECKS[0]];
+    // The release, the ids of the written lines, the checks of the run and the progress.
+    type Case<'a> = (&'a str, Vec<Option<&'a str>>, &'a [&'a str], &'a str);
+    let cases: [Case; 7] = [
+        ("debian 13", listed(0), &CHECKS, "not_run"),
+        ("debian 13", listed(1), &CHECKS, "partial"),
+        ("debian 13", listed(2), &CHECKS, "done"),
+        // A check that this gateway does not know: nothing shows that every line is there.
+        (
+            "debian 13",
+            listed(1),
+            &["package-below-fixed", "gone"],
+            "partial",
+        ),
+        // On a release that only the release check lists, the target line comes first.
+        ("ubuntu 22.04", vec![None], &with_release, "partial"),
+        (
+            "ubuntu 22.04",
+            vec![Some(RELEASE_CHECK)],
+            &with_release,
+            "partial",
+        ),
+        (
+            "ubuntu 22.04",
+            vec![None, Some(RELEASE_CHECK)],
+            &with_release,
+            "done",
+        ),
+    ];
+    for (release, written, checks, progress) in cases {
+        let started = json!({
+            "phase": "started",
+            "targets": ["web-1"],
+            "checks": { "web-1": checks },
+            "skipped": [],
+            "skipped_checks": [],
+        });
+        let mut lines = vec![(Kind::Run, None, started, None)];
+        lines.extend(written.iter().map(|id| line(*id, release)));
+        let dir = prepare(None, None);
+        run_record(&dir, "retest", &lines);
+        let gw = Gateway::start_in(dir, NO_GROUP, &primary_group());
+        let status = gw.connect().send(&status_of("r1"));
+        assert_eq!(status["state"], "interrupted", "{status}");
+        assert_eq!(status["exit"], 1);
+        assert_eq!(status["targets"][0]["progress"], progress, "{status}");
+        assert_eq!(status["targets"][0]["profile"], Value::Null);
+    }
+}
+
+/// A record that cannot be written during a re-test ends the run with no end line.
+#[test]
+fn a_failed_record_write_ends_a_retest() {
+    let key = random_key();
+    let server = one_finding_server(&key);
+    let gw = two_target_gateway(&key, &server);
+    server.hold_command("inspect batch");
+    let mut client = gw.connect();
+    let corr = corr_of(&client.send(RETEST));
+    wait_checking(&mut client, &corr);
+    // The record goes away while the batch is held. A refusal that cannot be written makes the
+    // gateway drop its writer, so the lines of the run cannot reach the moved files.
+    let away = gw.dir.path("away");
+    fs::rename(&gw.record, &away).unwrap();
+    fs::write(&gw.record, b"not a folder").unwrap();
+    while client.send(r#"{"op":"status"}"#)["error"] != "record_failed" {}
+    server.release_command("inspect batch");
+    // The run leaves the table, so its status needs the record, which is not there.
+    let start = Instant::now();
+    while client.send(&status_of(&corr))["error"] != "record_unreadable" {
+        assert!(start.elapsed() < TIMEOUT);
+        thread::sleep(Duration::from_millis(20));
+    }
+    fs::remove_file(&gw.record).unwrap();
+    fs::rename(&away, &gw.record).unwrap();
+    let status = client.send(&status_of(&corr));
+    assert_eq!(status["state"], "interrupted", "{status}");
+    assert_eq!(status["exit"], 1);
+    // It checked no further target, and the slot is free.
+    assert_eq!(server.connections(), 1);
+    let response = run_retest(&mut client);
+    assert_eq!(response["status"]["state"], "complete");
+}
+
+#[test]
+fn retest_with_an_invalid_configuration() {
+    let key = random_key();
+    let server = one_finding_server(&key);
+    let gw = two_target_gateway(&key, &server);
+    let file = gw.dir.path("config.toml");
+    fs::write(&file, "check_deadline_seconds = 59\n").unwrap();
+    refused(&gw.connect().send(RETEST), "config_invalid");
+    let line = gw.records().pop().unwrap();
+    assert_eq!(line["action"], "retest");
+    assert_eq!(line["outputs"]["reason"], "config_invalid");
+    assert_eq!(server.connections(), 0);
+    // It reads only check_deadline_seconds.
+    fs::write(&file, "check_deadline_seconds = 60\n").unwrap();
+    let response = run_retest(&mut gw.connect());
+    assert_eq!(response["status"]["state"], "complete");
+}
+
+/// The lines of a re-test change neither `report` nor a later `fix_plan`.
+#[test]
+fn a_retest_leaves_report_and_fix_plan() {
+    let (gw, server) = fix_gateway(&primary_group(), NO_GROUP, "enabled");
+    let mut client = gw.connect();
+    run_check(&mut client, r#"{"op":"check"}"#);
+    let report = client.send(r#"{"op":"report"}"#);
+    assert_eq!(report["exit"], 1);
+    server.set_reply("inspect ssh_password_login", Reply::value("disabled"));
+    let from = gw.records().len();
+    let response = run_retest(&mut client);
+    retest_lines(&gw, &response, from);
+    let after = client.send(r#"{"op":"report"}"#);
+    assert_eq!(after["targets"], report["targets"]);
+    assert_eq!(after["exit"], 1);
+    server.set_reply("inspect ssh_password_login", Reply::value("enabled"));
+    plan_id(&mut client);
+    let run = run_check(&mut client, r#"{"op":"check"}"#);
+    let after = client.send(r#"{"op":"report"}"#);
+    assert_eq!(after["targets"][0]["corr"], run["corr"]);
 }
 
 #[test]
@@ -4560,7 +5091,7 @@ fn retest_runs_while_stopped_and_refuses_an_unreadable_record() {
     let gw = Gateway::start_in(dir, &primary_group(), NO_GROUP);
     let mut client = gw.connect();
     controlled(&client.send(STOP), true);
-    let response = client.send(RETEST);
+    let response = run_retest(&mut client);
     let lines = retest_lines(&gw, &response, 3);
     assert_retest_lines(
         &lines,
@@ -4579,7 +5110,7 @@ fn retest_runs_while_stopped_and_refuses_an_unreadable_record() {
     assert_ne!(text, edited);
     fs::write(&file, edited).unwrap();
     let seen = server.commands().len();
-    let response = client.send(RETEST);
+    let response = run_retest(&mut client);
     assert_eq!(response["ok"], false, "{response}");
     assert_eq!(response["error"], "record_unreadable");
     let lines = evidence::read_all(&gw.record).unwrap();

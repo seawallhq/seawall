@@ -20,6 +20,12 @@ pub(crate) struct Outcome {
     pub(crate) code: u8,
 }
 
+/// Prints one line on standard output while a command still runs. As at the end of a command, a
+/// closed standard output is no error.
+pub(crate) fn print_line(text: &str) {
+    let _ = writeln!(io::stdout().lock(), "{text}");
+}
+
 impl Outcome {
     pub(crate) fn success(
         fields: Vec<(&str, Value)>,

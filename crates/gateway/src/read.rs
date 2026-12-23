@@ -153,11 +153,17 @@ pub fn command(fact: &str, argument: Option<&str>) -> Result<String, ReadError> 
     })
 }
 
-/// The first line of the helper's stderr, or a text that says it printed none.
+/// The most bytes of the helper's text in the `detail` of a failed read. A helper's reason is far
+/// shorter. The cut bounds the lines of the record and the answers for a helper that is broken or
+/// hostile.
+pub const MAX_DETAIL: usize = 4 * 1024;
+
+/// The first line of the helper's stderr, cut to `MAX_DETAIL` bytes at a character boundary, or a
+/// text that says it printed none.
 fn first_line(stderr: &[u8]) -> String {
     let text = String::from_utf8_lossy(stderr);
     match text.lines().next() {
-        Some(line) if !line.is_empty() => line.to_string(),
+        Some(line) if !line.is_empty() => line[..line.floor_char_boundary(MAX_DETAIL)].to_string(),
         _ => "the helper printed no reason".to_string(),
     }
 }
@@ -1209,6 +1215,44 @@ mod tests {
         assert!(command("file_meta", Some("bin_dirs")).is_err());
         assert!(command("glob_meta", Some("/bin")).is_err());
         assert!(command("glob_meta", Some("passwd")).is_err());
+    }
+
+    /// A helper that prints a long reason gives a `detail` of at most `MAX_DETAIL` bytes, also in a
+    /// batch, where a failed entry can be longer than the limit of its fact.
+    #[test]
+    fn the_text_of_a_failed_read_is_cut() {
+        let reads = [
+            ReadKey {
+                fact: Fact::OsRelease,
+                words: Vec::new(),
+            },
+            ReadKey {
+                fact: Fact::Pending,
+                words: Vec::new(),
+            },
+        ];
+        let long = "\u{1}".repeat(Fact::OsRelease.max_output() + 1);
+        let entry = |index: usize, status: EntryStatus| {
+            format!("{}{long}\n", batch::header(index, status, long.len()))
+        };
+        let out = entry(1, EntryStatus::Cannot) + &entry(2, EntryStatus::Refused);
+        let results = batch_results(&reads, out.as_bytes(), None).unwrap();
+        let cut = "\u{1}".repeat(MAX_DETAIL);
+        assert_eq!(
+            results,
+            [
+                Err(ReadError::CannotRead(cut.clone())),
+                Err(ReadError::HelperRefused(cut))
+            ]
+        );
+        // A character that the cut would split goes whole, and one that ends there stays.
+        let head = "a".repeat(MAX_DETAIL - 1);
+        assert_eq!(first_line(format!("{head}é").as_bytes()), head);
+        let head = "a".repeat(MAX_DETAIL - 2);
+        assert_eq!(
+            first_line(format!("{head}éb").as_bytes()),
+            format!("{head}é")
+        );
     }
 
     const TWO_FILES: &str = "/bin link 0777 root root\n/sbin link 0777 root root";

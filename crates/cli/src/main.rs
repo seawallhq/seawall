@@ -362,6 +362,7 @@ fn main() -> ExitCode {
                     .unwrap_or(std::path::Path::new(DEFAULT_SOCKET)),
                 &corr,
                 target.as_deref(),
+                cli.json,
             ),
             None => commands::status::status(&record),
         },
@@ -390,7 +391,7 @@ fn main() -> ExitCode {
         },
         Command::Stop { socket } => commands::control::stop(&socket),
         Command::Resume { socket } => commands::control::resume(&socket),
-        Command::Retest { socket } => commands::retest::retest(&socket),
+        Command::Retest { socket } => commands::retest::retest(&socket, cli.json),
         Command::Uninstall { root } => commands::uninstall::uninstall(&root),
     };
     outcome.print(cli.json);

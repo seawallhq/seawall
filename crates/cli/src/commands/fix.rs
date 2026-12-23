@@ -13,7 +13,6 @@
 use std::path::Path;
 use std::time::Duration;
 
-use gateway::limits::FIX_PLAN_MAX_RESPONSE;
 use serde_json::{Map, Value};
 
 use super::check::{check_check_item, check_line};
@@ -36,11 +35,12 @@ const PLAN_HINT: &str = "The gateway can still be running the plan. The outcome 
                          id in the record gives its end: see seawall evidence verify and the \
                          record files";
 
-/// `fix plan`: the gate and one check on one target take at most 9 calls of 30 seconds, 270
-/// seconds, so 420 leaves room. The gateway crate gives the size, from the values of one check.
+/// `fix plan`: the gate, `os_release` and the reads of one check with all its requirements take at
+/// most `FIX_PLAN_CALLS` calls of 30 seconds, 420 seconds, so 600 leaves room. The gateway crate
+/// gives the size. The library loader bounds the reads, so a new check changes neither.
 const FIX_PLAN_LIMITS: Limits = Limits {
-    read_timeout: Duration::from_secs(420),
-    max_response: FIX_PLAN_MAX_RESPONSE,
+    read_timeout: Duration::from_secs(600),
+    max_response: gateway::limits::MAX_RESPONSE,
     timeout_hint: REQUEST_HINT,
 };
 
