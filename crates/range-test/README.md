@@ -283,7 +283,10 @@ The fact `seawall_tables` must then have its first value again.
 
 After the second reboot, the case first checks that `seawall-firewall.service` is `active` and that the fact `seawall_tables` gives `loaded`.
 `nftables.service` is disabled and did not start yet, so the boot units alone loaded the table.
-The case then compares the times of systemd: `seawall-firewall-early.service` must be `active` before each active network service in its `Before=` started, and at least one of them must be active.
+The case then reads the early load from systemd.
+The load of `seawall-firewall-early.service` must have ended with exit code 0, because the unit is `active` after a failed load too.
+The unit must be `active` before each active network service in the `Before=` line of its file started.
+At least one of these services must be active.
 The case then starts, reloads and restarts `nftables.service`.
 After that, it puts a bad table file and an empty saved state beside those of the good one.
 Without the saved state, `load-tables` leaves the file out:

@@ -223,17 +223,23 @@ pub fn property<'a>(shown: &'a str, name: &str) -> Option<&'a str> {
         .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
 }
 
-/// The services among the units of the property `Before` of the early boot unit.
-pub fn network_services(before: &str) -> Vec<&str> {
-    before
-        .split_whitespace()
-        .filter(|unit| unit.ends_with(".service"))
-        .collect()
-}
+/// The network services in the `Before=` line of `helper/seawall-firewall-early.service`. The
+/// property `Before` of the loaded unit does not tell them, because it also lists each unit that
+/// puts itself after the early one, such as `seawall-firewall.service`.
+pub const NETWORK_SERVICES: [&str; 6] = [
+    "systemd-networkd.service",
+    "NetworkManager.service",
+    "networking.service",
+    "connman.service",
+    "dhcpcd.service",
+    "wicked.service",
+];
 
-/// Whether the early boot unit had ended before the network started. `early` is `systemctl show` of
-/// that unit, and `network` the one of the services that it names, with one block for each. At least
-/// one of them is active, and none of the active ones started before the unit was active.
+/// Whether the early boot unit had loaded the tables before the network started. `early` is
+/// `systemctl show` of that unit, and `network` the one of [`NETWORK_SERVICES`], with one block for
+/// each. The load exited 0. The unit ignores the exit status, so its state does not show a failed
+/// load. At least one service is active, and none of the active ones started before the unit was
+/// active.
 pub fn came_first(early: &str, network: &str) -> Result<(), String> {
     let time = |shown: &str, name: &str| -> Result<u64, String> {
         property(shown, name)
@@ -243,6 +249,12 @@ pub fn came_first(early: &str, network: &str) -> Result<(), String> {
     };
     if property(early, "ActiveState") != Some("active") {
         return Err(format!("is not active: {early:?}"));
+    }
+    // CLD_EXITED: the load ended by itself, and the status is its exit code.
+    if property(early, "ExecMainCode") != Some("1")
+        || property(early, "ExecMainStatus") != Some("0")
+    {
+        return Err(format!("did not load the tables: {early:?}"));
     }
     let loaded = time(early, "ActiveEnterTimestampMonotonic")?;
     let mut active = 0;
@@ -293,8 +305,8 @@ pub mod linux {
     use russh::keys::PrivateKey;
 
     use super::{
-        REVERSIBLE, apply_words, boot_id, came_first, ended, fact_of, guard_blocks, guard_ids,
-        health_timeout, line_state, lists, network_services, persist_block, plan_id_of, property,
+        NETWORK_SERVICES, REVERSIBLE, apply_words, boot_id, came_first, ended, fact_of,
+        guard_blocks, guard_ids, health_timeout, line_state, lists, persist_block, plan_id_of,
         restricted, shown,
     };
     use crate::agent::{Agent, Exec};
@@ -705,20 +717,15 @@ pub mod linux {
         async fn early_unit_came_first(&self) -> Result<(), String> {
             let early = self
                 .show(
-                    "ActiveState,ActiveEnterTimestampMonotonic,Before",
+                    "ActiveState,ActiveEnterTimestampMonotonic,ExecMainCode,ExecMainStatus",
                     &[EARLY_UNIT],
                 )
                 .await?;
-            let before = property(&early, "Before").unwrap_or_default();
-            let services = network_services(before);
-            if services.is_empty() {
-                return Err(format!(
-                    "{}: {EARLY_UNIT} names no network service: {early:?}",
-                    self.machine
-                ));
-            }
             let network = self
-                .show("Id,ActiveState,ExecMainStartTimestampMonotonic", &services)
+                .show(
+                    "Id,ActiveState,ExecMainStartTimestampMonotonic",
+                    &NETWORK_SERVICES,
+                )
                 .await?;
             came_first(&early, &network).map_err(|e| format!("{}: {EARLY_UNIT} {e}", self.machine))
         }
@@ -1225,21 +1232,29 @@ mod tests {
     }
 
     #[test]
+    fn the_network_services_of_the_early_unit() {
+        let unit = include_str!("../../../helper/seawall-firewall-early.service");
+        let named: Vec<&str> = property(unit, "Before")
+            .unwrap()
+            .split_whitespace()
+            .filter(|unit| *unit != "shutdown.target")
+            .collect();
+        assert_eq!(named, NETWORK_SERVICES);
+    }
+
+    #[test]
     fn the_early_unit_came_first() {
-        let early = |state: &str, at: u64| {
+        let ended = |state: &str, at: u64, code: u8, status: u8| {
             format!(
-                "ActiveState={state}\nActiveEnterTimestampMonotonic={at}\nBefore=shutdown.target \
-                 systemd-networkd.service networking.service\n"
+                "ActiveState={state}\nActiveEnterTimestampMonotonic={at}\nExecMainCode={code}\n\
+                 ExecMainStatus={status}\n"
             )
         };
+        let early = |state: &str, at: u64| ended(state, at, 1, 0);
         let service = |id: &str, state: &str, at: u64| {
             format!("Id={id}\nActiveState={state}\nExecMainStartTimestampMonotonic={at}\n")
         };
         let unit = early("active", 50);
-        assert_eq!(
-            network_services(property(&unit, "Before").unwrap()),
-            ["systemd-networkd.service", "networking.service"]
-        );
         assert_eq!(property(&unit, "Active"), None);
         let both = |networkd: u64, networking: &str, at: u64| {
             [
@@ -1269,6 +1284,12 @@ mod tests {
         let network = both(60, "inactive", 0);
         assert!(came_first(&early("inactive", 50), &network).is_err());
         assert!(came_first(&early("active", 0), &network).is_err());
+        // The unit is active after a load that failed, was killed or did not run.
+        for (code, status) in [(1, 1), (2, 9), (0, 0)] {
+            assert!(came_first(&ended("active", 50, code, status), &network).is_err());
+        }
+        let no_status = "ActiveState=active\nActiveEnterTimestampMonotonic=50\n";
+        assert!(came_first(no_status, &network).is_err());
         assert!(came_first("", &network).is_err());
     }
 

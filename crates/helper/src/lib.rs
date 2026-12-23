@@ -81,8 +81,8 @@ pub enum Command {
         /// The plan id.
         plan_id: String,
     },
-    /// `load-tables`: loads the table files, for the boot unit `seawall-firewall.service`. The sudo
-    /// rule of the two accounts does not name this mode.
+    /// `load-tables`: loads the table files, for the boot units `seawall-firewall.service` and
+    /// `seawall-firewall-early.service`. The sudo rule of the two accounts does not name this mode.
     LoadTables,
 }
 

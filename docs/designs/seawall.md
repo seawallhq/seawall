@@ -1114,8 +1114,8 @@ The reasons are in the author's landscape research and the investigation notes, 
     The program `seawall-fetch` sends HTTPS requests for the public security feeds when an operator starts it, and no service starts it yet ([check_library_advisories.md](check_library_advisories.md), "Fetch and conversion").
     The lookup service `seawall-lookupd` sends DNS queries to the internet when the gateway asks it, for `domain_prove` and `domain_daily` ([domain_assessment.md](domain_assessment.md), "The lookup service" and "Outbound traffic").
 *   **Rollback.** Every applied step has a saved state on the target and a reverse.
-*   **Uninstall.** `seawall uninstall` reverses nothing on a target: a step that stays applied stays, except that a firewall step lasts only until the next reboot, because the commands remove its boot unit and its table file.
-    It lists every `placed` event without a matching `removed` event and prints the commands that remove the helper, rule, firewall boot unit with its drop-in, accounts, the accounts' home folders with their key files, table files and saved states, after a command that stops the guard timers.
+*   **Uninstall.** `seawall uninstall` reverses nothing on a target: a step that stays applied stays, except that a firewall step lasts only until the next reboot, because the commands remove the two firewall boot units and its table file.
+    It lists every `placed` event without a matching `removed` event and prints the commands that remove the helper, rule, two firewall boot units with the drop-in of `nftables.service`, accounts, the accounts' home folders with their key files, table files and saved states, after a command that stops the guard timers.
     On the tool's machine it disables the units and removes the tool's own files: the unit files, `/etc/seawall/`, the keys, the sysusers file, the service users and groups and the programs.
     It keeps the record, given to root, so that it stays checkable without the tool (CUJ 6).
     It keeps the content folder in the same way, because the record names its files.

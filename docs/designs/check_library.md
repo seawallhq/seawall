@@ -1963,9 +1963,9 @@ Ubuntu 26.04 LTS adds three machines.
     No secret leaves a target.
 *   **Load on targets.** One SSH connection and one `sudo` session per target and run, and one file-system walk at the lowest CPU priority and idle I/O class, bounded by 240 seconds.
 *   **Rollback.** Every reversible step has a saved state, a guard and a reverse that the range test checks object by object.
-*   **Uninstall.** `seawall uninstall` lists the files that the record shows as `placed` and not `removed`, now including the drop-ins, the firewall files, the two boot units and `/var/lib/seawall-target/signed/`.
+*   **Uninstall.** `seawall uninstall` lists the files that the record shows as `placed` and not `removed`, now including the drop-ins, the firewall files, the two firewall boot units, the guard boot unit and `/var/lib/seawall-target/signed/`.
     The approvers file belongs to the person who enrolled the keys, and the list names it for them.
-    The target commands that `seawall uninstall` prints remove the table files, the firewall boot unit and its drop-in.
+    The target commands that `seawall uninstall` prints remove the table files, the two firewall boot units and the drop-in of `nftables.service`.
     A firewall step that is still applied then lasts only until the next reboot.
 *   **Upgrade.** The operator installs the new helper on each target.
     Until then, the previous helper serves reads, and the executor refuses the target.
