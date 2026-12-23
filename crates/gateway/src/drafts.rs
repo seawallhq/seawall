@@ -22,7 +22,7 @@ pub const MAX_ADDED_READS: usize = 20;
 /// The longest reason of an invalid draft, in bytes. A parser message can be longer than the text.
 const MAX_REASON: usize = 512;
 /// The keys of a check that a reason in the record can name.
-const KEYS: [&str; 19] = [
+const KEYS: [&str; 21] = [
     "id",
     "title",
     "area",
@@ -42,6 +42,8 @@ const KEYS: [&str; 19] = [
     "fix.unit",
     "fix.path",
     "fix.glob",
+    "refs",
+    "refs_reason",
 ];
 /// The keys of a read that a reason in the record can name.
 const READ_KEYS: [&str; 7] = [
@@ -306,7 +308,7 @@ impl Invalid {
 }
 
 /// Validates the text of a draft: the same parser as for the area files of the library, exactly one
-/// check, and the class `human-only`.
+/// check, the class `human-only`, and no `refs` or `refs_reason`.
 pub fn read_draft(text: &str) -> DraftFile {
     let table: toml::Table = match toml::from_str(text) {
         Ok(table) => table,
@@ -356,6 +358,11 @@ fn validate(area: Option<&str>, text: &str) -> Result<Check, Invalid> {
         return Err(Invalid::count(checks.len()));
     };
     match check.class() {
+        // No test compares the mark of a draft with the mappings. The parser takes a `refs_reason`
+        // only beside `refs`.
+        Class::HumanOnly if check.refs().is_some() => Err(Invalid::fixed(
+            "refs: a draft cannot have refs or refs_reason",
+        )),
         Class::HumanOnly => Ok(check.clone()),
         Class::Reversible => Err(Invalid::fixed(
             "class: only human-only files can be approved in this design",
@@ -746,6 +753,24 @@ advice = "Upgrade it."
     }
 
     #[test]
+    fn a_draft_with_a_mark_for_the_mappings_is_invalid() {
+        let good = file("a", &["curl"]);
+        assert!(read_draft(&good).check.is_ok());
+        for mark in [
+            "refs = \"cis-pending\"\n",
+            "refs = \"none\"\nrefs_reason = \"No benchmark has it.\"\n",
+        ] {
+            let text = format!("{good}{mark}");
+            // The parser takes the file, so only the mark makes the draft invalid.
+            assert!(Library::parse_area("packages", &text).is_ok(), "{mark}");
+            let draft = read_draft(&text);
+            assert_eq!(draft.id.as_deref(), Some("a"), "{mark}");
+            let reason = "refs: a draft cannot have refs or refs_reason";
+            assert_eq!(draft.check.unwrap_err(), Invalid::fixed(reason), "{mark}");
+        }
+    }
+
+    #[test]
     fn a_reason_in_the_record_names_the_key_and_the_position_and_quotes_nothing() {
         const MARK: &str = "SECRET-token";
         let good = file("a", &["curl"]);
@@ -845,6 +870,14 @@ advice = "Upgrade it."
             (
                 format!("{comment}fix = {{ step = \"{MARK}\" }}\n"),
                 "fix: missing or not valid",
+            ),
+            (
+                format!("{comment}refs = \"{MARK}\"\n"),
+                "refs: missing or not valid",
+            ),
+            (
+                format!("{comment}refs = \"none\"\nrefs_reason = \"{MARK}\\n\"\n"),
+                "refs_reason: missing or not valid",
             ),
         ];
         for (text, reason) in &cases {

@@ -51,6 +51,18 @@ fn computed_status(library: &Library, item: &Item) -> Option<Status> {
     Some(status)
 }
 
+/// The status as a mapping file spells it.
+fn in_file(status: Status) -> &'static str {
+    match status {
+        Status::DetectedAndFixable => "detected-and-fixable",
+        Status::Detected => "detected",
+        Status::Manual => "manual",
+        Status::NotCovered => "not-covered",
+        Status::NotApplicable => "not-applicable",
+        Status::Unreviewed => "unreviewed",
+    }
+}
+
 /// What is wrong between the mappings and the library. Each listed check exists, runs on the release
 /// of the benchmark and has no `refs`. The status of a covered item is the computed one. No check
 /// waits for a CIS mapping once one exists.
@@ -81,8 +93,9 @@ fn library_problems(library: &Library, mappings: &[Mapping]) -> Vec<String> {
                 && status != item.status
             {
                 problems.push(format!(
-                    "{at}: the status is {:?}, not {status:?}",
-                    item.status
+                    "{at}: the status is {}, not {}",
+                    in_file(item.status),
+                    in_file(status)
                 ));
             }
         }
@@ -702,17 +715,17 @@ fn the_rules_refuse() {
         (
             "\"detected-and-fixable\"",
             "\"detected\"",
-            "TEST-99-000001: the status is Detected, not DetectedAndFixable",
+            "TEST-99-000001: the status is detected, not detected-and-fixable",
         ),
         (
             checks,
             "checks = [\"fixture-human-only\"]",
-            "TEST-99-000001: the status is DetectedAndFixable, not Detected",
+            "TEST-99-000001: the status is detected-and-fixable, not detected",
         ),
         (
             checks,
             "checks = [\"fixture-performed\", \"fixture-staged\"]",
-            "TEST-99-000001: the status is DetectedAndFixable, not Detected",
+            "TEST-99-000001: the status is detected-and-fixable, not detected",
         ),
     ] {
         // The check for another release has no mark here, so the release is its only problem.
