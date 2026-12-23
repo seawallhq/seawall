@@ -72,7 +72,7 @@ The `[defaults]` table of each area file but `boot.toml` lists the four releases
 *   `accounts-shadow-group-empty` finds a primary group by the group id 42, which Debian and Ubuntu reserve for `shadow`. When `shadow` has another id on your server, the check sees its members only.
 *   In a finding of `accounts-root-path`, a folder of type `absent` does not exist. Its mode and owner are those of the nearest folder above it.
 *   In a finding of `accounts-root-path`, `.` is the current folder. An `ENV_SUPATH` with no value in `/etc/login.defs` gives that line. A `PATH` in `/etc/environment` replaces the empty `PATH` for a login through `su`. The line is then about `/etc/login.defs` alone.
-*   A stock cloud image has these findings: `accounts-inactive`, `accounts-pass-max-days`, `accounts-pass-min-days`, `accounts-root-umask`, `accounts-shell-timeout` and `accounts-umask-login-defs`.
+*   A stock cloud image has these findings: `accounts-inactive`, `accounts-pass-max-days`, `accounts-pass-min-days`, `accounts-root-umask`, `accounts-shell-timeout` and `accounts-umask-login-defs`. The Debian 12 image also has `accounts-home-owner-mode`, because the home folder of its default account has mode 0755.
 *   The range plants each check except `accounts-root-gid0` and `accounts-root-locked-or-set`. [range/README.md](../range/README.md), "What is planted where", gives the reasons.
 
 ### The firewall checks

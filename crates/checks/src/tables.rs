@@ -205,7 +205,7 @@ mod tests {
     /// reason in checks-library/README.md.
     const LEFT_OUT: [(&str, &str); 0] = [];
 
-    /// Whether each check has the releases given, in their order, without those that
+    /// Whether each check has the releases given, once each and in any order, without those that
     /// `left_out` gives for it, and at least one.
     fn covered(
         checks: &[(&str, Vec<&str>)],
@@ -229,7 +229,10 @@ mod tests {
             if wanted.is_empty() {
                 return Err(format!("{id}: no release is left"));
             }
-            if *listed != wanted {
+            let (mut left, mut right) = (listed.clone(), wanted.clone());
+            left.sort_unstable();
+            right.sort_unstable();
+            if left != right {
                 return Err(format!("{id}: lists {listed:?}, not {wanted:?}"));
             }
         }
@@ -264,11 +267,13 @@ mod tests {
         let one = ("b", vec!["debian 13"]);
         let checks = [all.clone(), one.clone()];
         assert_eq!(covered(&checks, &releases, &[("b", "debian 12")]), Ok(()));
+        let other_order = [("a", vec!["debian 12", "debian 13"])];
+        assert_eq!(covered(&other_order, &releases, &[]), Ok(()));
         for (checks, left_out, error) in [
             (&checks[..], &[][..], "b: lists"),
             (&checks[..1], &[("a", "debian 12")][..], "a: lists"),
             (
-                &[("a", vec!["debian 12", "debian 13"])][..],
+                &[("a", vec!["debian 13", "debian 12", "debian 12"])][..],
                 &[],
                 "a: lists",
             ),

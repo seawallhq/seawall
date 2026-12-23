@@ -337,10 +337,12 @@ fn the_checks_of_each_profile() {
         assert_eq!(check.profiles(), profiles, "{id}");
         let distributions = match id {
             "boot-os-supported" => &["debian *", "ubuntu *"][..],
+            // The order that draft::render writes.
+            "package-below-fixed" => &["debian 12", "debian 13", "ubuntu 22.04", "ubuntu 24.04"],
             _ => &RELEASES,
         };
         assert_eq!(check.distributions(), distributions, "{id}");
-        assert_eq!(check.names_exact_releases(), distributions == RELEASES);
+        assert_eq!(check.names_exact_releases(), id != "boot-os-supported");
         assert_eq!(check.exposure(), exposure, "{id}");
         assert!(check.requires().is_empty(), "{id}");
         assert_eq!(check.retest(), retest, "{id}");
