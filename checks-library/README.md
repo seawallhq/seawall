@@ -340,17 +340,23 @@ A change of the page stops the tool, and the page sometimes refuses a request. I
 
 [nuclei/templates.toml](nuclei/templates.toml) lists the templates of the scanner nuclei that Seawall can use for domain assessment. A person reads each template before it enters the set. The set has no template yet, and only the maintainer command `seawall-data nuclei-templates` reads it. "The set's format" in [domain_assessment.md](../docs/designs/domain_assessment.md) gives its keys.
 
-The head of the file pins the nuclei release, the SHA-256 of its binary for `x86_64` and `aarch64`, and the release of the templates. Each `[[template]]` entry holds the path and the SHA-256 of one template file. It also holds what the reviewer read in the file, the outside check that it feeds, and the date and the name of the reviewer.
+The head of the file pins the nuclei release, the SHA-256 of its binary for `x86_64` and `aarch64`, and the release of the templates. It also pins the SHA-256 of the file `templates-checksum.txt` of that release, which differs in each release. Each `[[template]]` entry holds the path and the SHA-256 of one template file. It also holds what the reviewer read in the file, the outside check that it feeds, and the date and the name of the reviewer.
 
 The loader in [crates/checks](../crates/checks/README.md) refuses an unknown key, a missing key and a value of the wrong form. It also refuses an entry that breaks one of these rules:
 
 | Reason | The entry is refused when |
 | --- | --- |
 | `excluded_protocol` | Its protocol is `code`, `file`, `headless`, `javascript` or `workflow` |
-| `excluded_tag` | It has the tag `intrusive`, `dos`, `fuzz`, `bruteforce`, `default-login` or `oast` |
+| `excluded_tag` | It has the tag `intrusive`, `dos`, `fuzz`, `fuzzing`, `bruteforce`, `creds-stuffing`, `default-login`, `default-logins`, `default-credentials` or `oast`. Each part of a tag between dots counts too, such as `intrusive.vkev` |
 | `too_many_requests` | It sends more than 5 requests |
 | `unknown_check` | Its check is not `admin-panel-exposed`, `default-page` or `known-version` |
-| `flaw_trigger_review` | It is a CVE template, `version_only` is false, and `flaw_trigger_review` is empty. A CVE template has the tag `cve` or is in a folder `cves` |
+| `flaw_trigger_review` | `flaw_trigger_review` is empty, and `flaw_trigger` is true or the template is one of a known flaw. A template of a known flaw passes without a reason when `version_only` is true |
+
+A template is one of a known flaw when one of these is true:
+
+*   It has the tag `cve` or `cnvd`, alone or with a number, such as `cve2026`.
+*   It is in a folder `cves`, `cnvd` or `vulnerabilities`.
+*   Its file name starts with `CVE-` or `CNVD-`.
 
 A test holds the committed set to these rules in each run of `scripts/check.sh`. It downloads no template.
 
@@ -362,11 +368,14 @@ The loader does not see the template file, so these points depend on the reviewe
 *   Record as `protocol` what the protocol blocks of the template say, and not its folder. The allowed values are `dns`, `http`, `network`, `ssl` and `websocket`. The block `tcp:` is the older name of `network:`, and `requests:` the older name of `http:`.
 *   When a template has several protocol blocks and one of them is excluded, record the excluded protocol. The loader then refuses the entry. A template with blocks of two or more allowed protocols does not enter the set.
 *   Copy the tags as the template has them. The loader ignores upper and lower case when it compares them.
-*   If every request of the template only reads a version, set `version_only` to true. For any other CVE template, make a separate review and write its reason in `flaw_trigger_review`.
+*   If a request of the template triggers a flaw, set `flaw_trigger` to true, also when the flaw has no CVE number. Make a separate review of the template and write its reason in `flaw_trigger_review`.
+*   If every request of the template only reads a version, set `version_only` to true. The loader refuses an entry with both keys true.
+*   For any other template of a known flaw, make the separate review too. Look also at `cve-id` in the template, because some templates have a CVE number but no CVE tag or folder.
+*   Refuse a template that loads a second file. The set has no SHA-256 of that file.
 
-Then leave `sha256` empty and run `seawall-data nuclei-templates` ([crates/data-tool](../crates/data-tool/README.md)) on the unpacked templates release. It fills in the SHA-256, checks those of the other entries and sorts the set. It refuses a file that is missing, that changed or that holds `interactsh`.
+Then leave `sha256` empty and run `seawall-data nuclei-templates` ([crates/data-tool](../crates/data-tool/README.md)) on the unpacked templates release. It fills in the SHA-256, checks those of the other entries and sorts the set. It refuses a folder of another release. It also refuses a file that is missing, that changed, that names a callback server or that names a path in `helpers/`.
 
-A template that holds `interactsh` needs a callback server. Many of these templates have the tag `oast`, but not all. So the search of the file decides, and the tag rule is an extra net. The command keeps no comment in the file but the two lines at its start.
+A template that names a callback server holds the word `interactsh` or a public host of that server, such as `oast.fun`. Many of these templates have the tag `oast`, but not all. So the search of the file decides, and the tag rule is an extra net. The command keeps no comment in the file but the two lines at its start.
 
 ## The range
 

@@ -7,7 +7,7 @@ This crate builds `seawall-data`, the maintainer tool of the data files of domai
 
 ## providers
 
-From the repository root:
+Run the command from the repository root:
 
 ```sh
 cargo run --locked -p data-tool -- providers [--offline <folder>] [--out <folder>]
@@ -79,16 +79,19 @@ cargo run --locked -p data-tool -- nuclei-templates <release folder> [--set <fil
 
 `<release folder>` is the folder of the unpacked nuclei-templates release that `templates` in the set names. `--set` names another set file. The default is `checks-library/nuclei/templates.toml`.
 
+Unpack each release into a new folder, and never edit its files. The command compares only `templates-checksum.txt` with the pinned release. So it cannot see an edited template whose `sha256` is empty.
+
 Run it at these times:
 
 *   After a review adds or changes an entry. Leave the `sha256` of a new entry empty.
-*   When the set moves to a new templates release. The command then names the first file that changed or is gone. Review a changed template again, empty its `sha256` and run the command again.
+*   When the set moves to a new templates release. First write the new release in `templates`, and the SHA-256 of its file `templates-checksum.txt` in `templates_sha256`. The command then names the first file that changed or is gone. Review a changed template again, empty its `sha256` and run the command again.
 
-The command reads the set and refuses one that breaks a rule. It then reads the file of each entry, in the order of the paths:
+The command reads the set and refuses one that breaks a rule. It refuses a release folder whose `templates-checksum.txt` does not have the SHA-256 in `templates_sha256`. It then reads the file of each entry, in the order of the paths:
 
 1.  It fills an empty `sha256` with the SHA-256 of the file. It compares any other value with that SHA-256.
-2.  It searches the file for `interactsh`, the callback server of nuclei, in upper or lower case.
-3.  If the text of the set changed, it writes the set back, sorted by path. The file keeps no comment but the two lines at its start.
+2.  It searches the file for the callback server of nuclei, in upper or lower case. It looks for the word `interactsh` and for the public hosts `interact.sh`, `oast.fun`, `oast.live`, `oast.me`, `oast.online`, `oast.pro` and `oast.site`.
+3.  It searches the file for `helpers/`, the folder of the release with the files that templates load. The set has no SHA-256 of those files.
+4.  If the text of the set changed, it writes the set back, sorted by path. The file keeps no comment but the two lines at its start.
 
 The command downloads nothing, starts no program and does not parse the templates. The reviewer records the protocol, the requests and the tags.
 
@@ -106,9 +109,12 @@ Each line of exit 1 starts with `seawall-data: `:
 | --- | --- |
 | `missing: <path>` | The release has no regular file at this path. A link counts as missing |
 | `sha256_changed: <path>` | The file does not have the SHA-256 of its entry |
-| `interactsh: <path>` | The file holds `interactsh` |
+| `interactsh: <path>` | The file names the callback server of nuclei |
+| `helper_file: <path>` | The file names a path in `helpers/` |
 | `<path>: <error>` | The file cannot be read |
 | `<release folder>: not a folder` | The release folder is wrong |
+| `<release folder>: not the release <release>: <reason>` | `templates-checksum.txt` is missing or does not have the SHA-256 of the set |
+| `<release folder>: templates-checksum.txt: <error>` | `templates-checksum.txt` cannot be read |
 | `<set file>: <error>` | The set cannot be read, or it breaks its form or a rule |
 | `<set file>: after the fill: <error>` | The set with its new hashes breaks its form, such as its limit of 1 MiB |
 | `<set file>: changed during the run` | Another program changed the set after the command read it. Run the command again |

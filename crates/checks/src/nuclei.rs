@@ -16,15 +16,24 @@ pub const PROTOCOLS: [&str; 5] = ["dns", "http", "network", "ssl", "websocket"];
 /// The protocols that nuclei has and the set refuses.
 pub const EXCLUDED_PROTOCOLS: [&str; 5] = ["code", "file", "headless", "javascript", "workflow"];
 
-/// The tags that the set refuses, compared without ASCII case.
-pub const EXCLUDED_TAGS: [&str; 6] = [
+/// The tags that the set refuses, with each spelling that the templates release uses. They are
+/// compared without ASCII case, and with each part of a tag between dots, because the release has
+/// tags such as `intrusive.vkev`, two tags joined by a typing error.
+pub const EXCLUDED_TAGS: [&str; 10] = [
     "intrusive",
     "dos",
     "fuzz",
+    "fuzzing",
     "bruteforce",
+    "creds-stuffing",
     "default-login",
+    "default-logins",
+    "default-credentials",
     "oast",
 ];
+
+/// The folders of the release whose templates trigger a known flaw, compared without ASCII case.
+pub const FLAW_FOLDERS: [&str; 3] = ["cves", "cnvd", "vulnerabilities"];
 
 /// The outside checks that a template can feed.
 pub const CHECKS: [&str; 3] = ["admin-panel-exposed", "default-page", "known-version"];
@@ -71,6 +80,9 @@ pub struct TemplateSet {
     pub nuclei: String,
     /// The pinned release of the templates, such as `v10.5.4`.
     pub templates: String,
+    /// The SHA-256 of the file `templates-checksum.txt` of that release, which differs in each
+    /// release.
+    pub templates_sha256: String,
     /// The hashes of the nuclei binary.
     pub binary: Binary,
     /// The allowed templates, in the order of the text.
@@ -105,6 +117,8 @@ pub struct Template {
     pub check: String,
     /// The template's requests only read a version, as the reviewer read them.
     pub version_only: bool,
+    /// The template sends a flaw-trigger request, as the reviewer read it.
+    pub flaw_trigger: bool,
     /// The date of the review, `YYYY-MM-DD`.
     pub reviewed: String,
     /// The person who read the template.
@@ -147,8 +161,8 @@ pub enum TemplateSetError {
         /// The check.
         check: String,
     },
-    /// The CVE template of this path does more than read a version, and the entry has no reason of
-    /// a separate review.
+    /// The template of this path sends a flaw-trigger request, or is one of a known flaw that does
+    /// more than read a version, and the entry has no reason of a separate review.
     FlawTriggerReview {
         /// The path of the entry.
         path: String,
@@ -190,8 +204,8 @@ impl fmt::Display for TemplateSetError {
             }
             Self::FlawTriggerReview { path } => write!(
                 f,
-                "`{path}` is a CVE template that does more than read a version, and \
-                 `flaw_trigger_review` is empty"
+                "`{path}` sends a flaw-trigger request, or is a template of a known flaw that \
+                 does more than read a version, and `flaw_trigger_review` is empty"
             ),
         }
     }
@@ -206,6 +220,7 @@ struct RawSet {
     version: u64,
     nuclei: String,
     templates: String,
+    templates_sha256: String,
     binary: Binary,
     #[serde(default)]
     template: Vec<Template>,
@@ -229,6 +244,9 @@ impl TemplateSet {
         }
         if !raw.templates.strip_prefix('v').is_some_and(is_release) {
             return Err(form("`templates` is not a release such as `v10.5.4`"));
+        }
+        if !is_sha256(&raw.templates_sha256) {
+            return Err(form("`templates_sha256` is not 64 lowercase hex digits"));
         }
         for (key, hash) in [
             ("x86_64", &raw.binary.x86_64),
@@ -259,6 +277,7 @@ impl TemplateSet {
             version: raw.version,
             nuclei: raw.nuclei,
             templates: raw.templates,
+            templates_sha256: raw.templates_sha256,
             binary: raw.binary,
             entries: raw.template,
         })
@@ -270,10 +289,12 @@ impl TemplateSet {
         let mut entries: Vec<&Template> = self.entries.iter().collect();
         entries.sort_by(|a, b| a.path.cmp(&b.path));
         let mut out = format!(
-            "{HEADER}version = {}\nnuclei = {}\ntemplates = {}\n\n[binary]\nx86_64 = {}\naarch64 = {}\n",
+            "{HEADER}version = {}\nnuclei = {}\ntemplates = {}\n\
+             templates_sha256 = {}\n\n[binary]\nx86_64 = {}\naarch64 = {}\n",
             self.version,
             quote(&self.nuclei),
             quote(&self.templates),
+            quote(&self.templates_sha256),
             quote(&self.binary.x86_64),
             quote(&self.binary.aarch64),
         );
@@ -327,6 +348,9 @@ impl Template {
                 return Some(format!("the tag `{tag}` is repeated"));
             }
         }
+        if self.version_only && self.flaw_trigger {
+            return Some("`version_only` and `flaw_trigger` are both true".into());
+        }
         if !is_date(&self.reviewed) {
             return Some("`reviewed` is not a date `YYYY-MM-DD`".into());
         }
@@ -353,7 +377,10 @@ impl Template {
                 protocol: self.protocol.clone(),
             });
         }
-        let excluded = |tag: &&String| EXCLUDED_TAGS.iter().any(|t| tag.eq_ignore_ascii_case(t));
+        let excluded = |tag: &&String| {
+            tag.split('.')
+                .any(|part| EXCLUDED_TAGS.iter().any(|t| part.eq_ignore_ascii_case(t)))
+        };
         if let Some(tag) = self.tags.iter().find(excluded) {
             return Err(TemplateSetError::ExcludedTag {
                 path: path(),
@@ -372,19 +399,20 @@ impl Template {
                 check: self.check.clone(),
             });
         }
-        if self.is_cve() && !self.version_only && self.flaw_trigger_review.trim().is_empty() {
+        let separate = self.flaw_trigger || (self.is_known_flaw() && !self.version_only);
+        if separate && self.flaw_trigger_review.trim().is_empty() {
             return Err(TemplateSetError::FlawTriggerReview { path: path() });
         }
         Ok(())
     }
 
-    /// Whether this is a CVE template: by its tag, or by its folder when the tag is missing.
-    fn is_cve(&self) -> bool {
-        self.tags.iter().any(|tag| tag.eq_ignore_ascii_case("cve"))
-            || self
-                .path
-                .split('/')
-                .any(|part| part.eq_ignore_ascii_case("cves"))
+    /// Whether this is a template of a known flaw: by a tag, a folder or the name of the file. A
+    /// net for a reviewer who leaves `flaw_trigger` false by mistake.
+    fn is_known_flaw(&self) -> bool {
+        self.tags.iter().any(|tag| is_flaw_tag(tag))
+            || self.path.split('/').any(|part| {
+                FLAW_FOLDERS.iter().any(|f| part.eq_ignore_ascii_case(f)) || is_flaw_file(part)
+            })
     }
 
     fn render(&self, out: &mut String) {
@@ -393,7 +421,7 @@ impl Template {
         let _ = write!(
             out,
             "\n[[template]]\npath = {}\nsha256 = {}\nprotocol = {}\nrequests = {}\ntags = [{}]\n\
-             check = {}\nversion_only = {}\nreviewed = {}\nreviewer = {}\n\
+             check = {}\nversion_only = {}\nflaw_trigger = {}\nreviewed = {}\nreviewer = {}\n\
              flaw_trigger_review = {}\n",
             quote(&self.path),
             quote(&self.sha256),
@@ -402,6 +430,7 @@ impl Template {
             tags.join(", "),
             quote(&self.check),
             self.version_only,
+            self.flaw_trigger,
             quote(&self.reviewed),
             quote(&self.reviewer),
             quote(&self.flaw_trigger_review),
@@ -457,6 +486,24 @@ fn is_tag(tag: &str) -> bool {
         && tag.bytes().all(|b| matches!(b, b' '..=b'~') && b != b',')
         && !tag.starts_with(' ')
         && !tag.ends_with(' ')
+}
+
+/// `cve` or `cnvd`, alone or with a number, such as `cve2026` or `cve-2026-1234`. `cvent` is not
+/// one.
+fn is_flaw_tag(tag: &str) -> bool {
+    let tag = tag.to_ascii_lowercase();
+    ["cve", "cnvd"].iter().any(|name| {
+        tag.strip_prefix(name).is_some_and(|rest| {
+            let number = rest.strip_prefix('-').unwrap_or(rest);
+            rest.is_empty() || number.starts_with(|c: char| c.is_ascii_digit())
+        })
+    })
+}
+
+/// A name such as `CVE-2026-1234.yaml`.
+fn is_flaw_file(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.starts_with("cve-") || name.starts_with("cnvd-")
 }
 
 /// A calendar date `YYYY-MM-DD`.

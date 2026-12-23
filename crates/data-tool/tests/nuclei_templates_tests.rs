@@ -12,7 +12,10 @@ use sha2::{Digest, Sha256};
 const LOGIN: &str = "http/exposed-panels/example-login.yaml";
 const DNS: &str = "dns/example-version.yaml";
 
-/// A temporary folder with an empty release folder, removed at the end of the test.
+/// The checksum file of the release of the tests.
+const CHECKSUMS: &str = "dns/example-version.yaml:0000\n";
+
+/// A temporary folder with a release folder that holds only its checksum file, removed at the end of the test.
 struct Folder(PathBuf);
 
 impl Folder {
@@ -21,6 +24,7 @@ impl Folder {
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(path.join("release")).unwrap();
         fs::create_dir_all(path.join("set")).unwrap();
+        fs::write(path.join("release/templates-checksum.txt"), CHECKSUMS).unwrap();
         Self(path)
     }
 
@@ -92,13 +96,12 @@ fn stderr(output: &Output) -> String {
     String::from_utf8(output.stderr.clone()).unwrap()
 }
 
-/// The canonical text of a set with no entry.
+/// The canonical text of a set with no entry that pins the release of the tests.
 fn head() -> String {
-    fs::read_to_string(committed_set()).unwrap()[..]
-        .split("\n[[template]]")
-        .next()
-        .unwrap()
-        .to_string()
+    let mut set = TemplateSet::parse(&fs::read_to_string(committed_set()).unwrap()).unwrap();
+    set.entries.clear();
+    set.templates_sha256 = sha256(CHECKSUMS);
+    set.render()
 }
 
 fn committed_set() -> PathBuf {
@@ -114,7 +117,7 @@ fn reviewed_entry(path: &str, sha256: &str, reason: &str) -> String {
     let protocol = path.split('/').next().unwrap();
     format!(
         "\n[[template]]\npath = \"{path}\"\nsha256 = \"{sha256}\"\nprotocol = \"{protocol}\"\n\
-         requests = 1\ntags = [\"panel\"]\ncheck = \"known-version\"\nversion_only = true\n\
+         requests = 1\ntags = [\"panel\"]\ncheck = \"known-version\"\nversion_only = true\nflaw_trigger = false\n\
          reviewed = \"2027-01-15\"\nreviewer = \"example\"\nflaw_trigger_review = \"{reason}\"\n"
     )
 }
@@ -209,12 +212,79 @@ fn a_file_that_needs_a_callback_server_is_refused() {
     for text in [
         "path: \"{{BaseURL}}/?u={{interactsh-url}}\"\n",
         "InteractSH",
+        "path: \"{{BaseURL}}/?u=http://oast.fun/robots.txt\"\n",
+        "http://Interact.sh",
+        "oast.live",
+        "oast.me",
+        "oast.online",
+        "oast.pro",
+        "oast.site",
     ] {
         folder.template(LOGIN, text);
         for hash in ["", &sha256(text)] {
             let before = folder.write_set(&[entry(LOGIN, hash)]);
             folder.assert_refused(&format!("interactsh: {LOGIN}"), &before);
         }
+    }
+}
+
+#[test]
+fn a_file_that_loads_a_helper_file_is_refused() {
+    let folder = Folder::new("helpers");
+    let text = "payloads:\n  last_version: helpers/wordpress/plugins/example.txt\n";
+    folder.template(LOGIN, text);
+    for hash in ["", &sha256(text)] {
+        let before = folder.write_set(&[entry(LOGIN, hash)]);
+        folder.assert_refused(&format!("helper_file: {LOGIN}"), &before);
+    }
+}
+
+#[test]
+fn another_release_is_refused() {
+    let folder = Folder::new("other-release");
+    folder.template(LOGIN, "id: example-login\n");
+    let before = folder.write_set(&[entry(LOGIN, "")]);
+    let checksums = folder.release().join("templates-checksum.txt");
+    let pinned = TemplateSet::parse(&before).unwrap().templates;
+    let start = format!("{}: not the release {pinned}", folder.release().display());
+
+    fs::write(&checksums, "dns/example-version.yaml:1111\n").unwrap();
+    let line = format!("{start}: templates-checksum.txt does not have the SHA-256 of the set");
+    folder.assert_refused(&line, &before);
+
+    fs::remove_file(&checksums).unwrap();
+    let line = format!("{start}: templates-checksum.txt is missing");
+    folder.assert_refused(&line, &before);
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_refused() {
+    let folder = Folder::new("unreadable");
+    folder.template(LOGIN, "id: example-login\n");
+    let before = folder.write_set(&[entry(LOGIN, "")]);
+    let release = folder.release();
+    for (path, start) in [
+        (LOGIN, format!("seawall-data: {LOGIN}: ")),
+        (
+            "templates-checksum.txt",
+            format!(
+                "seawall-data: {}: templates-checksum.txt: ",
+                release.display()
+            ),
+        ),
+    ] {
+        let file = release.join(path);
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        // The mode does not stop root, so there is no read error to test.
+        if fs::read(&file).is_ok() {
+            return;
+        }
+        let output = folder.run();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{path}");
+        assert!(stderr(&output).starts_with(&start), "{}", stderr(&output));
+        assert_eq!(folder.read_set(), before, "{path}");
+        folder.assert_no_temporary_file();
     }
 }
 

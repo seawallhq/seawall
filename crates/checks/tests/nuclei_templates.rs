@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use checks::nuclei::{
-    CHECKS, EXCLUDED_PROTOCOLS, EXCLUDED_TAGS, MAX_REQUESTS, PROTOCOLS, TemplateSet,
+    CHECKS, EXCLUDED_PROTOCOLS, EXCLUDED_TAGS, FLAW_FOLDERS, MAX_REQUESTS, PROTOCOLS, TemplateSet,
     TemplateSetError,
 };
 
@@ -17,6 +17,7 @@ const HEAD: &str = r#"# The nuclei templates that a person reviewed and allowed.
 version = 1
 nuclei = "3.11.1"
 templates = "v10.5.4"
+templates_sha256 = "2222222222222222222222222222222222222222222222222222222222222222"
 
 [binary]
 x86_64 = "1111111111111111111111111111111111111111111111111111111111111111"
@@ -32,6 +33,7 @@ requests = 1
 tags = ["panel", "login"]
 check = "admin-panel-exposed"
 version_only = false
+flaw_trigger = false
 reviewed = "2027-01-15"
 reviewer = "example"
 flaw_trigger_review = ""
@@ -112,6 +114,10 @@ fn the_committed_set_holds_the_rules() {
     let set = TemplateSet::parse(&text).unwrap();
     assert_eq!(set.nuclei, "3.11.1");
     assert_eq!(set.templates, "v10.5.4");
+    assert_eq!(
+        set.templates_sha256,
+        "5b4fec2548e069329832930905ac5237f6d8861f0653977ae34dd2664b379032"
+    );
     for entry in &set.entries {
         assert!(!entry.sha256.is_empty(), "{} has no sha256", entry.path);
     }
@@ -198,6 +204,50 @@ fn a_cve_template_needs_its_separate_review() {
 }
 
 #[test]
+fn each_mark_of_a_known_flaw_needs_the_separate_review() {
+    let reason = ("flaw_trigger_review", "\"The request changes nothing.\"");
+    let version = ("version_only", "true");
+    let needs_review = |change: (&str, &str)| {
+        assert_rule(&[change], "flaw_trigger_review");
+        parse_entry(&[change, reason]).unwrap();
+        parse_entry(&[change, version]).unwrap();
+    };
+    for tag in [
+        "cve2026",
+        "CVE2026",
+        "cve22",
+        "cve-2026-1234",
+        "cve2026example",
+        "cnvd",
+        "cnvd2026",
+    ] {
+        needs_review(("tags", &format!("[\"{tag}\", \"example\"]")));
+    }
+    for folder in FLAW_FOLDERS {
+        needs_review(("path", &quoted(&format!("http/{folder}/example.yaml"))));
+    }
+    for name in ["CVE-2026-1234", "cve-2026-1234", "CNVD-2026-1234"] {
+        needs_review(("path", &quoted(&format!("http/other/{name}.yaml"))));
+    }
+    for tag in ["cvent", "cve-search", "example-cve"] {
+        parse_entry(&[("tags", &format!("[\"{tag}\"]"))]).unwrap();
+    }
+}
+
+#[test]
+fn a_flaw_trigger_needs_its_separate_review() {
+    let trigger = ("flaw_trigger", "true");
+    let blank = ("flaw_trigger_review", "\"  \"");
+    let reason = ("flaw_trigger_review", "\"The request changes nothing.\"");
+    assert_rule(&[trigger], "flaw_trigger_review");
+    assert_rule(&[trigger, blank], "flaw_trigger_review");
+    parse_entry(&[trigger, reason]).unwrap();
+    // A request that only reads a version triggers no flaw.
+    let error = parse_entry(&[trigger, reason, ("version_only", "true")]).unwrap_err();
+    assert_eq!(error.detail(), "form", "{error}");
+}
+
+#[test]
 fn an_unknown_or_missing_key_is_refused() {
     let form = |text: String| {
         let error = TemplateSet::parse(&text).expect_err(&text);
@@ -210,7 +260,7 @@ fn an_unknown_or_missing_key_is_refused() {
     let text = format!("{HEAD}{ENTRY}");
     TemplateSet::parse(&text).unwrap();
     let keys: Vec<&str> = text.lines().filter(|line| line.contains(" = ")).collect();
-    assert_eq!(keys.len(), 15);
+    assert_eq!(keys.len(), 17);
     for key in keys {
         form(text.replace(&format!("{key}\n"), ""));
     }
@@ -224,7 +274,7 @@ fn values_without_keys_are_refused() {
     let error = TemplateSet::parse(&format!("{top}binary = [\"{hash}\", \"{hash}\"]\n"));
     assert_eq!(error.unwrap_err().detail(), "form");
     let values = format!(
-        "template = [[\"{PATH}\", \"\", \"http\", 1, [], \"default-page\", true, \"2027-01-15\", \"example\", \"\"]]\n"
+        "template = [[\"{PATH}\", \"\", \"http\", 1, [], \"default-page\", true, false, \"2027-01-15\", \"example\", \"\"]]\n"
     );
     let text = HEAD.replace("\n[binary]", &format!("{values}\n[binary]"));
     assert_eq!(TemplateSet::parse(&text).unwrap_err().detail(), "form");
@@ -249,6 +299,10 @@ fn the_values_of_the_head_have_a_form() {
         (
             "templates",
             vec![quoted("10.5.4"), quoted("v10.5"), quoted("v10.05.4")],
+        ),
+        (
+            "templates_sha256",
+            vec![quoted(""), quoted(&hash[1..]), quoted(&hash.to_uppercase())],
         ),
         (
             "x86_64",
@@ -339,6 +393,7 @@ fn the_values_of_an_entry_have_a_form() {
     parse_entry(&[("reviewed", "\"2028-02-29\"")]).unwrap();
 
     assert_form("version_only", "\"true\"");
+    assert_form("flaw_trigger", "\"true\"");
     assert_form("reviewer", "\"\"");
     assert_form("reviewer", r#""a\u001bb""#);
     assert_form("reviewer", &quoted(&"é".repeat(201)));
@@ -405,6 +460,7 @@ fn unnamed(section: &str) -> Vec<&'static str> {
     let values = EXCLUDED_TAGS
         .iter()
         .chain(&EXCLUDED_PROTOCOLS)
+        .chain(&FLAW_FOLDERS)
         .chain(&CHECKS);
     let mut missing: Vec<&str> = values
         .copied()
@@ -424,11 +480,16 @@ fn the_documents_name_the_lists() {
             "intrusive",
             "dos",
             "fuzz",
+            "fuzzing",
             "bruteforce",
+            "creds-stuffing",
             "default-login",
+            "default-logins",
+            "default-credentials",
             "oast"
         ]
     );
+    assert_eq!(FLAW_FOLDERS, ["cves", "cnvd", "vulnerabilities"]);
     assert_eq!(
         EXCLUDED_PROTOCOLS,
         ["code", "file", "headless", "javascript", "workflow"]
@@ -478,7 +539,7 @@ fn tags_are_kept_as_the_template_has_them() {
     assert!(set.render().contains(&format!("\ntags = {tags}\n")));
     assert_eq!(TemplateSet::parse(&set.render()).unwrap(), set);
 
-    for tag in ["DoS", "OAST"] {
+    for tag in ["DoS", "OAST", "intrusive.vkev", "example.Fuzzing"] {
         assert_rule(&[("tags", &format!("[\"{tag}\"]"))], "excluded_tag");
     }
     assert_rule(&[("tags", "[\"CVE\"]")], "flaw_trigger_review");

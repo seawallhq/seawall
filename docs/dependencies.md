@@ -65,7 +65,7 @@ Install it on a laptop with `cargo install --locked everystate --version 0.4.14`
 | File | Version | Pin | License | Newest release |
 | --- | --- | --- | --- | --- |
 | [nuclei](https://github.com/projectdiscovery/nuclei) | 3.11.1 | The release and the SHA-256 of the binary for `x86_64` and `aarch64` | MIT | 3.11.1, checked on 2026-12-23 |
-| [nuclei-templates](https://github.com/projectdiscovery/nuclei-templates) | v10.5.4 | The release and the SHA-256 of each allowed template. The set has none yet | MIT | v10.5.4, checked on 2026-12-23 |
+| [nuclei-templates](https://github.com/projectdiscovery/nuclei-templates) | v10.5.4 | The release, the SHA-256 of its `templates-checksum.txt` and the SHA-256 of each allowed template. The set has no template yet | MIT | v10.5.4, checked on 2026-12-23 |
 
 ## Tools on a target
 
