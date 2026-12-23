@@ -129,6 +129,8 @@ It refuses with exit 64 and the line `seawall-helper: refused: <reason>`:
 Under the lock, after the checks that change nothing, `apply` creates the nonce file `/var/lib/seawall-target/signed/<nonce>` with `O_EXCL`.
 An existing file gives `plan_replayed`.
 The file holds the line `not-after <time>`.
+`apply` syncs the file, the folder `signed/` and the state folder before it goes on, so a power loss after a change does not let the block run again.
+When a sync fails, `apply` exits 1 with nothing changed, and the block is used.
 `apply` removes the nonce files whose `not-after` passed more than a day ago.
 
 So a signed block runs at most once, also when its step fails.

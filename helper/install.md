@@ -724,7 +724,7 @@ Before it changes anything, `apply` checks the signed plan in this order. It ref
 
 `plan_replayed` comes last, under the lock, right before the first change. By then `apply` found no saved state and no timer of the plan id, and checked the precondition of the step type. A saved state or a timer exits 3, as the list of exit codes below says. It also read the clock again, because the wait for the lock can last up to 60 seconds. A plan whose `not-after` passed during the wait gets `plan_expired`.
 
-Then `apply` creates the nonce file `/var/lib/seawall-target/signed/<nonce>`. So a signed plan runs at most once, also when its step fails. A refusal before that point leaves no nonce file, and the same signed plan can come again. An `apply` whose wait for the lock ends creates the nonce file too, so a later copy gets `plan_replayed`.
+Then `apply` creates the nonce file `/var/lib/seawall-target/signed/<nonce>` and writes it to the disk before the first change. So a signed plan runs at most once, also when its step fails or the target loses power. When the file cannot reach the disk, `apply` exits 1 with `cannot sync` and the path, and changes nothing. Repair the cause, then make a new plan, because this one is used. A refusal before that point leaves no nonce file, and the same signed plan can come again. An `apply` whose wait for the lock ends creates the nonce file too, so a later copy gets `plan_replayed`.
 
 ## The firewall boot unit
 

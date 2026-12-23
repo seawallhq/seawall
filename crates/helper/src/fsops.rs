@@ -704,6 +704,11 @@ pub fn sync_files(path: &Path) -> Result<(), FsError> {
     Ok(sync(&folder)?)
 }
 
+/// Writes the file `path` to the disk. Its name needs a [`sync_dir`] of its folder.
+pub fn sync_file(path: &Path) -> Result<(), FsError> {
+    Ok(sync(open_no_follow(path)?)?)
+}
+
 /// Writes the names of a folder to the disk, so that a rename or a removal in it outlasts a
 /// power loss.
 pub fn sync_dir(path: &Path) -> Result<(), FsError> {

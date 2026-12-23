@@ -1046,9 +1046,9 @@ pub fn apply(
 
     // The nonce of a signed block, after every check that changes nothing. A refusal before this
     // point leaves no nonce file, so the same block can come again, except the end of the lock
-    // wait, which claims the nonce ([`lock_wait_ended`]). From here on, the block is
-    // used, also when its step fails. The wait for the lock can outlast the block's `not-after`,
-    // so the clock is read again here.
+    // wait, which claims the nonce ([`lock_wait_ended`]). From here on, the block is used, also when
+    // its step fails or the power is lost: the claim is on the disk before the first change. The
+    // wait for the lock can outlast the block's `not-after`, so the clock is read again here.
     if let Some(signed) = &signed {
         let now = target.now();
         if now > signed.block.not_after {
@@ -2367,8 +2367,11 @@ mod tests {
         ]
     }
 
-    /// Each file of the saved state is on the disk with its whole text, then its folder, the state
-    /// folder and the parent of that, and no sync of anything else came before.
+    /// The syncs of a claim: the nonce file, the folder `signed` and the state folder.
+    const CLAIM: usize = 3;
+
+    /// The nonce file is on the disk with its whole text and both names. Then comes each file of the
+    /// saved state with its whole text, then its folder, the state folder and the parent of that.
     fn assert_saved_on_the_disk(fake: &Fake) {
         let id = |path: &Path| {
             let meta = std::fs::metadata(path).unwrap();
@@ -2381,12 +2384,23 @@ mod tests {
         files.sort_unstable();
         assert!(files.len() >= 3, "{files:?}");
         assert!(files.iter().all(|&(_, size)| size > 0), "{files:?}");
-        let synced = fsops::sync_log::synced();
+        let mut synced = fsops::sync_log::synced();
+        let signed = fake.state().join("signed");
+        let nonces = fsops::list_names(&signed).unwrap();
+        assert_eq!(nonces.len(), 1);
+        let nonce = signed.join(&nonces[0]);
+        assert!(text(&nonce).starts_with("not-after "));
+        assert_eq!(synced[0], id(&nonce));
+        assert_eq!(
+            [synced[1].0, synced[2].0],
+            [id(&signed).0, id(&fake.state()).0]
+        );
+        synced.drain(..CLAIM);
         let mut first = synced[..files.len()].to_vec();
         first.sort_unstable();
         assert_eq!(first, files);
         // All that comes before the rename has the temporary name at its sync.
-        let paths = fsops::sync_log::paths();
+        let paths = fsops::sync_log::paths().split_off(CLAIM);
         let tmp = fake.state().join(".p1.new");
         assert!(
             paths[..files.len()]
@@ -2424,10 +2438,10 @@ mod tests {
 
     #[test]
     fn a_saved_state_that_cannot_reach_the_disk_stops_the_apply() {
-        for fail_at in 0..7 {
+        for fail_at in CLAIM..CLAIM + 7 {
             for (fake, apply, files) in each_step("no-disk") {
                 // The files, and the three folders.
-                if fail_at >= files + 3 {
+                if fail_at >= CLAIM + files + 3 {
                     continue;
                 }
                 // One sync that fails, or each one from there on.
@@ -2548,7 +2562,7 @@ mod tests {
                 "getent shadow admin",
                 &[(0, SHADOW_NEVER), (0, SHADOW_1), (0, SHADOW_NEVER)],
             );
-        fsops::sync_log::start(7..8);
+        fsops::sync_log::start(CLAIM + 7..CLAIM + 8);
         let result = apply(&fake, Some(300));
         fsops::sync_log::start(0..0);
         let dir = fake.root.join("accounts");
@@ -4524,6 +4538,45 @@ mod tests {
         std::fs::remove_dir_all(fake.saved()).unwrap();
         assert_eq!(apply_signed(&fake, Some(300), &input), Ok(()));
         assert!(nonce_file(&fake).exists());
+    }
+
+    #[test]
+    fn a_nonce_that_cannot_reach_the_disk_stops_the_apply() {
+        for fail_at in 0..CLAIM {
+            for end in [fail_at + 1, usize::MAX] {
+                let fake = Fake::new("nonce-disk").fact("ssh_password_login", &["disabled"]);
+                let input = signed(Some(300));
+                fsops::sync_log::start(fail_at..end);
+                let result = apply_signed(&fake, Some(300), &input);
+                fsops::sync_log::start(0..0);
+                let reason = format!("cannot sync {}", nonce_file(&fake).display());
+                assert_eq!(result, fail(1, &reason), "{fail_at} {end}");
+                // Nothing is changed or prepared: only the state of the timer was read.
+                assert_eq!(fake.calls(), [LOAD_TIMER], "{fail_at} {end}");
+                assert!(!fake.saved().exists());
+                assert!(!fake.drop_in().exists());
+                // The block is used all the same.
+                assert_eq!(
+                    apply_signed(&fake, Some(300), &input),
+                    fail(64, "refused: plan_replayed")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_nonce_file_that_was_cut_still_refuses_the_block() {
+        for cut in ["", "not-after 2025-1"] {
+            let fake = Fake::new("nonce-cut").fact("ssh_password_login", &["disabled"]);
+            std::fs::create_dir_all(fake.state().join("signed")).unwrap();
+            std::fs::write(nonce_file(&fake), cut).unwrap();
+            signature::purge(&fake.state(), testing::NOW + 10 * KEEP);
+            assert_eq!(
+                apply_signed(&fake, Some(300), &signed(Some(300))),
+                fail(64, "refused: plan_replayed"),
+                "{cut}"
+            );
+        }
     }
 
     #[test]

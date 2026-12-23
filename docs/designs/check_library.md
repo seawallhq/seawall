@@ -540,7 +540,9 @@ Their fingerprint is the SHA-256 of the decoded blob, as `ssh-keygen -l` prints 
 The nonce comes after the checks that change nothing.
 Under the lock, after the base design's refusal of a plan id with a saved state or a loaded timer and after the precondition of the step type, right before the first change, the helper reads the clock again and refuses a block whose `not-after` has passed with `plan_expired`, since the wait for the lock can outlast it.
 It then creates `/var/lib/seawall-target/signed/<nonce>` with `O_EXCL`, in a folder of mode 0700, holding the line `not-after <time>`.
-An existing file gives `plan_replayed`.
+The file and both names are on the disk before the first change.
+When they cannot reach the disk, `apply` exits 1 with nothing changed, and the plan is used.
+An existing file gives `plan_replayed`, also when its text was cut.
 It then removes the files whose `not-after` passed more than a day ago, and leaves a file it cannot read.
 A refusal before the nonce file leaves none, so the same signed plan can come again.
 An `apply` whose wait for the lock ends claims the nonce without the lock.
