@@ -1124,7 +1124,7 @@ Crate order, each depending only on those before it: `evidence`.
 `cli` (uses `domain`, `evidence`, `gateway` and `protocol`).
 `helper` (uses `protocol`).
 `range-test` (uses `checks` and `protocol`).
-`library-tool` (uses `checks`).
+`library-tool` (uses `advisories`, `checks` and `protocol`).
 `fetch` (uses `advisories` and `protocol`).
 `record-trace` and `xtask` (use none).
 

@@ -26,6 +26,16 @@
 # up.sh gets the package lists of the image's apt_snapshot once and puts them on the seed of each machine of
 # the image. Without it, each machine gets them from the snapshot archive.
 #
+# seawall-library advisories-fixture (crates/library-tool) writes a fixed set of advisory data from these
+# keys of each [image.<name>] table, all required for it:
+#
+# - planted_source: the source package of planted_package.
+# - advisory_ids: the advisories of the distribution that fixed_version fixes, one blank between two ids.
+# - kernel_fixed_version and kernel_advisory_ids: a fixed version of the source linux and its advisories.
+#   The version is above the kernel of boot_kernel_old and at most the kernel of the image.
+# - boot_kernel_old: an older kernel release of the image's flavour, in uname -r form, that the snapshot has.
+#   No machine boots it, and the data does not hold it.
+#
 # distribution is the value of os_release on the machine. seawall-library plants
 # (crates/library-tool) reads it to pick the machine's plants of range/plants.toml.
 
@@ -44,6 +54,12 @@ planted_version = "1.0.15-1+deb13u2"
 fixed_version = "1.1.3-0+deb13u1"
 apt_snapshot = "20261216T000000Z"
 codename = "trixie"
+planted_source = "libde265"
+advisory_ids = "CVE-2026-88373"
+kernel_fixed_version = "6.12.116-1"
+kernel_advisory_ids = "CVE-2026-100080 CVE-2026-100081 CVE-2026-100082"
+# The package version of this kernel is 6.12.115-2.
+boot_kernel_old = "6.12.115+deb13.1-cloud-amd64"
 
 # Ubuntu 24.04 LTS (noble), release build 20261213. The SHA-256 is the one of the build's
 # published SHA256SUMS, checked against the downloaded file.
@@ -55,6 +71,12 @@ planted_version = "1.0.15-1build3"
 fixed_version = "1.0.15-1ubuntu0.2"
 apt_snapshot = "20261216T000000Z"
 codename = "noble"
+planted_source = "libde265"
+advisory_ids = "CVE-2026-88373 USN-8909-1"
+kernel_fixed_version = "6.8.0-138.138"
+kernel_advisory_ids = "CVE-2026-53224 CVE-2026-53246 CVE-2026-53247 CVE-2026-64531 USN-8643-1"
+# The package version of this kernel is 6.8.0-137.137.
+boot_kernel_old = "6.8.0-137-generic"
 
 # Debian 12 (bookworm), release build 20261217-2695. The SHA-256 was computed after the file
 # matched the build's published SHA512SUMS.
@@ -66,6 +88,12 @@ planted_version = "1.0.11-1+deb12u2"
 fixed_version = "1.0.11-1+deb12u4"
 apt_snapshot = "20261221T000000Z"
 codename = "bookworm"
+planted_source = "libde265"
+advisory_ids = "CVE-2026-88373"
+kernel_fixed_version = "6.1.192-3"
+kernel_advisory_ids = "CVE-2026-99362"
+# The package version of this kernel is 6.1.192-2.
+boot_kernel_old = "6.1.0-56-cloud-amd64"
 
 # Ubuntu 22.04 LTS (jammy), release build 20261213. The SHA-256 is the one of the build's
 # published SHA256SUMS, checked against the downloaded file.
@@ -77,6 +105,12 @@ planted_version = "1.0.8-1"
 fixed_version = "1.0.8-1ubuntu0.3"
 apt_snapshot = "20261221T000000Z"
 codename = "jammy"
+planted_source = "libde265"
+advisory_ids = "CVE-2023-27102 CVE-2023-27103 CVE-2023-43887 CVE-2023-47471 CVE-2023-49465 CVE-2023-49467 CVE-2023-49468 USN-6677-1"
+kernel_fixed_version = "5.15.0-191.201"
+kernel_advisory_ids = "CVE-2026-53131 USN-8730-1"
+# The package version of this kernel is 5.15.0-190.200.
+boot_kernel_old = "5.15.0-190-generic"
 
 [[machine]]
 name = "debian-planted"
