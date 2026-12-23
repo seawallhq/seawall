@@ -1189,6 +1189,11 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
                 "sshd_option usepam",
                 "sshd_option permituserenvironment",
                 "sshd_option x11forwarding",
+                "package_version sudo",
+                "sudo_defaults",
+                "sudo_rules",
+                "glob_meta sudoers_d",
+                "file_meta sudoers",
             ]
             .map(String::from),
         );

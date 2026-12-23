@@ -1045,7 +1045,7 @@ Every step type is guarded ("The lock-out guard on every step").
 
 **Staging.** `crates/protocol` declares each step type and its tables, with `IMPLEMENTED_STEPS` listing those that the helper performs.
 Until a step type is in that list, `StepType::implemented` does not give it, so every part that takes a step type by its name refuses it as an unknown one: the helper with exit 64, the executor with `malformed_request`, and the plan block with `plan_malformed`.
-The area-file loader refuses it too, except `sshd_set` and `config_set` with their `setting`, `service_disable` with its `unit`, `file_restrict` with its `path`, `glob_restrict` with its `glob`, `account_lock_empty`, `account_nologin` and `firewall_default_drop`.
+The area-file loader refuses it too, except `sshd_set`, `config_set` and `sudo_default_set` with their `setting`, `service_disable` with its `unit`, `file_restrict` with its `path`, `glob_restrict` with its `glob`, `account_lock_empty`, `account_nologin` and `firewall_default_drop`.
 `Check::plan` returns no plan for such a check: `fix_plan` writes the check line of the finding, then refuses with `fix_not_yet_available`, with the check line in `lines` and the advice of the finding in `detail`.
 `retest` does not select such a finding, so a person who made the change runs `seawall check` to read it again.
 A step type joins the list in the same change that implements it.
@@ -1245,6 +1245,7 @@ The keys:
 *   `fix` has `step`, which can be a staged step type, and its table key (`setting`, `path`, `glob`, `unit`, `module`, `ruleset`, `mount` and `option`).
     `sshd_set` takes `setting`, an entry of `sshd_settings` whose keyword is the argument of an `sshd_option` read of the check.
     `config_set` takes `setting` too, an entry of `config_settings` such as `"login_defs PASS_MAX_DAYS-365"`: the file id and the key are the argument of a `config_value` read of the check.
+    `sudo_default_set` takes `setting`, an entry of `sudo_settings`, and the check must read `sudo_defaults`.
     `account_lock_empty` and `account_nologin` take no key, and the check must read `accounts`.
     `service_disable` takes `unit`, an entry of `units_disable`, and the check must read the fact `unit`.
     `file_restrict` takes `path`, an entry of `paths`, and `glob_restrict` takes `glob`, an entry of `globs`.
@@ -1321,6 +1322,7 @@ The item's key is field 1 of the line, such as the service of `active_units`.
 For `unit`, whose field 1 is the unit file state, the key is the argument of the read, the unit.
 For `file_meta`, whose field 1 is the file type, it is the argument of the read too, such as `passwd`.
 For `glob_meta`, field 1 is the path of the file.
+For `sudo_rules`, the key is the whole line, because many rules share the file in field 1.
 For `listening_ports`, whose field 1 is only the protocol, the key is `<protocol>/<port>`.
 A finding of `duplicate_field` has one item per shared value, with that value as its key and field 1 of each of its lines as its fields.
 `fix_plan` takes the key as its argument ([seawall.md](seawall.md)).
@@ -1349,7 +1351,7 @@ For each area: the number of checks, the facts, the reversible steps, the human-
 | Area | Checks | Facts | Reversible steps | Human-only, and why |
 | --- | --- | --- | --- | --- |
 | `ssh` | 34 | `sshd_option`, `sshd_match_keywords`, `file_meta`, `glob_meta`, `ssh_password_login` | `sshd_set`, `ssh_disable_password_login`, `file_restrict`, `glob_restrict` | `AllowUsers` and `AllowGroups`: the people are the site's, and a wrong list locks out its administrators. A setting that a `Match` block overrides: the steps write global drop-ins only |
-| `sudo` | 10 | `sudo_defaults`, `sudo_rules`, `file_meta`, `glob_meta` | `sudo_default_set` (`use_pty`, `logfile`, `timestamp_timeout`) | `NOPASSWD` rules and `!authenticate` settings: removing one can break automation the tool cannot see. Who can use `su`: the site's choice |
+| `sudo` | 10 | `sudo_defaults`, `sudo_rules`, `file_meta`, `glob_meta`, `pam_stack`, `groups`, `package_version` | `sudo_default_set` (`use_pty`, `logfile`, `timestamp_timeout`) | `NOPASSWD` rules, `!authenticate` and `exempt_group` settings: removing one can break automation the tool cannot see. Who can use `su`: the site's choice |
 | `accounts` | 32 | `accounts`, `groups`, `shells`, `root_path`, `shell_settings`, `config_value`, `account_state` | `config_set` (`PASS_MAX_DAYS`, `PASS_MIN_DAYS`, `PASS_WARN_AGE`, `ENCRYPT_METHOD`, `UMASK`, `INACTIVE`), `account_lock`, `account_lock_empty`, `account_nologin` | Aging of existing accounts: a maximum age on an old password expires it at once. UID 0 other than root, duplicate UIDs, GIDs and names, members of `shadow`: a person decides which account is wrong. The root password |
 | `pam` | 21 | `pam_stack`, `config_value` | `config_set` of `pwquality` (drop-in) and `faillock` (line) | Adding or removing a PAM module, or removing `nullok`: PAM governs every login path, the console included, and `ssh_reconnect` tests only the tool's key login. Debian's `pam-auth-update` also rewrites the files. The `config_set` checks require the module check |
 | `sysctl` | 36 | `sysctl`, `sysctl_persisted` | `sysctl_set` | None |
@@ -1666,7 +1668,7 @@ Ubuntu 26.04 LTS adds three machines.
     `range/up.sh` adds a `virtio-serial` port `org.qemu.guest_agent.0`, and cloud-init installs `qemu-guest-agent` from the apt snapshot [Assumption A15].
     `crates/range-test/src/agent.rs` speaks the agent's JSON (`guest-exec`, `guest-exec-status`, `guest-file-open`, `guest-file-read`, `guest-file-write`, `guest-file-close`), after a `guest-sync` with a random id.
 *   **`range/plants.toml`.** One `[[plant]]` per check id, with optional `distributions` and `variant`, `planted` and `clean` (lists of actions) and `values` (per read, `planted_value` and `clean_value`, which `plant_tests.rs` evaluates), or `not_on_range` with its reason and `values` only.
-    The actions are a closed list: `write_file` (path, content, mode, owner, group), `append_line` (path, line), `chmod` (path, mode), `set_field` (path, name, field, value), `chown`, `remove`, `sysctl` (key, value), `systemctl` (verb `enable-now`, `try-reload-or-restart`, `mask-now` or `unmask`, unit), `useradd` (name, uid, shell, password `empty` or `locked`), `groupadd`, `install_package` (name, snapshot version), `remove_package` (name), which purges a package that the image has, `modprobe`, `second_disk` (mount point, file system, options), `boot_kernel` (version), `create_files` (folder, count), `move_aside` (path), `crash_unit` (name, seconds).
+    The actions are a closed list: `write_file` (path, content, mode, owner, group), `append_line` (path, line), `chmod` (path, mode), `set_field` (path, name, field, value), `chown`, `remove`, `sysctl` (key, value), `systemctl` (verb `enable-now`, `try-reload-or-restart`, `mask-now` or `unmask`, unit), `useradd` (name, uid, shell, password `empty` or `locked`), `groupadd` (name), `install_package` (name, snapshot version), `remove_package` (name), which purges a package that the image has, `modprobe`, `second_disk` (mount point, file system, options), `boot_kernel` (version), `create_files` (folder, count), `move_aside` (path), `crash_unit` (name, seconds).
     Its loader is `crates/checks/src/plants.rs`.
     The loader refuses by name the actions of its list `NOT_BUILT` and the password `locked`.
     It also refuses an unknown key at any level and a value that the fact cannot print.

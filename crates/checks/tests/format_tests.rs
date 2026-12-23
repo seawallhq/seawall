@@ -1434,6 +1434,72 @@ fn area_fix_file_restrict_and_glob_restrict() {
     assert!(matches!(error, FormatError::BadParameter(_)));
 }
 
+/// An area file can name `sudo_default_set` with its key `setting`, which the helper does not
+/// perform yet.
+#[test]
+fn area_fix_sudo_default_set() {
+    let area = |read: &str, fix: &str| {
+        format!(
+            "[[check]]\nid = \"c\"\narea = \"sudo\"\ntitle = \"A check\"\nclass = \"reversible\"\n\
+             exposure = \"hardening\"\ndistributions = [\"debian 13\"]\nprofiles = [\"strict\"]\n\
+             advice = \"Some advice.\"\nread = [{{ {read}, unset_is = \"clean\" }}]\n\
+             fix = {{ {fix} }}\n"
+        )
+    };
+    let defaults =
+        "fact = \"sudo_defaults\", finding_when = { any_line = { 1 = { equals = \"!use_pty\" } } }";
+    let good = "step = \"sudo_default_set\", setting = \"use_pty\"";
+    let library = Library::parse_area("sudo", &area(defaults, good)).unwrap();
+    let check = library.check("c").unwrap();
+    assert_eq!(check.setting(), Some("use_pty"));
+    assert!(!check.step_is_performed());
+    for (fix, key, text) in [
+        (
+            "step = \"sudo_default_set\"".to_string(),
+            "fix.setting",
+            "needs a setting",
+        ),
+        (
+            "step = \"sudo_default_set\", setting = \"\"".to_string(),
+            "fix.setting",
+            "is not a setting of sudo_default_set",
+        ),
+        // A setting of another step.
+        (
+            "step = \"sudo_default_set\", setting = \"maxsessions-10\"".to_string(),
+            "fix.setting",
+            "is not a setting of sudo_default_set",
+        ),
+        (
+            format!("{good}, path = \"sudoers\""),
+            "fix.path",
+            "sudo_default_set takes no path",
+        ),
+        (
+            format!("{good}, glob = \"sudoers_d\""),
+            "fix.glob",
+            "sudo_default_set takes no glob",
+        ),
+        (
+            format!("{good}, allowed = \"10.0.0.0/8\""),
+            "fix.allowed",
+            "sudo_default_set takes no allowed addresses",
+        ),
+    ] {
+        let error = area_refused("sudo", &area(defaults, &fix), &["sudo", "c", key, text]);
+        assert!(matches!(error, FormatError::BadParameter(_)), "{fix}");
+    }
+    // A check that does not read the fact of the step.
+    let file =
+        "fact = \"file_meta\", argument = \"sudoers\", finding_when = { not_equals = \"absent\" }";
+    let error = area_refused(
+        "sudo",
+        &area(file, good),
+        &["c", "fix.step", "sudo_defaults"],
+    );
+    assert!(matches!(error, FormatError::StepMismatch(_)));
+}
+
 #[test]
 fn area_fix_arguments() {
     for account in ["root", "nobody"] {

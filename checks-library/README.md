@@ -20,9 +20,10 @@ A check file that a person approves is separate from the files of this folder. I
     *   Seven checks find a package: an FTP, NIS, rsh, telnet, talk or LDAP client, or `prelink`. They are human-only, because Seawall does not remove packages.
     *   `service-mta-local-only` finds a mail server that listens on port 25, 465 or 587 of a non-local address. `service-failed-units` finds a service in the state `failed`, and `service-restart-loop` one that restarted more than 5 times. The login prompts of the usual consoles, which the check names, do not count, because they restart at each logout. `service-ssh-active` finds a target whose `ssh.service` does not run. All four are human-only.
     *   The range plants each of them except `service-ssh-active`, because the tool signs in through that service.
+*   [sudo.toml](sudo.toml): the ten checks of "The sudo checks" below.
 *   [boot.toml](boot.toml): the check of "The release check" below.
 
-Each check runs on Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04, and `boot-os-supported` on every Debian and Ubuntu release. All 131 checks are in the profile `strict`, and 103 are also in `baseline`. The other 28 are in `strict` only. Thirteen of them are checks of accounts, which "The accounts checks" marks. The other 15 are `firewall-open-ports-ruled`, `firewall-ufw-rate-limit`, `package-ldap-client-absent`, `service-autofs-off`, `service-kdump-off`, `service-restart-loop`, `service-web-server-off`, `ssh-ciphers-fips`, `ssh-client-alive-count`, `ssh-gssapi-off`, `ssh-kex-fips`, `ssh-macs-fips`, `ssh-match-overrides`, `ssh-tcp-forwarding-off` and `ssh-x11-localhost`. On a target of another distribution, a check writes no line.
+Each check runs on Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04, and `boot-os-supported` on every Debian and Ubuntu release. All 141 checks are in the profile `strict`, and 111 are also in `baseline`. The other 30 are in `strict` only. Thirteen of them are checks of accounts, which "The accounts checks" marks. The other 17 are `firewall-open-ports-ruled`, `firewall-ufw-rate-limit`, `package-ldap-client-absent`, `service-autofs-off`, `service-kdump-off`, `service-restart-loop`, `service-web-server-off`, `ssh-ciphers-fips`, `ssh-client-alive-count`, `ssh-gssapi-off`, `ssh-kex-fips`, `ssh-macs-fips`, `ssh-match-overrides`, `ssh-tcp-forwarding-off`, `ssh-x11-localhost`, `su-restricted` and `sudo-all-rules-listed`. On a target of another distribution, a check writes no line.
 
 The `[defaults]` table of each area file but `boot.toml` lists the four releases. A check that cannot hold on one of them leaves it out with a `distributions` list of its own. No check does so today. The reason for such a gap goes into this section, and the check and the release go into the list `LEFT_OUT` of [crates/checks/src/tables.rs](../crates/checks/src/tables.rs). A test there fails on a gap that the list does not have.
 
@@ -96,6 +97,32 @@ The `[defaults]` table of each area file but `boot.toml` lists the four releases
 *   `firewall-default-drop` stays a finding on a target with firewalld. The base chain of firewalld accepts, and a rule at its end rejects.
 *   No stock cloud image of the four releases has firewall rules. So `firewall-default-drop`, `firewall-loopback-only-local` and `firewall-open-ports-ruled` are findings on each of them.
 *   The range plants `firewall-ufw-rate-limit` and `firewall-one-manager` with variants, and the others on each planted machine.
+
+### The sudo checks
+
+| Check | A finding when | Class |
+| --- | --- | --- |
+| `su-restricted` | `su` is not limited to the members of the empty group `sugroup` | Human-only |
+| `sudo-all-rules-listed` | A rule grants every command to anyone but root and the groups `sudo` and `admin` | Human-only |
+| `sudo-installed` | The package `sudo` is not installed | Human-only |
+| `sudo-logfile` | sudo writes no log file of its own | Reversible, the fix is not built yet |
+| `sudo-no-authenticate` | A `Defaults` setting turns the password off, with `!authenticate` for its scope or `exempt_group` for a group | Human-only |
+| `sudo-nopasswd-rules` | A rule has `NOPASSWD` | Human-only |
+| `sudo-timestamp-timeout` | sudo remembers a password for more than 15 minutes, or without a limit | Reversible, the fix is not built yet |
+| `sudo-use-pty` | `use_pty` is not set for everyone | Reversible, the fix is not built yet |
+| `sudoers-dropin-perms` | A file in `/etc/sudoers.d` has a mode above 0440 or an owner other than root, or is a link | Reversible, the fix is not built yet |
+| `sudoers-perms` | `/etc/sudoers` has a mode above 0440 or an owner other than root, or is a link | Reversible, the fix is not built yet |
+
+*   The steps of the five reversible checks are `sudo_default_set`, `file_restrict` and `glob_restrict`, which the helper does not perform yet. `seawall fix plan` gives the advice of the check and makes no plan.
+*   The rules that [helper/install.md](../helper/install.md) installs for Seawall are no finding, because the fact `sudo_rules` leaves them out.
+*   `su-restricted` knows only the group name `sugroup`. A target that limits `su` to another empty group stays a finding. The `sudo` section of [check_library_catalogue.md](../docs/designs/check_library_catalogue.md) lists what the check does not see.
+*   `sudo-all-rules-listed` compares the whole user list of a rule, so a rule for several allowed names, such as `root,%sudo`, is a finding too.
+*   `sudo-installed` knows only the package `sudo`. A target with `sudo-ldap` has the command `sudo` and stays a finding. The two packages conflict, so apt removes `sudo-ldap` when you install `sudo`.
+*   `sudo-logfile` and `sudo-use-pty` look only for a setting that applies to everyone. When that setting is there, a line that turns it off for one user, such as `Defaults:guest !use_pty`, gives no finding.
+*   `sudoers-perms` and `sudoers-dropin-perms` compare the mode and the owner of a file, and not its group. A file with mode 0440 and a group other than root gives no finding. The members of that group can read it.
+*   `sudoers-perms` and `sudoers-dropin-perms` do not follow a link, so a link is always a finding, whatever its target is. A folder in `/etc/sudoers.d` gives no finding, because sudo skips it.
+*   A stock cloud image of each of the four releases sets no sudo log file and does not limit `su`. Its default user has a `NOPASSWD` rule for every command. So `su-restricted`, `sudo-all-rules-listed`, `sudo-logfile` and `sudo-nopasswd-rules` are findings on it.
+*   The range plants each of them except `sudo-installed`, because the tool runs the helper with sudo.
 
 ### The release check
 

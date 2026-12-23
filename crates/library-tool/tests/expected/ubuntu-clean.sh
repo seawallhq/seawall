@@ -298,3 +298,14 @@ export TMOUT
 # accounts-umask-login-defs
 if [ -s '/etc/login.defs' ] && [ -n "$(tail -c 1 '/etc/login.defs')" ]; then printf '\n' >>'/etc/login.defs'; fi
 printf '%s\n' 'UMASK 027' >>'/etc/login.defs'
+
+# su-restricted
+groupadd -- 'sugroup'
+if [ -s '/etc/pam.d/su' ] && [ -n "$(tail -c 1 '/etc/pam.d/su')" ]; then printf '\n' >>'/etc/pam.d/su'; fi
+printf '%s\n' 'auth required pam_wheel.so use_uid group=sugroup' >>'/etc/pam.d/su'
+
+# sudo-logfile
+mkdir -p '/etc/sudoers.d'
+install -o 'root' -g 'root' -m '0440' /dev/null '/etc/sudoers.d/10-seawall-range-logfile'
+printf '%s' 'Defaults logfile=/var/log/sudo.log
+' >'/etc/sudoers.d/10-seawall-range-logfile'

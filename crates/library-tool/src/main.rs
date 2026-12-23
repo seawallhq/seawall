@@ -237,6 +237,7 @@ fn commands(action: &Action, role: Role) -> String {
                 q(value),
             )
         }
+        Action::Groupadd { name } => format!("groupadd -- {}\n", q(name)),
         Action::Systemctl { verb, unit } => {
             let command = match verb {
                 Verb::EnableNow => "enable --now",
@@ -485,5 +486,14 @@ mod tests {
         };
         assert!(!ends_well(&action));
         assert!(!Path::new(&dir.path("gone")).exists());
+    }
+
+    /// Compared as text only: the command would add a group to the host of the test.
+    #[test]
+    fn groupadd_names_the_group() {
+        let action = Action::Groupadd {
+            name: "sugroup".to_string(),
+        };
+        assert_eq!(commands(&action, Role::Clean), "groupadd -- 'sugroup'\n");
     }
 }

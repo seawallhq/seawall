@@ -2014,7 +2014,7 @@ check = "accounts-shadow-group-empty"
 # svcplant has no login shell, so no account with an empty password reads /etc/shadow.
 planted = [{ action = "set_field", path = "/etc/group", name = "shadow", field = 4, value = "svcplant" }]
 values = [
-  { fact = "groups", planted_value = "root 0 -\nshadow 42 svcplant\nusers 100 -", clean_value = "root 0 -\nshadow 42 -\nusers 100 -" },
+  { fact = "groups", planted_value = "root 0 -\nshadow 42 svcplant\nusers 100 -", clean_value = "root 0 -\nshadow 42 -\nusers 100 -\nsugroup 1000 -" },
   { fact = "accounts", planted_value = "root 0 0 /bin/bash set 0 99999 7 -1 -1 no yes 0700 yes yes\nsvcplant 2007 100 /usr/sbin/nologin set 0 99999 7 -1 -1 no yes absent no -", clean_value = "root 0 0 /bin/bash locked 0 99999 7 -1 -1 no yes 0700 yes yes\ndaemon 1 1 /usr/sbin/nologin locked 0 99999 7 -1 -1 no yes 0755 yes no\nsync 4 65534 /bin/sync locked 0 99999 7 -1 -1 no yes 0755 yes no\nseawall-read 999 989 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes\nseawall-write 995 987 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes" },
 ]
 
@@ -2031,7 +2031,7 @@ values = [{ fact = "accounts", planted_value = "root 0 0 /bin/bash set 0 99999 7
 [[plant]]
 check = "groups-gid0-only-root"
 planted = [{ action = "append_line", path = "/etc/group", line = "wheel0:x:0:" }]
-values = [{ fact = "groups", planted_value = "root 0 -\nshadow 42 svcplant\nusers 100 -\nwheel0 0 -", clean_value = "root 0 -\nshadow 42 -\nusers 100 -" }]
+values = [{ fact = "groups", planted_value = "root 0 -\nshadow 42 svcplant\nusers 100 -\nwheel0 0 -", clean_value = "root 0 -\nshadow 42 -\nusers 100 -\nsugroup 1000 -" }]
 
 [[plant]]
 check = "accounts-existing-max-age"
@@ -2119,7 +2119,7 @@ values = [{ fact = "config_value", argument = "login_defs UMASK", planted_value 
 check = "groups-duplicate-gid"
 # The group id of users.
 planted = [{ action = "append_line", path = "/etc/group", line = "dupgrp:x:100:" }]
-values = [{ fact = "groups", planted_value = "root 0 -\nshadow 42 svcplant\nusers 100 -\ndupgrp 100 -", clean_value = "root 0 -\nshadow 42 -\nusers 100 -" }]
+values = [{ fact = "groups", planted_value = "root 0 -\nshadow 42 svcplant\nusers 100 -\ndupgrp 100 -", clean_value = "root 0 -\nshadow 42 -\nusers 100 -\nsugroup 1000 -" }]
 
 [[plant]]
 check = "groups-duplicate-name"
@@ -2127,7 +2127,7 @@ planted = [
   { action = "append_line", path = "/etc/group", line = "dupgroup:x:2101:" },
   { action = "append_line", path = "/etc/group", line = "dupgroup:x:2102:" },
 ]
-values = [{ fact = "groups", planted_value = "root 0 -\nshadow 42 svcplant\nusers 100 -\ndupgroup 2101 -\ndupgroup 2102 -", clean_value = "root 0 -\nshadow 42 -\nusers 100 -" }]
+values = [{ fact = "groups", planted_value = "root 0 -\nshadow 42 svcplant\nusers 100 -\ndupgroup 2101 -\ndupgroup 2102 -", clean_value = "root 0 -\nshadow 42 -\nusers 100 -\nsugroup 1000 -" }]
 
 # The check runs on every release of its distributions, so its plants name the releases of the
 # range.
@@ -2155,7 +2155,7 @@ distributions = ["ubuntu 22.04"]
 not_on_range = "With the os-release file of another release, a planted machine would lose every other check. The variant os-release-old plants it."
 values = [{ fact = "os_release", planted_value = "ubuntu 18.04", clean_value = "ubuntu 22.04" }]
 
-# The checks of file modes. They come after every other base plant, because useradd writes passwd,
+# The checks of file modes. They come after every plant with useradd, because useradd writes passwd,
 # group, shadow, gshadow and their backups again and changes their modes. The clean machines need
 # no action, except for the cloud-init log of Debian 12: the images are clean.
 
@@ -3051,3 +3051,74 @@ ID=ubuntu
 ''' },
 ]
 values = [{ fact = "os_release", planted_value = "ubuntu 18.04" }]
+
+# The sudo checks. Each drop-in has a name with no dot and no final tilde, because sudo skips the
+# others. Its rules name the account guest. The checks of one fact share its value, which has the
+# lines of every sudo plant. The values are those of Debian 13. The other releases differ only in
+# lines that no read matches: on Ubuntu, sudo_rules also has the rule of the group admin, and the
+# session and pam_cap.so lines of pam_stack differ by release. The value of groups has only the
+# lines that say what the plant does.
+
+[[plant]]
+check = "su-restricted"
+# The images ship the pam_wheel.so rules commented out, so the planted line is a comment too. On a
+# clean machine, groupadd writes group, gshadow and their backups again and keeps their modes, which
+# the checks of files read.
+planted = [{ action = "append_line", path = "/etc/pam.d/su", line = "# Seawall range: no pam_wheel.so rule." }]
+clean = [
+  { action = "groupadd", name = "sugroup" },
+  { action = "append_line", path = "/etc/pam.d/su", line = "auth required pam_wheel.so use_uid group=sugroup" },
+]
+values = [
+  { fact = "pam_stack", argument = "su", planted_value = "auth sufficient pam_rootok.so -\nsession required pam_env.so <blanked>\nsession required pam_env.so <blanked>,<blanked>\nsession optional pam_mail.so <blanked>\nsession required pam_limits.so -\nauth [success=1,default=ignore] pam_unix.so nullok\nauth requisite pam_deny.so -\nauth required pam_permit.so -\naccount [success=1,new_authtok_reqd=done,default=ignore] pam_unix.so -\naccount requisite pam_deny.so -\naccount required pam_permit.so -\nsession [default=1] pam_permit.so -\nsession requisite pam_deny.so -\nsession required pam_permit.so -\nsession optional pam_umask.so -\nsession required pam_unix.so -\nsession optional pam_systemd.so -", clean_value = "auth sufficient pam_rootok.so -\nsession required pam_env.so <blanked>\nsession required pam_env.so <blanked>,<blanked>\nsession optional pam_mail.so <blanked>\nsession required pam_limits.so -\nauth [success=1,default=ignore] pam_unix.so nullok\nauth requisite pam_deny.so -\nauth required pam_permit.so -\naccount [success=1,new_authtok_reqd=done,default=ignore] pam_unix.so -\naccount requisite pam_deny.so -\naccount required pam_permit.so -\nsession [default=1] pam_permit.so -\nsession requisite pam_deny.so -\nsession required pam_permit.so -\nsession optional pam_umask.so -\nsession required pam_unix.so -\nsession optional pam_systemd.so -\nauth required pam_wheel.so use_uid,group=sugroup" },
+  { fact = "groups", planted_value = "root 0 -\nshadow 42 svcplant\nusers 100 -", clean_value = "root 0 -\nshadow 42 -\nusers 100 -\nsugroup 1000 -" },
+]
+
+[[plant]]
+check = "sudo-all-rules-listed"
+planted = [{ action = "write_file", path = "/etc/sudoers.d/10-seawall-range-all", content = "guest ALL=(ALL) ALL\n", mode = "0440", owner = "root", group = "root" }]
+values = [{ fact = "sudo_rules", planted_value = "/etc/sudoers root ALL:ALL - ALL\n/etc/sudoers %sudo ALL:ALL - ALL\n/etc/sudoers.d/10-seawall-range-all guest ALL - ALL\n/etc/sudoers.d/10-seawall-range-nopasswd guest ALL NOPASSWD ALL", clean_value = "/etc/sudoers root ALL:ALL - ALL\n/etc/sudoers %sudo ALL:ALL - ALL" }]
+
+[[plant]]
+check = "sudo-installed"
+not_on_range = "The accounts of Seawall run the helper with sudo, so a machine without sudo refuses every read."
+values = [{ fact = "package_version", argument = "sudo", planted_value = "not-installed", clean_value = "1.9.16p2-3" }]
+
+[[plant]]
+check = "sudo-no-authenticate"
+planted = [{ action = "write_file", path = "/etc/sudoers.d/10-seawall-range-authenticate", content = "Defaults:guest !authenticate\n", mode = "0440", owner = "root", group = "root" }]
+values = [{ fact = "sudo_defaults", planted_value = "!authenticate - user\n!use_pty - all\nenv_reset - all\nmail_badpass - all\nsecure_path set all\ntimestamp_timeout -1 all", clean_value = "env_reset - all\nlogfile /var/log/sudo.log all\nmail_badpass - all\nsecure_path set all\nuse_pty - all" }]
+
+[[plant]]
+check = "sudo-nopasswd-rules"
+planted = [{ action = "write_file", path = "/etc/sudoers.d/10-seawall-range-nopasswd", content = "guest ALL=(ALL) NOPASSWD: ALL\n", mode = "0440", owner = "root", group = "root" }]
+values = [{ fact = "sudo_rules", planted_value = "/etc/sudoers root ALL:ALL - ALL\n/etc/sudoers %sudo ALL:ALL - ALL\n/etc/sudoers.d/10-seawall-range-all guest ALL - ALL\n/etc/sudoers.d/10-seawall-range-nopasswd guest ALL NOPASSWD ALL", clean_value = "/etc/sudoers root ALL:ALL - ALL\n/etc/sudoers %sudo ALL:ALL - ALL" }]
+
+[[plant]]
+check = "sudo-timestamp-timeout"
+planted = [{ action = "write_file", path = "/etc/sudoers.d/10-seawall-range-timeout", content = "Defaults timestamp_timeout=-1\n", mode = "0440", owner = "root", group = "root" }]
+values = [{ fact = "sudo_defaults", planted_value = "!authenticate - user\n!use_pty - all\nenv_reset - all\nmail_badpass - all\nsecure_path set all\ntimestamp_timeout -1 all", clean_value = "env_reset - all\nlogfile /var/log/sudo.log all\nmail_badpass - all\nsecure_path set all\nuse_pty - all" }]
+
+[[plant]]
+check = "sudo-use-pty"
+# The images set use_pty in /etc/sudoers, and the last global line wins.
+planted = [{ action = "write_file", path = "/etc/sudoers.d/10-seawall-range-pty", content = "Defaults !use_pty\n", mode = "0440", owner = "root", group = "root" }]
+values = [{ fact = "sudo_defaults", planted_value = "!authenticate - user\n!use_pty - all\nenv_reset - all\nmail_badpass - all\nsecure_path set all\ntimestamp_timeout -1 all", clean_value = "env_reset - all\nlogfile /var/log/sudo.log all\nmail_badpass - all\nsecure_path set all\nuse_pty - all" }]
+
+[[plant]]
+check = "sudoers-dropin-perms"
+# sudo reads a file of mode 0644, so the planted mode stops no sudo call of Seawall.
+planted = [{ action = "write_file", path = "/etc/sudoers.d/10-seawall-range-perms", content = "# Seawall range: a file that every user can read.\n", mode = "0644", owner = "root", group = "root" }]
+values = [{ fact = "glob_meta", argument = "sudoers_d", planted_value = "/etc/sudoers.d/10-seawall-range-all file 0440 root root\n/etc/sudoers.d/10-seawall-range-authenticate file 0440 root root\n/etc/sudoers.d/10-seawall-range-logfile file 0440 root root\n/etc/sudoers.d/10-seawall-range-nopasswd file 0440 root root\n/etc/sudoers.d/10-seawall-range-perms file 0644 root root\n/etc/sudoers.d/10-seawall-range-pty file 0440 root root\n/etc/sudoers.d/10-seawall-range-timeout file 0440 root root\n/etc/sudoers.d/README file 0440 root root\n/etc/sudoers.d/seawall file 0440 root root", clean_value = "/etc/sudoers.d/10-seawall-range-logfile file 0440 root root\n/etc/sudoers.d/README file 0440 root root\n/etc/sudoers.d/seawall file 0440 root root" }]
+
+[[plant]]
+check = "sudoers-perms"
+planted = [{ action = "chmod", path = "/etc/sudoers", mode = "0644" }]
+values = [{ fact = "file_meta", argument = "sudoers", planted_value = "file 0644 root root", clean_value = "file 0440 root root" }]
+
+[[plant]]
+check = "sudo-logfile"
+# No image sets a log file, so the planted file holds only a comment.
+planted = [{ action = "write_file", path = "/etc/sudoers.d/10-seawall-range-logfile", content = "# Seawall range: no log file.\n", mode = "0440", owner = "root", group = "root" }]
+clean = [{ action = "write_file", path = "/etc/sudoers.d/10-seawall-range-logfile", content = "Defaults logfile=/var/log/sudo.log\n", mode = "0440", owner = "root", group = "root" }]
+values = [{ fact = "sudo_defaults", planted_value = "!authenticate - user\n!use_pty - all\nenv_reset - all\nmail_badpass - all\nsecure_path set all\ntimestamp_timeout -1 all", clean_value = "env_reset - all\nlogfile /var/log/sudo.log all\nmail_badpass - all\nsecure_path set all\nuse_pty - all" }]

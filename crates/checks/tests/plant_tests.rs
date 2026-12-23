@@ -269,7 +269,8 @@ fn at_most_one_check_in_twenty_is_not_on_the_range() {
             "accounts-root-gid0",
             "accounts-root-locked-or-set",
             "service-ssh-active",
-            "ssh-pubkey-auth"
+            "ssh-pubkey-auth",
+            "sudo-installed"
         ])
     );
     let checks = every_check(&library).len();
@@ -427,6 +428,15 @@ fn machine_selection() {
         "files-issue-net",
         "files-motd",
         "files-shells",
+        "su-restricted",
+        "sudo-all-rules-listed",
+        "sudo-no-authenticate",
+        "sudo-nopasswd-rules",
+        "sudo-timestamp-timeout",
+        "sudo-use-pty",
+        "sudoers-dropin-perms",
+        "sudoers-perms",
+        "sudo-logfile",
     ];
     for distribution in RELEASES {
         for role in [Role::Planted, Role::Clean] {
@@ -730,7 +740,6 @@ fn format_refusals() {
         "chown",
         "remove",
         "sysctl",
-        "groupadd",
         "modprobe",
         "second_disk",
         "boot_kernel",
@@ -787,6 +796,26 @@ fn format_refusals() {
     action(
         "{ action = \"append_line\", path = \"/etc/x\", line = \"a\\nb\" }",
         "planted[0].line",
+    );
+    let chmod = |path: &str, mode: &str| {
+        format!("{{ action = \"chmod\", path = \"{path}\", mode = \"{mode}\" }}")
+    };
+    for path in ["etc/x", "/etc/../x", "/etc/x/", "/", "/etc/x\\n"] {
+        action(&chmod(path, "0644"), "planted[0].path");
+    }
+    for mode in ["644", "0648", "u+w", ""] {
+        action(&chmod("/etc/x", mode), "planted[0].mode");
+    }
+    action("{ action = \"chmod\", path = \"/etc/x\" }", "missing field");
+    for name in ["", "Sugroup", "-g", "a b"] {
+        action(
+            &format!("{{ action = \"groupadd\", name = \"{name}\" }}"),
+            "planted[0].name",
+        );
+    }
+    action(
+        "{ action = \"groupadd\", name = \"g\", gid = 7 }",
+        "unknown field",
     );
     action(
         "{ action = \"systemctl\", verb = \"stop\", unit = \"ssh.service\" }",
@@ -898,13 +927,13 @@ fn format_refusals() {
     );
     // Each built action loads.
     let all = format!(
-        "planted = [{}, {{ action = \"append_line\", path = \"/etc/x\", line = \"it's 100% $HOME\" }}, {{ action = \"systemctl\", verb = \"enable-now\", unit = \"a@b.service\" }}, {}, {{ action = \"install_package\", name = \"libde265-0\", version = \"1:1.0-1\" }}, {{ action = \"systemctl\", verb = \"mask-now\", unit = \"a.target\" }}, {{ action = \"systemctl\", verb = \"unmask\", unit = \"a.target\" }}, {{ action = \"remove_package\", name = \"ftp\" }}, {{ action = \"chmod\", path = \"/home/guest\", mode = \"1777\" }}, {}]\n{SSH_VALUES}",
+        "planted = [{}, {{ action = \"append_line\", path = \"/etc/x\", line = \"it's 100% $HOME\" }}, {{ action = \"systemctl\", verb = \"enable-now\", unit = \"a@b.service\" }}, {}, {{ action = \"install_package\", name = \"libde265-0\", version = \"1:1.0-1\" }}, {{ action = \"systemctl\", verb = \"mask-now\", unit = \"a.target\" }}, {{ action = \"systemctl\", verb = \"unmask\", unit = \"a.target\" }}, {{ action = \"remove_package\", name = \"ftp\" }}, {{ action = \"chmod\", path = \"/home/guest\", mode = \"1777\" }}, {}, {{ action = \"groupadd\", name = \"sugroup\" }}]\n{SSH_VALUES}",
         write("/etc/x", "0644", "root", "a"),
         useradd("guest", 2000, "/bin/sh", "empty"),
         set_field("/etc/shadow", "root", 2, "it's a $1 & text"),
     );
     let loaded = Plants::parse(&ssh_plant(&all), lib).unwrap();
-    assert_eq!(loaded.plants()[0].planted().len(), 10);
+    assert_eq!(loaded.plants()[0].planted().len(), 11);
     assert!(matches!(
         &loaded.plants()[0].planted()[9],
         Action::SetField { path, name, field: 2, value }

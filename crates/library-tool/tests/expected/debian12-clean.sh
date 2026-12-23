@@ -289,3 +289,14 @@ printf '%s\n' 'UMASK 027' >>'/etc/login.defs'
 
 # files-cloud-init-log
 chmod '0640' '/var/log/cloud-init.log'
+
+# su-restricted
+groupadd -- 'sugroup'
+if [ -s '/etc/pam.d/su' ] && [ -n "$(tail -c 1 '/etc/pam.d/su')" ]; then printf '\n' >>'/etc/pam.d/su'; fi
+printf '%s\n' 'auth required pam_wheel.so use_uid group=sugroup' >>'/etc/pam.d/su'
+
+# sudo-logfile
+mkdir -p '/etc/sudoers.d'
+install -o 'root' -g 'root' -m '0440' /dev/null '/etc/sudoers.d/10-seawall-range-logfile'
+printf '%s' 'Defaults logfile=/var/log/sudo.log
+' >'/etc/sudoers.d/10-seawall-range-logfile'
