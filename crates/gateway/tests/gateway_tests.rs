@@ -44,6 +44,9 @@ use ssh_server::{
 
 const BIN: &str = env!("CARGO_BIN_EXE_seawall-gatewayd");
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// The longest time without a change in the `status` of a run. A target writes the line of every
+/// read, each synced to the disk, before its first change shows.
+const PROGRESS_TIMEOUT: Duration = Duration::from_secs(60);
 /// A group that no test machine has.
 const NO_GROUP: &str = "seawall-test-no-such-group";
 
@@ -1235,8 +1238,8 @@ fn pages_of(client: &mut Client, corr: &str, target: &str) -> Vec<Value> {
 }
 
 /// Asks `status` of the run until it is no longer `running`, and returns the last answer. It
-/// fails when the progress of the targets does not change for `TIMEOUT`. The whole run has no
-/// limit, because each check syncs a line to the disk, which is slow on a busy machine.
+/// fails when the progress of the targets does not change for `PROGRESS_TIMEOUT`. The whole run
+/// has no limit, because each check syncs a line to the disk, which is slow on a busy machine.
 fn wait_run(client: &mut Client, corr: &str) -> Value {
     let mut last_change = Instant::now();
     let mut targets = Value::Null;
@@ -1251,7 +1254,7 @@ fn wait_run(client: &mut Client, corr: &str) -> Value {
             last_change = Instant::now();
         }
         assert!(
-            last_change.elapsed() < TIMEOUT,
+            last_change.elapsed() < PROGRESS_TIMEOUT,
             "the run made no progress: {status}"
         );
         thread::sleep(Duration::from_millis(20));
