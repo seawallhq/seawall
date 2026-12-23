@@ -1,6 +1,8 @@
 #!/bin/sh
 # The plants of the range machine ubuntu-clean: role clean, distribution ubuntu 24.04, variant none.
 # seawall-library plants wrote this file from range/plants.toml.
+# Every value is literal, also one with a dollar sign.
+# shellcheck disable=SC2016
 set -eu
 umask 022
 
@@ -473,6 +475,12 @@ systemctl mask --now -- 'apport.service'
 # service-ctrl-alt-del-off
 systemctl daemon-reload
 systemctl mask --now -- 'ctrl-alt-del.target'
+
+# logging-remote-host
+mkdir -p '/etc/rsyslog.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/rsyslog.d/zz-seawall-range-omfwd.conf'
+printf '%s' 'action(type="omfwd" target="192.0.2.10" port="514" protocol="tcp")
+' >'/etc/rsyslog.d/zz-seawall-range-omfwd.conf'
 
 # accounts-inactive
 if [ -s '/etc/default/useradd' ] && [ -n "$(tail -c 1 '/etc/default/useradd')" ]; then printf '\n' >>'/etc/default/useradd'; fi

@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::tools::{Distribution, Machine};
 
 /// The checks of the library. A full check must give a line for each of them, no more.
-pub const CHECKS: [&str; 168] = [
+pub const CHECKS: [&str; 178] = [
     "accounts-duplicate-name",
     "accounts-duplicate-uid",
     "accounts-empty-password",
@@ -80,6 +80,16 @@ pub const CHECKS: [&str; 168] = [
     "groups-duplicate-gid",
     "groups-duplicate-name",
     "groups-gid0-only-root",
+    "logging-forward-to-syslog",
+    "logging-journal-remote-off",
+    "logging-journald-active",
+    "logging-journald-compress",
+    "logging-journald-persistent",
+    "logging-logrotate-present",
+    "logging-remote-host",
+    "logging-rsyslog-active",
+    "logging-rsyslog-file-mode",
+    "logging-rsyslog-no-listen",
     "management-port-public",
     "package-below-fixed",
     "package-ftp-client-absent",
@@ -187,9 +197,10 @@ pub const CHECKS: [&str; 168] = [
 
 /// The checks that the range cannot plant (`not_on_range` in `range/plants.toml`). They are
 /// `clean` on a planted machine too.
-pub const NOT_PLANTED: [&str; 6] = [
+pub const NOT_PLANTED: [&str; 7] = [
     "accounts-root-gid0",
     "accounts-root-locked-or-set",
+    "logging-journald-active",
     "pam-unix-present",
     "service-ssh-active",
     "ssh-pubkey-auth",
@@ -910,7 +921,7 @@ mod tests {
         assert!(
             full_check(&response(lines), &p, &c)
                 .unwrap_err()
-                .contains("671 lines, not 672")
+                .contains("711 lines, not 712")
         );
         let mut lines = full(&p, &c);
         lines[0]["state"] = json!("clean");

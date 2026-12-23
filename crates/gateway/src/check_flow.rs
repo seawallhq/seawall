@@ -1110,6 +1110,21 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
             .map(String::from),
         );
         expected.extend(["firewall_input", "seawall_tables", "listening_ports"].map(String::from));
+        expected.extend(
+            [
+                "config_value journald ForwardToSyslog",
+                "unit rsyslog.service",
+                "unit systemd-journal-remote.socket",
+                "unit systemd-journald.service",
+                "config_value journald Compress",
+                "config_value journald Storage",
+                "unit logrotate.timer",
+                "config_value rsyslog $FileCreateMode",
+                "config_value rsyslog input_imtcp",
+                "config_value rsyslog input_imudp",
+            ]
+            .map(String::from),
+        );
         expected.push("listening 8080".into());
         expected.push("package_version libde265-0".into());
         expected.extend(

@@ -1046,7 +1046,7 @@ Every step type is guarded ("The lock-out guard on every step").
 
 **Staging.** `crates/protocol` declares each step type and its tables, with `IMPLEMENTED_STEPS` listing those that the helper performs.
 Until a step type is in that list, `StepType::implemented` does not give it, so every part that takes a step type by its name refuses it as an unknown one: the helper with exit 64, the executor with `malformed_request`, and the plan block with `plan_malformed`.
-The area-file loader refuses it too, except `sshd_set`, `config_set` and `sudo_default_set` with their `setting`, `service_disable` with its `unit`, `file_restrict` with its `path`, `glob_restrict` with its `glob`, `account_lock_empty`, `account_nologin` and `firewall_default_drop`.
+The area-file loader refuses it too, except `sshd_set`, `config_set` and `sudo_default_set` with their `setting`, `service_disable` and `service_enable` with their `unit`, `file_restrict` with its `path`, `glob_restrict` with its `glob`, `account_lock_empty`, `account_nologin` and `firewall_default_drop`.
 `Check::plan` returns no plan for such a check: `fix_plan` writes the check line of the finding, then refuses with `fix_not_yet_available`, with the check line in `lines` and the advice of the finding in `detail`.
 `retest` does not select such a finding, so a person who made the change runs `seawall check` to read it again.
 A step type joins the list in the same change that implements it.
@@ -1232,6 +1232,8 @@ The keys:
     So `none` is a plain value of `config_value`, such as `Storage=none` of `coredump`.
     A read can also have `finding_when_by_distribution`, a table from distribution to comparison.
     Its keys are exact releases, never patterns.
+    `unset_is_by_distribution` is such a table too, from distribution to `finding` or `clean`, and beats `unset_is` on the releases that it names.
+    It serves `logging-forward-to-syslog`, because the built-in default of journald differs between releases.
     A read of `config_value` for `faillock` or `pwquality` can have `module_line`, a service of `pam_stack` such as `"common-auth"`.
     An argument on the line of a PAM module beats the file of the module, so the check then reads the stack too and gives each line of `pam_faillock.so` or `pam_pwquality.so` its own value.
     That value is the last argument of the key on that line that the helper prints and the module takes, or without one the value of the file.
@@ -1263,6 +1265,7 @@ The keys:
     `sudo_default_set` takes `setting`, an entry of `sudo_settings`, and the check must read `sudo_defaults`.
     `account_lock_empty` and `account_nologin` take no key, and the check must read `accounts`.
     `service_disable` takes `unit`, an entry of `units_disable`, and the check must read the fact `unit`.
+    `service_enable` takes `unit` too, an entry of `units_enable`, and the check must read the fact `unit`.
     `file_restrict` takes `path`, an entry of `paths`, and `glob_restrict` takes `glob`, an entry of `globs`.
     That entry is the argument of a `file_meta` or `glob_meta` read of the check.
     `firewall_restrict_port` takes `allowed`, its allowed addresses in the helper's comma-separated form, and the other two step types of the base design take no key.
@@ -1377,7 +1380,7 @@ For each area: the number of checks, the facts, the reversible steps, the human-
 | `scans` | 5 | `scan` | None | A setuid file that no package owns or that differs from its package is a sign of compromise or a local install: a person investigates, and a change destroys evidence. World-writable files, folders without the sticky bit and files without an owner belong to the site's users |
 | `services` | 36 | `unit`, `package_version`, `active_units`, `listening_ports` | `service_disable` | Removing the package, which the benchmarks ask: a non-goal. `service_disable` stops and masks instead, and the advice names the package |
 | `time` | 7 | `time_sync`, `unit`, `config_value` | `service_enable`, `service_disable` of a second daemon | The time servers: they are the site's |
-| `logging` | 10 | `config_value`, `unit` | `config_set` of `journald` (`Storage`, `Compress`, `ForwardToSyslog`), `service_enable` of `rsyslog` | The remote log host: the site's |
+| `logging` | 10 | `config_value`, `unit` | `config_set` of `journald` (`Storage`, `Compress`, `ForwardToSyslog`), `service_enable` of `rsyslog` and `logrotate-timer`, `service_disable` of `journal-remote` | The remote log host: the site's |
 | `audit` | 36 | `audit_status`, `audit_ruleset`, `audit_ruleset_persisted`, `config_value`, `kernel_cmdline`, `unit` | `audit_rules_add`, `config_set` of `auditd` (`max_log_file`, `max_log_file_action`), `service_enable` | Installing `auditd`: a package change. Immutable rules: only a reboot reverses them. Rules for privileged commands: per target, from its setuid files. Actions that halt the system or mail an administrator: an availability decision and the site's mail. `audit=1` and `audit_backlog_limit` at boot: they need a reboot |
 | `cron` | 11 | `file_meta`, `unit` | `file_restrict`, `service_enable` of `cron` | `cron.allow` and `at.allow`: creating them stops the jobs of every user not listed |
 | `mounts` | 26 | `mount`, `mount_persisted` | `mount_option_add`, if A2 holds | A separate partition for `/tmp`, `/var`, `/var/tmp`, `/var/log`, `/var/log/audit` or `/home`: no reverse. Until A2 is checked, the option checks are human-only too |
@@ -1687,7 +1690,7 @@ Ubuntu 26.04 LTS adds three machines.
     `range/up.sh` adds a `virtio-serial` port `org.qemu.guest_agent.0`, and cloud-init installs `qemu-guest-agent` from the apt snapshot [Assumption A15].
     `crates/range-test/src/agent.rs` speaks the agent's JSON (`guest-exec`, `guest-exec-status`, `guest-file-open`, `guest-file-read`, `guest-file-write`, `guest-file-close`), after a `guest-sync` with a random id.
 *   **`range/plants.toml`.** One `[[plant]]` per check id, with optional `distributions` and `variant`, `planted` and `clean` (lists of actions) and `values` (per read, `planted_value` and `clean_value`, which `plant_tests.rs` evaluates), or `not_on_range` with its reason and `values` only.
-    The actions are a closed list: `write_file` (path, content, mode, owner, group), `append_line` (path, line), `chmod` (path, mode), `set_field` (path, name, field, value), `chown`, `remove`, `sysctl` (key, value), `systemctl` (verb `enable-now`, `try-reload-or-restart`, `mask-now` or `unmask`, unit), `useradd` (name, uid, shell, password `empty` or `locked`), `groupadd` (name), `install_package` (name, snapshot version), `remove_package` (name), which purges a package that the image has, `modprobe`, `second_disk` (mount point, file system, options), `boot_kernel` (version), `create_files` (folder, count), `move_aside` (path), `crash_unit` (name, seconds).
+    The actions are a closed list: `write_file` (path, content, mode, owner, group), `append_line` (path, line), `chmod` (path, mode), `set_field` (path, name, field, value), `chown`, `remove`, `sysctl` (key, value), `systemctl` (verb `enable-now`, `disable`, `disable-now`, `try-reload-or-restart`, `mask-now` or `unmask`, unit), `useradd` (name, uid, shell, password `empty` or `locked`), `groupadd` (name), `install_package` (name, snapshot version), `remove_package` (name), which purges a package that the image has, `modprobe`, `second_disk` (mount point, file system, options), `boot_kernel` (version), `create_files` (folder, count), `move_aside` (path), `crash_unit` (name, seconds).
     Its loader is `crates/checks/src/plants.rs`.
     The loader refuses by name the actions of its list `NOT_BUILT` and the password `locked`.
     It also refuses an unknown key at any level and a value that the fact cannot print.

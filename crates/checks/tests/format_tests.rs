@@ -716,6 +716,36 @@ fn area_finding_when_by_distribution() {
     assert!(matches!(error, FormatError::BadComparison(_)));
 }
 
+/// `unset_is_by_distribution` changes `unset_is` for one release that the check lists.
+#[test]
+fn area_unset_is_by_distribution() {
+    let key = |entry: &str| {
+        let keys = format!("unset_is = \"clean\", unset_is_by_distribution = {{ {entry} }}");
+        with(ACCOUNTS_AREA, "unset_is = \"clean\"", &keys)
+    };
+    assert!(Library::parse_area("accounts", &key("\"debian 13\" = \"finding\"")).is_ok());
+    for entry in [
+        "\"debian 11\" = \"finding\"",
+        "\"debian *\" = \"finding\"",
+        "\"debian 13\" = \"unknown\"",
+    ] {
+        let names = [
+            "default-account-unlocked",
+            "read[0].unset_is_by_distribution",
+        ];
+        let error = area_refused("accounts", &key(entry), &names);
+        assert!(matches!(error, FormatError::BadUnsetIs(_)), "{entry}");
+    }
+    // A fact that prints no unset value takes neither key.
+    let text = with(
+        SSH_AREA,
+        "finding_when = { equals = \"enabled\" }",
+        "finding_when = { equals = \"enabled\" }, unset_is_by_distribution = { \"debian 13\" = \"clean\" }",
+    );
+    let error = area_refused("ssh", &text, &["read[0].unset_is_by_distribution"]);
+    assert!(matches!(error, FormatError::BadUnsetIs(_)));
+}
+
 #[test]
 fn area_unset_is() {
     let names = ["accounts", "default-account-unlocked", "read[0].unset_is"];
@@ -1197,6 +1227,27 @@ fn area_fix_config_set_of_the_pam_modules() {
     }
 }
 
+/// The table entry of a legacy key of rsyslog leaves out the `$` of the key.
+#[test]
+fn area_fix_config_set_of_rsyslog() {
+    let fix = |setting: &str| format!("step = \"config_set\", setting = \"{setting}\"");
+    let entry = "rsyslog FileCreateMode-0640";
+    let area = |argument: &str, setting: &str| {
+        config_set_area(argument, &fix(setting)).replace("equals = \"0\"", "equals = \"0644\"")
+    };
+    let library = Library::parse_area("pam", &area("rsyslog $FileCreateMode", entry)).unwrap();
+    assert_eq!(library.check("c").unwrap().setting(), Some(entry));
+    for (argument, setting) in [
+        ("rsyslog $FileCreateMode", "rsyslog $FileCreateMode-0640"),
+        ("rsyslog $FileCreateMode", "journald Compress-yes"),
+        ("rsyslog action_omfwd", entry),
+    ] {
+        let text = area(argument, setting).replace("equals = \"0644\"", "equals = \"unset\"");
+        let error = area_refused("pam", &text, &["pam", "c", "fix.setting"]);
+        assert!(matches!(error, FormatError::BadParameter(_)), "{setting}");
+    }
+}
+
 /// An area file can name `firewall_default_drop`, which the helper does not perform yet.
 #[test]
 fn area_fix_firewall_default_drop() {
@@ -1285,6 +1336,35 @@ fn area_fix_with_a_unit() {
     );
     let error = area_refused("ssh", &text, &["ssh", "ssh-max-sessions", "fix.unit"]);
     assert!(matches!(error, FormatError::BadParameter(_)));
+}
+
+/// `service_enable` takes an entry of its own table.
+#[test]
+fn area_fix_service_enable() {
+    let area = |unit: &str| {
+        with(
+            SERVICE_DISABLE_AREA,
+            "step = \"service_disable\", unit = \"avahi\"",
+            &format!("step = \"service_enable\"{unit}"),
+        )
+    };
+    let library = Library::parse_area("services", &area(", unit = \"rsyslog\"")).unwrap();
+    let check = library.check("service-avahi-off").unwrap();
+    assert_eq!(check.unit(), Some("rsyslog"));
+    assert!(!check.step_is_performed());
+    for (keys, key) in [
+        ("", "fix.unit"),
+        // An entry of the table of service_disable, and a unit name.
+        (", unit = \"avahi\"", "fix.unit"),
+        (", unit = \"rsyslog.service\"", "fix.unit"),
+        (
+            ", unit = \"rsyslog\", allowed = \"10.0.0.0/8\"",
+            "fix.allowed",
+        ),
+    ] {
+        let error = area_refused("services", &area(keys), &["service-avahi-off", key]);
+        assert!(matches!(error, FormatError::BadParameter(_)), "{keys}");
+    }
 }
 
 /// An area file of accounts with one reversible check, whose fix the helper does not perform yet.

@@ -337,6 +337,12 @@ When a cleanup runs over its limit, `run/` stays, and the output names the `down
 The suite calls it in the container `tool`.
 Without an answer within 95 seconds, it exits 1.
 
+## Run on a new range
+
+A plant turns rsyslog off at boot and leaves it running, and `firewall-persist` reboots the planted machines.
+After it, rsyslog is stopped, so `logging-forward-to-syslog` is `clean` on each planted machine.
+`full-check` and `detect` then fail on the same range, so run them on a new one.
+
 ## A new check
 
 [CONTRIBUTING.md](../../CONTRIBUTING.md), "Add a check", gives every step.

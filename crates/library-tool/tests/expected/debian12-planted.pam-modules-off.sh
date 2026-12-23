@@ -1,6 +1,8 @@
 #!/bin/sh
 # The plants of the range machine debian12-planted: role planted, distribution debian 12, variant pam-modules-off.
 # seawall-library plants wrote this file from range/plants.toml.
+# Every value is literal, also one with a dollar sign.
+# shellcheck disable=SC2016
 set -eu
 umask 022
 
@@ -734,6 +736,82 @@ systemctl unmask -- 'ctrl-alt-del.target'
 # service-kdump-off
 DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'kdump-tools=1:1.8.1'
 apt-mark hold 'kdump-tools'
+
+# logging-rsyslog-active
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'rsyslog=8.2302.0-1+deb12u2'
+apt-mark hold 'rsyslog'
+systemctl daemon-reload
+systemctl disable -- 'rsyslog.service'
+
+# logging-journal-remote-off
+mkdir -p '/etc/systemd/system'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/systemd/system/systemd-journal-remote.service'
+printf '%s' '[Unit]
+Description=Seawall range: a stand-in for the journal service of remote entries
+
+[Service]
+DynamicUser=yes
+ExecStart=/usr/bin/sleep infinity
+' >'/etc/systemd/system/systemd-journal-remote.service'
+mkdir -p '/etc/systemd/system'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/systemd/system/systemd-journal-remote.socket'
+printf '%s' '[Unit]
+Description=Seawall range: a stand-in for the journal socket of remote entries
+
+[Socket]
+ListenStream=127.0.0.1:19532
+
+[Install]
+WantedBy=sockets.target
+' >'/etc/systemd/system/systemd-journal-remote.socket'
+systemctl daemon-reload
+systemctl enable --now -- 'systemd-journal-remote.socket'
+
+# logging-rsyslog-no-listen
+mkdir -p '/etc/rsyslog.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/rsyslog.d/zz-seawall-range-imtcp.conf'
+printf '%s' 'module(load="imtcp")
+input(type="imtcp" address="127.0.0.1" port="10514")
+' >'/etc/rsyslog.d/zz-seawall-range-imtcp.conf'
+
+# logging-forward-to-syslog
+mkdir -p '/etc/systemd/journald.conf.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/systemd/journald.conf.d/zz-seawall-range-forwardtosyslog.conf'
+printf '%s' '[Journal]
+ForwardToSyslog=no
+' >'/etc/systemd/journald.conf.d/zz-seawall-range-forwardtosyslog.conf'
+
+# logging-journald-persistent
+mkdir -p '/etc/systemd/journald.conf.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/systemd/journald.conf.d/zz-seawall-range-storage.conf'
+printf '%s' '[Journal]
+Storage=volatile
+' >'/etc/systemd/journald.conf.d/zz-seawall-range-storage.conf'
+
+# logging-remote-host
+mkdir -p '/etc/systemd/journal-upload.conf.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/systemd/journal-upload.conf.d/zz-seawall-range-url.conf'
+printf '%s' '# Seawall range: no remote log host.
+' >'/etc/systemd/journal-upload.conf.d/zz-seawall-range-url.conf'
+
+# logging-rsyslog-file-mode
+mkdir -p '/etc/rsyslog.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/rsyslog.d/zz-seawall-range-filecreatemode.conf'
+printf '%s' '$FileCreateMode 0644
+' >'/etc/rsyslog.d/zz-seawall-range-filecreatemode.conf'
+
+# logging-journald-compress
+mkdir -p '/etc/systemd/journald.conf.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/systemd/journald.conf.d/zz-seawall-range-compress.conf'
+printf '%s' '[Journal]
+Compress=no
+' >'/etc/systemd/journald.conf.d/zz-seawall-range-compress.conf'
+
+# logging-logrotate-present
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'logrotate=3.21.0-1'
+apt-mark hold 'logrotate'
+systemctl daemon-reload
+systemctl disable --now -- 'logrotate.timer'
 
 # accounts-empty-password
 useradd --create-home --uid '2002' --shell '/bin/bash' 'guest2'

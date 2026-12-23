@@ -55,7 +55,7 @@ Each check lists the values of `os_release` that it runs on, such as `debian 12`
 `boot-os-supported` lists the patterns `debian *` and `ubuntu *`, which match every release.
 On a target of another distribution, `Check::evaluate` gives `skipped`, and the gateway writes no line for the check.
 When the distribution is not known, every check is `check_failed` with the reason `no_distribution`.
-A read can give another comparison for one distribution in `finding_when_by_distribution`.
+A read can give another comparison for one distribution in `finding_when_by_distribution`, and another meaning of an unset value in `unset_is_by_distribution`.
 `package-below-fixed` uses it for the fixed versions of Debian 13, Ubuntu 22.04 and Ubuntu 24.04.
 
 The gateway uses this crate in `crates/gateway/src/check_flow.rs`: it loads `Library::built_in` once at start, and evaluates each check with `Check::evaluate`.

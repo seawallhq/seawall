@@ -107,6 +107,10 @@ impl Role {
 pub enum Verb {
     /// `enable-now`: `systemctl enable --now`.
     EnableNow,
+    /// `disable`: `systemctl disable`, which leaves a running unit running.
+    Disable,
+    /// `disable-now`: `systemctl disable --now`, which stops the unit too.
+    DisableNow,
     /// `try-reload-or-restart`: `systemctl try-reload-or-restart`.
     TryReloadOrRestart,
     /// `mask-now`: `systemctl mask --now`.
@@ -120,6 +124,8 @@ impl Verb {
     pub fn name(self) -> &'static str {
         match self {
             Verb::EnableNow => "enable-now",
+            Verb::Disable => "disable",
+            Verb::DisableNow => "disable-now",
             Verb::TryReloadOrRestart => "try-reload-or-restart",
             Verb::MaskNow => "mask-now",
             Verb::Unmask => "unmask",
@@ -814,13 +820,15 @@ fn parse_action(at: &At<'_>, key: &str, mut table: toml::Table) -> Result<Action
             let f: RawSystemctl = fields(at, key, table)?;
             let verb = match f.verb.as_str() {
                 "enable-now" => Verb::EnableNow,
+                "disable" => Verb::Disable,
+                "disable-now" => Verb::DisableNow,
                 "try-reload-or-restart" => Verb::TryReloadOrRestart,
                 "mask-now" => Verb::MaskNow,
                 "unmask" => Verb::Unmask,
                 _ => {
                     return refused(
                         "verb",
-                        "is not enable-now, try-reload-or-restart, mask-now or unmask",
+                        "is not enable-now, disable, disable-now, try-reload-or-restart, mask-now or unmask",
                     );
                 }
             };

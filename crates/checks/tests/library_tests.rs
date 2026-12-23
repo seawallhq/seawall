@@ -253,6 +253,39 @@ fn files_owner(id: &str, distribution: &str) -> &'static str {
     }
 }
 
+/// The checks of `logging`: the id, the exposure, whether `baseline` has the check, its fix and its
+/// reads, each the fact and its argument.
+type LoggingRow = (
+    &'static str,
+    &'static str,
+    bool,
+    LoggingFix,
+    &'static [&'static str],
+);
+
+/// The fix of a check of `logging`: the setting of `config_set`, the unit entry of `service_disable`
+/// or `service_enable`, or advice only.
+#[derive(Clone, Copy)]
+enum LoggingFix {
+    Setting(&'static str),
+    Unit(&'static str),
+    Advice,
+}
+
+#[rustfmt::skip]
+const LOGGING_CHECKS: [LoggingRow; 10] = [
+    ("logging-forward-to-syslog", "detection", true, LoggingFix::Setting("journald ForwardToSyslog-yes"), &["config_value journald ForwardToSyslog", "unit rsyslog.service"]),
+    ("logging-journal-remote-off", "initial-access", true, LoggingFix::Unit("journal-remote"), &["unit systemd-journal-remote.socket"]),
+    ("logging-journald-active", "detection", true, LoggingFix::Advice, &["unit systemd-journald.service"]),
+    ("logging-journald-compress", "hardening", true, LoggingFix::Setting("journald Compress-yes"), &["config_value journald Compress"]),
+    ("logging-journald-persistent", "detection", true, LoggingFix::Setting("journald Storage-persistent"), &["config_value journald Storage"]),
+    ("logging-logrotate-present", "hardening", true, LoggingFix::Unit("logrotate-timer"), &["unit logrotate.timer"]),
+    ("logging-remote-host", "detection", false, LoggingFix::Advice, &["config_value rsyslog action_omfwd", "config_value journal_upload URL"]),
+    ("logging-rsyslog-active", "detection", true, LoggingFix::Unit("rsyslog"), &["unit rsyslog.service"]),
+    ("logging-rsyslog-file-mode", "detection", true, LoggingFix::Setting("rsyslog FileCreateMode-0640"), &["config_value rsyslog $FileCreateMode"]),
+    ("logging-rsyslog-no-listen", "initial-access", true, LoggingFix::Advice, &["config_value rsyslog input_imtcp", "config_value rsyslog input_imudp"]),
+];
+
 /// The checks of `pam`: the id, the exposure, whether `baseline` has the check, and the setting of its
 /// `config_set` step (`None` for a check that gives advice only).
 #[rustfmt::skip]
@@ -283,7 +316,8 @@ const PAM_CHECKS: [(&str, &str, bool, Option<&str>); 21] = [
 #[test]
 fn the_checks_of_each_profile() {
     let library = built_in();
-    // The checks that are not in `SSHD_CHECKS`, `SERVICE_CHECKS`, `ACCOUNT_CHECKS` or `PAM_CHECKS`.
+    // The checks that are not in `SSHD_CHECKS`, `SERVICE_CHECKS`, `ACCOUNT_CHECKS`, `PAM_CHECKS` or
+    // `LOGGING_CHECKS`.
     const BOTH: &[&str] = &["baseline", "strict"];
     const STRICT: &[&str] = &["strict"];
     let (reversible, human_only) = (Class::Reversible, Class::HumanOnly);
@@ -539,19 +573,21 @@ fn the_checks_of_each_profile() {
     expected.extend(SERVICE_CHECKS.iter().map(|row| row.0));
     expected.extend(ACCOUNT_CHECKS.iter().map(|row| row.0));
     expected.extend(PAM_CHECKS.iter().map(|row| row.0));
+    expected.extend(LOGGING_CHECKS.iter().map(|row| row.0));
     expected.sort_unstable();
     assert_eq!(ids("strict"), expected);
-    assert_eq!(expected.len(), 168);
+    assert_eq!(expected.len(), 178);
     let strict_only = |id: &str| {
         rows.iter().any(|r| r.0 == id && r.3 == STRICT)
             || SSHD_CHECKS.iter().any(|row| row.0 == id && !row.2)
             || SERVICE_CHECKS.iter().any(|row| row.0 == id && !row.2)
             || ACCOUNT_CHECKS.iter().any(|row| row.0 == id && !row.2)
             || PAM_CHECKS.iter().any(|row| row.0 == id && !row.2)
+            || LOGGING_CHECKS.iter().any(|row| row.0 == id && !row.2)
     };
     expected.retain(|id| !strict_only(id));
     assert_eq!(ids("baseline"), expected);
-    assert_eq!(expected.len(), 125);
+    assert_eq!(expected.len(), 134);
     for (id, area, class, profiles, exposure, retest) in rows {
         let check = get(&library, id);
         assert_eq!(check.area(), area, "{id}");
@@ -1194,6 +1230,178 @@ fn the_account_checks_match_their_table() {
             Err(refusal),
             "{id}"
         );
+    }
+}
+
+#[test]
+fn the_logging_checks_match_their_table() {
+    let library = built_in();
+    for (id, exposure, baseline, fix, reads) in LOGGING_CHECKS {
+        let check = get(&library, id);
+        assert_eq!(check.area(), "logging", "{id}");
+        assert_eq!(check.exposure(), exposure, "{id}");
+        let profiles: &[&str] = if baseline {
+            &["baseline", "strict"]
+        } else {
+            &["strict"]
+        };
+        assert_eq!(check.profiles(), profiles, "{id}");
+        assert_eq!(check.distributions(), RELEASES, "{id}");
+        assert!(check.requires().is_empty(), "{id}");
+        assert_eq!(check.retest(), "findings", "{id}");
+        let needed: Vec<String> = check
+            .needed_reads()
+            .iter()
+            .map(|k| format!("{} {}", k.fact.name(), k.words.join(" ")))
+            .collect();
+        assert_eq!(needed, reads, "{id}");
+        // The helper performs no step of the area, so a finding gives the advice and no plan.
+        let (class, setting, unit, refusal) = match fix {
+            LoggingFix::Setting(s) => (Class::Reversible, Some(s), None, NoPlan::NotYetAvailable),
+            LoggingFix::Unit(u) => (Class::Reversible, None, Some(u), NoPlan::NotYetAvailable),
+            LoggingFix::Advice => (Class::HumanOnly, None, None, NoPlan::HumanOnly),
+        };
+        assert_eq!(check.class(), class, "{id}");
+        assert_eq!(check.setting(), setting, "{id}");
+        assert_eq!(check.unit(), unit, "{id}");
+        assert_eq!(check.no_plan(), Some(refusal), "{id}");
+        let words = check.needed_reads()[0].words.join(" ");
+        assert_eq!(
+            check.plan(&item(&words, &["x"]), &PlanInputs::default()),
+            Err(refusal),
+            "{id}"
+        );
+    }
+}
+
+/// The state of a `logging` check on a distribution with these values of its reads, in read order.
+fn logging_state(id: &str, distribution: &str, values: &[&str]) -> State {
+    let check = get(&built_in(), id);
+    let reads = check.needed_reads();
+    assert_eq!(reads.len(), values.len(), "{id}");
+    let values: Vec<(ReadKey, &str)> = reads.into_iter().zip(values.iter().copied()).collect();
+    let (state, reason, _) = state_of(&check, distribution, &values);
+    assert_eq!(reason, None, "{id} {values:?}");
+    state
+}
+
+#[test]
+fn the_edge_values_of_the_logging_checks() {
+    // The check, the values that are clean and the values that are a finding.
+    type Case = (
+        &'static str,
+        &'static [&'static [&'static str]],
+        &'static [&'static [&'static str]],
+    );
+    let cases: [Case; 10] = [
+        (
+            "logging-journal-remote-off",
+            &[&["not-found"], &["disabled inactive"], &["masked inactive"]],
+            &[
+                &["enabled active"],
+                &["disabled active"],
+                &["enabled inactive"],
+            ],
+        ),
+        (
+            "logging-rsyslog-no-listen",
+            &[&["unset", "unset"]],
+            &[
+                &["present", "unset"],
+                &["unset", "present"],
+                &["present", "present"],
+            ],
+        ),
+        // Without a running rsyslog, nothing is missing.
+        (
+            "logging-forward-to-syslog",
+            &[
+                &["yes", "enabled active"],
+                &["no", "enabled inactive"],
+                &["no", "not-found"],
+                &["unset", "not-found"],
+                &["unset", "disabled inactive"],
+            ],
+            &[&["no", "enabled active"], &["no", "disabled active"]],
+        ),
+        (
+            "logging-journald-active",
+            &[&["static active"]],
+            &[&["static inactive"], &["static failed"], &["not-found"]],
+        ),
+        (
+            "logging-journald-persistent",
+            &[&["persistent"], &["auto"], &["unset"]],
+            &[&["volatile"], &["none"]],
+        ),
+        (
+            "logging-remote-host",
+            &[
+                &["present", "unset"],
+                &["unset", "https://log.example"],
+                &["present", "https://log.example"],
+            ],
+            &[&["unset", "unset"]],
+        ),
+        (
+            "logging-rsyslog-active",
+            &[&["not-found"], &["enabled active"], &["static active"]],
+            &[
+                &["disabled active"],
+                &["disabled inactive"],
+                &["enabled inactive"],
+                &["enabled failed"],
+                &["masked inactive"],
+                &["masked active"],
+            ],
+        ),
+        (
+            "logging-rsyslog-file-mode",
+            &[&["0640"], &["0600"], &["unset"]],
+            &[&["0644"], &["0660"], &["0641"]],
+        ),
+        (
+            "logging-journald-compress",
+            &[&["yes"], &["512"], &["unset"]],
+            &[&["no"]],
+        ),
+        (
+            "logging-logrotate-present",
+            &[&["enabled active"], &["disabled active"]],
+            &[
+                &["enabled inactive"],
+                &["disabled inactive"],
+                &["not-found"],
+            ],
+        ),
+    ];
+    for (id, clean, finding) in cases {
+        for distribution in RELEASES {
+            for values in clean {
+                let state = logging_state(id, distribution, values);
+                assert_eq!(state, State::Clean, "{id} {distribution} {values:?}");
+            }
+            for values in finding {
+                let state = logging_state(id, distribution, values);
+                assert_eq!(state, State::Finding, "{id} {distribution} {values:?}");
+            }
+        }
+    }
+}
+
+/// Without the key, journald uses the default that it was built with: no on Debian 13 and Ubuntu
+/// 24.04, and yes on Debian 12 and Ubuntu 22.04.
+#[test]
+fn an_unset_forward_to_syslog_is_a_finding_where_journald_does_not_forward() {
+    for (distribution, expected) in [
+        ("debian 13", State::Finding),
+        ("ubuntu 24.04", State::Finding),
+        ("debian 12", State::Clean),
+        ("ubuntu 22.04", State::Clean),
+    ] {
+        let values = ["unset", "enabled active"];
+        let state = logging_state("logging-forward-to-syslog", distribution, &values);
+        assert_eq!(state, expected, "{distribution}");
     }
 }
 
@@ -4855,6 +5063,28 @@ fn an_item_of_sudo_rules_has_the_whole_line_as_its_key() {
         evaluation.items,
         [item("!authenticate", &["!authenticate", "-", "user"])]
     );
+}
+
+/// An unset value that is a finding on one release only: the state follows the release, and
+/// `fix_plan` takes the item of the finding.
+#[test]
+fn an_unset_value_can_be_a_finding_on_one_release_only() {
+    let check = |by_distribution: &str| {
+        let read = format!(
+            "{{ fact = \"sudo_rules\", finding_when = {{ any_line = {{ 4 = {{ word_present = \"NOPASSWD\" }} }} }}, unset_is = \"clean\"{by_distribution} }}"
+        );
+        let library = Library::parse_area("ssh", &ssh_check("a-check", "", &[&read])).unwrap();
+        library.check("a-check").unwrap().clone()
+    };
+    let with = check(", unset_is_by_distribution = { \"ubuntu 24.04\" = \"finding\" }");
+    let state =
+        |distribution| state_of(&with, distribution, &[(key(Fact::SudoRules, &[]), "none")]);
+    assert_eq!(state("debian 13"), (State::Clean, None, vec![]));
+    let item = vec!["sudo_rules".to_string()];
+    assert_eq!(state("ubuntu 24.04"), (State::Finding, None, item));
+    // The item of an unset value has no argument.
+    assert!(with.can_have_item(None));
+    assert!(!check("").can_have_item(None));
 }
 
 /// An area file of `ssh` for the evaluation tests, with the reads and keys given.

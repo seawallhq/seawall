@@ -1314,7 +1314,7 @@ WantedBy=multi-user.target
 ''' },
   { action = "systemctl", verb = "enable-now", unit = "seawall-range-8081.service" },
 ]
-values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.service no\ntcp 53 local systemd-resolved.service no\ntcp 5355 non-local systemd-resolved.service no\ntcp 8080 non-local seawall-range-www.service no\ntcp 8081 non-local seawall-range-8081.service no\ntcp 9999 non-local seawall-range-9999.service no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service no\nudp 5355 non-local systemd-resolved.service no", clean_value = "tcp 22 non-local ssh.service yes\ntcp 53 local systemd-resolved.service no\ntcp 5355 non-local systemd-resolved.service yes\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service yes\nudp 5355 non-local systemd-resolved.service yes" }]
+values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.service no\ntcp 53 local systemd-resolved.service no\ntcp 5355 non-local systemd-resolved.service no\ntcp 8080 non-local seawall-range-www.service no\ntcp 8081 non-local seawall-range-8081.service no\ntcp 9999 non-local seawall-range-9999.service no\ntcp 19532 local init.scope no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service no\nudp 5355 non-local systemd-resolved.service no", clean_value = "tcp 22 non-local ssh.service yes\ntcp 53 local systemd-resolved.service no\ntcp 5355 non-local systemd-resolved.service yes\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service yes\nudp 5355 non-local systemd-resolved.service yes" }]
 
 [[plant]]
 check = "firewall-open-ports-ruled"
@@ -1334,7 +1334,7 @@ WantedBy=multi-user.target
 ''' },
   { action = "systemctl", verb = "enable-now", unit = "seawall-range-8081.service" },
 ]
-values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.service no\ntcp 53 local systemd-resolved.service no\ntcp 8080 non-local seawall-range-www.service no\ntcp 8081 non-local seawall-range-8081.service no\ntcp 9999 non-local seawall-range-9999.service no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service no", clean_value = "tcp 22 non-local ssh.service yes\ntcp 53 local systemd-resolved.service no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service yes" }]
+values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.service no\ntcp 53 local systemd-resolved.service no\ntcp 8080 non-local seawall-range-www.service no\ntcp 8081 non-local seawall-range-8081.service no\ntcp 9999 non-local seawall-range-9999.service no\ntcp 19532 local init.scope no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service no", clean_value = "tcp 22 non-local ssh.service yes\ntcp 53 local systemd-resolved.service no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service yes" }]
 
 [[plant]]
 check = "firewall-unexpected-listener"
@@ -1354,7 +1354,7 @@ WantedBy=multi-user.target
 ''' },
   { action = "systemctl", verb = "enable-now", unit = "seawall-range-9999.service" },
 ]
-values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.service no\ntcp 53 local systemd-resolved.service no\ntcp 5355 non-local systemd-resolved.service no\ntcp 8080 non-local seawall-range-www.service no\ntcp 8081 non-local seawall-range-8081.service no\ntcp 9999 non-local seawall-range-9999.service no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service no\nudp 5355 non-local systemd-resolved.service no", clean_value = "tcp 22 non-local ssh.service yes\ntcp 53 local systemd-resolved.service no\ntcp 5355 non-local systemd-resolved.service yes\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service yes\nudp 5355 non-local systemd-resolved.service yes" }]
+values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.service no\ntcp 53 local systemd-resolved.service no\ntcp 5355 non-local systemd-resolved.service no\ntcp 8080 non-local seawall-range-www.service no\ntcp 8081 non-local seawall-range-8081.service no\ntcp 9999 non-local seawall-range-9999.service no\ntcp 19532 local init.scope no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service no\nudp 5355 non-local systemd-resolved.service no", clean_value = "tcp 22 non-local ssh.service yes\ntcp 53 local systemd-resolved.service no\ntcp 5355 non-local systemd-resolved.service yes\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service yes\nudp 5355 non-local systemd-resolved.service yes" }]
 
 [[plant]]
 check = "firewall-unexpected-listener"
@@ -1374,7 +1374,7 @@ WantedBy=multi-user.target
 ''' },
   { action = "systemctl", verb = "enable-now", unit = "seawall-range-9999.service" },
 ]
-values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.service no\ntcp 53 local systemd-resolved.service no\ntcp 8080 non-local seawall-range-www.service no\ntcp 8081 non-local seawall-range-8081.service no\ntcp 9999 non-local seawall-range-9999.service no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service no", clean_value = "tcp 22 non-local ssh.service yes\ntcp 53 local systemd-resolved.service no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service yes" }]
+values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.service no\ntcp 53 local systemd-resolved.service no\ntcp 8080 non-local seawall-range-www.service no\ntcp 8081 non-local seawall-range-8081.service no\ntcp 9999 non-local seawall-range-9999.service no\ntcp 19532 local init.scope no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service no", clean_value = "tcp 22 non-local ssh.service yes\ntcp 53 local systemd-resolved.service no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service yes" }]
 
 # The file of a table that nothing loads until a reboot, when seawall-firewall.service loads it. The
 # range test reboots a planted machine only in firewall-persist, which sets the file aside.
@@ -2656,6 +2656,249 @@ check = "service-kdump-off"
 distributions = ["ubuntu 22.04"]
 planted = [{ action = "install_package", name = "kdump-tools", version = "1:1.6.10ubuntu2.2" }]
 values = [{ fact = "unit", argument = "kdump-tools.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+# The checks of the logging area. No plant restarts journald or rsyslog: the facts read the files,
+# and a loaded input would open a port. A drop-in of journald starts with zz-, so that it sorts
+# after the syslog.conf that Debian 13 and Ubuntu 24.04 ship. The Debian images have no rsyslog, so
+# their planted machines install it first, before any drop-in exists. The plant leaves rsyslog
+# running, because logging-forward-to-syslog finds only a server where it runs. A reboot stops it for
+# good, so after firewall-persist of the range test the machine no longer has the plant of that check.
+# On Debian, rsyslog writes /var/log/auth.log and /var/log/syslog, and the plants of files-auth-log
+# and files-syslog below write both files again with their own mode.
+
+[[plant]]
+check = "logging-rsyslog-active"
+distributions = ["debian 13"]
+planted = [
+  { action = "install_package", name = "rsyslog", version = "8.2504.0-1+deb13u2" },
+  { action = "systemctl", verb = "disable", unit = "rsyslog.service" },
+]
+values = [
+  { fact = "unit", argument = "rsyslog.service", planted_value = "disabled active", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "logging-rsyslog-active"
+distributions = ["debian 12"]
+planted = [
+  { action = "install_package", name = "rsyslog", version = "8.2302.0-1+deb12u2" },
+  { action = "systemctl", verb = "disable", unit = "rsyslog.service" },
+]
+values = [
+  { fact = "unit", argument = "rsyslog.service", planted_value = "disabled active", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "logging-rsyslog-active"
+distributions = ["ubuntu 24.04", "ubuntu 22.04"]
+planted = [
+  { action = "systemctl", verb = "disable", unit = "rsyslog.service" },
+]
+values = [
+  { fact = "unit", argument = "rsyslog.service", planted_value = "disabled active", clean_value = "enabled active" },
+]
+
+[[plant]]
+check = "logging-journal-remote-off"
+# Stand-in units with the names of the package systemd-journal-remote. The package needs one exact
+# version of systemd, and its socket listens on every address. Nothing connects to the socket, so
+# the service never starts.
+planted = [
+  { action = "write_file", path = "/etc/systemd/system/systemd-journal-remote.service", mode = "0644", owner = "root", group = "root", content = '''
+[Unit]
+Description=Seawall range: a stand-in for the journal service of remote entries
+
+[Service]
+DynamicUser=yes
+ExecStart=/usr/bin/sleep infinity
+''' },
+  { action = "write_file", path = "/etc/systemd/system/systemd-journal-remote.socket", mode = "0644", owner = "root", group = "root", content = '''
+[Unit]
+Description=Seawall range: a stand-in for the journal socket of remote entries
+
+[Socket]
+ListenStream=127.0.0.1:19532
+
+[Install]
+WantedBy=sockets.target
+''' },
+  { action = "systemctl", verb = "enable-now", unit = "systemd-journal-remote.socket" },
+]
+values = [
+  { fact = "unit", argument = "systemd-journal-remote.socket", planted_value = "enabled active", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "logging-rsyslog-no-listen"
+# The input names a loopback address, in case something restarts rsyslog.
+planted = [
+  { action = "write_file", path = "/etc/rsyslog.d/zz-seawall-range-imtcp.conf", content = "module(load=\"imtcp\")\ninput(type=\"imtcp\" address=\"127.0.0.1\" port=\"10514\")\n", mode = "0644", owner = "root", group = "root" },
+]
+values = [
+  { fact = "config_value", argument = "rsyslog input_imtcp", planted_value = "present", clean_value = "unset" },
+  { fact = "config_value", argument = "rsyslog input_imudp", planted_value = "unset", clean_value = "unset" },
+]
+
+[[plant]]
+check = "logging-forward-to-syslog"
+distributions = ["debian 13"]
+planted = [
+  { action = "write_file", path = "/etc/systemd/journald.conf.d/zz-seawall-range-forwardtosyslog.conf", content = "[Journal]\nForwardToSyslog=no\n", mode = "0644", owner = "root", group = "root" },
+]
+values = [
+  { fact = "config_value", argument = "journald ForwardToSyslog", planted_value = "no", clean_value = "yes" },
+  { fact = "unit", argument = "rsyslog.service", planted_value = "disabled active", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "logging-forward-to-syslog"
+distributions = ["debian 12"]
+planted = [
+  { action = "write_file", path = "/etc/systemd/journald.conf.d/zz-seawall-range-forwardtosyslog.conf", content = "[Journal]\nForwardToSyslog=no\n", mode = "0644", owner = "root", group = "root" },
+]
+values = [
+  { fact = "config_value", argument = "journald ForwardToSyslog", planted_value = "no", clean_value = "unset" },
+  { fact = "unit", argument = "rsyslog.service", planted_value = "disabled active", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "logging-forward-to-syslog"
+distributions = ["ubuntu 24.04"]
+planted = [
+  { action = "write_file", path = "/etc/systemd/journald.conf.d/zz-seawall-range-forwardtosyslog.conf", content = "[Journal]\nForwardToSyslog=no\n", mode = "0644", owner = "root", group = "root" },
+]
+values = [
+  { fact = "config_value", argument = "journald ForwardToSyslog", planted_value = "no", clean_value = "yes" },
+  { fact = "unit", argument = "rsyslog.service", planted_value = "disabled active", clean_value = "enabled active" },
+]
+
+[[plant]]
+check = "logging-forward-to-syslog"
+distributions = ["ubuntu 22.04"]
+planted = [
+  { action = "write_file", path = "/etc/systemd/journald.conf.d/zz-seawall-range-forwardtosyslog.conf", content = "[Journal]\nForwardToSyslog=no\n", mode = "0644", owner = "root", group = "root" },
+]
+values = [
+  { fact = "config_value", argument = "journald ForwardToSyslog", planted_value = "no", clean_value = "unset" },
+  { fact = "unit", argument = "rsyslog.service", planted_value = "disabled active", clean_value = "enabled active" },
+]
+
+[[plant]]
+check = "logging-journald-active"
+not_on_range = "A stopped journal hides the logs of the range itself."
+values = [
+  { fact = "unit", argument = "systemd-journald.service", planted_value = "static inactive", clean_value = "static active" },
+]
+
+[[plant]]
+check = "logging-journald-persistent"
+planted = [
+  { action = "write_file", path = "/etc/systemd/journald.conf.d/zz-seawall-range-storage.conf", content = "[Journal]\nStorage=volatile\n", mode = "0644", owner = "root", group = "root" },
+]
+values = [
+  { fact = "config_value", argument = "journald Storage", planted_value = "volatile", clean_value = "unset" },
+]
+
+[[plant]]
+check = "logging-remote-host"
+# No remote host is set by default, so the planted file holds only a comment. The clean address is
+# one for documentation (192.0.2.0/24): nothing loads the file, so nothing sends to it.
+distributions = ["debian 13", "debian 12"]
+planted = [
+  { action = "write_file", path = "/etc/systemd/journal-upload.conf.d/zz-seawall-range-url.conf", content = "# Seawall range: no remote log host.\n", mode = "0644", owner = "root", group = "root" },
+]
+clean = [
+  { action = "write_file", path = "/etc/systemd/journal-upload.conf.d/zz-seawall-range-url.conf", content = "[Upload]\nURL=http://192.0.2.10:19532\n", mode = "0644", owner = "root", group = "root" },
+]
+values = [
+  { fact = "config_value", argument = "rsyslog action_omfwd", planted_value = "unset", clean_value = "unset" },
+  { fact = "config_value", argument = "journal_upload URL", planted_value = "unset", clean_value = "http://192.0.2.10:19532" },
+]
+
+[[plant]]
+check = "logging-remote-host"
+distributions = ["ubuntu 24.04", "ubuntu 22.04"]
+planted = [
+  { action = "write_file", path = "/etc/rsyslog.d/zz-seawall-range-omfwd.conf", content = "# Seawall range: no remote log host.\n", mode = "0644", owner = "root", group = "root" },
+]
+clean = [
+  { action = "write_file", path = "/etc/rsyslog.d/zz-seawall-range-omfwd.conf", content = "action(type=\"omfwd\" target=\"192.0.2.10\" port=\"514\" protocol=\"tcp\")\n", mode = "0644", owner = "root", group = "root" },
+]
+values = [
+  { fact = "config_value", argument = "rsyslog action_omfwd", planted_value = "unset", clean_value = "present" },
+  { fact = "config_value", argument = "journal_upload URL", planted_value = "unset", clean_value = "unset" },
+]
+
+[[plant]]
+check = "logging-rsyslog-file-mode"
+# The fact prints every mode that the files set, joined, so 0640 of the main file does not hide 0644.
+distributions = ["debian 13", "debian 12"]
+planted = [
+  { action = "write_file", path = "/etc/rsyslog.d/zz-seawall-range-filecreatemode.conf", content = "$FileCreateMode 0644\n", mode = "0644", owner = "root", group = "root" },
+]
+values = [
+  { fact = "config_value", argument = "rsyslog $FileCreateMode", planted_value = "0644", clean_value = "unset" },
+]
+
+[[plant]]
+check = "logging-rsyslog-file-mode"
+distributions = ["ubuntu 24.04", "ubuntu 22.04"]
+planted = [
+  { action = "write_file", path = "/etc/rsyslog.d/zz-seawall-range-filecreatemode.conf", content = "$FileCreateMode 0644\n", mode = "0644", owner = "root", group = "root" },
+]
+values = [
+  { fact = "config_value", argument = "rsyslog $FileCreateMode", planted_value = "0644", clean_value = "0640" },
+]
+
+[[plant]]
+check = "logging-journald-compress"
+planted = [
+  { action = "write_file", path = "/etc/systemd/journald.conf.d/zz-seawall-range-compress.conf", content = "[Journal]\nCompress=no\n", mode = "0644", owner = "root", group = "root" },
+]
+values = [
+  { fact = "config_value", argument = "journald Compress", planted_value = "no", clean_value = "unset" },
+]
+
+[[plant]]
+check = "logging-logrotate-present"
+# The Debian images have no logrotate.
+distributions = ["debian 13"]
+planted = [
+  { action = "install_package", name = "logrotate", version = "3.22.0-1" },
+  { action = "systemctl", verb = "disable-now", unit = "logrotate.timer" },
+]
+clean = [
+  { action = "install_package", name = "logrotate", version = "3.22.0-1" },
+  { action = "systemctl", verb = "enable-now", unit = "logrotate.timer" },
+]
+values = [
+  { fact = "unit", argument = "logrotate.timer", planted_value = "disabled inactive", clean_value = "enabled active" },
+]
+
+[[plant]]
+check = "logging-logrotate-present"
+distributions = ["debian 12"]
+planted = [
+  { action = "install_package", name = "logrotate", version = "3.21.0-1" },
+  { action = "systemctl", verb = "disable-now", unit = "logrotate.timer" },
+]
+clean = [
+  { action = "install_package", name = "logrotate", version = "3.21.0-1" },
+  { action = "systemctl", verb = "enable-now", unit = "logrotate.timer" },
+]
+values = [
+  { fact = "unit", argument = "logrotate.timer", planted_value = "disabled inactive", clean_value = "enabled active" },
+]
+
+[[plant]]
+check = "logging-logrotate-present"
+distributions = ["ubuntu 24.04", "ubuntu 22.04"]
+planted = [
+  { action = "systemctl", verb = "disable-now", unit = "logrotate.timer" },
+]
+values = [
+  { fact = "unit", argument = "logrotate.timer", planted_value = "disabled inactive", clean_value = "enabled active" },
+]
 
 # The checks of the accounts. They come after every base plant that installs a package or starts a
 # service, because an odd entry of /etc/passwd can stop the scripts of a package. guest and guest2

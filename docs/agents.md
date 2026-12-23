@@ -547,6 +547,9 @@ fingerprint: <fp>
 The advice is the key and the fields of the finding item, then the advice of the check.
 For a package, that is the package and its installed version, then a text that names the fixed version of each distribution.
 An example is `advice: libde265-0 1.0.11-1: The installed version is below the version that fixes known vulnerabilities. Upgrade it to 1.0.11-1+deb12u4 or later on Debian 12, ...`.
+The key of a setting is two words, the file id and the key in the file, such as `journald Compress`.
+In the command, write it in single quotes, such as `'rsyslog $FileCreateMode'`.
+The shell then passes one argument and does not read the `$`.
 Two services on one port have the same key.
 The advice then names both items, with `; ` between them.
 It names at most 20 items, then `and <n> more`.
@@ -560,6 +563,7 @@ In [checks-library/pam.toml](../checks-library/pam.toml), they are the checks wi
 In [checks-library/firewall.toml](../checks-library/firewall.toml), they are `firewall-default-drop` and `firewall-loopback-only-local`.
 In [checks-library/accounts.toml](../checks-library/accounts.toml), they are the eight reversible checks other than `default-account-unlocked`, such as `accounts-empty-password`.
 In [checks-library/files.toml](../checks-library/files.toml), they are all checks except `files-hosts-equiv`, which is human-only.
+In [checks-library/logging.toml](../checks-library/logging.toml), they are the checks with a `fix` key.
 In [checks-library/sudo.toml](../checks-library/sudo.toml), they are `sudo-logfile`, `sudo-timestamp-timeout`, `sudo-use-pty`, `sudoers-dropin-perms` and `sudoers-perms`.
 The gateway answers `fix_not_yet_available` with the advice in `detail`, and the command prints:
 
@@ -1060,8 +1064,8 @@ The checks are the `[[check]]` entries of the area files of `checks-library/`, b
 Each target runs the checks of its profile, in id order.
 The profile is the target's `profile` key in the scope file, by default `baseline`, or the request's `profile` string for every target.
 The library has the profiles `baseline` and `strict`.
-`strict` has all 168 checks, and `baseline` has 125 of them.
-[checks-library/README.md](../checks-library/README.md) names the other 43.
+`strict` has all 178 checks, and `baseline` has 134 of them.
+[checks-library/README.md](../checks-library/README.md) names the other 44.
 
 These refusals come before the run starts, in this order, each with the refusal form and a `fingerprint`:
 
@@ -1154,6 +1158,7 @@ The fields are the release, the date on which its free support ended, and each e
 A check that looks for lines in a value has other items.
 With `any_line`, the key is the first field of the matching line, such as a keyword of `sshd_match_keywords`, a service of `active_units`, the firewall manager of `firewall_input` or a table of `seawall_tables`.
 For `unit`, the key is the unit, the argument of the read.
+For `config_value`, it is the file id and the key in the file, such as `journald Compress` or `rsyslog $FileCreateMode`.
 For `file_meta`, it is the path id, also the argument of the read, such as `passwd`.
 For `glob_meta`, it is the path of the file.
 For `sudo_rules`, it is the whole line.
@@ -1325,7 +1330,7 @@ It refuses the request before any connection, with the refusal form, for these r
 | `scope_file_invalid` | The scope file is missing, unreadable or invalid. |
 | `not_in_scope` | The scope file has no target of that name. |
 | `unknown_check` | No built-in check has that id. |
-| `argument_not_in_file` | No item of the check can have that key, or the check needs an argument and the request has none. For `package-below-fixed`, the argument is the package that its read takes. For `ssh-match-overrides`, it is a keyword of the SSH server, such as `permitrootlogin`. For `ssh-config-perms`, it is the path id `sshd_config`. For `ssh-dropin-perms`, `ssh-host-private-keys` and `ssh-host-public-keys`, it is the full path of one file, as the finding gives it. When `ssh-host-private-keys` finds no key file, it is `ssh_host_private_keys`. For `ssh-client-ciphers-fips`, it is `ssh_client Ciphers`. For `ssh-client-macs-fips`, it is `ssh_client MACs`. Put quotation marks around these two on the command line, because each is one argument. |
+| `argument_not_in_file` | No item of the check can have that key, or the check needs an argument and the request has none. For `package-below-fixed`, the argument is the package that its read takes. For `ssh-match-overrides`, it is a keyword of the SSH server, such as `permitrootlogin`. For `ssh-config-perms`, it is the path id `sshd_config`. For `ssh-dropin-perms`, `ssh-host-private-keys` and `ssh-host-public-keys`, it is the full path of one file, as the finding gives it. When `ssh-host-private-keys` finds no key file, it is `ssh_host_private_keys`. For `ssh-client-ciphers-fips`, it is `ssh_client Ciphers`. For `ssh-client-macs-fips`, it is `ssh_client MACs`. Put quotation marks around these two on the command line, because each is one argument. The argument of every other check of `config_value` also has two words, such as `journald Compress`. |
 | `target_busy` | Only for a check whose fix the helper performs. The target has another plan that is pending and not expired, that runs, or that ended `reverse_failed` or `unknown`. Another `fix_plan` of the target can also run now. One plan per target at a time. |
 | `plan_id_failed` | Only for a check whose fix the helper performs. The gateway cannot read `/dev/urandom` for the plan id or the nonce of the plan block. |
 
@@ -1376,6 +1381,7 @@ The checks of the login stack with the step type `config_set` are among them too
 The accounts area has eight more.
 Six have `config_set`, `accounts-empty-password` has `account_lock_empty`, and `accounts-system-no-shell` has `account_nologin`.
 The files area and the `ssh` area add each check with `file_restrict` or `glob_restrict`.
+The logging area adds each check with `config_set`, `service_disable` or `service_enable`.
 The sudo area has five.
 They have the step types `sudo_default_set`, `file_restrict` and `glob_restrict`.
 The `refusal` line and the answer have the reason `fix_not_yet_available` in place of `not_reversible`.
