@@ -5377,6 +5377,7 @@ fn assert_no_data(client: &mut Client) {
             "reason": "no_advisory_data",
             "sha256": null,
             "data_time": null,
+            "older_than": null,
             "entries": null,
         });
         assert_eq!(*release, expected);
@@ -5412,6 +5413,7 @@ fn an_import_on_request_writes_one_line_for_each_release() {
             "reason": null,
             "sha256": sums[i],
             "data_time": feed::TIME,
+            "older_than": null,
             "entries": 1,
         });
         assert_eq!(*release, expected);
@@ -5455,10 +5457,15 @@ fn an_import_on_request_writes_one_line_for_each_release() {
     }
     // The status writes no line, and both readers accept the record.
     assert_eq!(gw.records().len(), 2);
-    let last = evidence::verify_chain(&gw.record).unwrap();
+    let last = assert_record_accepted(&gw);
     assert_eq!(answer["fingerprint"], last.as_str());
     // An import that finds no change writes no line, so its answer has no fingerprint.
     assert!(client.send(IMPORT).get("fingerprint").is_none());
+}
+
+/// Asserts that both verifiers accept the record, and returns its last fingerprint.
+fn assert_record_accepted(gw: &Gateway) -> String {
+    let last = evidence::verify_chain(&gw.record).unwrap();
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/verify_chain.py");
     let out = Command::new("python3")
         .arg(script)
@@ -5468,6 +5475,7 @@ fn an_import_on_request_writes_one_line_for_each_release() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{text}");
     assert!(text.contains(&last), "{text}");
+    last
 }
 
 /// Sends an import that the gateway refuses, and asserts that the data in use stays. It returns
@@ -5820,6 +5828,90 @@ fn the_same_data_writes_no_second_line() {
     assert_eq!(status[0]["source"], "kept_copy");
     assert_eq!(status[0]["data_time"], feed::LATER);
     assert_eq!(import_lines(&gw).len(), 2);
+}
+
+/// Older data is accepted, and the answer and the record line name the newer data time.
+#[test]
+fn older_data_replaces_newer_data_and_says_so() {
+    let dir = feed_folder(Some(""), None);
+    let feed_path = dir.path("feed");
+    let write = |name: &str, time: &str, debian: &str| {
+        let versions = [(feed::DEBIAN, debian), (feed::UBUNTU, "1.0-1")];
+        feed::good_generation(&feed_path, name, time, &versions);
+    };
+    write(feed::FIRST, feed::LATER, "2.0-1");
+    let gw = feed_gateway(dir);
+    let mut client = gw.connect();
+
+    write(feed::SECOND, feed::TIME, "1.0-1");
+    let answer = releases(&mut client, IMPORT);
+    let expected = json!({
+        "release": feed::DEBIAN,
+        "imported": true,
+        "reason": null,
+        "sha256": data_sum(feed::DEBIAN, "1.0-1"),
+        "data_time": feed::TIME,
+        "older_than": feed::LATER,
+        "entries": 1,
+    });
+    assert_eq!(answer[0], expected);
+    // The same bytes with an older time: the answer says so, and there is no new data to record.
+    assert_eq!(answer[1]["reason"], "unchanged");
+    assert_eq!(answer[1]["data_time"], feed::TIME);
+    assert_eq!(answer[1]["older_than"], feed::LATER);
+    let lines = import_lines(&gw);
+    assert_eq!(lines.len(), 3);
+    for line in &lines[..2] {
+        assert!(line["outputs"].get("older_than").is_none(), "{line}");
+    }
+    assert_eq!(lines[2]["target"], feed::DEBIAN);
+    assert_eq!(lines[2]["outputs"]["data_time"], feed::TIME);
+    assert_eq!(lines[2]["outputs"]["older_than"], feed::LATER);
+
+    // The step back is told once. Other bytes of the same time and newer data are none.
+    let steps = [
+        (feed::SECOND, feed::TIME, "1.0-1", "unchanged"),
+        (feed::THIRD, feed::TIME, "1.5-1", ""),
+        (feed::FIRST, feed::LATER, "2.0-1", ""),
+    ];
+    for (name, time, debian, reason) in steps {
+        write(name, time, debian);
+        let answer = releases(&mut client, IMPORT);
+        assert_eq!(answer[0]["reason"].as_str().unwrap_or(""), reason);
+        for release in &answer {
+            assert_eq!(release["older_than"], Value::Null, "{release}");
+        }
+    }
+    let lines = import_lines(&gw);
+    assert_eq!(lines.len(), 5);
+    for line in &lines[3..] {
+        assert!(line["outputs"].get("older_than").is_none(), "{line}");
+    }
+    assert_record_accepted(&gw);
+}
+
+/// The kept copy that the gateway loads at its start is data in use, so older data in the feed
+/// folder is a step back from it.
+#[test]
+fn older_data_after_a_restart_is_older_than_the_kept_copy() {
+    let dir = feed_folder(Some(""), None);
+    let versions = |version| [(feed::DEBIAN, version), (feed::UBUNTU, version)];
+    let feed_path = dir.path("feed");
+    feed::good_generation(&feed_path, feed::SECOND, feed::LATER, &versions("2.0-1"));
+    let mut gw = feed_gateway(dir);
+    feed::good_generation(&feed_path, feed::FIRST, feed::TIME, &versions("1.0-1"));
+    gw.restart(&primary_group(), NO_GROUP);
+    let lines = import_lines(&gw);
+    assert_eq!(lines.len(), 4);
+    for line in &lines[2..] {
+        assert_eq!(line["inputs"]["generation"], feed::FIRST);
+        assert_eq!(line["outputs"]["data_time"], feed::TIME);
+        assert_eq!(line["outputs"]["older_than"], feed::LATER);
+    }
+    let status = releases(&mut gw.connect(), ADVISORIES);
+    assert_eq!(status[0]["source"], "feed");
+    assert_eq!(status[0]["sha256"], data_sum(feed::DEBIAN, "1.0-1"));
+    assert_record_accepted(&gw);
 }
 
 #[test]

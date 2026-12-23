@@ -122,6 +122,14 @@ impl Refusal {
     }
 }
 
+/// The data time of the data in use when it is newer than the one of `new`. Data that takes its
+/// place then is a step back, which the record line and the answer name.
+fn newer_data_time<'a>(in_use: Option<&'a ReleaseData>, new: &AdvisoryIndex) -> Option<&'a str> {
+    in_use
+        .filter(|in_use| in_use.index.data_time() > new.data_time())
+        .map(|in_use| in_use.meta.data_time.as_str())
+}
+
 /// A record line of an import, which the caller writes with action `import`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Line {
@@ -134,19 +142,30 @@ pub struct Line {
 }
 
 impl Line {
-    fn data_import(id: &str, generation: &str, meta: &ReleaseMeta) -> Line {
+    /// `older_than` is the data time of newer data that this data replaces. Without it, the line
+    /// has no such field.
+    fn data_import(
+        id: &str,
+        generation: &str,
+        meta: &ReleaseMeta,
+        older_than: Option<&str>,
+    ) -> Line {
+        let mut outputs = json!({
+            "url": meta.url,
+            "sha256": meta.file_sha256,
+            "fetch_time": meta.fetch_time,
+            "feed_time": meta.feed_time,
+            "data_time": meta.data_time,
+            "entries": meta.entries,
+            "form_version": FORM_VERSION,
+        });
+        if let Some(older_than) = older_than {
+            outputs["older_than"] = json!(older_than);
+        }
         Line {
             kind: Kind::DataImport,
             release: Some(id.to_owned()),
-            outputs: json!({
-                "url": meta.url,
-                "sha256": meta.file_sha256,
-                "fetch_time": meta.fetch_time,
-                "feed_time": meta.feed_time,
-                "data_time": meta.data_time,
-                "entries": meta.entries,
-                "form_version": FORM_VERSION,
-            }),
+            outputs,
             generation: Some(generation.to_owned()),
         }
     }
@@ -315,7 +334,7 @@ impl Store {
                     let named = recorded.0.get(*id).is_some_and(|r| r.all.contains(sha256));
                     if !named {
                         let generation = generation.unwrap_or_default();
-                        write(Line::data_import(id, &generation, &release.meta))?;
+                        write(Line::data_import(id, &generation, &release.meta, None))?;
                         track.recorded = Some(sha256.clone());
                     }
                     track.kept = Some(release.meta.clone());
@@ -417,7 +436,8 @@ impl Store {
                     };
                     let track = tracks.entry((*id).to_owned()).or_default();
                     if track.recorded.as_ref() != Some(&release.file_sha256) {
-                        write(Line::data_import(id, &meta.generation, release))?;
+                        let older_than = newer_data_time(before.0.get(*id), &index);
+                        write(Line::data_import(id, &meta.generation, release, older_than))?;
                         track.recorded = Some(release.file_sha256.clone());
                     }
                     if track.kept.as_ref() != Some(release) {
@@ -539,8 +559,9 @@ fn is_kept_data(id: &str, name: &str) -> bool {
         .is_some_and(|sum| sum.len() == 64 && sum.bytes().all(|c| c.is_ascii_hexdigit()))
 }
 
-/// The entry of one release in the answer to `advisories_import`. The last three fields are those
-/// of the data in use after the import.
+/// The entry of one release in the answer to `advisories_import`. `sha256`, `data_time` and
+/// `entries` are those of the data in use after the import. `older_than` is the data time of the
+/// data in use before it when that was newer.
 fn import_entry(id: &str, found: Found, before: &Data, after: &Data) -> Value {
     let imported = before.checksum(id) != after.checksum(id);
     let reason = match found {
@@ -549,13 +570,16 @@ fn import_entry(id: &str, found: Found, before: &Data, after: &Data) -> Value {
         Found::Refused => Some(REFUSED),
         Found::Nothing => Some("no_advisory_data"),
     };
-    let meta = after.0.get(id).map(|release| &release.meta);
+    let release = after.0.get(id);
+    let meta = release.map(|release| &release.meta);
+    let older_than = release.and_then(|new| newer_data_time(before.0.get(id), &new.index));
     json!({
         "release": id,
         "imported": imported,
         "reason": reason,
         "sha256": meta.map(|m| &m.file_sha256),
         "data_time": meta.map(|m| &m.data_time),
+        "older_than": older_than,
         "entries": meta.map(|m| m.entries),
     })
 }
@@ -579,6 +603,11 @@ fn open_generation(feed_dir: &Path, name: &mut Option<String>) -> Result<Option<
     let feed = match open_dir(&feed_dir, OFlag::O_NOFOLLOW) {
         Ok(feed) => feed,
         Err(Errno::ENOENT) => return Ok(None),
+        // A link and a file give the same error here, so the path tells which one it is.
+        Err(_) if feed_dir.is_symlink() => {
+            let detail = "feed_dir is a link and must be a real folder";
+            return Err(Refusal::new(Cause::BadCurrent, detail));
+        }
         Err(e) => return Err(bad("feed_dir", e)),
     };
     let target = match readlinkat(&feed, CURRENT) {
@@ -849,7 +878,16 @@ mod tests {
         for path in [dir.feed(), dir.feed().join("")] {
             let refusal = open_generation(&path, &mut None).unwrap_err();
             assert_eq!(refusal.cause, Cause::BadCurrent, "{path:?}");
+            let detail = "feed_dir is a link and must be a real folder";
+            assert_eq!(refusal.detail, detail, "{path:?}");
         }
+        // A file in its place is no link.
+        fs::remove_file(dir.feed()).unwrap();
+        fs::write(dir.feed(), "").unwrap();
+        let refusal = open_generation(&dir.feed(), &mut None).unwrap_err();
+        assert_eq!(refusal.cause, Cause::BadCurrent);
+        let detail = "feed_dir cannot be opened as a folder: ";
+        assert!(refusal.detail.starts_with(detail), "{}", refusal.detail);
     }
 
     /// The fetcher can switch `current` and remove the old generation during an import.
@@ -928,6 +966,21 @@ mod tests {
         assert_eq!(in_use(&store, &named), Some(("2.0-1", Source::Feed)));
         let data = kept_data_name(DEBIAN, &sum("2.0-1"));
         assert_eq!(dir.kept_names(), [data, kept_meta_name(DEBIAN)]);
+    }
+
+    /// A stop between the line of older data and its kept copy leaves the newer copy. The record
+    /// has the line with the step back already, so the next start writes no second one.
+    #[test]
+    fn a_step_back_that_the_record_names_writes_no_second_line() {
+        let dir = Dir::new("step-back");
+        let config = config(&dir, &[DEBIAN]);
+        good_generation(&dir.feed(), FIRST, LATER, &[(DEBIAN, "2.0-1")]);
+        start(&dir.store(), Recorded::default(), &config);
+        good_generation(&dir.feed(), SECOND, TIME, &[(DEBIAN, "1.0-1")]);
+        let store = dir.store();
+        let named = ["2.0-1", "1.0-1"];
+        assert!(start(&store, recorded(&named), &config).is_empty());
+        assert_eq!(in_use(&store, &named), Some(("1.0-1", Source::Feed)));
     }
 
     #[test]

@@ -16,7 +16,7 @@ The program reads the table `[advisories]` of the configuration, by default `/et
 
 The gateway reads the same table from its own configuration file. When `--config` names another file here, give both files the same table, so that the gateway finds the folder and the releases.
 
-The folder `feed_dir` must exist. Always run the program as the owner of `feed_dir`. A run as another user, such as root, leaves files that the owner cannot write. The program needs no root.
+The folder `feed_dir` must exist, and it must be a real folder and not a link. This program follows a link there, but the gateway refuses to read the data. Always run the program as the owner of `feed_dir`. A run as another user, such as root, leaves files that the owner cannot write. The program needs no root.
 
 **Without internet access.** Download the feeds on another machine and copy them with their modification times. Then pass one `--from-file` for each release, such as `--from-file debian-13=<file>`. The modification time of a file becomes the fetch time of its data. The program then opens no connection, and every release that you do not name keeps its data.
 

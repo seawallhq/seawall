@@ -1720,7 +1720,7 @@ The table `[advisories]` of the configuration file names the folder and the rele
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `feed_dir` | `/var/lib/seawall-feed` | The folder that `seawall-fetch` writes. |
+| `feed_dir` | `/var/lib/seawall-feed` | The folder that `seawall-fetch` writes. It must be a real folder and not a link. |
 | `max_age_days` | 7 | The age in days after which the data is stale, 1 to 60. |
 | `sources` | Debian 12 and 13, Ubuntu 20.04, 22.04 and 24.04 LTS | The releases, each with the form and the address of its feed. |
 
@@ -1729,17 +1729,21 @@ The table `[advisories]` of the configuration file names the folder and the rele
 The answer has one entry for each release of `sources`, in the order of the file:
 
 ```json
-{"ok":true,"releases":[{"release":"debian-13","imported":<true or false>,"reason":<reason or null>,"sha256":"<hex or null>","data_time":"<time or null>","entries":<number or null>}],"fingerprint":"<fp>"}
+{"ok":true,"releases":[{"release":"debian-13","imported":<true or false>,"reason":<reason or null>,"sha256":"<hex or null>","data_time":"<time or null>","older_than":"<time or null>","entries":<number or null>}],"fingerprint":"<fp>"}
 ```
 
 `fingerprint` is there only when the import wrote a record line.
 `imported` is true when the release now has other data than before.
 `sha256`, `data_time` and `entries` describe the data in use after the import, and are null when the release has none.
+`older_than` is null, unless the import replaced newer data with older data.
+Then it is the data time of the replaced data, and `data_time` is the earlier time of the data now in use.
+The gateway accepts older data, because a person can load an older file with `seawall-fetch --from-file`.
+When `older_than` is not null, tell the person and give both times.
 
 | `reason` | Meaning |
 | --- | --- |
 | null | The release has new data. |
-| `unchanged` | The folder has the data that is in use already. A newer `data_time` counts, and no line is written. |
+| `unchanged` | The folder has the data that is in use already. Its `data_time` counts, also when it is older, and no line is written. |
 | `advisory_parse_failed` | The gateway refused the data, and the data in use stays. The record line gives the cause. |
 | `no_advisory_data` | The folder is missing, or it has no data of the release. The data in use stays. |
 
@@ -1748,6 +1752,7 @@ The new data is for the runs that start after the import.
 
 **The record lines** have component `gateway`, action `import` and one `corr` for the whole import.
 A release with new data gets a line with kind `data_import`, the release as `target`, and `outputs` `{"url","sha256","fetch_time","feed_time","data_time","entries","form_version"}`.
+When the data replaced newer data, `outputs` also has `older_than`, as in the answer.
 Its `inputs` have `generation`, the name of the folder that held the data.
 A refused release gets a line with kind `refusal` and `outputs` `{"reason":"advisory_parse_failed","cause":"<cause>","detail":"<text>","source":"<source>","generation":"<name>"}`.
 `target` is null when the gateway refused the data of all releases.
@@ -1756,13 +1761,15 @@ A refused release gets a line with kind `refusal` and `outputs` `{"reason":"advi
 
 | `cause` | Meaning |
 | --- | --- |
-| `bad_current` | The link `current` of the folder does not lead to a folder of data inside it. |
+| `bad_current` | The link `current` of the folder does not lead to a folder of data inside it, or `feed_dir` is a link or no folder. |
 | `too_large` | A file has more bytes than its limit, 64 KiB for `meta.json` and 64 MiB for a release. |
 | `checksum` | A file is not the one that `meta.json` describes. |
 | `form` | A file is missing, cannot be read or breaks a rule of its form. |
 
 After a refusal, report the `cause` and the `detail` to the person.
 The next run of `seawall-fetch` writes a new folder of data.
+That does not help when `feed_dir` is a link.
+The person must then name the real folder in the configuration file.
 
 The refusals of the request:
 
@@ -1841,6 +1848,7 @@ Leave the recovery to the person:
 
 After the recovery, and before it answers on its socket, the gateway imports the security data.
 First it takes its own copy in `/var/lib/seawall/advisories` into use, then it reads the folder of `seawall-fetch`.
+When that folder has older data than the copy, the older data replaces it, and the `data_import` line has `older_than`.
 The packaged unit does not let the gateway create the folder of its copy yet (not built yet).
 So a packaged gateway has no copy.
 The lines have `inputs` `{"op":"import"}`, because no caller asked for them, and a `data_import` line also has `generation`.
