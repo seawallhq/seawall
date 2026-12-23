@@ -19,7 +19,7 @@ Checked on 2026-12-23. The version is the one in `Cargo.lock`. The newest releas
 | Certificates of the test server of the downloads | `rcgen` | 0.14.12 | `default-features = false`, `ring` | `fetch` and `https` for their tests | MIT OR Apache-2.0 | 0.14.12 |
 | Address ranges | `ipnet` | 2.12.3 | Default | `domain` | MIT OR Apache-2.0 | 2.12.3 |
 | Check of plan and domain state signatures | `ed25519-dalek` | 3.0.0 | `default-features = false` | `protocol`, and through it `helper`, `gateway`, `cli` and `domain`, and `gateway` for its tests | BSD-3-Clause | 3.0.0 |
-| Fingerprint, helper checksum, plan block hash, hash of data files | `sha2` | 0.11.3 | Default | `evidence`, `domain`, `gateway`, `helper`, `protocol`, `xtask`, `cli`, `fetch`, `library-tool`, `model`, `modeld`, and `executor` for its tests | MIT OR Apache-2.0 | 0.11.3 |
+| Fingerprint, helper checksum, plan block hash, hash of data files | `sha2` | 0.11.3 | Default | `evidence`, `domain`, `gateway`, `helper`, `protocol`, `xtask`, `cli`, `fetch`, `library-tool`, `model`, `modeld`, `data-tool`, and `executor` for its tests | MIT OR Apache-2.0 | 0.11.3 |
 | JSON | `serde` | 1.0.230 | `derive` | `advisories`, `checks`, `data-tool`, `domain`, `gateway`, `model`, `range-test` | MIT OR Apache-2.0 | 1.0.230 |
 | JSON | `serde_json` | 1.0.157 | `float_roundtrip`, `raw_value` in `advisories` and `model`, and Default in `checks`, `data-tool`, `domain`, `fetch`, `library-tool`, `modeld` and `range-stubs` | `advisories`, `checks`, `evidence`, `data-tool`, `domain`, `fetch`, `gateway`, `executor`, `cli`, `library-tool`, `model`, `modeld`, `record-trace`, `range-stubs`, and `range-test` for the range's admin channel | MIT OR Apache-2.0 | 1.0.157 |
 | TOML | `toml` | 1.2.3+spec-1.1.0 | `default-features = false`, `std`, `parse`, `serde` | `advisories`, `checks`, `domain`, `fetch`, `gateway`, `library-tool`, `model`, `range-test` | MIT OR Apache-2.0 | 1.2.3+spec-1.1.0 |
@@ -57,6 +57,15 @@ These tools check the repository. They never ship with Seawall: no crate of the 
 Install it on a laptop with `cargo install --locked everystate --version 0.4.14`, as [AGENTS.md](../AGENTS.md), "Before you begin", says. The workflows `ci` and `integration` download the release asset `everystate-linux-x64.tar.gz` of the GitHub release `v0.4.14`. They check its SHA-256 against `ea859928a337615de7eb28498c0788bdbe705238134728af9c25c62d435dcb6e`, the digest that GitHub publishes for the asset.
 
 `scripts/check.sh` and `scripts/check-integration.sh` refuse another version of everystate: `everystate --version` must print `everystate 0.4.14`. A version update changes the two workflows, the two scripts, the stub everystate in `scripts/tests/test_check_integration.sh`, AGENTS.md and this table.
+
+## Pinned files of nuclei
+
+[checks-library/nuclei/templates.toml](../checks-library/nuclei/templates.toml) pins the scanner nuclei and its templates for domain assessment. Seawall does not ship either of them, and no program of Seawall runs them yet. [checks-library/README.md](../checks-library/README.md), "Nuclei template set", describes the file.
+
+| File | Version | Pin | License | Newest release |
+| --- | --- | --- | --- | --- |
+| [nuclei](https://github.com/projectdiscovery/nuclei) | 3.11.1 | The release and the SHA-256 of the binary for `x86_64` and `aarch64` | MIT | 3.11.1, checked on 2026-12-23 |
+| [nuclei-templates](https://github.com/projectdiscovery/nuclei-templates) | v10.5.4 | The release, the SHA-256 of its `templates-checksum.txt` and the SHA-256 of each allowed template. The set has no template yet | MIT | v10.5.4, checked on 2026-12-23 |
 
 ## Tools on a target
 

@@ -19,6 +19,9 @@ Each one describes a weakness of a domain that is seen from outside a server.
 The files are in [checks-library/outside/](../../checks-library/README.md#outside-check-files), with the host labels and the DKIM selectors.
 No program uses them yet.
 
+`TemplateSet::parse` reads the nuclei template set and refuses one that breaks its form or a safety rule.
+Only the maintainer tool `seawall-data` of [crates/data-tool](../data-tool/README.md) uses it.
+
 ## Files
 
 *   [src/lib.rs](src/lib.rs): the class of a check and the re-exports of the library types.
@@ -51,6 +54,8 @@ No program uses them yet.
 *   [src/osv.rs](src/osv.rs): takes the packages and fixed versions from one OSV advisory record, and lists each entry that it skips with the reason.
     The rules are in "Structured import (OSV)" of the same design.
     The commands that use `draft.rs` and `osv.rs` are not built yet.
+*   [src/nuclei.rs](src/nuclei.rs): the form of the nuclei template set, its safety rules, and the one text form in which the file is written.
+    "Nuclei template set" of [checks-library/README.md](../../checks-library/README.md) gives the rules.
 *   [src/areas.txt](src/areas.txt): the names of the areas, one per line.
 *   [build.rs](build.rs): embeds `checks-library/<area>.toml` for each area of `src/areas.txt` whose file exists.
     It also embeds each `.toml` file of `checks-library/mapping/`, and none when that folder is missing.
@@ -77,6 +82,8 @@ No program uses them yet.
     The records in [tests/fixtures/osv/](tests/fixtures/osv/) are synthetic.
 *   [tests/comparison_tests.rs](tests/comparison_tests.rs): each comparison on values, and which comparisons fit which fact.
     [tests/fixtures/comparisons/](tests/fixtures/comparisons/) holds the comparisons that every fact is tried with in `common.txt`, and one file for each fact.
+*   [tests/nuclei_templates.rs](tests/nuclei_templates.rs): the committed template set, and each rule and limit of the form.
+    It also checks that the documents name the values of the rules.
 *   [tests/fixtures/range/](tests/fixtures/range/README.md): raw command outputs from the clean range machines of Debian 13 and Ubuntu 24.04, and the account and login files of the images of Debian 12 and Ubuntu 22.04.
     The parsers of the facts copy their fixtures from them.
     [crates/protocol/tests/tables_tests.rs](../protocol/tests/tables_tests.rs) reads the `stat-paths` and `stat-globs` files.

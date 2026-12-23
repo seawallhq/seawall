@@ -1,4 +1,5 @@
-//! `seawall-data`: builds the data files of domain assessment. See crates/data-tool/README.md.
+//! `seawall-data`: the maintainer tool of the data files of domain assessment. See
+//! crates/data-tool/README.md.
 
 #![forbid(unsafe_code)]
 
@@ -8,10 +9,10 @@ use std::process::ExitCode;
 use std::time::SystemTime;
 
 use clap::{Parser, Subcommand};
-use data_tool::{Internet, Origin, Written, providers};
+use data_tool::{Internet, Origin, Written, nuclei_templates, providers};
 use protocol::plan_block::format_utc;
 
-/// Builds the data files of domain assessment.
+/// Builds and checks the data files of domain assessment.
 #[derive(Parser)]
 #[command(name = "seawall-data")]
 struct Args {
@@ -32,24 +33,43 @@ enum Command {
         #[arg(long, value_name = "DIR")]
         out: Option<PathBuf>,
     },
+    /// Fills in and checks the SHA-256 of each template of the nuclei template set.
+    NucleiTemplates {
+        /// The folder of the unpacked templates release.
+        #[arg(value_name = "RELEASE FOLDER")]
+        release: PathBuf,
+        /// The file of the set.
+        #[arg(
+            long,
+            value_name = "FILE",
+            default_value = "checks-library/nuclei/templates.toml"
+        )]
+        set: PathBuf,
+    },
 }
 
 fn main() -> ExitCode {
-    let Command::Providers { offline, out } = Args::parse().command;
-    let out = out.unwrap_or_else(|| {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../checks-library/providers")
-    });
-    match run(offline.as_deref(), &out) {
-        Ok(written) => {
-            // The list is written, so a closed stream is no failure.
-            let _ = report(&written);
-            ExitCode::SUCCESS
-        }
+    let done = match Args::parse().command {
+        Command::Providers { offline, out } => write_providers(offline.as_deref(), out),
+        Command::NucleiTemplates { release, set } => nuclei_templates(&release, &set),
+    };
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
             eprintln!("seawall-data: {why}");
             ExitCode::FAILURE
         }
     }
+}
+
+fn write_providers(offline: Option<&Path>, out: Option<PathBuf>) -> Result<(), String> {
+    let out = out.unwrap_or_else(|| {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../checks-library/providers")
+    });
+    let written = run(offline, &out)?;
+    // The list is written, so a closed stream is no failure.
+    let _ = report(&written);
+    Ok(())
 }
 
 fn run(offline: Option<&Path>, out: &Path) -> Result<Written, String> {
