@@ -87,7 +87,6 @@ The gateway never waits for it.
 *   [src/config.rs](src/config.rs): the configuration file: its size limit, its keys, their ranges and their defaults.
     The loader of the table `[advisories]` is in [crates/advisories](../advisories/README.md).
 *   [src/advisories.rs](src/advisories.rs): the import of the security data, the data in use, the gateway's own copy, and the answers to `advisories_import` and `advisories_status`.
-    It trusts nothing in the folder of `seawall-fetch`: it follows no link out of it, reads at most the limits of a file, and compares each checksum.
 *   [src/limits.rs](src/limits.rs): the limits of one page of results, of the line of one check, of a response line and of the calls of a `fix_plan`.
     The command line takes its limits from them.
     They follow from the limits of one check, so a new check does not change them.
