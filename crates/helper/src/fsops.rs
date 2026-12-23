@@ -658,6 +658,7 @@ pub mod sync_log {
         static SYNCED: RefCell<Vec<(u64, u64)>> = const { RefCell::new(Vec::new()) };
         static PATHS: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
         static FAIL: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+        static FULL: Cell<bool> = const { Cell::new(false) };
     }
 
     /// Forgets the earlier syncs, and makes the syncs with a number in `fail` from now on fail. The
@@ -666,6 +667,18 @@ pub mod sync_log {
         SYNCED.with(|s| s.borrow_mut().clear());
         PATHS.with(|p| p.borrow_mut().clear());
         FAIL.with(|f| f.set((fail.start, fail.end)));
+    }
+
+    /// From now on, whether each [`fill`] fails, as on a full disk.
+    pub fn full_disk(full: bool) {
+        FULL.with(|f| f.set(full));
+    }
+
+    pub(super) fn take_write() -> rustix::io::Result<()> {
+        if FULL.with(Cell::get) {
+            return Err(rustix::io::Errno::NOSPC);
+        }
+        Ok(())
     }
 
     /// The path of each file and folder at the time of its sync, in order.
@@ -849,6 +862,12 @@ fn remove_in(dir: &OwnedFd, name: &OsStr) -> Result<(), FsError> {
 /// `printf ... >"$tmp/<file>"` in a folder that it has just created. A path that exists is an
 /// error.
 pub fn write_new(path: &Path, bytes: &[u8]) -> Result<(), FsError> {
+    fill(&mut create_new(path)?, bytes)
+}
+
+/// Creates the empty file of [`write_new`], for a caller that must tell a file that it could not
+/// create from one that it could not write.
+pub fn create_new(path: &Path) -> Result<File, FsError> {
     let (parent, name) = split(path)?;
     let dir = open_dir(parent)?;
     let fd = open_in(
@@ -857,8 +876,14 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> Result<(), FsError> {
         OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
         0o666,
     )?;
-    File::from(fd).write_all(bytes)?;
-    Ok(())
+    Ok(File::from(fd))
+}
+
+/// Writes `bytes` to a file of [`create_new`].
+pub fn fill(file: &mut File, bytes: &[u8]) -> Result<(), FsError> {
+    #[cfg(test)]
+    sync_log::take_write()?;
+    Ok(file.write_all(bytes)?)
 }
 
 /// Creates the file `path` empty, or empties it: the shell's `true >"$saved/reverse-failed"`.

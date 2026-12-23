@@ -294,8 +294,8 @@ mod linux {
     /// Creates the nonce file `<state_dir>/signed/<nonce>` with `O_EXCL`, holding the block's
     /// `not-after`, and the folder `signed` (mode 0700) when it is absent. The file, its name and the
     /// name of the folder are on the disk when it returns, so a power loss after a change does not
-    /// let the same block run again. When one of them cannot reach the disk, the claim fails and the
-    /// file stays, so the block is used and nothing is changed. The caller holds the lock of the
+    /// let the same block run again. When the file cannot be written or synced, the claim fails and
+    /// the file stays, so the block is used and nothing is changed. The caller holds the lock of the
     /// write modes, or changes nothing after the claim.
     pub fn claim_nonce(state_dir: &Path, signed: &Signed) -> Result<(), ClaimError> {
         let dir = state_dir.join(SIGNED_DIR);
@@ -309,19 +309,21 @@ mod linux {
             )));
         }
         let file = dir.join(&signed.block.nonce);
-        match fsops::write_new(&file, nonce_text(signed.block.not_after).as_bytes()) {
-            Ok(()) => fsops::sync_file(&file)
-                .and_then(|()| fsops::sync_dir(&dir))
-                .and_then(|()| fsops::sync_dir(state_dir))
-                .map_err(|_| ClaimError::Cannot(format!("cannot sync {}", file.display()))),
+        let cannot = |what: &str| ClaimError::Cannot(format!("cannot {what} {}", file.display()));
+        let mut created = match fsops::create_new(&file) {
+            Ok(created) => created,
             Err(FsError::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                Err(ClaimError::Replayed)
+                return Err(ClaimError::Replayed);
             }
-            Err(_) => Err(ClaimError::Cannot(format!(
-                "cannot create {}",
-                file.display()
-            ))),
-        }
+            Err(_) => return Err(cannot("create")),
+        };
+        // From here on the file is there, so the block is used.
+        fsops::fill(&mut created, nonce_text(signed.block.not_after).as_bytes())
+            .map_err(|_| cannot("write"))?;
+        fsops::sync_file(&file)
+            .and_then(|()| fsops::sync_dir(&dir))
+            .and_then(|()| fsops::sync_dir(state_dir))
+            .map_err(|_| cannot("sync"))
     }
 
     /// Removes the nonce files whose `not-after` passed more than [`KEEP_NONCE`] seconds before

@@ -130,7 +130,7 @@ Under the lock, after the checks that change nothing, `apply` creates the nonce 
 An existing file gives `plan_replayed`.
 The file holds the line `not-after <time>`.
 `apply` syncs the file, the folder `signed/` and the state folder before it goes on, so a power loss after a change does not let the block run again.
-When a sync fails, `apply` exits 1 with nothing changed, and the block is used.
+When the file cannot be written or a sync fails, `apply` exits 1 with nothing changed, and the block is used.
 `apply` removes the nonce files whose `not-after` passed more than a day ago.
 
 So a signed block runs at most once, also when its step fails.

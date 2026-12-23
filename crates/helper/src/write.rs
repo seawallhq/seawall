@@ -755,7 +755,8 @@ fn remove_table_file(plan: &Plan<'_>) -> Result<(), String> {
     let temporary = fsops::temporary_name(&plan.table_file_name());
     let _ = fsops::remove_file(&plan.target.tables_dir().join(temporary));
     let file = plan.table_file();
-    fsops::remove_synced(&file).map_err(|_| format!("cannot remove {}", file.display()))
+    fsops::remove_synced(&file)
+        .map_err(|_| format!("cannot remove {} or sync its folder", file.display()))
 }
 
 /// Whether the guard of an unconfirmed table file can be gone because a `confirm` stopped the
@@ -3457,6 +3458,23 @@ mod tests {
 
     /// A repeated confirm that fails keeps the file of the first one, whose fix was lasting.
     #[test]
+    fn a_repeated_confirm_syncs_the_folder_of_its_file() {
+        let fake = guarded("repeat-sync");
+        assert_eq!(confirm(&fake, P), Ok(()));
+        let stops = |f: &Fake| f.calls().iter().filter(|c| *c == STOP_TIMER).count();
+        assert_eq!(stops(&fake), 1);
+        // An earlier run can have been killed between the rename of the file and the sync.
+        fsops::sync_log::start(0..1);
+        let result = confirm(&fake, P);
+        fsops::sync_log::start(0..0);
+        let reason = format!("cannot sync {}", fake.tables().display());
+        assert_eq!(result, fail(2, &reason));
+        assert_eq!(stops(&fake), 1);
+        assert_eq!(text(&fake.table_file()), file_text());
+        assert_eq!(confirm(&fake, P), Ok(()));
+    }
+
+    #[test]
     fn a_repeated_confirm_that_fails_keeps_the_file() {
         let fake = guarded("repeat")
             .reply(STOP_TIMER, &[(0, ""), (1, "")])
@@ -3899,8 +3917,8 @@ mod tests {
             }
             chmod(&fake.tables(), 0o555);
             let reason = format!(
-                "cannot remove {}, so a restart can load the table again. The table is removed. \
-                 The saved state stays",
+                "cannot remove {} or sync its folder, so a restart can load the table again. The table \
+                 is removed. The saved state stays",
                 fake.table_file().display()
             );
             assert_eq!(reverse(&fake, P), fail(2, &reason), "{timer}");
@@ -3920,7 +3938,7 @@ mod tests {
             .reply(LIST, &[LOADED]);
         chmod(&fake.tables(), 0o555);
         let reason = format!(
-            "cannot remove {}, and nft delete table failed. The saved state stays",
+            "cannot remove {} or sync its folder, and nft delete table failed. The saved state stays",
             fake.table_file().display()
         );
         assert_eq!(reverse(&fake, P), fail(2, &reason));
@@ -4486,6 +4504,13 @@ mod tests {
             fake.state().join(".lock").display()
         );
         let input = signed(Some(300));
+        // The claim cannot reach the disk: no run applied the step, so exit 1.
+        fsops::sync_log::start(0..1);
+        let result = apply_signed(&fake, Some(300), &input);
+        fsops::sync_log::start(0..0);
+        let sync = format!("cannot sync {}", nonce_file(&fake).display());
+        assert_eq!(result, fail(1, &sync));
+        std::fs::remove_file(nonce_file(&fake)).unwrap();
         // No run claimed the nonce: this run claims it and exits 1, and a later copy is refused.
         assert_eq!(apply_signed(&fake, Some(300), &input), fail(1, &reason));
         assert!(nonce_file(&fake).exists());
@@ -4562,6 +4587,61 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_nonce_that_cannot_be_written_uses_the_block() {
+        let fake = Fake::new("nonce-full").fact("ssh_password_login", &["disabled"]);
+        let input = signed(Some(300));
+        fsops::sync_log::full_disk(true);
+        let result = apply_signed(&fake, Some(300), &input);
+        fsops::sync_log::full_disk(false);
+        let reason = format!("cannot write {}", nonce_file(&fake).display());
+        assert_eq!(result, fail(1, &reason));
+        assert_eq!(fake.calls(), [LOAD_TIMER]);
+        assert!(!fake.saved().exists());
+        assert_eq!(text(&nonce_file(&fake)), "");
+        assert_eq!(
+            apply_signed(&fake, Some(300), &input),
+            fail(64, "refused: plan_replayed")
+        );
+    }
+
+    #[test]
+    fn a_failed_apply_removes_its_saved_state_when_the_sync_fails_too() {
+        // systemd-run fails. Before the removal come the claim, four files and three folders.
+        let fake = Fake::new("run-no-disk")
+            .reply("passwd -S admin", &[(0, PASSWD_P)])
+            .reply("getent shadow admin", &[(0, SHADOW_NEVER)])
+            .reply(SYSTEMD_RUN, &[(1, "")]);
+        fsops::sync_log::start(CLAIM + 7..usize::MAX);
+        let result = apply_account(&fake, Some(300));
+        let syncs = fsops::sync_log::synced().len();
+        fsops::sync_log::start(0..0);
+        assert_eq!(
+            result,
+            fail(1, "systemd-run failed, so the step did not run")
+        );
+        assert_eq!(syncs, CLAIM + 8);
+        assert!(!fake.saved().exists());
+        // The step fails and is restored. Before the removal come the claim, three files, three
+        // folders, the drop-in with its folder, and the restored one with its folder.
+        let fake = Fake::new("step-no-disk").reply("sshd -t", &[(1, ""), (0, "")]);
+        std::fs::write(fake.drop_in(), "old\n").unwrap();
+        fsops::sync_log::start(CLAIM + 10..usize::MAX);
+        let result = apply_ssh(&fake, Some(300));
+        let syncs = fsops::sync_log::synced().len();
+        fsops::sync_log::start(0..0);
+        assert_eq!(
+            result,
+            fail(
+                1,
+                "sshd -t refused the configuration. The state is restored"
+            )
+        );
+        assert_eq!(syncs, CLAIM + 11);
+        assert_eq!(text(&fake.drop_in()), "old\n");
+        assert!(!fake.saved().exists());
     }
 
     #[test]
