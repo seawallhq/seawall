@@ -524,7 +524,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     Five more arguments are optional.
     `--config <file>` (default `/etc/seawall/config.toml`) is read at each `fix_plan` for the guard delay and the plan expiry, at each `check` and `retest` for the check deadline and the table `[advisories]`, and at start and at each `advisories_import` and `advisories_status` for that table.
     `--executor-socket <path>` (default `/run/seawall-executor/executor.sock`) names the socket of the executor.
-    `--lookup-socket <path>` (default `/run/seawall-lookup/lookup.sock`) names the socket of the lookup service, and no operation uses it yet.
+    `--lookup-socket <path>` (default `/run/seawall-lookup/lookup.sock`) names the socket of the lookup service, which `domain_prove` and `domain_daily` ask.
     `--advisories-dir <dir>` (default `/var/lib/seawall/advisories`) is the folder of the gateway's own copy of the security data ([check_library_advisories.md](check_library_advisories.md), "Import").
     `--content <dir>` (default `/var/lib/seawall/content`) names the content folder: the draft check files, each under the digest of its bytes ([models_local_operation.md](models_local_operation.md), "The content store").
     The packaged unit passes only `--content` of the five, because the defaults are the packaged paths.
@@ -578,22 +578,23 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
 *   **The lookup service** `seawall-lookupd` asks the DNS servers of the internet for domain assessment and parses their answers, so the gateway does not.
     It runs as `seawall-lookup`, holds no key and writes no record line.
     It listens on `/run/seawall-lookup/lookup.sock`, where only root and `seawall-gw` can connect.
-    The gateway has a client for it, and no operation asks it yet.
+    The gateway asks it for `domain_prove` and `domain_daily`.
     [domain_assessment.md](domain_assessment.md), "The lookup service", gives its messages, limits and sandbox.
 *   **Roles** are two system groups, `seawall-operators` and `seawall-approvers`.
     The gateway reads the caller's user from the socket.
     A user is in a group when the group is the user's primary group or the user is in its member list.
     A member of the approvers group is an approver, also when it is in the operators group too.
     An approver can run every gateway operation.
-    An operator can run `scope_check`, `check`, `status`, `report`, `fix_plan`, `plan_show`, `retest`, `stop`, `advisories_import`, `advisories_status`, `evidence_export` and `draft_add`.
+    An operator can run `scope_check`, `check`, `status`, `report`, `fix_plan`, `plan_show`, `retest`, `stop`, `advisories_import`, `advisories_status`, `evidence_export`, `draft_add`, `domain_add`, `domain_prove` and `domain_daily`.
     Only an approver can run `fix_approve`, `fix_reverse`, `resume`, `check_approve` and `check_withdraw`.
     Any other user has no role.
 *   **Messages** on the sockets of the gateway and the executor are one JSON object per line: a request with `op` and its arguments, and a response with `ok` or `error` and a result.
-    Gateway operations: `scope_check`, `check`, `status`, `report`, `fix_plan`, `plan_show`, `fix_approve`, `fix_reverse`, `retest`, `stop`, `resume`, `advisories_import`, `advisories_status`, `evidence_export`, `draft_add`, `check_approve`, `check_withdraw`.
+    Gateway operations: `scope_check`, `check`, `status`, `report`, `fix_plan`, `plan_show`, `fix_approve`, `fix_reverse`, `retest`, `stop`, `resume`, `advisories_import`, `advisories_status`, `evidence_export`, `draft_add`, `check_approve`, `check_withdraw`, `domain_add`, `domain_prove`, `domain_daily`.
     `advisories_import` and `advisories_status` import the security data of the distributions and give its state ([check_library_advisories.md](check_library_advisories.md), "Import").
-    [models_local_operation.md](models_local_operation.md), "Drafts, the content store and approval", gives the last three, which store a draft check file, approve it and withdraw it.
+    [models_local_operation.md](models_local_operation.md), "Drafts, the content store and approval", gives `draft_add`, `check_approve` and `check_withdraw`, which store a draft check file, approve it and withdraw it.
+    [domain_assessment.md](domain_assessment.md), "Gateway operations", gives the last three.
     Executor operations: `apply`, `confirm`, `reverse`.
-    On the gateway socket, every request but an answered `plan_show`, `status`, `report`, `advisories_status` and `advisories_import` that finds no change writes at least one record line, a `scope_check` of several targets writes one line for each target, a run of `check` writes its `run` lines, one `read` line for each read and one line for each check and target, or one target line for a target on which no check has a line, and a `retest` writes its `run` lines and one line for each check that it runs ("Re-test").
+    On the gateway socket, every request but an answered `plan_show`, `status`, `report`, `advisories_status` and `advisories_import` that finds no change writes at least one record line, a `scope_check` of several targets writes one line for each target, a run of `check` writes its `run` lines, one `read` line for each read and one line for each check and target, or one target line for a target on which no check has a line, a `retest` writes its `run` lines and one line for each check that it runs ("Re-test"), and a `domain_daily` writes an `intent` line, one line for each domain and an `outcome` line.
     An import of security data writes one line for each release whose data changed or was refused, or one for a generation that was refused as a whole.
     Every response after a written line carries `fingerprint`, the fingerprint of the last line the request wrote.
     A refused request gets `error` with one of these reasons, checked in this order: `line_too_long` (a line over 64 KiB, after which the gateway closes the connection), `no_role`, `malformed_request`, `unknown_operation`, `not_allowed` and `not_available` (an operation that this version does not build).
@@ -607,7 +608,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     A request line must arrive whole within 60 seconds of the connect or of the previous response, so a line sent one byte at a time cannot hold a connection.
     The gateway closes a connection that misses that deadline, or that does not take a response for 60 seconds.
 *   **Scope file.** The scope file is TOML of at most 1 MiB, with a list of `[[target]]` tables, an optional list of `[[domain]]` tables and no other key.
-    [domain_assessment.md](domain_assessment.md), "Scope file", gives the rules of a `[[domain]]` table, and no operation reads the domains yet.
+    [domain_assessment.md](domain_assessment.md), "Scope file", gives the rules of a `[[domain]]` table, and `domain_add`, `domain_prove` and `domain_daily` read the domains.
     Each target has `name` (`^[a-z0-9][a-z0-9.-]{0,62}$`), `host` (a DNS name or an IP address), `port` (default 22) and `host_key`, one OpenSSH public key line of type `ssh-ed25519`.
     An unknown key, a duplicate name, a bad value or another host-key type makes the whole file invalid.
 *   **`scope_check`.** `{"op":"scope_check"}` checks every target of the scope file, one after the other in file order, and `{"op":"scope_check","target":"<name>"}` checks one.
@@ -848,8 +849,10 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         The move of a plan to running and the insert of a new plan check the flag again under the lock, so no pending plan is made and no plan starts while stopped.
         `fix_reverse` is not refused, and a running plan still runs its reverse after a failed health check: a reverse restores a state in which the tool was connected ("The helper"), which is what a stop is for.
         `scope_check`, `check` and `retest` change nothing and are not refused.
-        A `stop` also sets the stop request of each run that is going: the run reads it before each target, so the target in progress ends first, within its deadline, and the run then writes its `run` line `stopped`.
+        A `stop` also sets the stop request of each run of `check` or `retest` that is going: the run reads it before each target, so the target in progress ends first, within its deadline, and the run then writes its `run` line `stopped`.
         A `check` or `retest` after the stop starts a new run.
+    *   A stop also ends the running and the waiting run of `domain_daily` at once, and `domain_daily` is refused with `stopped` until the `resume`.
+        `domain_add` and `domain_prove` are not refused ([domain_assessment.md](domain_assessment.md), "Runs").
     *   `fix_approve` reads the flag before it sends `apply`, before each health check and before `confirm`.
         Before `apply`, nothing goes to the executor: one `outcome` line, action `apply`, state `failed`, `outputs.stopped` true, and the plan ends `failed`.
         After an `ok` apply, no further health check and no `confirm`: one `outcome` line, action `apply`, state `unknown`, `outputs.stopped` true, with the health checks that ran.
@@ -918,6 +921,10 @@ A hardware key there stops only the theft of the key.
         A record that cannot be read (also a broken chain or a malformed line), or a recovery line that cannot be written, ends the start with code 1 and `seawall-gatewayd: cannot read the record: <error>` or the error of the write: a gateway that starts anyway forgets the unfinished actions.
         systemd restarts it every 5 seconds, and it fails again until a person acts.
         The way back: run `seawall evidence verify` to find the damaged line, move the damaged record folder aside (keep it, and anchor it first when it can still be anchored), check each target's `pending` by hand, and start the gateway on a new record folder.
+    *   The domains.
+        The same read gives the state of each domain from the `proof` lines, and a `proof` line that the gateway does not know ends the start with code 1.
+        Each run of `domain_daily` with no `outcome` line gets one with state `unknown`, before recovery asks any target.
+        It blocks nothing and does not start again ([domain_assessment.md](domain_assessment.md), "Runs").
     *   The unsettled plans.
         Recovery groups the fix lines (kinds `intent` and `outcome`, actions `apply` and `reverse`) by `corr`, the plan id.
         A plan is unsettled when its last fix line is an `intent` (an interrupted apply, confirm or reverse: `confirm` runs between the apply intent and its outcome, so it has no intent of its own) or an `outcome` with state `unknown`.
@@ -1099,7 +1106,7 @@ The reasons are in the author's landscape research and the investigation notes, 
 
 *   **Privacy.** The tool sends nothing off its machine except SSH to the targets.
     The program `seawall-fetch` sends HTTPS requests for the public security feeds when an operator starts it, and no service starts it yet ([check_library_advisories.md](check_library_advisories.md), "Fetch and conversion").
-    The lookup service `seawall-lookupd` sends DNS queries to the internet when a program asks it, and no program asks it yet ([domain_assessment.md](domain_assessment.md), "The lookup service" and "Outbound traffic").
+    The lookup service `seawall-lookupd` sends DNS queries to the internet when the gateway asks it, for `domain_prove` and `domain_daily` ([domain_assessment.md](domain_assessment.md), "The lookup service" and "Outbound traffic").
 *   **Rollback.** Every applied step has a saved state on the target and a reverse.
 *   **Uninstall.** `seawall uninstall` reverses nothing on a target: a step that stays applied stays, except that a firewall step lasts only until the next reboot, because the commands remove its boot unit and its table file.
     It lists every `placed` event without a matching `removed` event and prints the commands that remove the helper, rule, firewall boot unit with its drop-in, accounts, the accounts' home folders with their key files, table files and saved states, after a command that stops the guard timers.
@@ -1288,8 +1295,9 @@ Crate order, each depending only on those before it: `evidence`.
     It holds the plan table with its reservation, expiry and busy targets, the plan id, the executor client, the state map and the run of `fix_approve` and `fix_reverse` against a trait for the executor, a trait for the health checks and a record write, so its unit tests fake each one.
 *   `crates/gateway/src/retest.rs` (Create): the pairs of target and check id of the record that `retest` runs ("Re-test"), as a pure scan of the record lines, and the closed pairs whose check id names no built-in check.
 *   `crates/gateway/src/report.rs` (Create): the current state of each target for `report`, from its latest complete run with the profile of the scope file, as a pure scan of the record lines, with the counts by area and exposure, the ranked findings and the exit code.
+*   `crates/gateway/src/domain_flow.rs` and `crates/gateway/src/runs.rs` (Create): the ownership proof of a domain and the daily run, with their tests in `crates/gateway/tests/domain_tests.rs` and `crates/gateway/tests/lapse_tests.rs` ([domain_assessment.md](domain_assessment.md), "Runs").
 *   `crates/gateway/src/recover.rs` (Create): unfinished actions at start.
-    The scan of the record into the unsettled plans, the plans to keep and the stop state, and the map from a read of `pending` to an outcome state, against a trait for the read, so its unit tests fake it.
+    The scan of the record into the open runs of domains, the unsettled plans, the plans to keep and the stop state, and the map from a read of `pending` to an outcome state, against a trait for the read, so its unit tests fake it.
 *   `crates/gateway/src/startup.rs`, `crates/gateway/src/drafts.rs` and `crates/gateway/src/content.rs` (Create): the one read of the record at start, the state and the rules of the draft check files, and the content folder ([models_local_operation.md](models_local_operation.md), "Drafts, the content store and approval").
 *   `crates/gateway/src/approvers.rs` (Create): reads `/etc/seawall/approvers` and `/etc/seawall/approvers-revoked` at each `fix_approve` and checks the signature, the key's user and its revocation before any target call ([check_library.md](check_library.md), "Approver-signed plans", "The gateway").
 *   `crates/gateway/src/lookup_client.rs` (Create): the client of the lookup service, with its tests in `crates/gateway/tests/lookup_client_tests.rs` ([domain_assessment.md](domain_assessment.md), "The lookup service").

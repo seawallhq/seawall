@@ -75,7 +75,7 @@ The kinds of version 3 record these events:
 *   `proof`: the gateway made the token that proves control of a domain, or checked it. A line for a new token has state `null`. A line for a check has state `proved` or `not_proved`.
 *   `discovery`: a run found, changed or lost a host of a domain.
 
-The `outcome` states `completed` and `stopped` give the end of a run on domains. The fields of the version 3 lines come with the code that writes them.
+The `outcome` states `completed` and `stopped` give the end of a run on domains. "Lines of domain assessment" gives the fields of the lines that the gateway writes today. It writes no `discovery` line yet. Its fields come with the code that writes them.
 
 The kinds of version 4 record these events:
 
@@ -84,7 +84,7 @@ The kinds of version 4 record these events:
 *   `withdrawal`: an approver withdrew an approved check file.
 *   `evaluation`: an evaluation of a model ended.
 
-The gateway writes the `draft` and `withdrawal` lines of check files, and the `approval` line of a check file. The readers accept the other kinds and states that versions 3 and 4 add, but no part of the tool writes them yet.
+The gateway writes the `draft` and `withdrawal` lines of check files, and the `approval` line of a check file. The readers accept the other kinds of version 4, but no part of the tool writes them yet.
 
 ## Fields in outputs, version 2
 
@@ -118,7 +118,7 @@ A refused import writes a `refusal` line with `action` `import`. Its `target` is
 
 ### The request in a line
 
-The lines of a request have `caller` and `request` in `inputs`. `request` is the request as the caller sent it, without its field `text`.
+The lines of a request have `caller` and `request` in `inputs`, except the `proof`, `intent` and `outcome` lines of "Lines of domain assessment". `request` is the request as the caller sent it, without its field `text`.
 
 When the line that the caller sent is over 64 KiB or is not a JSON object, `request` is `null`. `inputs` then has `unread`, `{"bytes":<number>,"sha256":"<hex>"}`: the number of bytes that the gateway read, and their SHA-256. The gateway reads at most 65537 bytes of a line. The refusal reason is `line_too_long`, `malformed_request` or `no_role`. An earlier gateway kept the text of such a line as a string in `request`, and its lines stay valid.
 
@@ -133,6 +133,53 @@ The gate is the gateway's comparison of the helper installed on a target with th
 The passing line also holds `host_key` and `helper_checksum`. The refusal lines also hold `reason` and `installed`, the checksum that the target printed. A version 1 gate line holds `expected` as one hex string and no `helper_arch` or `helper_version`. The `host_key_mismatch` refusal and the `check_failed` lines of the gate compare no checksum, so they have none of the three fields.
 
 The passing line of `scope_check` also holds `approver_keys`: the approver keys of the tool's machine that the target lacks, and the revoked keys that it still enrolls. When the gateway did not compare the keys, the field gives the reason. It holds key ids and fingerprints only, and [agents.md](agents.md), "The scope_check operation", gives its fields. The passing lines of `check`, `retest` and `fix_plan` do not hold it.
+
+## Lines of domain assessment
+
+The gateway writes these lines for the operations `domain_add`, `domain_prove` and `domain_daily`. Each has `component` `gateway`. `corr` is the run id in the lines of a run of `domain_daily`, and `null` in every other line. A run id is `r` and 16 lower-case hexadecimal digits.
+
+| Kind | `action` | `target` | `inputs` | `outputs` |
+| --- | --- | --- | --- | --- |
+| `proof`, state `null` | `domain_add` | the domain | `{"method":"dns"}` | `token` (64 hexadecimal characters), `label` (the name of the TXT record) and `value` (its text) |
+| `proof`, state `proved` or `not_proved` | `domain_prove`, or `daily` in a run | the domain | `{"method":"dns"}` | `error` (text or `null`), `servers` (a list of `name`, `address` and `answer`), `cname` (`null`, or `name` and `servers`) and `lapsed` |
+| `intent` | `run` | `null` | `phase` (`passive`), `trigger` (`daily`), `queued_after`, `domains`, `scope_domains`, `provider_list_date`, `data_sha256`, `allowlist_sha256`, `hello` and `nuclei_isolation` | `sessions` and `hosts` (empty lists) and `wait_seconds` |
+| `outcome` | `run` | `null` | `{}` | `sessions`, `sessions_done`, `reason` and `domains` |
+| `refusal` | the operation | the domain, or `null` for a request of `domain_daily` or for a request refused before its operation starts | `caller` and `request` | `reason` and `detail` (text or `null`) |
+
+The `proof`, `intent` and `outcome` lines do not name the caller. The `refusal` lines do. A request refused before its operation starts has no `detail`.
+
+*   `lapsed` is the state of the domain after the line. A domain lapses when a `not_proved` line comes at least one hour after the first failure. That failure is the first one since the latest `proved` line, or since the token.
+*   `queued_after` is the id of the run that this run waits for, or `null`.
+*   `domains` and `scope_domains` of an `intent` line list the domains of the scope file.
+*   `data_sha256` covers the root hints that are built into the gateway. `provider_list_date`, `allowlist_sha256`, `hello` and `nuclei_isolation` are `null`, because a proof check uses no such data.
+*   `wait_seconds` is 1800 for each domain plus 60.
+*   `sessions` and `sessions_done` of an `outcome` line are 0, because these runs open no probe session.
+*   `domains` of an `outcome` line lists each domain that got its `proof` or `refusal` line in the run. The order is that of the record.
+*   A test build with the feature `test-ranges` adds `"test_ranges":true` to the `inputs` of the `intent` line.
+
+A run writes its `intent` line, one `proof` or `refusal` line for each domain, and its `outcome` line. The `intent` line of a waiting run can come between the lines of the run ahead. The `outcome` has one of these states:
+
+| State | When | `reason` |
+| --- | --- | --- |
+| `completed` | Each domain got its line, also when a proof failed | `null` |
+| `stopped` | A `stop` ended the run | `stopped` |
+| `failed` | A record write failed, or the run was not able to start | `null` |
+| `unknown` | The gateway ended first. Its next start writes the line | `null` |
+
+A `refusal` line has one of these reasons. A request refused before its operation starts can also have a reason that all operations share, such as `no_role`.
+
+| Reason | `action` | When |
+| --- | --- | --- |
+| `scope_file_invalid` | all three | The scope file is missing, unreadable or invalid |
+| `not_in_scope` | `domain_add`, `domain_prove` | The scope file does not have the domain |
+| `not_available` | `domain_add` | The domain has more than 238 characters, so the name of its TXT record does not fit. Also a request for a proof by file, which is not built yet |
+| `domain_exists` | `domain_add` | The domain has a token |
+| `no_token` | `domain_prove`, `domain_daily` with a `corr` | The domain has no token |
+| `stopped` | `domain_daily` | The gateway is stopped |
+| `chain_queued` | `domain_daily` | Another run waits already |
+| `no_domain` | `domain_daily` | The scope file has no domain |
+| `lookup_unavailable` | `domain_prove`, `domain_daily` | The lookup service gave no answer or refused the request |
+| `lookup_bad_output` | `domain_prove`, `domain_daily` | The answer of the lookup service does not have the form of its messages |
 
 ## Fields of the version 4 lines
 
@@ -257,6 +304,8 @@ At start, the gateway writes an `outcome` line for each fix action that the reco
 *   `inputs` `{"op":"recover"}`, because no caller asked for it.
 *   `outputs` `{"plan_id":"<id>","recovered":true,"pending":[<plan ids>] or null,"reason":<reason or null>}`. When the read of `pending` failed, `pending` is null and `reason` holds the reason.
 *   `state` `unknown` when `pending` lists the plan id or its read failed, else `failed` for an apply and `reversed` for a reverse.
+
+A run of `domain_daily` with no `outcome` line gets one too, whether it was going or waiting. That line has `action` `run`, the run id as `corr`, `target` `null`, `inputs` `{}` and state `unknown`. Its `outputs` are those of "Lines of domain assessment". `domains` lists the domains that got their line before the gateway ended, so it is empty for a waiting run.
 
 [docs/agents.md](agents.md), "Recovery at start", gives the rules.
 

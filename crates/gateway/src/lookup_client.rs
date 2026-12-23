@@ -5,7 +5,7 @@
 //! taken-over service cannot pass on a value outside the limits of [`domain::lookup`].
 //! docs/designs/domain_assessment.md, "The lookup service", gives the rules.
 //!
-//! The client never sends a request again by itself. No operation of the gateway uses it yet.
+//! The client never sends a request again by itself.
 
 use std::fmt::Display;
 use std::path::PathBuf;
@@ -42,7 +42,8 @@ impl LookupError {
         }
     }
 
-    fn unavailable(detail: impl Display) -> Self {
+    /// `lookup_unavailable` with this detail, cut to the limit.
+    pub fn unavailable(detail: impl Display) -> Self {
         LookupError::new(Reason::LookupUnavailable, detail)
     }
 

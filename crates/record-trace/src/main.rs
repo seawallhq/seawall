@@ -184,9 +184,10 @@ fn trace_line(step: &Step) -> String {
 
 /// Converts the lines of a record, in write order. A line with a `corr` belongs to that plan;
 /// a line with none, such as a gate line of `fix_plan` or a line of `draft_add`, `check_approve`
-/// or `check_withdraw`, a line of a run (action `check` or `retest`, whose `corr` is the run's id)
-/// and a line of an import of security data (action `import`, whose `corr` is the id of a run or of
-/// the import), belong to no plan and are counted and skipped.
+/// or `check_withdraw`, a line of a run, whose `corr` is the run's id (action `check` or
+/// `retest`, or for a run of domains `run`, `daily` or `domain_daily`), and a line of an import of
+/// security data (action `import`, whose `corr` is the id of a run or of the import), belong to no
+/// plan and are counted and skipped.
 fn convert(lines: &[Value]) -> Result<Converted, String> {
     let mut plans: Vec<PlanTrace> = Vec::new();
     let mut logs: Vec<Vec<Value>> = Vec::new();
@@ -201,10 +202,14 @@ fn convert(lines: &[Value]) -> Result<Converted, String> {
             no_plan += 1;
             continue;
         };
-        // The `run`, `read`, gate, `check` and refusal lines of a run, and the `data_import` and
+        // The `run`, `read`, gate, `check` and refusal lines of a run of checks, the `intent`,
+        // `proof`, refusal and `outcome` lines of a run of domains, and the `data_import` and
         // refusal lines of an import.
         let action = text(line, "action").map_err(at)?;
-        if matches!(action, Some("check" | "retest" | "import")) {
+        if matches!(
+            action,
+            Some("check" | "retest" | "run" | "daily" | "domain_daily" | "import")
+        ) {
             no_plan += 1;
             continue;
         }
@@ -881,6 +886,26 @@ mod tests {
         assert_eq!(with.no_plan, without.no_plan + lines.len() - plan.len());
         with.no_plan = without.no_plan;
         assert_eq!(with, without);
+    }
+
+    #[test]
+    fn the_lines_of_a_run_of_domains_belong_to_no_plan() {
+        let run = Some("r0123456789abcdef");
+        let plan = applied_plan("p0d");
+        let lines = [
+            plan[0].clone(),
+            line(run, "intent", "run", None),
+            plan[1].clone(),
+            line(run, "proof", "daily", Some("proved")),
+            line(None, "proof", "domain_prove", Some("proved")),
+            plan[2].clone(),
+            line(run, "refusal", "domain_daily", None),
+            line(run, "outcome", "run", Some("completed")),
+            plan[3].clone(),
+        ];
+        let converted = convert(&lines).unwrap();
+        assert_eq!(converted.no_plan, 5);
+        assert_eq!(converted.plans, convert(&plan).unwrap().plans);
     }
 
     #[test]

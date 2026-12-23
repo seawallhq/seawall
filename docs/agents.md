@@ -9,6 +9,7 @@ Then it describes the commands that send these operations: `seawall fix plan`, `
 It also describes the operation `retest`, the command `seawall retest` that its timer runs, and `seawall uninstall`.
 For the security data of the distributions, it describes the operations `advisories_import` and `advisories_status`, and their commands `seawall advisories import` and `seawall advisories status`.
 The operations on check files, `draft_add`, `check_approve` and `check_withdraw`, have no command yet.
+Neither have the three operations of domain assessment, `domain_add`, `domain_prove` and `domain_daily`.
 The design is [docs/designs/seawall.md](designs/seawall.md), and the record format is [docs/evidence-schema.md](evidence-schema.md).
 
 ## What an agent can do
@@ -35,6 +36,8 @@ Give the agent's user the operators group only:
 
 An agent in the operators group can run the commands `seawall scope check`, `seawall check`, `seawall report`, `seawall retest`, `seawall fix plan`, `seawall stop`, `seawall advisories import` and `seawall advisories status`.
 They send the operations `scope_check`, `check`, `report`, `retest`, `fix_plan`, `stop`, `advisories_import` and `advisories_status`.
+An agent can also send `domain_add`, `domain_prove` and `domain_daily` on the gateway socket.
+No command of `seawall` sends these three operations yet.
 A plan from `fix plan` waits for a person in the approvers group to run `seawall fix approve`.
 An agent can stop the gateway, and only a person in the approvers group can resume it.
 An agent can also send `draft_add` on the gateway socket, to store a draft check file for a person to approve.
@@ -1012,7 +1015,7 @@ The gateway reads the caller's user from the socket and gives the user a role by
 
 | Role | Group | Operations |
 | --- | --- | --- |
-| Approver | `seawall-approvers`, or the name in `--approvers-group` | All seventeen |
+| Approver | `seawall-approvers`, or the name in `--approvers-group` | All twenty |
 | Operator | `seawall-operators`, or the name in `--operators-group` | All but `fix_approve`, `fix_reverse`, `resume`, `check_approve` and `check_withdraw` |
 | None | Neither group | None: every request is `no_role` |
 
@@ -1057,6 +1060,9 @@ The gateway ignores any other field.
 | `draft_add` | Yes | Yes | Built |
 | `check_approve` | No: `not_allowed` | Yes | Built |
 | `check_withdraw` | No: `not_allowed` | Yes | Built |
+| `domain_add` | Yes | Yes | Built for the proof by DNS. With `proof` `"file"`, `not_available` |
+| `domain_prove` | Yes | Yes | Built |
+| `domain_daily` | Yes | Yes | Built for the proof check of every domain |
 
 An answered `plan_show`, `status`, `report` or `advisories_status` writes no record line, and neither does an `advisories_import` that finds no new data and refuses none.
 Every other request writes at least one.
@@ -1079,10 +1085,11 @@ The gateway checks the refusal reasons in this order:
     So is a `fix_plan` without a `target` string and a `check` string, or with an `argument` that is not a string or `null`, and a `plan_show`, `fix_approve` or `fix_reverse` without a `plan_id` string.
     So is a `draft_add` without a `text` string, or with a `source` that does not have the form in "The draft_add operation".
     So is a `check_approve` without a `digest` string, and a `check_withdraw` without an `id` string.
+    So is a `domain_add` or `domain_prove` without a `domain` string, and a `domain_add` whose `proof` is not `"dns"` or `"file"`.
     The gateway checks these fields after `not_allowed`, so an operator's `fix_approve` is `not_allowed` whatever its fields.
-4.  `unknown_operation`: `op` is not one of the seventeen operations.
+4.  `unknown_operation`: `op` is not one of the twenty operations.
 5.  `not_allowed`: the role cannot run the operation.
-6.  `not_available`: this version does not build the operation.
+6.  `not_available`: this version does not build the operation, or the form of it that the request asks for.
 
 The record line of a refused request keeps the request, without its field `text`.
 When the line is too long or is not a JSON object, the record keeps nothing of its text.
@@ -1723,6 +1730,10 @@ While the gateway is stopped:
     The target in progress ends first, within its deadline.
     The run writes its `run` line `stopped`.
     A `check` or `retest` after the stop starts a new run.
+*   A running `domain_daily` drops its open lookup and ends at once, and a waiting one ends without a lookup.
+    Each writes its `outcome` line `stopped`.
+    A new `domain_daily` is refused with `stopped`.
+    `domain_add` and `domain_prove` still run.
 
 The gateway writes one `control` line, action `stop`, with `target` and `corr` null and `outputs` `{"stopped":true,"was_stopped":<true or false>}`.
 A stop of a stopped gateway is answered `ok` and recorded too.
@@ -1814,6 +1825,7 @@ An agent never runs it, and an operator gets `not_allowed`.
 It takes no field.
 The gateway writes one `control` line, action `resume`, with `outputs` `{"stopped":false,"was_stopped":<true or false>}`, and answers `{"ok":true,"stopped":false,"fingerprint":"<fp>"}`.
 A resume of a gateway that is not stopped is answered `ok` and recorded too.
+It starts no run that a stop ended.
 When the write fails, the response is `record_failed` and the stop state does not change.
 
 ### The advisories_import operation
@@ -2005,6 +2017,102 @@ When the record write of one fails, the response is `record_failed`, and the lin
 The next of the three operations reads the record again before it decides.
 While the record is missing, or another one is in its place, each of them answers `record_failed`.
 
+### The domain_add operation
+
+`{"op":"domain_add","domain":"<name>","proof":"dns"}` makes the proof token of a domain.
+The scope file must hold the domain in a `[[domain]]` table.
+The operation asks no server.
+The refusals, in order:
+
+*   `scope_file_invalid`: the scope file is missing, unreadable or invalid.
+*   `not_in_scope`: the scope file has no such domain.
+*   `not_available`: the name has more than 238 characters, so the name of its proof record does not fit.
+*   `domain_exists`: the domain has a token.
+    The response also has `value`, the value of that token.
+
+Otherwise the response is:
+
+```json
+{"ok":true,"domain":"<name>","label":"_seawall-proof.<name>","value":"seawall-proof=<token>","fingerprint":"<fp>"}
+```
+
+The person who controls the DNS zone adds a TXT record with the name `label` and the text `value`.
+A domain keeps its token over a restart of the gateway.
+
+A refusal of `domain_add`, `domain_prove` and `domain_daily` also has `detail`, a text or null:
+
+```json
+{"ok":false,"error":"<reason>","detail":"<text>","fingerprint":"<fp>"}
+```
+
+The refusals of "Requests and responses" come before the operation starts and have no `detail`.
+
+### The domain_prove operation
+
+`{"op":"domain_prove","domain":"<name>"}` checks the proof of one domain.
+The gateway asks the lookup service, which asks each name server of the domain for the TXT record.
+The answer can take up to 90 seconds.
+The refusals, in order, after `scope_file_invalid` and `not_in_scope`:
+
+*   `no_token`: no `domain_add` made a token for the domain.
+*   `lookup_unavailable`: the lookup service did not answer, or it refused the request.
+    `detail` says which.
+*   `lookup_bad_output`: the answer of the lookup service does not have the form of its messages.
+
+A refusal changes no proof result, so a lookup service that is down never makes a domain lapse.
+Otherwise the response is:
+
+```json
+{"ok":true,"domain":"<name>","state":"<state>","lapsed":<true or false>,"error":<text or null>,"servers":[{"name":"<server>","address":"<address or null>","answer":"<answer>"}],"cname":<object or null>,"fingerprint":"<fp>"}
+```
+
+`state` is `proved` only when `error` is null and every name server gives the token.
+Otherwise it is `not_proved`, and `servers` shows what each server gave.
+`cname` has the `name` and the `servers` of the target when the record is a CNAME.
+`lapsed` is true when the proof has failed for at least one hour, and a `proved` result ends the lapse.
+"Ownership proof" of [docs/designs/domain_assessment.md](designs/domain_assessment.md) gives each `answer` and `error`.
+
+The operation runs beside a daily run, and also while the gateway is stopped.
+
+### The domain_daily operation
+
+`{"op":"domain_daily"}` starts a run that checks the proof of every domain of the scope file, one after the other.
+The refusals, in order:
+
+*   `stopped`: the gateway is stopped.
+*   `chain_queued`: one daily run is going and another one waits.
+*   `scope_file_invalid`: the scope file is missing, unreadable or invalid.
+*   `no_domain`: the scope file has no domain.
+*   `lookup_unavailable` and `lookup_bad_output`: as for `domain_prove`.
+
+Otherwise the gateway answers, without a wait for the first proof check:
+
+```json
+{"ok":true,"run":"<run id>","queued":<true or false>,"wait_seconds":<n>,"fingerprint":"<fp>"}
+```
+
+`queued` is true when the run waits for the daily run that is going.
+`wait_seconds` is the longest time that the run can take, 1800 for each domain plus 60.
+It does not count the time of a run ahead.
+
+The run writes these lines, each with the run id as `corr`:
+
+1.  An `intent` line, action `run`, before the answer.
+2.  For each domain, a `proof` line with action `daily`.
+    A domain with no token, or whose lookup failed, gets a `refusal` line with action `domain_daily` instead, and the run goes on.
+3.  An `outcome` line, action `run`, whose `outputs.domains` names each domain that has its line.
+
+| Outcome state | Meaning |
+| --- | --- |
+| `completed` | Each domain has its line, also when a proof failed. |
+| `stopped` | A `stop` ended the run. |
+| `failed` | A record write failed, or the run was not able to start. |
+| `unknown` | The gateway ended during the run, or while the run waited. |
+
+`status` does not know a daily run and answers `unknown_run`.
+To follow the run, read the lines with its id in the record.
+[docs/evidence-schema.md](evidence-schema.md), "Lines of domain assessment", gives their fields.
+
 ### Recovery at start
 
 At start, before it answers on its socket, the gateway reads the whole record.
@@ -2038,12 +2146,17 @@ It goes back into the plan table in plan state `reverse_failed`.
 When `pending` does not list it, the gateway writes an `outcome` line, action `reverse`, state `reversed`, and the target is free.
 So a person who removed the saved state by hand frees the target with a restart.
 
+A `domain_daily` run with no `outcome` line gets one with state `unknown`, before the gateway connects to any target.
+The gateway does not start that run again, and a new `domain_daily` can start at once.
+The gateway also takes the token and the proof results of each domain from the `proof` lines.
+
 A plan that really ended `applied` but lost its `outcome` line keeps its saved state, because the state stays after `confirm`.
 A crash after `confirm`, or a lost reply to a `confirm` that ran, leaves such a plan.
 `pending` lists it at every start, so it goes back in plan state `unknown` each time, and its target stays busy.
 The way out is `fix_reverse`, then a new `fix_plan` and `fix_approve`.
 
 A record that cannot be read, a broken chain or a malformed line included, stops the start with exit code 1.
+So does a `proof` line that the gateway does not know, and the error names the line.
 So does a recovery line that cannot be written.
 A gateway that starts anyway forgets the unfinished actions.
 systemd restarts the gateway every 5 seconds, and the start fails again until a person acts.
@@ -2080,6 +2193,7 @@ A fix goes through the gateway and a person's approval.
 The lookup socket `/run/seawall-lookup/lookup.sock` is not for agents.
 The lookup service `seawall-lookupd` asks DNS servers on the internet, and only root and the group `seawall-lookup` can connect to it.
 The gateway's user is the one member of that group.
+The gateway asks it for `domain_prove` and `domain_daily`.
 An agent never connects to this socket, never runs `seawall-lookupd` and never joins the group.
 
 ## Check your own work

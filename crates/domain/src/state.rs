@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -13,8 +14,22 @@ use crate::lookup::valid_name;
 use crate::proof::{LAPSE, record_name, valid_token};
 
 /// The domains that have a token.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Domains(BTreeMap<String, DomainState>);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Domains {
+    states: BTreeMap<String, DomainState>,
+    /// The lapse interval.
+    lapse: Duration,
+}
+
+impl Default for Domains {
+    /// No domain, with the lapse interval [`LAPSE`].
+    fn default() -> Self {
+        Domains {
+            states: BTreeMap::new(),
+            lapse: LAPSE,
+        }
+    }
+}
 
 /// The proof state of one domain.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,7 +37,8 @@ pub struct DomainState {
     pub token: String,
     /// The latest result with this token.
     pub latest: Option<ProofResult>,
-    /// A failed proof came at least [`LAPSE`] after the earliest failed one, with no good one since.
+    /// A failed proof came at least the lapse interval after the earliest failed one, with no good
+    /// one since.
     pub lapsed: bool,
     /// The earliest time of the failed proofs since the latest good one, or since the token.
     failing_since: Option<i64>,
@@ -57,6 +73,15 @@ impl fmt::Display for BadLine {
 impl std::error::Error for BadLine {}
 
 impl Domains {
+    /// No domain, with another lapse interval than [`LAPSE`].
+    #[cfg(feature = "test-ranges")]
+    pub fn with_lapse(lapse: Duration) -> Self {
+        Domains {
+            lapse,
+            ..Domains::default()
+        }
+    }
+
     /// Adds the next line of the record. A line of another kind than `proof` changes nothing.
     pub fn add(&mut self, line: &Value) -> Result<(), BadLine> {
         self.fold(line).map_err(|problem| BadLine {
@@ -67,7 +92,7 @@ impl Domains {
 
     /// The state of a domain, or `None` when it has no token.
     pub fn get(&self, domain: &str) -> Option<&DomainState> {
-        self.0.get(domain)
+        self.states.get(domain)
     }
 
     fn fold(&mut self, line: &Value) -> Result<(), &'static str> {
@@ -103,7 +128,7 @@ impl Domains {
                     lapsed: false,
                     failing_since: None,
                 };
-                self.0.insert(domain.to_owned(), state);
+                self.states.insert(domain.to_owned(), state);
             }
             Some("domain_prove" | "daily" | "before_run") => {
                 let proved = match line["state"].as_str() {
@@ -111,10 +136,10 @@ impl Domains {
                     Some("not_proved") => false,
                     _ => return Err("the state is neither `proved` nor `not_proved`"),
                 };
-                let state = self.0.get_mut(domain);
+                let state = self.states.get_mut(domain);
                 state
                     .ok_or("a proof result comes before the token of its domain")?
-                    .add(ProofResult { time, proved });
+                    .add(ProofResult { time, proved }, self.lapse);
             }
             _ => return Err("the action of the proof line is not known"),
         }
@@ -123,7 +148,7 @@ impl Domains {
 }
 
 impl DomainState {
-    fn add(&mut self, result: ProofResult) {
+    fn add(&mut self, result: ProofResult, lapse: Duration) {
         self.latest = Some(result);
         if result.proved {
             self.failing_since = None;
@@ -133,7 +158,7 @@ impl DomainState {
         // After a clock that was ahead, a later result can have the earliest time.
         let since = self.failing_since.unwrap_or(result.time).min(result.time);
         self.failing_since = Some(since);
-        self.lapsed |= result.time.abs_diff(since) >= LAPSE.as_secs();
+        self.lapsed |= result.time.abs_diff(since) >= lapse.as_secs();
     }
 }
 

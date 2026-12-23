@@ -2,7 +2,7 @@
 
 This crate is `seawall-lookupd`, the lookup service of domain assessment. It asks the DNS servers of the internet, parses their answers and gives checked results over a Unix socket. It holds no key, opens no file of Seawall and writes no record line. "The lookup service" in [docs/designs/domain_assessment.md](../../docs/designs/domain_assessment.md) is its design.
 
-Its socket is for the gateway only. The gateway has a client for it ([src/lookup_client.rs](../gateway/src/lookup_client.rs)). No operation uses the client yet, so no part of Seawall sends the service a request. The service answers `resolve`, `proof_dns` and `end_run`. The other operations of the design are not built yet, and a request for one gets `bad_request`.
+Its socket is for the gateway only. The gateway asks it through a client ([src/lookup_client.rs](../gateway/src/lookup_client.rs)), for the operations `domain_prove` and `domain_daily`. The service answers `resolve`, `proof_dns` and `end_run`. The other operations of the design are not built yet, and a request for one gets `bad_request`.
 
 ## Run
 

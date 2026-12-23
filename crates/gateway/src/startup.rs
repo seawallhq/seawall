@@ -1,9 +1,11 @@
 //! The read of the record at start: one pass for everything that the gateway takes from it.
 //!
-//! See docs/designs/models_local_operation.md, "Loading approved files in a check", and
-//! docs/designs/seawall.md, "Unfinished actions".
+//! See docs/designs/models_local_operation.md, "Loading approved files in a check",
+//! docs/designs/seawall.md, "Unfinished actions", and docs/designs/domain_assessment.md, "Record".
 
 use std::path::Path;
+
+use domain::state::Domains;
 
 use crate::advisories::Recorded;
 use crate::drafts::Approvals;
@@ -12,29 +14,39 @@ use crate::recover::{Scan, Scanner};
 /// What the record says at start.
 #[derive(Debug, Default)]
 pub struct Found {
-    /// The unfinished fix actions and the stop state.
+    /// The unfinished fix actions, the open runs of domains and the stop state.
     pub scan: Scan,
     /// The drafts, the approved files and the taken ids.
     pub approvals: Approvals,
     /// The imports of security data.
     pub recorded: Recorded,
+    /// The proof state of the domains.
+    pub domains: Domains,
 }
 
-/// Reads the whole record and checks its chain. Only the start calls it, before any append, so the
-/// read needs no fixed end.
-pub fn read(record: &Path) -> Result<Found, evidence::Error> {
+/// Reads the whole record and checks its chain. `domains` holds no domain and gives the lapse
+/// interval. A `proof` line that the fold does not accept is an error. Only the start calls it,
+/// before any append, so the read needs no fixed end.
+pub fn read(record: &Path, mut domains: Domains) -> Result<Found, String> {
     let mut scanner = Scanner::default();
     let mut approvals = Approvals::default();
     let mut recorded = Recorded::default();
+    let mut folded = Ok(());
     evidence::read_chain(record, |line| {
         scanner.line(&line);
         approvals.line(&line);
         recorded.line(&line);
-    })?;
+        if folded.is_ok() {
+            folded = domains.add(&line);
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    folded.map_err(|e| e.to_string())?;
     Ok(Found {
         scan: scanner.finish(),
         approvals,
         recorded,
+        domains,
     })
 }
 
@@ -121,7 +133,7 @@ mod tests {
         lines.splice(1..1, file_lines());
         let both = record("both", &lines);
         let [plans_found, files_found, both_found] =
-            [&plans, &files, &both].map(|d| read(d).unwrap());
+            [&plans, &files, &both].map(|d| read(d, Domains::default()).unwrap());
 
         assert!(plans_found.scan.stopped);
         assert_eq!(plans_found.scan.open.len(), 1);
@@ -137,10 +149,47 @@ mod tests {
         }
     }
 
+    /// The line of a new token, with this proof method.
+    fn token_line(method: &str) -> Line {
+        let inputs = json!({ "method": method });
+        let outputs = json!({ "token": "b".repeat(64) });
+        // A `corr` makes the target of the line, which must be a domain.
+        (
+            VERSION,
+            Kind::Proof,
+            "domain_add",
+            Some("r1"),
+            inputs,
+            outputs,
+        )
+    }
+
+    #[test]
+    fn the_same_pass_gives_the_domains() {
+        let mut lines = file_lines().to_vec();
+        lines.insert(1, token_line("dns"));
+        let dir = record("domains", &lines);
+        let found = read(&dir, Domains::default()).unwrap();
+        assert_eq!(found.domains.get("web-1").unwrap().token, "b".repeat(64));
+        assert_ne!(found.approvals, Approvals::default());
+        assert_eq!(found.scan, Scan::default());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_proof_line_that_is_not_known_is_an_error() {
+        let mut lines = file_lines().to_vec();
+        lines.insert(1, token_line("other"));
+        let dir = record("bad-proof", &lines);
+        let error = read(&dir, Domains::default()).unwrap_err();
+        assert!(error.starts_with("record line 2: "), "{error}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_record_of_an_earlier_version_has_no_check_file() {
         let dir = record("old", &plan_lines(1));
-        let found = read(&dir).unwrap();
+        let found = read(&dir, Domains::default()).unwrap();
         assert_eq!(found.scan.open.len(), 1);
         assert_eq!(found.approvals, Approvals::default());
         fs::remove_dir_all(dir).unwrap();
@@ -152,7 +201,7 @@ mod tests {
         let file = dir.join("evidence-000001.jsonl");
         let text = fs::read_to_string(&file).unwrap();
         fs::write(&file, text.replacen("person", "nobody", 1)).unwrap();
-        assert!(read(&dir).is_err());
+        assert!(read(&dir, Domains::default()).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 }

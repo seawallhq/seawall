@@ -6,8 +6,8 @@
 //! `advisories_status` writes one or more record lines through the `evidence` crate. An
 //! `advisories_import` that finds no new data and refuses none writes none either.
 //!
-//! Sixteen operations are built so far, of the seventeen that the gateway knows. `scope_check`
-//! reads the scope file, connects to each target over SSH as `seawall-read` with the read key, accepts
+//! Every operation that the gateway knows is built, but `evidence_export`. `scope_check` reads
+//! the scope file, connects to each target over SSH as `seawall-read` with the read key, accepts
 //! only the pinned host key and compares the checksum of the installed helper with the helper that
 //! ships with the tool. On each target that passes, it then reads `approver_keys` and compares it
 //! with the approvers files (`scope::approver_report`).
@@ -39,26 +39,33 @@
 //! `check_withdraw`, by an approver, withdraws them (`drafts.rs`). Each writes one `draft`,
 //! `approval` or `withdrawal` line. An approved file does not run yet. The start removes the
 //! unfinished files that a stopped gateway left in the content folder.
+//! `domain_add` makes the proof token of a domain of the scope file, and `domain_prove` checks its
+//! proof by DNS through the lookup service (`domain_flow.rs`). `domain_daily` starts a run that
+//! checks the proof of every domain of the scope file. One such run goes at a time, one more can
+//! wait, and a `stop` ends both (`runs.rs`).
 //! The gateway refuses every other operation with a reason, records the refusal and answers with
 //! the fingerprint of the new record line.
 //!
 //! At start, after it locks and opens the record and before it binds the socket, the gateway
 //! reads the whole record once (`startup.rs`). It takes from it the drafts, the approved files,
-//! the taken ids, the imports of security data and the stop state of the last `control` line, and
-//! settles the unfinished fix actions (`recover.rs`). Then it takes its kept copy of the security
-//! data into use and imports the current data. A record that cannot be read, or a line of the
-//! recovery or of the import that cannot be written, ends the start with code 1.
+//! the taken ids, the imports of security data, the state of the domains and the stop state of the
+//! last `control` line. It settles the open runs of `domain_daily` and the unfinished fix actions
+//! (`recover.rs`). Then it takes its kept copy of the security data into use and imports the
+//! current data. A record that cannot be read, a `proof` line that the gateway does not know, or a
+//! line of the recovery or of the import that cannot be written, ends the start with code 1.
 
 mod advisories;
 mod check_flow;
 mod clock;
 mod content;
+mod domain_flow;
 mod drafts;
 mod fix_flow;
 mod health;
 mod recover;
 mod report;
 mod retest;
+mod runs;
 mod startup;
 
 use std::collections::{BTreeMap, HashMap};
@@ -76,10 +83,12 @@ use checks::{
     Check, CheckLine, Covers, Fact, FindingItem, HealthSpec, Library, NoPlan, PlanInputs, PlanSpec,
     ReadKey, counts_as_accepted,
 };
+use domain::state::Domains;
 use evidence::{Event, Kind, State, VERSION, Writer};
 use gateway::approvers::Approvers;
 use gateway::config::CheckSettings;
 use gateway::limits::PAGE_BYTES;
+use gateway::lookup_client::LookupClient;
 use gateway::read::{self, ReadError};
 use gateway::scope;
 use nix::errno::Errno;
@@ -122,8 +131,8 @@ const USAGE: &str = "usage: seawall-gatewayd --socket <path> --record <dir> --in
                      [--config <file>] [--executor-socket <path>] \
                      [--lookup-socket <path>] [--advisories-dir <dir>] [--content <dir>]";
 
-/// The gateway operations of the design, in its order.
-const OPERATIONS: [&str; 17] = [
+/// The gateway operations of the designs, in their order.
+const OPERATIONS: [&str; 20] = [
     "scope_check",
     "check",
     "status",
@@ -141,6 +150,9 @@ const OPERATIONS: [&str; 17] = [
     "draft_add",
     "check_approve",
     "check_withdraw",
+    "domain_add",
+    "domain_prove",
+    "domain_daily",
 ];
 
 /// The operations that only an approver can run.
@@ -158,7 +170,8 @@ struct Config {
     socket: PathBuf,
     record: PathBuf,
     installation: String,
-    /// The scope file, read at each `scope_check`, `check`, `report` and `retest` request.
+    /// The scope file, read at each `scope_check`, `check`, `report`, `retest`, `domain_add`,
+    /// `domain_prove` and `domain_daily` request.
     scope: PathBuf,
     /// The private key of `seawall-read`, read at each `scope_check`, `check` and `retest`
     /// request.
@@ -175,12 +188,40 @@ struct Config {
     config_file: PathBuf,
     /// The socket of the executor.
     executor_socket: PathBuf,
-    /// The socket of the lookup service. No operation asks the service yet.
+    /// The socket of the lookup service, which `domain_prove` and `domain_daily` ask.
     lookup_socket: PathBuf,
     /// The folder of the kept copy of the security data.
     advisories_dir: PathBuf,
     /// The folder of the stored content, written at `draft_add` and read at `check_approve`.
     content: PathBuf,
+    /// The lapse interval in place of the built-in one.
+    #[cfg(feature = "test-ranges")]
+    lapse: Option<Duration>,
+}
+
+impl Config {
+    /// No domain, with the lapse interval of this gateway.
+    #[cfg(not(feature = "test-ranges"))]
+    fn no_domains(&self) -> Domains {
+        Domains::default()
+    }
+
+    #[cfg(feature = "test-ranges")]
+    fn no_domains(&self) -> Domains {
+        self.lapse
+            .map_or_else(Domains::default, Domains::with_lapse)
+    }
+}
+
+/// The value of `--lapse-seconds`: 1 to 3600.
+#[cfg(feature = "test-ranges")]
+fn parse_lapse(value: &str) -> Result<Duration, String> {
+    value
+        .parse()
+        .ok()
+        .filter(|seconds| (1..=3600).contains(seconds))
+        .map(Duration::from_secs)
+        .ok_or_else(|| "--lapse-seconds is not a number from 1 to 3600".into())
 }
 
 /// Parses the arguments after the program name. An unknown, repeated or missing argument is an
@@ -200,6 +241,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> 
     let mut lookup_socket = None;
     let mut advisories_dir = None;
     let mut content = None;
+    #[cfg(feature = "test-ranges")]
+    let mut lapse: Option<String> = None;
     let mut args = args.into_iter();
     while let Some(name) = args.next() {
         let slot = match name.as_str() {
@@ -217,6 +260,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> 
             "--lookup-socket" => &mut lookup_socket,
             "--advisories-dir" => &mut advisories_dir,
             "--content" => &mut content,
+            #[cfg(feature = "test-ranges")]
+            "--lapse-seconds" => &mut lapse,
             _ => return Err(format!("unknown argument {name}")),
         };
         let value = args.next().ok_or_else(|| format!("{name} needs a value"))?;
@@ -251,6 +296,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> 
         content: content
             .unwrap_or_else(|| "/var/lib/seawall/content".into())
             .into(),
+        #[cfg(feature = "test-ranges")]
+        lapse: lapse.as_deref().map(parse_lapse).transpose()?,
     })
 }
 
@@ -442,6 +489,12 @@ enum Verdict {
     CheckApprove(String),
     /// Run `check_withdraw` for this check id.
     CheckWithdraw(String),
+    /// Run `domain_add` for this domain, with the proof by DNS.
+    DomainAdd(String),
+    /// Run `domain_prove` for this domain.
+    DomainProve(String),
+    /// Start a run of `domain_daily`.
+    DomainDaily,
 }
 
 /// What the gateway decided about one request.
@@ -503,13 +556,14 @@ fn valid_source(source: &Value) -> bool {
 /// without `results`, and a `fix_plan` without a `target` and a `check` string or with an
 /// `argument` that is not a string or `null`, and a `plan_show`, `fix_approve` or `fix_reverse`
 /// without a `plan_id` string. A `fix_approve` without a `signature` string that is not empty is
-/// refused later, with `signature_missing`. `stop`, `resume`, `retest`, `advisories_import` and
-/// `advisories_status` take no field, and other fields are ignored. A `draft_add` without a `text`
-/// string or with a `source` that is neither `null` nor of the form of [`valid_source`], a
-/// `check_approve` without a `digest` string and a `check_withdraw` without an `id` string are
-/// `malformed_request` too. A `status` without `corr` asks for the current state of a target, which
-/// is not built yet. It and every other operation that is not built yet are refused as
-/// `not_available`.
+/// refused later, with `signature_missing`. `stop`, `resume`, `retest`, `advisories_import`,
+/// `advisories_status` and `domain_daily` take no field, and other fields are ignored. A
+/// `draft_add` without a `text` string or with a `source` that is neither `null` nor of the form of
+/// [`valid_source`], a `check_approve` without a `digest` string and a `check_withdraw` without an
+/// `id` string are `malformed_request` too. So are a `domain_add` or `domain_prove` without a
+/// `domain` string and a `domain_add` whose `proof` is neither `dns` nor `file`. The proof by `file`
+/// is not built yet. A `status` without `corr` asks for the current state of a target, which is not
+/// built yet. They and every other operation that is not built yet are refused as `not_available`.
 ///
 /// The text of a draft can hold a secret, so the record never keeps it, whatever the verdict. The
 /// field `text` is left out for every `op`, because a misspelled one can be a `draft_add`, and a
@@ -647,6 +701,16 @@ fn decide(line: &Line, role: Option<Role>) -> Decision {
             };
             verdict.unwrap_or(Verdict::Refuse("malformed_request"))
         }
+        (Some(_), Some(op)) if matches!(op.as_str(), "domain_add" | "domain_prove") => {
+            let string = |name: &str| request.get(name).and_then(Value::as_str);
+            match (op.as_str(), string("domain"), string("proof")) {
+                ("domain_prove", Some(domain), _) => Verdict::DomainProve(domain.to_owned()),
+                ("domain_add", Some(domain), Some("dns")) => Verdict::DomainAdd(domain.to_owned()),
+                ("domain_add", Some(_), Some("file")) => Verdict::Refuse("not_available"),
+                _ => Verdict::Refuse("malformed_request"),
+            }
+        }
+        (Some(_), Some(op)) if op == "domain_daily" => Verdict::DomainDaily,
         _ => Verdict::Refuse("not_available"),
     };
     if let Some(fields) = request.as_object_mut() {
@@ -1063,6 +1127,41 @@ struct Gateway {
     /// decisions. It takes the writer lock inside this one, and nothing takes them the other way
     /// round.
     approvals: Mutex<HeldApprovals>,
+    /// The client of the lookup service. Every request and run shares its connection limit.
+    lookup: LookupClient,
+    /// The proof state of the domains, as the `proof` lines of the record give it.
+    domains: Mutex<Domains>,
+    /// The runs of `domain_daily`.
+    domain_runs: runs::RunTable,
+}
+
+impl Gateway {
+    /// A gateway with no run, over the state that recovery found in the record.
+    fn new(
+        config: Config,
+        library: Library,
+        writer: Writer,
+        plans: fix_flow::Table,
+        approvals: Approvals,
+        domains: Domains,
+    ) -> Gateway {
+        Gateway {
+            advisories: advisories::Store::new(config.advisories_dir.clone()),
+            lookup: LookupClient::new(&config.lookup_socket),
+            config,
+            library,
+            record: Mutex::new(Some(writer)),
+            plans,
+            control: Mutex::new(()),
+            runs: Mutex::new(Vec::new()),
+            approvals: Mutex::new(HeldApprovals {
+                approvals,
+                stale: false,
+            }),
+            domains: Mutex::new(domains),
+            domain_runs: runs::RunTable::default(),
+        }
+    }
 }
 
 /// The state of the check files, and whether it can be trusted.
@@ -1454,6 +1553,9 @@ impl Gateway {
             Verdict::DraftAdd { text, source } => self.draft_add(caller, &request, &text, source),
             Verdict::CheckApprove(digest) => self.check_approve(caller, &request, &digest),
             Verdict::CheckWithdraw(id) => self.check_withdraw(caller, &request, &id),
+            Verdict::DomainAdd(domain) => self.domain_add(caller, &request, &domain),
+            Verdict::DomainProve(domain) => self.domain_prove(caller, &request, &domain),
+            Verdict::DomainDaily => self.domain_daily(caller, &request),
         }
     }
 
@@ -1693,8 +1795,9 @@ impl Gateway {
     }
 
     /// Runs `stop` or `resume`: one `control` line, then the flag. A `stop` also stops each run
-    /// that is going, between two targets. A failed write is `record_failed` and
-    /// leaves the flag as it was.
+    /// that is going: a run of `check` or `retest` between two targets, and a run of
+    /// `domain_daily` at once, with the one that waits. A failed write is `record_failed` and leaves
+    /// the flag as it was.
     fn control(&self, caller: &Caller, request: &Value, action: &str, stop: bool) -> Value {
         let _control = self.control.lock().unwrap_or_else(PoisonError::into_inner);
         let was = self.plans.stopped();
@@ -1712,6 +1815,7 @@ impl Gateway {
             for run in self.lock_runs().iter_mut() {
                 run.stop = true;
             }
+            self.domain_runs.stop();
         } else {
             self.plans.resume();
         }
@@ -1802,6 +1906,20 @@ impl Gateway {
         corr: Option<&str>,
         entry: Entry,
     ) -> Option<(String, u64)> {
+        self.write_event(action, corr, inputs, entry, |_| Ok(()))
+    }
+
+    /// Writes one record line with these `inputs`. `prepare` can still change the event, or refuse
+    /// it, once its time is known. It returns the fingerprint and the `seq` of the line, or `None`
+    /// when the write failed.
+    fn write_event(
+        &self,
+        action: Option<&str>,
+        corr: Option<&str>,
+        inputs: Value,
+        entry: Entry,
+        prepare: impl FnOnce(&mut Event) -> Result<(), String>,
+    ) -> Option<(String, u64)> {
         let mut event = Event {
             version: VERSION,
             installation: self.config.installation.clone(),
@@ -1817,7 +1935,7 @@ impl Gateway {
         };
         let written = {
             let mut record = self.lock_record();
-            self.append(&mut record, &mut event)
+            self.append(&mut record, &mut event, prepare)
         };
         match written {
             Ok(fingerprint) => Some(fingerprint),
@@ -2745,16 +2863,18 @@ impl Gateway {
     }
 
     /// Appends the event with the writer lock held and gives the fingerprint and the `seq` of its
-    /// line. It drops the writer after a failed append, so a writer that could not roll back never
-    /// blocks later requests.
+    /// line. `prepare` runs on the event once it has its time. It drops the writer after a failed
+    /// append, so a writer that could not roll back never blocks later requests.
     fn append(
         &self,
         record: &mut Option<Writer>,
         event: &mut Event,
+        prepare: impl FnOnce(&mut Event) -> Result<(), String>,
     ) -> Result<(String, u64), String> {
         let writer = self.open_writer(record)?;
         // The time is read with the lock held, so it never goes back as `seq` goes up.
         event.time = now();
+        prepare(event)?;
         match writer.append(event) {
             Ok(fingerprint) => Ok((fingerprint, writer.seq())),
             Err(e) => {
@@ -3541,13 +3661,33 @@ impl recover::ReadPending for LivePending<'_> {
     }
 }
 
-/// Sets the stop state that the scan of the record found, settles the unfinished fix actions,
-/// writes one `outcome` line for each, and keeps the plans that stay open in the plan table. A
-/// line that cannot be written ends the start: a gateway that started anyway would forget the
-/// unfinished actions.
+/// Sets the stop state that the scan of the record found. It writes one `outcome` line `unknown`
+/// for each run of domains without one. Then it settles the unfinished fix actions, writes one
+/// `outcome` line for each, and keeps the plans that stay open in the plan table. A line that cannot
+/// be written ends the start: a gateway that started anyway would forget the unfinished actions.
 fn recover(config: &Config, scan: recover::Scan, writer: &mut Writer, plans: &fix_flow::Table) {
     if scan.stopped {
         plans.stop();
+    }
+    let mut write = |event: Event| {
+        if let Err(e) = writer.append(&event) {
+            fail(format_args!("cannot write the recovery to the record: {e}"));
+        }
+    };
+    for run in scan.runs {
+        write(Event {
+            version: VERSION,
+            installation: config.installation.clone(),
+            time: now(),
+            corr: Some(run.id),
+            kind: Kind::Outcome,
+            component: Some("gateway".into()),
+            target: None,
+            action: Some(runs::RUN.into()),
+            inputs: json!({}),
+            outputs: runs::outcome_outputs(State::Unknown, &run.domains),
+            state: Some(State::Unknown),
+        });
     }
     if scan.open.is_empty() {
         return;
@@ -3560,7 +3700,7 @@ fn recover(config: &Config, scan: recover::Scan, writer: &mut Writer, plans: &fi
         recover::resolve(&scan.open, &mut read)
     });
     for line in resolution.lines {
-        let event = Event {
+        write(Event {
             version: VERSION,
             installation: config.installation.clone(),
             time: now(),
@@ -3573,10 +3713,7 @@ fn recover(config: &Config, scan: recover::Scan, writer: &mut Writer, plans: &fi
             inputs: json!({ "op": "recover" }),
             outputs: line.outputs,
             state: Some(line.state),
-        };
-        if let Err(e) = writer.append(&event) {
-            fail(format_args!("cannot write the recovery to the record: {e}"));
-        }
+        });
     }
     for id in resolution.unparsed {
         eprintln!(
@@ -3615,25 +3752,21 @@ fn main() {
     if let Err(e) = strict_profile(&library) {
         fail(format_args!("the built-in check library: {e}"));
     }
-    let found = startup::read(&config.record)
+    let found = startup::read(&config.record, config.no_domains())
         .unwrap_or_else(|e| fail(format_args!("cannot read the record: {e}")));
     content::sweep(&config.content);
     // Recovery ends before the socket binds, so no request runs before it.
     let plans = fix_flow::Table::default();
     recover(&config, found.scan, &mut writer, &plans);
-    let gateway = Arc::new(Gateway {
-        advisories: advisories::Store::new(config.advisories_dir.clone()),
+    let gateway = Gateway::new(
         config,
         library,
-        record: Mutex::new(Some(writer)),
+        writer,
         plans,
-        control: Mutex::new(()),
-        runs: Mutex::new(Vec::new()),
-        approvals: Mutex::new(HeldApprovals {
-            approvals: found.approvals,
-            stale: false,
-        }),
-    });
+        found.approvals,
+        found.domains,
+    );
+    let gateway = Arc::new(gateway);
     // The import ends before the socket binds too, so the first request finds the data.
     if let Err(e) = gateway.import_at_start(found.recorded) {
         fail(e);
@@ -3676,7 +3809,7 @@ fn main() {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const CUR_X86: &str = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -3936,6 +4069,46 @@ mod tests {
                 &complete(r#"{"op":"evidence_export"}"#),
                 op,
                 "not_available",
+            ),
+            (&complete(r#"{"op":"domain_add"}"#), None, "no_role"),
+            (&complete(r#"{"op":"domain_prove"}"#), None, "no_role"),
+            (&complete(r#"{"op":"domain_daily"}"#), None, "no_role"),
+            (&complete(r#"{"op":"domain_add"}"#), op, "malformed_request"),
+            (
+                &complete(r#"{"op":"domain_add","domain":"example.org"}"#),
+                op,
+                "malformed_request",
+            ),
+            (
+                &complete(r#"{"op":"domain_add","domain":"example.org","proof":"http"}"#),
+                op,
+                "malformed_request",
+            ),
+            (
+                &complete(r#"{"op":"domain_add","domain":1,"proof":"file"}"#),
+                op,
+                "malformed_request",
+            ),
+            (
+                &complete(r#"{"op":"domain_add","domain":"example.org","proof":"file"}"#),
+                op,
+                "not_available",
+            ),
+            (
+                &complete(r#"{"op":"domain_prove","proof":"dns"}"#),
+                op,
+                "malformed_request",
+            ),
+            (
+                &complete(r#"{"op":"domain_prove","domain":null}"#),
+                ap,
+                "malformed_request",
+            ),
+            // The other operations on a domain are not built yet.
+            (
+                &complete(r#"{"op":"domain_authorise","domain":"example.org"}"#),
+                ap,
+                "unknown_operation",
             ),
             (
                 &complete(r#"{"op":"fix_approve"}"#),
@@ -4731,6 +4904,27 @@ mod tests {
         assert!(parse_args(args("--socket s --record r --installation")).is_err());
         assert!(parse_args(args(&format!("--socket t {base}"))).is_err());
     }
+
+    /// The verdict of a good domain request, for each role.
+    #[test]
+    fn domain_requests_parse() {
+        for role in [Role::Operator, Role::Approver] {
+            for (line, verdict) in [
+                (
+                    r#"{"op":"domain_add","domain":"a.example","proof":"dns","x":1}"#,
+                    Verdict::DomainAdd("a.example".into()),
+                ),
+                (
+                    r#"{"op":"domain_prove","domain":"a.example"}"#,
+                    Verdict::DomainProve("a.example".into()),
+                ),
+                (r#"{"op":"domain_daily","x":1}"#, Verdict::DomainDaily),
+            ] {
+                assert_eq!(decide(&complete(line), Some(role)).verdict, verdict);
+            }
+        }
+    }
+
     #[test]
     fn slots_cap_each_user_and_the_total() {
         let slots = Slots::default();
@@ -4798,36 +4992,40 @@ mod tests {
     }
 
     /// A gateway with a record in a new temporary folder, which the caller removes.
-    fn test_gateway(name: &str) -> (Arc<Gateway>, PathBuf) {
+    pub(crate) fn test_gateway(name: &str) -> (Arc<Gateway>, PathBuf) {
         let dir = std::env::temp_dir().join(format!("gwu-{}-{name}", process::id()));
         let _ = fs::remove_dir_all(&dir);
         let record = dir.join("record");
         let writer = Writer::open(&record, RECORD_FILE_BYTES).unwrap();
-        let gateway = Gateway {
-            config: Config {
-                socket: dir.join("s.sock"),
-                record,
-                installation: "test-install".into(),
-                scope: dir.join("scope.toml"),
-                read_key: dir.join("read-key"),
-                approvers: dir.join("approvers"),
-                approvers_revoked: dir.join("approvers-revoked"),
-                operators_group: "seawall-operators".into(),
-                approvers_group: "seawall-approvers".into(),
-                config_file: dir.join("config.toml"),
-                executor_socket: dir.join("x.sock"),
-                lookup_socket: dir.join("l.sock"),
-                advisories_dir: dir.join("kept"),
-                content: dir.join("content"),
-            },
-            advisories: advisories::Store::new(dir.join("kept")),
-            library: Library::built_in().unwrap(),
-            record: Mutex::new(Some(writer)),
-            plans: fix_flow::Table::default(),
-            control: Mutex::new(()),
-            runs: Mutex::new(Vec::new()),
-            approvals: Mutex::default(),
+        let config = Config {
+            socket: dir.join("s.sock"),
+            record,
+            installation: "test-install".into(),
+            scope: dir.join("scope.toml"),
+            read_key: dir.join("read-key"),
+            approvers: dir.join("approvers"),
+            approvers_revoked: dir.join("approvers-revoked"),
+            operators_group: "seawall-operators".into(),
+            approvers_group: "seawall-approvers".into(),
+            config_file: dir.join("config.toml"),
+            executor_socket: dir.join("x.sock"),
+            lookup_socket: dir.join("l.sock"),
+            advisories_dir: dir.join("kept"),
+            content: dir.join("content"),
+            #[cfg(feature = "test-ranges")]
+            lapse: None,
         };
+        let domains = config.no_domains();
+        let library = Library::built_in().unwrap();
+        let plans = fix_flow::Table::default();
+        let gateway = Gateway::new(
+            config,
+            library,
+            writer,
+            plans,
+            Approvals::default(),
+            domains,
+        );
         (Arc::new(gateway), dir)
     }
 

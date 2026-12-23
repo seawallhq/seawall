@@ -2,7 +2,7 @@
 
 This crate is the shared library of domain assessment. It holds what the programs that look at a domain from the outside must agree on. [docs/designs/domain_assessment.md](../../docs/designs/domain_assessment.md) is its design, and "Overview" there says which parts are built.
 
-The lookup service, [crates/lookup](../lookup/README.md), and the gateway, [crates/gateway](../gateway/README.md), call it. The gateway uses the messages, the line reader and the address policy, and never the resolver. [crates/https](../https/README.md) and [crates/data-tool](../data-tool/README.md) use the resolver too. Nothing uses the verdict on a proof, the rules of the proof file or the proof state yet. The same holds for the signed state of a domain, the probe allowlist, the probe messages and the class of an address. `crates/cli` depends on it only for the feature `test-ranges`.
+The lookup service, [crates/lookup](../lookup/README.md), and the gateway, [crates/gateway](../gateway/README.md), call it. The gateway uses the messages, the line reader, the address policy, the verdict on a proof and the proof state. It never uses the resolver. [crates/https](../https/README.md) and [crates/data-tool](../data-tool/README.md) use the resolver. Nothing uses the rules of the proof file, the signed state of a domain, the probe allowlist, the probe messages or the class of an address yet. `crates/cli` depends on it only for the feature `test-ranges`.
 
 The crate opens no file and writes no record line. Only the resolver opens a network connection, and it asks the address policy first. An input from the network never causes a panic: every failure is a value.
 
@@ -39,6 +39,7 @@ The Cargo feature `test-ranges` turns on every test hook. A normal build never h
 *   The policy allows the private IPv4 blocks and the documentation blocks.
 *   `Policy::loopback_for_tests` exists, which also allows 127.0.0.1 and ::1.
 *   `ResolverConfig` accepts root servers with a port, another socket for a server address, and shorter time limits.
+*   `Domains::with_lapse` takes another lapse interval in place of one hour.
 
 Only a `[features]` table of a manifest names the feature. The step `feature-leak` of `scripts/check.sh` fails when a dependency entry or another feature turns it on.
 

@@ -330,3 +330,21 @@ fn times_have_one_form() {
         assert_eq!(time(text), None, "{text}");
     }
 }
+
+#[cfg(feature = "test-ranges")]
+#[test]
+fn a_shorter_interval_lapses_earlier() {
+    let mut domains = Domains::with_lapse(std::time::Duration::from_secs(2));
+    domains.add(&add("00:00:00")).expect("a good line");
+    for (time, state, lapsed) in [
+        ("01:00:00", "not_proved", false),
+        ("01:00:01", "not_proved", false),
+        ("01:00:02", "not_proved", true),
+        ("01:00:03", "proved", false),
+        ("01:00:04", "not_proved", false),
+    ] {
+        domains.add(&result(time, state)).expect("a good line");
+        let state = domains.get("z.test").expect("a state");
+        assert_eq!(state.lapsed, lapsed, "{time}");
+    }
+}
