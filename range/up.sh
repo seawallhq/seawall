@@ -824,7 +824,8 @@ slowest_step() {
 }
 
 # provision_output <console>: the last 20 lines that cloud-init, and so provision.sh with its apt calls, wrote to
-# the console, without the lines of systemd around them.
+# the console, without the lines of systemd around them. After a reboot into a boot_kernel, a systemd unit runs
+# the script, and its output is in the journal only.
 provision_output() {
   { cat "$1" 2>/dev/null || true; } | tr -d '\r' | LC_ALL=C awk '
     /cloud-init\[[0-9]+\]: / { sub(/^.*cloud-init\[[0-9]+\]: /, ""); line[n++ % 20] = $0 }

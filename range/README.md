@@ -46,8 +46,8 @@ The range runs on a Linux host with hardware virtualization. The account that ru
 *   The UEFI firmware `/usr/share/edk2/ovmf/OVMF_CODE.fd` and `OVMF_VARS.fd`, the paths on RHEL and its rebuilds. On another distribution, set `SEAWALL_RANGE_OVMF_CODE` and `SEAWALL_RANGE_OVMF_VARS` to its paths, for example `/usr/share/OVMF/OVMF_CODE_4M.fd` and `/usr/share/OVMF/OVMF_VARS_4M.fd` from Ubuntu's `ovmf` package.
 *   `mkfs.vfat` and `mcopy` (dosfstools and mtools), `ssh`, `ssh-keygen`, `curl`, `sha256sum`, `ss`, `setsid`, `timeout` and `base64`.
 *   `cargo` from rustup, which installs the toolchain and the musl targets of `rust-toolchain.toml`, so that `up.sh` can build the helper and write the plant scripts. With both `SEAWALL_RANGE_HELPER` and `SEAWALL_RANGE_PLANTS`, `up.sh` builds nothing and needs no `cargo`. A variant start installs the run's copy of the helper, so it needs `cargo` only without `SEAWALL_RANGE_PLANTS`. `--variant-end` reuses the run's plant scripts and never needs `cargo`.
-*   12 vCPUs and about 13 GiB of free memory for the whole range: each machine has 1 vCPU and 1 GiB. A start of two distributions needs half of that. Four QEMU processes used about 2.9 GB resident, before the planted machines installed the packages of the area `services`.
-*   About 8 GB of disk in the range folder: 2 GB for the four images and about 0.5 GB for each machine of a run. Each machine's disk is a qcow2 overlay of at most 8 GiB on its image. The 0.5 GB is also from before those packages, so a planted machine needs more.
+*   12 vCPUs and about 13 GiB of free memory for the whole range: each machine has 1 vCPU and 1 GiB. A start of two distributions needs half of that. Right after the start, the QEMU processes of six machines used about 5.6 GiB.
+*   About 10 GB of disk in the range folder: 2 GB for the four images and about 7.3 GB for the twelve machines of a run. A planted machine used 1.1 to 1.3 GB right after its start, and another machine 0.2 to 0.5 GB. Each machine's disk is a qcow2 overlay of at most 8 GiB on its image, so it can grow.
 
 The owner's range host is the owner's homelab node, reached over SSH. Its address, host name, SSH user and range folder are in no tracked file of this repository. The owner keeps them in the environment or in `range/local.env`, as "Local settings" says. The range folder there is outside the home folder, which has little free space. The node also runs production services, so every test ends with `down.sh`.
 
@@ -130,7 +130,7 @@ When the time limit `SEAWALL_RANGE_TIMEOUT` ends the start, each machine that is
 up.sh: <name> not ready, the slowest step is <step> (<n> seconds, still running): <the steps>
 ```
 
-When a provision script fails, the message names the step in which it failed. In both cases, `up.sh` also prints the last 20 lines that the script wrote to the console of the machine. After a full start, a table lists each machine with its port. `MEMORY_MIB` is the resident memory of its QEMU process, and `DISK_MIB` is the disk space of its files in `<dir>/run/`. A value that `up.sh` cannot read is `-`.
+When a provision script fails, the message names the step in which it failed. In both cases, `up.sh` also prints the last 20 lines that the script wrote to the console of the machine. After a reboot into a `boot_kernel`, the script writes to the journal of the machine instead. After a full start, a table lists each machine with its port. `MEMORY_MIB` is the resident memory of its QEMU process, and `DISK_MIB` is the disk space of its files in `<dir>/run/`. A value that `up.sh` cannot read is `-`.
 
 `down.sh` stops every machine of the run, copies the console and QEMU logs to `<dir>/logs/` and deletes `<dir>/run/`. It deletes the file `owner` last, so a deletion that is cut short leaves that file. The images, the package lists and the logs stay. It exits 0 when nothing of the range runs any more, also when there was nothing to stop, so it can run twice. `down.sh --machine <name>` stops only that machine, removes its pid files and keeps `<dir>/run/` with every log.
 
@@ -150,9 +150,24 @@ The variables:
 | `SEAWALL_RANGE_PLANTS` | None: `up.sh` runs `seawall-library plants` | The absolute path of a folder of plant scripts, `<name>.sh` and `<name>.<variant>.sh`, as `seawall-library plants` writes them. Without it, `up.sh` runs `cargo run --locked -p library-tool -- plants <name> [<variant>]` from the repository root, with `SEAWALL_RANGE_MACHINES` passed on. |
 | `SEAWALL_RANGE_OWNER` | None | A token that a full start writes to `<dir>/run/owner`. `scripts/check-integration.sh` sets it and stops only a range that holds its token. |
 
-In an `integration` run of 2026-12-22 on a GitHub-hosted runner, `up.sh` took 254 seconds for the six machines of Debian 13 and Ubuntu 24.04. The helper build took about 9 seconds and the download of both images 19. The clean and default machines were ready within 70 seconds of the first start. `debian-planted` was ready after 149 seconds and `ubuntu-planted` after 226. The planted machines take longer because they install 100 to 200 packages for the area `services`. `down.sh` took about a second.
+The numbers of the `integration` run of 2026-12-23, on two GitHub-hosted runners with six machines each:
 
-In a run of 2026-12-23, `up.sh` took 454 seconds for the six machines of Debian 12 and Ubuntu 22.04. `debian12-planted` was ready after 230 seconds and `ubuntu2204-planted` after 417. The times vary: in another run of 2026-12-22, `ubuntu-planted` needed 1077 seconds.
+| Machine | Start | `boot` | `package-lists` | `packages` | `plant-packages` | `plants` | `MEMORY_MIB` | `DISK_MIB` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `debian-planted` | 206 s | 20 s | 3 s | 8 s | 4 s | 162 s | 1087 | 1234 |
+| `debian-clean` | 68 s | 22 s | 3 s | 9 s | 1 s | 23 s | 724 | 237 |
+| `debian-default` | 44 s | 21 s | 3 s | 10 s | 0 s | 0 s | 725 | 214 |
+| `ubuntu-planted` | 271 s | 30 s | 11 s | 13 s | 6 s | 202 s | 1083 | 1009 |
+| `ubuntu-clean` | 100 s | 34 s | 11 s | 13 s | 1 s | 33 s | 992 | 419 |
+| `ubuntu-default` | 80 s | 39 s | 9 s | 12 s | 0 s | 0 s | 1081 | 444 |
+| `debian12-planted` | 185 s | 12 s | 4 s | 9 s | 3 s | 148 s | 1087 | 1065 |
+| `debian12-clean` | 49 s | 13 s | 3 s | 9 s | 1 s | 16 s | 676 | 180 |
+| `debian12-default` | 36 s | 15 s | 2 s | 9 s | 0 s | 0 s | 688 | 179 |
+| `ubuntu2204-planted` | 234 s | 35 s | 9 s | 11 s | 4 s | 165 s | 1088 | 1103 |
+| `ubuntu2204-clean` | 79 s | 33 s | 10 s | 8 s | 2 s | 19 s | 1044 | 421 |
+| `ubuntu2204-default` | 57 s | 30 s | 8 s | 10 s | 0 s | 0 s | 1087 | 476 |
+
+The steps `accounts` and `helper` took at most 1 second each. The planted machines take longer because they install 100 to 200 packages for the area `services`. `up.sh` took 320 seconds for Debian 13 and Ubuntu 24.04, and 295 seconds for Debian 12 and Ubuntu 22.04. That includes about 15 seconds for the helper build and 20 to 28 seconds for the download of two images. The times vary from run to run.
 
 ### The package lists
 
