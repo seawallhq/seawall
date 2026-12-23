@@ -386,28 +386,25 @@ fn is_dir(path: &Path) -> bool {
     rustix::fs::stat(path).is_ok_and(|s| FileType::from_raw_mode(s.st_mode) == FileType::Directory)
 }
 
-/// The entries of the folder `dir` for `pending`: an absent folder (`[ -e ] || [ -L ]` false)
-/// has none, a path that is not a directory after links is refused, and else the names that do not
-/// start with `.` and are directories after links (`[ -d ]`). A folder whose entries cannot be
-/// read has none, as the shell's glob of it matches nothing. An entry whose name is not UTF-8 is
-/// skipped: no plan id has such a name.
+/// The entries of the folder `dir` for `pending`: an absent folder has none, a path that is not a
+/// directory after links is refused, and else the names that do not start with `.` and are
+/// directories after links. An entry that is gone when it is read is skipped. Every other failed
+/// read is an error, because the caller takes a plan that is not listed as one with no saved state.
+/// An entry whose name is not UTF-8 is skipped: no plan id has such a name.
 pub fn plan_dirs(dir: &Path) -> Result<Vec<String>, FsError> {
-    if !exists_or_link(dir) {
+    if lstat_meta(dir)?.is_none() {
         return Ok(Vec::new());
     }
-    if !is_dir(dir) {
+    if kind(dir)? != Some(Kind::Folder) {
         return Err(FsError::NotDirectory);
     }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Ok(Vec::new());
-    };
     let mut names = Vec::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name();
+    for entry in std::fs::read_dir(dir)? {
+        let name = entry?.file_name();
         let Some(name) = name.to_str() else {
             continue;
         };
-        if name.starts_with('.') || !is_dir(&dir.join(name)) {
+        if name.starts_with('.') || kind(&dir.join(name))? != Some(Kind::Folder) {
             continue;
         }
         names.push(name.to_string());
@@ -1987,6 +1984,35 @@ mod tests {
         assert_eq!(names, ["A_1", "linked", "p1"]);
         symlink(&state, s.0.join("state-link")).unwrap();
         assert_eq!(plan_dirs(&s.0.join("state-link")).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn plan_dirs_reports_a_read_that_fails() {
+        let s = Scratch::new("plans-unread");
+        let state = s.0.join("state");
+        std::fs::create_dir_all(state.join("p1")).unwrap();
+        // A link to itself gives an error for root too. A link to nothing is no plan.
+        symlink("nothing", state.join("dangling")).unwrap();
+        assert_eq!(plan_dirs(&state).unwrap(), ["p1"]);
+        symlink("loop", state.join("loop")).unwrap();
+        assert!(matches!(plan_dirs(&state), Err(FsError::Io(_))));
+        assert!(matches!(
+            plan_dirs(&state.join("loop")),
+            Err(FsError::Io(_))
+        ));
+        std::fs::remove_file(state.join("loop")).unwrap();
+        // Root reads every folder.
+        if rustix::process::getuid().is_root() {
+            return;
+        }
+        // A folder whose entries cannot be listed, and one whose parent cannot be searched.
+        chmod(&state, 0o300);
+        let unlisted = plan_dirs(&state);
+        chmod(&state, 0o600);
+        let unsearched = plan_dirs(&state.join("p1"));
+        chmod(&state, 0o700);
+        assert!(matches!(unlisted, Err(FsError::Io(_))));
+        assert!(matches!(unsearched, Err(FsError::Io(_))));
     }
 
     // --- The two ways of open_no_links ----------------------------------------------------------

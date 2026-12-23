@@ -403,6 +403,7 @@ They live in `crates/protocol`, and [check_library.md](check_library.md) extends
     Any other state, such as `half-installed`, exits 1).
     `helper_checksum` (64 hex digits of SHA-256).
     `pending` (the plan ids with a scheduled reverse or a saved state, one per line and sorted, or `none`).
+    When the state folder or an entry of it cannot be read, `pending` exits 1 and never prints `none`, because the gateway takes a plan that is not listed as one with no saved state.
     `os_release` (`<id> <version>`, the values of `ID` and `VERSION_ID` in `/etc/os-release`, for example `debian 13` or `ubuntu 24.04`.
     One pair of matching quotes around a value is removed, and each part must match `^[a-z0-9._-]+$`.
     The helper reads only `/etc/os-release`, with no fallback to `/usr/lib/os-release`, its link target on Debian and Ubuntu.

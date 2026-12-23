@@ -409,6 +409,9 @@ impl Host for Fake {
 
     fn plan_dirs(&self, dir: &Path) -> Result<Vec<String>, FsError> {
         assert_eq!(dir, Path::new(STATE_DIR));
+        if self.denied.contains(dir) {
+            return Err(FsError::Io(io::ErrorKind::PermissionDenied.into()));
+        }
         self.plans.clone().ok_or(FsError::NotDirectory)
     }
 

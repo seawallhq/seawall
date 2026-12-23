@@ -7,6 +7,7 @@ use protocol::args::valid_plan_id;
 use protocol::tables::Program;
 
 use super::{Cannot, Host, run_ok};
+use crate::fsops::FsError;
 use crate::signature::SIGNED_DIR;
 
 /// The folder of the saved states, whose plan folders `pending` lists.
@@ -21,7 +22,10 @@ pub(super) fn pending(host: &dyn Host) -> Result<String, Cannot> {
                 .into_iter()
                 .filter(|n| valid_plan_id(n) && n != SIGNED_DIR),
         ),
-        Err(_) => return Err(Cannot(format!("{STATE_DIR} is not a directory"))),
+        Err(FsError::NotDirectory) => {
+            return Err(Cannot(format!("{STATE_DIR} is not a directory")));
+        }
+        Err(_) => return Err(Cannot(format!("{STATE_DIR} cannot be read"))),
     }
     let units = run_ok(
         host,
@@ -62,6 +66,7 @@ pub(super) fn pending(host: &dyn Host) -> Result<String, Cannot> {
 mod tests {
     use protocol::facts::Fact;
 
+    use super::STATE_DIR;
     use crate::inspect::testing::*;
 
     #[test]
@@ -100,6 +105,12 @@ mod tests {
         assert_eq!(
             not_dir.read(Fact::Pending, None).unwrap_err(),
             "/var/lib/seawall-target is not a directory"
+        );
+        // Never `none`: a saved state can be there.
+        let unread = Fake::new().program(LIST_UNITS, 0, "").denied(STATE_DIR);
+        assert_eq!(
+            unread.read(Fact::Pending, None).unwrap_err(),
+            "/var/lib/seawall-target cannot be read"
         );
         for fake in [
             Fake::new(),
