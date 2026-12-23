@@ -152,6 +152,8 @@ The variables:
 
 In an `integration` run of 2026-12-22 on a GitHub-hosted runner, `up.sh` took 254 seconds for the six machines of Debian 13 and Ubuntu 24.04. The helper build took about 9 seconds and the download of both images 19. The clean and default machines were ready within 70 seconds of the first start. `debian-planted` was ready after 149 seconds and `ubuntu-planted` after 226. The planted machines take longer because they install 100 to 200 packages for the area `services`. `down.sh` took about a second.
 
+In a run of 2026-12-23, `up.sh` took 454 seconds for the six machines of Debian 12 and Ubuntu 22.04. `debian12-planted` was ready after 230 seconds and `ubuntu2204-planted` after 417. The times vary: in another run of 2026-12-22, `ubuntu-planted` needed 1077 seconds.
+
 ### The package lists
 
 The snapshot archives that pin the package versions can be slow. A machine needs up to 23 MB of package lists before it installs a package. So `up.sh` gets the lists once for each release. It runs `package-lists.sh` for each image that has the key `codename`, and copies the lists to the seed of each machine:
