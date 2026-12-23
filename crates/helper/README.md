@@ -214,9 +214,15 @@ So each load replaces the table in one transaction.
     When the file cannot be removed, the table is still deleted, because the timer runs its reverse only once.
     The mode then exits 2 with a reason that names the file.
     When the folder is missing, is a link or is not a folder, there is no file to remove, because `load-tables` loads nothing from it.
-*   `load-tables` loads each file with a valid table name, sorted, with `nft -f -`.
+*   `load-tables` first reads the marker of each table, because no timer is left after a reboot.
+    With no marker, or with `stopping-timer` in it, the table loads: a `confirm` had passed every check.
+    With an empty marker, the table does not load, and the reboot undoes the step.
+    A marker with another text proves no passed check, and neither does one that is no regular file or cannot be read.
+    The table does not load then either.
+*   `load-tables` loads each other file with a valid table name, sorted, with `nft -f -`.
     It then requires the table in `nft list table`, because `nft` accepts an empty file.
-    It goes on after a file that fails, then exits 1 with one line that names each failed table.
+    It goes on after a file that fails.
+    It then exits 1 with one line that names each failed table and each unconfirmed one.
     It takes the lock of the write modes, so it never loads a file between the two removals of a reverse.
 
 [helper/install.md](../../helper/install.md), "The firewall boot unit", describes the unit for the operator.

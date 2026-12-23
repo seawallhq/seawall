@@ -1107,7 +1107,8 @@ The first libseccomp of Ubuntu 20.04 does not know `openat2`, so the filter refu
     So the load uses the helper's file access with no link on the path, its owner and mode checks, its table names and its lock.
     Each file goes to `nft -f -`, and the table must then be loaded, because `nft` accepts an empty file.
     A file that fails does not stop the others.
-    The mode then exits 1 with one line that names each failed table.
+    It does not load an unconfirmed table, which the marker `unconfirmed-table` in the saved state shows ("The helper" in [seawall.md](seawall.md)).
+    In both cases the mode exits 1 with one line that names each failed and each unconfirmed table.
     The unit opens the lock for writing, so it has `ReadWritePaths=-/var/lib/seawall-target`.
 *   **A drop-in of `nftables.service`.** `helper/nftables-seawall.conf`, installed as `/etc/systemd/system/nftables.service.d/seawall.conf`, adds `ExecStartPost=` and `ExecReload=` lines that run `load-tables`.
     The unit's own directives lose the tables in the two cases that A9 names.
@@ -1131,9 +1132,10 @@ The first libseccomp of Ubuntu 20.04 does not know `openat2`, so the filter refu
 A stop of `nftables.service`, or a flush by any other means, removes the tables until the next restart of the unit or the next reboot.
 The check `firewall-seawall-tables-loaded` reads `seawall_tables`, is a finding while a file's table is missing, and has `retest = "always"`.
 So it covers a confirmed `firewall_restrict_port` step, which has a file.
-An unconfirmed step has no file, so the check does not see its table, and a reboot removes that table for good.
+A step that no `confirm` reached has no file, so the check does not see its table, and a reboot removes that table for good.
+A `confirm` that was cut off can leave a file, and the check finds its table when `load-tables` leaves it out.
 A table whose reverse failed to remove the file is a finding too.
-A restart of the unit then loads the reversed rule, so the advice of the check gives the signs that tell the two cases apart.
+A restart of the unit then loads the reversed rule, and it never loads an unconfirmed table, so the advice of the check gives the signs of a table that a restart can load.
 
 ### Health types
 

@@ -1084,7 +1084,8 @@ fn the_advice_of_a_missing_table_restarts_only_a_fix_that_was_not_reversed() {
         "/reverse-failed",
         "systemctl restart seawall-firewall.service",
         "In every other case",
-        "seawall fix reverse <plan id> again.",
+        "leaves out a rule that no confirm confirmed",
+        "seawall fix reverse <plan id>.",
     ];
     let mut rest = advice.as_str();
     for part in order {
