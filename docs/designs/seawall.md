@@ -1373,6 +1373,7 @@ The versions were checked on 2026-12-18.
 | Command line | `clap` | Yes | 4.6.10 with its feature `derive` |
 | SSH keys of `init`, the approver's key, plan signatures | `ssh-key` | Yes, already used through `russh` | 0.7.0 with `default-features = false` and the features `std` and `ed25519`, and in the command line `encryption` for the passphrase of the approver's key |
 | Plan signature check | `ed25519-dalek` | Yes | 3.0.0 with `default-features = false`, in `protocol`, and in the tests of the helper and the gateway |
+| Generated input for the tests of the readers of server text | `proptest` | Yes | 1.12.0 with `default-features = false` and the feature `std`, only in tests. It makes a failing input smaller, and it runs on the pinned compiler, while `cargo-fuzz` needs a nightly one |
 | Passphrase prompt without echo | `rpassword` | Yes | 7.5.5, in the command line |
 | Random keys and the installation identifier | `rand` | Yes | 0.10.5. `rand::rng()` is a cryptographic generator seeded from the operating system |
 | Caller's user and groups, record lock, record files in the open folder, stop signals of the gateway, owners and modes of `init` | `nix` | Yes | 0.32.0 with the feature `fs` in `evidence`, `fs`, `signal`, `socket` and `user` in the gateway, `socket` and `user` in the executor, and `fs` and `user` in the command line |
@@ -1399,6 +1400,7 @@ Crate order, each depending only on those before it: `evidence`.
 `library-tool` (uses `advisories`, `checks` and `protocol`).
 `fetch` (uses `advisories` and `protocol`).
 `record-trace` and `xtask` (use none).
+`generated-input` (uses none), which the tests of `protocol`, `advisories`, `checks` and `domain` use.
 
 ### Target Files to Create/Modify
 

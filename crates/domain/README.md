@@ -29,6 +29,7 @@ The crate opens no file and writes no record line. Only the resolver opens a net
 *   [tests/allowlist_tests.rs](tests/allowlist_tests.rs): the tests of the probe allowlist. It runs with and without the feature.
 *   [tests/fixtures/decision/](tests/fixtures/decision/): a state, three signatures over it and the public keys `approver.pub` and `second.pub`. `ssh-keygen -Y sign -n seawall-domain` made `range.test.1.state.sig` with the first key and `second.sig` with the second. The first key also made `other-namespace.sig`, with `-n seawall-plan`. The repository holds no private key, so a change to the state needs new keys and new signatures.
 *   [tests/classify_tests.rs](tests/classify_tests.rs): the classes, their order, and which range or suffix gives the provider. It runs with and without the feature.
+*   [tests/generated_tests.rs](tests/generated_tests.rs): the readers of states, the probe allowlist, the messages of the lookup service and of the probe, and root hints on generated input. The readers of DNS messages are private, so their tests are in [src/dns/generated_tests.rs](src/dns/generated_tests.rs).
 *   [tests/net_tests.rs](tests/net_tests.rs): the edges of each reserved block, with and without the feature.
 *   [tests/policy_use.rs](tests/policy_use.rs): fails when a program of the workspace names `Policy::loopback_for_tests`.
 

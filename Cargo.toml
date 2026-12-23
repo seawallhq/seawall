@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/advisories", "crates/checks", "crates/cli", "crates/data-tool", "crates/domain", "crates/evidence", "crates/executor", "crates/fetch", "crates/gateway", "crates/helper", "crates/https", "crates/library-tool", "crates/lookup", "crates/model", "crates/modeld", "crates/protocol", "crates/range-stubs", "crates/range-test", "crates/record-trace", "crates/web", "crates/xtask"]
+members = ["crates/advisories", "crates/checks", "crates/cli", "crates/data-tool", "crates/domain", "crates/evidence", "crates/executor", "crates/fetch", "crates/gateway", "crates/generated-input", "crates/helper", "crates/https", "crates/library-tool", "crates/lookup", "crates/model", "crates/modeld", "crates/protocol", "crates/range-stubs", "crates/range-test", "crates/record-trace", "crates/web", "crates/xtask"]
 resolver = "3"
 
 [workspace.package]

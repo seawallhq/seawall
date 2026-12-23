@@ -15,7 +15,7 @@ This crate holds what each distribution says it fixed, and in which version. It 
 *   [src/index.rs](src/index.rs): `AdvisoryIndex`, which pairs the two files, and `FreshIndex`, which gives the fixes above an installed version.
 *   [src/aliases.rs](src/aliases.rs): the feed's name of a signed kernel source, such as `linux` for `linux-signed-amd64`.
 *   [src/config.rs](src/config.rs): the loader of the `[advisories]` table and its defaults.
-*   [tests/](tests/): one test file per module. The test of the releases also reads the table "Releases" of the design. The test of the converters uses small excerpts of the real feeds, which [tests/fixtures/README.md](tests/fixtures/README.md) describes. All other advisory data in the tests is synthetic.
+*   [tests/](tests/): one test file per module, and [tests/generated_tests.rs](tests/generated_tests.rs), which runs every reader and converter on generated input. The test of the releases also reads the table "Releases" of the design. The test of the converters uses small excerpts of the real feeds, which [tests/fixtures/README.md](tests/fixtures/README.md) describes. All other advisory data in the tests is synthetic.
 
 ## Converters
 

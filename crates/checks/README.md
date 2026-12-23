@@ -85,6 +85,7 @@ Only the maintainer tool `seawall-data` of [crates/data-tool](../data-tool/READM
     [tests/fixtures/comparisons/](tests/fixtures/comparisons/) holds the comparisons that every fact is tried with in `common.txt`, and one file for each fact.
 *   [tests/nuclei_templates.rs](tests/nuclei_templates.rs): the committed template set, and each rule and limit of the form.
     It also checks that the documents name the values of the rules.
+*   [tests/generated_tests.rs](tests/generated_tests.rs): the import on generated records.
 *   [tests/fixtures/range/](tests/fixtures/range/README.md): raw command outputs from the clean range machines of Debian 13 and Ubuntu 24.04, and the account and login files of the images of Debian 12 and Ubuntu 22.04.
     The parsers of the facts copy their fixtures from them.
     [crates/protocol/tests/tables_tests.rs](../protocol/tests/tables_tests.rs) reads the `stat-paths` and `stat-globs` files.

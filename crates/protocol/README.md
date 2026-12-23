@@ -89,6 +89,7 @@ The helper runs the programs of the program table, reads the files and passes th
     Each parser runs on the recorded outputs, on each rule of the shell helper that it ports and on each form that it refuses.
     [tests/common/mod.rs](tests/common/mod.rs) reads the fixtures for them.
 *   [tests/config_tests.rs](tests/config_tests.rs) and [tests/pam_tests.rs](tests/pam_tests.rs): the rules of each configuration syntax, of the PAM files and of the limits files, on the files of the default machines and on made ones.
+*   [tests/generated_tests.rs](tests/generated_tests.rs): every parser on generated input, from edited fixtures and from built texts whose right value is known.
 *   [tests/batch_tests.rs](tests/batch_tests.rs): each input refusal at its edge, the round trip of the framing for each status, and each refused output.
 *   [tests/plan_block_tests.rs](tests/plan_block_tests.rs): the exact bytes of a block, the round trip both ways, each refused form and the UTC times at their edges.
 *   [tests/sshsig_tests.rs](tests/sshsig_tests.rs): the `ssh-keygen` signatures, each refused signature with its reason, a signature in another namespace, hardware-key signatures built from a fixed seed, and the fingerprints of an RSA and an Ed25519 public key file.

@@ -1,6 +1,6 @@
 # Contributing
 
-This file says how a contribution is licensed and how a change gets into the repository. It says how to add a check and how to map it to a benchmark. It also says which jobs run on a schedule and how a release is made.
+This file says how a contribution is licensed and how a change gets into the repository. It says how to add a check, how to map it to a benchmark and how to add a reader of server text. It also says which jobs run on a schedule and how a release is made.
 
 ## License of a contribution
 
@@ -124,6 +124,21 @@ These rules hold for each mapping, of a STIG and of CIS:
 *   Write "checks mapped to" a benchmark. Never write that a server or Seawall is "compliant" with it.
 *   Never add a CIS mapping file before the owner has recorded the answer of CIS.
 *   When you change a check, its plant or a built fix, update the mapping in the same change. Look at the status, the checks and the note of each item that lists the check.
+
+## Add a reader
+
+A reader turns text of a server, such as the output of `nft`, into a value. A server can send any text, and a reader that skips a line hides a finding. So each reader has fixtures with recorded text, and tests on generated input.
+
+1.  Add the module and its fixtures. A reader of a fact goes into `crates/protocol/src/parse/`, and its fixtures into a folder of `crates/protocol/tests/fixtures/`. "Fixture secrets" of [docs/designs/check_library.md](docs/designs/check_library.md) gives the form of a secret in a fixture.
+2.  Add a test to `generated_tests.rs` of the crate that edits the fixtures. `edited_ss` in [crates/protocol/tests/generated_tests.rs](crates/protocol/tests/generated_tests.rs) is a short example. When the reader has no fixture folder, write the texts into the test. Call the reader through `read` of [crates/generated-input](crates/generated-input/README.md), which checks its time, its memory and that it gives one result.
+3.  Add a test that builds the text from values that it knows. It checks that no built line is lost: the value has the line, or the read is an error. `pam_every_rule_is_in_the_stack` is an example.
+4.  Run the tests with more inputs and another seed:
+
+    ```sh
+    PROPTEST_CASES=100000 PROPTEST_RNG_SEED=2 cargo test --release --locked -p protocol --test generated_tests
+    ```
+
+5.  When a run fails, it prints the smallest input that it found. When that input makes Seawall report a weak server as safe, it is a security flaw. Report it as [SECURITY.md](SECURITY.md) says, before you publish anything. For any other fault, make a small fixture from the input and a normal test beside the other tests of the reader. Then fix the reader.
 
 ## Scheduled jobs
 
