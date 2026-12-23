@@ -1,0 +1,8 @@
+common 6
+own 0
+common { not_equals = "none" }
+common { has_line = "none" }
+common { not_empty = true }
+common { lacks_line = "/bin/bash" }
+common { any_line = { 1 = { equals = "/etc/sudoers" } } }
+common { any_line = { 1 = { equals = "/etc/sudoers.d/a.b" } } }

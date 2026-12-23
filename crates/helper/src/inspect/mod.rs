@@ -1,0 +1,749 @@
+//! `inspect`: reads one of the helper's facts, or each fact of a batch ([`batch_on`]). Each file here
+//! holds the reads of one fact, or of a group that shares a parser, as `src/facts/` of
+//! crates/protocol does for their forms. `crate::files` reads `config_value`, `pam_stack` and
+//! `limits`. [`run_on`] is the one place that goes from a fact to its read.
+//!
+//! The programs run through [`crate::run`] and the files are read through [`crate::fsops`], behind
+//! the [`Host`] trait, so the unit tests drive every branch with a fake host. The parsers of
+//! `protocol::parse` turn the outputs into the values.
+//!
+//! A fact that is only declared has a read here that opens nothing and gives a fixed error.
+//! [`crate::parse_args`] and [`crate::parse_batch`] refuse the fact before.
+
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+use protocol::args::ArgError;
+use protocol::batch::{self, DEADLINE_SECONDS, EntryStatus, UNKNOWN_FACT};
+use protocol::facts::Fact;
+use protocol::parse::approvers::ApproversError;
+use protocol::parse::{FileMeta, ParseError};
+use protocol::tables::Program;
+use rustix::fs::FileType;
+
+use crate::files;
+use crate::fsops::{self, FsError, Kind, Meta};
+use crate::run::{self, Output, RunError};
+use crate::signature::{self, APPROVERS_FILE};
+use crate::{BatchEntry, PREFIX, argument_reason};
+
+mod accounts;
+mod apparmor;
+mod approver_keys;
+mod apt_setting;
+mod apt_sources;
+mod audit;
+mod banner;
+mod file_meta;
+mod firewall;
+mod grub_password;
+mod helper_checksum;
+mod kernel_cmdline;
+mod kernel_release;
+mod kmod;
+mod listening;
+mod listening_ports;
+mod login_files;
+mod mount;
+mod os_release;
+mod packages;
+mod pending;
+mod sshd;
+mod sudo;
+mod sysctl;
+#[cfg(test)]
+pub(crate) mod testing;
+mod time_sync;
+mod units;
+
+pub use firewall::TABLES_DIR;
+pub use helper_checksum::HELPER_PATH;
+pub use pending::STATE_DIR;
+
+/// `UID_MIN` and `ENV_SUPATH`.
+const LOGIN_DEFS: &str = "/etc/login.defs";
+
+/// The most files that `package_versions` reads of the journal, and `apt_sources` of its folder.
+const MAX_LISTED_FILES: usize = 1024;
+
+/// The fact cannot be read: exit 1 with the line `seawall-helper: cannot read <fact>: <reason>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cannot(pub String);
+
+impl Cannot {
+    fn new(reason: &str) -> Self {
+        Self(reason.to_string())
+    }
+}
+
+impl From<ParseError> for Cannot {
+    fn from(e: ParseError) -> Self {
+        Self::new(e.0)
+    }
+}
+
+/// What a fact needs from the machine.
+pub trait Host {
+    /// Runs a program: [`run::run`].
+    fn run(&self, program: Program, args: &[&str]) -> Result<Output, RunError>;
+    /// The text of a configuration file: [`fsops::read_config`].
+    fn read_config(&self, path: &Path) -> Result<String, FsError>;
+    /// The first bytes of a configuration file, `max` and one more: [`fsops::read_config_max`].
+    fn read_config_max(&self, path: &Path, max: usize) -> Result<Vec<u8>, FsError>;
+    /// The pathname expansion of an `Include` pattern: [`fsops::glob`].
+    fn glob(&self, pattern: &str) -> Vec<PathBuf>;
+    /// `[ -e ] || [ -L ]`: [`fsops::exists_or_link`].
+    fn exists_or_link(&self, path: &Path) -> bool;
+    /// The metadata of a path, its last link not followed: [`fsops::lstat_meta`].
+    fn lstat(&self, path: &Path) -> Result<Option<Meta>, FsError>;
+    /// The paths that match a pattern: [`fsops::glob_existing`].
+    fn glob_existing(&self, pattern: &str) -> Result<Vec<PathBuf>, FsError>;
+    /// What a path is after its links: [`fsops::kind`].
+    fn kind(&self, path: &Path) -> Result<Option<Kind>, FsError>;
+    /// Whether the owner of a file can execute it: [`fsops::is_executable`].
+    fn is_executable(&self, path: &Path) -> Result<bool, FsError>;
+    /// The names in a folder of configuration files: [`fsops::list_config`].
+    fn list_config(&self, dir: &Path) -> Result<Vec<String>, FsError>;
+    /// Opens a regular file with no link on its path ([`fsops::open_no_follow`]) and hands its
+    /// bytes to `sink` in pieces, to the end.
+    fn read_no_follow(&self, path: &Path, sink: &mut dyn FnMut(&[u8])) -> Result<(), FsError>;
+    /// The metadata of a path after links: [`fsops::stat_meta`].
+    fn stat(&self, path: &Path) -> Result<Option<Meta>, FsError>;
+    /// The target of a link: [`fsops::read_link`].
+    fn read_link(&self, path: &Path) -> Result<Option<PathBuf>, FsError>;
+    /// The plan folders of `pending`: [`fsops::plan_dirs`].
+    fn plan_dirs(&self, dir: &Path) -> Result<Vec<String>, FsError>;
+    /// The clock.
+    fn now(&self) -> SystemTime;
+    /// The approvers file after its file checks: [`signature::read_approvers`].
+    fn approvers_file(&self) -> Result<Vec<u8>, ApproversError>;
+    /// The text of `/proc/<pid>/cgroup`. An error when the process has gone.
+    fn cgroup(&self, pid: u32) -> Result<String, FsError>;
+    /// The names in a folder with no link on its path: [`fsops::list_names`].
+    fn list_names(&self, dir: &Path) -> Result<Vec<String>, FsError>;
+}
+
+/// The machine the helper runs on.
+pub struct RealHost;
+
+impl Host for RealHost {
+    fn run(&self, program: Program, args: &[&str]) -> Result<Output, RunError> {
+        run::run(program, args)
+    }
+
+    fn read_config(&self, path: &Path) -> Result<String, FsError> {
+        fsops::read_config(path)
+    }
+
+    fn read_config_max(&self, path: &Path, max: usize) -> Result<Vec<u8>, FsError> {
+        fsops::read_config_max(path, max)
+    }
+
+    fn glob(&self, pattern: &str) -> Vec<PathBuf> {
+        fsops::glob(pattern)
+    }
+
+    fn exists_or_link(&self, path: &Path) -> bool {
+        fsops::exists_or_link(path)
+    }
+
+    fn lstat(&self, path: &Path) -> Result<Option<Meta>, FsError> {
+        fsops::lstat_meta(path)
+    }
+
+    fn glob_existing(&self, pattern: &str) -> Result<Vec<PathBuf>, FsError> {
+        fsops::glob_existing(pattern)
+    }
+
+    fn kind(&self, path: &Path) -> Result<Option<Kind>, FsError> {
+        fsops::kind(path)
+    }
+
+    fn is_executable(&self, path: &Path) -> Result<bool, FsError> {
+        fsops::is_executable(path)
+    }
+
+    fn list_config(&self, dir: &Path) -> Result<Vec<String>, FsError> {
+        fsops::list_config(dir)
+    }
+
+    fn read_no_follow(&self, path: &Path, sink: &mut dyn FnMut(&[u8])) -> Result<(), FsError> {
+        let mut file = std::fs::File::from(fsops::open_no_follow(path)?);
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            match file.read(&mut buf) {
+                Ok(0) => return Ok(()),
+                Ok(n) => sink(&buf[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+
+    fn stat(&self, path: &Path) -> Result<Option<Meta>, FsError> {
+        fsops::stat_meta(path)
+    }
+
+    fn read_link(&self, path: &Path) -> Result<Option<PathBuf>, FsError> {
+        fsops::read_link(path)
+    }
+
+    fn plan_dirs(&self, dir: &Path) -> Result<Vec<String>, FsError> {
+        fsops::plan_dirs(dir)
+    }
+
+    fn now(&self) -> SystemTime {
+        SystemTime::now()
+    }
+
+    fn approvers_file(&self) -> Result<Vec<u8>, ApproversError> {
+        signature::read_approvers(Path::new(APPROVERS_FILE), 0)
+    }
+
+    fn cgroup(&self, pid: u32) -> Result<String, FsError> {
+        fsops::read_config(Path::new(&format!("/proc/{pid}/cgroup")))
+    }
+
+    fn list_names(&self, dir: &Path) -> Result<Vec<String>, FsError> {
+        fsops::list_names(dir)
+    }
+}
+
+/// Reads the fact on this machine. The argument words are those that [`crate::parse_args`] checked.
+pub fn run<T: AsRef<str>>(fact: Fact, arguments: &[T]) -> Result<String, Cannot> {
+    run_on(&RealHost, fact, arguments)
+}
+
+/// Reads the fact through `host`. The value must have the fact's form and fit its output limit
+/// with its newline, else the fact cannot be read.
+pub fn run_on<T: AsRef<str>>(
+    host: &dyn Host,
+    fact: Fact,
+    arguments: &[T],
+) -> Result<String, Cannot> {
+    let word = |i: usize| arguments.get(i).map_or("", AsRef::as_ref);
+    let arg = word(0);
+    let value = match fact {
+        Fact::AccountState => accounts::account_state(host, arg),
+        Fact::Accounts => accounts::accounts(host),
+        Fact::ActiveUnits => units::active_units(host),
+        Fact::Apparmor => apparmor::apparmor(host),
+        Fact::ApproverKeys => Ok(approver_keys::approver_keys(host)),
+        Fact::AptSetting => apt_setting::apt_setting(host, arg),
+        Fact::AptSources => apt_sources::apt_sources(host),
+        Fact::AuditRuleset => audit::audit_ruleset(host, arg),
+        Fact::AuditRulesetPersisted => audit::audit_ruleset_persisted(host, arg),
+        Fact::AuditStatus => audit::audit_status(host),
+        Fact::Banner => banner::banner(host, arg),
+        Fact::ConfigValue => files::config_value(host, arg, word(1)),
+        Fact::FileMeta => file_meta::file_meta(host, arg),
+        Fact::FirewallInput => firewall::firewall_input(host),
+        Fact::GlobMeta => file_meta::glob_meta(host, arg),
+        Fact::Groups => accounts::groups_value(host),
+        Fact::GrubPassword => grub_password::grub_password(host),
+        Fact::HelperChecksum => helper_checksum::helper_checksum(host),
+        Fact::KernelCmdline => kernel_cmdline::kernel_cmdline(host, arg),
+        Fact::KernelRelease => kernel_release::kernel_release(host),
+        Fact::Kmod => kmod::kmod(host, arg),
+        Fact::Limits => files::hard_limit(host, arg),
+        Fact::Listening => listening::listening(host, arg),
+        Fact::ListeningPorts => listening_ports::listening_ports(host),
+        Fact::Mount => mount::mount(host, arg),
+        Fact::MountPersisted => mount::mount_persisted(host, arg),
+        Fact::OsRelease => os_release::os_release(host),
+        Fact::PackageVersion => packages::package_version(host, arg),
+        Fact::PackageVersions => packages::package_versions(host),
+        Fact::PamStack => files::pam_stack(host, arg),
+        Fact::Pending => pending::pending(host),
+        Fact::RootPath => login_files::root_path(host),
+        Fact::SeawallTables => firewall::seawall_tables(host),
+        Fact::ShellSettings => login_files::shell_settings(host),
+        Fact::Shells => login_files::shells(host),
+        Fact::SshPasswordLogin => sshd::ssh_password_login(host),
+        Fact::SshdMatchKeywords => sshd::sshd_match_keywords(host),
+        Fact::SshdOption => sshd::sshd_option(host, arg),
+        Fact::SudoDefaults => sudo::sudo_defaults(host),
+        Fact::SudoRules => sudo::sudo_rules(host),
+        Fact::Sysctl => sysctl::sysctl(host, arg),
+        Fact::SysctlPersisted => sysctl::sysctl_persisted(host, arg),
+        Fact::TimeSync => time_sync::time_sync(host),
+        Fact::Unit => units::unit(host, arg),
+    }?;
+    if !fact.can_print(&value) || value.len() + 1 > fact.max_output() {
+        return Err(Cannot::new("the value has an unexpected form"));
+    }
+    Ok(value)
+}
+
+/// Reads each entry of a checked batch on this machine and writes it to `out`, with the real
+/// clock.
+pub fn batch(entries: &[BatchEntry], out: &mut dyn Write) -> io::Result<()> {
+    batch_on(&RealHost, entries, out, Instant::now)
+}
+
+/// Reads each entry of a checked batch through `host`, in order, and writes each to `out` as
+/// soon as it is read: the header line `#seawall <index> <status> <length>`, then the bytes and
+/// a line feed. The bytes are the value of a single `inspect` for status 0, and its stderr line
+/// for status 1 and for an unknown fact or an unknown id, status 64. All without their line feed.
+/// The deadline is [`DEADLINE_SECONDS`] after the first reading of `now`. An entry not started by
+/// then is `skipped`, whatever its fact. An entry that has started runs to its end. A failed write
+/// stops the batch.
+pub fn batch_on(
+    host: &dyn Host,
+    entries: &[BatchEntry],
+    out: &mut dyn Write,
+    mut now: impl FnMut() -> Instant,
+) -> io::Result<()> {
+    let deadline = now().checked_add(Duration::from_secs(DEADLINE_SECONDS));
+    for (i, entry) in entries.iter().enumerate() {
+        let (status, bytes) = if deadline.is_some_and(|d| now() >= d) {
+            (EntryStatus::Skipped, String::new())
+        } else {
+            match entry {
+                BatchEntry::Unknown => (EntryStatus::Refused, format!("{PREFIX}{UNKNOWN_FACT}")),
+                BatchEntry::UnknownId { fact } => {
+                    let reason = argument_reason(*fact, ArgError::Form { index: 1 });
+                    (EntryStatus::Refused, format!("{PREFIX}{reason}"))
+                }
+                BatchEntry::Fact { fact, arguments } => match run_on(host, *fact, arguments) {
+                    Ok(value) => (EntryStatus::Ok, value),
+                    Err(Cannot(reason)) => (
+                        EntryStatus::Cannot,
+                        format!("{PREFIX}cannot read {}: {reason}", fact.name()),
+                    ),
+                },
+            }
+        };
+        out.write_all(batch::header(i + 1, status, bytes.len()).as_bytes())?;
+        out.write_all(bytes.as_bytes())?;
+        out.write_all(b"\n")?;
+    }
+    Ok(())
+}
+
+/// The error of a declared fact, whose read is not built yet. No call reaches it.
+fn not_implemented() -> Cannot {
+    Cannot::new("the fact is not implemented")
+}
+
+/// Runs a program and keeps its output when it exited 0, else gives `reason`.
+fn run_ok(
+    host: &dyn Host,
+    program: Program,
+    args: &[&str],
+    reason: &str,
+) -> Result<String, Cannot> {
+    match host.run(program, args) {
+        Ok(out) if out.success() => Ok(out.stdout),
+        _ => Err(Cannot::new(reason)),
+    }
+}
+
+/// The exit code of a program that started and exited, else `None`.
+fn exit_code(host: &dyn Host, program: Program, args: &[&str]) -> (Option<i32>, String) {
+    match host.run(program, args) {
+        Ok(out) => (out.code, out.stdout),
+        Err(_) => (None, String::new()),
+    }
+}
+
+/// The output of `nft list ruleset`.
+fn ruleset(host: &dyn Host) -> Result<String, Cannot> {
+    run_ok(
+        host,
+        Program::Nft,
+        &["list", "ruleset"],
+        "nft list ruleset failed",
+    )
+}
+
+/// The bytes that the files of one fact may still have.
+struct Budget {
+    left: usize,
+    /// The reason when the files have more.
+    over: &'static str,
+}
+
+impl Budget {
+    /// The text of a file, each invalid UTF-8 byte as U+FFFD. The first error is the file's own, and
+    /// the second is that the files are too large.
+    fn read(&mut self, host: &dyn Host, path: &Path) -> Result<Result<String, FsError>, Cannot> {
+        let bytes = match host.read_config_max(path, self.left) {
+            Ok(bytes) => bytes,
+            Err(e) => return Ok(Err(e)),
+        };
+        self.left = self
+            .left
+            .checked_sub(bytes.len())
+            .ok_or_else(|| Cannot::new(self.over))?;
+        Ok(Ok(String::from_utf8_lossy(&bytes).into_owned()))
+    }
+}
+
+/// The text of a file that the fact cannot do without.
+fn required(host: &dyn Host, path: &str) -> Result<String, Cannot> {
+    host.read_config(Path::new(path))
+        .map_err(|_| Cannot(format!("{path} is missing or unreadable")))
+}
+
+/// The text of a file that may be missing, `None` when it is. A file that is there and cannot be
+/// read is an error.
+fn existing(host: &dyn Host, path: &str) -> Result<Option<String>, Cannot> {
+    match host.read_config(Path::new(path)) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.is_missing() => Ok(None),
+        Err(_) => Err(Cannot(format!("{path} cannot be read"))),
+    }
+}
+
+/// [`existing`], with an empty text for a missing file.
+fn optional(host: &dyn Host, path: &str) -> Result<String, Cannot> {
+    Ok(existing(host, path)?.unwrap_or_default())
+}
+
+/// The metadata of a path after links, as the parsers read it.
+fn stat(host: &dyn Host, path: impl AsRef<Path>) -> Result<Option<FileMeta>, FsError> {
+    Ok(host.stat(path.as_ref())?.map(|meta| FileMeta {
+        kind: type_word(meta.kind),
+        mode: meta.mode,
+        uid: meta.uid,
+        gid: meta.gid,
+    }))
+}
+
+/// The word of a file type, one of `protocol::facts::FILE_TYPES`.
+fn type_word(kind: FileType) -> &'static str {
+    match kind {
+        FileType::RegularFile => "file",
+        FileType::Directory => "directory",
+        FileType::Symlink => "link",
+        FileType::Fifo => "fifo",
+        FileType::Socket => "socket",
+        FileType::CharacterDevice => "char-device",
+        FileType::BlockDevice => "block-device",
+        FileType::Unknown => "unknown",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::os_release::OS_RELEASE;
+    use super::testing::*;
+    use super::*;
+
+    /// The mark of a fact and its read change together.
+    #[test]
+    fn a_fact_without_a_read_is_not_implemented() {
+        for fact in Fact::ALL {
+            let unread =
+                Fake::new().read(*fact, None) == Err("the fact is not implemented".to_string());
+            assert_eq!(unread, !fact.is_implemented(), "{fact:?}");
+        }
+    }
+
+    #[test]
+    fn a_value_of_another_form_is_not_printed() {
+        // The parser keeps the characters of a version, the value form wants a Debian version.
+        let fake = Fake::new().program(&dpkg("vim"), 0, "installed 1.0-\n");
+        assert_eq!(
+            fake.read(Fact::PackageVersion, Some("vim")).unwrap_err(),
+            "the value has an unexpected form"
+        );
+        // A value longer than the output limit.
+        let mut long = Fake::new().program(LIST_UNITS, 0, "");
+        long.plans = Some((0..2000).map(|i| format!("p{i:063}")).collect());
+        assert_eq!(
+            long.read(Fact::Pending, None).unwrap_err(),
+            "the value has an unexpected form"
+        );
+        let mut fits = Fake::new().program(LIST_UNITS, 0, "");
+        fits.plans = Some((0..100).map(|i| format!("p{i:063}")).collect());
+        assert!(fits.read(Fact::Pending, None).is_ok());
+    }
+
+    /// The real folder reads: this process has a cgroup, and a link in the place of the tables
+    /// folder is not followed.
+    #[test]
+    fn the_real_host_reads_a_cgroup_and_refuses_a_linked_folder() {
+        let text = RealHost.cgroup(std::process::id()).unwrap();
+        assert!(text.contains(":/"), "{text:?}");
+        assert!(RealHost.cgroup(u32::MAX).is_err());
+        let base = std::env::temp_dir().join(format!("seawall-tables-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("real")).unwrap();
+        let base = base.canonicalize().unwrap();
+        std::fs::write(base.join("real/seawall-p1.nft"), "").unwrap();
+        std::os::unix::fs::symlink(base.join("real"), base.join("link")).unwrap();
+        assert_eq!(
+            RealHost.list_names(&base.join("real")).unwrap(),
+            ["seawall-p1.nft"]
+        );
+        for refused in ["link", "real/seawall-p1.nft"] {
+            let Err(FsError::Io(e)) = RealHost.list_names(&base.join(refused)) else {
+                panic!("{refused} was listed");
+            };
+            assert_ne!(e.kind(), io::ErrorKind::NotFound, "{refused}");
+        }
+        let Err(FsError::Io(e)) = RealHost.list_names(&base.join("absent")) else {
+            panic!("an absent folder was listed");
+        };
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A host with `os_release` that reads and `pending` that cannot.
+    fn batch_host() -> Fake {
+        let mut fake = Fake::new().file(
+            OS_RELEASE,
+            &fixture("os_release", "debian-clean.os-release"),
+        );
+        fake.plans = None;
+        fake
+    }
+
+    #[test]
+    fn a_batch_prints_each_entry_in_order() {
+        let entries = [
+            entry(Fact::OsRelease, None),
+            BatchEntry::Unknown,
+            entry(Fact::Pending, None),
+        ];
+        let out = run_batch(&batch_host(), &entries, clock(usize::MAX, Duration::ZERO));
+        let cannot =
+            "seawall-helper: cannot read pending: /var/lib/seawall-target is not a directory";
+        let want = format!(
+            "#seawall 1 0 9\ndebian 13\n#seawall 2 64 28\nseawall-helper: unknown fact\n#seawall 3 1 {}\n{cannot}\n",
+            cannot.len()
+        );
+        assert_eq!(out, want);
+        let parsed = batch::parse_output(out.as_bytes()).unwrap();
+        let statuses: Vec<EntryStatus> = parsed.iter().map(|e| e.status).collect();
+        assert_eq!(
+            statuses,
+            [EntryStatus::Ok, EntryStatus::Refused, EntryStatus::Cannot]
+        );
+    }
+
+    /// An id that a later helper can know costs its own entry only.
+    #[test]
+    fn an_unknown_id_is_status_64_and_the_batch_goes_on() {
+        let entries =
+            crate::parse_batch(b"file_meta nologin\nos_release\nglob_meta nologin\nos_release\n")
+                .unwrap();
+        let out = run_batch(&batch_host(), &entries, clock(usize::MAX, Duration::ZERO));
+        let parsed = batch::parse_output(out.as_bytes()).unwrap();
+        let got: Vec<(EntryStatus, &[u8])> = parsed.iter().map(|e| (e.status, e.bytes)).collect();
+        let want: [(EntryStatus, &[u8]); 4] = [
+            (
+                EntryStatus::Refused,
+                b"seawall-helper: the path id is not valid",
+            ),
+            (EntryStatus::Ok, b"debian 13"),
+            (
+                EntryStatus::Refused,
+                b"seawall-helper: the glob id is not valid",
+            ),
+            (EntryStatus::Ok, b"debian 13"),
+        ];
+        assert_eq!(got, want);
+        let entries = crate::parse_batch(
+            b"config_value faillock later\nos_release\npam_stack later\nos_release\n",
+        )
+        .unwrap();
+        let out = run_batch(&batch_host(), &entries, clock(usize::MAX, Duration::ZERO));
+        let parsed = batch::parse_output(out.as_bytes()).unwrap();
+        let got: Vec<(EntryStatus, &[u8])> = parsed.iter().map(|e| (e.status, e.bytes)).collect();
+        let want: [(EntryStatus, &[u8]); 4] = [
+            (
+                EntryStatus::Refused,
+                b"seawall-helper: the file id with its key is not valid",
+            ),
+            (EntryStatus::Ok, b"debian 13"),
+            (
+                EntryStatus::Refused,
+                b"seawall-helper: the PAM service is not valid",
+            ),
+            (EntryStatus::Ok, b"debian 13"),
+        ];
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn a_batch_reads_the_unit_facts_next_to_a_fact_that_cannot_be_read() {
+        let fake = batch_host()
+            .program(
+                SHOW_SSH,
+                0,
+                "LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n",
+            )
+            .program(
+                SHOW_SERVICES,
+                0,
+                "Id=b.service\nType=simple\nActiveState=active\nSubState=running\nNRestarts=0\n\n\
+                 Id=a.service\nType=oneshot\nActiveState=failed\nSubState=failed\nNRestarts=0\n",
+            );
+        let entries = [
+            entry(Fact::Unit, Some("ssh.service")),
+            // The fake has no output for this unit, so systemctl cannot be started.
+            entry(Fact::Unit, Some("cron.service")),
+            entry(Fact::ActiveUnits, None),
+        ];
+        let out = run_batch(&fake, &entries, clock(usize::MAX, Duration::ZERO));
+        let parsed = batch::parse_output(out.as_bytes()).unwrap();
+        let read: Vec<(EntryStatus, &str)> = parsed
+            .iter()
+            .map(|e| (e.status, std::str::from_utf8(e.bytes).unwrap()))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                (EntryStatus::Ok, "enabled active"),
+                (
+                    EntryStatus::Cannot,
+                    "seawall-helper: cannot read unit: systemctl show failed"
+                ),
+                (
+                    EntryStatus::Ok,
+                    "a.service oneshot failed failed 0\nb.service simple active running 0"
+                ),
+            ]
+        );
+    }
+
+    /// A fact with two argument words, and an entry that fails between two that are read.
+    #[test]
+    fn a_batch_of_the_configuration_facts() {
+        let host = Fake::new()
+            .file("/etc/security/faillock.conf", "deny = 5\n")
+            .file("/etc/pam.d/su", "auth include gone\n")
+            .file(
+                "/etc/pam.d/login",
+                "auth required a.so\nauth required b.so\n",
+            )
+            .file("/etc/security/limits.conf", "* hard core 0\n");
+        let entries = [
+            entry(Fact::ConfigValue, Some("faillock deny")),
+            entry(Fact::PamStack, Some("su")),
+            entry(Fact::PamStack, Some("login")),
+            entry(Fact::Limits, Some("core")),
+        ];
+        let out = run_batch(&host, &entries, clock(usize::MAX, Duration::ZERO));
+        let cannot = "seawall-helper: cannot read pam_stack: an included PAM file is missing";
+        assert_eq!(
+            out,
+            format!(
+                "#seawall 1 0 1\n5\n#seawall 2 1 {}\n{cannot}\n#seawall 3 0 41\nauth required a.so -\nauth required b.so -\n#seawall 4 0 1\n0\n",
+                cannot.len()
+            )
+        );
+    }
+
+    #[test]
+    fn a_batch_value_is_the_single_inspect_value() {
+        let fake = batch_host().program(LIST_UNITS, 0, "");
+        let mut multi = fake;
+        multi.plans = Some(vec!["p1".to_string(), "p2".to_string()]);
+        let out = run_batch(
+            &multi,
+            &[entry(Fact::Pending, None), entry(Fact::Pending, None)],
+            clock(usize::MAX, Duration::ZERO),
+        );
+        assert_eq!(out, "#seawall 1 0 5\np1\np2\n#seawall 2 0 5\np1\np2\n");
+        assert_eq!(multi.read(Fact::Pending, None).unwrap(), "p1\np2");
+    }
+
+    #[test]
+    fn a_failed_sshd_option_does_not_stop_the_batch() {
+        let fake = Fake::new().program("sshd -T", 0, "port 22\nport 2222\nallowgroups unset\n");
+        let out = run_batch(
+            &fake,
+            &[
+                entry(Fact::SshdOption, Some("allowgroups")),
+                entry(Fact::SshdOption, Some("port")),
+            ],
+            clock(usize::MAX, Duration::ZERO),
+        );
+        let cannot = "seawall-helper: cannot read sshd_option: the value of the keyword is a word that reads as not set";
+        assert_eq!(
+            out,
+            format!(
+                "#seawall 1 1 {}\n{cannot}\n#seawall 2 0 7\n22\n2222\n",
+                cannot.len()
+            )
+        );
+    }
+
+    #[test]
+    fn entries_after_the_deadline_are_skipped() {
+        let entries = [
+            entry(Fact::OsRelease, None),
+            BatchEntry::Unknown,
+            entry(Fact::OsRelease, None),
+            entry(Fact::Pending, None),
+        ];
+        // The first reading sets the deadline, the second starts entry 1, then the clock is at
+        // the deadline.
+        let out = run_batch(
+            &batch_host(),
+            &entries,
+            clock(2, Duration::from_secs(DEADLINE_SECONDS)),
+        );
+        assert_eq!(
+            out,
+            "#seawall 1 0 9\ndebian 13\n#seawall 2 skipped 0\n\n#seawall 3 skipped 0\n\n#seawall 4 skipped 0\n\n"
+        );
+        // One second before the deadline, every entry still starts.
+        let out = run_batch(
+            &batch_host(),
+            &entries,
+            clock(1, Duration::from_secs(DEADLINE_SECONDS - 1)),
+        );
+        let parsed = batch::parse_output(out.as_bytes()).unwrap();
+        assert_eq!(parsed.len(), 4);
+        assert!(parsed.iter().all(|e| e.status != EntryStatus::Skipped));
+        // Skipped from the first entry on, the unknown fact included.
+        let out = run_batch(
+            &batch_host(),
+            &[BatchEntry::Unknown],
+            clock(1, Duration::from_secs(DEADLINE_SECONDS + 1)),
+        );
+        assert_eq!(out, "#seawall 1 skipped 0\n\n");
+    }
+
+    /// A writer that takes `room` bytes and then fails, as a closed pipe does.
+    struct Closed {
+        room: usize,
+    }
+
+    impl Write for Closed {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.room == 0 {
+                return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+            }
+            let n = buf.len().min(self.room);
+            self.room -= n;
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_failed_write_stops_the_batch() {
+        let entries = [entry(Fact::OsRelease, None), entry(Fact::OsRelease, None)];
+        for room in [0, 5, 20] {
+            let mut out = Closed { room };
+            let err = batch_on(
+                &batch_host(),
+                &entries,
+                &mut out,
+                clock(usize::MAX, Duration::ZERO),
+            )
+            .unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::BrokenPipe, "{room}");
+        }
+    }
+}

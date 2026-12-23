@@ -1,0 +1,208 @@
+{ equals = "enabled" }
+{ not_equals = "none" }
+{ in = ["absent", "unlocked"] }
+{ not_in = ["debian 13"] }
+{ equals = " no" }
+# `0` is also a version.
+{ not_equals = "0" }
+{ in = ["unlimited", "10"] }
+{ equals = "absent" }
+{ int_below = 1 }
+{ int_above = 1 }
+{ mode_exceeds = "0644" }
+{ owner_not = "root" }
+{ group_not_in = ["root"] }
+{ word_missing = "a" }
+{ word_present = "a" }
+# A text that is not one word can never be in the value split on blanks and commas.
+{ word_missing = "" }
+{ word_present = "a b" }
+{ word_present = "a,b" }
+{ list_has_any = ["a"] }
+{ list_has_any = ["a b", "LC_*"] }
+# A word that can never be an element of the value split on commas and line feeds.
+{ list_has_any = [""] }
+{ list_has_any = ["a", ""] }
+{ list_has_any = ["a,b"] }
+{ list_has_any = ["a\nb"] }
+{ list_has_any = [" a"] }
+{ list_has_any = ["a\t"] }
+{ list_has_any = ["a "] }
+# The text of a line comparison must be a line that the form can print.
+{ has_line = "p1" }
+{ lacks_line = "p1" }
+{ has_line = "none" }
+{ has_line = "plan 1" }
+{ lacks_line = "plan 1" }
+# A text of two lines can never equal one line.
+{ has_line = "p1\np2" }
+{ lacks_line = "p1\np2" }
+{ has_line = "a\nb" }
+{ lacks_line = "a\nb" }
+# A line of sshd_match_keywords has one field, a keyword.
+{ any_line = { 1 = { equals = "banner" } } }
+{ no_line = { 1 = { not_in = ["banner", "port"] } } }
+# The control, the module and the arguments of a PAM rule can be any word, and a value of
+# a configuration file any line.
+{ any_line = { 2 = { equals = "banner" } } }
+{ any_line = { 1 = { equals = "banner" }, 2 = { equals = "port" } } }
+{ any_line = { 1 = { int_above = 1 } } }
+{ any_line = { 1 = { in = ["banner", "Port"] } } }
+{ no_line = { 1 = { equals = "banner\nport" } } }
+{ not_empty = true }
+{ any_line = { 1 = { equals = "a" } } }
+{ no_line = { 1 = { equals = "a" } } }
+# Each field number must exist, and each field must be able to have the word.
+{ any_line = { 1 = { equals = "tcp" } } }
+{ any_line = { 1 = { equals = "ufw" } } }
+{ no_line = { 2 = { equals = "loaded" } } }
+{ no_line = { 1 = { equals = "seawall-p1" } } }
+{ any_line = { 2 = { equals = "gone" } } }
+{ any_line = { 3 = { equals = "non-local" }, 5 = { equals = "no" } } }
+{ any_line = { 4 = { not_in = ["ssh.service", "-"] } } }
+# Field 4 of active_units is a sub-state, which can be any lower-case word.
+{ any_line = { 4 = { not_in = ["ssh"] } } }
+{ any_line = { 4 = { equals = "no" } } }
+{ any_line = { 5 = { equals = "maybe" } } }
+{ any_line = { 6 = { equals = "no" } } }
+{ any_line = { 2 = { int_below = 1024 } } }
+{ any_line = { 2 = { int_above = 1024 } } }
+# No port is below 1 or above 65535.
+{ any_line = { 2 = { int_below = 1 } } }
+{ any_line = { 2 = { int_above = 65535 } } }
+{ any_line = { 1 = { int_below = 1024 } } }
+{ has_line = "seawall-p1 missing" }
+{ has_line = "tcp 22 non-local ssh.service no" }
+{ has_line = "ufw drop yes yes" }
+{ has_line = "/bin link 0777 root root" }
+# A rule of a PAM stack has four fields, and the last one is its arguments.
+{ has_line = "auth required pam_unix.so -" }
+{ lacks_line = "auth required pam_unix.so" }
+{ any_line = { 1 = { equals = "auth" }, 3 = { equals = "pam_unix.so" } } }
+{ any_line = { 1 = { equals = "AUTH" } } }
+{ any_line = { 3 = { equals = "pam unix.so" } } }
+{ no_line = { 1 = { equals = "auth" }, 4 = { word_present = "nullok" } } }
+{ any_line = { 4 = { word_missing = "yescrypt" } } }
+{ any_line = { 4 = [{ word_missing = "yescrypt" }, { word_missing = "sha512" }] } }
+{ any_line = { 4 = [{ word_missing = "yescrypt" }, { equals = "a b" }] } }
+{ no_line = { 4 = { word_int_above = { remember = -1 } } } }
+# A misspelled name, a flag, a group and another field.
+{ no_line = { 4 = { word_int_above = { dealy = 1 } } } }
+{ no_line = { 4 = { word_int_above = { nullok = 1 } } } }
+{ no_line = { 4 = { word_int_above = { group = 1 } } } }
+{ no_line = { 3 = { word_int_above = { delay = 1 } } } }
+{ word_int_above = { delay = 1 } }
+{ any_line = { 3 = { base_name = "pam_unix.so" } } }
+# The control of a rule, a path, two words and no word.
+{ any_line = { 2 = { base_name = "required" } } }
+{ any_line = { 3 = { base_name = "a/pam_unix.so" } } }
+{ any_line = { 3 = { base_name = "pam_unix.so -" } } }
+{ any_line = { 3 = { base_name = "" } } }
+{ base_name = "pam_unix.so" }
+{ any_line = { 4 = { list_has_any = ["md5", "sha256"] } } }
+# A misspelled flag, a number argument and another field.
+{ any_line = { 4 = { list_has_any = ["md5", "sha265"] } } }
+{ any_line = { 4 = { list_has_any = ["remember"] } } }
+{ any_line = { 3 = { list_has_any = ["md5"] } } }
+{ any_line = { 4 = { word_present = "a,b" } } }
+{ any_line = { 4 = { word_present = "" } } }
+{ any_line = { 3 = { word_present = "a" } } }
+{ any_line = { 5 = { equals = "pam_unix.so" } } }
+{ lacks_line = "/bin/bash" }
+{ has_line = "wheel 10 ann,bob" }
+{ has_line = "/bin absent 0755 root root" }
+# The value of shell_settings is always three lines, so one line is no value of it.
+{ has_line = "tmout unset not-readonly" }
+{ lacks_line = "umask_root 027 -" }
+{ any_line = { 6 = { int_above = 1 } } }
+{ any_line = { 7 = { equals = "-1" } } }
+{ any_line = { 7 = { int_below = -1 } } }
+{ any_line = { 15 = { equals = "no" } } }
+{ any_line = { 16 = { equals = "no" } } }
+{ any_line = { 5 = { equals = "unlocked" } } }
+{ any_line = { 13 = { mode_exceeds = "0750" } } }
+{ any_line = { 13 = { in = ["absent", "unreadable"] } } }
+{ any_line = { 3 = { mode_exceeds = "0755" } } }
+{ any_line = { 4 = { owner_not = "root" } } }
+{ any_line = { 4 = { owner_not = "a b" } } }
+{ any_line = { 5 = { group_not_in = ["root", "staff"] } } }
+{ any_line = { 2 = { equals = "link" } } }
+{ any_line = { 1 = { mode_exceeds = "0600" } } }
+{ any_line = { 4 = { mode_exceeds = "0600" } } }
+{ any_line = { 1 = { owner_not = "root" } } }
+{ any_line = { 2 = { not_in = ["027", "0", "unset"] } } }
+{ any_line = { 2 = { equals = "0027" } } }
+# The mode, the owner and the group of file_meta, one field before those of glob_meta.
+{ any_line = { 2 = { mode_exceeds = "0640" } } }
+{ any_line = { 3 = { owner_not = "root" } } }
+{ any_line = { 4 = { group_not_in = ["root"] } } }
+{ any_line = { 5 = { owner_not = "root" } } }
+# Only the lines of accounts and groups can repeat a field.
+{ duplicate_field = 1 }
+{ duplicate_field = 3 }
+{ duplicate_field = 15 }
+{ duplicate_field = 16 }
+# A line of sudo_defaults is a setting, and one of sudo_rules a command of a rule.
+{ has_line = "use_pty - all" }
+{ lacks_line = "use_pty set" }
+{ has_line = "/etc/sudoers root ALL - ALL" }
+{ any_line = { 1 = { equals = "!use_pty" } } }
+{ any_line = { 1 = { equals = "/etc/sudoers" } } }
+{ any_line = { 1 = { equals = "/etc/sudoers.d/a.b" } } }
+{ any_line = { 3 = { equals = "all" } } }
+{ any_line = { 5 = { equals = "ALL" } } }
+# The timeout of a sudo time stamp can be negative, and no other field 2 is below 0.
+{ any_line = { 2 = { int_below = -1 } } }
+# A word that is no tag can never be in field 4 of a sudo rule.
+{ any_line = { 4 = { word_present = "NOPASSWD" } } }
+{ any_line = { 4 = { word_present = "!authenticate" } } }
+{ version_below = "1.0-1" }
+{ version_below = "not a version" }
+{ support_ended = true }
+{ equals = "maybe" }
+{ equals = "not-installed" }
+{ equals = "not-found" }
+# Two words of this kind are also a distribution and a value of an SSH option.
+{ in = ["enabled active", "- active"] }
+{ equals = "enabled actve" }
+{ has_line = "a.service simple active running 0" }
+{ lacks_line = "a.service simple active running 0" }
+{ has_line = "a.service" }
+# Field 2 of unit is its active state, field 2 of active_units the service type.
+{ any_line = { 2 = { equals = "active" } } }
+{ no_line = { 2 = { not_equals = "active" } } }
+{ any_line = { 1 = { in = ["enabled", "static"] }, 2 = { equals = "active" } } }
+{ any_line = { 2 = { equals = "actve" } } }
+# Each word is also a keyword.
+{ any_line = { 1 = { in = ["enabled", "enabeld"] } } }
+{ any_line = { 3 = { equals = "active" } } }
+{ any_line = { 3 = { equals = "failed" } } }
+{ no_line = { 3 = { not_in = ["active", "activating"] } } }
+# The fact lists no inactive service.
+{ any_line = { 3 = { equals = "inactive" } } }
+{ any_line = { 5 = { int_above = 0 } } }
+{ any_line = { 5 = { int_below = 9 } } }
+# The edges of the bound: the field has a value on both sides of it.
+{ any_line = { 5 = { int_below = 1 } } }
+{ any_line = { 5 = { int_below = 0 } } }
+{ no_line = { 5 = { int_below = 0 } } }
+{ any_line = { 5 = { int_below = -1 } } }
+{ any_line = { 5 = { int_below = 4294967295 } } }
+{ any_line = { 5 = { int_below = 4294967296 } } }
+{ no_line = { 5 = { int_above = -1 } } }
+{ any_line = { 5 = { int_above = 4294967294 } } }
+{ any_line = { 5 = { int_above = 4294967295 } } }
+{ any_line = { 5 = { int_above = 9223372036854775807 } } }
+{ any_line = { 4 = { int_above = 0 } } }
+{ any_line = { 6 = { int_above = 0 } } }
+# The state of a package, and the type and the URI of a package source.
+{ any_line = { 6 = { not_equals = "installed" } } }
+{ any_line = { 6 = { equals = "config-files" } } }
+{ any_line = { 1 = { equals = "deb" }, 2 = { equals = "http://***@h.example/***" } } }
+{ any_line = { 1 = { equals = "deb" }, 2 = { equals = "http://u:p@h.example/d" } } }
+{ has_line = "bash arm64 5.2.15-2+b10 bash 5.2.15-2 installed" }
+{ lacks_line = "deb http://h.example/*** trixie main,contrib" }
+# One field that does not fit refuses the table.
+{ any_line = { 3 = { equals = "active" }, 6 = { equals = "active" } } }
+{ any_line = { 2 = { word_present = "active" } } }
+{ any_line = { 2 = { not_empty = true } } }

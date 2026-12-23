@@ -86,7 +86,7 @@ done
 grep -qF '"load-tables"' "$root/crates/helper/src/lib.rs" || fail "the helper has no mode load-tables"
 grep -qF "\"$(basename "$unit_path")\"" "$root/crates/helper/src/write.rs" ||
   fail "the helper does not name $(basename "$unit_path")"
-grep -qF "\"$tables_dir\"" "$root/crates/helper/src/inspect.rs" ||
+grep -qF "\"$tables_dir\"" "$root/crates/helper/src/inspect/firewall.rs" ||
   fail "the helper does not name $tables_dir"
 
 # The sudo rule does not name the mode.

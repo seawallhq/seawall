@@ -1,0 +1,34 @@
+common 14
+own 18
+common { equals = "absent" }
+common { any_line = { 4 = { not_in = ["ssh.service", "-"] } } }
+common { any_line = { 4 = { not_in = ["ssh"] } } }
+common { any_line = { 4 = { equals = "no" } } }
+common { any_line = { 4 = { owner_not = "root" } } }
+common { any_line = { 2 = { equals = "0027" } } }
+common { any_line = { 2 = { mode_exceeds = "0640" } } }
+common { any_line = { 3 = { owner_not = "root" } } }
+common { any_line = { 4 = { group_not_in = ["root"] } } }
+common { any_line = { 3 = { equals = "all" } } }
+common { any_line = { 3 = { equals = "active" } } }
+common { any_line = { 3 = { equals = "failed" } } }
+common { no_line = { 3 = { not_in = ["active", "activating"] } } }
+common { any_line = { 3 = { equals = "inactive" } } }
+own fits { any_line = { 2 = { mode_exceeds = "0440" } } }
+own fits { no_line = { 2 = { mode_exceeds = "0440" } } }
+own refuses { any_line = { 3 = { mode_exceeds = "0440" } } }
+own refuses { no_line = { 3 = { mode_exceeds = "0440" } } }
+own fits { no_line = { 3 = { owner_not = "root" } } }
+own fits { no_line = { 4 = { owner_not = "root" } } }
+own refuses { any_line = { 5 = { group_not_in = ["root", "adm"] } } }
+own refuses { no_line = { 5 = { group_not_in = ["root", "adm"] } } }
+own fits { any_line = { 1 = { equals = "link" } } }
+own fits { no_line = { 1 = { equals = "link" } } }
+own refuses { any_line = { 1 = { equals = "/etc/sudoers.d/a" } } }
+own refuses { no_line = { 1 = { equals = "/etc/sudoers.d/a" } } }
+own refuses { any_line = { 6 = { owner_not = "root" } } }
+own refuses { no_line = { 6 = { owner_not = "root" } } }
+own refuses { any_line = { 2 = { equals = "symlink" } } }
+own refuses { no_line = { 2 = { equals = "symlink" } } }
+own refuses { any_line = { 2 = { int_above = 440 } } }
+own refuses { no_line = { 2 = { int_above = 440 } } }

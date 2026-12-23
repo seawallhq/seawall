@@ -6,6 +6,7 @@
 
 mod common;
 
+use common::facts;
 use helper::signature::REASONS;
 use helper::{BatchEntry, Command, Refusal, check_step, parse_args, parse_batch, read_batch};
 use protocol::facts::Fact;
@@ -32,13 +33,49 @@ fn the_shell_helpers_refusals() {
     }
     assert!(failed.is_empty(), "{failed:#?}");
     // A dropped case changes a count.
-    assert_eq!(refused.len(), common::REFUSED_COUNT);
-    assert_eq!(refused.len(), 497);
-    assert_eq!(
-        read_only.len(),
-        12 + 7 + 1 + 3 + 2 + 3 + 9 + 31 + 14 + 46 + 4 + 4 + 5
-    );
-    assert_eq!(write.len(), 14);
+    common::check_counts();
+}
+
+/// Each fact that the helper reads has a refused case with a wrong number of words, and one with a
+/// word that does not have its form when it takes any.
+#[test]
+fn each_fact_has_a_count_case_and_a_form_case() {
+    for cases in facts::all().iter().filter(|c| c.fact.is_implemented()) {
+        let takes = cases.fact.arguments().len();
+        let of_count = |right: bool| {
+            let mut words = cases.refused.iter().map(|case| case.words.len() - 2);
+            words.any(|n| (n == takes) == right)
+        };
+        assert!(of_count(false), "{:?}", cases.fact);
+        assert_eq!(of_count(true), takes > 0, "{:?}", cases.fact);
+    }
+}
+
+/// A fact that is only declared is an unknown one, alone and with a word, in a call and in a batch.
+#[test]
+fn a_declared_fact_is_unknown() {
+    let os_release = || BatchEntry::Fact {
+        fact: Fact::OsRelease,
+        arguments: Vec::new(),
+    };
+    for fact in Fact::ALL.iter().filter(|f| !f.is_implemented()) {
+        let all = facts::all();
+        let cases = all.iter().find(|c| c.fact == *fact).unwrap();
+        assert_eq!(cases.refused[0].words, ["inspect", fact.name()]);
+        assert_eq!(cases.refused[1].words.len(), 3, "{fact:?}");
+        assert!(cases.accepted.is_empty(), "{fact:?}");
+        for case in &cases.refused {
+            let words: Vec<&str> = case.words.iter().map(String::as_str).collect();
+            let unknown = Refusal("unknown fact".to_string());
+            assert_eq!(parse_args(&words), Err(unknown), "{words:?}");
+            let batch = format!("os_release\n{}\nos_release\n", words[1..].join(" "));
+            assert_eq!(
+                parse_batch(batch.as_bytes()),
+                Ok(vec![os_release(), BatchEntry::Unknown, os_release()]),
+                "{words:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -313,55 +350,53 @@ fn an_unknown_fact_is_an_entry() {
             },
         ])
     );
-    // Every refused single inspect with a known fact is refused in a batch too, with its line,
-    // except an id that only the table does not hold.
-    let mut checked = 0;
-    let mut unknown_ids = 0;
-    for case in common::refused() {
-        let [mode, fact, rest @ ..] = &case.words[..] else {
-            continue;
-        };
-        if mode != "inspect" || fact == "batch" || case.reason == "unknown fact" {
-            continue;
-        }
-        // A word with a space or a control character has no line of its own in a batch.
-        let words = std::iter::once(fact).chain(rest);
-        if words
-            .clone()
-            .any(|w| w.is_empty() || w.contains([' ', '\n', '\t', '\r']))
-        {
-            continue;
-        }
-        let line = words.map(String::as_str).collect::<Vec<_>>().join(" ");
-        let input = format!("pending\n{line}\n");
-        let known = Fact::from_name(fact).unwrap();
-        let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
-        if known.is_unknown_id(&rest) {
-            let entries = parse_batch(input.as_bytes()).unwrap();
+}
+
+/// The words as a line of a batch. `None` when a word is empty, or has a space or a control
+/// character: such a word has no line of its own in a batch.
+fn batch_line(words: &[String]) -> Option<String> {
+    let no_line = |w: &String| w.is_empty() || w.contains([' ', '\n', '\t', '\r']);
+    (!words.iter().any(no_line)).then(|| words.join(" "))
+}
+
+/// Every refused single `inspect` of a fact that the helper reads is refused in a batch too, with
+/// its line, except an id that only the table does not hold.
+#[test]
+fn a_refused_inspect_is_refused_in_a_batch() {
+    for cases in facts::all() {
+        let fact = cases.fact;
+        let mut refused = 0;
+        let mut unknown_ids = 0;
+        for case in cases.refused.iter().filter(|_| fact.is_implemented()) {
+            let Some(line) = batch_line(&case.words[1..]) else {
+                continue;
+            };
+            let input = format!("pending\n{line}\n");
+            let arguments: Vec<&str> = case.words[2..].iter().map(String::as_str).collect();
+            if fact.is_unknown_id(&arguments) {
+                let entries = parse_batch(input.as_bytes()).unwrap();
+                assert_eq!(entries[1], BatchEntry::UnknownId { fact }, "{line:?}");
+                unknown_ids += 1;
+                continue;
+            }
             assert_eq!(
-                entries[1],
-                BatchEntry::UnknownId { fact: known },
+                parse_batch(input.as_bytes()),
+                Err(Refusal(format!("batch line 2: {}", case.reason))),
                 "{line:?}"
             );
-            unknown_ids += 1;
-            continue;
+            refused += 1;
         }
-        assert_eq!(
-            parse_batch(input.as_bytes()),
-            Err(Refusal(format!("batch line 2: {}", case.reason))),
-            "{line:?}"
-        );
-        checked += 1;
+        // A dropped case changes a count.
+        let want = (cases.counts.refused_in_batch, cases.counts.unknown_ids);
+        assert_eq!((refused, unknown_ids), want, "{fact:?}");
     }
-    // A dropped case changes the count.
-    assert_eq!((checked, unknown_ids), (175, 8));
-    // Every accepted single inspect is an entry of a batch.
+}
+
+/// Every accepted single `inspect` is an entry of a batch.
+#[test]
+fn an_accepted_inspect_is_an_entry_of_a_batch() {
     let read_only = common::accepted_read_only();
-    let lines: Vec<String> = read_only
-        .iter()
-        .filter(|w| w[0] == "inspect")
-        .map(|w| w[1..].join(" "))
-        .collect();
+    let lines: Vec<String> = read_only.iter().map(|w| w[1..].join(" ")).collect();
     let entries = parse_batch(lines.join("\n").as_bytes()).unwrap();
     assert_eq!(entries.len(), lines.len());
     assert!(entries.iter().all(|e| matches!(e, BatchEntry::Fact { .. })));

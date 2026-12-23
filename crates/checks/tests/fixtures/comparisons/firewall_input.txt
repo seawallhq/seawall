@@ -1,0 +1,4 @@
+common 2
+own 0
+common { any_line = { 1 = { equals = "ufw" } } }
+common { any_line = { 4 = { equals = "no" } } }

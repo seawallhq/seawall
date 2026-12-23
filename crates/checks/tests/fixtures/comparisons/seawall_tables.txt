@@ -1,0 +1,8 @@
+common 6
+own 0
+common { not_equals = "none" }
+common { has_line = "none" }
+common { not_empty = true }
+common { no_line = { 2 = { equals = "loaded" } } }
+common { no_line = { 1 = { equals = "seawall-p1" } } }
+common { has_line = "seawall-p1 missing" }

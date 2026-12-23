@@ -533,7 +533,7 @@ Paths are relative to the repository root. Built:
 
 *   `crates/advisories/`: the converters of the feeds (`debian.rs`, `ubuntu.rs`, and `convert.rs` for what both share), Seawall's form (`form.rs`), the releases (`releases.rs`), the configuration (`config.rs`), the index (`index.rs`) and the kernel aliases (`aliases.rs`).
 *   `crates/fetch/`: `seawall-fetch`, with the run (`lib.rs`), the HTTPS client (`download.rs`), the generations (`store.rs`) and the command line (`main.rs`).
-*   `crates/protocol/src/facts.rs`, `crates/protocol/src/parse/dpkg_status.rs` and `crates/protocol/src/parse/apt_sources.rs`: the forms and the parsers of the facts `package_versions` and `apt_sources`. `crates/helper/src/inspect.rs` reads their files.
+*   `crates/protocol/src/facts/packages.rs`, `crates/protocol/src/facts/apt_sources.rs`, `crates/protocol/src/parse/dpkg_status.rs` and `crates/protocol/src/parse/apt_sources.rs`: the forms and the parsers of the facts `package_versions` and `apt_sources`. `crates/helper/src/inspect/packages.rs` and `crates/helper/src/inspect/apt_sources.rs` read their files.
 *   `crates/library-tool/src/fixture.rs`: `seawall-library advisories-fixture`, with the pins of each image in `range/machines.toml`.
 *   `crates/gateway/src/advisories.rs`: the import, the kept copy and the answers to both operations. `config.rs` hands the table over, and `main.rs` runs the imports and writes their lines.
 *   `.github/workflows/advisory-feeds.yml` and `scripts/advisory-feeds.sh`: the advisory feed job.

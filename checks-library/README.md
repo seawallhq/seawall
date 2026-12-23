@@ -276,7 +276,7 @@ What the range plants on each machine is in [range/README.md](../range/README.md
 
 ## Test
 
-`crates/checks/tests/library_tests.rs` loads the area files of this folder and checks each check against the range. `crates/checks/tests/plant_tests.rs` evaluates each check on the values of its plant. Run them from the repository root:
+`crates/checks/tests/library_tests.rs` loads the area files of this folder and holds the checks of each profile. The files `crates/checks/tests/facts_*.rs` hold each check to its expected states. `crates/checks/tests/plant_tests.rs` evaluates each check on the values of its plant. Run them from the repository root:
 
 ```sh
 cargo test -p checks --locked

@@ -1733,7 +1733,7 @@ mod tests {
 
     #[test]
     fn the_case_list_is_whole() {
-        assert_eq!(cases::refused().len(), cases::REFUSED_COUNT);
+        cases::check_counts();
     }
 
     #[test]
@@ -1995,7 +1995,7 @@ mod tests {
         let (sent, not_sent) = sent_cases();
         assert!(!sent.is_empty());
         assert!(not_sent > 0);
-        assert_eq!(sent.len() + not_sent, cases::REFUSED_COUNT);
+        assert_eq!(sent.len() + not_sent, cases::refused().len());
     }
 
     #[test]

@@ -1,0 +1,39 @@
+common 37
+own 0
+common { any_line = { 1 = { equals = "banner" } } }
+common { no_line = { 1 = { not_in = ["banner", "port"] } } }
+common { any_line = { 2 = { equals = "banner" } } }
+common { any_line = { 1 = { equals = "banner" }, 2 = { equals = "port" } } }
+common { any_line = { 1 = { equals = "a" } } }
+common { no_line = { 1 = { equals = "a" } } }
+common { any_line = { 1 = { equals = "tcp" } } }
+common { any_line = { 1 = { equals = "ufw" } } }
+common { no_line = { 2 = { equals = "loaded" } } }
+common { no_line = { 1 = { equals = "seawall-p1" } } }
+common { any_line = { 2 = { equals = "gone" } } }
+common { any_line = { 3 = { equals = "non-local" }, 5 = { equals = "no" } } }
+common { any_line = { 4 = { not_in = ["ssh.service", "-"] } } }
+common { any_line = { 4 = { not_in = ["ssh"] } } }
+common { any_line = { 4 = { equals = "no" } } }
+common { any_line = { 5 = { equals = "maybe" } } }
+common { any_line = { 1 = { equals = "auth" }, 3 = { equals = "pam_unix.so" } } }
+common { any_line = { 5 = { equals = "pam_unix.so" } } }
+common { any_line = { 5 = { equals = "unlocked" } } }
+common { any_line = { 2 = { equals = "link" } } }
+common { any_line = { 2 = { not_in = ["027", "0", "unset"] } } }
+common { any_line = { 2 = { equals = "0027" } } }
+common { any_line = { 3 = { equals = "all" } } }
+common { any_line = { 5 = { equals = "ALL" } } }
+common { any_line = { 2 = { equals = "active" } } }
+common { no_line = { 2 = { not_equals = "active" } } }
+common { any_line = { 1 = { in = ["enabled", "static"] }, 2 = { equals = "active" } } }
+common { any_line = { 2 = { equals = "actve" } } }
+common { any_line = { 1 = { in = ["enabled", "enabeld"] } } }
+common { any_line = { 3 = { equals = "active" } } }
+common { any_line = { 3 = { equals = "failed" } } }
+common { no_line = { 3 = { not_in = ["active", "activating"] } } }
+common { any_line = { 3 = { equals = "inactive" } } }
+common { any_line = { 6 = { not_equals = "installed" } } }
+common { any_line = { 1 = { equals = "deb" }, 2 = { equals = "http://***@h.example/***" } } }
+common { any_line = { 1 = { equals = "deb" }, 2 = { equals = "http://u:p@h.example/d" } } }
+common { has_line = "bash arm64 5.2.15-2+b10 bash 5.2.15-2 installed" }

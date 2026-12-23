@@ -1,0 +1,5 @@
+common 3
+own 0
+common { not_equals = "none" }
+common { has_line = "none" }
+common { not_empty = true }

@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use checks::Library;
-use checks::{ACCOUNTS, Class, FACTS, FormatError, HEALTH_TYPES, STEP_TYPES};
+use checks::{ACCOUNTS, Class, Fact, FormatError, HEALTH_TYPES, STEP_TYPES};
 use protocol::steps::{HealthType, IMPLEMENTED_STEPS};
 
 fn repo() -> PathBuf {
@@ -142,15 +142,24 @@ const STEP_HEALTH_TABLE: &str = "| Step type | Health types |";
 /// The header of the table of "Step types".
 const STEP_TABLE: &str = "| Step type | Argument |";
 
-/// Checks the rows of check_library.md against crates/protocol: a `built` fact or health type
-/// row has each name in `FACTS` or `HEALTH_TYPES`, and a `built` step type row is in
-/// `IMPLEMENTED_STEPS`. A `not built yet` row has no name there, so a feature that lands without
-/// its document fails too. Each table needs a row, and each row a Status cell of one of the two
-/// values.
+/// The names of the facts that the helper reads.
+fn implemented_facts() -> Vec<&'static str> {
+    Fact::implemented().map(Fact::name).collect()
+}
+
+/// The one fact of the design that the closed list does not declare. Tests use it as an unknown fact.
+const NOT_DECLARED: &str = "scan";
+
+/// Checks the rows of check_library.md against crates/protocol: a `built` row names implemented
+/// facts, a health type of `HEALTH_TYPES` or a step type of `IMPLEMENTED_STEPS`. A `not built yet`
+/// row has no such name, so a feature that lands without its document fails too. Each table needs a
+/// row, and each row a Status cell of one of the two values. The `not built yet` facts are the
+/// declared facts and [`NOT_DECLARED`].
 fn rows_match(design: &str) -> Result<(), String> {
+    let facts = implemented_facts();
     let implemented: Vec<&str> = IMPLEMENTED_STEPS.iter().map(|s| s.name()).collect();
     let tables: [(&str, &[&str]); 3] = [
-        (FACT_TABLE, &FACTS),
+        (FACT_TABLE, &facts),
         (HEALTH_TABLE, &HEALTH_TYPES),
         (STEP_TABLE, &implemented),
     ];
@@ -172,6 +181,23 @@ fn rows_match(design: &str) -> Result<(), String> {
                 }
             }
         }
+    }
+    let planned: BTreeSet<String> = table_rows(design, FACT_TABLE)
+        .into_iter()
+        .filter(|r| r.status.as_deref().and_then(built) == Some(false))
+        .flat_map(|r| r.names)
+        .filter(|name| name != NOT_DECLARED)
+        .collect();
+    let declared: BTreeSet<String> = Fact::ALL
+        .iter()
+        .filter(|f| !f.is_implemented())
+        .map(|f| f.name().to_string())
+        .collect();
+    if planned != declared {
+        let differ: Vec<&String> = planned.symmetric_difference(&declared).collect();
+        return Err(format!(
+            "{differ:?}: not built yet in the design or declared in crates/protocol, not both"
+        ));
     }
     Ok(())
 }
@@ -231,7 +257,7 @@ fn one_list_matches_the_design() {
     let steps = design_bullet(&design, "Step types:**");
     let health = design_bullet(&design, "Health types,**");
     let accounts = design_bullet(&design, "Accounts that `account_lock` locks:**");
-    assert_eq!(design_names(&facts), set(&FACTS));
+    assert_eq!(design_names(&facts), set(&implemented_facts()));
     // The bullet of the base design lists the step types that the helper performs.
     let implemented: Vec<&str> = IMPLEMENTED_STEPS.iter().map(|s| s.name()).collect();
     assert_eq!(design_names(&steps), set(&implemented));
@@ -239,7 +265,7 @@ fn one_list_matches_the_design() {
     assert_eq!(design_accounts(&accounts), set(&ACCOUNTS));
     // A rename in the design fails the comparison.
     let renamed = facts.replace("`pending` (", "`pending_plans` (");
-    assert_ne!(design_names(&renamed), set(&FACTS));
+    assert_ne!(design_names(&renamed), set(&implemented_facts()));
     let renamed = steps.replace("`account_lock <name>`", "`lock_account <name>`");
     assert_ne!(design_names(&renamed), set(&implemented));
     let renamed = health.replace("`ssh_reconnect`", "`ssh_login`");
@@ -284,10 +310,20 @@ fn one_list_matches_the_design() {
     );
     assert_ne!(renamed, library);
     assert!(rows_match(&renamed).is_err());
-    // A not built yet row that names a fact of FACTS fails the comparison.
-    let early = library.replace("| `grub_password` |", "| `os_release` |");
+    // A not built yet row that names a fact that the helper reads fails the comparison.
+    let row = format!("| `{NOT_DECLARED}` |");
+    let early = library.replace(&row, "| `os_release` |");
     assert_ne!(early, library);
     assert!(rows_match(&early).unwrap_err().contains("os_release"));
+    // So do a not built yet row of a fact that the closed list does not hold, and a declared fact
+    // with no row.
+    let more = library.replace(&row, "| `no_fact` |");
+    assert!(rows_match(&more).unwrap_err().contains("no_fact"));
+    for fact in Fact::ALL.iter().filter(|f| !f.is_implemented()) {
+        let name = format!("`{}`", fact.name());
+        let less = library.replace(&name, &format!("`{NOT_DECLARED}`"));
+        assert!(rows_match(&less).unwrap_err().contains(fact.name()));
+    }
     // A built fact marked not built yet fails too.
     let late = library.replace("| `approvers` | built |", "| `approvers` | not built yet |");
     assert_ne!(late, library);
@@ -660,6 +696,19 @@ fn area_fact_and_argument() {
         &["ssh", "ssh-password-login", "read[0].argument"],
     );
     assert!(matches!(error, FormatError::BadArgument(_)));
+}
+
+/// The helper does not read a declared fact, so no check can.
+#[test]
+fn a_declared_fact_is_unknown() {
+    for fact in Fact::ALL.iter().filter(|f| !f.is_implemented()) {
+        let name = fact.name();
+        let text = SSH_AREA.replace("\"ssh_password_login\"", &format!("{name:?}"));
+        assert_ne!(text, SSH_AREA);
+        let error = Library::parse_area("ssh", &text).unwrap_err();
+        assert!(matches!(error, FormatError::UnknownFact(_)), "{name}");
+        assert!(error.to_string().contains(name), "{error}");
+    }
 }
 
 #[test]

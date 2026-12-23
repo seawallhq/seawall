@@ -1,0 +1,31 @@
+common 29
+own 0
+common { any_line = { 1 = { equals = "banner" } } }
+common { no_line = { 1 = { not_in = ["banner", "port"] } } }
+common { any_line = { 1 = { in = ["banner", "Port"] } } }
+common { any_line = { 1 = { equals = "a" } } }
+common { no_line = { 1 = { equals = "a" } } }
+common { any_line = { 1 = { equals = "tcp" } } }
+common { any_line = { 1 = { equals = "ufw" } } }
+common { no_line = { 1 = { equals = "seawall-p1" } } }
+common { any_line = { 4 = { not_in = ["ssh.service", "-"] } } }
+common { any_line = { 4 = { not_in = ["ssh"] } } }
+common { any_line = { 4 = { equals = "no" } } }
+common { any_line = { 2 = { int_below = 1024 } } }
+common { any_line = { 2 = { int_above = 1024 } } }
+common { any_line = { 2 = { int_below = 1 } } }
+common { any_line = { 2 = { int_above = 65535 } } }
+common { any_line = { 1 = { equals = "AUTH" } } }
+common { any_line = { 6 = { int_above = 1 } } }
+common { any_line = { 7 = { equals = "-1" } } }
+common { any_line = { 15 = { equals = "no" } } }
+common { any_line = { 13 = { mode_exceeds = "0750" } } }
+common { any_line = { 13 = { in = ["absent", "unreadable"] } } }
+common { duplicate_field = 1 }
+common { duplicate_field = 3 }
+common { duplicate_field = 15 }
+common { any_line = { 1 = { equals = "!use_pty" } } }
+common { any_line = { 1 = { equals = "/etc/sudoers" } } }
+common { any_line = { 1 = { equals = "/etc/sudoers.d/a.b" } } }
+common { any_line = { 1 = { in = ["enabled", "enabeld"] } } }
+common { any_line = { 6 = { int_above = 0 } } }

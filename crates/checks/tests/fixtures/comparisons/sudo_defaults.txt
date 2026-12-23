@@ -1,0 +1,83 @@
+common 31
+own 50
+common { not_equals = "none" }
+common { has_line = "none" }
+common { any_line = { 1 = { equals = "banner" } } }
+common { no_line = { 1 = { not_in = ["banner", "port"] } } }
+common { any_line = { 2 = { equals = "banner" } } }
+common { any_line = { 1 = { equals = "banner" }, 2 = { equals = "port" } } }
+common { not_empty = true }
+common { any_line = { 1 = { equals = "a" } } }
+common { no_line = { 1 = { equals = "a" } } }
+common { any_line = { 1 = { equals = "tcp" } } }
+common { any_line = { 1 = { equals = "ufw" } } }
+common { no_line = { 2 = { equals = "loaded" } } }
+common { any_line = { 2 = { equals = "gone" } } }
+common { any_line = { 2 = { int_below = 1024 } } }
+common { any_line = { 2 = { int_above = 1024 } } }
+common { any_line = { 2 = { int_below = 1 } } }
+common { any_line = { 2 = { int_above = 65535 } } }
+common { any_line = { 2 = { equals = "link" } } }
+common { any_line = { 2 = { not_in = ["027", "0", "unset"] } } }
+common { any_line = { 2 = { equals = "0027" } } }
+common { has_line = "use_pty - all" }
+common { any_line = { 1 = { equals = "!use_pty" } } }
+common { any_line = { 3 = { equals = "all" } } }
+common { any_line = { 2 = { int_below = -1 } } }
+common { any_line = { 2 = { equals = "active" } } }
+common { no_line = { 2 = { not_equals = "active" } } }
+common { any_line = { 1 = { in = ["enabled", "static"] }, 2 = { equals = "active" } } }
+common { any_line = { 2 = { equals = "actve" } } }
+common { any_line = { 1 = { in = ["enabled", "enabeld"] } } }
+common { any_line = { 1 = { equals = "deb" }, 2 = { equals = "http://***@h.example/***" } } }
+common { any_line = { 1 = { equals = "deb" }, 2 = { equals = "http://u:p@h.example/d" } } }
+own fits { any_line = { 1 = { equals = "use_pty" }, 3 = { equals = "all" } } }
+own fits { no_line = { 1 = { equals = "use_pty" }, 3 = { equals = "all" } } }
+own fits { any_line = { 1 = { equals = "!authenticate" } } }
+own fits { no_line = { 1 = { equals = "!authenticate" } } }
+own fits { any_line = { 1 = { equals = "timestamp_timeout" }, 2 = { int_above = 15 } } }
+own fits { no_line = { 1 = { equals = "timestamp_timeout" }, 2 = { int_above = 15 } } }
+own fits { any_line = { 1 = { equals = "timestamp_timeout" }, 2 = { int_below = 0 } } }
+own fits { no_line = { 1 = { equals = "timestamp_timeout" }, 2 = { int_below = 0 } } }
+own fits { any_line = { 1 = { equals = "logfile" }, 2 = { not_equals = "-" }, 3 = { equals = "all" } } }
+own fits { no_line = { 1 = { equals = "logfile" }, 2 = { not_equals = "-" }, 3 = { equals = "all" } } }
+own fits { any_line = { 1 = { equals = "use_pty" }, 3 = { not_in = ["user", "host", "runas", "command"] } } }
+own fits { no_line = { 1 = { equals = "use_pty" }, 3 = { not_in = ["user", "host", "runas", "command"] } } }
+own refuses { no_line = { 4 = { word_present = "NOPASSWD" } } }
+own refuses { any_line = { 4 = { word_missing = "NOEXEC" } } }
+own refuses { no_line = { 4 = { word_missing = "NOEXEC" } } }
+own refuses { any_line = { 5 = { equals = "ALL" }, 2 = { not_in = ["%sudo", "%admin", "root"] } } }
+own refuses { no_line = { 5 = { equals = "ALL" }, 2 = { not_in = ["%sudo", "%admin", "root"] } } }
+own refuses { any_line = { 1 = { equals = "/etc/sudoers.d/90-cloud-init-users" } } }
+own refuses { no_line = { 1 = { equals = "/etc/sudoers.d/90-cloud-init-users" } } }
+own refuses { any_line = { 1 = { equals = "/etc/sudoers.d/seawall" } } }
+own refuses { no_line = { 1 = { equals = "/etc/sudoers.d/seawall" } } }
+own refuses { any_line = { 3 = { in = ["ALL", "ALL:ALL", "()"] } } }
+own refuses { no_line = { 3 = { in = ["ALL", "ALL:ALL", "()"] } } }
+own refuses { any_line = { 1 = { equals = "Use_pty" } } }
+own refuses { no_line = { 1 = { equals = "Use_pty" } } }
+own refuses { any_line = { 1 = { equals = "use_pty" }, 3 = { equals = "global" } } }
+own refuses { no_line = { 1 = { equals = "use_pty" }, 3 = { equals = "global" } } }
+own refuses { any_line = { 4 = { word_present = "NOPASWD" } } }
+own refuses { no_line = { 4 = { word_present = "NOPASWD" } } }
+own refuses { no_line = { 4 = { word_present = "!authenticate" } } }
+own refuses { any_line = { 4 = { word_present = "NOEXEC,NOPASSWD" } } }
+own refuses { no_line = { 4 = { word_present = "NOEXEC,NOPASSWD" } } }
+own refuses { any_line = { 5 = { equals = "all" } } }
+own refuses { no_line = { 5 = { equals = "all" } } }
+own refuses { any_line = { 5 = { in = ["ALL", "bin/ls"] } } }
+own refuses { no_line = { 5 = { in = ["ALL", "bin/ls"] } } }
+own refuses { any_line = { 6 = { equals = "ALL" } } }
+own refuses { no_line = { 6 = { equals = "ALL" } } }
+own refuses { any_line = { 1 = { word_present = "NOPASSWD" } } }
+own refuses { no_line = { 1 = { word_present = "NOPASSWD" } } }
+own refuses { any_line = { 1 = { int_above = 15 } } }
+own refuses { no_line = { 1 = { int_above = 15 } } }
+own refuses { any_line = { 5 = { int_above = 15 } } }
+own refuses { no_line = { 5 = { int_above = 15 } } }
+own refuses { any_line = { 2 = { list_has_any = ["root"] } } }
+own refuses { no_line = { 2 = { list_has_any = ["root"] } } }
+own refuses { any_line = { 2 = { mode_exceeds = "0644" } } }
+own refuses { no_line = { 2 = { mode_exceeds = "0644" } } }
+own refuses { any_line = { 1 = { equals = "use_pty" }, 3 = { equals = "ALL:ALL:ALL" } } }
+own refuses { no_line = { 1 = { equals = "use_pty" }, 3 = { equals = "ALL:ALL:ALL" } } }

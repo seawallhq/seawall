@@ -919,6 +919,12 @@ fn format_refusals() {
         &ssh_plant("values = [{ fact = \"no_fact\", planted_value = \"a\", clean_value = \"b\" }]"),
         "unknown fact",
     );
+    for fact in Fact::ALL.iter().filter(|f| !f.is_implemented()) {
+        let name = fact.name();
+        let values =
+            format!("values = [{{ fact = {name:?}, planted_value = \"a\", clean_value = \"b\" }}]");
+        refused(lib, &ssh_plant(&values), &format!("unknown fact {name:?}"));
+    }
     refused(
         lib,
         &ssh_plant(

@@ -1,0 +1,11 @@
+common 9
+own 0
+common { not_equals = "none" }
+common { has_line = "none" }
+common { not_empty = true }
+common { any_line = { 1 = { equals = "tcp" } } }
+common { any_line = { 3 = { equals = "non-local" }, 5 = { equals = "no" } } }
+common { any_line = { 4 = { not_in = ["ssh.service", "-"] } } }
+common { any_line = { 2 = { int_below = 1024 } } }
+common { any_line = { 2 = { int_above = 1024 } } }
+common { has_line = "tcp 22 non-local ssh.service no" }

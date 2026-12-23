@@ -42,7 +42,7 @@ use std::sync::OnceLock;
 use domain::lookup;
 use domain::net::Policy;
 use domain::net::ipnet::IpNet;
-use protocol::facts::ValueForm;
+use protocol::facts::Fact;
 use protocol::parse::approvers::REASONS;
 use protocol::sums::{Arch, HelperSums};
 use russh::keys::{HashAlg, PublicKey};
@@ -431,7 +431,7 @@ pub fn approver_report(value: Result<&str, (&str, &str)>, tool: Result<&Approver
         }
     };
     let value = match value {
-        Ok(value) if ValueForm::ApproverKeys.check(value) => value,
+        Ok(value) if Fact::ApproverKeys.can_print(value) => value,
         Ok(_) => return report(Vec::new(), Vec::new(), None, Some("unexpected_value"), None),
         Err((reason, detail)) => {
             return report(Vec::new(), Vec::new(), None, Some(reason), Some(detail));

@@ -109,7 +109,7 @@ fix = { step = "sshd_set", setting = "macs-no-weak" }
 advice = "SSH offers a message authentication code that uses MD5, RIPEMD-160, SHA-1 or a 64-bit tag, which protect a session less than SHA-2. To fix it, write MACs -hmac-md5*,hmac-ripemd160*,hmac-sha1*,umac-64* in /etc/ssh/sshd_config.d/00-local.conf, or remove them from the MACs line that is there. Test it with sshd -t and reload ssh. An old client that has only these codes can no longer connect."
 
 # The keywords that the other checks of this area read, and the two behind ssh_password_login.
-# crates/checks/tests/library_tests.rs holds the list equal to the area.
+# crates/checks/tests/facts_sshd.rs holds the list equal to the area.
 [[check]]
 id = "ssh-match-overrides"
 title = "No Match block overrides a setting that Seawall checks"

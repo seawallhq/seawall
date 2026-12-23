@@ -1,0 +1,7 @@
+common 5
+own 0
+common { any_line = { 2 = { int_below = 1024 } } }
+common { any_line = { 2 = { int_above = 1024 } } }
+common { any_line = { 2 = { int_below = 1 } } }
+common { any_line = { 2 = { int_above = 65535 } } }
+common { any_line = { 2 = { not_in = ["027", "0", "unset"] } } }

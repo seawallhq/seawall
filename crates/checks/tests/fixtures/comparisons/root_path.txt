@@ -1,0 +1,28 @@
+common 26
+own 0
+common { any_line = { 1 = { equals = "banner" } } }
+common { no_line = { 1 = { not_in = ["banner", "port"] } } }
+common { any_line = { 1 = { in = ["banner", "Port"] } } }
+common { any_line = { 1 = { equals = "a" } } }
+common { no_line = { 1 = { equals = "a" } } }
+common { any_line = { 1 = { equals = "tcp" } } }
+common { any_line = { 1 = { equals = "ufw" } } }
+common { no_line = { 1 = { equals = "seawall-p1" } } }
+common { any_line = { 4 = { not_in = ["ssh.service", "-"] } } }
+common { any_line = { 4 = { not_in = ["ssh"] } } }
+common { any_line = { 4 = { equals = "no" } } }
+common { any_line = { 5 = { equals = "maybe" } } }
+common { any_line = { 1 = { equals = "AUTH" } } }
+common { any_line = { 5 = { equals = "pam_unix.so" } } }
+common { has_line = "/bin absent 0755 root root" }
+common { any_line = { 5 = { equals = "unlocked" } } }
+common { any_line = { 3 = { mode_exceeds = "0755" } } }
+common { any_line = { 4 = { owner_not = "root" } } }
+common { any_line = { 5 = { group_not_in = ["root", "staff"] } } }
+common { any_line = { 4 = { group_not_in = ["root"] } } }
+common { any_line = { 5 = { owner_not = "root" } } }
+common { any_line = { 1 = { equals = "!use_pty" } } }
+common { any_line = { 1 = { equals = "/etc/sudoers" } } }
+common { any_line = { 1 = { equals = "/etc/sudoers.d/a.b" } } }
+common { any_line = { 5 = { equals = "ALL" } } }
+common { any_line = { 1 = { in = ["enabled", "enabeld"] } } }

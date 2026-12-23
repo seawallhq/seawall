@@ -50,9 +50,8 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long `connect_again` waits before it tries a failed connection again.
 pub const RETRY_PAUSE: Duration = Duration::from_millis(250);
-/// The facts of the closed list, as the helper names them, and the most bytes of stdout, and of
-/// stderr, that a call takes. Both come from crates/protocol.
-pub use protocol::facts::{FACTS, MAX_OUTPUT};
+/// The most bytes of stdout, and of stderr, that a call takes. It comes from crates/protocol.
+pub use protocol::facts::MAX_OUTPUT;
 /// The channel timeout of a batch with no `scan`: the time that a full `strict` run may take. It
 /// does not grow with `check_deadline_seconds`, so a target that hangs holds a run this long at
 /// most.
@@ -185,7 +184,7 @@ fn refusal(fact: &str, line: String) -> ReadError {
     }
 }
 
-/// Whether the value of the fact can have more than one line: [`ValueForm::multi_line`].
+/// Whether the value of the fact can have more than one line: [`multi_line`](protocol::facts::ValueForm::multi_line).
 fn multi_line(fact: &str) -> bool {
     Fact::from_name(fact).is_some_and(|f| f.value_form().multi_line())
 }
@@ -1168,23 +1167,22 @@ mod tests {
             assert!(command(fact, None).is_err(), "{fact}");
         }
         assert_eq!(command("fly", None).unwrap_err().reason(), "invalid_fact");
-        assert_eq!(FACTS.len(), 29);
-        for fact in FACTS {
-            let ok = [
-                "root",
-                "22",
-                "libc6",
-                "banner",
-                "ssh.service",
-                "passwd",
-                "bin_dirs",
-                "faillock deny",
-                "su",
-            ]
-            .iter()
-            .any(|arg| command(fact, Some(arg)).is_ok())
-                || command(fact, None).is_ok();
-            assert!(ok, "{fact}");
+        for fact in Fact::implemented() {
+            let alone = command(fact.name(), None).is_ok();
+            assert_eq!(alone, fact.arguments().is_empty(), "{fact:?}");
+        }
+    }
+
+    /// The helper does not read a declared fact, so the gateway refuses it as an unknown one.
+    #[test]
+    fn a_declared_fact_is_refused() {
+        for fact in Fact::ALL.iter().filter(|f| !f.is_implemented()) {
+            for argument in [None, Some("x")] {
+                let refused = command(fact.name(), argument).unwrap_err();
+                assert_eq!(refused.reason(), "invalid_fact", "{fact:?}");
+                let unknown = format!("unknown fact {:?}", fact.name());
+                assert_eq!(refused.detail(), unknown);
+            }
         }
     }
 
@@ -1578,32 +1576,12 @@ mod tests {
 
     #[test]
     fn several_lines_only_for_the_facts_that_have_them() {
-        let several = [
-            "pending",
-            "approver_keys",
-            "sshd_option",
-            "sshd_match_keywords",
-            "listening_ports",
-            "seawall_tables",
-            "active_units",
-            "glob_meta",
-            "pam_stack",
-            "accounts",
-            "groups",
-            "shells",
-            "root_path",
-            "shell_settings",
-            "sudo_defaults",
-            "sudo_rules",
-            "package_versions",
-            "apt_sources",
-        ];
-        for fact in FACTS {
-            let value = outcome(fact, Some(0), b"a\nb\n", b"");
-            if several.contains(&fact) {
-                assert_eq!(value, Ok("a\nb".to_string()), "{fact}");
+        for fact in Fact::implemented() {
+            let value = outcome(fact.name(), Some(0), b"a\nb\n", b"");
+            if fact.value_form().multi_line() {
+                assert_eq!(value, Ok("a\nb".to_string()), "{fact:?}");
             } else {
-                assert_eq!(value.unwrap_err().reason(), "helper_failed", "{fact}");
+                assert_eq!(value.unwrap_err().reason(), "helper_failed", "{fact:?}");
             }
         }
     }
