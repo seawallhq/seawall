@@ -64,7 +64,7 @@ fn read_with(id: &str, key: &str, texts: &Texts, files: &Files) -> Result<String
 fn read(id: &str, key: &str, main: &str) -> Result<String, ParseError> {
     let texts = Texts {
         main: Some(main.to_string()),
-        drop_ins: Vec::new(),
+        ..Texts::default()
     };
     read_with(id, key, &texts, &Files::new())
 }
@@ -81,6 +81,7 @@ fn with_drop_ins(main: &str, drop_ins: &[&str]) -> Texts {
     Texts {
         main: Some(main.to_string()),
         drop_ins: drop_ins.iter().map(|t| t.to_string()).collect(),
+        aide_version: None,
     }
 }
 
@@ -127,7 +128,12 @@ fn machine(id: &str, machine: &str) -> (Texts, Files<'static>) {
         }
         _ => None,
     };
-    (Texts { main, drop_ins }, files)
+    let texts = Texts {
+        main,
+        drop_ins,
+        aide_version: None,
+    };
+    (texts, files)
 }
 
 #[test]
@@ -198,6 +204,7 @@ fn the_files_that_the_images_do_not_have() {
     let texts = |main: &str, drop_ins: &[&str]| Texts {
         main: Some(fixture(main)),
         drop_ins: drop_ins.iter().map(|name| fixture(name)).collect(),
+        aide_version: None,
     };
     let chrony = Files::from([
         (
@@ -1065,7 +1072,8 @@ fn check_exclusions(cases: &[&str], want: &str) {
     }
 }
 
-/// aide drops a path when an exclusion matches it or a folder above it, wherever the line stands.
+/// aide drops a path when an exclusion matches it or, in an old or unknown release, a folder above
+/// it, wherever the line stands.
 #[test]
 fn an_aide_exclusion_that_can_match_the_path() {
     check_exclusions(
@@ -1079,7 +1087,7 @@ fn an_aide_exclusion_that_can_match_the_path() {
             "-/usr/sbin$",
             "!/usr/sb",
             "!/",
-            "!/$",
+            "-/$",
             // The restriction does not count.
             "!/usr/sbin/auditctl$ d",
             // The lines of a condition.
@@ -1147,6 +1155,8 @@ fn an_aide_exclusion_of_another_path() {
             "!/srv",
             "!/usr/sbin/auditd",
             "!/usr/sbin/auditctl2",
+            // No release drops the files below the root folder for this line.
+            "!/$",
             // A `$` that ends in front of the rest of the path.
             "!/usr/sbin/audit$",
             "!/us$",
@@ -1162,6 +1172,61 @@ fn an_aide_exclusion_of_another_path() {
         ],
         "present",
     );
+}
+
+/// From 0.19.1 on, aide reads the files in a folder that only a `!/` line matches. An older release
+/// leaves them out, and so does every release for a `-/` line.
+#[test]
+fn the_version_of_aide_decides_about_the_folders_above() {
+    let read = |version: Option<&str>, rule: &str| {
+        let texts = Texts {
+            main: Some(format!("{SELECTION}\n{rule}")),
+            aide_version: version.map(str::to_string),
+            ..Texts::default()
+        };
+        read_with("aide", "/usr/sbin/auditctl", &texts, &Files::new()).unwrap()
+    };
+    let old = [
+        None,
+        Some("0.17.4-1ubuntu0.2"),
+        Some("0.18.3-1+deb12u5"),
+        Some("0.18.6-2ubuntu0.1"),
+        // An epoch does not make a release newer.
+        Some("1:0.18.6-2"),
+        Some("0.19.1~rc1-1"),
+        // No version.
+        Some("not-installed"),
+        Some(""),
+    ];
+    let new = [
+        Some("0.19.1-2+deb13u6"),
+        Some("0.19.1"),
+        Some("0.19.5-4"),
+        Some("0.20-1"),
+        Some("1:0.19.5-4"),
+    ];
+    for (versions, folder_rule) in [(&old[..], "unset"), (&new[..], "present")] {
+        for version in versions {
+            for (rule, want) in [
+                ("!/usr$", folder_rule),
+                ("!/usr/sbin$", folder_rule),
+                ("!/usr/[^/]*$", folder_rule),
+                ("@@define D usr/sbin\n!/@@{D}$", folder_rule),
+                // The path itself, also with no end.
+                ("!/usr/sbin/auditctl$", "unset"),
+                ("!/usr/sbin", "unset"),
+                ("!/", "unset"),
+                ("!/srv|/usr$", "unset"),
+                ("-/usr/sbin$", "unset"),
+                ("-/usr$", "unset"),
+                ("-/$", "unset"),
+                ("!/$", "present"),
+                ("-/srv$", "present"),
+            ] {
+                assert_eq!(read(*version, rule), want, "{version:?}: {rule:?}");
+            }
+        }
+    }
 }
 
 /// An exclusion with a variable, for the value that the variable has at the line.

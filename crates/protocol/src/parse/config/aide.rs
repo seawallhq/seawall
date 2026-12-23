@@ -1,8 +1,10 @@
 //! `aide.conf`: whether a selection line names a path that no exclusion takes away. An exclusion is
 //! a line that starts with `!/` or `-/`. aide drops a path when the expression of such a line matches
-//! it or a folder above it, wherever the line stands. What the parser cannot tell errs toward
-//! `unset`: a selection line that depends on a condition or a variable does not count, and an
-//! exclusion that can match counts, also inside a condition.
+//! it, wherever the line stands. A `-/` line that matches a folder above the path drops it too. A
+//! `!/` line does so only in the releases before [`WATCHES_BELOW`], and never for the folder `/`.
+//! What the parser cannot tell errs toward `unset`: a selection line that depends on a condition or a
+//! variable does not count, an exclusion that can match counts, also inside a condition, and an
+//! unknown version of aide counts as an old one.
 //!
 //! Three things are not seen. The output of a program that aide runs is not read. A variable that
 //! gets its default in `@@ifndef` or `@@if not defined` counts as that default, although a program or
@@ -13,7 +15,12 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::{Include, Includes, PRESENT, REFUSED_LINE};
+use crate::debver::{compare_part, split_debian_version, valid_debian_version};
 use crate::parse::ParseError;
+
+/// The first release that is known to read the files in a folder that only a `!/` line matches. The
+/// releases 0.17.4 to 0.18.6 leave them out. No release between the two was tried.
+const WATCHES_BELOW: &str = "0.19.1";
 
 /// The most bytes of one value or expression after its variables are replaced. The longest one of
 /// the packaged files has 1795 characters.
@@ -30,14 +37,16 @@ const ANY: char = '\0';
 const ANY_TEXT: &str = "\0";
 
 /// `present` when a selection line, plain or with `=`, names exactly the path `key` and no exclusion
-/// can match it.
+/// can match it. `version` is the package version of aide, or `None` when it is not known.
 pub(super) fn value(
     key: &str,
     main: &str,
+    version: Option<&str>,
     includes: &mut Includes<'_>,
 ) -> Result<Option<String>, ParseError> {
     let mut reading = Reading {
         key,
+        watches_below: version.is_some_and(watches_below),
         variables: Variables::new(),
         left: MAX_ALL_TEXTS,
         selected: false,
@@ -45,6 +54,13 @@ pub(super) fn value(
     };
     reading.file(main, 0, includes)?;
     Ok((reading.selected && !reading.excluded).then(|| PRESENT.to_string()))
+}
+
+/// Whether this version is [`WATCHES_BELOW`] or later. Only the upstream part counts, because an epoch
+/// says nothing about the release.
+fn watches_below(version: &str) -> bool {
+    let (_, upstream, _) = split_debian_version(version);
+    valid_debian_version(version) && compare_part(upstream, WATCHES_BELOW).is_ge()
 }
 
 /// The value of each variable that a line defined. [`ANY`] stands for what is not known. A variable
@@ -117,6 +133,8 @@ fn join(one: &Variables, other: &Variables) -> Variables {
 /// What the lines so far say about the path.
 struct Reading<'a> {
     key: &'a str,
+    /// Whether aide reads the files in a folder that a `!/` line matches.
+    watches_below: bool,
     variables: Variables,
     /// How many bytes of [`MAX_ALL_TEXTS`] are left.
     left: usize,
@@ -156,8 +174,13 @@ impl Reading<'_> {
                 }
             } else if line.starts_with("!/") || line.starts_with("-/") {
                 // The restriction after the expression is ignored, so the line can only match more.
+                let above = match (line.starts_with('-'), self.watches_below) {
+                    (true, _) => Above::All,
+                    (false, false) => Above::AllButRoot,
+                    (false, true) => Above::None,
+                };
                 let expression = self.first_word(&line[1..]);
-                self.excluded |= excludes(&expression, self.key);
+                self.excluded |= excludes(&expression, self.key, above);
             } else if let Some((directive, rest)) = line.split_once([' ', '\t']) {
                 match directive {
                     "@@define" => self.define(rest),
@@ -417,18 +440,29 @@ fn class(chars: &mut Chars<'_>) -> Option<Atom> {
     }
 }
 
-/// Whether the expression of an exclusion can match the path or a folder above it. aide matches it
-/// from the start and with no end. The answer is `true` for an expression that [`loose_parts`] cannot
-/// read.
-fn excludes(expression: &str, path: &str) -> bool {
+/// The folders above the path that an exclusion drops the path with.
+enum Above {
+    All,
+    AllButRoot,
+    None,
+}
+
+/// Whether the expression of an exclusion can match the path or one of these folders above it. aide
+/// matches it from the start and with no end. The answer is `true` for an expression that
+/// [`loose_parts`] cannot read.
+fn excludes(expression: &str, path: &str, above: Above) -> bool {
     let Some((parts, to_end)) = loose_parts(expression) else {
         return true;
     };
     let path: Vec<char> = path.chars().collect();
-    let folders = (1..path.len()).filter(|at| path[*at] == '/');
-    [1, path.len()]
-        .into_iter()
-        .chain(folders)
+    // The shortest text to try. The root folder is the first character of the path.
+    let shortest = match above {
+        Above::All => 1,
+        Above::AllButRoot => 2,
+        Above::None => path.len(),
+    };
+    (shortest..=path.len())
+        .filter(|end| *end == 1 || path.get(*end).is_none_or(|c| *c == '/'))
         .any(|end| matches_from(&parts, &path[..end], 0, to_end))
 }
 

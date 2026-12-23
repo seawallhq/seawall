@@ -1275,7 +1275,8 @@ pub fn glob(pattern: &str) -> Vec<PathBuf> {
 /// The paths that match the pattern, with the matching rules of [`glob`], in byte order. A
 /// pattern that matches nothing gives an empty list, also when it has no metacharacter. A folder
 /// or a path that cannot be read is an error, so it never looks like one with no match. A path
-/// that does not exist, or goes through a file, has no match.
+/// that does not exist, or goes through a file, has no match. Below the first component with a
+/// metacharacter, neither has a path that goes through a link to itself, as in the C library.
 pub fn glob_existing(pattern: &str) -> Result<Vec<PathBuf>, FsError> {
     match expand_pattern(pattern) {
         (_, Some(error)) => Err(error),
@@ -1294,7 +1295,7 @@ fn expand_pattern(pattern: &str) -> (Vec<PathBuf>, Option<FsError>) {
     let components: Vec<&[u8]> = rest.split(|&c| c == b'/').collect();
     let mut found = Vec::new();
     let mut error = None;
-    expand(start, &components, &mut found, &mut error);
+    expand(start, &components, false, &mut found, &mut error);
     found.sort();
     found.dedup();
     let paths = found
@@ -1309,11 +1310,18 @@ fn has_meta(p: &[u8]) -> bool {
     p.iter().any(|c| matches!(c, b'*' | b'?' | b'['))
 }
 
-/// Expands the components after `prefix`, which is empty or ends in `/`, into `found`. What cannot
-/// be read is left out, and the first such error goes into `error`.
+/// Whether the error says that a path goes through too many links, such as one to itself.
+fn is_loop(e: rustix::io::Errno) -> bool {
+    e == rustix::io::Errno::LOOP
+}
+
+/// Expands the components after `prefix`, which is empty or ends in `/`, into `found`. `listed` says
+/// that a listing gave a part of `prefix`. What cannot be read is left out, and the first such error
+/// goes into `error`. A listed entry that is a loop of links leads to no file, so it is no error.
 fn expand(
     mut prefix: Vec<u8>,
     components: &[&[u8]],
+    listed: bool,
     found: &mut Vec<Vec<u8>>,
     error: &mut Option<FsError>,
 ) {
@@ -1325,6 +1333,8 @@ fn expand(
         match lstat_meta(Path::new(OsStr::from_bytes(&path))) {
             Ok(Some(_)) => found.push(path),
             Ok(None) => {}
+            Err(FsError::Io(e))
+                if listed && rustix::io::Errno::from_io_error(&e).is_some_and(is_loop) => {}
             Err(e) => {
                 error.get_or_insert(e);
             }
@@ -1345,7 +1355,8 @@ fn expand(
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(e) => {
-            if !rustix::io::Errno::from_io_error(&e).is_some_and(is_absent) {
+            let no_match = |e| is_absent(e) || (listed && is_loop(e));
+            if !rustix::io::Errno::from_io_error(&e).is_some_and(no_match) {
                 error.get_or_insert(e.into());
             }
             return;
@@ -1376,7 +1387,7 @@ fn expand(
             found.push(path);
         } else {
             path.push(b'/');
-            expand(path, after, found, error);
+            expand(path, after, true, found, error);
         }
     }
 }
@@ -1630,6 +1641,34 @@ mod tests {
         assert_eq!(read("a.conf"), ["a.conf"]);
         for none in ["*.none", "missing", "missing/*", "a.conf/*", "a.conf/x"] {
             assert!(read(none).is_empty(), "{none}");
+        }
+    }
+
+    /// A link to itself below the wildcard has no match, and the entries next to it count. In front
+    /// of the wildcard it is an error.
+    #[test]
+    fn glob_existing_skips_a_looping_link() {
+        let s = Scratch::new("loop");
+        std::fs::create_dir_all(s.0.join("ok/in")).unwrap();
+        s.file("ok/x.conf", "");
+        s.file("ok/in/x.conf", "");
+        symlink("loop", s.0.join("loop")).unwrap();
+        symlink("in", s.0.join("ok/in/in")).unwrap();
+        let read = |pattern: &str| glob_existing(&format!("{}/{pattern}", s.0.display()));
+        for (pattern, want) in [
+            // The literal rest of a pattern, and a folder that a later wildcard opens.
+            ("*/x.conf", vec!["ok/x.conf"]),
+            ("*/*.conf", vec!["ok/x.conf"]),
+            ("*/in/*.conf", vec!["ok/in/x.conf"]),
+            ("ok/*/in/*", vec![]),
+            // The link itself is a match.
+            ("l*", vec!["loop"]),
+        ] {
+            let want: Vec<PathBuf> = want.iter().map(|p| s.0.join(p)).collect();
+            assert_eq!(read(pattern).unwrap(), want, "{pattern}");
+        }
+        for pattern in ["loop/x.conf", "loop/*"] {
+            assert!(matches!(read(pattern), Err(FsError::Io(_))), "{pattern}");
         }
     }
 

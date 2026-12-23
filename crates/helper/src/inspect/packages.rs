@@ -22,7 +22,7 @@ const MAX_DPKG_BYTES: usize = 32 * 1024 * 1024;
 /// The format of `dpkg-query`, as the shell passes it in one word.
 pub(super) const DPKG_FORMAT: &str = "-f=${db:Status-Status} ${Version}\n";
 
-pub(super) fn package_version(host: &dyn Host, name: &str) -> Result<String, Cannot> {
+pub(crate) fn package_version(host: &dyn Host, name: &str) -> Result<String, Cannot> {
     let out = match exit_code(host, Program::DpkgQuery, &["-W", DPKG_FORMAT, name]) {
         (Some(0), out) => out,
         // dpkg-query exits 1 when no package matches the name.

@@ -174,7 +174,7 @@ fn the_account_checks_on_the_files_of_each_image() {
                     "useradd_defaults" => raw("useradd-defaults"),
                     _ => panic!("{id}"),
                 }),
-                drop_ins: vec![],
+                ..config::Texts::default()
             };
             let file = protocol::tables::config_file(id).unwrap();
             config::value(file, key, &texts, &mut |_| panic!("an include")).unwrap()

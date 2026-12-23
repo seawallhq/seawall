@@ -15,7 +15,7 @@ use protocol::parse::pam::{self, Lookup};
 use protocol::tables::{ConfigFile, ConfigParser, config_file};
 
 use crate::fsops::{FsError, Kind};
-use crate::inspect::{Cannot, Host};
+use crate::inspect::{Cannot, Host, package_version};
 
 /// The folders of the PAM files, in the order in which `libpam` looks.
 const PAM_FOLDERS: [&str; 2] = ["/etc/pam.d", "/usr/lib/pam.d"];
@@ -30,7 +30,11 @@ type Read<T> = Result<T, ParseError>;
 /// The value of a listed key, or `unset`.
 pub(crate) fn config_value(host: &dyn Host, id: &str, key: &str) -> Result<String, Cannot> {
     let file = table_entry(id)?;
-    let texts = texts(host, file)?;
+    let mut texts = texts(host, file)?;
+    if file.parser == ConfigParser::Aide && texts.main.is_some() {
+        // With no answer, the version is unknown, and the parser takes the more careful way.
+        texts.aide_version = package_version(host, "aide").ok();
+    }
     Ok(config::value(file, key, &texts, &mut |include| {
         included(host, include)
     })?)
@@ -248,7 +252,8 @@ fn absolute(path: &str) -> Read<()> {
 
 /// The files that a path or a pattern names. The folder in front of a pattern is opened first,
 /// because [`Host::glob_existing`] does not tell a folder that does not exist from an empty one.
-/// Any folder on the way that cannot be read is an error.
+/// Any folder on the way that cannot be read is an error. A link to itself that a wildcard finds is
+/// none: the program skips it too.
 fn find(host: &dyn Host, path: &str) -> Read<Found> {
     absolute(path)?;
     let Some(meta) = path.find(['*', '?', '[']) else {
@@ -272,7 +277,7 @@ fn find(host: &dyn Host, path: &str) -> Read<Found> {
 #[cfg(test)]
 mod tests {
     use std::fs::Permissions;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::PathBuf;
 
     use protocol::facts::Fact;
@@ -653,6 +658,22 @@ mod tests {
         assert!(matches!(open, Ok(Found::Files(paths)) if paths == [closed.join("x.conf")]));
     }
 
+    /// A link to itself next to the folder of the file does not hide the file.
+    #[test]
+    fn find_skips_a_looping_link() {
+        let base = std::env::temp_dir().join(format!("seawall-helper-loop-{}", std::process::id()));
+        let open = base.join("ok");
+        std::fs::create_dir_all(&open).unwrap();
+        std::fs::write(open.join("x.conf"), "").unwrap();
+        symlink("loop", base.join("loop")).unwrap();
+        let found =
+            ["*/x.conf", "*/*.conf"].map(|p| find(&RealHost, &format!("{}/{p}", base.display())));
+        std::fs::remove_dir_all(&base).unwrap();
+        for found in found {
+            assert!(matches!(found, Ok(Found::Files(paths)) if paths == [open.join("x.conf")]));
+        }
+    }
+
     #[test]
     fn included_files_are_read() {
         let input = "input(type=\"imtcp\")\n";
@@ -776,6 +797,44 @@ mod tests {
         assert_eq!(read(host("@@include /d (a|b)")), cannot(PATTERN));
         assert_eq!(read(host("@@include d .*")), cannot(PATTERN));
         assert_eq!(read(host("@@include b")), cannot(PATTERN));
+    }
+
+    /// The releases of aide differ on a `!/` line that matches a folder above the path. With no
+    /// version, the line counts.
+    #[test]
+    fn the_version_of_aide_comes_from_dpkg() {
+        let key = Some("aide /usr/sbin/auditctl");
+        let host = || {
+            let text = "/usr/sbin/auditctl$ p+i\n!/usr/sbin$\n";
+            Fake::new().file("/etc/aide/aide.conf", text)
+        };
+        let read = |host: Fake| host.read(Fact::ConfigValue, key);
+        let with = |code, out: &str| read(host().program(&dpkg("aide"), code, out));
+        assert_eq!(with(0, "installed 0.19.1-2+deb13u6\n"), value("present"));
+        for (code, out) in [
+            (0, "installed 0.18.3-1+deb12u5\n"),
+            (0, "half-installed 0.19.1-2+deb13u6\n"),
+            (0, "config-files 0.19.1-2+deb13u6\n"),
+            (0, ""),
+            (1, ""),
+            (2, "installed 0.19.1-2+deb13u6\n"),
+        ] {
+            assert_eq!(with(code, out), unset(), "{code} {out:?}");
+        }
+        // A program that is missing, and one that is killed.
+        assert_eq!(read(host()), unset());
+        assert_eq!(read(host().signal(&dpkg("aide"))), unset());
+        // Only an aide.conf that exists needs the version.
+        for (host, key) in [
+            (Fake::new(), "aide /usr/sbin/auditctl"),
+            (
+                Fake::new().file("/etc/login.defs", "UMASK 027\n"),
+                "login_defs UMASK",
+            ),
+        ] {
+            host.read(Fact::ConfigValue, Some(key)).unwrap();
+            assert!(host.ran.borrow().is_empty(), "{key}");
+        }
     }
 
     #[test]

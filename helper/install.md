@@ -522,7 +522,7 @@ The helper reads each fact with these commands, the same on each release:
 | `active_units` | `systemctl show --no-pager -p Id,Type,ActiveState,SubState,NRestarts --type=service --state=active,reloading,refreshing,activating,failed '*'` |
 | `file_meta <path id>` | The system call `lstat` on the path, then `getent passwd <uid>` and `getent group <gid>` for the names (exit 2 gives the number) |
 | `glob_meta <glob id>` | The folders of the patterns, then the same for each match. The helper looks up each id once |
-| `config_value <file id> <key>` | The files of the file id, in the table in "Configuration files", with their drop-ins and the files that they include |
+| `config_value <file id> <key>` | The files of the file id, in the table in "Configuration files", with their drop-ins and the files that they include. For `aide`, when its main file exists, also `dpkg-query -W -f='${db:Status-Status} ${Version}\n' aide` |
 | `pam_stack <service>` | `/etc/pam.d/<service>`, else `/usr/lib/pam.d/<service>`, and the files that it includes |
 | `limits <item>` | `/etc/security/limits.conf`, then `/etc/security/limits.d/*.conf` |
 | `accounts` | `/etc/passwd`, `/etc/shadow` and `/etc/group`, `UID_MIN` in `/etc/login.defs`, and the owner and mode of each home folder |

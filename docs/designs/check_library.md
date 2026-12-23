@@ -895,7 +895,12 @@ How `config_value` reads a file:
     The helper does not run it and skips it.
     Any other included file is read, also one that starts with `#!`.
     A line that starts with `!/` or `-/` is an exclusion.
-    `aide` drops a path when the expression of an exclusion matches it or a folder above it, from the start and with no end, wherever the line stands.
+    `aide` drops a path when the expression of an exclusion matches it, from the start and with no end, wherever the line stands.
+    A `-/` line that matches a folder above the path drops it too.
+    A `!/` line that matches only a folder above it does so in the releases 0.17 and 0.18, and no longer in 0.19.1, which still reads the files in the folder.
+    A `!/` line that matches only the root folder drops nothing in any of them.
+    So the helper asks `dpkg-query` for the version of the package `aide` when `aide.conf` exists.
+    A version before 0.19.1, and one that is not known, counts as an old release.
     So the value is `unset` when an exclusion can match, also inside a condition and whatever file type the line is limited to.
     The parser reads an expression as one that matches at least what `aide` matches: a group is any text, a count in braces is any number of times, and a class with `[:name:]` or an escaped letter is any character.
     An expression with a `|` outside a group, a form such as `(?i)`, an escaped letter or digit outside a group and a class, or a bracket that does not close can match everything.
@@ -941,6 +946,7 @@ How `config_value` reads a file:
 *   **Includes.** Includes nest at most 16 deep, over at most 1024 files.
     A pattern that matches nothing adds no file.
     A folder on the way of a pattern that cannot be read exits 1, also one below the first wildcard, so it never looks like a pattern that matches nothing.
+    A link to itself that a wildcard finds is skipped, as the programs do, because no file is behind it.
     A missing file or folder is what the program makes of it: no file for `ssh_client`, for a `confdir` or `sourcedir` of `chrony`, for the folder of an `rsyslog` pattern and for an `rsyslog` include with `mode="optional"`, and exit 1 for every other include.
     An include with a relative path exits 1, except for `ssh_client`, which starts it at `/etc/ssh`.
     So does a pattern with a `\` or a character class such as `[[:alpha:]]`.
@@ -987,6 +993,7 @@ A line for a user or a group does not count.
     The output of `getent` is read as text first, so bytes of an owner or group name that are not valid UTF-8 print as `\357\277\275`, the escape of U+FFFD.
     Two names that differ only in such bytes print alike.
 *   **Errors.** A path that does not exist, or that goes through a file, is `absent` or no match.
+    So is a path of `glob_meta` that goes through a link to itself that a wildcard finds.
     Any other error of `lstat` or of listing a folder makes the fact unreadable, so a path that cannot be read never prints as `absent`.
     A match that is gone before its `lstat` is left out.
 *   **Patterns.** `*` does not match a name that starts with `.`.
@@ -1067,7 +1074,7 @@ Each new fact has a parser module in `crates/protocol/src/parse/` with fixtures 
 | `sshd_option`, `sshd_match_keywords` | `sshd -T`, `sshd_config` and its `Include` files | `sshd` | built |
 | `sshd_host_keys` | `sshd -T`, then as `file_meta` for each path | `sshd` | built |
 | `sysctl`, `sysctl_persisted` | `/proc/sys`, `/etc/sysctl.conf`, `/etc/sysctl.d`, `/run/sysctl.d`, `/usr/lib/sysctl.d` | `sysctl_d` | not built yet |
-| `config_value`, `limits` | The files of `config_files` | `config`, `limits` | built |
+| `config_value`, `limits` | The files of `config_files`, and `dpkg-query` for the version of `aide` | `config`, `limits`, and `dpkg_status` for the version | built |
 | `pam_stack` | `/etc/pam.d`, `/usr/lib/pam.d` | `pam` | built |
 | `sudo_defaults`, `sudo_rules` | `cvtsudoers -c '' -f sudoers` [Assumption A8] | `sudoers` | built |
 | `package_versions`, `apt_sources` | `/var/lib/dpkg/status`, `/var/lib/dpkg/updates`, `/etc/apt/sources.list`, `/etc/apt/sources.list.d` | `dpkg_status`, `apt_sources` | built |
