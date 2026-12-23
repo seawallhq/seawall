@@ -518,7 +518,11 @@ The fact hides these parts of a URI:
 *   A user and password print as `***@`.
 *   A path prints as `/***`, because it can hold a token. It prints in full only for a public archive of Debian or Ubuntu.
 *   A query and a fragment do not print, for any host.
+*   apt puts the suite and the components into the path, so they can hold a token too. A suite or a component with a `/` or another unusual character prints as `***`. When it ends in `/`, it prints as `***/`.
+*   A suite or a component prints in full when it has only letters, digits, `.`, `-`, `_`, `+` and `~`. The suites `/` and `./` also print. For a public archive, each one prints in full unless it has a `?` or `#`.
 *   Everything after `//` prints as `***` when an `@` or `%40` comes after the first `/`, `?` or `#`. The same holds for a host with any character other than letters, digits, `.`, `-` and `_`. An address in brackets prints.
+
+For example, `deb https://h.example/TOKEN/debian/ ./` prints as `deb https://h.example/*** ./ -`. The same source with the path in the suite, `deb https://h.example TOKEN/debian/`, prints as `deb https://h.example ***/ -`.
 
 The public archives are these hosts:
 
@@ -527,7 +531,7 @@ The public archives are these hosts:
 *   the country mirrors, such as `ftp.pt.debian.org` and `pt.archive.ubuntu.com`
 *   `ppa.launchpadcontent.net`
 
-The schemes `file`, `copy`, `cdrom`, `store`, `mirror+file` and `mirror+copy` name a path or a disc of the target. Their URIs print in full, except that `***@` replaces the text up to the last `@`.
+The schemes `file`, `copy`, `cdrom`, `store`, `mirror+file` and `mirror+copy` name a path or a disc of the target. Their URIs, suites and components print in full, except that `***@` replaces the text up to the last `@` of the URI.
 
 Two sources of one host can print the same line. In a finding they are one item, and an exception for that item covers both.
 
@@ -538,6 +542,8 @@ A missing file or folder counts as empty, as for apt. The fact exits 1 in these 
 *   A file cannot be read, or has a malformed entry, such as one with no suite or with an unknown type.
 *   A URI starts with a colon. apt accepts this.
 *   A URI has no `//` after its scheme, as in `http:deb.example.org/debian`. apt accepts this for some schemes. The fact accepts it only for `file`, `copy`, `cdrom`, `store`, `mirror+file` and `mirror+copy`.
+*   The scheme of a URI has a character other than letters, digits, `+`, `-` and `.`. apt accepts this.
+*   A line of a `.list` file has an `@` or `%40` in its comment, and its host is not a public archive. The text can be the rest of a password with a `#` in it. Put such a comment on a line of its own.
 *   An entry of a `.sources` file has several URIs, and one after the first has an `@` or `%40`. apt accepts this. The text can be the rest of a password with a blank in it. Give each such URI its own entry.
 *   A suite or a component is empty, or a quote or a bracket stays open after the last component. apt accepts some of these.
 *   A line in an entry of a `.sources` file has no colon and does not continue a field. apt accepts some of these.

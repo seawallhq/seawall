@@ -5160,6 +5160,8 @@ fn apt_sources_one_line_rules() {
         ("deb http:/h.example/d x main", SOURCE_FORM),
         ("deb mirror+http:h.example/d x main", SOURCE_FORM),
         ("deb File:/srv/repo x main", SOURCE_FORM),
+        ("deb a_b://h.example/d x main", SOURCE_FORM),
+        ("deb a!b://h.example/d x main", SOURCE_FORM),
         ("deb http://h.example/d \"\" main", SOURCE_FORM),
         ("deb http://h.example/d x \"\"", SOURCE_FORM),
         ("deb http://h.example/d x main \"y", SOURCE_FORM),
@@ -5459,6 +5461,81 @@ fn apt_sources_prints_the_paths_of_public_archives() {
         );
         let field = format!("http://{host}/debian/");
         assert_eq!(FieldForm::SourceUri.check(&field), public, "{host}");
+    }
+}
+
+/// apt puts the suite and the components into the path, so they hide what the path hides. A comment
+/// can hold the rest of a password.
+#[test]
+fn apt_sources_prints_no_token_of_a_suite_or_component() {
+    let other = "https://h.example";
+    let public = "http://deb.debian.org/debian";
+    for (uri, words, want) in [
+        (other, "s3cret/debian/", "***/ -"),
+        (other, "/s3cret/", "***/ -"),
+        (other, "$(ARCH)/", "***/ -"),
+        (other, "/", "/ -"),
+        (other, "./", "./ -"),
+        (other, "s3cret/debian main", "*** main"),
+        (other, "x?t=s3cret main", "*** main"),
+        (other, "x%2Fs3cret main", "*** main"),
+        (other, "x s3cret/main main", "x ***,main"),
+        (other, "x main?s3cret", "x ***"),
+        (other, "a-1_b.c+d~e main", "a-1_b.c+d~e main"),
+        (public, "a/b/ ", "a/b/ -"),
+        (public, "x/updates main/debug", "x/updates main/debug"),
+        (public, "x?t=s3cret main", "*** main"),
+        (public, "x?t=s3cret/", "***/ -"),
+        (public, "x main?t=s3cret", "x ***"),
+        ("file:/srv/repo", "a/b?c/ ", "a/b?c/ -"),
+    ] {
+        let (suite, components) = words.split_once(' ').unwrap_or((words, ""));
+        let line = one_line(&format!("deb {uri} {suite} {components}")).unwrap();
+        let line = line.split_once(' ').unwrap().1;
+        assert_eq!(line, format!("{uri} {want}"), "{words}");
+        let entry = deb822(&format!(
+            "Types: deb\nURIs: {uri}\nSuites: {suite}\nComponents: {components}\n"
+        ))
+        .unwrap();
+        assert_eq!(entry, format!("deb {uri} {want}"), "{words}");
+        assert!(Fact::AptSources.can_print(&entry), "{entry}");
+    }
+    for (uri, suite, components, valid) in [
+        (other, "a/b", "main", false),
+        (other, "a/", "-", false),
+        (other, "x", "a/b", false),
+        (other, "x", "main,a/b", false),
+        ("https://***", "a/", "-", false),
+        ("https://***@h.example", "a/", "-", false),
+        (public, "x?a", "main", false),
+        (public, "x", "main#a", false),
+        ("http://***@deb.debian.org", "a/", "-", true),
+        ("file:/srv", "a/", "-", true),
+    ] {
+        let line = format!("deb {uri} {suite} {components}");
+        assert_eq!(Fact::AptSources.can_print(&line), valid, "{line}");
+    }
+    // The URIs of one entry have their own rules.
+    assert_eq!(
+        deb822(&format!(
+            "Types: deb\nURIs: {other} {public}\nSuites: a/b/\n"
+        ))
+        .unwrap(),
+        format!("deb {other} ***/ -\ndeb {public} a/b/ -")
+    );
+    for line in [
+        "deb https://u:12 x two#s3cret@h.example/d x main",
+        "deb https://u:12 x two #s3cret@h.example/d x main",
+        "deb https://u:12 x two # s3cret%40h.example/d x main",
+    ] {
+        assert_eq!(one_line(line), Err(SOURCE_CREDENTIALS), "{line}");
+    }
+    for line in [
+        format!("deb {public} x main # ask a@h.example"),
+        format!("deb {other} x main # a comment"),
+        "# deb https://u:s3cret@h.example x main".to_string(),
+    ] {
+        assert!(!one_line(&line).unwrap().contains('@'), "{line}");
     }
 }
 

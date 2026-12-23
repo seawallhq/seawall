@@ -515,9 +515,10 @@ impl ValueForm {
             }
             Self::AptSources => {
                 value == "none"
-                    || value
-                        .split('\n')
-                        .all(|line| self.split_fields(line).is_some())
+                    || value.split('\n').all(|line| {
+                        self.split_fields(line)
+                            .is_some_and(|f| apt_sources::valid_words(f[1], f[2], f[3]))
+                    })
             }
         }
     }

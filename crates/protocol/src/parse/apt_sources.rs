@@ -3,7 +3,7 @@
 //! line per source, or deb822 entries of several fields.
 //!
 //! A malformed entry makes the fact unreadable. The names and values of options are not checked, so
-//! the fact prints a source that apt refuses for a bad `signed-by`. Nine things that apt lets pass,
+//! the fact prints a source that apt refuses for a bad `signed-by`. Eleven things that apt lets pass,
 //! always or in some entries, are refused:
 //!
 //! *   an empty suite or component
@@ -12,7 +12,10 @@
 //! *   a URI that starts with a colon
 //! *   a URI with no `//` after its scheme, except for the schemes of [`LOCAL`]. apt reads
 //!     `http:host/path` as `http://host/path`.
+//! *   a URI whose scheme has a character other than ASCII letters, digits, `+`, `-` and `.`
 //! *   an entry with several URIs in which one after the first has an `@` or `%40`
+//! *   a line of a one-line file with an `@` or `%40` in its comment, when the host of its URI is not
+//!     one of [`is_public`]
 //! *   a line of a deb822 entry with no colon. apt joins it with the next field into one field name,
 //!     and refuses the entry only when it needs that field or when no field follows.
 //! *   a line of a deb822 file that starts with a carriage return and holds anything else. apt reads
@@ -25,9 +28,11 @@
 //! **No credential leaves the target.** [`hide`] replaces a user and password with `***@`. A path can
 //! hold a token, so it prints only for the public archives of Debian and Ubuntu ([`is_public`]) and
 //! for the schemes of [`LOCAL`]. A query and a fragment never print, except for those schemes, where
-//! they are a part of the path. A password with a blank in it splits, and its rest lands in another
-//! URI or in another field. So an `@` or `%40` in a URI after the first one, in a suite or in a
-//! component is refused, and so is a URI that looks like the first part of such a password.
+//! they are a part of the path. apt puts the suite and the components into the path too, so
+//! [`hide_word`] hides them by the same hosts. A password with a blank in it splits, and its rest
+//! lands in another URI, in another field or, after a `#`, in a comment. So an `@` or `%40` in a URI
+//! after the first one, in a suite, in a component or in the comment of a source is refused, and so is
+//! a URI that looks like the first part of such a password.
 
 use super::{ParseError, is_space};
 use crate::facts::{MAX_OUTPUT, escape, escape_with, valid_escaped};
@@ -140,6 +145,14 @@ pub(crate) fn valid_uri(word: &str) -> bool {
     valid_escaped(word) && hide(word).is_ok_and(|printed| printed == word)
 }
 
+/// Whether the suite and the components of a line are printed as this module prints them after its
+/// URI: [`hide_word`] changes nothing in them.
+pub(crate) fn valid_words(uri: &str, suite: &str, components: &str) -> bool {
+    let host = Host::of(uri);
+    let same = |word: &str| hide_word(word, host) == word;
+    same(suite) && components.split(',').all(same)
+}
+
 /// Where the last `@` or `%40` of the text starts and ends.
 fn last_at(text: &[u8]) -> Option<(usize, usize)> {
     let plain = text.iter().rposition(|&c| c == b'@').map(|i| (i, i + 1));
@@ -197,6 +210,57 @@ fn hide(word: &str) -> Result<String, ParseError> {
         _ => "/***",
     };
     Ok(format!("{scheme}://{hidden}{host}{path}"))
+}
+
+/// What the URI of a source names, which decides what of its line prints.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Host {
+    /// A path or a disc of the target: a scheme of [`LOCAL`].
+    Local,
+    /// A host of [`is_public`].
+    Public,
+    /// Any other host, also one that is hidden.
+    Other,
+}
+
+impl Host {
+    /// The kind of host of a URI that [`hide`] printed.
+    fn of(uri: &str) -> Self {
+        let (scheme, rest) = uri.split_once(':').unwrap_or_default();
+        if LOCAL.contains(&scheme) {
+            return Self::Local;
+        }
+        let rest = rest.strip_prefix("//").unwrap_or(rest);
+        let host = rest.split('/').next().unwrap_or_default();
+        let host = host.strip_prefix("***@").unwrap_or(host);
+        match host_name(host) {
+            Some(name) if is_public(name) => Self::Public,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// A suite or a component, as [`escape`] prints it, without its secrets. apt puts it into the path
+/// of the URL, so a path or a query can stand in it.
+///
+/// *   After a URI of [`Host::Local`], it prints as it is.
+/// *   After one of [`Host::Public`], it prints unless a `?` or `#` is in it.
+/// *   After any other one, it prints when it has only ASCII letters, digits, `.`, `-`, `_`, `+` and
+///     `~`, and when it is `/` or `./`.
+///
+/// Otherwise it is `***`, or `***/` when it ends in `/`.
+fn hide_word(word: &str, host: Host) -> &str {
+    let plain = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_' | b'+' | b'~');
+    let prints = match host {
+        Host::Local => true,
+        Host::Public => !word.contains(['?', '#']),
+        Host::Other => matches!(word, "/" | "./") || word.bytes().all(plain),
+    };
+    match word {
+        _ if prints => word,
+        _ if word.ends_with('/') => "***/",
+        _ => "***",
+    }
 }
 
 /// The text after the last `@` or `%40`, with `***@` for what stands before it.
@@ -268,13 +332,16 @@ fn checked(word: &[u8]) -> Result<&[u8], ParseError> {
 }
 
 /// The components as one field, `-` for none. A comma inside a component has an escape.
-fn components(words: &[&[u8]]) -> Result<String, ParseError> {
+fn components(words: &[&[u8]], host: Host) -> Result<String, ParseError> {
     if words.is_empty() {
         return Ok("-".to_string());
     }
     let words = words
         .iter()
-        .map(|word| Ok(escape_with(checked(word)?, b",")))
+        .map(|word| {
+            let word = escape_with(checked(word)?, b",");
+            Ok(hide_word(&word, host).to_string())
+        })
         .collect::<Result<Vec<String>, ParseError>>()?;
     Ok(words.join(","))
 }
@@ -296,23 +363,24 @@ fn trim_start(text: &[u8]) -> &[u8] {
     &text[blanks..]
 }
 
-/// The line without its comment: from the first `#` that is not inside the options.
-fn without_comment(line: &str) -> &str {
+/// The line up to its comment, and the comment: from the first `#` that is not inside the options.
+fn split_comment(line: &str) -> (&str, &str) {
     let mut open = 0i64;
     for (i, c) in line.bytes().enumerate() {
         match c {
             b'[' => open += 1,
             b']' => open -= 1,
-            b'#' if open <= 0 => return &line[..i],
+            b'#' if open <= 0 => return line.split_at(i),
             _ => {}
         }
     }
-    line
+    (line, "")
 }
 
 /// One line of a file of [`Format::OneLine`]: `<type> [<options>] <URI> <suite> <component>...`.
 fn one_line(line: &str, value: &mut Value) -> Result<(), ParseError> {
-    let line = without_comment(line).trim_matches([' ', '\t', '\r']);
+    let (line, comment) = split_comment(line);
+    let line = line.trim_matches([' ', '\t', '\r']);
     if line.is_empty() {
         return Ok(());
     }
@@ -334,8 +402,15 @@ fn one_line(line: &str, value: &mut Value) -> Result<(), ParseError> {
         words.push(word);
     }
     check_suite(&suite, !words.is_empty())?;
+    let host = Host::of(&source);
+    // The `#` can be a part of a password, and its `@` then stands in the comment.
+    if host == Host::Other && last_at(comment.as_bytes()).is_some() {
+        return Err(CREDENTIALS);
+    }
     let words: Vec<&[u8]> = words.iter().map(Vec::as_slice).collect();
-    value.add([kind, &source, &escape(&suite), &components(&words)?])
+    let suite = escape(&suite);
+    let components = components(&words, host)?;
+    value.add([kind, &source, hide_word(&suite, host), &components])
 }
 
 /// The text after the options, which start after their `[`. Each option is `<key>=<value>`, and the
@@ -466,11 +541,12 @@ impl<'a> Entry<'a> {
         for suite in &suites {
             check_suite(suite, !words.is_empty())?;
         }
-        let components = components(&words)?;
         for kind in types {
             for uri in &uris {
+                let host = Host::of(uri);
+                let components = components(&words, host)?;
                 for suite in &suites {
-                    value.add([kind, uri, &escape(suite), &components])?;
+                    value.add([kind, uri, hide_word(&escape(suite), host), &components])?;
                 }
             }
         }
