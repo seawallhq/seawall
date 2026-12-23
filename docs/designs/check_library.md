@@ -1193,7 +1193,7 @@ A `confirm` that was cut off can leave a file.
 `load-tables` leaves its table out at the next boot, unless that `confirm` had passed every check, and the check is then a finding.
 A table whose reverse failed to remove the file is a finding too.
 A restart of the unit then loads the reversed rule, so the advice of the check gives the signs that tell the two cases apart.
-A table whose plan has no saved state is a finding that no restart clears, so the advice names that case first.
+A table with no mark is a finding that no restart clears, so the advice names that case first.
 
 ### Health types
 

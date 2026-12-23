@@ -2,9 +2,9 @@
 # range/provision.sh: provisions one range machine. It runs as root, inside the machine, from the
 # cloud-init runcmd that range/up.sh writes. up.sh puts this script, the file provision.env and
 # staging copies of the permission rule, of the approvers file, of the boot unit
-# seawall-firewall.service and of the nftables.service drop-in in /var/lib/seawall-range/, and the amd64 helper binary and the machine's plant script
-# plants.sh on the cloud-init seed, the vfat disk with the label CIDATA. The steps follow
-# helper/install.md. Beyond them, it installs and starts qemu-guest-agent, the admin channel of
+# seawall-firewall.service and of the nftables.service drop-in in /var/lib/seawall-range/. The amd64
+# helper binary and the machine's plant script plants.sh are on the cloud-init seed, the vfat disk
+# with the label CIDATA. The steps follow helper/install.md. Beyond them, it installs and starts qemu-guest-agent, the admin channel of
 # the range (range/README.md), and adds no account, sudo rule or SSH setting for it.
 #
 # The role of the machine (range/machines.toml) sets the apt sources:
