@@ -15,7 +15,7 @@ Checked on 2026-12-22. The version is the one in `Cargo.lock`. The newest releas
 | TLS over a socket, for the same servers | `tokio-rustls` | 0.26.6 | `default-features = false`, `ring`, `tls12` | `range-stubs` | MIT OR Apache-2.0 | 0.26.6 |
 | Certificate and key files, for the same servers | `rustls-pki-types` | 1.16.0 | `std` | `range-stubs` | MIT OR Apache-2.0 | 1.16.0 |
 | Address ranges | `ipnet` | 2.12.3 | Default | `domain` | MIT OR Apache-2.0 | 2.12.3 |
-| Plan signature check | `ed25519-dalek` | 3.0.0 | `default-features = false` | `protocol`, and through it `helper`, `gateway` and `cli`, and `gateway` for its tests | BSD-3-Clause | 3.0.0 |
+| Check of plan and domain state signatures | `ed25519-dalek` | 3.0.0 | `default-features = false` | `protocol`, and through it `helper`, `gateway`, `cli` and `domain`, and `gateway` for its tests | BSD-3-Clause | 3.0.0 |
 | Fingerprint, helper checksum, plan block hash, hash of data files | `sha2` | 0.11.3 | Default | `evidence`, `domain`, `gateway`, `helper`, `protocol`, `xtask`, `cli`, and `executor` for its tests | MIT OR Apache-2.0 | 0.11.3 |
 | JSON | `serde` | 1.0.230 | `derive` | `advisories`, `checks`, `domain`, `gateway`, `range-test` | MIT OR Apache-2.0 | 1.0.230 |
 | JSON | `serde_json` | 1.0.157 | `float_roundtrip`, `raw_value` in `advisories`, and Default in `checks`, `domain` and `range-stubs` | `advisories`, `checks`, `evidence`, `domain`, `gateway`, `executor`, `cli`, `record-trace`, `range-stubs`, and `range-test` for the range's admin channel | MIT OR Apache-2.0 | 1.0.157 |

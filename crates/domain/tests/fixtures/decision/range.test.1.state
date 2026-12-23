@@ -1,0 +1,18 @@
+seawall-domain 1
+domain range.test
+seq 1
+prev 0000000000000000000000000000000000000000000000000000000000000000
+action authorise
+approver alice
+signed-at 2027-01-15T10:02:11Z
+probe-host-key SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+proof dns 1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b -
+authorisation 2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c 2027-06-30 PT,DE
+signed-by Jane Doe, CTO of Example Lda
+probe-addresses 203.0.113.5,2001:db8:5::5
+not-after 2027-06-30T23:59:59Z
+revoked no
+range 192.0.2.0/28
+range 198.51.100.0/24
+range 2001:db8::/48
+end

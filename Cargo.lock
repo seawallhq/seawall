@@ -480,6 +480,7 @@ version = "0.0.0"
 dependencies = [
  "hickory-proto",
  "ipnet",
+ "protocol",
  "rand",
  "serde",
  "serde_json",

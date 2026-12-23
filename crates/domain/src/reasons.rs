@@ -12,17 +12,48 @@ pub enum Reason {
     LookupUnavailable,
     /// The response of the lookup service failed the second parse.
     LookupBadOutput,
+    /// A decision other than an authorisation for a domain that has no signed state.
+    NoAuthorisation,
+    /// A term of an authorisation is out of its form, or its last day is out of bounds.
+    BadTerms,
+    /// The range to confirm is not a declared range of the authorisation.
+    NotDeclared,
+    /// A host to confirm has no address.
+    NoAddress,
+    /// The host or range to unconfirm is not confirmed.
+    NotConfirmed,
+    /// The reason of an override or an exception is out of its form.
+    BadReason,
+    /// The port has no exception to remove.
+    NoException,
 }
 
 impl Reason {
     /// Every reason of the list.
-    pub const ALL: [Reason; 2] = [Reason::LookupUnavailable, Reason::LookupBadOutput];
+    pub const ALL: [Reason; 9] = [
+        Reason::LookupUnavailable,
+        Reason::LookupBadOutput,
+        Reason::NoAuthorisation,
+        Reason::BadTerms,
+        Reason::NotDeclared,
+        Reason::NoAddress,
+        Reason::NotConfirmed,
+        Reason::BadReason,
+        Reason::NoException,
+    ];
 
     /// The name that a record line and a response carry.
     pub fn as_str(self) -> &'static str {
         match self {
             Reason::LookupUnavailable => "lookup_unavailable",
             Reason::LookupBadOutput => "lookup_bad_output",
+            Reason::NoAuthorisation => "no_authorisation",
+            Reason::BadTerms => "bad_terms",
+            Reason::NotDeclared => "not_declared",
+            Reason::NoAddress => "no_address",
+            Reason::NotConfirmed => "not_confirmed",
+            Reason::BadReason => "bad_reason",
+            Reason::NoException => "no_exception",
         }
     }
 }

@@ -5,8 +5,10 @@
 //! [`dns`] is the resolver, which asks the authoritative servers itself, from the root servers of
 //! [`data`]. [`lookup`] holds the messages of the lookup socket, and [`line`] reads and writes
 //! them, one line each, within a byte limit. [`proof`] proves the control of a domain by a DNS
-//! record, and [`state`] folds the results from the lines of the record. [`runs`] makes run ids,
-//! and [`reasons`] names why something did not happen.
+//! record, and [`state`] folds the results from the lines of the record. [`decision`] holds the other
+//! state of a domain, the one that an approver signs: it makes the next state from a decision,
+//! writes and parses it, and checks the signature. [`runs`] makes run ids, and [`reasons`] names why
+//! something did not happen.
 //!
 //! The crate opens no file and writes no record line. Only [`dns`] opens a network connection. An
 //! input from the network never panics: every failure is a value.
@@ -18,6 +20,7 @@
 #![forbid(unsafe_code)]
 
 pub mod data;
+pub mod decision;
 pub mod dns;
 pub mod line;
 pub mod lookup;

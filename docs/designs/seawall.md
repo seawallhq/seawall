@@ -485,7 +485,7 @@ The versions were checked on 2026-12-18. [docs/dependencies.md](../dependencies.
 
 The `ring`, `russh` and `curve25519-dalek` crates pull older versions that the workspace cannot remove: `getrandom` 0.2.17 (from `ring`), `nix` 0.31.4 (from `russh-cryptovec`) and `syn` 2.0.119 (from the proc macros of `curve25519-dalek`, `delegate` and `enum_dispatch`). `deny.toml` skips these three in its duplicate check, and checks only the Linux and macOS targets, since the tool runs on Linux.
 
-Crate order, each depending only on those before it: `evidence`. `protocol`. `advisories` (uses `protocol`). `checks` (uses `advisories` and `protocol`). `domain` (uses none). `lookup` (uses `domain`). `gateway` (uses `checks`, `domain`, `evidence` and `protocol`). `executor` (uses `gateway` and `protocol`). `cli` (uses `domain`, `evidence`, `gateway` and `protocol`). `helper` (uses `protocol`). `range-test` (uses `checks` and `protocol`). `library-tool` (uses `checks`). `record-trace` and `xtask` (use none).
+Crate order, each depending only on those before it: `evidence`. `protocol`. `advisories` (uses `protocol`). `checks` (uses `advisories` and `protocol`). `domain` (uses `protocol`). `lookup` (uses `domain`). `gateway` (uses `checks`, `domain`, `evidence` and `protocol`). `executor` (uses `gateway` and `protocol`). `cli` (uses `domain`, `evidence`, `gateway` and `protocol`). `helper` (uses `protocol`). `range-test` (uses `checks` and `protocol`). `library-tool` (uses `checks`). `record-trace` and `xtask` (use none).
 
 ### Target Files to Create/Modify
 

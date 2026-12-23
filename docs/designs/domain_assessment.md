@@ -8,7 +8,7 @@
 
 ## Overview
 
-This document designs domain assessment for Seawall. Six pieces of it are built. Record version 3: the `evidence` crate and `scripts/verify_chain.py` accept its kinds and states ("Record"). A first part of the library `crates/domain`: the address policy, the line reader, the DNS resolver, the messages `resolve`, `proof_dns` and `end_run` of the lookup socket, the rules of the DNS proof, the proof state of a domain folded from the record, run ids, two reasons and the built-in root hints. The lookup service `seawall-lookupd` with the operations `resolve`, `proof_dns` and `end_run`, its unit and its user ("The lookup service"). In the gateway, the `[[domain]]` tables of the scope file ("Scope file"), the client of the lookup socket and the argument `--lookup-socket`. The test hooks that these parts need ("Test hooks"). The first stage of the test range, `lookup`, with its containers, the stub of the certificate-transparency services and the suite `domain` of the range test ("Test range for domain assessment"). No operation of the gateway reads a domain or asks the lookup service yet, and the rest of this document is not built yet. The base design is [seawall.md](seawall.md). It checks Linux servers from the inside through the helper, applies reversible fixes after approval and writes every action to a record.
+This document designs domain assessment for Seawall. Six pieces of it are built. Record version 3: the `evidence` crate and `scripts/verify_chain.py` accept its kinds and states ("Record"). A first part of the library `crates/domain`: the address policy, the line reader, the DNS resolver, the messages `resolve`, `proof_dns` and `end_run` of the lookup socket, the rules of the DNS proof, the proof state of a domain folded from the record, the signed state of a domain with its form and its signature check ("Signed domain decisions"), run ids, nine reasons and the built-in root hints. The lookup service `seawall-lookupd` with the operations `resolve`, `proof_dns` and `end_run`, its unit and its user ("The lookup service"). In the gateway, the `[[domain]]` tables of the scope file ("Scope file"), the client of the lookup socket and the argument `--lookup-socket`. The test hooks that these parts need ("Test hooks"). The first stage of the test range, `lookup`, with its containers, the stub of the certificate-transparency services and the suite `domain` of the range test ("Test range for domain assessment"). No operation of the gateway reads a domain or asks the lookup service yet, and the rest of this document is not built yet. The base design is [seawall.md](seawall.md). It checks Linux servers from the inside through the helper, applies reversible fixes after approval and writes every action to a record.
 
 Domain assessment takes a domain name as input. It comes in two parts:
 
@@ -408,7 +408,7 @@ The check traffic of G1 and G2 is T15 and T16. T12 to T14 are exempt destination
 
 The owner decided on 2026-12-18 that every approver decision of domain assessment carries an approver's signature: the authorisation and its revocation, each confirmation, unconfirmation and override that the probe allowlist carries, and each port exception. The keys and the signature code are those of the check library (its "Approver-signed plans", the check library): the same approver keys, the same enrollment file on the tool's machine, the same `SSHSIG` verification in `crates/protocol`. Only the namespace and the signed bytes are new. So a compromised gateway can no longer widen what the probe tests: it holds no approver key.
 
-**The signed unit: a domain state.** An approver does not sign one decision alone. Each decision makes a new state of the domain, the whole set of its standing decisions, and the approver signs that state. The probe then needs only the latest state of each domain, and an older state, or a state with an entry removed or added, is visible as such. The gateway renders the state from the record with `crates/domain/src/decision.rs`, which the command line and the probe share. It is UTF-8 text, each line ending in a line feed, with no control character and no other bytes, at most 1 MiB, the lines in this order:
+**The signed unit: a domain state.** An approver does not sign one decision alone. Each decision makes a new state of the domain, the whole set of its standing decisions, and the approver signs that state. The probe then needs only the latest state of each domain, and an older state, or a state with an entry removed or added, is visible as such. The gateway renders the state from the record with `crates/domain/src/decision.rs`, which the command line and the probe share. That module is built: it makes the next state from a decision, writes and parses the form, and verifies a signature. The steps of the gateway, the command line and the probe in this section are not built yet. The state is UTF-8 text, each line ending in a line feed, with no control character and no other bytes, at most 1 MiB, the lines in this order:
 
 ```text
 seawall-domain 1
@@ -422,7 +422,7 @@ probe-host-key <SHA256 fingerprint of [probe].host_key, as ssh-keygen -l prints 
 proof <dns or file> <token, 64 hex digits> <file host, or ->
 authorisation <document SHA-256> <expires YYYY-MM-DD> <countries, comma-separated>
 signed-by <the signer text of the authorisation>
-probe-addresses <one or two addresses, comma-separated>
+probe-addresses <one IPv4 address, one IPv6 address or both in this order, comma-separated, or ->
 not-after <expires>T23:59:59Z
 revoked <yes or no>
 range <declared range of the authorisation>                 (one line each, sorted)
@@ -433,7 +433,27 @@ except <host> <port> <reason>                               (one line each, sort
 end
 ```
 
-Before the first `authorise`, a domain has no state, so the first state of a domain is always an `authorise`. A reason holds no line feed. An `override` or `except` line ends with its reason, which can hold spaces. A state of `revoke` keeps every line and sets `revoked yes`, so a revoked domain stays in the allowlist as revoked instead of vanishing. `sign` changes nothing but `seq`, `prev`, `approver`, `signed-at` and `probe-host-key`: an approver signs the current state again after a key rotation, or once the `[probe]` table exists for a domain authorised before it.
+Before the first `authorise`, a domain has no state, so the first state of a domain is always an `authorise`. An `override` or `except` line ends with its reason, which can hold spaces. A state of `revoke` keeps every line and sets `revoked yes`, so a revoked domain stays in the allowlist as revoked instead of vanishing. `sign` changes nothing but `seq`, `prev`, `approver`, `signed-at` and `probe-host-key`: an approver signs the current state again after a key rotation, or once the `[probe]` table exists for a domain authorised before it.
+
+**One form.** The parser accepts only the bytes that the renderer writes for the same values, so another order, a repeated line, a number with a leading zero, a range with host bits or an address in another spelling is refused.
+
+*   Host names sort by their bytes, addresses with IPv4 first and then by number, ranges by family, address and prefix length, and ports by number. The countries keep the order of the request, and no code comes twice.
+*   `probe-addresses` is `-` for an authorisation from before the probe exists.
+*   A reason has 20 to 1000 characters and a signer text 1 to 256. Neither holds a control character or three single quotes in a row, and neither starts or ends with white space. Spaces inside a text stay as they are.
+*   A reason and a signer text also hold no character that can make a printed line look different from the signed bytes: a format character such as U+202E, a line or paragraph separator (U+2028, U+2029), or a character that shows nothing, such as the zero-width space U+200B or a variation selector. These are the characters of Unicode 18.0 with the general category `Cf`, `Zl` or `Zp`, or with the property `Default_Ignorable_Code_Point`.
+*   The new state of an `authorise`, `confirm`, `override` or `except` has at most 1 MiB less 1 KiB. So a `revoke`, `sign`, `unconfirm` or `unexcept` that follows always fits in 1 MiB. This smaller limit is a rule for a new state, not for the form: the parser accepts up to 1 MiB.
+*   The lines agree with each other. `seq` is 1 exactly when `prev` is 64 zeros, and the action is then `authorise`. `authorise` has `revoked no`, and `revoke` has `revoked yes`. Each `confirmed-range` is also a `range`. The `file` proof names a host, and the `dns` proof has `-`.
+*   The parser does not judge the values against the outside: a reserved address, a provider's address, a port without the role `finding` or an expired authorisation still parses. The scope file, the gateway and the probe refuse those. The limit of 366 days is a rule for a new `authorise`, not for the form, so a later change of the limit leaves old states readable.
+
+**What each action changes,** besides `seq`, `prev`, `action` and the three signing fields:
+
+*   `authorise` replaces the terms, the declared ranges included, and sets `revoked no`. Hosts, overrides and exceptions stay. A confirmed range that the new terms no longer declare goes.
+*   `confirm` of a host replaces its addresses, so an address that no longer resolves goes. `confirm` of a range needs exactly a declared range.
+*   `unconfirm` of a host removes its `host`, `override` and `except` lines. It accepts a host that has only an `override` line. One host with neither a `host` nor an `override` line refuses the whole decision with `not_confirmed`.
+*   When a confirmed range goes, by `unconfirm` or `authorise`, the exceptions of each host with no `host` and no `override` line go too. The state does not hold which hosts lay in the range, so this can also end the exception of a host in another confirmed range. Its port then shows as a finding again, and the approver sees the removed line before signing.
+*   `override` and `except` add an entry or replace the one of the same host and address or port. `unexcept` removes one.
+
+The state has no mark for `host_gone`. So when a host that was `host_gone` is confirmed again, it is the gateway that removes its `except` lines from the new state, before it renders the state ("Port exceptions").
 
 **The signature.** An `SSHSIG` signature, the form of `ssh-keygen -Y sign`, with the namespace `seawall-domain` and hash `sha512`, over the state's bytes. The key kinds, the key file `~/.config/seawall/approver_ed25519`, `seawall key create` and `seawall key show` are the check library's. The namespace differs from the check library's `seawall-plan`, so a signed plan is never a valid domain state and the reverse.
 
@@ -779,7 +799,7 @@ signature = '''
 '''
 ```
 
-`state` and `signature` are TOML literal strings, so the probe reads their bytes without escapes: the state is the string's bytes, which end in the line feed after `end`. `decision.rs` refuses a reason or a signer text that holds three single quotes in a row (`bad_reason`), so a state always fits. The file carries every approver decision that limits the probe, as the domain's latest signed state ("Signed domain decisions"). A domain whose latest state is revoked stays in the file with `revoked yes`, and a domain with no authorisation is left out. The probe uses only what a state that passes every check of step 8 holds. The example uses documentation addresses, which a probe accepts only in a build with `test-ranges`.
+`state` and `signature` are TOML literal strings, so the probe reads their bytes without escapes: the state is the string's bytes, which end in the line feed after `end`. `decision.rs` refuses three single quotes in a row, in a reason with `bad_reason` and in the signer text with `bad_terms`, so a state always fits. The file carries every approver decision that limits the probe, as the domain's latest signed state ("Signed domain decisions"). A domain whose latest state is revoked stays in the file with `revoked yes`, and a domain with no authorisation is left out. The probe uses only what a state that passes every check of step 8 holds. The example uses documentation addresses, which a probe accepts only in a build with `test-ranges`.
 
 **One domain at a time.** A domain's section is the bytes from its `[[domain]]` line up to the next `[[domain]]` line or the end of the file. `hello` reports the SHA-256 of each installed section in `allowlist_domains`, and the gateway computes the same from the record. Only a domain whose section differs is refused, with `probe_mismatch` and the part `allowlist`, and the other domains run. A new host whose addresses all lie in a confirmed range needs no reinstall, because the section lists the range, not the host.
 
@@ -1036,10 +1056,10 @@ Messages follow the base design: one JSON object per line, refusals checked firs
 | `domain_sign` | `domain` | `domain`, `seq` | `not_in_scope`, `no_authorisation` | Approver |
 | `discover` | `domain` | `run` | `stopped`, `run_in_progress`, `scope_file_invalid`, `not_in_scope`, `no_token`, `lookup_unavailable`, `proof_lapsed` | Operator |
 | `domain_daily` | none | `run`, `queued` (true when it waits for a run in progress) | `stopped`, `chain_queued` (a daily chain already waits), `scope_file_invalid`, `no_domain`, `lookup_unavailable` | Operator |
-| `domain_confirm` | `domain` and `hosts` (1 to 64 names), or `domain` and `range` | `confirmed` (host and addresses), `needs_override` (third-party addresses left out) | `not_in_scope`, `unknown_host`, `host_gone`, `not_declared`, `no_address` | Approver |
-| `domain_unconfirm` | `domain` and `hosts`, or `domain` and `range` | `unconfirmed` | `not_in_scope`, `not_confirmed` | Approver |
-| `domain_override` | `domain`, `host`, `address`, `reason` (20 to 1000 characters) | `host`, `address`, `provider` | `not_in_scope`, `unknown_host`, `not_third_party`, `address_reserved`, `bad_reason` | Approver |
-| `domain_except` | `domain`, `host`, `port`, and `reason` (20 to 1000 characters) or `remove: true` | `host`, `port`, `removed` | `not_in_scope`, `unknown_host`, `not_finding_port`, `bad_reason`, `no_exception` (remove only) | Approver |
+| `domain_confirm` | `domain` and `hosts` (1 to 64 names), or `domain` and `range` | `confirmed` (host and addresses), `needs_override` (third-party addresses left out) | `not_in_scope`, `no_authorisation`, `unknown_host`, `host_gone`, `not_declared`, `no_address` | Approver |
+| `domain_unconfirm` | `domain` and `hosts`, or `domain` and `range` | `unconfirmed` | `not_in_scope`, `no_authorisation`, `not_confirmed` | Approver |
+| `domain_override` | `domain`, `host`, `address`, `reason` (20 to 1000 characters) | `host`, `address`, `provider` | `not_in_scope`, `no_authorisation`, `unknown_host`, `not_third_party`, `address_reserved`, `bad_reason` | Approver |
+| `domain_except` | `domain`, `host`, `port`, and `reason` (20 to 1000 characters) or `remove: true` | `host`, `port`, `removed` | `not_in_scope`, `no_authorisation`, `unknown_host`, `not_finding_port`, `bad_reason`, `no_exception` (remove only) | Approver |
 | `probe_check` | none | `state`, `part` (on a mismatch: `protocol`, `data` or `allowlist`, with the domains whose section differs), the `hello` fields | `scope_file_invalid`, `no_probe`, `probe_key_invalid` | Operator |
 | `assess` | `domain`, or none for every domain | `run`, `sessions`, `wait_seconds` | `stopped`, `run_in_progress`, `scope_file_invalid`, `not_in_scope`, `no_probe`, `probe_key_invalid`, `host_key_mismatch`, `provider_list_stale`, then for each domain the refusals of step 1 of "Planning an active run" | Operator |
 | `finding_retest` | `target`, `check` | `run` | `unknown_check`, then the refusals of `discover` for a passive check and of `assess` for an active one | Operator |
@@ -1540,7 +1560,7 @@ Each new program has a `src/lib.rs` with the logic and a thin `src/main.rs` that
 | Test file | Pass | Why |
 | --- | --- | --- |
 | `crates/domain/tests/dns_tests.rs`, `proof_tests.rs` | with | A test DNS server on 127.0.0.1 through `ResolverConfig` and `loopback_for_tests` |
-| `crates/domain/tests/net_tests.rs`, `policy_use.rs`, `state_tests.rs`, `mail_tests.rs`, `classify_tests.rs`, `ct_tests.rs`, `rdap_tests.rs`, `allowlist_tests.rs` | both | Parsing and rules only. `net_tests.rs` checks the test blocks with `cfg!(feature = "test-ranges")` |
+| `crates/domain/tests/net_tests.rs`, `policy_use.rs`, `state_tests.rs`, `decision_tests.rs`, `mail_tests.rs`, `classify_tests.rs`, `ct_tests.rs`, `rdap_tests.rs`, `allowlist_tests.rs` | both | Parsing and rules only. `net_tests.rs` checks the test blocks with `cfg!(feature = "test-ranges")` |
 | `crates/https/tests/client_tests.rs` | with | A local HTTPS stub and `Roots::Pem` |
 | `crates/lookup/tests/lookup_tests.rs` | with | Test DNS servers on 127.0.0.1, and later a local HTTPS stub (not built yet) |
 | `crates/lookup/tests/service_tests.rs` | both | The program on a socket in a temporary folder. Only its test of `--root-hints` needs the feature |
@@ -1598,7 +1618,7 @@ The active checks ship only after the lawyer's review (Q3). A signed commit does
 *   `scripts/README.md`: the rows of `merge.sh` and `lib/git-env.sh` where they name the gate files.
 
 
-When the SSHSIG verification of `crates/protocol/src/sshsig.rs` takes no namespace argument, domain assessment adds one, its only change to `crates/protocol`, under AGENTS.md rule 3.
+The SSHSIG verification of `crates/protocol/src/sshsig.rs` takes the namespace as an argument in `verify_in`, and `verify` calls it with `seawall-plan`. That argument is the only change of domain assessment to `crates/protocol`.
 
 ### Target Files to Create/Modify
 
@@ -1643,7 +1663,7 @@ Where part two changes a file again, the entry says what part two adds.
 
 #### 4. `crates/domain/`
 
-*   `crates/domain/Cargo.toml` (Create): `evidence`, `checks`, `hickory-proto`, `ipnet`, `rand`, `serde`, `serde_json`, `sha2`, `toml`, `tokio`. `base64ct` and `spki`. The feature `test-ranges`.
+*   `crates/domain/Cargo.toml` (Create): `evidence`, `protocol`, `checks`, `hickory-proto`, `ipnet`, `rand`, `serde`, `serde_json`, `sha2`, `toml`, `tokio`. `base64ct` and `spki`. The feature `test-ranges`.
 *   `crates/domain/README.md` and `src/lib.rs` (Create).
 *   `crates/domain/src/net.rs` (Create): the reserved blocks, the address policy, the test exceptions and `loopback_for_tests`.
 *   `crates/domain/src/line.rs` (Create): the bounded line reader.
@@ -1658,7 +1678,7 @@ Where part two changes a file again, the entry says what part two adds.
 *   `crates/domain/tests/dns_tests.rs`, `net_tests.rs` and `policy_use.rs` (Create): a referral chain, a missing glue record, an out-of-bailiwick record, a wrong source address, a truncated answer, a timeout, an oversized message, a CNAME loop, each limit. Each reserved block refused, the test blocks with the feature, never link-local or loopback from a binary.
 *   `crates/domain/tests/proof_tests.rs` and `state_tests.rs` (Create): every server holds the token, one lacks it, one is silent, replies that cannot be trusted, a CNAME followed once, a second CNAME refused, which servers are asked, each limit. The lapse rule, the lines that the fold refuses, and many domains in one record. Not built yet: the folded state of each pair from several sessions and parts, and the `overdue` mark.
 *   `crates/domain/tests/mail_tests.rs`, `classify_tests.rs`, `ct_tests.rs`, `rdap_tests.rs` (Create): each SPF, DMARC and spoofing combination, a 1024-bit and a 2048-bit DKIM key, a provider address in a declared range, a CNAME to a provider suffix, each CT answer form, paging and truncation, a malformed answer, an RDAP timeout.
-*   `crates/domain/src/decision.rs` and `crates/domain/tests/decision_tests.rs` (Create): the domain state of "Signed domain decisions" for each action, its rendering and parsing, the `'''` refusal, and verification with `seawall-domain`, tested against signatures that `ssh-keygen -Y sign` makes.
+*   `crates/domain/src/decision.rs` and `crates/domain/tests/decision_tests.rs` (Create): the domain state of "Signed domain decisions" for each action, its rendering and parsing, the refusal of `'''` and of characters that hide or move text, and verification with `seawall-domain`, tested against committed signatures that `ssh-keygen -Y sign` made.
 *   `crates/domain/tests/allowlist_tests.rs` (Create): the version-2 file from signed states, the same decisions give the same bytes, each section hash, the review search, and each address decision and refusal of steps 7 to 11 of "Probe protocol (part two)".
 
 #### 5. `crates/lookup/`
