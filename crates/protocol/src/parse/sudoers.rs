@@ -81,11 +81,15 @@ const RUN_AS_EXTRA: &[u8] = b",():";
 /// `<name> <value> <scope>` per setting, sorted. An entry that a later one replaces for sure is left
 /// out. sudo applies the entries for everyone, a host, a user and a run-as user in the order of the
 /// files, and the last one that matches wins. After them it applies those for a command. So an entry
-/// replaces an earlier one of the same scope and list, and one for everyone replaces an earlier one of
-/// each scope but `command`. Lists that differ in their text can overlap in part, so both entries stay.
+/// that sudo takes for sure ([`sudo_takes`]) replaces an earlier one of the same scope and list, and
+/// one for everyone replaces an earlier one of each scope but `command`. sudo skips an entry that it
+/// does not take, and the earlier one stays in force. Lists that differ in their text can overlap in
+/// part, so both entries stay.
 pub fn defaults(plain: impl AsRef<[u8]>) -> Result<String, ParseError> {
-    // The entries in force of each name, by their scope and list.
-    let mut names: BTreeMap<String, BTreeMap<(&str, Vec<u8>), String>> = BTreeMap::new();
+    /// The scope, the list and the line of an entry.
+    type Entry = (&'static str, Vec<u8>, String);
+    // The entries of each name that no later one replaces.
+    let mut names: BTreeMap<String, Vec<Entry>> = BTreeMap::new();
     for statement in statements(plain.as_ref(), false)? {
         let Statement::Defaults {
             scope,
@@ -97,15 +101,19 @@ pub fn defaults(plain: impl AsRef<[u8]>) -> Result<String, ParseError> {
         };
         for setting in settings {
             let entries = names.entry(setting.name).or_default();
-            if scope == "all" && !setting.changes {
-                entries.retain(|(earlier, _), _| *earlier == "command");
+            if setting.taken {
+                entries.retain(|(earlier, members, _)| {
+                    let same = *earlier == scope && *members == list;
+                    !same && (scope != "all" || *earlier == "command")
+                });
             }
-            entries.insert((scope, list.clone()), format!("{} {scope}", setting.line));
+            entries.push((scope, list.clone(), format!("{} {scope}", setting.line)));
         }
     }
     let lines: BTreeSet<String> = names
         .into_values()
-        .flat_map(BTreeMap::into_values)
+        .flatten()
+        .map(|(_, _, line)| line)
         .collect();
     Ok(or_none(lines.into_iter().collect()))
 }
@@ -294,8 +302,8 @@ struct Setting {
     name: String,
     /// Fields 1 and 2 of its line.
     line: String,
-    /// Whether it adds to or removes from the earlier value, with `+=` or `-=`, and replaces none.
-    changes: bool,
+    /// Whether sudo takes it for sure, so that it replaces the earlier value.
+    taken: bool,
 }
 
 struct Rule {
@@ -540,24 +548,22 @@ impl Cursor<'_> {
         if !valid_setting_name(&name) {
             return Err(FORM);
         }
-        let mut changes = false;
-        let line = if negated {
-            format!("!{name} -")
+        let (line, taken) = if negated {
+            (format!("!{name} -"), sudo_takes(&name, true, None))
         } else if self.eat("=") {
             let value = self.word(WordKind::Value)?;
-            format!("{name} {}", setting_value(&name, &value))
+            (
+                format!("{name} {}", setting_value(&name, &value)),
+                sudo_takes(&name, false, Some(&value)),
+            )
         } else if self.eat("+=") || self.eat("-=") {
+            // Only a list takes these, and they change its earlier value.
             self.word(WordKind::Value)?;
-            changes = true;
-            format!("{name} set")
+            (format!("{name} set"), false)
         } else {
-            format!("{name} -")
+            (format!("{name} -"), sudo_takes(&name, false, None))
         };
-        Ok(Setting {
-            name,
-            line,
-            changes,
-        })
+        Ok(Setting { name, line, taken })
     }
 
     /// A rule: a user list, then one or more parts `<hosts> = <commands>` with ` : ` between them.
@@ -811,14 +817,39 @@ fn tag_list(tags: &[Option<&str>]) -> String {
     }
 }
 
+/// Whether every supported sudo takes a setting in this form for sure, as `defaults.c` of sudo 1.9.9 to
+/// 1.9.16 does. It knows the settings that a check reads. For any other name it is false, so no entry
+/// of that name is left out.
+fn sudo_takes(name: &str, negated: bool, value: Option<&[u8]>) -> bool {
+    match (name, value) {
+        ("authenticate" | "use_pty", value) => value.is_none(),
+        ("exempt_group" | "logfile" | "timestamp_timeout", None) => negated,
+        ("exempt_group", Some(_)) => true,
+        ("logfile", Some(path)) => is_log_path(path),
+        // sudo keeps the minutes as seconds.
+        ("timestamp_timeout", Some(text)) => {
+            minutes(text).is_some_and(|n| n.checked_mul(60).is_some())
+        }
+        _ => false,
+    }
+}
+
+/// Whether sudo takes the text as the path of its log file: absolute and shorter than `PATH_MAX`.
+fn is_log_path(text: &[u8]) -> bool {
+    text.starts_with(b"/") && text.len() < 4096
+}
+
 /// Field 2 of a setting with `=`: the value only for a name of [`SUDO_DEFAULT_VALUES`], because the
-/// others are free text that can hold a secret.
+/// others are free text that can hold a secret. A value that sudo does not take is `set` too.
 fn setting_value(name: &str, value: &[u8]) -> String {
     if !SUDO_DEFAULT_VALUES.contains(&name) {
         return "set".to_string();
     }
     if name == "timestamp_timeout" {
         return minutes(value).map_or("set".to_string(), |n| n.to_string());
+    }
+    if name == "logfile" && !is_log_path(value) {
+        return "set".to_string();
     }
     escape(value)
 }

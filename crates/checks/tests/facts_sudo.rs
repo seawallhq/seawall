@@ -67,6 +67,9 @@ fn the_sudo_checks_on_values() {
                 ("use_pty - all", GLOBAL),
                 ("!logfile - all", GLOBAL),
                 ("logfile /x user", GLOBAL),
+                ("logfile set all", GLOBAL),
+                ("logfile - all", GLOBAL),
+                ("!logfile - all\nlogfile set all", GLOBAL),
                 ("!logfile - all\nlogfile /x user", GLOBAL),
                 ("!logfile - user\nlogfile /x all", "!logfile"),
                 ("!logfile - command\nlogfile /x all", "!logfile"),
@@ -125,6 +128,7 @@ fn the_sudo_checks_on_values() {
                 ("env_reset - all", GLOBAL),
                 ("!use_pty - all", GLOBAL),
                 ("use_pty - user", GLOBAL),
+                ("!use_pty - all\nuse_pty set all", GLOBAL),
                 ("!use_pty - user\nuse_pty - all", "!use_pty"),
                 ("!use_pty - host\nuse_pty - all", "!use_pty"),
                 ("!use_pty - runas\nuse_pty - all", "!use_pty"),
@@ -375,6 +379,27 @@ fn the_last_line_for_a_user_decides() {
             let value = protocol::parse::sudoers::defaults(&text).unwrap();
             let (state, reason, _) = sudo_state(id, &[(sudo_read(id), complete(&value))]);
             assert_eq!((state, reason), (want, None), "{id} {text}");
+        }
+    }
+    // sudo skips the second line, so the first one is in force and stays a finding.
+    for (id, first, refused) in [
+        ("sudo-use-pty", "!use_pty", "use_pty=1"),
+        ("sudo-logfile", "!logfile", "logfile=rel"),
+        ("sudo-no-authenticate", "!authenticate", "authenticate=foo"),
+        ("sudo-no-authenticate", "exempt_group=g", "exempt_group"),
+        (
+            "sudo-timestamp-timeout",
+            "timestamp_timeout=60",
+            "timestamp_timeout=abc",
+        ),
+    ] {
+        for (list, later) in [(":guest", ":guest"), (":guest", ""), ("", "")] {
+            let text = format!(
+                "Defaults use_pty, logfile=/x\nDefaults{list} {first}\nDefaults{later} {refused}\n"
+            );
+            let value = protocol::parse::sudoers::defaults(&text).unwrap();
+            let (state, reason, _) = sudo_state(id, &[(sudo_read(id), complete(&value))]);
+            assert_eq!((state, reason), (State::Finding, None), "{id} {text}");
         }
     }
 }

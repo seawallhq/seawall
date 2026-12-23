@@ -983,6 +983,7 @@ A line of `sudo_defaults` has three fields, and the lines are sorted:
 1.  The name of the setting, with `!` in front when it is negated (`!use_pty`).
 2.  `-` for a flag or a negated setting, `set` for a setting with a value.
     The value itself only for the names of the table `SUDO_DEFAULT_VALUES`, `logfile` and `timestamp_timeout`, because `env_keep`, `passprompt` and others are free text that can hold a secret.
+    A `logfile` that is no absolute path, or that has 4096 bytes or more, is `set` too, because sudo refuses it.
     `timestamp_timeout` is a whole number, rounded away from zero (`15.5` is `16`, `-0.5` is `-1`), and any text that is not a decimal number is `set`.
 3.  The scope: `all`, `user`, `host`, `runas` or `command`, from `Defaults`, `Defaults:`, `Defaults@`, `Defaults>` and `Defaults!`.
     A check for a setting that must hold for everyone also asks for `all`.
@@ -990,15 +991,24 @@ A line of `sudo_defaults` has three fields, and the lines are sorted:
 
 sudo applies the entries of `all`, `host`, `user` and `runas` in the order of the files, and the last one that matches wins.
 After them it applies those of `command`.
-So `sudo_defaults` leaves out an entry that a later one of the same setting replaces for sure:
+sudo skips an entry whose form it does not take, and the earlier one stays in force.
+`cvtsudoers` prints such an entry like any other.
+So `sudo_defaults` leaves out an entry only when a later one of the same setting replaces it for sure.
+The later entry has the same scope and the same list, or it has the scope `all` and the earlier one `host`, `user` or `runas`.
+Two lists are the same when `cvtsudoers` prints the same text for them.
+The later entry also has a form that every supported sudo takes:
 
-*   A later entry with the same scope and the same list.
-    Two lists are the same when `cvtsudoers` prints the same text for them.
-*   A later entry of the scope `all`, when the earlier one has the scope `host`, `user` or `runas`.
-    An entry with `+=` or `-=` changes a value and replaces no entry of these scopes.
+| Setting | Forms that replace an earlier entry |
+| --- | --- |
+| `authenticate`, `use_pty` | Bare or negated, with no value |
+| `exempt_group` | Negated, or `=` with a value |
+| `logfile` | Negated, or `=` with an absolute path of less than 4096 bytes |
+| `timestamp_timeout` | Negated, or `=` with a decimal number whose seconds fit in 64 bits |
 
-Every other entry is printed, because two lists can overlap in part.
+These are the settings that a check reads.
+Every other entry is printed: one of another setting, one with `+=` or `-=`, and one whose list has another text, because two lists can overlap in part.
 So `Defaults:guest,bob !use_pty` before `Defaults:guest use_pty` still shows, and it holds for `bob`.
+`Defaults:guest !authenticate` before `Defaults:guest authenticate=foo` still shows too, and it is in force.
 
 A line of `sudo_rules` has five fields, and the lines are in the order that sudo reads them.
 Of identical lines only the last stays, because the last match wins:

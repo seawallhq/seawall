@@ -308,12 +308,136 @@ fn sudoers_the_last_entry_of_a_scope_and_list_wins() {
             "Defaults:guest !env_keep\nDefaults env_keep-=B",
             "!env_keep - user\nenv_keep set all",
         ),
-        (
-            "Defaults:guest !env_keep\nDefaults env_keep=B",
-            "env_keep set all",
-        ),
     ] {
         assert_eq!(sudo_defaults(text).as_deref(), Ok(want), "{text:?}");
+    }
+}
+
+/// An entry replaces an earlier one only in a form that sudo takes. The sudo of each supported release
+/// gives the same result for each row: it skips the other forms and keeps the earlier value.
+#[test]
+fn sudoers_an_entry_that_sudo_refuses_replaces_nothing() {
+    let long = &format!("logfile=/{}", "x".repeat(4095));
+    for (first, first_line, later, later_line, replaces) in [
+        ("!use_pty", "!use_pty -", "use_pty", "use_pty -", true),
+        ("use_pty", "use_pty -", "!use_pty", "!use_pty -", true),
+        ("!use_pty", "!use_pty -", "use_pty=1", "use_pty set", false),
+        ("!use_pty", "!use_pty -", "use_pty+=1", "use_pty set", false),
+        (
+            "!authenticate",
+            "!authenticate -",
+            "authenticate",
+            "authenticate -",
+            true,
+        ),
+        (
+            "!authenticate",
+            "!authenticate -",
+            "authenticate=foo",
+            "authenticate set",
+            false,
+        ),
+        (
+            "!authenticate",
+            "!authenticate -",
+            "authenticate-=foo",
+            "authenticate set",
+            false,
+        ),
+        ("!logfile", "!logfile -", "logfile=/x", "logfile /x", true),
+        ("logfile=/x", "logfile /x", "!logfile", "!logfile -", true),
+        (
+            "!logfile",
+            "!logfile -",
+            "logfile=rel",
+            "logfile set",
+            false,
+        ),
+        ("!logfile", "!logfile -", "logfile", "logfile -", false),
+        (
+            "!logfile",
+            "!logfile -",
+            "logfile+=/x",
+            "logfile set",
+            false,
+        ),
+        ("!logfile", "!logfile -", long, "logfile set", false),
+        (
+            "timestamp_timeout=60",
+            "timestamp_timeout 60",
+            "timestamp_timeout=4.5",
+            "timestamp_timeout 5",
+            true,
+        ),
+        (
+            "timestamp_timeout=60",
+            "timestamp_timeout 60",
+            "!timestamp_timeout",
+            "!timestamp_timeout -",
+            true,
+        ),
+        (
+            "timestamp_timeout=60",
+            "timestamp_timeout 60",
+            "timestamp_timeout=abc",
+            "timestamp_timeout set",
+            false,
+        ),
+        (
+            "timestamp_timeout=60",
+            "timestamp_timeout 60",
+            "timestamp_timeout",
+            "timestamp_timeout -",
+            false,
+        ),
+        (
+            "timestamp_timeout=60",
+            "timestamp_timeout 60",
+            "timestamp_timeout=153722867280912931",
+            "timestamp_timeout 153722867280912931",
+            false,
+        ),
+        (
+            "exempt_group=g",
+            "exempt_group set",
+            "!exempt_group",
+            "!exempt_group -",
+            true,
+        ),
+        (
+            "!exempt_group",
+            "!exempt_group -",
+            "exempt_group=h",
+            "exempt_group set",
+            true,
+        ),
+        (
+            "exempt_group=g",
+            "exempt_group set",
+            "exempt_group",
+            "exempt_group -",
+            false,
+        ),
+        // No check reads this one, so the parser does not know which forms sudo takes.
+        (
+            "!env_keep",
+            "!env_keep -",
+            "env_keep=B",
+            "env_keep set",
+            false,
+        ),
+    ] {
+        // The same list, everyone after a user, and everyone twice.
+        for (list, later_list) in [(":guest", ":guest"), (":guest", ""), ("", "")] {
+            let scope = |list: &str| if list.is_empty() { "all" } else { "user" };
+            let mut want = vec![format!("{later_line} {}", scope(later_list))];
+            if !replaces {
+                want.push(format!("{first_line} {}", scope(list)));
+            }
+            want.sort();
+            let text = format!("Defaults{list} {first}\nDefaults{later_list} {later}");
+            assert_eq!(sudo_defaults(&text).unwrap(), want.join("\n"), "{text}");
+        }
     }
 }
 

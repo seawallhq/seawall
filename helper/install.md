@@ -404,8 +404,8 @@ Some bytes of a name or a path print as a backslash and three octal digits. Thes
 The fields of `sudo_defaults`:
 
 *   `<name>`: the setting, with `!` in front when it is negated, such as `!use_pty`.
-*   `<value>`: `-` for a flag or a negated setting, and `set` for a setting with a value, because a value can hold a secret. The helper prints the value of two settings only. `logfile` gives its path. `timestamp_timeout` gives a whole number of minutes, rounded away from zero.
-*   `<scope>`: `all`, or `user`, `host`, `runas` or `command` for a setting that holds only for some of them. An entry does not show when a later one replaces it. That is a later entry with the same scope and list, or a later entry for `all` after one for `user`, `host` or `runas`.
+*   `<value>`: `-` for a flag or a negated setting, and `set` for a setting with a value, because a value can hold a secret. The helper prints the value of two settings only. `logfile` gives its path, or `set` when it is no absolute path. `timestamp_timeout` gives a whole number of minutes, rounded away from zero.
+*   `<scope>`: `all`, or `user`, `host`, `runas` or `command` for a setting that holds only for some of them. An entry of `authenticate`, `exempt_group`, `logfile`, `timestamp_timeout` or `use_pty` does not show when a later one replaces it. That is a later entry with the same scope and list, or a later entry for `all` after one for `user`, `host` or `runas`. When sudo does not take the form of the later entry, such as `use_pty=1`, both show.
 
 The fields of `sudo_rules`:
 
