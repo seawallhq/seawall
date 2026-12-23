@@ -154,7 +154,13 @@ fn the_default_machines() {
         ("rsyslog", "$FileCreateMode", ["0640", "0640"]),
         ("rsyslog", "input_imtcp", ["unset", "unset"]),
         ("rsyslog", "input_imudp", ["unset", "unset"]),
+        ("rsyslog", "input_imptcp", ["unset", "unset"]),
+        ("rsyslog", "input_imrelp", ["unset", "unset"]),
+        ("rsyslog", "input_imgssapi", ["unset", "unset"]),
+        ("rsyslog", "input_imdtls", ["unset", "unset"]),
+        ("rsyslog", "input_imczmq", ["unset", "unset"]),
         ("rsyslog", "action_omfwd", ["unset", "unset"]),
+        ("rsyslog", "action_omrelp", ["unset", "unset"]),
         ("ssh_client", "Ciphers", ["unset", "unset"]),
         ("ssh_client", "MACs", ["unset", "unset"]),
     ];
@@ -1132,6 +1138,61 @@ fn rsyslog_inputs() {
             ("module(load=\"imudp\")", "unset"),
         ],
     );
+    let listeners = [
+        ("input_imptcp", "imptcp", Some("$InputPTCPServerRun")),
+        ("input_imrelp", "imrelp", Some("$InputRELPServerRun")),
+        ("input_imgssapi", "imgssapi", Some("$InputGSSServerRun")),
+        ("input_imdtls", "imdtls", None),
+        ("input_imczmq", "imczmq", None),
+    ];
+    for (key, module, directive) in listeners {
+        let input = format!("input(type=\"{module}\" port=\"1\")");
+        check_rsyslog(
+            key,
+            &[
+                (&input, "present"),
+                (&input.to_ascii_uppercase(), "present"),
+                (
+                    &format!("input(type=\"{module}\" config.enabled=\"off\")"),
+                    "present",
+                ),
+                (&format!("module(load=\"{module}\")"), "unset"),
+                (&format!("$ModLoad {module}"), "unset"),
+                (&format!("action(type=\"{module}\")"), "unset"),
+                (IMTCP, "unset"),
+            ],
+        );
+        check_rsyslog("input_imtcp", &[(&input, "unset")]);
+        if let Some(directive) = directive {
+            let line = format!("{directive} 1");
+            check_rsyslog(
+                key,
+                &[(&line, "present"), (&line.to_ascii_lowercase(), "present")],
+            );
+            check_rsyslog("input_imtcp", &[(&line, "unset")]);
+        }
+    }
+}
+
+/// An imptcp input with a path listens on a Unix socket and not on the network.
+#[test]
+fn an_imptcp_input_on_a_unix_socket() {
+    check_rsyslog(
+        "input_imptcp",
+        &[
+            ("input(type=\"imptcp\" path=\"/w/s\")", "unset"),
+            ("input(type=\"imptcp\" port=\"1\" path=\"/w/s\")", "unset"),
+            ("input(type=\"imptcp\" path=`echo $X`)", "unset"),
+            (
+                "input(type=\"imptcp\" path=\"/w/s\")\ninput(type=\"imptcp\" port=\"1\")",
+                "present",
+            ),
+        ],
+    );
+    check_rsyslog(
+        "input_imtcp",
+        &[("input(type=\"imtcp\" path=\"/w/s\")", "present")],
+    );
 }
 
 /// An input still counts after each line that holds the characters of a comment as plain text.
@@ -1263,12 +1324,47 @@ fn rsyslog_forwarding() {
 }
 
 #[test]
+fn rsyslog_forwarding_over_relp() {
+    check_rsyslog(
+        "action_omrelp",
+        &[
+            ("action(type=\"omrelp\" target=\"a\")", "present"),
+            ("*.* action(TYPE=\"OMRELP\" target=\"a\")", "present"),
+            ("action(type=\"omrelp\" config.enabled=\"on\")", "present"),
+            ("action(type=\"omrelp\" config.enabled=\"off\")", "unset"),
+            ("*.* :omrelp:host:2514", "present"),
+            ("*.* :omrelp:[::1]:2514", "present"),
+            (
+                "action(type=\"omrelp\" config.enabled=`echo on`)\n*.* :omrelp:host:2514",
+                "present",
+            ),
+            ("*.* :omrelp:", "unset"),
+            ("*.* :OMRELP:host", "unset"),
+            ("module(load=\"omrelp\")", "unset"),
+            ("action(type=\"omfwd\" target=\"a\")\n*.* @@host", "unset"),
+        ],
+    );
+    let unknown = "action(type=\"omrelp\" config.enabled=`echo on`)";
+    assert!(read("rsyslog", "action_omrelp", unknown).is_err());
+    let relp = "action(type=\"omrelp\" target=\"a\")\n*.* :omrelp:host:2514";
+    check_rsyslog("action_omfwd", &[(unknown, "unset"), (relp, "unset")]);
+}
+
+#[test]
 fn rsyslog_file_mode() {
     check_rsyslog(
         "$FileCreateMode",
         &[
             ("", "unset"),
-            ("*.* /w/a", "unset"),
+            // rsyslog creates these files with the default mode, 0644.
+            ("*.* /w/a", "0644"),
+            ("*.* -/w/a", "0644"),
+            ("*.* ?Dyn", "0644"),
+            ("*.* :omfile:/w/a", "0644"),
+            // These create no file.
+            ("*.* @host", "unset"),
+            ("*.* |/w/a", "unset"),
+            ("*.* :omusrmsg:*", "unset"),
             ("$FileCreateMode 0640", "0640"),
             ("$filecreatemode   0640   # closed", "0640"),
             ("$FileCreateMode 0600\n$FileCreateMode 0040", "0640"),
@@ -1287,7 +1383,7 @@ fn rsyslog_file_mode() {
             // These do not take their mode from the directive.
             (
                 "action(type=\"omfile\" file=\"/w/a\")\n$FileCreateMode 0600",
-                "0600",
+                "0644",
             ),
             (
                 "*.* @host\n*.* :omusrmsg:*\n*.* |/w/a\n$FileCreateMode 0600",
@@ -1312,6 +1408,153 @@ fn rsyslog_file_mode() {
             "{refused:?}"
         );
     }
+}
+
+#[test]
+fn the_mode_of_an_rsyslog_omfile_action() {
+    const PLAIN: &str = "action(type=\"omfile\" file=\"/w/a\")";
+    const MODULE: &str = "module(load=\"builtin:omfile\" fileCreateMode=\"0640\")";
+    let own = |mode: &str| format!("action(type=\"omfile\" fileCreateMode=\"{mode}\")");
+    check_rsyslog(
+        "$FileCreateMode",
+        &[
+            (PLAIN, "0644"),
+            ("*.* action(TYPE=\"OMFILE\" file=\"/w/a\")", "0644"),
+            (&own("0640"), "0640"),
+            (&own("00640"), "0640"),
+            (&own("01640"), "1640"),
+            (&format!("$FileCreateMode 0640\n{}", own("0600")), "0640"),
+            (&format!("$FileCreateMode 0600\n{PLAIN}"), "0644"),
+            (
+                "action(type=\"omfile\" fileCreateMode=\"0600\" fileCreateMode=\"0040\")",
+                "0640",
+            ),
+            (
+                "action(type=\"omfile\" config.enabled=\"off\" fileCreateMode=\"0644\")",
+                "unset",
+            ),
+            (
+                "action(type=\"omfile\" config.enabled=`echo on` fileCreateMode=\"0600\")",
+                "0600",
+            ),
+            // The first line for the module that is on counts, for the actions after it.
+            (MODULE, "unset"),
+            (&format!("{MODULE}\n{PLAIN}"), "0640"),
+            (&format!("{PLAIN}\n{MODULE}"), "0644"),
+            (
+                &format!(
+                    "{MODULE}\nmodule(load=\"builtin:omfile\" fileCreateMode=\"0644\")\n{PLAIN}"
+                ),
+                "0640",
+            ),
+            (
+                &format!("module(load=\"builtin:omfile\")\n{MODULE}\n{PLAIN}"),
+                "0644",
+            ),
+            (
+                &format!("module(load=\"builtin:OMFILE\" fileCreateMode=\"0640\")\n{PLAIN}"),
+                "0644",
+            ),
+            (
+                &format!(
+                    "module(load=\"builtin:omfile\" config.enabled=\"off\" fileCreateMode=\"0640\")\n{PLAIN}"
+                ),
+                "0644",
+            ),
+            (
+                &format!(
+                    "module(load=\"builtin:omfile\" config.enabled=\"off\" fileCreateMode=\"0600\")\n{MODULE}\n{PLAIN}"
+                ),
+                "0640",
+            ),
+            (&format!("{MODULE}\n{}", own("0600")), "0600"),
+            // The module does not change an action of the old syntax.
+            (&format!("{MODULE}\n*.* /w/a"), "0644"),
+        ],
+    );
+    let files = Files::from([
+        ("/a", vec![MODULE.to_string()]),
+        ("/b", vec![PLAIN.to_string()]),
+    ]);
+    let main = with_drop_ins("$IncludeConfig /a\n$IncludeConfig /b", &[]);
+    let got = read_with("rsyslog", "$FileCreateMode", &main, &files);
+    assert_eq!(got.as_deref(), Ok("0640"));
+}
+
+/// A mode that the files do not tell is an error of the mode only.
+#[test]
+fn an_rsyslog_omfile_mode_that_is_not_known() {
+    let refused = |text: &str| {
+        let got = read("rsyslog", "$FileCreateMode", text);
+        assert!(got.is_err(), "{text:?}: {got:?}");
+        check_rsyslog("input_imtcp", &[(&format!("{text}\n{IMTCP}"), "present")]);
+    };
+    for mode in [
+        "\"640\"",
+        "\"0648\"",
+        "\"\"",
+        "\"0640 x\"",
+        "\"000640\"",
+        "`echo 0640`",
+    ] {
+        let action = format!("action(type=\"omfile\" fileCreateMode={mode})");
+        refused(&action);
+        refused(&format!("$FileCreateMode 0644\n{action}"));
+        refused(&format!("{action}\naction(type=\"omfile\")"));
+    }
+    for module in [
+        "module(load=\"builtin:omfile\" config.enabled=`echo on` fileCreateMode=\"0640\")",
+        "module(load=`echo $X` fileCreateMode=\"0640\")",
+        "module(load=\"builtin:omfile\" fileCreateMode=\"640\")",
+        "module(load=\"builtin:omfile\" fileCreateMode=`echo 0640`)",
+    ] {
+        refused(&format!("{module}\naction(type=\"omfile\")"));
+        // Nothing uses the mode of the module.
+        let own = format!("{module}\naction(type=\"omfile\" fileCreateMode=\"0640\")");
+        check_rsyslog("$FileCreateMode", &[(module, "unset"), (&own, "0640")]);
+    }
+    let other = "module(load=`echo $X`)\naction(type=\"omfile\" fileCreateMode=\"0640\")";
+    check_rsyslog("$FileCreateMode", &[(other, "0640")]);
+}
+
+/// The file after a rotation by size has the mode that the old syntax has at the end.
+#[test]
+fn the_mode_after_an_rsyslog_rotation_by_size() {
+    const ROTATED: &str = "action(type=\"omfile\" fileCreateMode=\"0600\" \
+                           rotation.sizeLimit=\"500\" rotation.sizeLimitCommand=\"/w/c\")";
+    const CLOSED: &str = "$FileCreateMode 0640";
+    const RESET: &str = "$ResetConfigVariables";
+    check_rsyslog(
+        "$FileCreateMode",
+        &[
+            (ROTATED, "0644"),
+            (&format!("{CLOSED}\n{ROTATED}"), "0640"),
+            (&format!("{ROTATED}\n{CLOSED}"), "0640"),
+            (&format!("{CLOSED}\n{ROTATED}\n{RESET}"), "0644"),
+            (&format!("{ROTATED}\n{CLOSED}\n{RESET}"), "0644"),
+            (
+                "action(type=\"omfile\" fileCreateMode=\"0600\" rotation.sizeLimit=`echo 1`)",
+                "0644",
+            ),
+            (
+                "action(type=\"omfile\" config.enabled=\"off\" rotation.sizeLimit=\"500\")",
+                "unset",
+            ),
+            // An output channel has a size limit too.
+            (&format!("{CLOSED}\n*.* :omfile:$ch"), "0640"),
+            (&format!("{CLOSED}\n*.* :omfile:$ch\n{RESET}"), "0644"),
+            (&format!("{CLOSED}\n*.* /w/a\n{RESET}"), "0640"),
+        ],
+    );
+    let files = Files::from([("/a", vec![RESET.to_string()])]);
+    let main = format!("{CLOSED}\n{ROTATED}\n$IncludeConfig /a");
+    let got = read_with(
+        "rsyslog",
+        "$FileCreateMode",
+        &with_drop_ins(&main, &[]),
+        &files,
+    );
+    assert_eq!(got.as_deref(), Ok("0644"));
 }
 
 /// The files share one state, in reading order.

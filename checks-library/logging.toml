@@ -31,8 +31,13 @@ exposure = "initial-access"
 read = [
   { fact = "config_value", argument = "rsyslog input_imtcp", finding_when = { equals = "present" }, unset_is = "clean" },
   { fact = "config_value", argument = "rsyslog input_imudp", finding_when = { equals = "present" }, unset_is = "clean" },
+  { fact = "config_value", argument = "rsyslog input_imptcp", finding_when = { equals = "present" }, unset_is = "clean" },
+  { fact = "config_value", argument = "rsyslog input_imrelp", finding_when = { equals = "present" }, unset_is = "clean" },
+  { fact = "config_value", argument = "rsyslog input_imgssapi", finding_when = { equals = "present" }, unset_is = "clean" },
+  { fact = "config_value", argument = "rsyslog input_imdtls", finding_when = { equals = "present" }, unset_is = "clean" },
+  { fact = "config_value", argument = "rsyslog input_imczmq", finding_when = { equals = "present" }, unset_is = "clean" },
 ]
-advice = "rsyslog has a network input, so another machine can fill the disk or write false entries. A log host needs the input, so the choice is yours. On any other server, remove each imtcp and imudp input (input(type=\"imtcp\" ...), $InputTCPServerRun, $UDPServerRun) from /etc/rsyslog.conf and /etc/rsyslog.d/, then run systemctl restart rsyslog.service. When rsyslog was removed, run apt purge rsyslog: without /etc/rsyslog.conf, the check is clean. The check counts an input that config.enabled turns off too. It does not read inputs of other modules, such as imptcp and imrelp."
+advice = "rsyslog has a network input, so another machine can fill the disk or write false entries. A log host needs the input, so the choice is yours. On any other server, remove each input of the modules imtcp, imudp, imptcp, imrelp, imgssapi, imdtls and imczmq from /etc/rsyslog.conf and /etc/rsyslog.d/: input(type=\"imtcp\" ...), or a line of the old syntax such as $InputTCPServerRun or $UDPServerRun. Then run systemctl restart rsyslog.service. When rsyslog was removed, run apt purge rsyslog: without /etc/rsyslog.conf, the check is clean. The check counts an input that config.enabled turns off too."
 
 # Without the key, journald uses the default that it was built with. Debian 13 and Ubuntu 24.04 have
 # no as that default and turn forwarding on in their syslog.conf. Debian 12 and Ubuntu 22.04 have yes.
@@ -69,9 +74,10 @@ profiles = ["strict"]
 combine = "all"
 read = [
   { fact = "config_value", argument = "rsyslog action_omfwd", finding_when = { equals = "unset" }, unset_is = "finding" },
+  { fact = "config_value", argument = "rsyslog action_omrelp", finding_when = { equals = "unset" }, unset_is = "finding" },
   { fact = "config_value", argument = "journal_upload URL", finding_when = { equals = "unset" }, unset_is = "finding" },
 ]
-advice = "The logs stay on this server, so an intruder with root access can delete them. Which log host to use is your choice. With rsyslog, write an omfwd action with the host, port and protocol to a file of /etc/rsyslog.d/, then restart rsyslog.service. With the journal, install systemd-journal-remote, write [Upload] and URL=https://<host> to /etc/systemd/journal-upload.conf.d/zz-local.conf, then run systemctl enable --now systemd-journal-upload.service. The check reads only these two settings. It does not see another module, such as omrelp, or whether the service runs and the host answers."
+advice = "The logs stay on this server, so an intruder with root access can delete them. The log host is your choice. With rsyslog, write an omfwd or omrelp action with the host and port to a file of /etc/rsyslog.d/, then restart rsyslog.service. omrelp needs the package rsyslog-relp and, before the action, module(load=\"omrelp\"). With the journal, install systemd-journal-remote, write [Upload] and URL=https://<host> to /etc/systemd/journal-upload.conf.d/zz-local.conf, then run systemctl enable --now systemd-journal-upload.service. The check does not test whether logs arrive and sees no other module."
 
 [[check]]
 id = "logging-rsyslog-active"
@@ -85,7 +91,7 @@ id = "logging-rsyslog-file-mode"
 title = "rsyslog creates log files closed to others"
 read = [{ fact = "config_value", argument = "rsyslog $FileCreateMode", finding_when = { mode_exceeds = "0640" }, unset_is = "clean" }]
 fix = { step = "config_set", setting = "rsyslog FileCreateMode-0640" }
-advice = "rsyslog can create log files that every account reads. In /etc/rsyslog.conf and /etc/rsyslog.d/, change each $FileCreateMode line that is wider than 0640 to $FileCreateMode 0640. A new file does not cure a wider line. A file action of the old syntax, such as *.* /var/log/all.log, uses 0644 when no such line stands before it or after the last $ResetConfigVariables: add one there. Then run systemctl restart rsyslog.service, or apt purge rsyslog when it was removed. Existing files keep their mode. With no such line at all, the check is clean, although the default is 0644."
+advice = "rsyslog can create log files that every account reads. In /etc/rsyslog.conf and /etc/rsyslog.d/, change each omfile fileCreateMode and each $FileCreateMode wider than 0640 to 0640. The default is 0644. For the old syntax, such as *.* /var/log/all.log, add $FileCreateMode 0640 before the first action and after each $ResetConfigVariables. A file that rsyslog rotates by size needs that line too. An action(type=\"omfile\") needs its own fileCreateMode=\"0640\". Then run systemctl restart rsyslog.service, or apt purge rsyslog when it was removed. Existing files keep their mode: run chmod 0640 on them."
 
 [[check]]
 id = "logging-journald-compress"

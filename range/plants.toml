@@ -2738,6 +2738,11 @@ planted = [
 values = [
   { fact = "config_value", argument = "rsyslog input_imtcp", planted_value = "present", clean_value = "unset" },
   { fact = "config_value", argument = "rsyslog input_imudp", planted_value = "unset", clean_value = "unset" },
+  { fact = "config_value", argument = "rsyslog input_imptcp", planted_value = "unset", clean_value = "unset" },
+  { fact = "config_value", argument = "rsyslog input_imrelp", planted_value = "unset", clean_value = "unset" },
+  { fact = "config_value", argument = "rsyslog input_imgssapi", planted_value = "unset", clean_value = "unset" },
+  { fact = "config_value", argument = "rsyslog input_imdtls", planted_value = "unset", clean_value = "unset" },
+  { fact = "config_value", argument = "rsyslog input_imczmq", planted_value = "unset", clean_value = "unset" },
 ]
 
 [[plant]]
@@ -2813,6 +2818,7 @@ clean = [
 ]
 values = [
   { fact = "config_value", argument = "rsyslog action_omfwd", planted_value = "unset", clean_value = "unset" },
+  { fact = "config_value", argument = "rsyslog action_omrelp", planted_value = "unset", clean_value = "unset" },
   { fact = "config_value", argument = "journal_upload URL", planted_value = "unset", clean_value = "http://192.0.2.10:19532" },
 ]
 
@@ -2827,6 +2833,7 @@ clean = [
 ]
 values = [
   { fact = "config_value", argument = "rsyslog action_omfwd", planted_value = "unset", clean_value = "present" },
+  { fact = "config_value", argument = "rsyslog action_omrelp", planted_value = "unset", clean_value = "unset" },
   { fact = "config_value", argument = "journal_upload URL", planted_value = "unset", clean_value = "unset" },
 ]
 

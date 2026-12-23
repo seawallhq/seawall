@@ -82,11 +82,30 @@ fn the_edge_values_of_the_logging_checks() {
         ),
         (
             "logging-rsyslog-no-listen",
-            &[&["unset", "unset"]],
+            &[&["unset"; 7]],
             &[
-                &["present", "unset"],
-                &["unset", "present"],
-                &["present", "present"],
+                &[
+                    "present", "unset", "unset", "unset", "unset", "unset", "unset",
+                ],
+                &[
+                    "unset", "present", "unset", "unset", "unset", "unset", "unset",
+                ],
+                &[
+                    "unset", "unset", "present", "unset", "unset", "unset", "unset",
+                ],
+                &[
+                    "unset", "unset", "unset", "present", "unset", "unset", "unset",
+                ],
+                &[
+                    "unset", "unset", "unset", "unset", "present", "unset", "unset",
+                ],
+                &[
+                    "unset", "unset", "unset", "unset", "unset", "present", "unset",
+                ],
+                &[
+                    "unset", "unset", "unset", "unset", "unset", "unset", "present",
+                ],
+                &["present"; 7],
             ],
         ),
         // Without a running rsyslog, nothing is missing.
@@ -114,11 +133,12 @@ fn the_edge_values_of_the_logging_checks() {
         (
             "logging-remote-host",
             &[
-                &["present", "unset"],
-                &["unset", "https://log.example"],
-                &["present", "https://log.example"],
+                &["present", "unset", "unset"],
+                &["unset", "present", "unset"],
+                &["unset", "unset", "https://log.example"],
+                &["present", "present", "https://log.example"],
             ],
-            &[&["unset", "unset"]],
+            &[&["unset", "unset", "unset"]],
         ),
         (
             "logging-rsyslog-active",

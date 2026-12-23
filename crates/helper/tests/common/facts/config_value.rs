@@ -11,7 +11,7 @@ pub fn cases() -> Vec<FactCases> {
         Fact::ConfigValue,
         Counts {
             refused: 32,
-            accepted: 46,
+            accepted: 52,
             refused_in_batch: 22,
             unknown_ids: 5,
         },
