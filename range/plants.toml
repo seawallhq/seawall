@@ -525,6 +525,666 @@ planted = [{ action = "install_package", name = "libde265-0", version = "1.0.8-1
 clean = [{ action = "install_package", name = "libde265-0", version = "1.0.8-1ubuntu0.3" }]
 values = [{ fact = "package_version", argument = "libde265-0", planted_value = "1.0.8-1", clean_value = "1.0.8-1ubuntu0.3" }]
 
+# The checks of the login stack. libpam-pwquality and libpam-lastlog2 run pam-auth-update when they
+# install, and it leaves changed files alone. So both installs come before the plants that write
+# common-auth, common-password and common-session. A machine has one content for each of these files,
+# login and faillock.conf, whichever plant writes it. crates/checks/tests/plant_tests.rs reads the
+# files with the parsers of the helper and compares the values here with them. A file under
+# pwquality.conf.d counts because the image's pwquality.conf sets nothing.
+
+# These plants install the module for every plant of the area.
+[[plant]]
+check = "pam-pwquality-minlen"
+distributions = ["debian 13"]
+planted = [
+  { action = "install_package", name = "libpam-pwquality", version = "1.4.5-5" },
+  { action = "write_file", path = "/etc/security/pwquality.conf.d/11-seawall-range-minlen.conf", content = "minlen = 8\n", mode = "0644", owner = "root", group = "root" },
+]
+clean = [
+  { action = "install_package", name = "libpam-pwquality", version = "1.4.5-5" },
+  { action = "write_file", path = "/etc/security/pwquality.conf.d/11-seawall-range-minlen.conf", content = "minlen = 14\n", mode = "0644", owner = "root", group = "root" },
+]
+values = [
+  { fact = "config_value", argument = "pwquality minlen", planted_value = "8", clean_value = "14" },
+  { fact = "pam_stack", argument = "common-password", planted_value = "password requisite pam_pwquality.so retry=3\npassword [success=1,default=ignore] pam_unix.so obscure,use_authtok,try_first_pass,md5\npassword requisite pam_deny.so -\npassword required pam_permit.so -", clean_value = "password requisite pam_pwquality.so retry=3\npassword requisite pam_pwhistory.so remember=24,enforce_for_root,use_authtok\npassword [success=1,default=ignore] pam_unix.so obscure,use_authtok,try_first_pass,yescrypt\npassword requisite pam_deny.so -\npassword required pam_permit.so -" },
+]
+
+[[plant]]
+check = "pam-pwquality-minlen"
+distributions = ["ubuntu 24.04"]
+planted = [
+  { action = "install_package", name = "libpam-pwquality", version = "1.4.5-3build1" },
+  { action = "write_file", path = "/etc/security/pwquality.conf.d/11-seawall-range-minlen.conf", content = "minlen = 8\n", mode = "0644", owner = "root", group = "root" },
+]
+clean = [
+  { action = "install_package", name = "libpam-pwquality", version = "1.4.5-3build1" },
+  { action = "write_file", path = "/etc/security/pwquality.conf.d/11-seawall-range-minlen.conf", content = "minlen = 14\n", mode = "0644", owner = "root", group = "root" },
+]
+values = [
+  { fact = "config_value", argument = "pwquality minlen", planted_value = "8", clean_value = "14" },
+  { fact = "pam_stack", argument = "common-password", planted_value = "password requisite pam_pwquality.so retry=3\npassword [success=1,default=ignore] pam_unix.so obscure,use_authtok,try_first_pass,md5\npassword requisite pam_deny.so -\npassword required pam_permit.so -", clean_value = "password requisite pam_pwquality.so retry=3\npassword requisite pam_pwhistory.so remember=24,enforce_for_root,use_authtok\npassword [success=1,default=ignore] pam_unix.so obscure,use_authtok,try_first_pass,yescrypt\npassword requisite pam_deny.so -\npassword required pam_permit.so -" },
+]
+
+[[plant]]
+check = "pam-pwquality-minlen"
+distributions = ["debian 12"]
+planted = [
+  { action = "install_package", name = "libpam-pwquality", version = "1.4.5-1+b1" },
+  { action = "write_file", path = "/etc/security/pwquality.conf.d/11-seawall-range-minlen.conf", content = "minlen = 8\n", mode = "0644", owner = "root", group = "root" },
+]
+clean = [
+  { action = "install_package", name = "libpam-pwquality", version = "1.4.5-1+b1" },
+  { action = "write_file", path = "/etc/security/pwquality.conf.d/11-seawall-range-minlen.conf", content = "minlen = 14\n", mode = "0644", owner = "root", group = "root" },
+]
+values = [
+  { fact = "config_value", argument = "pwquality minlen", planted_value = "8", clean_value = "14" },
+  { fact = "pam_stack", argument = "common-password", planted_value = "password requisite pam_pwquality.so retry=3\npassword [success=1,default=ignore] pam_unix.so obscure,use_authtok,try_first_pass,md5\npassword requisite pam_deny.so -\npassword required pam_permit.so -", clean_value = "password requisite pam_pwquality.so retry=3\npassword requisite pam_pwhistory.so remember=24,enforce_for_root,use_authtok\npassword [success=1,default=ignore] pam_unix.so obscure,use_authtok,try_first_pass,yescrypt\npassword requisite pam_deny.so -\npassword required pam_permit.so -" },
+]
+
+[[plant]]
+check = "pam-pwquality-minlen"
+distributions = ["ubuntu 22.04"]
+planted = [
+  { action = "install_package", name = "libpam-pwquality", version = "1.4.4-1build2" },
+  { action = "write_file", path = "/etc/security/pwquality.conf.d/11-seawall-range-minlen.conf", content = "minlen = 8\n", mode = "0644", owner = "root", group = "root" },
+]
+clean = [
+  { action = "install_package", name = "libpam-pwquality", version = "1.4.4-1build2" },
+  { action = "write_file", path = "/etc/security/pwquality.conf.d/11-seawall-range-minlen.conf", content = "minlen = 14\n", mode = "0644", owner = "root", group = "root" },
+]
+values = [
+  { fact = "config_value", argument = "pwquality minlen", planted_value = "8", clean_value = "14" },
+  { fact = "pam_stack", argument = "common-password", planted_value = "password requisite pam_pwquality.so retry=3\npassword [success=1,default=ignore] pam_unix.so obscure,use_authtok,try_first_pass,md5\npassword requisite pam_deny.so -\npassword required pam_permit.so -", clean_value = "password requisite pam_pwquality.so retry=3\npassword requisite pam_pwhistory.so remember=24,enforce_for_root,use_authtok\npassword [success=1,default=ignore] pam_unix.so obscure,use_authtok,try_first_pass,yescrypt\npassword requisite pam_deny.so -\npassword required pam_permit.so -" },
+]
+
+[[plant]]
+check = "pam-pwquality-classes"
+planted = [
+  { action = "write_file", path = "/etc/security/pwquality.conf.d/11-seawall-range-minclass.conf", content = "# Seawall range: the default of minclass.\n", mode = "0644", owner = "root", group = "root" },
+]
+clean = [
+  { action = "write_file", path = "/etc/security/pwquality.conf.d/11-seawall-range-minclass.conf", content = "minclass = 4\n", mode = "0644", owner = "root", group = "root" },
+]
+values = [
+  { fact = "config_value", argument = "pwquality minclass", planted_value = "unset", clean_value = "4" },
+  { fact = "config_value", argument = "pwquality dcredit", planted_value = "unset", clean_value = "unset" },
+  { fact = "config_value", argument = "pwquality ucredit", planted_value = "unset", clean_value = "unset" },
+  { fact = "config_value", argument = "pwquality lcredit", planted_value = "unset", clean_value = "unset" },
+  { fact = "config_value", argument = "pwquality ocredit", planted_value = "unset", clean_value = "unset" },
+  { fact = "pam_stack", argument = "common-password", planted_value = "password requisite pam_pwquality.so retry=3\npassword [success=1,default=ignore] pam_unix.so obscure,use_authtok,try_first_pass,md5\npassword requisite pam_deny.so -\npassword required pam_permit.so -", clean_value = "password requisite pam_pwquality.so retry=3\npassword requisite pam_pwhistory.so remember=24,enforce_for_root,use_authtok\npassword [success=1,default=ignore] pam_unix.so obscure,use_authtok,try_first_pass,yescrypt\npassword requisite pam_deny.so -\npassword required pam_permit.so -" },
+]
+
+[[plant]]
+check = "pam-pwquality-dictcheck"
+planted = [
+  { action = "write_file", path = "/etc/security/pwquality.conf.d/11-seawall-range-dictcheck.conf", content = "dictcheck = 0\n", mode = "0644", owner = "root", group = "root" },
+]
+clean = [
+  { action = "write_file", path = "/etc/security/pwquality.conf.d/11-seawall-range-dictcheck.conf", content = "# Seawall range: the default of dictcheck.\n", mode = "0644", owner = "root", group = "root" },
+]
+values = [{ fact = "config_value", argument = "pwquality dictcheck", planted_value = "0", clean_value = "unset" }]
+
+[[plant]]
+check = "pam-pwquality-difok"
+planted = [
+  { action = "write_file", path = "/etc/security/pwquality.conf.d/11-seawall-range-difok.conf", content = "# Seawall range: the default of difok.\n", mode = "0644", owner = "root", group = "root" },
+]
+clean = [
+  { action = "write_file", path = "/etc/security/pwquality.conf.d/11-seawall-range-difok.conf", content = "difok = 8\n", mode = "0644", owner = "root", group = "root" },
+]
+values = [
+  { fact = "config_value", argument = "pwquality difok", planted_value = "unset", clean_value = "8" },
+  { fact = "pam_stack", argument = "common-password", planted_value = "password requisite pam_pwquality.so retry=3\npassword [success=1,default=ignore] pam_unix.so obscure,use_authtok,try_first_pass,md5\npassword requisite pam_deny.so -\npassword required pam_permit.so -", clean_value = "password requisite pam_pwquality.so retry=3\npassword requisite pam_pwhistory.so remember=24,enforce_for_root,use_authtok\npassword [success=1,default=ignore] pam_unix.so obscure,use_authtok,try_first_pass,yescrypt\npassword requisite pam_deny.so -\npassword required pam_permit.so -" },
+]
+
+[[plant]]
+check = "pam-pwquality-enforcing"
+planted = [
+  { action = "write_file", path = "/etc/security/pwquality.conf.d/11-seawall-range-enforcing.conf", content = "enforcing = 0\n", mode = "0644", owner = "root", group = "root" },
+]
+clean = [
+  { action = "write_file", path = "/etc/security/pwquality.conf.d/11-seawall-range-enforcing.conf", content = "# Seawall range: the default of enforcing.\n", mode = "0644", owner = "root", group = "root" },
+]
+values = [{ fact = "config_value", argument = "pwquality enforcing", planted_value = "0", clean_value = "unset" }]
+
+[[plant]]
+check = "pam-pwquality-maxrepeat"
+planted = [
+  { action = "write_file", path = "/etc/security/pwquality.conf.d/11-seawall-range-maxrepeat.conf", content = "# Seawall range: the default of maxrepeat.\n", mode = "0644", owner = "root", group = "root" },
+]
+clean = [
+  { action = "write_file", path = "/etc/security/pwquality.conf.d/11-seawall-range-maxrepeat.conf", content = "maxrepeat = 3\n", mode = "0644", owner = "root", group = "root" },
+]
+values = [{ fact = "config_value", argument = "pwquality maxrepeat", planted_value = "unset", clean_value = "3" }]
+
+[[plant]]
+check = "pam-pwquality-maxsequence"
+planted = [
+  { action = "write_file", path = "/etc/security/pwquality.conf.d/11-seawall-range-maxsequence.conf", content = "# Seawall range: the default of maxsequence.\n", mode = "0644", owner = "root", group = "root" },
+]
+clean = [
+  { action = "write_file", path = "/etc/security/pwquality.conf.d/11-seawall-range-maxsequence.conf", content = "maxsequence = 3\n", mode = "0644", owner = "root", group = "root" },
+]
+values = [{ fact = "config_value", argument = "pwquality maxsequence", planted_value = "unset", clean_value = "3" }]
+
+[[plant]]
+check = "pam-pwquality-root"
+planted = [
+  { action = "write_file", path = "/etc/security/pwquality.conf.d/11-seawall-range-enforce_for_root.conf", content = "# Seawall range: the default of enforce_for_root.\n", mode = "0644", owner = "root", group = "root" },
+]
+clean = [
+  { action = "write_file", path = "/etc/security/pwquality.conf.d/11-seawall-range-enforce_for_root.conf", content = "enforce_for_root\n", mode = "0644", owner = "root", group = "root" },
+]
+values = [
+  { fact = "config_value", argument = "pwquality enforce_for_root", planted_value = "unset", clean_value = "present" },
+  { fact = "pam_stack", argument = "common-password", planted_value = "password requisite pam_pwquality.so retry=3\npassword [success=1,default=ignore] pam_unix.so obscure,use_authtok,try_first_pass,md5\npassword requisite pam_deny.so -\npassword required pam_permit.so -", clean_value = "password requisite pam_pwquality.so retry=3\npassword requisite pam_pwhistory.so remember=24,enforce_for_root,use_authtok\npassword [success=1,default=ignore] pam_unix.so obscure,use_authtok,try_first_pass,yescrypt\npassword requisite pam_deny.so -\npassword required pam_permit.so -" },
+]
+
+# The package adds pam_lastlog2.so to common-session, which sshd includes too. The clean machine gets
+# the stock common-session back, and login has the module on a line of its own.
+[[plant]]
+check = "pam-lastlog"
+distributions = ["debian 13"]
+planted = [
+  { action = "write_file", path = "/etc/pam.d/login", mode = "0644", owner = "root", group = "root", content = '''
+auth requisite pam_nologin.so
+session [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so close
+session required pam_loginuid.so
+session optional pam_motd.so motd=/run/motd.dynamic
+session optional pam_motd.so noupdate
+session [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so open
+session required pam_env.so readenv=1
+session required pam_env.so readenv=1 envfile=/etc/default/locale
+@include common-auth
+auth optional pam_group.so
+session required pam_limits.so
+session optional pam_mail.so standard
+session optional pam_keyinit.so force revoke
+@include common-account
+@include common-session
+@include common-password
+''' },
+]
+clean = [
+  { action = "install_package", name = "libpam-lastlog2", version = "2.41.5-0+deb13u1" },
+  { action = "write_file", path = "/etc/pam.d/common-session", mode = "0644", owner = "root", group = "root", content = '''
+session [default=1] pam_permit.so
+session requisite pam_deny.so
+session required pam_permit.so
+session optional pam_umask.so
+session required pam_unix.so
+session optional pam_systemd.so
+''' },
+  { action = "write_file", path = "/etc/pam.d/login", mode = "0644", owner = "root", group = "root", content = '''
+auth optional pam_faildelay.so delay=4000000
+auth requisite pam_nologin.so
+session [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so close
+session required pam_loginuid.so
+session optional pam_motd.so motd=/run/motd.dynamic
+session optional pam_motd.so noupdate
+session [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so open
+session required pam_env.so readenv=1
+session required pam_env.so readenv=1 envfile=/etc/default/locale
+@include common-auth
+auth optional pam_group.so
+session required pam_limits.so
+session optional pam_lastlog2.so
+session optional pam_mail.so standard
+session optional pam_keyinit.so force revoke
+@include common-account
+@include common-session
+@include common-password
+''' },
+]
+values = [{ fact = "pam_stack", argument = "login", planted_value = "auth requisite pam_nologin.so -\nsession [success=ok,ignore=ignore,module_unknown=ignore,default=bad] pam_selinux.so <blanked>\nsession required pam_loginuid.so -\nsession optional pam_motd.so <blanked>\nsession optional pam_motd.so <blanked>\nsession [success=ok,ignore=ignore,module_unknown=ignore,default=bad] pam_selinux.so <blanked>\nsession required pam_env.so <blanked>\nsession required pam_env.so <blanked>,<blanked>\nauth requisite pam_faillock.so preauth\nauth [success=2,default=ignore] pam_unix.so nullok\nauth [default=die] pam_faillock.so authfail\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth required pam_faillock.so authsucc\nauth optional pam_group.so -\nsession required pam_limits.so -\nsession optional pam_mail.so <blanked>\nsession optional pam_keyinit.so <blanked>,<blanked>\naccount [success=1,new_authtok_reqd=done,default=ignore] pam_unix.so -\naccount requisite pam_deny.so -\naccount required pam_permit.so -\nsession [default=1] pam_permit.so -\nsession requisite pam_deny.so -\nsession required pam_permit.so -\nsession optional pam_umask.so -\nsession required pam_unix.so -\nsession optional pam_systemd.so -\npassword requisite pam_pwquality.so retry=3\npassword [success=1,default=ignore] pam_unix.so obscure,use_authtok,try_first_pass,md5\npassword requisite pam_deny.so -\npassword required pam_permit.so -", clean_value = "auth optional pam_faildelay.so delay=4000000\nauth requisite pam_nologin.so -\nsession [success=ok,ignore=ignore,module_unknown=ignore,default=bad] pam_selinux.so <blanked>\nsession required pam_loginuid.so -\nsession optional pam_motd.so <blanked>\nsession optional pam_motd.so <blanked>\nsession [success=ok,ignore=ignore,module_unknown=ignore,default=bad] pam_selinux.so <blanked>\nsession required pam_env.so <blanked>\nsession required pam_env.so <blanked>,<blanked>\nauth requisite pam_faillock.so preauth\nauth [success=2,default=ignore] pam_unix.so -\nauth [default=die] pam_faillock.so authfail\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth required pam_faillock.so authsucc\nauth optional pam_group.so -\nsession required pam_limits.so -\nsession optional pam_lastlog2.so -\nsession optional pam_mail.so <blanked>\nsession optional pam_keyinit.so <blanked>,<blanked>\naccount [success=1,new_authtok_reqd=done,default=ignore] pam_unix.so -\naccount requisite pam_deny.so -\naccount required pam_permit.so -\nsession [default=1] pam_permit.so -\nsession requisite pam_deny.so -\nsession required pam_permit.so -\nsession optional pam_umask.so -\nsession required pam_unix.so -\nsession optional pam_systemd.so -\npassword requisite pam_pwquality.so retry=3\npassword requisite pam_pwhistory.so remember=24,enforce_for_root,use_authtok\npassword [success=1,default=ignore] pam_unix.so obscure,use_authtok,try_first_pass,yescrypt\npassword requisite pam_deny.so -\npassword required pam_permit.so -" }]
+
+# The images of the other releases have the line of pam_lastlog.so. Ubuntu 24.04 has no package with the
+# module. The check reads only the line.
+[[plant]]
+check = "pam-lastlog"
+distributions = ["ubuntu 24.04", "ubuntu 22.04"]
+planted = [
+  { action = "write_file", path = "/etc/pam.d/login", mode = "0644", owner = "root", group = "root", content = '''
+auth requisite pam_nologin.so
+session [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so close
+session required pam_loginuid.so
+session optional pam_motd.so motd=/run/motd.dynamic
+session optional pam_motd.so noupdate
+session [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so open
+session required pam_env.so readenv=1
+session required pam_env.so readenv=1 envfile=/etc/default/locale
+@include common-auth
+auth optional pam_group.so
+session required pam_limits.so
+session optional pam_lastlog.so
+session optional pam_mail.so standard
+session optional pam_keyinit.so force revoke
+@include common-account
+@include common-session
+@include common-password
+''' },
+]
+clean = [
+  { action = "write_file", path = "/etc/pam.d/login", mode = "0644", owner = "root", group = "root", content = '''
+auth optional pam_faildelay.so delay=4000000
+auth requisite pam_nologin.so
+session [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so close
+session required pam_loginuid.so
+session optional pam_motd.so motd=/run/motd.dynamic
+session optional pam_motd.so noupdate
+session [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so open
+session required pam_env.so readenv=1
+session required pam_env.so readenv=1 envfile=/etc/default/locale
+@include common-auth
+auth optional pam_group.so
+session required pam_limits.so
+session optional pam_lastlog.so showfailed
+session optional pam_mail.so standard
+session optional pam_keyinit.so force revoke
+@include common-account
+@include common-session
+@include common-password
+''' },
+]
+values = [{ fact = "pam_stack", argument = "login", planted_value = "auth requisite pam_nologin.so -\nsession [success=ok,ignore=ignore,module_unknown=ignore,default=bad] pam_selinux.so <blanked>\nsession required pam_loginuid.so -\nsession optional pam_motd.so <blanked>\nsession optional pam_motd.so <blanked>\nsession [success=ok,ignore=ignore,module_unknown=ignore,default=bad] pam_selinux.so <blanked>\nsession required pam_env.so <blanked>\nsession required pam_env.so <blanked>,<blanked>\nauth requisite pam_faillock.so preauth\nauth [success=2,default=ignore] pam_unix.so nullok\nauth [default=die] pam_faillock.so authfail\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth required pam_faillock.so authsucc\nauth optional pam_group.so -\nsession required pam_limits.so -\nsession optional pam_lastlog.so -\nsession optional pam_mail.so <blanked>\nsession optional pam_keyinit.so <blanked>,<blanked>\naccount [success=1,new_authtok_reqd=done,default=ignore] pam_unix.so -\naccount requisite pam_deny.so -\naccount required pam_permit.so -\nsession [default=1] pam_permit.so -\nsession requisite pam_deny.so -\nsession required pam_permit.so -\nsession optional pam_umask.so -\nsession required pam_unix.so -\nsession optional pam_systemd.so -\npassword requisite pam_pwquality.so retry=3\npassword [success=1,default=ignore] pam_unix.so obscure,use_authtok,try_first_pass,md5\npassword requisite pam_deny.so -\npassword required pam_permit.so -", clean_value = "auth optional pam_faildelay.so delay=4000000\nauth requisite pam_nologin.so -\nsession [success=ok,ignore=ignore,module_unknown=ignore,default=bad] pam_selinux.so <blanked>\nsession required pam_loginuid.so -\nsession optional pam_motd.so <blanked>\nsession optional pam_motd.so <blanked>\nsession [success=ok,ignore=ignore,module_unknown=ignore,default=bad] pam_selinux.so <blanked>\nsession required pam_env.so <blanked>\nsession required pam_env.so <blanked>,<blanked>\nauth requisite pam_faillock.so preauth\nauth [success=2,default=ignore] pam_unix.so -\nauth [default=die] pam_faillock.so authfail\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth required pam_faillock.so authsucc\nauth optional pam_group.so -\nsession required pam_limits.so -\nsession optional pam_lastlog.so showfailed\nsession optional pam_mail.so <blanked>\nsession optional pam_keyinit.so <blanked>,<blanked>\naccount [success=1,new_authtok_reqd=done,default=ignore] pam_unix.so -\naccount requisite pam_deny.so -\naccount required pam_permit.so -\nsession [default=1] pam_permit.so -\nsession requisite pam_deny.so -\nsession required pam_permit.so -\nsession optional pam_umask.so -\nsession required pam_unix.so -\nsession optional pam_systemd.so -\npassword requisite pam_pwquality.so retry=3\npassword requisite pam_pwhistory.so remember=24,enforce_for_root,use_authtok\npassword [success=1,default=ignore] pam_unix.so obscure,use_authtok,try_first_pass,yescrypt\npassword requisite pam_deny.so -\npassword required pam_permit.so -" }]
+
+[[plant]]
+check = "pam-lastlog"
+distributions = ["debian 12"]
+planted = [
+  { action = "write_file", path = "/etc/pam.d/login", mode = "0644", owner = "root", group = "root", content = '''
+auth requisite pam_nologin.so
+session [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so close
+session required pam_loginuid.so
+session optional pam_motd.so motd=/run/motd.dynamic
+session optional pam_motd.so noupdate
+session [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so open
+session required pam_env.so readenv=1
+session required pam_env.so readenv=1 envfile=/etc/default/locale
+@include common-auth
+auth optional pam_group.so
+session required pam_limits.so
+session optional pam_lastlog.so
+session optional pam_mail.so standard
+session optional pam_keyinit.so force revoke
+@include common-account
+@include common-session
+@include common-password
+''' },
+]
+clean = [
+  { action = "write_file", path = "/etc/pam.d/login", mode = "0644", owner = "root", group = "root", content = '''
+auth optional pam_faildelay.so delay=4000000
+auth requisite pam_nologin.so
+session [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so close
+session required pam_loginuid.so
+session optional pam_motd.so motd=/run/motd.dynamic
+session optional pam_motd.so noupdate
+session [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so open
+session required pam_env.so readenv=1
+session required pam_env.so readenv=1 envfile=/etc/default/locale
+@include common-auth
+auth optional pam_group.so
+session required pam_limits.so
+session optional pam_lastlog.so showfailed
+session optional pam_mail.so standard
+session optional pam_keyinit.so force revoke
+@include common-account
+@include common-session
+@include common-password
+''' },
+]
+values = [{ fact = "pam_stack", argument = "login", planted_value = "auth requisite pam_nologin.so -\nsession [success=ok,ignore=ignore,module_unknown=ignore,default=bad] pam_selinux.so <blanked>\nsession required pam_loginuid.so -\nsession optional pam_motd.so <blanked>\nsession optional pam_motd.so <blanked>\nsession [success=ok,ignore=ignore,module_unknown=ignore,default=bad] pam_selinux.so <blanked>\nsession required pam_env.so <blanked>\nsession required pam_env.so <blanked>,<blanked>\nauth requisite pam_faillock.so preauth\nauth [success=2,default=ignore] pam_unix.so nullok\nauth [default=die] pam_faillock.so authfail\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth required pam_faillock.so authsucc\nauth optional pam_group.so -\nsession required pam_limits.so -\nsession optional pam_lastlog.so -\nsession optional pam_mail.so <blanked>\nsession optional pam_keyinit.so <blanked>,<blanked>\naccount [success=1,new_authtok_reqd=done,default=ignore] pam_unix.so -\naccount requisite pam_deny.so -\naccount required pam_permit.so -\nsession [default=1] pam_permit.so -\nsession requisite pam_deny.so -\nsession required pam_permit.so -\nsession required pam_unix.so -\nsession optional pam_systemd.so -\npassword requisite pam_pwquality.so retry=3\npassword [success=1,default=ignore] pam_unix.so obscure,use_authtok,try_first_pass,md5\npassword requisite pam_deny.so -\npassword required pam_permit.so -", clean_value = "auth optional pam_faildelay.so delay=4000000\nauth requisite pam_nologin.so -\nsession [success=ok,ignore=ignore,module_unknown=ignore,default=bad] pam_selinux.so <blanked>\nsession required pam_loginuid.so -\nsession optional pam_motd.so <blanked>\nsession optional pam_motd.so <blanked>\nsession [success=ok,ignore=ignore,module_unknown=ignore,default=bad] pam_selinux.so <blanked>\nsession required pam_env.so <blanked>\nsession required pam_env.so <blanked>,<blanked>\nauth requisite pam_faillock.so preauth\nauth [success=2,default=ignore] pam_unix.so -\nauth [default=die] pam_faillock.so authfail\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth required pam_faillock.so authsucc\nauth optional pam_group.so -\nsession required pam_limits.so -\nsession optional pam_lastlog.so showfailed\nsession optional pam_mail.so <blanked>\nsession optional pam_keyinit.so <blanked>,<blanked>\naccount [success=1,new_authtok_reqd=done,default=ignore] pam_unix.so -\naccount requisite pam_deny.so -\naccount required pam_permit.so -\nsession [default=1] pam_permit.so -\nsession requisite pam_deny.so -\nsession required pam_permit.so -\nsession required pam_unix.so -\nsession optional pam_systemd.so -\npassword requisite pam_pwquality.so retry=3\npassword requisite pam_pwhistory.so remember=24,enforce_for_root,use_authtok\npassword [success=1,default=ignore] pam_unix.so obscure,use_authtok,try_first_pass,yescrypt\npassword requisite pam_deny.so -\npassword required pam_permit.so -" }]
+
+# The planted login has no line of the module. The files are those of pam-lastlog.
+[[plant]]
+check = "pam-faildelay"
+distributions = ["debian 13"]
+planted = [
+  { action = "write_file", path = "/etc/pam.d/login", mode = "0644", owner = "root", group = "root", content = '''
+auth requisite pam_nologin.so
+session [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so close
+session required pam_loginuid.so
+session optional pam_motd.so motd=/run/motd.dynamic
+session optional pam_motd.so noupdate
+session [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so open
+session required pam_env.so readenv=1
+session required pam_env.so readenv=1 envfile=/etc/default/locale
+@include common-auth
+auth optional pam_group.so
+session required pam_limits.so
+session optional pam_mail.so standard
+session optional pam_keyinit.so force revoke
+@include common-account
+@include common-session
+@include common-password
+''' },
+]
+clean = [
+  { action = "write_file", path = "/etc/pam.d/login", mode = "0644", owner = "root", group = "root", content = '''
+auth optional pam_faildelay.so delay=4000000
+auth requisite pam_nologin.so
+session [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so close
+session required pam_loginuid.so
+session optional pam_motd.so motd=/run/motd.dynamic
+session optional pam_motd.so noupdate
+session [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so open
+session required pam_env.so readenv=1
+session required pam_env.so readenv=1 envfile=/etc/default/locale
+@include common-auth
+auth optional pam_group.so
+session required pam_limits.so
+session optional pam_lastlog2.so
+session optional pam_mail.so standard
+session optional pam_keyinit.so force revoke
+@include common-account
+@include common-session
+@include common-password
+''' },
+]
+values = [{ fact = "pam_stack", argument = "login", planted_value = "auth requisite pam_nologin.so -\nsession [success=ok,ignore=ignore,module_unknown=ignore,default=bad] pam_selinux.so <blanked>\nsession required pam_loginuid.so -\nsession optional pam_motd.so <blanked>\nsession optional pam_motd.so <blanked>\nsession [success=ok,ignore=ignore,module_unknown=ignore,default=bad] pam_selinux.so <blanked>\nsession required pam_env.so <blanked>\nsession required pam_env.so <blanked>,<blanked>\nauth requisite pam_faillock.so preauth\nauth [success=2,default=ignore] pam_unix.so nullok\nauth [default=die] pam_faillock.so authfail\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth required pam_faillock.so authsucc\nauth optional pam_group.so -\nsession required pam_limits.so -\nsession optional pam_mail.so <blanked>\nsession optional pam_keyinit.so <blanked>,<blanked>\naccount [success=1,new_authtok_reqd=done,default=ignore] pam_unix.so -\naccount requisite pam_deny.so -\naccount required pam_permit.so -\nsession [default=1] pam_permit.so -\nsession requisite pam_deny.so -\nsession required pam_permit.so -\nsession optional pam_umask.so -\nsession required pam_unix.so -\nsession optional pam_systemd.so -\npassword requisite pam_pwquality.so retry=3\npassword [success=1,default=ignore] pam_unix.so obscure,use_authtok,try_first_pass,md5\npassword requisite pam_deny.so -\npassword required pam_permit.so -", clean_value = "auth optional pam_faildelay.so delay=4000000\nauth requisite pam_nologin.so -\nsession [success=ok,ignore=ignore,module_unknown=ignore,default=bad] pam_selinux.so <blanked>\nsession required pam_loginuid.so -\nsession optional pam_motd.so <blanked>\nsession optional pam_motd.so <blanked>\nsession [success=ok,ignore=ignore,module_unknown=ignore,default=bad] pam_selinux.so <blanked>\nsession required pam_env.so <blanked>\nsession required pam_env.so <blanked>,<blanked>\nauth requisite pam_faillock.so preauth\nauth [success=2,default=ignore] pam_unix.so -\nauth [default=die] pam_faillock.so authfail\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth required pam_faillock.so authsucc\nauth optional pam_group.so -\nsession required pam_limits.so -\nsession optional pam_lastlog2.so -\nsession optional pam_mail.so <blanked>\nsession optional pam_keyinit.so <blanked>,<blanked>\naccount [success=1,new_authtok_reqd=done,default=ignore] pam_unix.so -\naccount requisite pam_deny.so -\naccount required pam_permit.so -\nsession [default=1] pam_permit.so -\nsession requisite pam_deny.so -\nsession required pam_permit.so -\nsession optional pam_umask.so -\nsession required pam_unix.so -\nsession optional pam_systemd.so -\npassword requisite pam_pwquality.so retry=3\npassword requisite pam_pwhistory.so remember=24,enforce_for_root,use_authtok\npassword [success=1,default=ignore] pam_unix.so obscure,use_authtok,try_first_pass,yescrypt\npassword requisite pam_deny.so -\npassword required pam_permit.so -" }]
+
+[[plant]]
+check = "pam-faildelay"
+distributions = ["ubuntu 24.04", "ubuntu 22.04"]
+planted = [
+  { action = "write_file", path = "/etc/pam.d/login", mode = "0644", owner = "root", group = "root", content = '''
+auth requisite pam_nologin.so
+session [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so close
+session required pam_loginuid.so
+session optional pam_motd.so motd=/run/motd.dynamic
+session optional pam_motd.so noupdate
+session [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so open
+session required pam_env.so readenv=1
+session required pam_env.so readenv=1 envfile=/etc/default/locale
+@include common-auth
+auth optional pam_group.so
+session required pam_limits.so
+session optional pam_lastlog.so
+session optional pam_mail.so standard
+session optional pam_keyinit.so force revoke
+@include common-account
+@include common-session
+@include common-password
+''' },
+]
+clean = [
+  { action = "write_file", path = "/etc/pam.d/login", mode = "0644", owner = "root", group = "root", content = '''
+auth optional pam_faildelay.so delay=4000000
+auth requisite pam_nologin.so
+session [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so close
+session required pam_loginuid.so
+session optional pam_motd.so motd=/run/motd.dynamic
+session optional pam_motd.so noupdate
+session [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so open
+session required pam_env.so readenv=1
+session required pam_env.so readenv=1 envfile=/etc/default/locale
+@include common-auth
+auth optional pam_group.so
+session required pam_limits.so
+session optional pam_lastlog.so showfailed
+session optional pam_mail.so standard
+session optional pam_keyinit.so force revoke
+@include common-account
+@include common-session
+@include common-password
+''' },
+]
+values = [{ fact = "pam_stack", argument = "login", planted_value = "auth requisite pam_nologin.so -\nsession [success=ok,ignore=ignore,module_unknown=ignore,default=bad] pam_selinux.so <blanked>\nsession required pam_loginuid.so -\nsession optional pam_motd.so <blanked>\nsession optional pam_motd.so <blanked>\nsession [success=ok,ignore=ignore,module_unknown=ignore,default=bad] pam_selinux.so <blanked>\nsession required pam_env.so <blanked>\nsession required pam_env.so <blanked>,<blanked>\nauth requisite pam_faillock.so preauth\nauth [success=2,default=ignore] pam_unix.so nullok\nauth [default=die] pam_faillock.so authfail\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth required pam_faillock.so authsucc\nauth optional pam_group.so -\nsession required pam_limits.so -\nsession optional pam_lastlog.so -\nsession optional pam_mail.so <blanked>\nsession optional pam_keyinit.so <blanked>,<blanked>\naccount [success=1,new_authtok_reqd=done,default=ignore] pam_unix.so -\naccount requisite pam_deny.so -\naccount required pam_permit.so -\nsession [default=1] pam_permit.so -\nsession requisite pam_deny.so -\nsession required pam_permit.so -\nsession optional pam_umask.so -\nsession required pam_unix.so -\nsession optional pam_systemd.so -\npassword requisite pam_pwquality.so retry=3\npassword [success=1,default=ignore] pam_unix.so obscure,use_authtok,try_first_pass,md5\npassword requisite pam_deny.so -\npassword required pam_permit.so -", clean_value = "auth optional pam_faildelay.so delay=4000000\nauth requisite pam_nologin.so -\nsession [success=ok,ignore=ignore,module_unknown=ignore,default=bad] pam_selinux.so <blanked>\nsession required pam_loginuid.so -\nsession optional pam_motd.so <blanked>\nsession optional pam_motd.so <blanked>\nsession [success=ok,ignore=ignore,module_unknown=ignore,default=bad] pam_selinux.so <blanked>\nsession required pam_env.so <blanked>\nsession required pam_env.so <blanked>,<blanked>\nauth requisite pam_faillock.so preauth\nauth [success=2,default=ignore] pam_unix.so -\nauth [default=die] pam_faillock.so authfail\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth required pam_faillock.so authsucc\nauth optional pam_group.so -\nsession required pam_limits.so -\nsession optional pam_lastlog.so showfailed\nsession optional pam_mail.so <blanked>\nsession optional pam_keyinit.so <blanked>,<blanked>\naccount [success=1,new_authtok_reqd=done,default=ignore] pam_unix.so -\naccount requisite pam_deny.so -\naccount required pam_permit.so -\nsession [default=1] pam_permit.so -\nsession requisite pam_deny.so -\nsession required pam_permit.so -\nsession optional pam_umask.so -\nsession required pam_unix.so -\nsession optional pam_systemd.so -\npassword requisite pam_pwquality.so retry=3\npassword requisite pam_pwhistory.so remember=24,enforce_for_root,use_authtok\npassword [success=1,default=ignore] pam_unix.so obscure,use_authtok,try_first_pass,yescrypt\npassword requisite pam_deny.so -\npassword required pam_permit.so -" }]
+
+[[plant]]
+check = "pam-faildelay"
+distributions = ["debian 12"]
+planted = [
+  { action = "write_file", path = "/etc/pam.d/login", mode = "0644", owner = "root", group = "root", content = '''
+auth requisite pam_nologin.so
+session [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so close
+session required pam_loginuid.so
+session optional pam_motd.so motd=/run/motd.dynamic
+session optional pam_motd.so noupdate
+session [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so open
+session required pam_env.so readenv=1
+session required pam_env.so readenv=1 envfile=/etc/default/locale
+@include common-auth
+auth optional pam_group.so
+session required pam_limits.so
+session optional pam_lastlog.so
+session optional pam_mail.so standard
+session optional pam_keyinit.so force revoke
+@include common-account
+@include common-session
+@include common-password
+''' },
+]
+clean = [
+  { action = "write_file", path = "/etc/pam.d/login", mode = "0644", owner = "root", group = "root", content = '''
+auth optional pam_faildelay.so delay=4000000
+auth requisite pam_nologin.so
+session [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so close
+session required pam_loginuid.so
+session optional pam_motd.so motd=/run/motd.dynamic
+session optional pam_motd.so noupdate
+session [success=ok ignore=ignore module_unknown=ignore default=bad] pam_selinux.so open
+session required pam_env.so readenv=1
+session required pam_env.so readenv=1 envfile=/etc/default/locale
+@include common-auth
+auth optional pam_group.so
+session required pam_limits.so
+session optional pam_lastlog.so showfailed
+session optional pam_mail.so standard
+session optional pam_keyinit.so force revoke
+@include common-account
+@include common-session
+@include common-password
+''' },
+]
+values = [{ fact = "pam_stack", argument = "login", planted_value = "auth requisite pam_nologin.so -\nsession [success=ok,ignore=ignore,module_unknown=ignore,default=bad] pam_selinux.so <blanked>\nsession required pam_loginuid.so -\nsession optional pam_motd.so <blanked>\nsession optional pam_motd.so <blanked>\nsession [success=ok,ignore=ignore,module_unknown=ignore,default=bad] pam_selinux.so <blanked>\nsession required pam_env.so <blanked>\nsession required pam_env.so <blanked>,<blanked>\nauth requisite pam_faillock.so preauth\nauth [success=2,default=ignore] pam_unix.so nullok\nauth [default=die] pam_faillock.so authfail\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth required pam_faillock.so authsucc\nauth optional pam_group.so -\nsession required pam_limits.so -\nsession optional pam_lastlog.so -\nsession optional pam_mail.so <blanked>\nsession optional pam_keyinit.so <blanked>,<blanked>\naccount [success=1,new_authtok_reqd=done,default=ignore] pam_unix.so -\naccount requisite pam_deny.so -\naccount required pam_permit.so -\nsession [default=1] pam_permit.so -\nsession requisite pam_deny.so -\nsession required pam_permit.so -\nsession required pam_unix.so -\nsession optional pam_systemd.so -\npassword requisite pam_pwquality.so retry=3\npassword [success=1,default=ignore] pam_unix.so obscure,use_authtok,try_first_pass,md5\npassword requisite pam_deny.so -\npassword required pam_permit.so -", clean_value = "auth optional pam_faildelay.so delay=4000000\nauth requisite pam_nologin.so -\nsession [success=ok,ignore=ignore,module_unknown=ignore,default=bad] pam_selinux.so <blanked>\nsession required pam_loginuid.so -\nsession optional pam_motd.so <blanked>\nsession optional pam_motd.so <blanked>\nsession [success=ok,ignore=ignore,module_unknown=ignore,default=bad] pam_selinux.so <blanked>\nsession required pam_env.so <blanked>\nsession required pam_env.so <blanked>,<blanked>\nauth requisite pam_faillock.so preauth\nauth [success=2,default=ignore] pam_unix.so -\nauth [default=die] pam_faillock.so authfail\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth required pam_faillock.so authsucc\nauth optional pam_group.so -\nsession required pam_limits.so -\nsession optional pam_lastlog.so showfailed\nsession optional pam_mail.so <blanked>\nsession optional pam_keyinit.so <blanked>,<blanked>\naccount [success=1,new_authtok_reqd=done,default=ignore] pam_unix.so -\naccount requisite pam_deny.so -\naccount required pam_permit.so -\nsession [default=1] pam_permit.so -\nsession requisite pam_deny.so -\nsession required pam_permit.so -\nsession required pam_unix.so -\nsession optional pam_systemd.so -\npassword requisite pam_pwquality.so retry=3\npassword requisite pam_pwhistory.so remember=24,enforce_for_root,use_authtok\npassword [success=1,default=ignore] pam_unix.so obscure,use_authtok,try_first_pass,yescrypt\npassword requisite pam_deny.so -\npassword required pam_permit.so -" }]
+
+[[plant]]
+check = "pam-faillock-audit"
+planted = [
+  { action = "write_file", path = "/etc/security/faillock.conf", content = "deny = 10\nfail_interval = 60\nunlock_time = 60\n", mode = "0644", owner = "root", group = "root" },
+]
+clean = [
+  { action = "write_file", path = "/etc/security/faillock.conf", content = "deny = 5\nfail_interval = 900\nunlock_time = 900\naudit\neven_deny_root\n", mode = "0644", owner = "root", group = "root" },
+]
+values = [
+  { fact = "config_value", argument = "faillock audit", planted_value = "unset", clean_value = "present" },
+  { fact = "pam_stack", argument = "common-auth", planted_value = "auth requisite pam_faillock.so preauth\nauth [success=2,default=ignore] pam_unix.so nullok\nauth [default=die] pam_faillock.so authfail\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth required pam_faillock.so authsucc", clean_value = "auth requisite pam_faillock.so preauth\nauth [success=2,default=ignore] pam_unix.so -\nauth [default=die] pam_faillock.so authfail\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth required pam_faillock.so authsucc" },
+]
+
+[[plant]]
+check = "pam-faillock-deny"
+planted = [
+  { action = "write_file", path = "/etc/security/faillock.conf", content = "deny = 10\nfail_interval = 60\nunlock_time = 60\n", mode = "0644", owner = "root", group = "root" },
+]
+clean = [
+  { action = "write_file", path = "/etc/security/faillock.conf", content = "deny = 5\nfail_interval = 900\nunlock_time = 900\naudit\neven_deny_root\n", mode = "0644", owner = "root", group = "root" },
+]
+values = [
+  { fact = "config_value", argument = "faillock deny", planted_value = "10", clean_value = "5" },
+  { fact = "pam_stack", argument = "common-auth", planted_value = "auth requisite pam_faillock.so preauth\nauth [success=2,default=ignore] pam_unix.so nullok\nauth [default=die] pam_faillock.so authfail\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth required pam_faillock.so authsucc", clean_value = "auth requisite pam_faillock.so preauth\nauth [success=2,default=ignore] pam_unix.so -\nauth [default=die] pam_faillock.so authfail\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth required pam_faillock.so authsucc" },
+]
+
+[[plant]]
+check = "pam-faillock-interval"
+planted = [
+  { action = "write_file", path = "/etc/security/faillock.conf", content = "deny = 10\nfail_interval = 60\nunlock_time = 60\n", mode = "0644", owner = "root", group = "root" },
+]
+clean = [
+  { action = "write_file", path = "/etc/security/faillock.conf", content = "deny = 5\nfail_interval = 900\nunlock_time = 900\naudit\neven_deny_root\n", mode = "0644", owner = "root", group = "root" },
+]
+values = [
+  { fact = "config_value", argument = "faillock fail_interval", planted_value = "60", clean_value = "900" },
+  { fact = "pam_stack", argument = "common-auth", planted_value = "auth requisite pam_faillock.so preauth\nauth [success=2,default=ignore] pam_unix.so nullok\nauth [default=die] pam_faillock.so authfail\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth required pam_faillock.so authsucc", clean_value = "auth requisite pam_faillock.so preauth\nauth [success=2,default=ignore] pam_unix.so -\nauth [default=die] pam_faillock.so authfail\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth required pam_faillock.so authsucc" },
+]
+
+[[plant]]
+check = "pam-faillock-root"
+planted = [
+  { action = "write_file", path = "/etc/security/faillock.conf", content = "deny = 10\nfail_interval = 60\nunlock_time = 60\n", mode = "0644", owner = "root", group = "root" },
+]
+clean = [
+  { action = "write_file", path = "/etc/security/faillock.conf", content = "deny = 5\nfail_interval = 900\nunlock_time = 900\naudit\neven_deny_root\n", mode = "0644", owner = "root", group = "root" },
+]
+values = [
+  { fact = "config_value", argument = "faillock even_deny_root", planted_value = "unset", clean_value = "present" },
+  { fact = "pam_stack", argument = "common-auth", planted_value = "auth requisite pam_faillock.so preauth\nauth [success=2,default=ignore] pam_unix.so nullok\nauth [default=die] pam_faillock.so authfail\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth required pam_faillock.so authsucc", clean_value = "auth requisite pam_faillock.so preauth\nauth [success=2,default=ignore] pam_unix.so -\nauth [default=die] pam_faillock.so authfail\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth required pam_faillock.so authsucc" },
+]
+
+[[plant]]
+check = "pam-faillock-unlock-time"
+planted = [
+  { action = "write_file", path = "/etc/security/faillock.conf", content = "deny = 10\nfail_interval = 60\nunlock_time = 60\n", mode = "0644", owner = "root", group = "root" },
+]
+clean = [
+  { action = "write_file", path = "/etc/security/faillock.conf", content = "deny = 5\nfail_interval = 900\nunlock_time = 900\naudit\neven_deny_root\n", mode = "0644", owner = "root", group = "root" },
+]
+values = [
+  { fact = "config_value", argument = "faillock unlock_time", planted_value = "60", clean_value = "900" },
+  { fact = "pam_stack", argument = "common-auth", planted_value = "auth requisite pam_faillock.so preauth\nauth [success=2,default=ignore] pam_unix.so nullok\nauth [default=die] pam_faillock.so authfail\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth required pam_faillock.so authsucc", clean_value = "auth requisite pam_faillock.so preauth\nauth [success=2,default=ignore] pam_unix.so -\nauth [default=die] pam_faillock.so authfail\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth required pam_faillock.so authsucc" },
+]
+
+# Both machines have pam_faillock.so, so that the checks of faillock.conf run.
+[[plant]]
+check = "pam-nullok-off"
+distributions = ["debian 13", "debian 12", "ubuntu 24.04"]
+planted = [
+  { action = "write_file", path = "/etc/pam.d/common-auth", mode = "0644", owner = "root", group = "root", content = '''
+auth requisite pam_faillock.so preauth
+auth [success=2 default=ignore] pam_unix.so nullok
+auth [default=die] pam_faillock.so authfail
+auth requisite pam_deny.so
+auth required pam_permit.so
+auth required pam_faillock.so authsucc
+''' },
+]
+clean = [
+  { action = "write_file", path = "/etc/pam.d/common-auth", mode = "0644", owner = "root", group = "root", content = '''
+auth requisite pam_faillock.so preauth
+auth [success=2 default=ignore] pam_unix.so
+auth [default=die] pam_faillock.so authfail
+auth requisite pam_deny.so
+auth required pam_permit.so
+auth required pam_faillock.so authsucc
+''' },
+]
+values = [{ fact = "pam_stack", argument = "common-auth", planted_value = "auth requisite pam_faillock.so preauth\nauth [success=2,default=ignore] pam_unix.so nullok\nauth [default=die] pam_faillock.so authfail\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth required pam_faillock.so authsucc", clean_value = "auth requisite pam_faillock.so preauth\nauth [success=2,default=ignore] pam_unix.so -\nauth [default=die] pam_faillock.so authfail\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth required pam_faillock.so authsucc" }]
+
+# The sudo of Ubuntu 22.04 counts each refusal of `sudo -n` as a failed login. With pam_faillock.so, each
+# refusal then takes seconds, and the refused calls of the range test lock the Seawall accounts. So sudo has
+# its own auth lines here, without the module. No check reads this file.
+[[plant]]
+check = "pam-nullok-off"
+distributions = ["ubuntu 22.04"]
+planted = [
+  { action = "write_file", path = "/etc/pam.d/common-auth", mode = "0644", owner = "root", group = "root", content = '''
+auth requisite pam_faillock.so preauth
+auth [success=2 default=ignore] pam_unix.so nullok
+auth [default=die] pam_faillock.so authfail
+auth requisite pam_deny.so
+auth required pam_permit.so
+auth required pam_faillock.so authsucc
+''' },
+  { action = "write_file", path = "/etc/pam.d/sudo", mode = "0644", owner = "root", group = "root", content = '''
+session required pam_limits.so
+session required pam_env.so readenv=1 user_readenv=0
+session required pam_env.so readenv=1 envfile=/etc/default/locale user_readenv=0
+auth [success=1 default=ignore] pam_unix.so
+auth requisite pam_deny.so
+auth required pam_permit.so
+@include common-account
+@include common-session-noninteractive
+''' },
+]
+clean = [
+  { action = "write_file", path = "/etc/pam.d/common-auth", mode = "0644", owner = "root", group = "root", content = '''
+auth requisite pam_faillock.so preauth
+auth [success=2 default=ignore] pam_unix.so
+auth [default=die] pam_faillock.so authfail
+auth requisite pam_deny.so
+auth required pam_permit.so
+auth required pam_faillock.so authsucc
+''' },
+  { action = "write_file", path = "/etc/pam.d/sudo", mode = "0644", owner = "root", group = "root", content = '''
+session required pam_limits.so
+session required pam_env.so readenv=1 user_readenv=0
+session required pam_env.so readenv=1 envfile=/etc/default/locale user_readenv=0
+auth [success=1 default=ignore] pam_unix.so
+auth requisite pam_deny.so
+auth required pam_permit.so
+@include common-account
+@include common-session-noninteractive
+''' },
+]
+values = [{ fact = "pam_stack", argument = "common-auth", planted_value = "auth requisite pam_faillock.so preauth\nauth [success=2,default=ignore] pam_unix.so nullok\nauth [default=die] pam_faillock.so authfail\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth required pam_faillock.so authsucc", clean_value = "auth requisite pam_faillock.so preauth\nauth [success=2,default=ignore] pam_unix.so -\nauth [default=die] pam_faillock.so authfail\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth required pam_faillock.so authsucc" }]
+
+# Both machines have pam_pwquality.so, so that the checks of pwquality.conf run. pam_unix.so stores
+# an MD5 hash on the planted machine.
+[[plant]]
+check = "pam-pwhistory-present"
+planted = [
+  { action = "write_file", path = "/etc/pam.d/common-password", mode = "0644", owner = "root", group = "root", content = '''
+password requisite pam_pwquality.so retry=3
+password [success=1 default=ignore] pam_unix.so obscure use_authtok try_first_pass md5
+password requisite pam_deny.so
+password required pam_permit.so
+''' },
+]
+clean = [
+  { action = "write_file", path = "/etc/pam.d/common-password", mode = "0644", owner = "root", group = "root", content = '''
+password requisite pam_pwquality.so retry=3
+password requisite pam_pwhistory.so remember=24 enforce_for_root use_authtok
+password [success=1 default=ignore] pam_unix.so obscure use_authtok try_first_pass yescrypt
+password requisite pam_deny.so
+password required pam_permit.so
+''' },
+]
+values = [{ fact = "pam_stack", argument = "common-password", planted_value = "password requisite pam_pwquality.so retry=3\npassword [success=1,default=ignore] pam_unix.so obscure,use_authtok,try_first_pass,md5\npassword requisite pam_deny.so -\npassword required pam_permit.so -", clean_value = "password requisite pam_pwquality.so retry=3\npassword requisite pam_pwhistory.so remember=24,enforce_for_root,use_authtok\npassword [success=1,default=ignore] pam_unix.so obscure,use_authtok,try_first_pass,yescrypt\npassword requisite pam_deny.so -\npassword required pam_permit.so -" }]
+
+[[plant]]
+check = "pam-unix-strong-hash"
+planted = [
+  { action = "write_file", path = "/etc/pam.d/common-password", mode = "0644", owner = "root", group = "root", content = '''
+password requisite pam_pwquality.so retry=3
+password [success=1 default=ignore] pam_unix.so obscure use_authtok try_first_pass md5
+password requisite pam_deny.so
+password required pam_permit.so
+''' },
+]
+clean = [
+  { action = "write_file", path = "/etc/pam.d/common-password", mode = "0644", owner = "root", group = "root", content = '''
+password requisite pam_pwquality.so retry=3
+password requisite pam_pwhistory.so remember=24 enforce_for_root use_authtok
+password [success=1 default=ignore] pam_unix.so obscure use_authtok try_first_pass yescrypt
+password requisite pam_deny.so
+password required pam_permit.so
+''' },
+]
+values = [{ fact = "pam_stack", argument = "common-password", planted_value = "password requisite pam_pwquality.so retry=3\npassword [success=1,default=ignore] pam_unix.so obscure,use_authtok,try_first_pass,md5\npassword requisite pam_deny.so -\npassword required pam_permit.so -", clean_value = "password requisite pam_pwquality.so retry=3\npassword requisite pam_pwhistory.so remember=24,enforce_for_root,use_authtok\npassword [success=1,default=ignore] pam_unix.so obscure,use_authtok,try_first_pass,yescrypt\npassword requisite pam_deny.so -\npassword required pam_permit.so -" }]
+
+[[plant]]
+check = "pam-unix-present"
+not_on_range = "a login stack without pam_unix.so refuses every password, so the machine would lose its console login"
+values = [{ fact = "pam_stack", argument = "common-auth", planted_value = "auth required pam_deny.so -", clean_value = "auth requisite pam_faillock.so preauth\nauth [success=2,default=ignore] pam_unix.so -\nauth [default=die] pam_faillock.so authfail\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth required pam_faillock.so authsucc" }]
+
+[[plant]]
+check = "pam-faillock-present"
+distributions = ["debian 13", "debian 12"]
+not_on_range = "The checks of faillock.conf need the module on the planted machine. The variant pam-modules-off plants it."
+values = [{ fact = "pam_stack", argument = "common-auth", planted_value = "auth [success=1,default=ignore] pam_unix.so nullok\nauth requisite pam_deny.so -\nauth required pam_permit.so -", clean_value = "auth requisite pam_faillock.so preauth\nauth [success=2,default=ignore] pam_unix.so -\nauth [default=die] pam_faillock.so authfail\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth required pam_faillock.so authsucc" }]
+
+[[plant]]
+check = "pam-faillock-present"
+distributions = ["ubuntu 24.04", "ubuntu 22.04"]
+not_on_range = "The checks of faillock.conf need the module on the planted machine. The variant pam-modules-off plants it."
+values = [{ fact = "pam_stack", argument = "common-auth", planted_value = "auth [success=1,default=ignore] pam_unix.so nullok\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth optional pam_cap.so -", clean_value = "auth requisite pam_faillock.so preauth\nauth [success=2,default=ignore] pam_unix.so -\nauth [default=die] pam_faillock.so authfail\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth required pam_faillock.so authsucc" }]
+
+[[plant]]
+check = "pam-pwquality-present"
+not_on_range = "The checks of pwquality.conf need the module on the planted machine. The variant pam-modules-off plants it."
+values = [{ fact = "pam_stack", argument = "common-password", planted_value = "password [success=1,default=ignore] pam_unix.so obscure,yescrypt\npassword requisite pam_deny.so -\npassword required pam_permit.so -", clean_value = "password requisite pam_pwquality.so retry=3\npassword requisite pam_pwhistory.so remember=24,enforce_for_root,use_authtok\npassword [success=1,default=ignore] pam_unix.so obscure,use_authtok,try_first_pass,yescrypt\npassword requisite pam_deny.so -\npassword required pam_permit.so -" }]
+
 # The stock file of nftables.service has three chains that filter nothing, so the ruleset stays as
 # open as without it. A clean machine loads the table of the step firewall_default_drop at each
 # boot. It accepts the ports that listen on a clean machine: 22, and 5355 of systemd-resolved,
@@ -3070,7 +3730,7 @@ clean = [
   { action = "append_line", path = "/etc/pam.d/su", line = "auth required pam_wheel.so use_uid group=sugroup" },
 ]
 values = [
-  { fact = "pam_stack", argument = "su", planted_value = "auth sufficient pam_rootok.so -\nsession required pam_env.so <blanked>\nsession required pam_env.so <blanked>,<blanked>\nsession optional pam_mail.so <blanked>\nsession required pam_limits.so -\nauth [success=1,default=ignore] pam_unix.so nullok\nauth requisite pam_deny.so -\nauth required pam_permit.so -\naccount [success=1,new_authtok_reqd=done,default=ignore] pam_unix.so -\naccount requisite pam_deny.so -\naccount required pam_permit.so -\nsession [default=1] pam_permit.so -\nsession requisite pam_deny.so -\nsession required pam_permit.so -\nsession optional pam_umask.so -\nsession required pam_unix.so -\nsession optional pam_systemd.so -", clean_value = "auth sufficient pam_rootok.so -\nsession required pam_env.so <blanked>\nsession required pam_env.so <blanked>,<blanked>\nsession optional pam_mail.so <blanked>\nsession required pam_limits.so -\nauth [success=1,default=ignore] pam_unix.so nullok\nauth requisite pam_deny.so -\nauth required pam_permit.so -\naccount [success=1,new_authtok_reqd=done,default=ignore] pam_unix.so -\naccount requisite pam_deny.so -\naccount required pam_permit.so -\nsession [default=1] pam_permit.so -\nsession requisite pam_deny.so -\nsession required pam_permit.so -\nsession optional pam_umask.so -\nsession required pam_unix.so -\nsession optional pam_systemd.so -\nauth required pam_wheel.so use_uid,group=sugroup" },
+  { fact = "pam_stack", argument = "su", planted_value = "auth sufficient pam_rootok.so -\nsession required pam_env.so <blanked>\nsession required pam_env.so <blanked>,<blanked>\nsession optional pam_mail.so <blanked>\nsession required pam_limits.so -\nauth requisite pam_faillock.so preauth\nauth [success=2,default=ignore] pam_unix.so nullok\nauth [default=die] pam_faillock.so authfail\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth required pam_faillock.so authsucc\naccount [success=1,new_authtok_reqd=done,default=ignore] pam_unix.so -\naccount requisite pam_deny.so -\naccount required pam_permit.so -\nsession [default=1] pam_permit.so -\nsession requisite pam_deny.so -\nsession required pam_permit.so -\nsession optional pam_umask.so -\nsession required pam_unix.so -\nsession optional pam_systemd.so -", clean_value = "auth sufficient pam_rootok.so -\nsession required pam_env.so <blanked>\nsession required pam_env.so <blanked>,<blanked>\nsession optional pam_mail.so <blanked>\nsession required pam_limits.so -\nauth requisite pam_faillock.so preauth\nauth [success=2,default=ignore] pam_unix.so -\nauth [default=die] pam_faillock.so authfail\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth required pam_faillock.so authsucc\naccount [success=1,new_authtok_reqd=done,default=ignore] pam_unix.so -\naccount requisite pam_deny.so -\naccount required pam_permit.so -\nsession [default=1] pam_permit.so -\nsession requisite pam_deny.so -\nsession required pam_permit.so -\nsession optional pam_umask.so -\nsession required pam_unix.so -\nsession optional pam_systemd.so -\nauth required pam_wheel.so use_uid,group=sugroup" },
   { fact = "groups", planted_value = "root 0 -\nshadow 42 svcplant\nusers 100 -", clean_value = "root 0 -\nshadow 42 -\nusers 100 -\nsugroup 1000 -" },
 ]
 
@@ -3122,3 +3782,44 @@ check = "sudo-logfile"
 planted = [{ action = "write_file", path = "/etc/sudoers.d/10-seawall-range-logfile", content = "# Seawall range: no log file.\n", mode = "0440", owner = "root", group = "root" }]
 clean = [{ action = "write_file", path = "/etc/sudoers.d/10-seawall-range-logfile", content = "Defaults logfile=/var/log/sudo.log\n", mode = "0440", owner = "root", group = "root" }]
 values = [{ fact = "sudo_defaults", planted_value = "!authenticate - user\n!use_pty - all\nenv_reset - all\nmail_badpass - all\nsecure_path set all\ntimestamp_timeout -1 all", clean_value = "env_reset - all\nlogfile /var/log/sudo.log all\nmail_badpass - all\nsecure_path set all\nuse_pty - all" }]
+# The variant pam-modules-off: the rules of the stock common-auth and common-password, which have
+# neither pam_faillock.so nor pam_pwquality.so. The checks that require one of them are not_checked
+# then.
+[[plant]]
+check = "pam-faillock-present"
+variant = "pam-modules-off"
+distributions = ["debian 13", "debian 12"]
+planted = [
+  { action = "write_file", path = "/etc/pam.d/common-auth", mode = "0644", owner = "root", group = "root", content = '''
+auth [success=1 default=ignore] pam_unix.so nullok
+auth requisite pam_deny.so
+auth required pam_permit.so
+''' },
+]
+values = [{ fact = "pam_stack", argument = "common-auth", planted_value = "auth [success=1,default=ignore] pam_unix.so nullok\nauth requisite pam_deny.so -\nauth required pam_permit.so -" }]
+
+[[plant]]
+check = "pam-faillock-present"
+variant = "pam-modules-off"
+distributions = ["ubuntu 24.04", "ubuntu 22.04"]
+planted = [
+  { action = "write_file", path = "/etc/pam.d/common-auth", mode = "0644", owner = "root", group = "root", content = '''
+auth [success=1 default=ignore] pam_unix.so nullok
+auth requisite pam_deny.so
+auth required pam_permit.so
+auth optional pam_cap.so
+''' },
+]
+values = [{ fact = "pam_stack", argument = "common-auth", planted_value = "auth [success=1,default=ignore] pam_unix.so nullok\nauth requisite pam_deny.so -\nauth required pam_permit.so -\nauth optional pam_cap.so -" }]
+
+[[plant]]
+check = "pam-pwquality-present"
+variant = "pam-modules-off"
+planted = [
+  { action = "write_file", path = "/etc/pam.d/common-password", mode = "0644", owner = "root", group = "root", content = '''
+password [success=1 default=ignore] pam_unix.so obscure yescrypt
+password requisite pam_deny.so
+password required pam_permit.so
+''' },
+]
+values = [{ fact = "pam_stack", argument = "common-password", planted_value = "password [success=1,default=ignore] pam_unix.so obscure,yescrypt\npassword requisite pam_deny.so -\npassword required pam_permit.so -" }]

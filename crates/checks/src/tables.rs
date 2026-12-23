@@ -193,7 +193,7 @@ mod tests {
             let Comparison::AnyLine(table) = &read.finding_when else {
                 panic!("not any_line: {:?}", read.finding_when);
             };
-            assert_eq!(table.get(&4), Some(&units));
+            assert_eq!(table.get(&4), Some(&vec![units.clone()]));
             assert!(read.by_distribution.is_empty());
         }
     }

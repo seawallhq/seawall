@@ -13,7 +13,7 @@ use protocol::steps::{HealthType, IMPLEMENTED_STEPS, StepType};
 use protocol::tables::{ACCOUNTS, NEVER_LOCKED};
 
 use crate::Class;
-use crate::compare::{Comparison, Unexpected};
+use crate::compare::{Comparison, PAM_MODULE_FIELD, Unexpected, base_name, whole_number};
 use crate::format::{self, FormatError};
 
 /// The area files that build.rs embeds: the name of the area and the text of its file.
@@ -36,6 +36,9 @@ pub(crate) fn covers(list: &[String], distribution: &str) -> bool {
 /// The reason of a read whose fact is newer than the helper on the target, and of a check that such
 /// reads leave open.
 const HELPER_TOO_OLD: &str = "helper_too_old";
+
+/// The module of the settings of `faillock`.
+pub(crate) const PAM_FAILLOCK: &str = "pam_faillock.so";
 
 /// The checks of the library, by id.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,6 +135,66 @@ pub(crate) struct Read {
     pub(crate) by_distribution: BTreeMap<String, Comparison>,
     /// For a fact that can print an unset word: whether that word is a finding.
     pub(crate) unset_is_finding: Option<bool>,
+    /// For a setting of a PAM module: the rules of the module, whose arguments beat the file.
+    pub(crate) module_line: Option<ModuleLine>,
+}
+
+/// The rules of a PAM module that can set the key of a read of `config_value`: the key
+/// `module_line`. The module reads its file first and then its arguments, so an argument beats the
+/// file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ModuleLine {
+    /// The read of the stack: `pam_stack` with the service.
+    pub(crate) stack: ReadKey,
+    /// The file name of the module, such as `pam_faillock.so`.
+    pub(crate) module: String,
+    /// The argument that sets the key.
+    pub(crate) argument: String,
+    /// Whether the argument is `<name>=<number>`. A flag is a word of its own.
+    pub(crate) has_number: bool,
+}
+
+impl ModuleLine {
+    /// The word of these arguments that sets the key, and its value in the form of
+    /// `config_value`. The module keeps the last of a repeated argument that it takes. The value is
+    /// `Unexpected` when the module reads another number than the word has. `None` when no word sets
+    /// the key, so that the file counts.
+    fn set_by<'a>(&self, arguments: &'a str) -> Option<(&'a str, Result<String, Unexpected>)> {
+        arguments.split(',').rev().find_map(|word| {
+            if !self.has_number {
+                return (word == self.argument).then(|| (word, Ok("present".to_string())));
+            }
+            let (name, number) = word.split_once('=')?;
+            if name != self.argument {
+                return None;
+            }
+            let value = if self.module == PAM_FAILLOCK {
+                faillock_number(name, number).transpose()?
+            } else {
+                Ok(number.to_string())
+            };
+            Some((word, value))
+        })
+    }
+}
+
+/// The number that `pam_faillock.so` takes from its argument `<name>=<number>`, as the parser of
+/// `faillock.conf` gives it. `None` for a time over the maximum, which the module ignores. A negative
+/// number and one that is too large for the type of the module turn into another number there.
+fn faillock_number(name: &str, number: &str) -> Result<Option<String>, Unexpected> {
+    /// The longest time that `pam_faillock` takes: 7 days.
+    const MAX_TIME_INTERVAL: i128 = 604_800;
+    let is_count = name == "deny";
+    let largest = if is_count {
+        i128::from(u16::MAX)
+    } else {
+        i128::from(u32::MAX)
+    };
+    let number = whole_number(number)?;
+    if !(0..=largest).contains(&number) {
+        return Err(Unexpected::Value);
+    }
+    Ok((is_count || number <= MAX_TIME_INTERVAL).then(|| number.to_string()))
 }
 
 /// The fix of a reversible check.
@@ -147,6 +210,17 @@ pub(crate) struct Fix {
     pub(crate) unit: Option<String>,
 }
 
+/// How the reads of a check make its finding: the key `combine`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Combine {
+    /// `any`: at least one read is a finding.
+    Any,
+    /// `all`: every read is a finding.
+    All,
+    /// `first-and-any`: the first read and at least one other read are findings.
+    FirstAndAny,
+}
+
 /// A check of an area file, with the keys it inherits from `[defaults]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Check {
@@ -158,8 +232,7 @@ pub struct Check {
     pub(crate) distributions: Vec<String>,
     pub(crate) profiles: Vec<String>,
     pub(crate) reads: Vec<Read>,
-    /// `combine = "all"`: a finding only when every read is one.
-    pub(crate) combine_all: bool,
+    pub(crate) combine: Combine,
     pub(crate) retest: String,
     pub(crate) requires: Vec<String>,
     pub(crate) fix: Option<Fix>,
@@ -220,8 +293,7 @@ pub enum RequirementState {
 /// The state of a check on a target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
-    /// Every read is complete and no read is a finding (`combine = "any"`), or not every read
-    /// is a finding (`combine = "all"`).
+    /// Every read is complete, and the reads that are findings are not those that `combine` needs.
     Clean,
     /// The reads are a finding.
     Finding,
@@ -389,12 +461,16 @@ impl Check {
         &self.advice
     }
 
-    /// The reads of the check, in read order, with no read twice.
+    /// The reads of the check, in read order, with no read twice. The stack of `module_line` comes
+    /// after its read.
     pub fn needed_reads(&self) -> Vec<ReadKey> {
         let mut keys: Vec<ReadKey> = Vec::new();
         for read in &self.reads {
-            if !keys.contains(&read.key) {
-                keys.push(read.key.clone());
+            let stack = read.module_line.as_ref().map(|line| &line.stack);
+            for key in std::iter::once(&read.key).chain(stack) {
+                if !keys.contains(key) {
+                    keys.push(key.clone());
+                }
             }
         }
         keys
@@ -494,19 +570,15 @@ impl Check {
         let results: Vec<ReadResult> = self
             .reads
             .iter()
-            .map(|read| {
-                let outcome = context.reads.get(&read.key);
-                read_result(read, distribution, outcome, context.today)
-            })
+            .map(|read| read_result(read, distribution, context.reads, context.today))
             .collect();
-        let findings = results
-            .iter()
-            .filter(|r| matches!(r, ReadResult::Finding(_)))
-            .count();
-        let finding = if self.combine_all {
-            findings == results.len()
-        } else {
-            findings > 0
+        let is_finding = |r: &ReadResult| matches!(r, ReadResult::Finding(_));
+        let finding = match self.combine {
+            Combine::Any => results.iter().any(is_finding),
+            Combine::All => results.iter().all(is_finding),
+            Combine::FirstAndAny => results
+                .split_first()
+                .is_some_and(|(first, rest)| is_finding(first) && rest.iter().any(is_finding)),
         };
         if finding {
             let mut items: Vec<FindingItem> = Vec::new();
@@ -686,44 +758,136 @@ fn finding_items(
 }
 
 /// The result of one read on the day `today`: its outcome against the comparison of the target's
-/// distribution.
+/// distribution, and for a read with `module_line` the rules of the module too.
 fn read_result(
     read: &Read,
     distribution: &str,
-    outcome: Option<&ReadOutcome>,
+    outcomes: &BTreeMap<ReadKey, ReadOutcome>,
     today: &str,
 ) -> ReadResult {
-    let form = read.key.fact.value_form();
     let comparison = read
         .by_distribution
         .get(distribution)
         .unwrap_or(&read.finding_when);
+    let own = own_result(read, comparison, outcomes.get(&read.key), today);
+    match &read.module_line {
+        None => own,
+        Some(line) => {
+            let stack = outcomes.get(&line.stack);
+            module_result(read, comparison, line, own, stack, today)
+        }
+    }
+}
+
+/// The result of a setting that the rules of its module can set too. Each rule of the module has the
+/// value of its argument, or without one `own`, the result of the file. The check is a finding when
+/// one rule is, because each rule works with its own value. A stack with no rule of the module
+/// leaves the result of the file.
+fn module_result(
+    read: &Read,
+    comparison: &Comparison,
+    line: &ModuleLine,
+    own: ReadResult,
+    stack: Option<&ReadOutcome>,
+    today: &str,
+) -> ReadResult {
+    let (rules, cut) = match stack {
+        None => return ReadResult::Failed("read_failed".to_string()),
+        Some(ReadOutcome::Failed { reason, .. }) => return ReadResult::Failed(reason.clone()),
+        Some(ReadOutcome::Complete(value)) => (value.as_str(), None),
+        // The last line may be cut, so only the lines before it count.
+        Some(ReadOutcome::Partial { value, reason }) => match value.rsplit_once('\n') {
+            Some((lines, _)) => (lines, Some(reason)),
+            None => return ReadResult::Failed(reason.clone()),
+        },
+    };
+    if !line.stack.fact.can_print(rules) {
+        return ReadResult::Failed("unexpected_value".to_string());
+    }
+    let mut from_file = false;
+    let mut any_rule = false;
+    let mut items: Vec<FindingItem> = Vec::new();
+    let mut failed = cut.cloned();
+    for rule in rules.split('\n') {
+        let fields: Vec<&str> = rule.split(' ').collect();
+        let (Some(module), Some(arguments)) = (
+            fields.get(PAM_MODULE_FIELD - 1),
+            fields.get(PAM_MODULE_FIELD),
+        ) else {
+            // `absent` or `none`: no rule.
+            continue;
+        };
+        if base_name(module) != line.module {
+            continue;
+        }
+        any_rule = true;
+        let Some((word, value)) = line.set_by(arguments) else {
+            from_file = true;
+            continue;
+        };
+        let result = match value {
+            Ok(value) => value_result(read, comparison, &value, today),
+            Err(unexpected) => ReadResult::Failed(unexpected.reason().to_string()),
+        };
+        match result {
+            ReadResult::Finding(found) => items.extend(found.into_iter().map(|i| FindingItem {
+                key: i.key,
+                fields: vec![word.to_string()],
+            })),
+            ReadResult::Clean => {}
+            ReadResult::Failed(reason) => failed = failed.or(Some(reason)),
+        }
+    }
+    if from_file || (!any_rule && cut.is_none()) {
+        match own {
+            ReadResult::Finding(found) => items.extend(found),
+            ReadResult::Clean => {}
+            ReadResult::Failed(reason) => failed = failed.or(Some(reason)),
+        }
+    }
+    match failed {
+        _ if !items.is_empty() => ReadResult::Finding(items),
+        Some(reason) => ReadResult::Failed(reason),
+        None => ReadResult::Clean,
+    }
+}
+
+/// The result of a complete value.
+fn value_result(read: &Read, comparison: &Comparison, value: &str, today: &str) -> ReadResult {
+    // The helper never guesses: a value that the fact cannot print is a failed read.
+    if !read.key.fact.can_print(value) {
+        return ReadResult::Failed("unexpected_value".to_string());
+    }
+    if let Some(finding) = read.unset_is_finding
+        && read.key.fact.value_form().unset_words().contains(&value)
+    {
+        return if finding {
+            ReadResult::Finding(vec![FindingItem {
+                key: read.key.item_key(),
+                fields: vec![value.to_string()],
+            }])
+        } else {
+            ReadResult::Clean
+        };
+    }
+    match finding_items(read, comparison, value, today) {
+        Ok(items) if items.is_empty() => ReadResult::Clean,
+        Ok(items) => ReadResult::Finding(items),
+        Err(unexpected) => ReadResult::Failed(unexpected.reason().to_string()),
+    }
+}
+
+/// The result of the outcome of a read alone, without `module_line`.
+fn own_result(
+    read: &Read,
+    comparison: &Comparison,
+    outcome: Option<&ReadOutcome>,
+    today: &str,
+) -> ReadResult {
     match outcome {
         None => ReadResult::Failed("read_failed".to_string()),
         Some(ReadOutcome::Failed { reason, .. }) => ReadResult::Failed(reason.clone()),
-        Some(ReadOutcome::Complete(value)) => {
-            // The helper never guesses: a value that the fact cannot print is a failed read.
-            if !read.key.fact.can_print(value) {
-                return ReadResult::Failed("unexpected_value".to_string());
-            }
-            if let Some(finding) = read.unset_is_finding
-                && form.unset_words().contains(&value.as_str())
-            {
-                return if finding {
-                    ReadResult::Finding(vec![FindingItem {
-                        key: read.key.item_key(),
-                        fields: vec![value.clone()],
-                    }])
-                } else {
-                    ReadResult::Clean
-                };
-            }
-            match finding_items(read, comparison, value, today) {
-                Ok(items) if items.is_empty() => ReadResult::Clean,
-                Ok(items) => ReadResult::Finding(items),
-                Err(unexpected) => ReadResult::Failed(unexpected.reason().to_string()),
-            }
-        }
+        Some(ReadOutcome::Complete(value)) => value_result(read, comparison, value, today),
         Some(ReadOutcome::Partial { value, reason }) => {
             // A partial value proves only a finding on a line that arrived whole: the last line
             // may be cut, and a comparison that is not a line comparison may find on the cut.
@@ -876,10 +1040,11 @@ mod tests {
             },
             finding_when: Comparison::AnyLine(BTreeMap::from([(
                 1,
-                Comparison::Equals("unlocked".to_string()),
+                vec![Comparison::Equals("unlocked".to_string())],
             )])),
             by_distribution: BTreeMap::new(),
             unset_is_finding: None,
+            module_line: None,
         }];
         assert!(check.can_have_item(Some("guest")));
         assert!(!check.can_have_item(Some("unlocked")));

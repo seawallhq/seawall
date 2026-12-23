@@ -10,12 +10,14 @@ use std::fmt;
 use protocol::args::{valid_addresses, valid_distribution};
 use protocol::facts::Fact;
 use protocol::steps::StepType;
-use protocol::tables::{ACCOUNTS, NEVER_LOCKED};
+use protocol::tables::{ACCOUNTS, NEVER_LOCKED, PAM_ARGUMENTS, PamArgument};
 use serde::Deserialize;
 
 use crate::Class;
 use crate::compare::Comparison;
-use crate::library::{Check, Fix, Read, ReadKey, covers, pattern_id};
+use crate::library::{
+    Check, Combine, Fix, ModuleLine, PAM_FAILLOCK, Read, ReadKey, covers, pattern_id,
+};
 
 /// The 17 areas, one per line: the names of the area files.
 const AREAS: &str = include_str!("areas.txt");
@@ -90,7 +92,10 @@ pub enum FormatError {
     /// `unset_is` is missing for a fact that can print an unset word, present for one that
     /// cannot, or not `finding` or `clean`.
     BadUnsetIs(String),
-    /// `combine` is not `any` or `all`.
+    /// `module_line` is on a read that no PAM module can set by an argument that the helper prints,
+    /// or it is not a service of `pam_stack`.
+    BadModuleLine(String),
+    /// `combine` is not `any`, `all` or `first-and-any`, or `first-and-any` has only one read.
     BadCombine(String),
     /// `retest` is not `findings` or `always`.
     BadRetest(String),
@@ -123,6 +128,7 @@ impl fmt::Display for FormatError {
             | Self::BadReads(m)
             | Self::BadComparison(m)
             | Self::BadUnsetIs(m)
+            | Self::BadModuleLine(m)
             | Self::BadCombine(m)
             | Self::BadRetest(m)
             | Self::BadRequires(m)
@@ -193,6 +199,7 @@ struct RawRead {
     argument: Option<String>,
     finding_when: toml::Value,
     unset_is: Option<String>,
+    module_line: Option<String>,
     finding_when_by_distribution: Option<toml::Table>,
 }
 
@@ -379,13 +386,20 @@ fn parse_check(area: &str, defaults: &RawDefaults, raw: RawCheck) -> Result<Chec
             ),
         )));
     }
-    let combine_all = match raw.combine.or_else(|| defaults.combine.clone()).as_deref() {
-        None | Some("any") => false,
-        Some("all") => true,
-        Some(other) => {
+    let combine = match raw.combine.or_else(|| defaults.combine.clone()).as_deref() {
+        None | Some("any") => Combine::Any,
+        Some("all") => Combine::All,
+        Some("first-and-any") if reads.len() < 2 => {
             return Err(FormatError::BadCombine(
-                at.key("combine", format_args!("{other:?} is not any or all")),
+                at.key("combine", "first-and-any needs two or more reads"),
             ));
+        }
+        Some("first-and-any") => Combine::FirstAndAny,
+        Some(other) => {
+            return Err(FormatError::BadCombine(at.key(
+                "combine",
+                format_args!("{other:?} is not any, all or first-and-any"),
+            )));
         }
     };
     let retest = raw
@@ -408,7 +422,7 @@ fn parse_check(area: &str, defaults: &RawDefaults, raw: RawCheck) -> Result<Chec
         distributions,
         profiles,
         reads,
-        combine_all,
+        combine,
         retest,
         requires: raw.requires.unwrap_or_default(),
         fix,
@@ -511,11 +525,49 @@ fn parse_read(
             )));
         }
     };
+    let read_key = ReadKey { fact, words };
+    let module_line = raw
+        .module_line
+        .map(|service| {
+            parse_module_line(&read_key, &service).map_err(|detail| {
+                FormatError::BadModuleLine(at.key(&format!("{key}.module_line"), detail))
+            })
+        })
+        .transpose()?;
     Ok(Read {
-        key: ReadKey { fact, words },
+        key: read_key,
         finding_when,
         by_distribution,
         unset_is_finding,
+        module_line,
+    })
+}
+
+/// The rules of `service` that can set the key of this read of `config_value`: those of
+/// `pam_faillock.so` for `faillock` and of `pam_pwquality.so` for `pwquality`. The key must be one of
+/// [`PAM_ARGUMENTS`], because the helper does not print any other argument.
+fn parse_module_line(key: &ReadKey, service: &str) -> Result<ModuleLine, String> {
+    let (module, argument) = match (key.fact, key.words.as_slice()) {
+        (Fact::ConfigValue, [file, name]) if file == "faillock" => (PAM_FAILLOCK, name),
+        (Fact::ConfigValue, [file, name]) if file == "pwquality" => ("pam_pwquality.so", name),
+        _ => return Err("only a setting of faillock or pwquality takes it".to_string()),
+    };
+    let printed = |form| PAM_ARGUMENTS.contains(&(argument.as_str(), form));
+    let has_number = printed(PamArgument::Number);
+    if !has_number && !printed(PamArgument::Flag) {
+        return Err(format!("the helper does not print the argument {argument}"));
+    }
+    if Fact::PamStack.check_arguments(&[service]).is_err() {
+        return Err(format!("{service:?} is not a service of pam_stack"));
+    }
+    Ok(ModuleLine {
+        stack: ReadKey {
+            fact: Fact::PamStack,
+            words: vec![service.to_string()],
+        },
+        module: module.to_string(),
+        argument: argument.clone(),
+        has_number,
     })
 }
 

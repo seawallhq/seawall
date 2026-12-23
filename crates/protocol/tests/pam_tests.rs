@@ -11,7 +11,7 @@ use protocol::parse::pam::{Lookup, MAX_DEPTH, MAX_RULES, stack};
 use protocol::tables::{PAM_ARGUMENTS, PAM_SERVICES, PamArgument};
 
 const TOKEN: &str = "seawall-fixture-secret";
-const MACHINES: [&str; 2] = ["debian-13", "ubuntu-24.04"];
+const MACHINES: [&str; 4] = ["debian-13", "ubuntu-24.04", "debian-12", "ubuntu-22.04"];
 
 fn folder(module: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -57,7 +57,7 @@ auth requisite pam_deny.so -
 auth required pam_permit.so <blanked>";
     for machine in MACHINES {
         let auth = match machine {
-            "debian-13" => AUTH.to_string(),
+            "debian-13" | "debian-12" => AUTH.to_string(),
             _ => format!("{AUTH}\nauth optional pam_cap.so -"),
         };
         assert_eq!(machine_stack(machine, "common-auth"), auth, "{machine}");
@@ -83,7 +83,13 @@ password required pam_permit.so <blanked>",
         }
         assert_eq!(
             login.contains("pam_lastlog.so -"),
-            machine == "ubuntu-24.04"
+            machine != "debian-13",
+            "{machine}"
+        );
+        assert_eq!(
+            login.contains("pam_umask.so -"),
+            machine != "debian-12",
+            "{machine}"
         );
         let su = machine_stack(machine, "su");
         assert!(su.starts_with("auth sufficient pam_rootok.so -\n"), "{su}");

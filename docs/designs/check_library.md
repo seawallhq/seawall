@@ -312,7 +312,7 @@ The change that builds a part of this table deletes its row.
 | `xtask release-check` | "Testing" | not built yet |
 | The tests of the area files | "Testing" | not built yet |
 | The Cargo feature `test-faults` with its switches | "Testing" | not built yet |
-| The plant actions that `crates/checks/src/plants.rs` refuses, the password `locked`, and variants other than `dpkg-unreadable`, `ufw-allow-ssh`, `two-managers` and `os-release-old` | "Range formats" | not built yet |
+| The plant actions that `crates/checks/src/plants.rs` refuses, the password `locked`, and variants other than `dpkg-unreadable`, `ufw-allow-ssh`, `two-managers`, `os-release-old` and `pam-modules-off` | "Range formats" | not built yet |
 | The drift image, `up.sh --drift`, the weekly drift job and the advisory feed job | "Keeping checks true to the distribution", "Range formats", "Verification Plan" | not built yet |
 
 The changes against the base design:
@@ -817,7 +817,7 @@ A missing include, a target with a `/`, a chain of more than 16 files, more than
 The arguments of a PAM module are free text and can hold a password.
 So the fourth field holds only the arguments of the table `PAM_ARGUMENTS`, in their order, with a comma between them: flags such as `nullok`, numbers such as `remember=5`, and `group=`.
 Any other argument prints as `<blanked>`, with its name.
-An argument that holds a comma or a blank is blanked too, so `word_present` and `word_missing` find an argument at any place in the field.
+An argument that holds a comma or a blank is blanked too, so `word_present`, `word_missing`, `list_has_any` and `word_int_above` find an argument at any place in the field.
 For `pam_unix.so`, a word that starts with `nullok`, such as `nullok_secure`, prints `nullok`, because the module compares only those letters.
 
 `limits` reads `/etc/security/limits.conf`, then the `*.conf` files of `/etc/security/limits.d` by name, and the last line for `*` wins.
@@ -1231,13 +1231,27 @@ The keys:
     So `none` is a plain value of `config_value`, such as `Storage=none` of `coredump`.
     A read can also have `finding_when_by_distribution`, a table from distribution to comparison.
     Its keys are exact releases, never patterns.
-*   `combine` is `any` (a finding when any read is a finding, the default) or `all`.
+    A read of `config_value` for `faillock` or `pwquality` can have `module_line`, a service of `pam_stack` such as `"common-auth"`.
+    An argument on the line of a PAM module beats the file of the module, so the check then reads the stack too and gives each line of `pam_faillock.so` or `pam_pwquality.so` its own value.
+    That value is the last argument of the key on that line that the helper prints and the module takes, or without one the value of the file.
+    For an argument with a number, the helper prints only a plain number, and prints any other value, such as `unlock_time=never`, as `<blanked>`.
+    So the check does not see such a value, and an earlier argument of the same key on that line counts, or the value of the file.
+    `pam_faillock.so` ignores a time above 604800 seconds, so such an argument is skipped.
+    A negative number, a `deny` above 65535 and a time above 4294967295 turn into another number in that module, so they give `unexpected_value`.
+    The read is a finding when one line is, and its item has the argument, such as `deny=100`, as its field.
+    A stack with no line of the module leaves the value of the file.
+    A failed read of the stack is never `clean`.
+    The key must be an argument of `PAM_ARGUMENTS`, because the helper prints no other, so `dictcheck`, `enforcing`, `maxrepeat` and `maxsequence` cannot have it.
+*   `combine` is `any` (a finding when any read is a finding, the default), `all` or `first-and-any`.
+    `first-and-any` is a finding when the first read and at least one other read are findings, and needs two or more reads.
+    It serves `pam-pwquality-classes`: `minclass` is below 4, and one of the four credits does not ask for its class.
     `all` serves checks such as "no time daemon runs", which reads `unit chrony.service` and `unit systemd-timesyncd.service`.
 *   `retest` is `findings` (the default: the re-test timer re-runs the check while it has a closed finding, as in the base design) or `always` (the re-test timer runs it on every target each time).
     `always` serves checks whose state can change without a fix: `boot-os-supported`, `firewall-seawall-tables-loaded`, `kernel-reboot-pending`, `package-below-fixed` and the advisory data checks.
 *   `requires` lists check ids.
     The loader refuses a cycle.
     It refuses a check that has more than 12 reads together with all its requirements, direct and indirect, because `fix_plan` reads them all for one check.
+    The stack of a `module_line` counts as one of them.
     It also refuses a required check that does not run on each distribution of this check, a pattern included, because the required check has no line on such a distribution and this check can never run there.
     When a required check is not `clean` on the target, this check is `not_checked` with `requirement_not_met` and the id, and counts as its requirement counts ("Exit codes").
     A required check outside the target's profile is still read for the requirement, and writes its line with the profile marked `requirement`.
@@ -1272,15 +1286,17 @@ Facts arrive normalised, so no comparison parses a file:
 | `mode_exceeds` | The mode field has a bit outside the given mode |
 | `owner_not`, `group_not_in` | The owner or group field differs |
 | `word_missing`, `word_present` | The word is missing from, or present in, the value split on blanks and commas |
-| `list_has_any` | The value split on commas and line feeds holds any given word |
+| `word_int_above` | Arguments of a PAM rule only, as a field comparison: the last word `<name>=<number>` of the field has a number above the bound, for example `{ delay = 3999999 }`. The name is a number argument of `PAM_ARGUMENTS`, and the bound is -1 or more. A field without the word does not match. A number that cannot be read is `check_failed` with `unexpected_value` |
+| `base_name` | The module of a PAM rule only, as a field comparison: the part after the last `/` is the given name. A rule can name its module by path, such as `/usr/lib/x86_64-linux-gnu/security/pam_unix.so` |
+| `list_has_any` | The value split on commas and line feeds holds any given word. As a field comparison, it reads the arguments of a PAM rule, and each word is a flag of `PAM_ARGUMENTS` |
 | `has_line`, `lacks_line` | A line equals, or no line equals, the given text |
-| `any_line`, `no_line` | Any line, or no line, matches every field comparison of the table, by field number. A field comparison is one of the comparisons above. The item of `any_line` is field 1 of the line. For `pam_stack` it is the service, with all matching rules as its fields. For `file_meta` it is the path id of the read. For `sudo_rules` it is the whole line, because many rules share the file in field 1. A false one settles the line, also when another cannot read its field, such as `int_above` on `unset`. A line without a field of the table is `unexpected_value`. A value of exactly `none` has no line |
+| `any_line`, `no_line` | Any line, or no line, matches every field comparison of the table, by field number. A field comparison is one of the comparisons above, or a list of one or more of them that must all match. The item of `any_line` is field 1 of the line. For `pam_stack` it is the service, with all matching rules as its fields. For `file_meta` it is the path id of the read. For `sudo_rules` it is the whole line, because many rules share the file in field 1. A false one settles the line, also when another cannot read its field, such as `int_above` on `unset`. A line without a field of the table is `unexpected_value`. A value of exactly `none` has no line |
 | `not_empty` | The fact printed a line other than `none` |
 | `duplicate_field` | Two lines share the value of the given field. A value of exactly `none` has no line |
 | `support_ended` | `os_release` only, written `support_ended = true`: the free security support of the release has ended on the day of the check, by the table `supported_releases` |
 | `version_below` | Packages only: the installed version is below the given Debian version. The base design's `package-below-fixed` keeps it with its written fixed versions until [check_library_advisories.md](check_library_advisories.md) replaces that check's `read` with `evaluator = "advisories_below_fixed"`, so no comparison reads advisory data |
 
-That makes 20 comparisons.
+That makes 22 comparisons.
 
 `support_ended` compares the day of the check with the table `supported_releases` of [check_library_catalogue.md](check_library_catalogue.md):
 
@@ -1419,8 +1435,9 @@ A read is complete or failed, and partial only when the helper cuts the entry of
     When it passes, the gateway closes the channel, and every check whose reads did not all arrive is `check_failed` with `deadline`.
     The batch's own deadline (280 seconds) and the channel timeout (300 seconds with `scan`, 120 without) keep a normal batch well inside it.
 *   **Evidence rule.** A check is `clean` only when every read it needs arrived complete and, for advisory checks, the data is fresh.
-    Partial evidence can still prove `finding`: a scan class with a line, or one failing read of a multi-read check with `combine = "any"`.
+    Partial evidence can still prove `finding`: a scan class with a line, one failing read of a multi-read check with `combine = "any"`, or with `first-and-any` the first read and one other read.
     In `crates/checks`, a partial value proves a finding only through `has_line`, `any_line`, `duplicate_field` or `not_empty`, on its lines before the last, since the cut falls in the last line.
+    With `module_line`, an argument on such a line of a partial stack also proves a finding of another comparison, such as `int_above`.
     Every other comparison on a partial value gives `check_failed`.
 *   **Following a run.** `{"op":"status","corr":<id>}` answers with the run's state, each target's progress and counts per state (`partial` is the progress of a target of an interrupted run with some of its lines missing), and `exit`, the exit code that "Exit codes" gives for the lines so far.
     `"results":true` and `"target":<name>` add the results of that target's check lines, in pages.
@@ -1430,7 +1447,8 @@ A read is complete or failed, and partial only when the helper cuts the entry of
 *   **Results in pages.** A page holds the lines of one target from the index `from` on.
     Its entries take at most 4 MiB, and a longer line is a page of its own.
     The answer gives `next`, the index of the line after the page, or null when the target has no further line now.
-    A check has at most 8 reads, and the output of each fact has a limit, so a line is at most 20 MiB.
+    A check has at most 8 entries in `read`, and the stack of a `module_line` is one more read.
+    The output of each fact has a limit, so a line is at most 20 MiB.
     An answer to `status` or `fix_plan` is at most 25 MiB: the 12 reads of a check and its requirements, each of 256 KiB and at most 8 times that size in the JSON form, and 1 MiB.
     The size of a page and the size of a line do not depend on the number of checks or targets, and a run ends at the deadline of each target.
     So a new check raises no size limit and no time limit.
@@ -1687,6 +1705,8 @@ Ubuntu 26.04 LTS adds three machines.
     Both checks are `not_on_range` on the base planted machines, because ufw changes the state of the other firewall plants.
     The variant `os-release-old` plants `boot-os-supported`: it writes `/etc/os-release` with a release past its free support.
     That check is `not_on_range` on the base planted machines, because every other check stops on another release.
+    The variant `pam-modules-off` plants `pam-faillock-present` and `pam-pwquality-present`: it writes the stock `common-auth` and `common-password`, which have neither module.
+    Both checks are `not_on_range` on the base planted machines, because the checks of the settings of a module need the module there.
     The plant of a check with a pattern lists its `distributions`, each an exact release, and the loader refuses it without them.
 *   **`checks-library/expected/<distribution>.toml`.** One `[expected]` table of `"<check id>" = "<state>"`.
     `seawall-range-test --bless-expected` writes it from a range run, for review in the pull request.
@@ -1715,7 +1735,7 @@ Ubuntu 26.04 LTS adds three machines.
 
 ### Keeping the library's size manageable
 
-*   **Most checks are data.** 45 facts, 18 step types and 20 comparisons serve the 342 checks of [check_library_catalogue.md](check_library_catalogue.md).
+*   **Most checks are data.** 45 facts, 18 step types and 22 comparisons serve the 342 checks of [check_library_catalogue.md](check_library_catalogue.md).
     A new check in an existing fact and table is a few lines of TOML.
 *   **Root code changes are reviewed as root code.** A new fact, step type or table entry changes `crates/protocol` or `crates/helper`.
     AGENTS.md rule 3 gets a new condition: a change to either crate always needs the spec review.
@@ -1724,7 +1744,7 @@ Ubuntu 26.04 LTS adds three machines.
 *   **Area files and defaults.** An area's shared distributions, profiles and exposure are written once.
 *   **Shared reads.** The cost on a target grows with distinct facts, not with checks.
 *   **A cap on untested checks.** At most 5% of the catalogue's 342 checks carry `not_on_range`.
-    Today the catalogue marks 15 of them, 4.39%.
+    Today the catalogue marks 17 of them, 4.97%.
     A test of `plant_tests.rs` fails when more than 5% of the checks of the library have `not_on_range` and no variant that plants them.
 
 ## Alternatives Considered

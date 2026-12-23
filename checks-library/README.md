@@ -12,6 +12,7 @@ A check file that a person approves is separate from the files of this folder. I
     *   `ssh-access-limited` finds a server that names no users or groups who can sign in. `ssh-match-overrides` finds a `Match` block that sets a checked keyword again. Both are human-only.
     *   The range plants each of them except `ssh-pubkey-auth`, because the tool signs in with a key.
 *   [accounts.toml](accounts.toml): the 32 checks of "The accounts checks" below.
+*   [pam.toml](pam.toml): the 21 checks of "The login stack checks" below.
 *   [firewall.toml](firewall.toml): the eight checks of "The firewall checks" below.
 *   [files.toml](files.toml): the 25 checks of "The files checks" below.
 *   [packages.toml](packages.toml): `package-below-fixed` finds `libde265-0` below its fixed version, with one fixed version for each distribution. Human-only: the tool gives advice and changes nothing. It has `retest = "always"`, so each re-test runs it on every target. The range plants the release version of `libde265-0`.
@@ -23,7 +24,7 @@ A check file that a person approves is separate from the files of this folder. I
 *   [sudo.toml](sudo.toml): the ten checks of "The sudo checks" below.
 *   [boot.toml](boot.toml): the check of "The release check" below.
 
-Each check runs on Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04, and `boot-os-supported` on every Debian and Ubuntu release. All 141 checks are in the profile `strict`, and 111 are also in `baseline`. The other 30 are in `strict` only. Thirteen of them are checks of accounts, which "The accounts checks" marks. The other 17 are `firewall-open-ports-ruled`, `firewall-ufw-rate-limit`, `package-ldap-client-absent`, `service-autofs-off`, `service-kdump-off`, `service-restart-loop`, `service-web-server-off`, `ssh-ciphers-fips`, `ssh-client-alive-count`, `ssh-gssapi-off`, `ssh-kex-fips`, `ssh-macs-fips`, `ssh-match-overrides`, `ssh-tcp-forwarding-off`, `ssh-x11-localhost`, `su-restricted` and `sudo-all-rules-listed`. On a target of another distribution, a check writes no line.
+Each check runs on Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04, and `boot-os-supported` on every Debian and Ubuntu release. All 162 checks are in the profile `strict`, and 121 are also in `baseline`. The other 41 are in `strict` only. Thirteen of them are checks of accounts, which "The accounts checks" marks. Another 11 are checks of the login stack, which "The login stack checks" marks. The other 17 are `firewall-open-ports-ruled`, `firewall-ufw-rate-limit`, `package-ldap-client-absent`, `service-autofs-off`, `service-kdump-off`, `service-restart-loop`, `service-web-server-off`, `ssh-ciphers-fips`, `ssh-client-alive-count`, `ssh-gssapi-off`, `ssh-kex-fips`, `ssh-macs-fips`, `ssh-match-overrides`, `ssh-tcp-forwarding-off`, `ssh-x11-localhost`, `su-restricted` and `sudo-all-rules-listed`. On a target of another distribution, a check writes no line.
 
 The `[defaults]` table of each area file but `boot.toml` lists the four releases. A check that cannot hold on one of them leaves it out with a `distributions` list of its own. No check does so today. The reason for such a gap goes into this section, and the check and the release go into the list `LEFT_OUT` of [crates/checks/src/tables.rs](../crates/checks/src/tables.rs). A test there fails on a gap that the list does not have.
 
@@ -76,6 +77,46 @@ The `[defaults]` table of each area file but `boot.toml` lists the four releases
 *   In a finding of `accounts-root-path`, `.` is the current folder. An `ENV_SUPATH` with no value in `/etc/login.defs` gives that line. A `PATH` in `/etc/environment` replaces the empty `PATH` for a login through `su`. The line is then about `/etc/login.defs` alone.
 *   A stock cloud image has these findings: `accounts-inactive`, `accounts-pass-max-days`, `accounts-pass-min-days`, `accounts-root-umask`, `accounts-shell-timeout` and `accounts-umask-login-defs`. The Debian 12 image also has `accounts-home-owner-mode`, because the home folder of its default account has mode 0755.
 *   The range plants each check except `accounts-root-gid0` and `accounts-root-locked-or-set`. [range/README.md](../range/README.md), "What is planted where", gives the reasons.
+
+### The login stack checks
+
+| Check | A finding when | Class | Profiles |
+| --- | --- | --- | --- |
+| `pam-faillock-present` | Nothing counts failed logins, or nothing locks an account after them | Human-only | Both |
+| `pam-faillock-deny` | An account locks after more than 5 failed logins, or never | Reversible, the fix is not built yet | Both |
+| `pam-faillock-interval` | Failed logins count together for less than 15 minutes | Reversible, the fix is not built yet | `strict` |
+| `pam-faillock-unlock-time` | A locked account opens again in less than 15 minutes | Reversible, the fix is not built yet | Both |
+| `pam-faillock-root` | Failed logins never lock root | Reversible, the fix is not built yet | `strict` |
+| `pam-faillock-audit` | The log does not name an unknown user whose login fails | Reversible, the fix is not built yet | `strict` |
+| `pam-pwquality-present` | Nothing tests the quality of a new password | Human-only | Both |
+| `pam-pwquality-minlen` | A new password can be shorter than 14 characters | Reversible, the fix is not built yet | Both |
+| `pam-pwquality-classes` | A new password does not need all four character classes | Reversible, the fix is not built yet | `strict` |
+| `pam-pwquality-difok` | A new password can differ from the old one in fewer than 8 characters | Reversible, the fix is not built yet | `strict` |
+| `pam-pwquality-maxrepeat` | A new password can repeat a character more than 3 times in a row | Reversible, the fix is not built yet | `strict` |
+| `pam-pwquality-maxsequence` | A new password can hold a sequence of more than 3 characters, such as `1234` | Reversible, the fix is not built yet | `strict` |
+| `pam-pwquality-dictcheck` | New passwords are not compared with a dictionary | Reversible, the fix is not built yet | Both |
+| `pam-pwquality-enforcing` | The quality test warns about a weak password and accepts it | Reversible, the fix is not built yet | Both |
+| `pam-pwquality-root` | The quality test does not stop root | Reversible, the fix is not built yet | `strict` |
+| `pam-nullok-off` | PAM accepts an empty password | Human-only | Both |
+| `pam-unix-present` | The login stack does not use `pam_unix.so` | Human-only | Both |
+| `pam-unix-strong-hash` | The `pam_unix.so` line has neither `yescrypt` nor `sha512`, has another hash word, or keeps old passwords with `remember` | Human-only | Both |
+| `pam-pwhistory-present` | A user can set one of the last 24 passwords again | Human-only | `strict` |
+| `pam-faildelay` | A failed console login waits less than 4 seconds before the next try | Human-only | `strict` |
+| `pam-lastlog` | A console login does not show the last login | Human-only | `strict` |
+
+*   The step of the reversible checks is `config_set`, which the helper does not perform yet. `seawall fix plan` gives the advice of the check and makes no plan.
+*   A setting has no effect without its module. So the checks of `faillock` settings require `pam-faillock-present`, and those of `pwquality` settings require `pam-pwquality-present`. When the required check is a finding, they are `not_checked` with `requirement_not_met`.
+*   The settings come from `/etc/security/faillock.conf` and from `pwquality.conf` with its drop-in files. An argument on the module's own line in `/etc/pam.d`, such as `pam_faillock.so deny=10`, beats the file, so the checks compare it too. When a module has several lines, one weak line is a finding.
+*   The checks of `dictcheck`, `enforcing`, `maxrepeat` and `maxsequence` read only the files, because the helper does not print these arguments. No check sees the argument `conf=` of `pam_faillock.so`, which names another file.
+*   For an argument with a number, the helper prints only a plain number. The checks do not see a value such as `unlock_time=never` or `fail_interval=60s`. They then use an earlier argument of the same key on that line. Without one, they use the value of the file.
+*   `pam_faillock.so` ignores an `unlock_time` or `fail_interval` above 604800 seconds, which is 7 days, and so do the checks. Another number that the module cannot hold, such as `deny=-1`, gives `check_failed` with `unexpected_value`.
+*   When `deny` is not set, `pam_faillock.so` locks an account after 3 failed logins, so `pam-faillock-deny` is clean.
+*   `pam-faillock-present` needs two lines of `pam_faillock.so`. The line with `authfail` counts a failure. Another line, such as `preauth` or `authsucc`, refuses the login of a locked account. It reads only `common-auth`. When the other line is in the account stack, the check is a finding.
+*   `pam-unix-strong-hash` and `pam-faildelay` read only the line of the module. Without a hash word, `pam_unix.so` takes `ENCRYPT_METHOD` of `/etc/login.defs`. Without `delay=`, `pam_faildelay.so` takes `FAIL_DELAY` of the same file. Both checks are then findings, whatever that file says. The helper does not print the hash word `des`. So a line with `yescrypt des` is clean, but new passwords get a DES hash.
+*   `pam-pwhistory-present` reads the arguments of the `pam_pwhistory.so` line and not `/etc/security/pwhistory.conf`. When the values are only in that file, the check is a finding. Debian 12 and Ubuntu 22.04 have no such file.
+*   `pam-lastlog` reads the line and does not test that the module is installed. Debian 12 and Ubuntu 22.04 have `pam_lastlog.so`. No package of Ubuntu 24.04 has it, so the check can be clean there while a login shows nothing.
+*   On a stock cloud image of each release, `pam-unix-present` and `pam-unix-strong-hash` are clean. The other human-only checks are findings, and the reversible checks are `not_checked`.
+*   The range plants `pam-faillock-present` and `pam-pwquality-present` with the variant `pam-modules-off`. Each planted machine has the others, except `pam-unix-present`, which the range does not plant.
 
 ### The firewall checks
 

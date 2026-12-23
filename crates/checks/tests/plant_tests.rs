@@ -8,7 +8,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use checks::plants::{Action, Plant, Plants, Role};
-use checks::{Check, Context, Library, ReadKey, ReadOutcome, RequirementState, State};
+use checks::{Check, Context, Fact, Library, ReadKey, ReadOutcome, RequirementState, State};
+use protocol::parse::config::{self, Texts};
+use protocol::parse::pam::{self, Lookup};
+use protocol::tables::config_file;
 
 /// The day of each evaluation. On a later day, a clean value of a release can be a finding.
 const TODAY: &str = "2026-12-22";
@@ -268,6 +271,7 @@ fn at_most_one_check_in_twenty_is_not_on_the_range() {
         BTreeSet::from([
             "accounts-root-gid0",
             "accounts-root-locked-or-set",
+            "pam-unix-present",
             "service-ssh-active",
             "ssh-pubkey-auth",
             "sudo-installed"
@@ -334,6 +338,24 @@ fn machine_selection() {
         "default-account-unlocked",
         "management-port-public",
         "package-below-fixed",
+        "pam-pwquality-minlen",
+        "pam-pwquality-classes",
+        "pam-pwquality-dictcheck",
+        "pam-pwquality-difok",
+        "pam-pwquality-enforcing",
+        "pam-pwquality-maxrepeat",
+        "pam-pwquality-maxsequence",
+        "pam-pwquality-root",
+        "pam-lastlog",
+        "pam-faildelay",
+        "pam-faillock-audit",
+        "pam-faillock-deny",
+        "pam-faillock-interval",
+        "pam-faillock-root",
+        "pam-faillock-unlock-time",
+        "pam-nullok-off",
+        "pam-pwhistory-present",
+        "pam-unix-strong-hash",
         "firewall-default-drop",
         "firewall-loopback-only-local",
         "firewall-open-ports-ruled",
@@ -449,16 +471,21 @@ fn machine_selection() {
         .iter()
         .position(|id| *id == "accounts-password-shadowed")
         .unwrap();
-    for (variant, check) in [
-        ("ufw-allow-ssh", "firewall-ufw-rate-limit"),
-        ("two-managers", "firewall-one-manager"),
-        ("os-release-old", "boot-os-supported"),
+    for (variant, planted) in [
+        ("ufw-allow-ssh", &["firewall-ufw-rate-limit"][..]),
+        ("two-managers", &["firewall-one-manager"]),
+        ("os-release-old", &["boot-os-supported"]),
+        (
+            "pam-modules-off",
+            &["pam-faillock-present", "pam-pwquality-present"],
+        ),
     ] {
         for distribution in RELEASES {
             let checks = checks_of(Role::Planted, distribution, Some(variant));
+            let end = at + planted.len();
             assert_eq!(checks[..at], base[..at], "{variant} {distribution}");
-            assert_eq!(checks[at], check, "{variant} {distribution}");
-            assert_eq!(checks[at + 1..], base[at..], "{variant} {distribution}");
+            assert_eq!(checks[at..end], *planted, "{variant} {distribution}");
+            assert_eq!(checks[end..], base[at..], "{variant} {distribution}");
         }
     }
     // The variant's plant replaces the base plant of its check.
@@ -504,7 +531,7 @@ fn no_package_or_service_action_follows_an_odd_account_entry() {
     let library = built_in();
     let plants = range_plants(&library);
     let variants: BTreeSet<&str> = plants.plants().iter().filter_map(Plant::variant).collect();
-    assert_eq!(variants.len(), 4);
+    assert_eq!(variants.len(), 5);
     let machines = [(Role::Clean, None), (Role::Planted, None)]
         .into_iter()
         .chain(variants.iter().map(|v| (Role::Planted, Some(*v))));
@@ -549,6 +576,158 @@ fn no_package_or_service_action_follows_an_odd_account_entry() {
         .unwrap();
     let ids: Vec<&str> = selected.iter().map(|(p, _)| p.check()).collect();
     assert_eq!(ids, ["accounts-pass-warn-age", "ssh-password-login"]);
+}
+
+/// The files that a machine has after its plant script, by path: the last content of each.
+fn written(actions: &[&Action]) -> BTreeMap<String, String> {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::WriteFile { path, content, .. } => Some((path.clone(), content.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A PAM fixture as the package ships it: the fixtures of crates/protocol add an argument with a fake
+/// secret to some rules.
+fn without_fake_secrets(text: &str) -> String {
+    let rules = text.lines().map(|line| {
+        let (rule, _) = line
+            .split_once(" passwd=seawall-fixture-secret-")
+            .unwrap_or((line, ""));
+        format!("{rule}\n")
+    });
+    rules.collect()
+}
+
+/// The value that the helper reads on a machine with these files. A PAM file that no plant writes
+/// is the stock one of the distribution, from the fixtures of crates/protocol. The stock
+/// `faillock.conf` and `pwquality.conf` set nothing.
+fn value_on(files: &BTreeMap<String, String>, distribution: &str, key: &ReadKey) -> String {
+    let words: Vec<&str> = key.words.iter().map(String::as_str).collect();
+    match (key.fact, words.as_slice()) {
+        (Fact::PamStack, [service]) => pam::stack(service, |name, _: Lookup| {
+            let stock = repo()
+                .join("crates/protocol/tests/fixtures/pam")
+                .join(format!("{}.{name}", distribution.replace(' ', "-")));
+            Ok(files
+                .get(&format!("/etc/pam.d/{name}"))
+                .cloned()
+                .or_else(|| Some(without_fake_secrets(&fs::read_to_string(stock).ok()?))))
+        }),
+        (Fact::ConfigValue, [id, key]) => {
+            let file = config_file(id).unwrap();
+            let folders = file.drop_ins.iter().map(|f| format!("{f}/"));
+            let folders: Vec<String> = folders.collect();
+            let texts = Texts {
+                main: file.main.iter().find_map(|path| files.get(*path)).cloned(),
+                drop_ins: files
+                    .iter()
+                    .filter(|(path, _)| folders.iter().any(|f| path.starts_with(f)))
+                    .map(|(_, text)| text.clone())
+                    .collect(),
+            };
+            config::value(file, key, &texts, &mut |_| Ok(Vec::new()))
+        }
+        other => panic!("not a read of the login stack: {other:?}"),
+    }
+    .unwrap_or_else(|e| panic!("{key:?} on {distribution}: {e:?}"))
+}
+
+fn is_login_stack_read(key: &ReadKey) -> bool {
+    matches!(key.fact, Fact::PamStack | Fact::ConfigValue)
+}
+
+/// The values of the plants of the login stack are what the parsers of the helper give for the
+/// files that the plants write, so a content and its value cannot differ.
+#[test]
+fn values_of_the_login_stack_match_the_files() {
+    let library = built_in();
+    let plants = range_plants(&library);
+    let variant = Some("pam-modules-off");
+    let mut compared = BTreeSet::new();
+    for distribution in RELEASES {
+        let files = |role, variant| written(&plants.actions(role, distribution, variant).unwrap());
+        let planted = files(Role::Planted, None);
+        let clean = files(Role::Clean, None);
+        let modules_off = files(Role::Planted, variant);
+        for plant in plants.plants() {
+            // `config_value` also reads files that are not of the login stack.
+            if !plant.check().starts_with("pam-")
+                || !plant.distributions().iter().any(|d| d == distribution)
+            {
+                continue;
+            }
+            for value in plant.values() {
+                if !is_login_stack_read(&value.key) {
+                    continue;
+                }
+                let at = format!("{} {:?} on {distribution}", plant.check(), plant.variant());
+                let read = |files| Some(value_on(files, distribution, &value.key));
+                if plant.variant().is_some() {
+                    assert_eq!(plant.variant(), variant, "{at}");
+                    assert_eq!(value.planted, read(&modules_off), "{at}");
+                } else {
+                    assert_eq!(value.clean, read(&clean), "{at}");
+                    if plant.not_on_range().is_none() {
+                        assert_eq!(value.planted, read(&planted), "{at}");
+                    } else if plant.check() != "pam-unix-present" {
+                        // The planted value of a check that only the variant plants.
+                        assert_eq!(value.planted, read(&modules_off), "{at}");
+                    }
+                }
+                compared.insert(plant.check().to_string());
+            }
+        }
+    }
+    let area = every_check(&library).into_iter();
+    let area = area.filter(|c| c.area() == "pam");
+    assert_eq!(compared, area.map(|c| c.id().to_string()).collect());
+}
+
+/// `pam-auth-update`, which the packages of PAM modules run, leaves the `common-*` files alone when
+/// one has local changes. So each install of a package comes before the first write of these files.
+/// Every write of one PAM file or of `faillock.conf` on a machine has the same content, except that a
+/// variant replaces the files of the base plants.
+#[test]
+fn pam_files_are_written_after_the_installs_with_one_content() {
+    let library = built_in();
+    let plants = range_plants(&library);
+    let machines = [Role::Planted, Role::Clean]
+        .into_iter()
+        .flat_map(|role| RELEASES.map(|d| (role, d)));
+    for (role, distribution) in machines {
+        let mut contents: BTreeMap<&str, &str> = BTreeMap::new();
+        let mut installs = 0;
+        for action in plants.actions(role, distribution, None).unwrap() {
+            let at = format!("{} {distribution}: {action:?}", role.name());
+            match action {
+                Action::InstallPackage { name, .. } if name.starts_with("libpam-") => {
+                    installs += 1;
+                    let common = |path: &&str| path.starts_with("/etc/pam.d/common-");
+                    assert!(!contents.keys().any(common), "{at}");
+                }
+                Action::WriteFile { path, content, .. }
+                    if path.starts_with("/etc/pam.d/") || path.starts_with("/etc/security/") =>
+                {
+                    let first = contents.entry(path).or_insert(content);
+                    assert_eq!(first, content, "{at}");
+                }
+                _ => {}
+            }
+        }
+        let lastlog = role == Role::Clean && distribution == "debian 13";
+        assert_eq!(installs, 1 + usize::from(lastlog));
+        for name in ["common-auth", "common-password", "login"] {
+            let path = format!("/etc/pam.d/{name}");
+            assert!(contents.contains_key(path.as_str()), "{path}");
+        }
+        // The sudo of Ubuntu 22.04 counts a refusal as a failed login, so its stack has no pam_faillock.so.
+        let sudo = contents.get("/etc/pam.d/sudo");
+        assert_eq!(sudo.is_some(), distribution == "ubuntu 22.04");
+        assert!(sudo.is_none_or(|s| !s.contains("faillock") && !s.contains("common-auth")));
+    }
 }
 
 /// A plants file of one plant of ssh-password-login, with the keys given.

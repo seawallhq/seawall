@@ -253,10 +253,37 @@ fn files_owner(id: &str, distribution: &str) -> &'static str {
     }
 }
 
+/// The checks of `pam`: the id, the exposure, whether `baseline` has the check, and the setting of its
+/// `config_set` step (`None` for a check that gives advice only).
+#[rustfmt::skip]
+const PAM_CHECKS: [(&str, &str, bool, Option<&str>); 21] = [
+    ("pam-faildelay", "hardening", false, None),
+    ("pam-faillock-audit", "detection", false, Some("faillock audit")),
+    ("pam-faillock-deny", "initial-access", true, Some("faillock deny-5")),
+    ("pam-faillock-interval", "hardening", false, Some("faillock fail_interval-900")),
+    ("pam-faillock-present", "initial-access", true, None),
+    ("pam-faillock-root", "hardening", false, Some("faillock even_deny_root")),
+    ("pam-faillock-unlock-time", "hardening", true, Some("faillock unlock_time-900")),
+    ("pam-lastlog", "detection", false, None),
+    ("pam-nullok-off", "initial-access", true, None),
+    ("pam-pwhistory-present", "hardening", false, None),
+    ("pam-pwquality-classes", "hardening", false, Some("pwquality minclass-4")),
+    ("pam-pwquality-dictcheck", "hardening", true, Some("pwquality dictcheck-1")),
+    ("pam-pwquality-difok", "hardening", false, Some("pwquality difok-8")),
+    ("pam-pwquality-enforcing", "hardening", true, Some("pwquality enforcing-1")),
+    ("pam-pwquality-maxrepeat", "hardening", false, Some("pwquality maxrepeat-3")),
+    ("pam-pwquality-maxsequence", "hardening", false, Some("pwquality maxsequence-3")),
+    ("pam-pwquality-minlen", "hardening", true, Some("pwquality minlen-14")),
+    ("pam-pwquality-present", "privilege-escalation", true, None),
+    ("pam-pwquality-root", "hardening", false, Some("pwquality enforce_for_root")),
+    ("pam-unix-present", "initial-access", true, None),
+    ("pam-unix-strong-hash", "privilege-escalation", true, None),
+];
+
 #[test]
 fn the_checks_of_each_profile() {
     let library = built_in();
-    // The checks that are not in `SSHD_CHECKS`, `SERVICE_CHECKS` or `ACCOUNT_CHECKS`.
+    // The checks that are not in `SSHD_CHECKS`, `SERVICE_CHECKS`, `ACCOUNT_CHECKS` or `PAM_CHECKS`.
     const BOTH: &[&str] = &["baseline", "strict"];
     const STRICT: &[&str] = &["strict"];
     let (reversible, human_only) = (Class::Reversible, Class::HumanOnly);
@@ -463,18 +490,20 @@ fn the_checks_of_each_profile() {
     expected.extend(SSHD_CHECKS.iter().map(|row| row.0));
     expected.extend(SERVICE_CHECKS.iter().map(|row| row.0));
     expected.extend(ACCOUNT_CHECKS.iter().map(|row| row.0));
+    expected.extend(PAM_CHECKS.iter().map(|row| row.0));
     expected.sort_unstable();
     assert_eq!(ids("strict"), expected);
-    assert_eq!(expected.len(), 141);
+    assert_eq!(expected.len(), 162);
     let strict_only = |id: &str| {
         rows.iter().any(|r| r.0 == id && r.3 == STRICT)
             || SSHD_CHECKS.iter().any(|row| row.0 == id && !row.2)
             || SERVICE_CHECKS.iter().any(|row| row.0 == id && !row.2)
             || ACCOUNT_CHECKS.iter().any(|row| row.0 == id && !row.2)
+            || PAM_CHECKS.iter().any(|row| row.0 == id && !row.2)
     };
     expected.retain(|id| !strict_only(id));
     assert_eq!(ids("baseline"), expected);
-    assert_eq!(expected.len(), 111);
+    assert_eq!(expected.len(), 121);
     for (id, area, class, profiles, exposure, retest) in rows {
         let check = get(&library, id);
         assert_eq!(check.area(), area, "{id}");
@@ -2065,6 +2094,471 @@ fn package_matches_each_image() {
     );
 }
 
+/// The state of a check of `pam` on a target where its required check is clean. A setting that
+/// `values` does not name is `unset`, and a stack has no rule.
+fn pam_state(library: &Library, id: &str, values: &[(&str, &str)]) -> (State, Option<String>) {
+    let check = get(library, id);
+    let reads: Vec<(ReadKey, ReadOutcome)> = check
+        .needed_reads()
+        .into_iter()
+        .map(|k| {
+            let words = k.words.join(" ");
+            let value = values.iter().find(|(w, _)| *w == words);
+            let default = match k.fact {
+                Fact::PamStack => "none",
+                _ => "unset",
+            };
+            (k, complete(value.map_or(default, |v| v.1)))
+        })
+        .collect();
+    let named = |w: &str| check.needed_reads().iter().any(|k| k.words.join(" ") == w);
+    assert!(values.iter().all(|(w, _)| named(w)), "{id}: {values:?}");
+    let clean = check.requires().iter();
+    let clean: Vec<(&str, RequirementState)> = clean
+        .map(|r| (r.as_str(), RequirementState::Clean))
+        .collect();
+    let e = evaluate(&check, Some("debian 13"), &reads, &clean);
+    (e.state, e.reason)
+}
+
+#[test]
+fn the_pam_checks_match_their_table() {
+    let library = built_in();
+    for (id, exposure, baseline, setting) in PAM_CHECKS {
+        let check = get(&library, id);
+        assert_eq!(check.area(), "pam", "{id}");
+        assert_eq!(check.exposure(), exposure, "{id}");
+        assert_eq!(check.profiles().len(), 1 + usize::from(baseline), "{id}");
+        assert_eq!(check.retest(), "findings", "{id}");
+        assert_eq!(check.setting(), setting, "{id}");
+        // Only a person makes the change: the helper does not perform config_set yet.
+        let (class, refusal) = match setting {
+            Some(_) => (Class::Reversible, NoPlan::NotYetAvailable),
+            None => (Class::HumanOnly, NoPlan::HumanOnly),
+        };
+        assert_eq!(check.class(), class, "{id}");
+        assert_eq!(check.no_plan(), Some(refusal), "{id}");
+        // A setting has no effect without its module.
+        let required = match setting.and_then(|s| s.split_once(' ')) {
+            Some(("faillock", _)) => &["pam-faillock-present"][..],
+            Some(("pwquality", _)) => &["pam-pwquality-present"],
+            _ => &[],
+        };
+        assert_eq!(check.requires(), required, "{id}");
+        for name in required {
+            let finding = RequirementState::NotClean {
+                state: State::Finding,
+                reason: None,
+            };
+            let reads: Vec<_> = check
+                .needed_reads()
+                .into_iter()
+                .map(|k| (k, complete("0")))
+                .collect();
+            let e = evaluate(&check, Some("debian 13"), &reads, &[(name, finding)]);
+            assert_eq!(e.state, State::NotChecked, "{id}");
+            assert_eq!(e.reason.as_deref(), Some("requirement_not_met"), "{id}");
+            assert_eq!(e.requirement.as_deref(), Some(*name), "{id}");
+        }
+    }
+}
+
+/// The settings of the modules at the bounds of their checks.
+#[test]
+fn the_edge_values_of_the_pam_settings() {
+    let library = built_in();
+    for (id, read, clean, finding) in [
+        (
+            "pam-faillock-audit",
+            "faillock audit",
+            &["present"][..],
+            &["unset"][..],
+        ),
+        (
+            "pam-faillock-deny",
+            "faillock deny",
+            // Without a number, the module locks after 3 failed logins.
+            &["1", "5", "unset"],
+            &["0", "6"],
+        ),
+        (
+            "pam-faillock-interval",
+            "faillock fail_interval",
+            &["900", "unset"],
+            &["0", "899"],
+        ),
+        (
+            "pam-faillock-root",
+            "faillock even_deny_root",
+            &["present"],
+            &["unset"],
+        ),
+        // 0 never unlocks the account.
+        (
+            "pam-faillock-unlock-time",
+            "faillock unlock_time",
+            &["0", "900"],
+            &["1", "899", "unset"],
+        ),
+        (
+            "pam-pwquality-dictcheck",
+            "pwquality dictcheck",
+            &["1", "unset"],
+            &["0"],
+        ),
+        (
+            "pam-pwquality-difok",
+            "pwquality difok",
+            &["8"],
+            &["7", "unset"],
+        ),
+        (
+            "pam-pwquality-enforcing",
+            "pwquality enforcing",
+            &["1", "unset"],
+            &["0"],
+        ),
+        (
+            "pam-pwquality-maxrepeat",
+            "pwquality maxrepeat",
+            &["1", "3"],
+            &["0", "4", "unset"],
+        ),
+        (
+            "pam-pwquality-maxsequence",
+            "pwquality maxsequence",
+            &["1", "3"],
+            &["0", "4", "unset"],
+        ),
+        (
+            "pam-pwquality-minlen",
+            "pwquality minlen",
+            &["14"],
+            &["13", "unset"],
+        ),
+        (
+            "pam-pwquality-root",
+            "pwquality enforce_for_root",
+            &["present"],
+            &["unset"],
+        ),
+    ] {
+        for (values, state) in [(clean, State::Clean), (finding, State::Finding)] {
+            for value in values {
+                let got = pam_state(&library, id, &[(read, value)]);
+                assert_eq!(got, (state, None), "{id} {value}");
+            }
+        }
+    }
+    // Four classes, or one credit of -1 for each class.
+    let classes = |minclass: &str, credits: [&str; 4]| {
+        let values = [
+            ("pwquality minclass", minclass),
+            ("pwquality dcredit", credits[0]),
+            ("pwquality ucredit", credits[1]),
+            ("pwquality lcredit", credits[2]),
+            ("pwquality ocredit", credits[3]),
+        ];
+        pam_state(&library, "pam-pwquality-classes", &values).0
+    };
+    assert_eq!(classes("4", ["unset"; 4]), State::Clean);
+    for minclass in ["3", "unset"] {
+        assert_eq!(classes(minclass, ["-1"; 4]), State::Clean);
+        assert_eq!(classes(minclass, ["-2", "-1", "-1", "-1"]), State::Clean);
+        for other in ["0", "1", "unset"] {
+            assert_eq!(classes(minclass, ["-1", "-1", "-1", other]), State::Finding);
+        }
+    }
+}
+
+/// The rules of the login stack: the stock stacks of the four releases, a stack that is not there,
+/// and single rules at the bounds of the checks.
+#[test]
+fn the_pam_checks_on_stacks() {
+    let library = built_in();
+    let state = |id: &str, service: &str, stack: &str| pam_state(&library, id, &[(service, stack)]);
+    let (auth, password) = ("common-auth", "common-password");
+    let (clean, finding) = ((State::Clean, None), (State::Finding, None));
+    let checks = [
+        ("pam-faildelay", "login", true),
+        ("pam-faillock-present", auth, true),
+        ("pam-lastlog", "login", true),
+        ("pam-nullok-off", auth, false),
+        ("pam-pwhistory-present", password, true),
+        ("pam-pwquality-present", password, true),
+        ("pam-unix-present", auth, true),
+        ("pam-unix-strong-hash", password, false),
+    ];
+    for (id, service, needs_module) in checks {
+        for value in ["absent", "none"] {
+            let want = if needs_module { &finding } else { &clean };
+            assert_eq!(state(id, service, value), *want, "{id} {value}");
+        }
+        for machine in ["debian-13", "ubuntu-24.04", "debian-12", "ubuntu-22.04"] {
+            let stock_is_clean = matches!(id, "pam-unix-present" | "pam-unix-strong-hash");
+            let want = if stock_is_clean { &clean } else { &finding };
+            let stack = pam_stack(machine, service);
+            assert_eq!(state(id, service, &stack), *want, "{id} {machine}");
+        }
+    }
+    let over = format!("auth optional pam_faildelay.so delay={}", "9".repeat(40));
+    let unexpected = (State::CheckFailed, Some("unexpected_value".to_string()));
+    for (id, service, rule, want) in [
+        (
+            "pam-faildelay",
+            "login",
+            "auth optional pam_faildelay.so delay=3999999",
+            &finding,
+        ),
+        (
+            "pam-faildelay",
+            "login",
+            "auth optional pam_faildelay.so delay=4000000",
+            &clean,
+        ),
+        (
+            "pam-faildelay",
+            "login",
+            "auth optional pam_faildelay.so -",
+            &finding,
+        ),
+        ("pam-faildelay", "login", over.as_str(), &unexpected),
+        // Only authfail counts a failure, and only another line refuses a login after it.
+        (
+            "pam-faillock-present",
+            auth,
+            "auth requisite pam_faillock.so preauth",
+            &finding,
+        ),
+        (
+            "pam-faillock-present",
+            auth,
+            "auth [default=die] pam_faillock.so authfail",
+            &finding,
+        ),
+        (
+            "pam-faillock-present",
+            auth,
+            "auth requisite pam_faillock.so preauth\nauth [default=die] pam_faillock.so authfail",
+            &clean,
+        ),
+        (
+            "pam-faillock-present",
+            auth,
+            "auth [default=die] pam_faillock.so authfail\nauth required pam_faillock.so authsucc",
+            &clean,
+        ),
+        (
+            "pam-lastlog",
+            "login",
+            "session optional pam_lastlog.so -",
+            &finding,
+        ),
+        (
+            "pam-lastlog",
+            "login",
+            "session optional pam_lastlog.so showfailed",
+            &clean,
+        ),
+        (
+            "pam-lastlog",
+            "login",
+            "session optional pam_lastlog2.so -",
+            &clean,
+        ),
+        (
+            "pam-nullok-off",
+            auth,
+            "auth required pam_unix.so -",
+            &clean,
+        ),
+        (
+            "pam-pwquality-present",
+            password,
+            "password requisite pam_pwquality.so retry=3",
+            &clean,
+        ),
+        (
+            "pam-unix-present",
+            auth,
+            "auth required pam_deny.so -",
+            &finding,
+        ),
+        (
+            "pam-unix-strong-hash",
+            password,
+            "password required pam_unix.so sha512",
+            &clean,
+        ),
+        (
+            "pam-unix-strong-hash",
+            password,
+            "password required pam_unix.so obscure,yescrypt",
+            &clean,
+        ),
+        (
+            "pam-unix-strong-hash",
+            password,
+            "password required pam_unix.so md5",
+            &finding,
+        ),
+        (
+            "pam-unix-strong-hash",
+            password,
+            "password required pam_unix.so -",
+            &finding,
+        ),
+        (
+            "pam-unix-strong-hash",
+            password,
+            "password required pam_unix.so yescrypt,remember=5",
+            &finding,
+        ),
+    ] {
+        assert_eq!(state(id, service, rule), *want, "{id} {rule}");
+        // A module given by path is the same module.
+        let by_path = rule.replace(" pam_", " /usr/lib/x86_64-linux-gnu/security/pam_");
+        assert_eq!(state(id, service, &by_path), *want, "{id} {by_path}");
+    }
+    // The module keeps the last hash word, so a weak one beside a strong one is a finding.
+    for weak in ["bigcrypt", "blowfish", "gost_yescrypt", "md5", "sha256"] {
+        for words in [format!("yescrypt,{weak}"), format!("{weak},sha512")] {
+            let rule = format!("password required pam_unix.so obscure,{words}");
+            assert_eq!(
+                state("pam-unix-strong-hash", password, &rule),
+                finding,
+                "{rule}"
+            );
+        }
+    }
+    let history = |arguments: &str| {
+        let rule = format!("password requisite pam_pwhistory.so {arguments}");
+        state("pam-pwhistory-present", password, &rule)
+    };
+    assert_eq!(history("remember=24,enforce_for_root,use_authtok"), clean);
+    for arguments in [
+        "remember=23,enforce_for_root,use_authtok",
+        "enforce_for_root,use_authtok",
+        "remember=24,use_authtok",
+        "remember=24,enforce_for_root",
+        "-",
+    ] {
+        assert_eq!(history(arguments), finding, "{arguments}");
+    }
+    // A complete line of a cut stack proves only a finding of any_line.
+    let cut = |id: &str, service: &str, lines: &str| {
+        let reads = [(key(Fact::PamStack, &[service]), partial(lines))];
+        evaluate(&get(&library, id), Some("debian 13"), &reads, &[]).state
+    };
+    let weak = "password required pam_unix.so md5\npassword re";
+    assert_eq!(cut("pam-unix-strong-hash", password, weak), State::Finding);
+    let weak = "password required pam_unix.so md5";
+    assert_eq!(
+        cut("pam-unix-strong-hash", password, weak),
+        State::CheckFailed
+    );
+    let kept = "password required pam_unix.so yescrypt,remember=5\npassword re";
+    assert_eq!(cut("pam-unix-strong-hash", password, kept), State::Finding);
+    let slow = "auth optional pam_faildelay.so delay=1\nauth re";
+    assert_eq!(cut("pam-faildelay", "login", slow), State::CheckFailed);
+}
+
+/// An argument on the line of a module beats the file of the module, in both directions.
+#[test]
+fn the_arguments_of_a_module_beat_its_file() {
+    let library = built_in();
+    let auth = |arguments: &str| {
+        format!(
+            "auth requisite pam_faillock.so preauth{arguments}\n\
+             auth [default=die] pam_faillock.so authfail{arguments}"
+        )
+    };
+    let password =
+        |arguments: &str| format!("password requisite pam_pwquality.so retry=3{arguments}");
+    // The id, the setting, and a weak and a strong value of it.
+    for (id, setting, weak, strong) in [
+        ("pam-faillock-deny", "faillock deny", "100", "5"),
+        ("pam-faillock-deny", "faillock deny", "0", "3"),
+        (
+            "pam-faillock-interval",
+            "faillock fail_interval",
+            "60",
+            "900",
+        ),
+        (
+            "pam-faillock-unlock-time",
+            "faillock unlock_time",
+            "60",
+            "0",
+        ),
+        ("pam-pwquality-minlen", "pwquality minlen", "8", "14"),
+        ("pam-pwquality-difok", "pwquality difok", "1", "8"),
+        ("pam-pwquality-classes", "pwquality minclass", "1", "4"),
+    ] {
+        let (file, name) = setting.split_once(' ').unwrap();
+        let (service, stack): (&str, &dyn Fn(&str) -> String) = match file {
+            "faillock" => ("common-auth", &auth),
+            _ => ("common-password", &password),
+        };
+        let state = |file: &str, arguments: &str| {
+            let stack = stack(arguments);
+            pam_state(&library, id, &[(setting, file), (service, &stack)]).0
+        };
+        let set = |value: &str| format!(",{name}={value}");
+        assert_eq!(state(strong, ""), State::Clean, "{id}");
+        assert_eq!(state(weak, ""), State::Finding, "{id}");
+        assert_eq!(state(strong, &set(weak)), State::Finding, "{id}");
+        assert_eq!(state(weak, &set(strong)), State::Clean, "{id}");
+        assert_eq!(state("unset", &set(strong)), State::Clean, "{id}");
+        // The last of a repeated argument counts, and a value that is not printed leaves the file.
+        let twice = format!("{}{}", set(strong), set(weak));
+        assert_eq!(state(strong, &twice), State::Finding, "{id}");
+        assert_eq!(state(weak, ",<blanked>"), State::Finding, "{id}");
+    }
+    for (id, setting, service, stack) in [
+        (
+            "pam-faillock-audit",
+            "faillock audit",
+            "common-auth",
+            auth(",audit"),
+        ),
+        (
+            "pam-faillock-root",
+            "faillock even_deny_root",
+            "common-auth",
+            auth(",even_deny_root"),
+        ),
+        (
+            "pam-pwquality-root",
+            "pwquality enforce_for_root",
+            "common-password",
+            password(",enforce_for_root"),
+        ),
+    ] {
+        let state =
+            |stack: &str| pam_state(&library, id, &[(setting, "unset"), (service, stack)]).0;
+        assert_eq!(state(&stack), State::Clean, "{id}");
+        // One line without the word leaves the file for that line.
+        let module = stack.split(' ').nth(2).unwrap();
+        let other = format!("{stack}\nauth required {module} -");
+        assert_eq!(state(&other), State::Finding, "{id}");
+    }
+    // A credit on the line takes away the class that the file asks for.
+    let credits = |stack: &str| {
+        let values = [
+            ("pwquality dcredit", "-1"),
+            ("pwquality ucredit", "-1"),
+            ("pwquality lcredit", "-1"),
+            ("pwquality ocredit", "-1"),
+            ("common-password", stack),
+        ];
+        pam_state(&library, "pam-pwquality-classes", &values).0
+    };
+    assert_eq!(credits(&password("")), State::Clean);
+    assert_eq!(credits(&password(",dcredit=0")), State::Finding);
+    assert_eq!(credits(&password(",dcredit=0,minclass=4")), State::Clean);
+}
+
 #[test]
 fn planted_and_clean_values() {
     let library = built_in();
@@ -2809,6 +3303,12 @@ fn value_comparisons() {
         &[],
     );
     compares(
+        "{ base_name = \"pam_unix.so\" }",
+        &["pam_unix.so.bak", "/pam_unix.so/", "xpam_unix.so", "-"],
+        &["pam_unix.so", "/lib/security/pam_unix.so", "/pam_unix.so"],
+        &[],
+    );
+    compares(
         "{ not_empty = true }",
         &["none", "", "\n"],
         &["p1", "p1\np2", "\np1"],
@@ -3119,6 +3619,19 @@ fn comparison_refusals() {
         "{ no_line = { 1 = { no_line = { 1 = { equals = \"a\" } } } } }",
         "{ any_line = { 1 = { duplicate_field = 1 } } }",
         "{ no_line = { 1 = \"a\" } }",
+        // The list form of a field.
+        "{ any_line = { 1 = [] } }",
+        "{ no_line = { 1 = [] } }",
+        "{ any_line = { 1 = [\"a\"] } }",
+        "{ any_line = { 1 = [{ equals = \"a\" }, { any_line = { 1 = { equals = \"a\" } } }] } }",
+        "{ any_line = { 1 = [[{ equals = \"a\" }]] } }",
+        "[{ equals = \"a\" }]",
+        "{ word_int_above = 5 }",
+        "{ word_int_above = {} }",
+        "{ word_int_above = { delay = \"5\" } }",
+        "{ word_int_above = { delay = -2 } }",
+        "{ word_int_above = { delay = 5, remember = 5 } }",
+        "{ base_name = [\"pam_unix.so\"] }",
     ] {
         comparison_refused(text);
     }
@@ -3160,7 +3673,7 @@ fn comparisons_fit_the_value_forms() {
     // The facts that each comparison fits, of today's 27. A single word such as `enabled` is
     // also a plan id, a value of an SSH option, a keyword and a value of a configuration file,
     // values that `pending`, `sshd_option`, `sshd_match_keywords` and `config_value` can print.
-    let cases: [(&str, &[Fact]); 150] = [
+    let cases: [(&str, &[Fact]); 168] = [
         (
             "{ equals = \"enabled\" }",
             &[
@@ -3530,6 +4043,66 @@ fn comparisons_fit_the_value_forms() {
             "{ any_line = { 4 = { word_missing = \"yescrypt\" } } }",
             &[Fact::PamStack],
         ),
+        (
+            "{ any_line = { 4 = [{ word_missing = \"yescrypt\" }, { word_missing = \"sha512\" }] } }",
+            &[Fact::PamStack],
+        ),
+        (
+            "{ any_line = { 4 = [{ word_missing = \"yescrypt\" }, { equals = \"a b\" }] } }",
+            &[],
+        ),
+        (
+            "{ no_line = { 4 = { word_int_above = { remember = -1 } } } }",
+            &[Fact::PamStack],
+        ),
+        // A misspelled name, a flag, a group and another field.
+        (
+            "{ no_line = { 4 = { word_int_above = { dealy = 1 } } } }",
+            &[],
+        ),
+        (
+            "{ no_line = { 4 = { word_int_above = { nullok = 1 } } } }",
+            &[],
+        ),
+        (
+            "{ no_line = { 4 = { word_int_above = { group = 1 } } } }",
+            &[],
+        ),
+        (
+            "{ no_line = { 3 = { word_int_above = { delay = 1 } } } }",
+            &[],
+        ),
+        ("{ word_int_above = { delay = 1 } }", &[]),
+        (
+            "{ any_line = { 3 = { base_name = \"pam_unix.so\" } } }",
+            &[Fact::PamStack],
+        ),
+        // The control of a rule, a path, two words and no word.
+        ("{ any_line = { 2 = { base_name = \"required\" } } }", &[]),
+        (
+            "{ any_line = { 3 = { base_name = \"a/pam_unix.so\" } } }",
+            &[],
+        ),
+        (
+            "{ any_line = { 3 = { base_name = \"pam_unix.so -\" } } }",
+            &[],
+        ),
+        ("{ any_line = { 3 = { base_name = \"\" } } }", &[]),
+        ("{ base_name = \"pam_unix.so\" }", &[]),
+        (
+            "{ any_line = { 4 = { list_has_any = [\"md5\", \"sha256\"] } } }",
+            &[Fact::PamStack],
+        ),
+        // A misspelled flag, a number argument and another field.
+        (
+            "{ any_line = { 4 = { list_has_any = [\"md5\", \"sha265\"] } } }",
+            &[],
+        ),
+        (
+            "{ any_line = { 4 = { list_has_any = [\"remember\"] } } }",
+            &[],
+        ),
+        ("{ any_line = { 3 = { list_has_any = [\"md5\"] } } }", &[]),
         ("{ any_line = { 4 = { word_present = \"a,b\" } } }", &[]),
         ("{ any_line = { 4 = { word_present = \"\" } } }", &[]),
         ("{ any_line = { 3 = { word_present = \"a\" } } }", &[]),
@@ -4626,7 +5199,7 @@ fn line_comparisons_on_pam_stacks() {
         "{ any_line = { 3 = { equals = \"pam_unix.so\" }, 4 = { word_missing = \"yescrypt\" } } }";
     let no_unix = "{ no_line = { 3 = { equals = \"pam_unix.so\" } } }";
     let no_quality = "{ no_line = { 3 = { equals = \"pam_pwquality.so\" } } }";
-    for machine in ["debian-13", "ubuntu-24.04"] {
+    for machine in ["debian-13", "ubuntu-24.04", "debian-12", "ubuntu-22.04"] {
         let auth = pam_stack(machine, "common-auth");
         assert!(finds(nullok, &auth), "{auth}");
         assert!(!finds(no_unix, &auth), "{auth}");
@@ -4649,6 +5222,79 @@ fn line_comparisons_on_pam_stacks() {
         let stack = protocol::parse::pam::stack("s", |_, _| Ok(Some(text.clone()))).unwrap();
         assert_eq!(finds(nullok, &stack), found, "{stack}");
     }
+}
+
+/// A field with a list matches when every comparison of the list does.
+#[test]
+fn a_field_takes_a_list_of_comparisons() {
+    let table =
+        "{ 1 = { equals = \"a\" }, 2 = [{ word_present = \"x\" }, { word_missing = \"y\" }] }";
+    let any = comparison(&format!("{{ any_line = {table} }}"));
+    let no = comparison(&format!("{{ no_line = {table} }}"));
+    for (line, matches) in [
+        ("a x", true),
+        ("a x,y", false),
+        ("a z", false),
+        ("b x", false),
+    ] {
+        assert_eq!(
+            !any.evaluate("k", line, TODAY).unwrap().is_empty(),
+            matches,
+            "{line}"
+        );
+        assert_eq!(
+            no.evaluate("k", line, TODAY).unwrap().is_empty(),
+            matches,
+            "{line}"
+        );
+    }
+    // The item of no_line names each field once.
+    assert_eq!(
+        no.evaluate("k", "b x", TODAY),
+        Ok(vec![item("k", &["1", "2"])])
+    );
+    // A false comparison settles the line, and otherwise one that cannot be read is an error.
+    let c = comparison("{ any_line = { 1 = [{ int_above = 5 }, { equals = \"x\" }] } }");
+    assert_eq!(c.evaluate("k", "y", TODAY), Ok(Vec::new()));
+    assert_eq!(c.evaluate("k", "x", TODAY), Err(Unexpected::Value));
+    // A list of one comparison is that comparison.
+    assert_eq!(
+        comparison("{ any_line = { 1 = [{ equals = \"a\" }] } }"),
+        comparison("{ any_line = { 1 = { equals = \"a\" } } }")
+    );
+}
+
+#[test]
+fn word_int_above_reads_the_number_of_a_word() {
+    let i64_over = "delay=9223372036854775808";
+    let i128_over = format!("delay={}", "9".repeat(40));
+    compares(
+        "{ word_int_above = { delay = 3999999 } }",
+        &[
+            "delay=3999999",
+            "delay=-1",
+            "-",
+            "nullok",
+            "<blanked>",
+            "remember=4000000",
+            "xdelay=4000000",
+            // The last word counts.
+            "delay=4000000,delay=1",
+        ],
+        &[
+            "delay=4000000",
+            "nullok,delay=4000000,<blanked>",
+            "delay=1,delay=4000000",
+            i64_over,
+        ],
+        &["delay=", "delay=x", &i128_over],
+    );
+    compares(
+        "{ word_int_above = { remember = -1 } }",
+        &["obscure,yescrypt", "remember=-1"],
+        &["remember=0", "remember=5"],
+        &[],
+    );
 }
 
 /// `unlimited` is above every bound.
@@ -4749,8 +5395,9 @@ fn only_line_comparisons_prove_on_partial() {
         "{ no_line = { 1 = { equals = \"a\" } } }",
         "{ version_below = \"1.0-1\" }",
         "{ support_ended = true }",
+        "{ word_int_above = { delay = 1 } }",
     ];
-    assert_eq!(proves.len() + never.len(), 20);
+    assert_eq!(proves.len() + never.len(), 21);
     for text in proves {
         assert!(comparison(text).proves_on_partial(), "{text}");
     }
@@ -4886,6 +5533,210 @@ fn evaluate_combine() {
         e.items,
         [item("pending", &["p1"]), item("pending", &["p2"])]
     );
+}
+
+/// `first-and-any` needs a finding of the first read and of one other read.
+#[test]
+fn evaluate_first_and_any() {
+    let read = |name: &str| GUEST.replace("guest", name);
+    let reads = [read("guest"), read("admin"), read("test")];
+    let reads: Vec<&str> = reads.iter().map(String::as_str).collect();
+    let check = one_check(&ssh_check("c", "combine = \"first-and-any\"", &reads), "c");
+    let run = |outcomes: [ReadOutcome; 3]| {
+        let keys = ["guest", "admin", "test"].map(|name| key(Fact::AccountState, &[name]));
+        let reads: Vec<_> = keys.into_iter().zip(outcomes).collect();
+        let e = evaluate(&check, Some("debian 13"), &reads, &[]);
+        let items: Vec<String> = e.items.into_iter().map(|i| i.key).collect();
+        (e.state, e.reason, items)
+    };
+    let (yes, no) = (|| complete("unlocked"), || complete("locked"));
+    let clean = (State::Clean, None, vec![]);
+    let finding = |keys: &[&str]| {
+        let keys = keys.iter().map(|k| k.to_string()).collect();
+        (State::Finding, None, keys)
+    };
+    let failed_with = |reason: &str| (State::CheckFailed, Some(reason.to_string()), vec![]);
+    assert_eq!(run([no(), yes(), yes()]), clean);
+    assert_eq!(run([yes(), no(), no()]), clean);
+    assert_eq!(run([no(), no(), no()]), clean);
+    assert_eq!(run([yes(), yes(), no()]), finding(&["guest", "admin"]));
+    assert_eq!(run([yes(), no(), yes()]), finding(&["guest", "test"]));
+    // A failed read leaves the check open, unless the other reads are a finding.
+    assert_eq!(run([failed("x"), yes(), yes()]), failed_with("x"));
+    assert_eq!(run([yes(), failed("x"), no()]), failed_with("x"));
+    assert_eq!(run([no(), no(), failed("x")]), failed_with("x"));
+    assert_eq!(
+        run([yes(), failed("x"), yes()]),
+        finding(&["guest", "test"])
+    );
+    let old = run([yes(), failed("helper_too_old"), no()]);
+    assert_eq!(old.0, State::NotChecked);
+}
+
+/// A read with `module_line`: each rule of the module has its own value, and a failed read is never
+/// clean.
+#[test]
+fn a_module_line_beats_the_file() {
+    const DENY: &str = "{ fact = \"config_value\", argument = \"faillock deny\", module_line = \"common-auth\", finding_when = { int_above = 5 }, unset_is = \"clean\" }";
+    let check = one_check(&ssh_check("c", "", &[DENY]), "c");
+    let (file, stack) = (
+        key(Fact::ConfigValue, &["faillock", "deny"]),
+        key(Fact::PamStack, &["common-auth"]),
+    );
+    assert_eq!(check.needed_reads(), [file.clone(), stack.clone()]);
+    let run = |on_file: ReadOutcome, on_stack: ReadOutcome| {
+        let reads = [(file.clone(), on_file), (stack.clone(), on_stack)];
+        let e = evaluate(&check, Some("debian 13"), &reads, &[]);
+        let fields: Vec<String> = e.items.iter().flat_map(|i| i.fields.clone()).collect();
+        assert!(e.items.iter().all(|i| i.key == "faillock deny"));
+        (e.state, e.reason, fields)
+    };
+    let rules = |arguments: &[&str]| {
+        let rules = arguments.iter();
+        let rules = rules.map(|a| format!("auth required /lib/security/pam_faillock.so {a}"));
+        rules.collect::<Vec<_>>().join("\n")
+    };
+    let clean = (State::Clean, None, vec![]);
+    let finding = |fields: &[&str]| {
+        let fields = fields.iter().map(|f| f.to_string()).collect();
+        (State::Finding, None, fields)
+    };
+    let failed_with = |reason: &str| (State::CheckFailed, Some(reason.to_string()), vec![]);
+    // The item names the word of the line, or the value of the file.
+    let one_weak = rules(&["preauth,deny=100", "authfail,deny=5"]);
+    assert_eq!(
+        run(complete("5"), complete(&one_weak)),
+        finding(&["deny=100"])
+    );
+    let one_file = rules(&["preauth,deny=100", "authfail"]);
+    assert_eq!(
+        run(complete("9"), complete(&one_file)),
+        finding(&["deny=100", "9"])
+    );
+    // Another module, a flag of the same name and a stack with no rule leave the file.
+    for other in ["auth required pam_x.so deny=100", "none", "absent"] {
+        assert_eq!(run(complete("5"), complete(other)), clean, "{other}");
+        assert_eq!(
+            run(complete("9"), complete(other)),
+            finding(&["9"]),
+            "{other}"
+        );
+    }
+    assert_eq!(run(complete("5"), complete(&rules(&["deny"]))), clean);
+    // Failed reads.
+    let strong = rules(&["preauth,deny=5", "authfail,deny=5"]);
+    assert_eq!(run(complete("5"), failed("x")), failed_with("x"));
+    assert_eq!(run(complete("9"), failed("x")), failed_with("x"));
+    assert_eq!(run(failed("x"), complete("none")), failed_with("x"));
+    assert_eq!(
+        run(failed("x"), complete(&rules(&["preauth"]))),
+        failed_with("x")
+    );
+    assert_eq!(run(failed("x"), complete(&strong)), clean);
+    assert_eq!(
+        run(failed("x"), complete(&one_file)),
+        finding(&["deny=100"])
+    );
+    assert_eq!(
+        run(complete("5"), failed("helper_too_old")).0,
+        State::NotChecked
+    );
+    let over = rules(&[&format!("deny={}", "9".repeat(40))]);
+    let unexpected = failed_with("unexpected_value");
+    assert_eq!(run(complete("5"), complete(&over)), unexpected);
+    assert_eq!(run(complete("5"), complete("not a rule")), unexpected);
+    // A cut stack proves only a finding on a line that arrived whole.
+    let cut = |lines: &str| run(complete("5"), partial(lines));
+    assert_eq!(cut(&format!("{one_weak}\nauth re")), finding(&["deny=100"]));
+    assert_eq!(
+        cut(&format!("{strong}\nauth re")),
+        failed_with("output_limit")
+    );
+    assert_eq!(cut(&rules(&["deny=100"])), failed_with("output_limit"));
+    let other = "auth required pam_x.so -\nauth re";
+    assert_eq!(
+        run(complete("9"), partial(other)),
+        failed_with("output_limit")
+    );
+    // With no outcome for the stack, the check fails.
+    let e = evaluate(&check, Some("debian 13"), &[(file, complete("5"))], &[]);
+    assert_eq!(e.reason.as_deref(), Some("read_failed"));
+}
+
+/// `pam_faillock.so` ignores a time over 604800 on its line, and reads another number than the word has
+/// for a negative number and for one that is too large for its type.
+#[test]
+fn a_faillock_argument_counts_as_the_module_reads_it() {
+    let run = |id: &str, on_file: &str, arguments: &str| {
+        let library = Library::built_in().unwrap();
+        let check = library.check(id).unwrap();
+        let requirements = [("pam-faillock-present", RequirementState::Clean)];
+        let reads: Vec<(ReadKey, ReadOutcome)> = check
+            .needed_reads()
+            .into_iter()
+            .map(|key| {
+                let value = match key.fact {
+                    Fact::PamStack => format!("auth required pam_faillock.so {arguments}"),
+                    _ => on_file.to_string(),
+                };
+                (key, complete(&value))
+            })
+            .collect();
+        let e = evaluate(check, Some("debian 13"), &reads, &requirements);
+        let fields: Vec<String> = e.items.iter().flat_map(|i| i.fields.clone()).collect();
+        (e.state, e.reason, fields.join(" "))
+    };
+    let clean = || (State::Clean, None, String::new());
+    let finding = |field: &str| (State::Finding, None, field.to_string());
+    let unexpected = || {
+        let reason = Some("unexpected_value".to_string());
+        (State::CheckFailed, reason, String::new())
+    };
+    let (deny, interval, unlock) = (
+        "pam-faillock-deny",
+        "pam-faillock-interval",
+        "pam-faillock-unlock-time",
+    );
+    for (id, on_file, arguments, expected) in [
+        // A time over the maximum leaves the file, or an earlier argument.
+        (unlock, "unset", "unlock_time=2592000", finding("unset")),
+        (unlock, "900", "unlock_time=2592000", clean()),
+        (interval, "60", "fail_interval=2592000", finding("60")),
+        (interval, "unset", "fail_interval=604801", clean()),
+        (unlock, "unset", "unlock_time=604800", clean()),
+        (unlock, "60", "unlock_time=900,unlock_time=604801", clean()),
+        (
+            unlock,
+            "900",
+            "unlock_time=60,unlock_time=604801",
+            finding("unlock_time=60"),
+        ),
+        // The module reads another number than these words have.
+        (deny, "5", "deny=-1", unexpected()),
+        (deny, "5", "deny=65536", unexpected()),
+        (interval, "900", "fail_interval=-1", unexpected()),
+        (unlock, "900", "unlock_time=-1", unexpected()),
+        (unlock, "900", "unlock_time=4294967296", unexpected()),
+        (
+            unlock,
+            "900",
+            "unlock_time=-1,unlock_time=604801",
+            unexpected(),
+        ),
+        // A later argument that the module takes beats them.
+        (deny, "9", "deny=-1,deny=5", clean()),
+        (deny, "5", "deny=65535", finding("deny=65535")),
+        // Zeros at the start change nothing, and 0 turns the lock off or keeps it closed.
+        (deny, "5", "deny=00", finding("deny=00")),
+        (deny, "9", "deny=05", clean()),
+        (unlock, "60", "unlock_time=00", clean()),
+    ] {
+        assert_eq!(
+            run(id, on_file, arguments),
+            expected,
+            "{id} {on_file} {arguments}"
+        );
+    }
 }
 
 /// A read whose fact is newer than the helper leaves the check open, unless the check is a finding

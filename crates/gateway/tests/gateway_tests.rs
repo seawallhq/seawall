@@ -1044,6 +1044,26 @@ fn profile_checks(profile: &str) -> Vec<(String, Vec<ReadKey>)> {
         .collect()
 }
 
+/// The ids of the built-in checks of a profile in the order of their lines: id order, with a
+/// required check before the first check that requires it.
+fn line_order(profile: &str) -> Vec<String> {
+    let library = checks::Library::built_in().unwrap();
+    let mut order: Vec<String> = Vec::new();
+    for check in library.profile(profile).unwrap() {
+        for id in check
+            .requires()
+            .iter()
+            .map(String::as_str)
+            .chain([check.id()])
+        {
+            if !order.iter().any(|o| o == id) {
+                order.push(id.to_string());
+            }
+        }
+    }
+    order
+}
+
 /// The words of a read: its fact, then its argument.
 fn read_words(read: &ReadKey) -> String {
     let mut words = read.fact.name().to_string();
@@ -1372,16 +1392,18 @@ fn check_lines(gw: &Gateway, response: &Value) -> Vec<Value> {
     kept.iter().map(|&i| records[i].clone()).collect()
 }
 
-/// Asserts one `check` line of each check of the lines' profile on `web-1`, in id order. The
+/// Asserts one `check` line of each check of the lines' profile on `web-1`, in [`line_order`]. The
 /// checks of `states` have those states, [`RELEASE_CHECK`] has its state of today, and every other
 /// check is `clean`.
 fn assert_check_lines(lines: &[Value], states: &[(&str, &str)]) {
-    let checks = profile_checks(lines[0]["outputs"]["profile"].as_str().unwrap());
+    let library = checks::Library::built_in().unwrap();
+    let checks = line_order(lines[0]["outputs"]["profile"].as_str().unwrap());
     assert_eq!(lines.len(), checks.len());
     for (id, _) in states {
-        assert!(checks.iter().any(|(c, _)| c == id), "{id}");
+        assert!(checks.iter().any(|c| c == id), "{id}");
     }
-    for (line, (id, reads)) in lines.iter().zip(&checks) {
+    for (line, id) in lines.iter().zip(&checks) {
+        let reads = library.check(id).unwrap().needed_reads();
         let state = states.iter().find(|(c, _)| c == id);
         let own = CHECKS.iter().chain(&STRICT_ONLY).find(|(c, _)| c == id);
         assert_eq!(line["kind"], "check");
@@ -1593,13 +1615,14 @@ fn check_when_the_helper_cannot_read_a_fact() {
 fn a_helper_that_does_not_know_a_fact_leaves_the_checks_of_the_fact_open() {
     let key = random_key();
     let server = one_finding_server(&key);
+    let library = checks::Library::built_in().unwrap();
     for words in clean_reads().into_keys() {
         server.set_reply(&format!("inspect {words}"), unknown_fact());
     }
     let gw = scope_gateway(Some(&strict_target(&server, "web-1")), Some(&key));
     let response = run_check(&mut gw.connect(), r#"{"op":"check"}"#);
     let lines = check_lines(&gw, &response);
-    assert_eq!(lines.len(), 141);
+    assert_eq!(lines.len(), 162);
     for line in &lines {
         let id = line["outputs"]["check"].as_str().unwrap();
         if has_own_state(id) {
@@ -1612,7 +1635,15 @@ fn a_helper_that_does_not_know_a_fact_leaves_the_checks_of_the_fact_open() {
             continue;
         }
         assert_eq!(line["state"], "not_checked", "{line}");
-        assert_eq!(line["outputs"]["reason"], "helper_too_old");
+        // A check whose requirement is open is not evaluated, so it names the requirement.
+        let requires = library.check(id).unwrap().requires();
+        let reason = if requires.is_empty() {
+            "helper_too_old"
+        } else {
+            assert_eq!(line["outputs"]["requirement"], json!(requires[0]), "{line}");
+            "requirement_not_met"
+        };
+        assert_eq!(line["outputs"]["reason"], reason, "{line}");
         for result in line["outputs"]["results"].as_array().unwrap() {
             assert_eq!(result["read_reason"], "helper_too_old", "{line}");
         }
@@ -1831,9 +1862,9 @@ fn a_failed_os_release_read_gives_no_distribution() {
     let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
     let response = run_check(&mut gw.connect(), r#"{"op":"check","target":"web-1"}"#);
     let lines = check_lines(&gw, &response);
-    let checks = profile_checks("baseline");
+    let checks = line_order("baseline");
     assert_eq!(lines.len(), checks.len());
-    for (line, (id, _)) in lines.iter().zip(&checks) {
+    for (line, id) in lines.iter().zip(&checks) {
         assert_eq!(line["outputs"]["check"], id.as_str());
         assert_eq!(line["state"], "check_failed", "{line}");
         assert_eq!(line["outputs"]["reason"], "no_distribution");
@@ -2203,7 +2234,7 @@ fn status_of_a_run_writes_no_line() {
                 "profile": "baseline",
                 "progress": "done",
                 "counts": {
-                    "clean": 110 - clean_exit(),
+                    "clean": 120 - clean_exit(),
                     "finding": 1 + clean_exit(),
                     "check_failed": 0,
                     "not_checked": 0,
@@ -2318,15 +2349,16 @@ fn report_gives_the_current_state_by_area_and_exposure() {
                 "files": counts(25, 0),
                 "firewall": counts(8, 0),
                 "packages": counts(1, 0),
+                "pam": counts(21, 0),
                 "services": counts(36, 0),
                 "ssh": counts(27, 1),
                 "sudo": counts(10, 0),
             },
             "by_exposure": {
-                "initial-access": counts_and_release(61, 1),
-                "privilege-escalation": counts(34, 0),
-                "detection": counts(12, 0),
-                "hardening": counts(32, 0),
+                "initial-access": counts_and_release(65, 1),
+                "privilege-escalation": counts(36, 0),
+                "detection": counts(14, 0),
+                "hardening": counts(45, 0),
             },
             "findings": findings_and_release("ssh-password-login"),
         }],
@@ -2389,10 +2421,10 @@ fn report_of_a_clean_target_exits_0() {
     assert_eq!(
         report["targets"][0]["by_exposure"],
         json!({
-            "initial-access": counts_and_release(52, 0),
-            "privilege-escalation": counts(30, 0),
+            "initial-access": counts_and_release(56, 0),
+            "privilege-escalation": counts(32, 0),
             "detection": counts(11, 0),
-            "hardening": counts(17, 0),
+            "hardening": counts(21, 0),
         })
     );
     let findings = report["targets"][0]["findings"].as_array().unwrap();

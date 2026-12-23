@@ -3305,7 +3305,7 @@ mod tests {
     /// The stacks of the default machines, and the limits on their size.
     #[test]
     fn pam_stack_reads_the_fixtures() {
-        for machine in ["debian-13", "ubuntu-24.04"] {
+        for machine in ["debian-13", "ubuntu-24.04", "debian-12", "ubuntu-22.04"] {
             let mut host = Fake::new();
             for name in fixture_names("pam", &format!("{machine}.")) {
                 let service = name.strip_prefix(&format!("{machine}.")).unwrap();
