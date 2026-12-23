@@ -8,43 +8,61 @@
 
 ## Overview
 
-This document designs Seawall as a whole. The other documents in `docs/designs/` describe its parts in depth, and each marks what is not built yet.
+This document designs Seawall as a whole.
+The other documents in `docs/designs/` describe its parts in depth, and each marks what is not built yet.
 
-Seawall is a self-hosted tool for an organisation that has no security team but has a person who administers its Linux servers. It checks those servers from the inside for a small set of weaknesses that automated attackers use, applies a reversible fix after a person approves it, reverses the fix if a health check fails, re-tests on a timer, and writes every action to a record that can be verified without the tool.
+Seawall is a self-hosted tool for an organisation that has no security team but has a person who administers its Linux servers.
+It checks those servers from the inside for a small set of weaknesses that automated attackers use, applies a reversible fix after a person approves it, reverses the fix if a health check fails, re-tests on a timer, and writes every action to a record that can be verified without the tool.
 
-Seawall calls no model and runs no attack agent today. [models_local_operation.md](models_local_operation.md) specs model drafting of check files, which is not built yet.
+Seawall calls no model and runs no attack agent today.
+[models_local_operation.md](models_local_operation.md) specs model drafting of check files, which is not built yet.
 
 ## Vocabulary
 
-*   **Operator:** the person who installs and runs the tool. An operator can view and plan.
-*   **Approver:** a person allowed to approve a fix. The operator can also be an approver.
+*   **Operator:** the person who installs and runs the tool.
+    An operator can view and plan.
+*   **Approver:** a person allowed to approve a fix.
+    The operator can also be an approver.
 *   **Target:** a server named in the scope file.
 *   **Scope file:** the list of targets the tool is allowed to touch.
-*   **Helper:** a static binary the operator installs on each target. It is the only thing the tool's accounts are allowed to run there.
-*   **Check:** one `[[check]]` entry of an area file of `checks-library/`. It pairs a way to detect a weakness with its fix. The reverse of that fix and the health checks come with the step type.
+*   **Helper:** a static binary the operator installs on each target.
+    It is the only thing the tool's accounts are allowed to run there.
+*   **Check:** one `[[check]]` entry of an area file of `checks-library/`.
+    It pairs a way to detect a weakness with its fix.
+    The reverse of that fix and the health checks come with the step type.
 *   **Step type:** one of the closed list of actions the helper can perform.
 *   **Finding:** the result of running a check against a target.
 *   **Plan:** the steps proposed to fix one finding on one target.
 *   **Fix card:** the description of a plan shown to the approver.
-*   **Plan block:** nine lines, the version line `seawall-plan 1` and the eight lines that name one plan's target, its host key, the plan id, the step, its words, the guard delay, an expiry and a one-time nonce. The approver signs the block, and the helper checks the signature.
-*   **Approver key:** an approver's own Ed25519 key, a file with a passphrase or a hardware key, that signs plan blocks. Each target lists the approver keys it accepts.
+*   **Plan block:** nine lines, the version line `seawall-plan 1` and the eight lines that name one plan's target, its host key, the plan id, the step, its words, the guard delay, an expiry and a one-time nonce.
+    The approver signs the block, and the helper checks the signature.
+*   **Approver key:** an approver's own Ed25519 key, a file with a passphrase or a hardware key, that signs plan blocks.
+    Each target lists the approver keys it accepts.
 *   **Saved state:** what the helper stores on the target before a step, so the step can be reversed.
 *   **Lock-out guard:** the helper's scheduled automatic reverse for a step that can cut the tool's access.
 *   **Record:** the append-only log of everything the tool intended and did.
-*   **Fingerprint:** the SHA-256 value that links one record line to the next. Used for nothing else in this document.
-*   **Range:** virtual machines with planted weaknesses, used to test the tool. They are targets of a test installation.
+*   **Fingerprint:** the SHA-256 value that links one record line to the next.
+    Used for nothing else in this document.
+*   **Range:** virtual machines with planted weaknesses, used to test the tool.
+    They are targets of a test installation.
 
 ## The Problem
 
-In 2026, open AI attack frameworks appeared in real intrusions. Google's threat intelligence group documented one, ARTEX, in use by extortion and espionage operators from August 2026 ([Google GTIG](https://cloud.google.com/blog/topics/threat-intelligence/artex-and-friends-enter-agentic-offensive-frameworks)). Reporting on another, Cairn, says such campaigns mostly succeed through weak credentials, authentication bypasses and old known flaws ([Help Net Security](https://www.helpnetsecurity.com/2026/11/23/cairn-ai-agents-autonomous-attacks/)). The author has not checked these sources against primary reports.
+In 2026, open AI attack frameworks appeared in real intrusions.
+Google's threat intelligence group documented one, ARTEX, in use by extortion and espionage operators from August 2026 ([Google GTIG](https://cloud.google.com/blog/topics/threat-intelligence/artex-and-friends-enter-agentic-offensive-frameworks)).
+Reporting on another, Cairn, says such campaigns mostly succeed through weak credentials, authentication bypasses and old known flaws ([Help Net Security](https://www.helpnetsecurity.com/2026/11/23/cairn-ai-agents-autonomous-attacks/)).
+The author has not checked these sources against primary reports.
 
 For an organisation without a security team this leaves three gaps:
 
-1.  **Weaknesses are reported faster than they are fixed.** Of about 530 serious open-source bugs Anthropic had disclosed by 2026-05-22, 75 were patched ([Anthropic](https://www.anthropic.com/research/glasswing-initial-update)). That figure is about open-source maintainers. The author assumes, without evidence, that small organisations are no faster.
+1.  **Weaknesses are reported faster than they are fixed.** Of about 530 serious open-source bugs Anthropic had disclosed by 2026-05-22, 75 were patched ([Anthropic](https://www.anthropic.com/research/glasswing-initial-update)).
+    That figure is about open-source maintainers.
+    The author assumes, without evidence, that small organisations are no faster.
 2.  **Nobody is on watch when an attacker arrives.**
 3.  **A report of "no problems" cannot be told apart from a check that did not run.** One vendor lists this among the failures of AI triage tools ([D3 Security](https://d3security.com/blog/ai-soc-when-its-wrong/)).
 
-Seawall addresses gaps 1 and 3 for weaknesses in six areas: the SSH server, accounts, the firewall, packages, services and the support of the distribution release. It does not address gap 2.
+Seawall addresses gaps 1 and 3 for weaknesses in six areas: the SSH server, accounts, the firewall, packages, services and the support of the distribution release.
+It does not address gap 2.
 ## Goals
 
 | Goal | Claim | Mechanism | Limit |
@@ -59,7 +77,8 @@ Seawall addresses gaps 1 and 3 for weaknesses in six areas: the SSH server, acco
 
 ## Non-Goals
 
-*   No model call or attack agent today. Model drafting of check files is in [models_local_operation.md](models_local_operation.md) and is not built yet.
+*   No model call or attack agent today.
+    Model drafting of check files is in [models_local_operation.md](models_local_operation.md) and is not built yet.
 *   No testing from outside the organisation's network.
 *   No login attempts with guessed or default passwords against a target.
 *   No fix applied without approval.
@@ -71,44 +90,65 @@ Seawall addresses gaps 1 and 3 for weaknesses in six areas: the SSH server, acco
 
 ## What the tool claims
 
-A closed finding means: a check that failed on this target now passes, at this time, with these recorded inputs. It does not mean the target is secure.
+A closed finding means: a check that failed on this target now passes, at this time, with these recorded inputs.
+It does not mean the target is secure.
 
 ## Open Questions
 
-*   **Q2. Decisions accepted in bulk.** The entries marked "review" in the decisions table were proposed during two review rounds and accepted by the author without individual discussion. Round 2 found faults in several round 1 proposals, which were then removed. The author can reopen any of the remaining ones.
+*   **Q2. Decisions accepted in bulk.** The entries marked "review" in the decisions table were proposed during two review rounds and accepted by the author without individual discussion.
+    Round 2 found faults in several round 1 proposals, which were then removed.
+    The author can reopen any of the remaining ones.
 *   **Q3. Sources.** Two sources cited under Alternatives were reported by an independent reviewer and have not been opened by the author.
 
 ## Critical User Journeys (CUJs)
 
 ### CUJ 1: Install and first check
 
-*   **Given**: An operator with one Linux machine for the tool. On each of three servers the operator has administrator access.
-*   **When**: The operator runs `seawall init`. Follows `docs/install.md` on the tool's machine and `helper/install.md` on each server to create the two accounts and install the helper and its permission rule. Writes the scope file. Runs `seawall scope check` and then `seawall check`.
-*   **Then**: The tool confirms each server's pinned host key and that the installed helper matches the expected checksum. It runs every check through the helper's read-only mode and prints each finding with its state. Nothing on the targets has changed. Every step is in the record.
+*   **Given**: An operator with one Linux machine for the tool.
+    On each of three servers the operator has administrator access.
+*   **When**: The operator runs `seawall init`.
+    Follows `docs/install.md` on the tool's machine and `helper/install.md` on each server to create the two accounts and install the helper and its permission rule.
+    Writes the scope file.
+    Runs `seawall scope check` and then `seawall check`.
+*   **Then**: The tool confirms each server's pinned host key and that the installed helper matches the expected checksum.
+    It runs every check through the helper's read-only mode and prints each finding with its state.
+    Nothing on the targets has changed.
+    Every step is in the record.
 
 ### CUJ 2: Approve and apply a reversible fix
 
 *   **Given**: A finding from a check of class reversible.
-*   **When**: The operator runs `seawall fix plan <finding>` and an approver runs `seawall fix approve <plan>`, which signs the plan's block with the approver's key ([check_library.md](check_library.md), "Approver-signed plans"). The command line takes the finding as its target, its check id and its argument: `seawall fix plan <target> <check> [<argument>]`.
-*   **Then**: The plan command prints the fix card: what changes, what can break, how it is reversed, and what the health check does and does not test. After approval the helper saves the prior state on the target and applies the step. The tool runs the health check and the check again and records the outcome. If the health check fails, the tool has the helper reverse the step.
+*   **When**: The operator runs `seawall fix plan <finding>` and an approver runs `seawall fix approve <plan>`, which signs the plan's block with the approver's key ([check_library.md](check_library.md), "Approver-signed plans").
+    The command line takes the finding as its target, its check id and its argument: `seawall fix plan <target> <check> [<argument>]`.
+*   **Then**: The plan command prints the fix card: what changes, what can break, how it is reversed, and what the health check does and does not test.
+    After approval the helper saves the prior state on the target and applies the step.
+    The tool runs the health check and the check again and records the outcome.
+    If the health check fails, the tool has the helper reverse the step.
 
 ### CUJ 3: A fix that can cut the tool's access
 
 *   **Given**: A plan whose step is marked reachability-affecting.
 *   **When**: The plan is applied.
-*   **Then**: The helper schedules its own reverse on the target before applying. The tool reconnects, runs the health check, and tells the helper to cancel the scheduled reverse. If the tool cannot reconnect within the delay stated in the plan, the target reverses the step without the tool. The record then holds an intent with outcome unknown until the tool next reaches the target and reads the helper's state.
+*   **Then**: The helper schedules its own reverse on the target before applying.
+    The tool reconnects, runs the health check, and tells the helper to cancel the scheduled reverse.
+    If the tool cannot reconnect within the delay stated in the plan, the target reverses the step without the tool.
+    The record then holds an intent with outcome unknown until the tool next reaches the target and reads the helper's state.
 
 ### CUJ 4: A human-only finding
 
 *   **Given**: A finding from the package check.
 *   **When**: The operator runs `seawall fix plan <finding>`, with the finding given as its target, its check id and its argument.
-*   **Then**: The tool prints the package, the installed version and the version that fixes it, and states that a person must upgrade it. No plan is created. The re-test timer reports the finding as closed once the version changes.
+*   **Then**: The tool prints the package, the installed version and the version that fixes it, and states that a person must upgrade it.
+    No plan is created.
+    The re-test timer reports the finding as closed once the version changes.
 
 ### CUJ 5: A weakness returns
 
 *   **Given**: A closed finding.
 *   **When**: The re-test timer runs and the check fails again.
-*   **Then**: The result is written to the record and the timer's unit ends with an error, which appears in the system journal. `seawall status` lists it. Seawall sends no message to anyone.
+*   **Then**: The result is written to the record and the timer's unit ends with an error, which appears in the system journal.
+    `seawall status` lists it.
+    Seawall sends no message to anyone.
 
 ### CUJ 6: Verify the record without the tool
 
@@ -123,7 +163,7 @@ A closed finding means: a check that failed on this target now passes, at this t
 | Topic | Decision | Source |
 | --- | --- | --- |
 | Supported systems | Linux servers reached over SSH | Author's preference |
-| Distributions | Debian 13, Debian 12, Ubuntu 24.04 LTS and Ubuntu 22.04 LTS. One check, `boot-os-supported`, runs on every Debian and Ubuntu release. [check_library.md](check_library.md), "Decisions", names the other releases, with what is built for each | Review. Owner (other releases) |
+| Distributions | Debian 13, Debian 12, Ubuntu 24.04 LTS and Ubuntu 22.04 LTS. One check, `boot-os-supported`, runs on every Debian and Ubuntu release. [check_library.md](check_library.md), "Decisions", names the other releases, with what runs on each | Review. Owner (other releases) |
 | Language | Rust for the tool and for the helper, a static binary ([check_library.md](check_library.md), "The Rust helper"). The helper was first a POSIX shell script | Author's preference (Rust). Owner (Rust helper) |
 | On each target | Two accounts, the helper (a static Rust binary), one permission rule, a directory of saved states, temporary timers. No long-running program. | Review. Replaces the author's earlier "nothing installed" |
 | Checks | The tool's own checks, in the area files of the check library, built from closed lists | Author |
@@ -150,18 +190,54 @@ A closed finding means: a check that failed on this target now passes, at this t
 | Approvers file | `/etc/seawall-target/approvers`, owned by root, mode 0644 | The approver keys whose signature a signed plan needs ([check_library.md](check_library.md), "Approver-signed plans") | The operator, who wrote it. Seawall never writes it |
 | Timers | Transient systemd timers `seawall-reverse-<plan id>.timer`, started with `systemd-run` | Lock-out guard | Unloaded when `confirm` stops them or when they fire |
 
-The operator installs these with their own administrator access. The tool never installs or updates the helper. `seawall scope check` compares the installed helper's checksum with the one shipped with the tool and refuses the target if they differ.
+The operator installs these with their own administrator access.
+The tool never installs or updates the helper.
+`seawall scope check` compares the installed helper's checksum with the one shipped with the tool and refuses the target if they differ.
 
 ### The helper
 
-The helper is the trust boundary. It is a static Rust binary, built for `x86_64` and `aarch64` and checked against `helper/SHA256SUMS` ([check_library.md](check_library.md), "The Rust helper"). It keeps the modes, arguments and exit codes of the shell script it replaced, adds exit 3 to `apply`, and adds `inspect batch` and `load-tables`. It has five modes:
+The helper is the trust boundary.
+It is a static Rust binary, built for `x86_64` and `aarch64` and checked against `helper/SHA256SUMS` ([check_library.md](check_library.md), "The Rust helper").
+It keeps the modes, arguments and exit codes of the shell script it replaced, adds exit 3 to `apply`, and adds `inspect batch` and `load-tables`.
+It has five modes:
 
-*   `inspect <fact> [<argument>...]`: prints one fact from a fixed list on one line, except the facts with several lines. `pending`, `approver_keys`, `sshd_match_keywords`, `listening_ports` and `seawall_tables` print one plan id, key, keyword, socket or table per line, or `none`. `sshd_option` prints one line for each value of the keyword, `active_units` one service per line, and `glob_meta` one file per line, or `absent`. `pam_stack` prints one rule per line, `absent` or `none`. `accounts`, `groups`, `shells`, `root_path` and `shell_settings` print one account, group, shell, folder or setting per line, and only `shells` can be `none`. `sudo_defaults` and `sudo_rules` print one setting or one command of a rule per line, or `none`. `config_value` takes two argument words, a file id and a key. `approver_keys` prints `invalid <reason>` for an approvers file it refuses. Changes nothing: it writes no file, creates no temporary file and starts no long-running process.
-*   `inspect batch`: reads a list of facts on standard input, one `<fact> [<argument words>]` per line, at most 512 lines and 64 KiB. It refuses the whole batch with exit 64 and one stderr line before it reads any fact, when the input cannot be read, is over 65,536 bytes, is not UTF-8, is empty or is over 512 lines, or when a line is not words separated by exactly one space (an empty line, a leading, trailing or doubled space, a tab or a carriage return), names the fact `batch`, or gives a known fact an argument that a single `inspect` refuses, except an unknown id. The checks run in that order, each line in input order, and the first that fails gives the reason. A line whose first word is no known fact is not refused: its entry gets status `64`, and the batch goes on. The same holds for an unknown id: argument words of `file_meta`, `glob_meta`, `config_value` or `pam_stack` in the form of an id that the helper's table does not hold. A fact's argument forms never change, and a new form needs a new fact name, so a previous helper that has `inspect batch` never refuses a whole batch for an argument that a later helper accepts. A helper from before `inspect batch` refuses the whole call with exit 64 and `seawall-helper: unknown fact`, and the caller then reads each fact with its own `inspect` call. The helper then reads the facts in order and prints, for each, a header line `#seawall <index> <status> <length>`, that many bytes and a line feed. The status is `0`, `1` or `64`, as for a single `inspect`, or `skipped` for an entry not started within 280 seconds of the checks. The bytes are the value or the stderr line of a single `inspect`, without its line feed. It changes nothing, as `inspect` does. [check_library.md](check_library.md), "Batched reads", gives the reasons. A run of `check` reads each target with one `inspect batch` call. The gate of `scope_check`, `retest` and the fix flow read each fact with its own `inspect` call.
-*   `apply <step type> <parameters> <plan id> [<guard delay>]`: checks the parameters against the rules for that step type, reads the signed plan on standard input and checks it, saves the prior state under the plan id, schedules the reverse if a guard delay is given, and performs the step. Empty standard input is refused with `signature_missing`, so no plan runs unsigned. A signed plan that fails a check is refused with exit 64 and the line `seawall-helper: refused: <reason>`, and the target's configuration stays unchanged. Most checks come right after the argument checks, before the helper creates the state folder or takes the lock. Two come later: the second `plan_expired` check, which reads the clock again, and `plan_replayed`. By then the helper has created `/var/lib/seawall-target` if it was missing, taken the lock on its `.lock` file, run `systemctl show -p LoadState` for the plan's reverse timer, stopped with exit 3 on a plan id that has a saved state or a loaded timer, and checked the precondition of the step type, which can run `getent passwd` or `nft list tables`. They come right before the nonce file and the first change ([check_library.md](check_library.md), "Approver-signed plans", "The helper").
-*   `confirm <plan id>`: cancels the scheduled reverse. The saved state stays, so that a later `reverse` can restore it. For the firewall step, it first writes the table file that a boot loads, as the paragraphs on that step below say.
+*   `inspect <fact> [<argument>...]`: prints one fact from a fixed list on one line, except the facts with several lines.
+    `pending`, `approver_keys`, `sshd_match_keywords`, `listening_ports` and `seawall_tables` print one plan id, key, keyword, socket or table per line, or `none`.
+    `sshd_option` prints one line for each value of the keyword, `active_units` one service per line, and `glob_meta` one file per line, or `absent`.
+    `pam_stack` prints one rule per line, `absent` or `none`.
+    `accounts`, `groups`, `shells`, `root_path` and `shell_settings` print one account, group, shell, folder or setting per line, and only `shells` can be `none`.
+    `sudo_defaults` and `sudo_rules` print one setting or one command of a rule per line, or `none`.
+    `config_value` takes two argument words, a file id and a key.
+    `approver_keys` prints `invalid <reason>` for an approvers file it refuses.
+    Changes nothing: it writes no file, creates no temporary file and starts no long-running process.
+*   `inspect batch`: reads a list of facts on standard input, one `<fact> [<argument words>]` per line, at most 512 lines and 64 KiB.
+    It refuses the whole batch with exit 64 and one stderr line before it reads any fact, when the input cannot be read, is over 65,536 bytes, is not UTF-8, is empty or is over 512 lines, or when a line is not words separated by exactly one space (an empty line, a leading, trailing or doubled space, a tab or a carriage return), names the fact `batch`, or gives a known fact an argument that a single `inspect` refuses, except an unknown id.
+    The checks run in that order, each line in input order, and the first that fails gives the reason.
+    A line whose first word is no known fact is not refused: its entry gets status `64`, and the batch goes on.
+    The same holds for an unknown id: argument words of `file_meta`, `glob_meta`, `config_value` or `pam_stack` in the form of an id that the helper's table does not hold.
+    A fact's argument forms never change, and a new form needs a new fact name, so a previous helper that has `inspect batch` never refuses a whole batch for an argument that a later helper accepts.
+    A helper from before `inspect batch` refuses the whole call with exit 64 and `seawall-helper: unknown fact`, and the caller then reads each fact with its own `inspect` call.
+    The helper then reads the facts in order and prints, for each, a header line `#seawall <index> <status> <length>`, that many bytes and a line feed.
+    The status is `0`, `1` or `64`, as for a single `inspect`, or `skipped` for an entry not started within 280 seconds of the checks.
+    The bytes are the value or the stderr line of a single `inspect`, without its line feed.
+    It changes nothing, as `inspect` does.
+    [check_library.md](check_library.md), "Batched reads", gives the reasons.
+    A run of `check` reads each target with one `inspect batch` call.
+    The gate of `scope_check`, `retest` and the fix flow read each fact with its own `inspect` call.
+*   `apply <step type> <parameters> <plan id> [<guard delay>]`: checks the parameters against the rules for that step type, reads the signed plan on standard input and checks it, saves the prior state under the plan id, schedules the reverse if a guard delay is given, and performs the step.
+    Empty standard input is refused with `signature_missing`, so no plan runs unsigned.
+    A signed plan that fails a check is refused with exit 64 and the line `seawall-helper: refused: <reason>`, and the target's configuration stays unchanged.
+    Most checks come right after the argument checks, before the helper creates the state folder or takes the lock.
+    Two come later: the second `plan_expired` check, which reads the clock again, and `plan_replayed`.
+    By then the helper has created `/var/lib/seawall-target` if it was missing, taken the lock on its `.lock` file, run `systemctl show -p LoadState` for the plan's reverse timer, stopped with exit 3 on a plan id that has a saved state or a loaded timer, and checked the precondition of the step type, which can run `getent passwd` or `nft list tables`.
+    They come right before the nonce file and the first change ([check_library.md](check_library.md), "Approver-signed plans", "The helper").
+*   `confirm <plan id>`: cancels the scheduled reverse.
+    The saved state stays, so that a later `reverse` can restore it.
+    For the firewall step, it first writes the table file that a boot loads, as the paragraphs on that step below say.
 *   `reverse <plan id>`: restores the saved state for that plan and removes it.
-*   `load-tables`: loads the table files of the confirmed firewall steps. Only root runs it, through `seawall-firewall.service` and the drop-in of `nftables.service`. The permission rule does not name it, so `sudo` refuses it to both accounts.
+*   `load-tables`: loads the table files of the confirmed firewall steps.
+    Only root runs it, through `seawall-firewall.service` and the drop-in of `nftables.service`.
+    The permission rule does not name it, so `sudo` refuses it to both accounts.
 
 The command forms of `apply`, one for each step type, each a fixed number of words:
 
@@ -169,54 +245,207 @@ The command forms of `apply`, one for each step type, each a fixed number of wor
 *   `apply account_lock <name> <plan id> [<guard delay>]`
 *   `apply firewall_restrict_port <port> <allowed addresses> <plan id> [<guard delay>]`
 
-Parameter rules: a port is a decimal from 1 to 65535 with no leading zero. The allowed addresses are 1 to 16 entries separated by commas. Each entry is an IPv4 or IPv6 address with an optional prefix length, in standard form: decimal octets with no leading zero, lower-case IPv6 groups with no leading zero and at most one `::`, and no IPv4 tail. A prefix length of 0 is refused, and so is an entry with host bits set past its prefix. An account name must appear in the helper's closed account list ("Closed lists") and must not be the two seawall accounts or root. The helper runs on the target and cannot read the check library, so the list lives in the helper, whose checksum the tool pins. A guard delay is a number of seconds from 30 to 3600 with no leading zero. Anything else is refused.
+Parameter rules: a port is a decimal from 1 to 65535 with no leading zero.
+The allowed addresses are 1 to 16 entries separated by commas.
+Each entry is an IPv4 or IPv6 address with an optional prefix length, in standard form: decimal octets with no leading zero, lower-case IPv6 groups with no leading zero and at most one `::`, and no IPv4 tail.
+A prefix length of 0 is refused, and so is an entry with host bits set past its prefix.
+An account name must appear in the helper's closed account list ("Closed lists") and must not be the two seawall accounts or root.
+The helper runs on the target and cannot read the check library, so the list lives in the helper, whose checksum the tool pins.
+A guard delay is a number of seconds from 30 to 3600 with no leading zero.
+Anything else is refused.
 
-The account-list and not-root rules apply to the step parameters of `apply`. `inspect` checks the form of its argument only: an account name matches `^[a-z_][a-z0-9_-]{0,31}$`, a port is a decimal from 1 to 65535 with no leading zero, a package name matches `^[a-z0-9][a-z0-9+.-]+$`, and a unit name matches `^[A-Za-z0-9@._:-]{1,128}\.(service|socket|timer|mount|path|target)$` with no `@` right before the suffix, because a template with no instance, such as `getty@.service`, has no state. The helper checks every argument before it runs any command.
+The account-list and not-root rules apply to the step parameters of `apply`.
+`inspect` checks the form of its argument only: an account name matches `^[a-z_][a-z0-9_-]{0,31}$`, a port is a decimal from 1 to 65535 with no leading zero, a package name matches `^[a-z0-9][a-z0-9+.-]+$`, and a unit name matches `^[A-Za-z0-9@._:-]{1,128}\.(service|socket|timer|mount|path|target)$` with no `@` right before the suffix, because a template with no instance, such as `getty@.service`, has no state.
+The helper checks every argument before it runs any command.
 
 Exit codes:
 
-*   0: the mode succeeded. For `inspect`, the fact is on stdout.
-*   1: for `inspect`, the helper cannot read the fact: a command failed or printed an unexpected form. The helper never prints a guessed value. For `apply`, `confirm` and `reverse`, the mode failed and the target is as before: nothing changed, or the helper restored the saved state. One line on stderr gives the reason.
-*   2: for `apply`, `confirm` and `reverse`, the mode failed and the target can be changed. The saved state stays for a later `reverse`. One line on stderr gives the reason.
-*   3: for `apply` only, another run of the helper holds the plan id or its nonce: the plan id has a saved state or a loaded timer, or the 60-second wait for the lock ended and another run had claimed the nonce of the plan's signed block. This run changed nothing, but the other run can change the target, such as a copy of the same signed block that a compromised executor sent. One line on stderr gives the reason.
-*   64: the helper refused the input: no mode, an unknown mode, an unknown fact, a wrong number of arguments or an argument that breaks its rule, a batch that breaks a rule of its input, or a signed plan that fails a check. One line on stderr gives the reason. An argument refusal comes before the helper runs any command. A signed plan that fails a check leaves the target's configuration unchanged. The second `plan_expired` check and `plan_replayed` come after the helper created the state folder `/var/lib/seawall-target` and its `.lock` file if they were missing, took the lock, and ran `systemctl show` for the loaded-timer check and the precondition reads, as the `apply` bullet says.
+*   0: the mode succeeded.
+    For `inspect`, the fact is on stdout.
+*   1: for `inspect`, the helper cannot read the fact: a command failed or printed an unexpected form.
+    The helper never prints a guessed value.
+    For `apply`, `confirm` and `reverse`, the mode failed and the target is as before: nothing changed, or the helper restored the saved state.
+    One line on stderr gives the reason.
+*   2: for `apply`, `confirm` and `reverse`, the mode failed and the target can be changed.
+    The saved state stays for a later `reverse`.
+    One line on stderr gives the reason.
+*   3: for `apply` only, another run of the helper holds the plan id or its nonce: the plan id has a saved state or a loaded timer, or the 60-second wait for the lock ended and another run had claimed the nonce of the plan's signed block.
+    This run changed nothing, but the other run can change the target, such as a copy of the same signed block that a compromised executor sent.
+    One line on stderr gives the reason.
+*   64: the helper refused the input: no mode, an unknown mode, an unknown fact, a wrong number of arguments or an argument that breaks its rule, a batch that breaks a rule of its input, or a signed plan that fails a check.
+    One line on stderr gives the reason.
+    An argument refusal comes before the helper runs any command.
+    A signed plan that fails a check leaves the target's configuration unchanged.
+    The second `plan_expired` check and `plan_replayed` come after the helper created the state folder `/var/lib/seawall-target` and its `.lock` file if they were missing, took the lock, and ran `systemctl show` for the loaded-timer check and the precondition reads, as the `apply` bullet says.
 
-A plan id matches `^[A-Za-z_][A-Za-z0-9_-]{0,63}$`, so it never starts with `-` or a digit. A guard delay is all digits, so it never passes as a plan id: `apply ssh_disable_password_login 300` is refused with exit 64. The saved state of a plan is the directory `/var/lib/seawall-target/<plan id>`, and its scheduled reverse is the systemd timer `seawall-reverse-<plan id>.timer`. The saved state of `account_lock` holds the `passwd -S` letter and the prior expiry date of the account, and the reverse restores both exactly, "never" included.
+A plan id matches `^[A-Za-z_][A-Za-z0-9_-]{0,63}$`, so it never starts with `-` or a digit.
+A guard delay is all digits, so it never passes as a plan id: `apply ssh_disable_password_login 300` is refused with exit 64.
+The saved state of a plan is the directory `/var/lib/seawall-target/<plan id>`, and its scheduled reverse is the systemd timer `seawall-reverse-<plan id>.timer`.
+The saved state of `account_lock` holds the `passwd -S` letter and the prior expiry date of the account, and the reverse restores both exactly, "never" included.
 
-`apply`, `confirm` and `reverse` take an exclusive lock on `/var/lib/seawall-target/.lock`, so that a reverse started by the timer never runs at the same time as a `confirm` or a manual `reverse`. A reverse that the timer started waits for the lock with no time limit, because nothing retries it. The helper tells that run by its control group: a line of `/proc/self/cgroup` ends in `:/system.slice/seawall-reverse-<plan id>.service`, with the plan id of the reverse itself. A reverse over SSH runs in the session scope of `seawall-write`, under `/user.slice/`, and that account cannot move a process into a system service. When no line matches, the helper also counts a run whose PID is the `MainPID` of `seawall-reverse-<plan id>.service` as the timer's run, because the timer runs the helper as the main process of the service. `load-tables` waits at most 5 minutes, because nothing retries a load after a flush either, but `nftables.service` waits for it. Every other run waits at most 60 seconds and then exits. The lock is per target, so the run that holds it can belong to another plan. `apply` then claims the nonce of its signed block without the lock. It exits 1 when the claim succeeds, so a later copy of the block gets `plan_replayed`. It exits 3 when another run claimed the nonce first. `confirm` and `reverse` exit 1. `confirm` takes the lock first, so a `confirm` that gets the lock after a waiting reverse of the timer exits 1, because the reverse ran. `apply` works in this order: it checks the input, refuses a plan id that has a saved state or a loaded timer with exit 3, checks the precondition of the step type, and writes the prior state into a temporary directory that it then renames to the plan id. With a guard delay, it then schedules the reverse with `systemd-run --unit=seawall-reverse-<plan id> --on-active=<delay>s --timer-property=AccuracySec=1s --timer-property=RemainAfterElapse=no --collect`, which runs `seawall-helper reverse <plan id>`. When `systemd-run` fails, the step does not run, and `apply` stops the timer and the service of the plan id, which `systemd-run` can have created before it failed, so that they do not block a retry. Last, `apply` performs the step and checks that it took effect. A step that did not take effect is restored. `RemainAfterElapse=no` and `--collect` unload both transient units once the reverse ran, also when it failed, and the journal keeps its output. `confirm` stops the timer and its service, which also ends a reverse that the timer started and that still waits for the lock. A manual `reverse` stops them too, after it took the lock and before it restores, so that a waiting reverse of the timer never acts on a later `apply` of the same plan id. The timer's own run stops only the timer, because a stop of its service ends the run before it restores.
+`apply`, `confirm` and `reverse` take an exclusive lock on `/var/lib/seawall-target/.lock`, so that a reverse started by the timer never runs at the same time as a `confirm` or a manual `reverse`.
+A reverse that the timer started waits for the lock with no time limit, because nothing retries it.
+The helper tells that run by its control group: a line of `/proc/self/cgroup` ends in `:/system.slice/seawall-reverse-<plan id>.service`, with the plan id of the reverse itself.
+A reverse over SSH runs in the session scope of `seawall-write`, under `/user.slice/`, and that account cannot move a process into a system service.
+When no line matches, the helper also counts a run whose PID is the `MainPID` of `seawall-reverse-<plan id>.service` as the timer's run, because the timer runs the helper as the main process of the service.
+`load-tables` waits at most 5 minutes, because nothing retries a load after a flush either, but `nftables.service` waits for it.
+Every other run waits at most 60 seconds and then exits.
+The lock is per target, so the run that holds it can belong to another plan.
+`apply` then claims the nonce of its signed block without the lock.
+It exits 1 when the claim succeeds, so a later copy of the block gets `plan_replayed`.
+It exits 3 when another run claimed the nonce first.
+`confirm` and `reverse` exit 1.
+`confirm` takes the lock first, so a `confirm` that gets the lock after a waiting reverse of the timer exits 1, because the reverse ran.
+`apply` works in this order: it checks the input, refuses a plan id that has a saved state or a loaded timer with exit 3, checks the precondition of the step type, and writes the prior state into a temporary directory that it then renames to the plan id.
+With a guard delay, it then schedules the reverse with `systemd-run --unit=seawall-reverse-<plan id> --on-active=<delay>s --timer-property=AccuracySec=1s --timer-property=RemainAfterElapse=no --collect`, which runs `seawall-helper reverse <plan id>`.
+When `systemd-run` fails, the step does not run, and `apply` stops the timer and the service of the plan id, which `systemd-run` can have created before it failed, so that they do not block a retry.
+Last, `apply` performs the step and checks that it took effect.
+A step that did not take effect is restored.
+`RemainAfterElapse=no` and `--collect` unload both transient units once the reverse ran, also when it failed, and the journal keeps its output.
+`confirm` stops the timer and its service, which also ends a reverse that the timer started and that still waits for the lock.
+A manual `reverse` stops them too, after it took the lock and before it restores, so that a waiting reverse of the timer never acts on a later `apply` of the same plan id.
+The timer's own run stops only the timer, because a stop of its service ends the run before it restores.
 
-A reverse that exits 2, and an `apply` that exits 2 because the restore of a failed step failed, leave the marker file `reverse-failed` in the saved state. `confirm` exits 2 on a plan whose saved state holds the marker, and it leaves the units as they are, so a timer that is still loaded still runs its reverse. A later `reverse` that succeeds removes the saved state with the marker.
+A reverse that exits 2, and an `apply` that exits 2 because the restore of a failed step failed, leave the marker file `reverse-failed` in the saved state.
+`confirm` exits 2 on a plan whose saved state holds the marker, and it leaves the units as they are, so a timer that is still loaded still runs its reverse.
+A later `reverse` that succeeds removes the saved state with the marker.
 
-After the firewall step, `apply` reads `listening <port>` and accepts `non-local firewall=restricted` or `non-local firewall=blocked`, because both mean that no address outside the list can open a connection to the port. `blocked` is the result when the list holds no entry of any family that the listener serves, such as an IPv6-only list on a port that listens only on `0.0.0.0`. The firewall step adds the nftables table `inet seawall-<plan id>` to the running ruleset. What makes it last over a reboot is its table file, `/etc/seawall-target/nftables/seawall-<plan id>.nft`, which `seawall-firewall.service` loads at boot. With a guard delay, `confirm` writes the file, and without one, `apply` writes it after its checks.
+After the firewall step, `apply` reads `listening <port>` and accepts `non-local firewall=restricted` or `non-local firewall=blocked`, because both mean that no address outside the list can open a connection to the port.
+`blocked` is the result when the list holds no entry of any family that the listener serves, such as an IPv6-only list on a port that listens only on `0.0.0.0`.
+The firewall step adds the nftables table `inet seawall-<plan id>` to the running ruleset.
+What makes it last over a reboot is its table file, `/etc/seawall-target/nftables/seawall-<plan id>.nft`, which `seawall-firewall.service` loads at boot.
+With a guard delay, `confirm` writes the file, and without one, `apply` writes it after its checks.
 
 *   `apply` refuses the step with exit 1, before the nonce and any change, when `systemctl is-enabled seawall-firewall.service` does not print `enabled`, when the table folder is a link, not a folder, not owned by root or writable by its group or others, or when the table file exists already.
-*   `confirm` of the step exits 1 when the table is not loaded, such as after a reboot inside the guard delay. Else it checks that the unit is enabled, writes the file, then stops the timer and the service, in this order. When the check, the write or a stop fails, it exits 2 with no `reverse-failed` marker. After a failed write or a failed stop of the timer, it removes the file that it wrote. When that removal fails too, the reason names the file, and a later `reverse` removes it. After a failed stop of the service, the file stays: the timer is gone, so a step without the file neither lasts nor reverses itself. A reverse of the timer that already waits still removes both. A file with the right rules that was there before `confirm` started stays, because an earlier `confirm` can have made that fix last.
-*   `reverse` removes the file, syncs the folder, then deletes the table. A missing file or table counts as removed. When a file that a boot loads cannot be removed, `reverse` still deletes the table, because the timer runs it only once and a locked-out client needs the port open. It then exits 2 with the marker and names the file, whose table a later load brings back until a `reverse` removes the file.
+*   `confirm` of the step exits 1 when the table is not loaded, such as after a reboot inside the guard delay.
+    Else it checks that the unit is enabled, writes the file, then stops the timer and the service, in this order.
+    When the check, the write or a stop fails, it exits 2 with no `reverse-failed` marker.
+    After a failed write or a failed stop of the timer, it removes the file that it wrote.
+    When that removal fails too, the reason names the file, and a later `reverse` removes it.
+    After a failed stop of the service, the file stays: the timer is gone, so a step without the file neither lasts nor reverses itself.
+    A reverse of the timer that already waits still removes both.
+    A file with the right rules that was there before `confirm` started stays, because an earlier `confirm` can have made that fix last.
+*   `reverse` removes the file, syncs the folder, then deletes the table.
+    A missing file or table counts as removed.
+    When a file that a boot loads cannot be removed, `reverse` still deletes the table, because the timer runs it only once and a locked-out client needs the port open.
+    It then exits 2 with the marker and names the file, whose table a later load brings back until a `reverse` removes the file.
 *   A stop of `nftables.service`, or a `flush ruleset` by hand, removes the table until the next restart of the unit or the next reboot, and the re-test then finds the open port again.
-*   A power loss after `confirm` wrote the file and before it stopped the timer leaves a table that comes back at boot with no successful `confirm`. The health checks had passed by then, and `reverse` removes it. The other order leaves a running rule with neither a timer nor a file, so this one is accepted.
+*   A power loss after `confirm` wrote the file and before it stopped the timer leaves a table that comes back at boot with no successful `confirm`.
+    The health checks had passed by then, and `reverse` removes it.
+    The other order leaves a running rule with neither a timer nor a file, so this one is accepted.
 
-A table with no file does not survive a reboot. A transient timer does not survive a reboot either: after a reboot inside the guard delay, the saved state stays and `pending` lists the plan id.
+A table with no file does not survive a reboot.
+A transient timer does not survive a reboot either: after a reboot inside the guard delay, the saved state stays and `pending` lists the plan id.
 
 A reverse restores a state in which the tool was connected, so a reverse does not use the guard.
 
 ### Closed lists
 
-These are the lists of the tool today. They live in `crates/protocol`, and [check_library.md](check_library.md) extends them.
+These are the lists of the tool today.
+They live in `crates/protocol`, and [check_library.md](check_library.md) extends them.
 
-*   **Facts (inspect),** with the exact values that the helper prints: `ssh_password_login` (`enabled` or `disabled`, and `enabled` when `PasswordAuthentication yes`, or `KbdInteractiveAuthentication yes` with `UsePAM yes`, holds globally or in a `Match` block). `account_state <name>` (`absent`, `locked` or `unlocked`. `locked` means password-locked and expired, and any other state of an existing account is `unlocked`). `listening <port>` (`not-listening`, `local-only`, `non-local firewall=allowed`, `non-local firewall=restricted` or `non-local firewall=blocked`, for TCP). `package_version <name>` (the installed version or `not-installed`. The `dpkg` states `installed`, `triggers-pending`, `triggers-awaited`, `half-configured` and `unpacked` have the package's files on disk and count as installed. `not-installed` and `config-files` do not. Any other state, such as `half-installed`, exits 1). `helper_checksum` (64 hex digits of SHA-256). `pending` (the plan ids with a scheduled reverse or a saved state, one per line and sorted, or `none`). `os_release` (`<id> <version>`, the values of `ID` and `VERSION_ID` in `/etc/os-release`, for example `debian 13` or `ubuntu 24.04`. One pair of matching quotes around a value is removed, and each part must match `^[a-z0-9._-]+$`. The helper reads only `/etc/os-release`, with no fallback to `/usr/lib/os-release`, its link target on Debian and Ubuntu. A missing file, a missing or repeated key or a value of another form exits 1, so Debian testing and unstable, which have no `VERSION_ID`, exit 1). `approver_keys` (`<key id> <SHA256 fingerprint>` for each key of `/etc/seawall-target/approvers`, one per line, `none`, or `invalid <reason>`, [check_library.md](check_library.md), "Approver-signed plans"). `sshd_option <keyword>` (the keyword's value in `sshd -T`, one value per line in its order, or `unset` when `sshd -T` prints no line of it. The value of `setenv`, `forcecommand`, `authorizedkeyscommand`, `authorizedprincipalscommand` and `subsystem` can hold a credential, so the helper prints `set` in its place, or `none` when `sshd -T` says so). `sshd_match_keywords` (the keywords that the `Match` blocks of `/etc/ssh/sshd_config` and its `Include` files set, one per line and sorted, or `none`). `listening_ports` (`<tcp or udp> <port> <local or non-local> <unit or -> <yes or no>` for each listening socket, one per line and sorted, or `none`). `firewall_input` (`<manager> <policy> <loopback guard> <SSH limit>`: `none`, `ufw`, `firewalld`, `nftables` or `mixed`, then `drop` or `accept`, then `yes` or `no` twice). `seawall_tables` (`<table> <loaded or missing>` for each Seawall firewall file, one per line and sorted, or `none`). [check_library.md](check_library.md), "Firewall values", defines the fields of these three. `unit <unit>` (`not-found` for an inactive unit that systemd does not find, or `<unit file state> <active state>`, such as `enabled active`, with `-` as the unit file state of a unit with no unit file). `active_units` (`<name> <type> <active state> <sub-state> <restarts>` for each service that is `active`, `reloading`, `refreshing`, `activating` or `failed`, one per line and sorted by name, with `-` as the type of a unit that has none. A list with no service exits 1). `file_meta <path id>` (`absent`, or `<type> <mode> <owner> <group>` of the path behind the id). `glob_meta <glob id>` (`absent`, or one line `<path> <type> <mode> <owner> <group>` for each match of the patterns behind the id, sorted by the path). Both file facts take only an id of a closed table and never follow a link at the end of a path. [check_library.md](check_library.md), "Facts", gives their forms. `config_value <file id> <key>` (the effective value of a listed key of a configuration file, `present` for a key without a value, or `unset`). `pam_stack <service>` (the rules of a listed PAM service with its includes expanded, one per line as `<type> <control> <module> <arguments>`, `absent` or `none`). `limits <item>` (the hard limit of the item for every user: a whole number, `unlimited` or `unset`). The rules of these three are in [check_library.md](check_library.md), "Facts". `accounts` (one line of 15 fields per account of `/etc/passwd`, never a password hash). `groups` (`<name> <GID> <members or ->` per group). `shells` (one path of `/etc/shells` per line, or `none`). `root_path` (`<folder> <type, absent or relative> <mode> <owner> <group>` per folder of root's `PATH`). `shell_settings` (three lines, the umask of the system's login files, the umask of root and `TMOUT`). The fields of these five are in [check_library.md](check_library.md), "Facts". `sudo_defaults` (`<name> <value> <scope>` for each `Defaults` setting, one per line and sorted, or `none`). `sudo_rules` (`<file> <users> <run-as> <tags> <command>` for each command of each rule, without the rules that Seawall installs in `/etc/sudoers.d/seawall`, one per line in the order that sudo reads them, or `none`). [check_library.md](check_library.md), "Sudo values", gives the fields of both. The firewall part of `listening` reads `nft list ruleset` and leaves out tables with `flags dormant`: `blocked` when an input chain with `policy drop` has no accept rule for the port, `restricted` when every such accept rule carries a source-address match, and `allowed` otherwise or when the helper is unsure. A `ct state` verdict map that accepts only `established` and `related` does not count as an accept rule. A rule limited to one address family by an `ip` or `ip6` header match counts only for that family. [helper/install.md](../../helper/install.md) lists the facts for the operator.
-*   **Step types:** `ssh_disable_password_login` (reachability-affecting). `account_lock <name>`. It runs `usermod -L -e 1`, which locks the password and expires the account, so sshd refuses a key login too. `firewall_restrict_port <port> <allowed addresses>` (reachability-affecting). Its table is loaded again after a reboot once the step is confirmed ("The helper"). [helper/install.md](../../helper/install.md) gives what each step and its reverse run.
-*   **Accounts that `account_lock` locks:** `admin`, `debian`, `guest`, `pi`, `test`, `ubuntu` and `user`. The helper holds this list, and the check `default-account-unlocked` of `accounts.toml` reads the same accounts, in the same order.
-*   **Health types,** run from the tool's machine: `ssh_reconnect`. `tcp_connect <port>`. Each runs under a time limit and gives a pass, or a fail with a reason.
-    *   `ssh_reconnect` makes a new SSH connection as `seawall-read` with the pinned host key and reads `helper_checksum`, as `scope_check` does. It passes when the checksum is the one of the helper that ships with the tool. It fails with `helper_checksum_mismatch`, with a reason of the read (`read_key_invalid`, `unreachable`, `host_key_mismatch`, `cannot_read`, `helper_refused`, `helper_failed`), or with `timeout`. Its limit is 20 seconds, below the 30-second call timer of a read, so a stalled call gives `timeout`. sshd closes its listening socket for a moment when it reloads, as `ssh_disable_password_login` and its reverse make it do. So when the target refuses, resets or closes the connection before it shows its host key, the check waits 250 milliseconds and connects again, inside the same 20 seconds. When the limit ends these attempts, the reason is `timeout`, also for a target that refuses every connection. Every other failure ends the check at once: another host key, a refused sign-in, a connection lost after the host key, a connect with no answer in 10 seconds, a failed name lookup, a wrong helper checksum and any answer of the helper. With more than one attempt, `detail` ends in `, after <n> attempts to connect`, for a pass and for a fail. When the limit ended the attempts, it also names the last failed connection.
-    *   `tcp_connect` makes one TCP connection to the port on the target and closes it at once, with nothing sent. It passes when the connection opens, and fails with `connect_failed` or `timeout`. Its limit is 10 seconds, with the name lookup inside it.
-    *   The `outputs` of the fix flow's record line hold `health`, `argument` (the port, or null), `passed`, `reason` (null for a pass) and `detail`. `detail` holds fingerprints, checksums and addresses, never key material.
-    *   The fix flow does not check "from an allowed address" before it applies. The gateway cannot know the address that the target sees: behind NAT, such as the user-mode network of the range, the target sees another address than the gateway's local one. The health checks `ssh_reconnect` and `tcp_connect` after the apply, the guard delay and the reverse on a failed health check cover a firewall step that shuts the tool out. `tcp_connect` records the source address it used in `detail`.
+*   **Facts (inspect),** with the exact values that the helper prints: `ssh_password_login` (`enabled` or `disabled`, and `enabled` when `PasswordAuthentication yes`, or `KbdInteractiveAuthentication yes` with `UsePAM yes`, holds globally or in a `Match` block).
+    `account_state <name>` (`absent`, `locked` or `unlocked`.
+    `locked` means password-locked and expired, and any other state of an existing account is `unlocked`).
+    `listening <port>` (`not-listening`, `local-only`, `non-local firewall=allowed`, `non-local firewall=restricted` or `non-local firewall=blocked`, for TCP).
+    `package_version <name>` (the installed version or `not-installed`.
+    The `dpkg` states `installed`, `triggers-pending`, `triggers-awaited`, `half-configured` and `unpacked` have the package's files on disk and count as installed.
+    `not-installed` and `config-files` do not.
+    Any other state, such as `half-installed`, exits 1).
+    `helper_checksum` (64 hex digits of SHA-256).
+    `pending` (the plan ids with a scheduled reverse or a saved state, one per line and sorted, or `none`).
+    `os_release` (`<id> <version>`, the values of `ID` and `VERSION_ID` in `/etc/os-release`, for example `debian 13` or `ubuntu 24.04`.
+    One pair of matching quotes around a value is removed, and each part must match `^[a-z0-9._-]+$`.
+    The helper reads only `/etc/os-release`, with no fallback to `/usr/lib/os-release`, its link target on Debian and Ubuntu.
+    A missing file, a missing or repeated key or a value of another form exits 1, so Debian testing and unstable, which have no `VERSION_ID`, exit 1).
+    `approver_keys` (`<key id> <SHA256 fingerprint>` for each key of `/etc/seawall-target/approvers`, one per line, `none`, or `invalid <reason>`, [check_library.md](check_library.md), "Approver-signed plans").
+    `sshd_option <keyword>` (the keyword's value in `sshd -T`, one value per line in its order, or `unset` when `sshd -T` prints no line of it.
+    The value of `setenv`, `forcecommand`, `authorizedkeyscommand`, `authorizedprincipalscommand` and `subsystem` can hold a credential, so the helper prints `set` in its place, or `none` when `sshd -T` says so).
+    `sshd_match_keywords` (the keywords that the `Match` blocks of `/etc/ssh/sshd_config` and its `Include` files set, one per line and sorted, or `none`).
+    `listening_ports` (`<tcp or udp> <port> <local or non-local> <unit or -> <yes or no>` for each listening socket, one per line and sorted, or `none`).
+    `firewall_input` (`<manager> <policy> <loopback guard> <SSH limit>`: `none`, `ufw`, `firewalld`, `nftables` or `mixed`, then `drop` or `accept`, then `yes` or `no` twice).
+    `seawall_tables` (`<table> <loaded or missing>` for each Seawall firewall file, one per line and sorted, or `none`).
+    [check_library.md](check_library.md), "Firewall values", defines the fields of these three.
+    `unit <unit>` (`not-found` for an inactive unit that systemd does not find, or `<unit file state> <active state>`, such as `enabled active`, with `-` as the unit file state of a unit with no unit file).
+    `active_units` (`<name> <type> <active state> <sub-state> <restarts>` for each service that is `active`, `reloading`, `refreshing`, `activating` or `failed`, one per line and sorted by name, with `-` as the type of a unit that has none.
+    A list with no service exits 1).
+    `file_meta <path id>` (`absent`, or `<type> <mode> <owner> <group>` of the path behind the id).
+    `glob_meta <glob id>` (`absent`, or one line `<path> <type> <mode> <owner> <group>` for each match of the patterns behind the id, sorted by the path).
+    Both file facts take only an id of a closed table and never follow a link at the end of a path.
+    [check_library.md](check_library.md), "Facts", gives their forms.
+    `config_value <file id> <key>` (the effective value of a listed key of a configuration file, `present` for a key without a value, or `unset`).
+    `pam_stack <service>` (the rules of a listed PAM service with its includes expanded, one per line as `<type> <control> <module> <arguments>`, `absent` or `none`).
+    `limits <item>` (the hard limit of the item for every user: a whole number, `unlimited` or `unset`).
+    The rules of these three are in [check_library.md](check_library.md), "Facts".
+    `accounts` (one line of 15 fields per account of `/etc/passwd`, never a password hash).
+    `groups` (`<name> <GID> <members or ->` per group).
+    `shells` (one path of `/etc/shells` per line, or `none`).
+    `root_path` (`<folder> <type, absent or relative> <mode> <owner> <group>` per folder of root's `PATH`).
+    `shell_settings` (three lines, the umask of the system's login files, the umask of root and `TMOUT`).
+    The fields of these five are in [check_library.md](check_library.md), "Facts".
+    `sudo_defaults` (`<name> <value> <scope>` for each `Defaults` setting, one per line and sorted, or `none`).
+    `sudo_rules` (`<file> <users> <run-as> <tags> <command>` for each command of each rule, without the rules that Seawall installs in `/etc/sudoers.d/seawall`, one per line in the order that sudo reads them, or `none`).
+    [check_library.md](check_library.md), "Sudo values", gives the fields of both.
+    The firewall part of `listening` reads `nft list ruleset` and leaves out tables with `flags dormant`: `blocked` when an input chain with `policy drop` has no accept rule for the port, `restricted` when every such accept rule carries a source-address match, and `allowed` otherwise or when the helper is unsure.
+    A `ct state` verdict map that accepts only `established` and `related` does not count as an accept rule.
+    A rule limited to one address family by an `ip` or `ip6` header match counts only for that family.
+    [helper/install.md](../../helper/install.md) lists the facts for the operator.
+*   **Step types:** `ssh_disable_password_login` (reachability-affecting).
+    `account_lock <name>`.
+    It runs `usermod -L -e 1`, which locks the password and expires the account, so sshd refuses a key login too.
+    `firewall_restrict_port <port> <allowed addresses>` (reachability-affecting).
+    Its table is loaded again after a reboot once the step is confirmed ("The helper").
+    [helper/install.md](../../helper/install.md) gives what each step and its reverse run.
+*   **Accounts that `account_lock` locks:** `admin`, `debian`, `guest`, `pi`, `test`, `ubuntu` and `user`.
+    The helper holds this list, and the check `default-account-unlocked` of `accounts.toml` reads the same accounts, in the same order.
+*   **Health types,** run from the tool's machine: `ssh_reconnect`.
+    `tcp_connect <port>`.
+    Each runs under a time limit and gives a pass, or a fail with a reason.
+    *   `ssh_reconnect` makes a new SSH connection as `seawall-read` with the pinned host key and reads `helper_checksum`, as `scope_check` does.
+        It passes when the checksum is the one of the helper that ships with the tool.
+        It fails with `helper_checksum_mismatch`, with a reason of the read (`read_key_invalid`, `unreachable`, `host_key_mismatch`, `cannot_read`, `helper_refused`, `helper_failed`), or with `timeout`.
+        Its limit is 20 seconds, below the 30-second call timer of a read, so a stalled call gives `timeout`.
+        sshd closes its listening socket for a moment when it reloads, as `ssh_disable_password_login` and its reverse make it do.
+        So when the target refuses, resets or closes the connection before it shows its host key, the check waits 250 milliseconds and connects again, inside the same 20 seconds.
+        When the limit ends these attempts, the reason is `timeout`, also for a target that refuses every connection.
+        Every other failure ends the check at once: another host key, a refused sign-in, a connection lost after the host key, a connect with no answer in 10 seconds, a failed name lookup, a wrong helper checksum and any answer of the helper.
+        With more than one attempt, `detail` ends in `, after <n> attempts to connect`, for a pass and for a fail.
+        When the limit ended the attempts, it also names the last failed connection.
+    *   `tcp_connect` makes one TCP connection to the port on the target and closes it at once, with nothing sent.
+        It passes when the connection opens, and fails with `connect_failed` or `timeout`.
+        Its limit is 10 seconds, with the name lookup inside it.
+    *   The `outputs` of the fix flow's record line hold `health`, `argument` (the port, or null), `passed`, `reason` (null for a pass) and `detail`.
+        `detail` holds fingerprints, checksums and addresses, never key material.
+    *   The fix flow does not check "from an allowed address" before it applies.
+        The gateway cannot know the address that the target sees: behind NAT, such as the user-mode network of the range, the target sees another address than the gateway's local one.
+        The health checks `ssh_reconnect` and `tcp_connect` after the apply, the guard delay and the reverse on a failed health check cover a firewall step that shuts the tool out.
+        `tcp_connect` records the source address it used in `detail`.
 
 ### Check files
 
-The checks are `[[check]]` entries of the area files of `checks-library/`, one file per area, in the format of "Check format" in [check_library.md](check_library.md). `crates/checks` loads them and refuses any unknown key, at any level. The gateway builds them into itself and loads them once at start: a library that does not load ends the start. A check has an `id`, a `class` (`reversible` or `human-only`), the distributions it runs on (values of `os_release`), its profiles, its reads (each a fact of "Closed lists", its argument, and the comparison that makes a finding), and for class reversible a `fix`: one step type with its parameters. The health checks of a plan come from its step type. The reverse is always "restore the saved state" and is not written in the file.
+The checks are `[[check]]` entries of the area files of `checks-library/`, one file per area, in the format of "Check format" in [check_library.md](check_library.md).
+`crates/checks` loads them and refuses any unknown key, at any level.
+The gateway builds them into itself and loads them once at start: a library that does not load ends the start.
+A check has an `id`, a `class` (`reversible` or `human-only`), the distributions it runs on (values of `os_release`), its profiles, its reads (each a fact of "Closed lists", its argument, and the comparison that makes a finding), and for class reversible a `fix`: one step type with its parameters.
+The health checks of a plan come from its step type.
+The reverse is always "restore the saved state" and is not written in the file.
 
-The state of a check on a target is the state of "Check format" in [check_library.md](check_library.md): `finding`, `clean`, `check_failed` or `not_checked`, or no line at all for a check that does not list the target's distribution. A finding wins over a failed read. `clean` needs every read complete. A failed read is `check_failed` with the reason `read_failed`, a read past its deadline with `deadline`, and a value that the fact cannot print with `unexpected_value`. `boot-os-supported` adds two reasons of `check_failed`: `release_unknown` for a Debian or Ubuntu release that its table does not have, and `clock_too_early` when the day of the tool's machine is before the day on which the table was read. A read whose fact the helper on the target does not know fails with `helper_too_old`. A check whose failed reads all have that reason, and that is not a finding, is `not_checked` with `helper_too_old`. A target whose `os_release` read failed, or gave a value of another form, has no known distribution: each check is `check_failed` with `no_distribution`. A check whose required check (`requires`) is not `clean` is `not_checked` with `requirement_not_met`. A finding has items: one for each account, port, package or unit of the finding. Its key is the argument of the read. For a read that takes no argument, the key is the fact's name. A finding of a line comparison has other keys: `any_line` gives one item for each matching line, keyed by field 1 of the line, such as a keyword of `sshd_match_keywords` or a service of `active_units`, with all fields of the line in `fields`. For `unit`, whose field 1 is the unit file state, the key is the argument of the read. `has_line` gives one item for each matching line, keyed by the whole line, with empty `fields`. The plan of a finding item holds the words of the `apply` command form after the step type: none, the account name, or the port and the allowed addresses.
+The state of a check on a target is the state of "Check format" in [check_library.md](check_library.md): `finding`, `clean`, `check_failed` or `not_checked`, or no line at all for a check that does not list the target's distribution.
+A finding wins over a failed read.
+`clean` needs every read complete.
+A failed read is `check_failed` with the reason `read_failed`, a read past its deadline with `deadline`, and a value that the fact cannot print with `unexpected_value`.
+`boot-os-supported` adds two reasons of `check_failed`: `release_unknown` for a Debian or Ubuntu release that its table does not have, and `clock_too_early` when the day of the tool's machine is before the day on which the table was read.
+A read whose fact the helper on the target does not know fails with `helper_too_old`.
+A check whose failed reads all have that reason, and that is not a finding, is `not_checked` with `helper_too_old`.
+A target whose `os_release` read failed, or gave a value of another form, has no known distribution: each check is `check_failed` with `no_distribution`.
+A check whose required check (`requires`) is not `clean` is `not_checked` with `requirement_not_met`.
+A finding has items: one for each account, port, package or unit of the finding.
+Its key is the argument of the read.
+For a read that takes no argument, the key is the fact's name.
+A finding of a line comparison has other keys: `any_line` gives one item for each matching line, keyed by field 1 of the line, such as a keyword of `sshd_match_keywords` or a service of `active_units`, with all fields of the line in `fields`.
+For `unit`, whose field 1 is the unit file state, the key is the argument of the read.
+`has_line` gives one item for each matching line, keyed by the whole line, with empty `fields`.
+The plan of a finding item holds the words of the `apply` command form after the step type: none, the account name, or the port and the allowed addresses.
 
 | Check | Area file | Finding when | Class | Fix | Health, from the step type |
 | --- | --- | --- | --- | --- | --- |
@@ -225,7 +454,8 @@ The state of a check on a target is the state of "Check format" in [check_librar
 | `management-port-public` | `firewall.toml` | Port 8080 listens on a non-local address and the firewall allows it | reversible | `firewall_restrict_port` | `ssh_reconnect`, `tcp_connect` |
 | `package-below-fixed` | `packages.toml` | `libde265-0` is below its fixed version for the target's distribution (`version_below`, with a comparison of its own for each release but Debian 12) | human-only | None | None |
 
-Each of the four runs on Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04 and is in the profiles `baseline` and `strict`. The other built-in checks are in [check_library_catalogue.md](check_library_catalogue.md).
+Each of the four runs on Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04 and is in the profiles `baseline` and `strict`.
+The other built-in checks are in [check_library_catalogue.md](check_library_catalogue.md).
 
 | Class | Fix card | Approval | Applied by the tool | Automatic reverse on failed health check |
 | --- | --- | --- | --- | --- |
@@ -251,66 +481,345 @@ Each of the four runs on Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04 and
             seawall-write ── seawall-helper apply / confirm / reverse (from the executor)
 ```
 
-*   **The gateway service** is the only writer of the record. It runs checks itself over SSH as `seawall-read`. Two of its arguments name the scope file (`--scope <file>`) and the private key of `seawall-read` (`--read-key <file>`). Two more name the approvers files of the tool's machine, `--approvers <file>` and `--approvers-revoked <file>`, read at each `fix_approve` and `scope_check` ([check_library.md](check_library.md), "Approver-signed plans"). It reads the scope file at each `scope_check`, `check`, `report`, `retest`, `fix_plan`, `fix_approve` and `fix_reverse` request, and the read key at each `scope_check`, `check`, `retest`, `fix_plan` and `fix_approve` request. At start it reads neither, unless the record leaves plans open: recovery then reads both to settle them ("Unfinished actions"). So an edit of the scope file needs no restart, and a missing file gives a refusal or a failed check instead of a failed start. A target's `profile` key in the scope file names the profile that `check` runs on it. The area files of the check library are built into the gateway, as the helper is, so the gateway takes no argument for them. For a fix it writes the intent, sends the plan to the executor, runs the health check, and writes the outcome. Two more arguments serve the fix flow, both optional: `--config <file>` (default `/etc/seawall/config.toml`), read at each `check` and `retest` for the check deadline and at each `fix_plan` for the guard delay and the plan expiry, and `--executor-socket <path>` (default `/run/seawall-executor/executor.sock`). A last optional argument, `--lookup-socket <path>` (default `/run/seawall-lookup/lookup.sock`), names the socket of the lookup service, and no operation uses it yet. The packaged unit passes none of the three, because the defaults are the packaged paths. At start it takes an exclusive lock on the file `gateway.lock` in the record folder and holds it until it exits, so a second gateway on the same record exits with code 1. A second gateway on a socket that a gateway listens on also exits with code 1. The probe of an existing socket never waits, so on Linux a process that accepts nothing on it counts as listening too.
-*   **The executor service** holds the write key and does one thing: it runs `seawall-helper` on the target named in a plan, as `seawall-write`. Its arguments are `--socket <path>`, `--write-key <file>`, `--scope <file>` and `--gateway-user <name>`, all required. It exits 2 for a usage error and 1 when it cannot start: an unknown `--gateway-user`, or a socket that another executor listens on (a stale socket is removed, as for the gateway). The details:
-    *   Caller. At start it looks up the uid of `--gateway-user`. It reads the peer uid of each connection (`SO_PEERCRED` on Linux, `getpeereid` on macOS). Any other uid gets `{"ok":false,"error":"not_allowed","detail":null}`, and the connection closes before a request is read. The socket has mode 0666 because the executor's user cannot give it to the gateway's group, so the uid check is the gate.
-    *   Framing. One JSON object per line, at most 64 KiB (`line_too_long`, then the executor closes the connection). A request line must arrive within 60 seconds of the connect or of the previous response, and a response must be taken within 60 seconds. It serves at most 8 connections at once. A connection over the limit gets `{"ok":false,"error":"busy","detail":null}`, and the connection closes before a request is read.
-    *   Requests: `{"op":"apply","target":<name>,"plan_id":<id>,"step":<step type>,"params":[<word>...],"guard_delay":<seconds or null>,"block":<plan block>,"signature":<armored SSHSIG>}`, `{"op":"confirm","target":<name>,"plan_id":<id>}` and `{"op":"reverse","target":<name>,"plan_id":<id>}`. They become the helper commands `apply <step> <params...> <plan id> [<guard delay>]`, `confirm <plan id>` and `reverse <plan id>`. The executor writes the block and the signature of `apply` to the helper's standard input, which checks them, and refuses an `apply` without them, or with more than 8192 bytes of them, as `malformed_request`. Before it connects, the executor checks the words with the forms of `crates/protocol`, the ones the helper uses, so no word can split or carry a shell character: the plan id `^[A-Za-z_][A-Za-z0-9_-]{0,63}$`, a guard delay a JSON integer from 30 to 3600, and for `params` the words of each step type: none for `ssh_disable_password_login`, for `account_lock` an account of the helper's account list that is not `root`, `seawall-read` or `seawall-write`, and for `firewall_restrict_port` a port from 1 to 65535 and the full allowed-address form of "Check files".
-    *   Target. A request names the target by `name` only. The executor reads the scope file at each request, so the host, the port and the pinned host key come from the operator's file, and a compromised gateway cannot point the write key at a host outside the scope.
-    *   Gate. Before each mode, on one SSH session as `seawall-write` with the write key, it runs the gate of `scope_check`: the host key must equal the pin, and `seawall-helper inspect helper_checksum` must equal the SHA-256 of the shipped helper. Same timeouts (connect 10 seconds, the gate 30 seconds), output limit (64 KiB) and exit mapping. For `confirm` and `reverse`, the executor tries its connection again by the rule of `ssh_reconnect`, inside the 30 seconds of the gate. For `apply`, it makes one attempt ("Stop"). It never tries again after the target shows its host key, so it sends each mode command at most once. As in `scope_check`, any one-line value that is not the checksum of the shipped helper is `helper_checksum_mismatch`, also a value that is not a checksum at all. A gate that fails runs no mode. The mode command then has 90 seconds: the helper's 60-second lock wait plus the 30 seconds of a call. The session's inactivity timeout covers those 90 seconds.
-    *   Reasons, in this order: `line_too_long`, `malformed_request` (not a JSON object or `op` not a string), `unknown_operation`, `malformed_request` (a missing field or a field of the wrong form), `scope_file_invalid`, `not_in_scope`, then the gate's `write_key_invalid`, `unreachable`, `host_key_mismatch`, `helper_checksum_mismatch`, `cannot_read`, `helper_refused` and `helper_failed`, then the mode's. A mode exit 1 is `mode_failed` (the target is as before), 2 is `mode_failed_changed` (the target can be changed and the saved state stays), 3 is `plan_in_use` (another run of the helper holds the plan id or its nonce, so that run can change the target) and 64 is `helper_refused`. A failure before the mode command starts is `unreachable`. A target that refuses, resets or closes each connection before it shows its host key gives it at once for `apply`, and when the 30 seconds of the gate end for `confirm` and `reverse`. With more than one attempt to connect, the `detail` of a failure ends in `, after <n> attempts to connect`, also when the mode command failed, which is sent at most once. Once the mode command has started, every other result is `no_result`: another exit status, no exit status, output over 64 KiB, a lost channel or connection, or the timeout. The target can then have changed.
-    *   Responses: `{"ok":true,"error":null,"detail":null,"op":<op>,"target":<name>,"plan_id":<id>,"host_key":<SHA-256 fingerprint>,"helper_checksum":<sum>}`, or `{"ok":false,"error":<reason>,"detail":<text or null>}` with `host_key` and `helper_checksum` when the gate learned them. For `host_key_mismatch`, `detail` holds the pinned and the offered fingerprints.
-    *   The executor writes no record line: the gateway is the only writer of the record. It logs one line for each request to standard error, with no key material.
-*   **The lookup service** `seawall-lookupd` asks the DNS servers of the internet for domain assessment and parses their answers, so the gateway does not. It runs as `seawall-lookup`, holds no key and writes no record line. It listens on `/run/seawall-lookup/lookup.sock`, where only root and `seawall-gw` can connect. The gateway has a client for it, and no operation asks it yet. [domain_assessment.md](domain_assessment.md), "The lookup service", gives its messages, limits and sandbox.
-*   **Roles** are two system groups, `seawall-operators` and `seawall-approvers`. The gateway reads the caller's user from the socket. A user is in a group when the group is the user's primary group or the user is in its member list. A member of the approvers group is an approver, also when it is in the operators group too. An approver can run every gateway operation. An operator can run `scope_check`, `check`, `status`, `report`, `fix_plan`, `plan_show`, `retest`, `stop` and `evidence_export`. Only an approver can run `fix_approve`, `fix_reverse` and `resume`. Any other user has no role.
-*   **Messages** on the sockets of the gateway and the executor are one JSON object per line: a request with `op` and its arguments, and a response with `ok` or `error` and a result. Gateway operations: `scope_check`, `check`, `status`, `report`, `fix_plan`, `plan_show`, `fix_approve`, `fix_reverse`, `retest`, `stop`, `resume`, `evidence_export`. Executor operations: `apply`, `confirm`, `reverse`. On the gateway socket, every request but an answered `plan_show`, an answered `status` and an answered `report` writes at least one record line, a `scope_check` of several targets writes one line for each target, a run of `check` writes its `run` lines, one `read` line for each read and one line for each check and target, or one target line for a target on which no check has a line, and a `retest` writes its `run` lines and one line for each check that it runs ("Re-test"). Every response after a written line carries `fingerprint`, the fingerprint of the last line the request wrote. A refused request gets `error` with one of these reasons, checked in this order: `line_too_long` (a line over 64 KiB, after which the gateway closes the connection), `no_role`, `malformed_request`, `unknown_operation`, `not_allowed` and `not_available` (an operation that this version does not build). The fields of `fix_plan`, `fix_approve` and `fix_reverse` are checked after `not_allowed`, as `malformed_request`. When the record write fails, the response is `record_failed` with no `fingerprint`, and the gateway opens the record again before the next request. The gateway reads the caller's user when it accepts a connection. It serves at most 64 connections at once, and at most 4 for each user, so one user cannot take the slots of another. It closes a connection over either limit before it reads a request. A request line must arrive whole within 60 seconds of the connect or of the previous response, so a line sent one byte at a time cannot hold a connection. The gateway closes a connection that misses that deadline, or that does not take a response for 60 seconds.
-*   **Scope file.** The scope file is TOML of at most 1 MiB, with a list of `[[target]]` tables, an optional list of `[[domain]]` tables and no other key. [domain_assessment.md](domain_assessment.md), "Scope file", gives the rules of a `[[domain]]` table, and no operation reads the domains yet. Each target has `name` (`^[a-z0-9][a-z0-9.-]{0,62}$`), `host` (a DNS name or an IP address), `port` (default 22) and `host_key`, one OpenSSH public key line of type `ssh-ed25519`. An unknown key, a duplicate name, a bad value or another host-key type makes the whole file invalid.
-*   **`scope_check`.** `{"op":"scope_check"}` checks every target of the scope file, one after the other in file order, and `{"op":"scope_check","target":"<name>"}` checks one. A `target` that is not a string is `malformed_request`. For each target, the gateway connects as `seawall-read` with the read key, accepts the target only when its host key equals the pinned key, comment left out, runs `seawall-helper inspect helper_checksum` and compares the result with the SHA-256 of the helper that ships with the tool. The connect has a timeout of 10 seconds and the whole call one of 30 seconds. The SSH calls run with no record lock held. Every record line has component `gateway` and action `scope_check`, and it never holds key material:
-    *   A missing, unreadable or invalid scope file is refused as `scope_file_invalid`, and a named target that the file lacks as `not_in_scope`, with no connection. Each writes one `refusal` line, and the response is `{"ok":false,"error":<reason>,"fingerprint":<fp>}`.
-    *   Otherwise the gateway writes one line for each target, and the response is `{"ok":true,"targets":[{"target":<name>,"state":"clean"|"refused"|"check_failed","reason":<reason or null>,"approver_keys":<object or null>,"fingerprint":<fp>}...],"fingerprint":<fp of the last line>}`. A scope file with no target writes one `check` line with state `clean` and `outputs` `{"targets":0}`, and gives `targets` `[]`. A target whose scope-file `profile` names no profile of `Library::profile` gets a `refusal` line with `profile_unknown` and `profile` in `outputs`, state `refused` in the response, and no connection. The other targets are checked as usual.
-    *   A host key that differs is a `refusal` line with `host_key_mismatch` and the SHA-256 fingerprints of the pinned and the offered key. The connection ends before sign-in, so no command runs.
-    *   A helper checksum that differs is a `refusal` line with `helper_checksum_mismatch`, the expected and the installed checksum. Any one-line UTF-8 value that is not the checksum of the shipped helper counts as a checksum that differs, also a value that is not a checksum at all.
+*   **The gateway service** is the only writer of the record.
+    It runs checks itself over SSH as `seawall-read`.
+    Two of its arguments name the scope file (`--scope <file>`) and the private key of `seawall-read` (`--read-key <file>`).
+    Two more name the approvers files of the tool's machine, `--approvers <file>` and `--approvers-revoked <file>`, read at each `fix_approve` and `scope_check` ([check_library.md](check_library.md), "Approver-signed plans").
+    It reads the scope file at each `scope_check`, `check`, `report`, `retest`, `fix_plan`, `fix_approve` and `fix_reverse` request, and the read key at each `scope_check`, `check`, `retest`, `fix_plan` and `fix_approve` request.
+    At start it reads neither, unless the record leaves plans open: recovery then reads both to settle them ("Unfinished actions").
+    So an edit of the scope file needs no restart, and a missing file gives a refusal or a failed check instead of a failed start.
+    A target's `profile` key in the scope file names the profile that `check` runs on it.
+    The area files of the check library are built into the gateway, as the helper is, so the gateway takes no argument for them.
+    For a fix it writes the intent, sends the plan to the executor, runs the health check, and writes the outcome.
+    Two more arguments serve the fix flow, both optional: `--config <file>` (default `/etc/seawall/config.toml`), read at each `check` and `retest` for the check deadline and at each `fix_plan` for the guard delay and the plan expiry, and `--executor-socket <path>` (default `/run/seawall-executor/executor.sock`).
+    A last optional argument, `--lookup-socket <path>` (default `/run/seawall-lookup/lookup.sock`), names the socket of the lookup service, and no operation uses it yet.
+    The packaged unit passes none of the three, because the defaults are the packaged paths.
+    At start it takes an exclusive lock on the file `gateway.lock` in the record folder and holds it until it exits, so a second gateway on the same record exits with code 1.
+    A second gateway on a socket that a gateway listens on also exits with code 1.
+    The probe of an existing socket never waits, so on Linux a process that accepts nothing on it counts as listening too.
+*   **The executor service** holds the write key and does one thing: it runs `seawall-helper` on the target named in a plan, as `seawall-write`.
+    Its arguments are `--socket <path>`, `--write-key <file>`, `--scope <file>` and `--gateway-user <name>`, all required.
+    It exits 2 for a usage error and 1 when it cannot start: an unknown `--gateway-user`, or a socket that another executor listens on (a stale socket is removed, as for the gateway).
+    The details:
+    *   Caller.
+        At start it looks up the uid of `--gateway-user`.
+        It reads the peer uid of each connection (`SO_PEERCRED` on Linux, `getpeereid` on macOS).
+        Any other uid gets `{"ok":false,"error":"not_allowed","detail":null}`, and the connection closes before a request is read.
+        The socket has mode 0666 because the executor's user cannot give it to the gateway's group, so the uid check is the gate.
+    *   Framing.
+        One JSON object per line, at most 64 KiB (`line_too_long`, then the executor closes the connection).
+        A request line must arrive within 60 seconds of the connect or of the previous response, and a response must be taken within 60 seconds.
+        It serves at most 8 connections at once.
+        A connection over the limit gets `{"ok":false,"error":"busy","detail":null}`, and the connection closes before a request is read.
+    *   Requests: `{"op":"apply","target":<name>,"plan_id":<id>,"step":<step type>,"params":[<word>...],"guard_delay":<seconds or null>,"block":<plan block>,"signature":<armored SSHSIG>}`, `{"op":"confirm","target":<name>,"plan_id":<id>}` and `{"op":"reverse","target":<name>,"plan_id":<id>}`.
+        They become the helper commands `apply <step> <params...> <plan id> [<guard delay>]`, `confirm <plan id>` and `reverse <plan id>`.
+        The executor writes the block and the signature of `apply` to the helper's standard input, which checks them, and refuses an `apply` without them, or with more than 8192 bytes of them, as `malformed_request`.
+        Before it connects, the executor checks the words with the forms of `crates/protocol`, the ones the helper uses, so no word can split or carry a shell character: the plan id `^[A-Za-z_][A-Za-z0-9_-]{0,63}$`, a guard delay a JSON integer from 30 to 3600, and for `params` the words of each step type: none for `ssh_disable_password_login`, for `account_lock` an account of the helper's account list that is not `root`, `seawall-read` or `seawall-write`, and for `firewall_restrict_port` a port from 1 to 65535 and the full allowed-address form of "Check files".
+    *   Target.
+        A request names the target by `name` only.
+        The executor reads the scope file at each request, so the host, the port and the pinned host key come from the operator's file, and a compromised gateway cannot point the write key at a host outside the scope.
+    *   Gate.
+        Before each mode, on one SSH session as `seawall-write` with the write key, it runs the gate of `scope_check`: the host key must equal the pin, and `seawall-helper inspect helper_checksum` must equal the SHA-256 of the shipped helper.
+        Same timeouts (connect 10 seconds, the gate 30 seconds), output limit (64 KiB) and exit mapping.
+        For `confirm` and `reverse`, the executor tries its connection again by the rule of `ssh_reconnect`, inside the 30 seconds of the gate.
+        For `apply`, it makes one attempt ("Stop").
+        It never tries again after the target shows its host key, so it sends each mode command at most once.
+        As in `scope_check`, any one-line value that is not the checksum of the shipped helper is `helper_checksum_mismatch`, also a value that is not a checksum at all.
+        A gate that fails runs no mode.
+        The mode command then has 90 seconds: the helper's 60-second lock wait plus the 30 seconds of a call.
+        The session's inactivity timeout covers those 90 seconds.
+    *   Reasons, in this order: `line_too_long`, `malformed_request` (not a JSON object or `op` not a string), `unknown_operation`, `malformed_request` (a missing field or a field of the wrong form), `scope_file_invalid`, `not_in_scope`, then the gate's `write_key_invalid`, `unreachable`, `host_key_mismatch`, `helper_checksum_mismatch`, `cannot_read`, `helper_refused` and `helper_failed`, then the mode's.
+        A mode exit 1 is `mode_failed` (the target is as before), 2 is `mode_failed_changed` (the target can be changed and the saved state stays), 3 is `plan_in_use` (another run of the helper holds the plan id or its nonce, so that run can change the target) and 64 is `helper_refused`.
+        A failure before the mode command starts is `unreachable`.
+        A target that refuses, resets or closes each connection before it shows its host key gives it at once for `apply`, and when the 30 seconds of the gate end for `confirm` and `reverse`.
+        With more than one attempt to connect, the `detail` of a failure ends in `, after <n> attempts to connect`, also when the mode command failed, which is sent at most once.
+        Once the mode command has started, every other result is `no_result`: another exit status, no exit status, output over 64 KiB, a lost channel or connection, or the timeout.
+        The target can then have changed.
+    *   Responses: `{"ok":true,"error":null,"detail":null,"op":<op>,"target":<name>,"plan_id":<id>,"host_key":<SHA-256 fingerprint>,"helper_checksum":<sum>}`, or `{"ok":false,"error":<reason>,"detail":<text or null>}` with `host_key` and `helper_checksum` when the gate learned them.
+        For `host_key_mismatch`, `detail` holds the pinned and the offered fingerprints.
+    *   The executor writes no record line: the gateway is the only writer of the record.
+        It logs one line for each request to standard error, with no key material.
+*   **The lookup service** `seawall-lookupd` asks the DNS servers of the internet for domain assessment and parses their answers, so the gateway does not.
+    It runs as `seawall-lookup`, holds no key and writes no record line.
+    It listens on `/run/seawall-lookup/lookup.sock`, where only root and `seawall-gw` can connect.
+    The gateway has a client for it, and no operation asks it yet.
+    [domain_assessment.md](domain_assessment.md), "The lookup service", gives its messages, limits and sandbox.
+*   **Roles** are two system groups, `seawall-operators` and `seawall-approvers`.
+    The gateway reads the caller's user from the socket.
+    A user is in a group when the group is the user's primary group or the user is in its member list.
+    A member of the approvers group is an approver, also when it is in the operators group too.
+    An approver can run every gateway operation.
+    An operator can run `scope_check`, `check`, `status`, `report`, `fix_plan`, `plan_show`, `retest`, `stop` and `evidence_export`.
+    Only an approver can run `fix_approve`, `fix_reverse` and `resume`.
+    Any other user has no role.
+*   **Messages** on the sockets of the gateway and the executor are one JSON object per line: a request with `op` and its arguments, and a response with `ok` or `error` and a result.
+    Gateway operations: `scope_check`, `check`, `status`, `report`, `fix_plan`, `plan_show`, `fix_approve`, `fix_reverse`, `retest`, `stop`, `resume`, `evidence_export`.
+    Executor operations: `apply`, `confirm`, `reverse`.
+    On the gateway socket, every request but an answered `plan_show`, an answered `status` and an answered `report` writes at least one record line, a `scope_check` of several targets writes one line for each target, a run of `check` writes its `run` lines, one `read` line for each read and one line for each check and target, or one target line for a target on which no check has a line, and a `retest` writes its `run` lines and one line for each check that it runs ("Re-test").
+    Every response after a written line carries `fingerprint`, the fingerprint of the last line the request wrote.
+    A refused request gets `error` with one of these reasons, checked in this order: `line_too_long` (a line over 64 KiB, after which the gateway closes the connection), `no_role`, `malformed_request`, `unknown_operation`, `not_allowed` and `not_available` (an operation that this version does not build).
+    The fields of `fix_plan`, `fix_approve` and `fix_reverse` are checked after `not_allowed`, as `malformed_request`.
+    When the record write fails, the response is `record_failed` with no `fingerprint`, and the gateway opens the record again before the next request.
+    The gateway reads the caller's user when it accepts a connection.
+    It serves at most 64 connections at once, and at most 4 for each user, so one user cannot take the slots of another.
+    It closes a connection over either limit before it reads a request.
+    A request line must arrive whole within 60 seconds of the connect or of the previous response, so a line sent one byte at a time cannot hold a connection.
+    The gateway closes a connection that misses that deadline, or that does not take a response for 60 seconds.
+*   **Scope file.** The scope file is TOML of at most 1 MiB, with a list of `[[target]]` tables, an optional list of `[[domain]]` tables and no other key.
+    [domain_assessment.md](domain_assessment.md), "Scope file", gives the rules of a `[[domain]]` table, and no operation reads the domains yet.
+    Each target has `name` (`^[a-z0-9][a-z0-9.-]{0,62}$`), `host` (a DNS name or an IP address), `port` (default 22) and `host_key`, one OpenSSH public key line of type `ssh-ed25519`.
+    An unknown key, a duplicate name, a bad value or another host-key type makes the whole file invalid.
+*   **`scope_check`.** `{"op":"scope_check"}` checks every target of the scope file, one after the other in file order, and `{"op":"scope_check","target":"<name>"}` checks one.
+    A `target` that is not a string is `malformed_request`.
+    For each target, the gateway connects as `seawall-read` with the read key, accepts the target only when its host key equals the pinned key, comment left out, runs `seawall-helper inspect helper_checksum` and compares the result with the SHA-256 of the helper that ships with the tool.
+    The connect has a timeout of 10 seconds and the whole call one of 30 seconds.
+    The SSH calls run with no record lock held.
+    Every record line has component `gateway` and action `scope_check`, and it never holds key material:
+    *   A missing, unreadable or invalid scope file is refused as `scope_file_invalid`, and a named target that the file lacks as `not_in_scope`, with no connection.
+        Each writes one `refusal` line, and the response is `{"ok":false,"error":<reason>,"fingerprint":<fp>}`.
+    *   Otherwise the gateway writes one line for each target, and the response is `{"ok":true,"targets":[{"target":<name>,"state":"clean"|"refused"|"check_failed","reason":<reason or null>,"approver_keys":<object or null>,"fingerprint":<fp>}...],"fingerprint":<fp of the last line>}`.
+        A scope file with no target writes one `check` line with state `clean` and `outputs` `{"targets":0}`, and gives `targets` `[]`.
+        A target whose scope-file `profile` names no profile of `Library::profile` gets a `refusal` line with `profile_unknown` and `profile` in `outputs`, state `refused` in the response, and no connection.
+        The other targets are checked as usual.
+    *   A host key that differs is a `refusal` line with `host_key_mismatch` and the SHA-256 fingerprints of the pinned and the offered key.
+        The connection ends before sign-in, so no command runs.
+    *   A helper checksum that differs is a `refusal` line with `helper_checksum_mismatch`, the expected and the installed checksum.
+        Any one-line UTF-8 value that is not the checksum of the shipped helper counts as a checksum that differs, also a value that is not a checksum at all.
     *   When both match, the line is a `check` with state `clean` and the host-key fingerprint and the checksum.
-    *   Approver keys. The gateway loads `/etc/seawall/approvers` and `/etc/seawall/approvers-revoked` once per request, after the scope file and before any connection. For each target whose gate passes, it then reads `approver_keys` in a second call as `seawall-read`, with the same timeouts, and compares it with those files ([check_library.md](check_library.md), "Approver-signed plans"). The response entry gets `approver_keys` `{"missing":[<key id>...],"revoked":[<fingerprint>...],"invalid":<reason or null>,"error":<reason or null>,"detail":<text or null>}`, and the `clean` line holds the same object in `outputs.approver_keys`. `missing` holds each enrolled key of the tool's machine, not revoked, that the target lacks. `revoked` holds each revoked key that the target still enrolls. `invalid` is the reason of a target value `invalid <reason>`. `error` is `approvers_file_invalid` when the files of the tool's machine do not load (no read is made, and `detail` holds the error), a read reason when the read fails, `helper_too_old` for a helper that does not know the fact (`detail` holds the text of the failed read, for `host_key_mismatch` the pinned and the offered fingerprints), or `unexpected_value`. A target whose gate does not pass gets no read and `approver_keys` null. The target's state and reason stay those of the gate.
-    *   When the tool cannot tell, the line is a `check` with state `check_failed` and a reason: `read_key_invalid` (no connection made), `unreachable` (a timeout, a refused connection or a failed sign-in), `cannot_read` (the helper exited 1), `helper_refused` (it exited 64) or `helper_failed` (any other exit, no exit status, output over the limit of the fact, output that is not UTF-8, no value, or more than one line from a fact of one line). A missing helper or `sudo` rule on the target makes `sudo -n` exit 1, which the record shows as `cannot_read` with the message from `sudo`. The state of a check adds its own reasons, given in "Check files": `read_failed`, `deadline`, `unexpected_value`, `no_distribution`, `release_unknown` and `clock_too_early` for `check_failed`, and `requirement_not_met` and `helper_too_old` for `not_checked`. A one-line value that the fact does not allow is `unexpected_value`, not `helper_failed`.
+    *   Approver keys.
+        The gateway loads `/etc/seawall/approvers` and `/etc/seawall/approvers-revoked` once per request, after the scope file and before any connection.
+        For each target whose gate passes, it then reads `approver_keys` in a second call as `seawall-read`, with the same timeouts, and compares it with those files ([check_library.md](check_library.md), "Approver-signed plans").
+        The response entry gets `approver_keys` `{"missing":[<key id>...],"revoked":[<fingerprint>...],"invalid":<reason or null>,"error":<reason or null>,"detail":<text or null>}`, and the `clean` line holds the same object in `outputs.approver_keys`.
+        `missing` holds each enrolled key of the tool's machine, not revoked, that the target lacks.
+        `revoked` holds each revoked key that the target still enrolls.
+        `invalid` is the reason of a target value `invalid <reason>`.
+        `error` is `approvers_file_invalid` when the files of the tool's machine do not load (no read is made, and `detail` holds the error), a read reason when the read fails, `helper_too_old` for a helper that does not know the fact (`detail` holds the text of the failed read, for `host_key_mismatch` the pinned and the offered fingerprints), or `unexpected_value`.
+        A target whose gate does not pass gets no read and `approver_keys` null.
+        The target's state and reason stay those of the gate.
+    *   When the tool cannot tell, the line is a `check` with state `check_failed` and a reason: `read_key_invalid` (no connection made), `unreachable` (a timeout, a refused connection or a failed sign-in), `cannot_read` (the helper exited 1), `helper_refused` (it exited 64) or `helper_failed` (any other exit, no exit status, output over the limit of the fact, output that is not UTF-8, no value, or more than one line from a fact of one line).
+        A missing helper or `sudo` rule on the target makes `sudo -n` exit 1, which the record shows as `cannot_read` with the message from `sudo`.
+        The state of a check adds its own reasons, given in "Check files": `read_failed`, `deadline`, `unexpected_value`, `no_distribution`, `release_unknown` and `clock_too_early` for `check_failed`, and `requirement_not_met` and `helper_too_old` for `not_checked`.
+        A one-line value that the fact does not allow is `unexpected_value`, not `helper_failed`.
     *   When a record write fails, the response is `record_failed`, and the remaining targets are not checked.
-*   **`check`.** `{"op":"check"}` starts a run of the checks against every target of the scope file, one after the other in file order, and `{"op":"check","target":"<name>"}` against one. A `target` or a `profile` that is not a string, `null` included, is `malformed_request`. Operators and approvers can run it. Each target runs the checks of its profile, in id order: the request's `profile`, else the target's `profile` key in the scope file, `baseline` by default ([check_library.md](check_library.md), "Profiles"). Every record line of a run has component `gateway`, action `check` and the run's id as `corr`:
-    *   Refusals, each one `refusal` line, in this order, before the run starts: `scope_file_invalid` and `not_in_scope`, as for `scope_check`, `config_invalid` (the configuration file is read at each `check` and `retest` for `check_deadline_seconds` only, a missing file or a file without the key gives 900 seconds, and the keys of `fix_plan` are not required), `profile_unknown` (a profile that `Library::profile` does not know, with `profile` in `outputs` and the target when its scope-file key named it), `run_in_progress` (one run of `check` goes at a time, beside at most one run of `retest`, and the line and the response hold the `corr` of the running run) and `run_id_failed` (`/dev/urandom` cannot give the run's id). The lock of the run table is held from the test of `run_in_progress` until the new run is in the table, so two concurrent `check` requests cannot both start a run.
-    *   The run's id is `r` and 16 lower-case hexadecimal digits. The gateway writes the `run` line `started`, with `outputs` `{"phase":"started","targets":[<names>],"profiles":{<name>:<profile>},"hosts":{<name>:{"host","port","host_key"}}}`, with `host_key` the SHA-256 fingerprint of the pinned key, and answers at once: `{"ok":true,"corr":<id>,"targets":[{"target":<name>,"profile":<profile>}...],"fingerprint":<fp>}`. A thread of the gateway then checks the targets. One key and one runtime serve the whole run, and the SSH calls run with no record lock held. A scope file with no target writes `started` and `complete` at once.
-    *   Each target gets one connection and one `inspect batch` call ("The helper"), which ends at the target's deadline: `check_deadline_seconds` of the configuration file, 900 by default, from the start of the target. The batch holds `helper_checksum`, then `os_release`, then each distinct read of the target's checks and of the checks they require, in check-id order and then read order. The gate decides from the first entry, with the function that `scope_check` uses, before any other value is used. When the host key and the helper checksum match, the gateway writes no line for the gate. A `host_key_mismatch` or a `helper_checksum_mismatch` writes the same `refusal` line as `scope_check`. A gate read that fails, or a batch that fails as a whole, writes one `check` line with state `check_failed`, `outputs` `{"reason":<reason>,"detail":<text>}` and no `check` key. A target that the gate stops gets no other line.
-    *   On a target that passed the gate, the gateway writes one `read` line for each read of the batch after `helper_checksum`: `outputs` `{"fact","argument","status":"complete","value"}`. A value over 16 KiB is kept as `value_head`, its first 16 KiB, with `bytes` and `sha256`. A failed read has its reason as `status`, `value` null and `detail`. A read that misses the deadline fails with `deadline`.
-    *   Each check of the target's distribution then writes one `check` line, with the state of "Check files". A check that a check requires is evaluated first. A check of another distribution writes none. A target that passed the gate gets the target line, one more `check` line, in two cases: no check has a line on it, or at least one check of the request names exact releases and none of those lists the target's release. A check that names every release of a distribution, such as `boot-os-supported`, does not count for the second case. The target line comes before the check lines of the target. A target with no known distribution gets none. The target line has state `not_checked`, reason `no_checks_for_distribution` and `outputs` `{"check":null,"checks":0,"reason":"no_checks_for_distribution","os_release":<value>,"profile":<profile>}`. So a target that only `boot-os-supported` checked, or that nothing checked, never counts as clean, also when the run ends between its two lines. A check line's `outputs` are `{"check":<id>,"class":<class>,"reason":<reason or null>,"items":[{"key","fields"}...],"results":[...],"os_release":<value or null>,"profile":<profile>,"reads":[<seq>...]}`, and a `not_checked` line with `requirement_not_met` adds `requirement`, the id of the required check. `profile` is the target's profile, or `requirement` for a check outside it that a check of the profile requires. `reads` holds the `seq` of the `read` lines of `os_release` and of the check's reads. `items` holds the items of a finding, and is empty for any other state. Each result is `{"fact":<fact>,"argument":<argument or null>,"value":<value or null>}`, one for each read of the check in read order. A failed read adds `read_reason`, the reason of the read, such as `cannot_read` or `deadline`, and `detail`, the first stderr line or the error text, cut at 4 KiB. When the `os_release` read failed, every check is `check_failed` with `no_distribution`, and the line holds `os_release_reason` and `os_release_detail` too, so the record says why the distribution is unknown.
-    *   After the last target, the run writes its `run` line `complete`. A `stop` during the run stops it before its next target, and the run writes its `run` line `stopped` ("Stop"). A record write that fails ends the run with no end line.
-    *   `fix_plan` keeps the flow of one call for each read: the gate, then `os_release`, then each read of the checks once, skipping the reads of a check that does not list the target's distribution. When `os_release` gives no distribution, the gateway makes no further call to the target: every check is `check_failed` with `no_distribution`, and each of its reads has `value` null, the `read_reason` of the `os_release` read (`helper_failed` for a value of another form) and the detail "not tried without a distribution". After a read of a target ends as `unreachable` or `host_key_mismatch`, the gateway connects to that target no more in this request. Each remaining read of the target fails, with `read_reason` `unreachable` or `host_key_mismatch` and the detail "not tried after an unreachable read" or "not tried after a host key mismatch". A cut-off at `os_release` keeps that detail, and every check is `check_failed` with `no_distribution`. After it, a check with a read not tried is `check_failed` with `read_failed`, unless another read is a finding. `fix_plan` runs one check and the checks that it requires, which have at most 12 reads in total ([check_library.md](check_library.md), "Check format"), so it takes at most 14 calls and 420 seconds. Its check lines have no `profile` and no `reads`. `crates/gateway/src/limits.rs` holds this bound, the size of a page and the longest response line, and the command line uses them. They follow from the limits of one check, so a new check raises none of them, and a test holds the built-in library to them.
-*   **`status`.** `{"op":"status","corr":<run id>}`, with `"results":true,"target":<name>` and an optional `"from":<index>` for a page of the entries of one target, by an operator or an approver. It serves the runs of `check` and of `retest`. A `corr` or `target` that is not a string, a `results` that is not a boolean, `results` true with no `target`, a `from` that is not a whole number of 0 or more, or a `from` without `results` true is `malformed_request`. `status` without `corr` stays `not_available`. It writes no record line. A run in the run table keeps in memory what `status` needs of its `run`, `check` and `refusal` lines, such as the state, the reason, the item keys and the fingerprint, and never the `results`. `status` of that run reads them and no record. For an ended run, and for `results`, it reads the record as `report` does, and keeps the same parts of the lines of the run. It keeps whole entries only for the page that was asked. The answer is `{"ok":true,"corr","state","exit","targets":[{"target","profile","progress","counts","gate","no_checks"}...],"fingerprint"}`, with `fingerprint` the last fingerprint of the record read, or of the run's last line for a run read from memory. The run thread holds a guard that removes the run from the table when the thread ends, also by a panic. `state` is `running` while the run is in the run table, `complete` or `stopped` from its end line, and `interrupted` for a run with neither, as after a restart or a failed record write. `progress` is `checking`, `done`, `partial`, `waiting` or `not_run`. Targets run one after the other, so in an `interrupted` run only the last target with a `read`, `check` or `refusal` line can have lines missing. It is `done` when it has a gate line, which is all that such a target gets. It is also `done` when the ids of its check lines are those that its profile, or in a re-test the `checks` of the `started` line, gives for its distribution, required checks among them, and it has the target line exactly when that distribution gets one (`check_flow::has_every_line`). Otherwise it is `partial`, also when a line names a check that the library does not have, because another version of the library wrote it. A target gets its first line after its whole batch, so a target that was cut off during the batch has no line and is `not_run`. `counts` has the target's entries by state: `clean`, `finding`, `check_failed`, `not_checked` and `refused`. `gate` is `{"state","reason"}` of the target's gate line, or null. `no_checks` is `{"state","reason"}` of its target line, or null. `exit` is 0 when every check line so far counts as accepted by `counts_as_accepted` with no exception ([check_library.md](check_library.md), "Exit codes"). A gate line or a target line is not accepted, and a `stopped` or `interrupted` run gives 1. In a run of `retest`, `profile` is null, and `exit` is 0 only when every line is `clean`. With `results`, the answer adds `target`, `from`, `next` and `lines`, a page of the entries of the target's `check` and `refusal` lines in the form `{"target","check","state","reason","items","results","fingerprint"}`, each with the fingerprint of its own line. A gate refusal has state `refused`, a failed gate `check_failed`, and the target line `not_checked` with `no_checks_for_distribution`, each with `check` null, `items` `[]` and `results` `[]`. A `corr` that names no run is `{"ok":false,"error":"unknown_run"}`, a target that is not in the run `not_in_run`, a `from` above 0 that names no line `no_such_line`, and a record that cannot be read `record_unreadable` with `detail`, none of them with a line.
-    *   **Pages.** `from` is the index of the first entry of the page, from 0, and `next` that of the entry after it, or null when the target has no further line now. Only the lines of this run and target count, so other lines in the record move no index. [check_library.md](check_library.md), "Changes to the gateway's check flow", gives the size of a page and the reason why a new check raises no limit ("Results in pages").
-    *   A record write that fails in `fix_plan` gives `record_failed`, and the gateway runs no further read or check. A write that fails in a run ends the run with no end line.
-*   **`report`.** `{"op":"report"}` gives the current state of every target of the scope file, in file order, and `{"op":"report","target":<name>}` that of one, by an operator or an approver. A `target` that is not a string is `malformed_request`. `scope_file_invalid` and `not_in_scope` are refused as for `scope_check`, each with one `refusal` line. Otherwise it writes no record line and connects to no target. The current state of a target is the set of its lines in the latest run of `check` with a `complete` line that lists it with the profile that the scope file gives it ([check_library.md](check_library.md), "Changes to the gateway's check flow"), so the lines of `retest`, of `fix_plan`, of a run with no `complete` line and of a run with another profile do not count. When `hosts` of the run's `started` line has another host, port or host key for the target than the scope file, or the line has no `hosts`, no complete run counts for the target: the same name can then be another machine. The gateway holds the writer lock only to take an `evidence::Snapshot`, which fixes the end of the record, and reads the lines up to that end without the lock. So a long read delays no record line, such as that of `stop`. The answer is `{"ok":true,"targets":[{"target","profile","corr","time","no_checks","by_area","by_exposure","findings"}...],"exit","fingerprint"}`. `time` is that of the `complete` line. `no_checks` is null, or `{"state","reason"}` of the gate line or the target line, or `not_checked` with `no_complete_run`. When no complete run counts for the target, `profile`, `corr` and `time` are null. `by_area` and `by_exposure` hold, for each area and exposure with a line, the counts `clean`, `finding`, `check_failed` and `not_checked`. `findings` holds `{"check","rank","items"}` for each finding, with `items` the number of its items, by rank and then check id. The rank is 1 for the exposure `initial-access`, 2 for `privilege-escalation`, 3 for `detection` and 4 for `hardening`. A check id that the built-in library lacks has area and exposure `unknown` and rank 5. `exit` is 0 when every line of every target in the answer counts as accepted ([check_library.md](check_library.md), "Exit codes"), and a target with `no_checks` gives 1. A record that cannot be read is `record_unreadable` with `detail` and no line.
-*   **`fix_plan`.** `{"op":"fix_plan","target":<name>,"check":<check id>,"argument":<argument or null>}`, by an operator or an approver. A request can leave `argument` out. The gateway reads the configuration file: TOML of at most 64 KiB with `guard_delay_seconds` (30 to 3600) and `plan_expiry_seconds` (1 to 604800), both required. `check_deadline_seconds` (60 to 3600, default 900) is allowed and checked, and `check` and `retest` use it ([check_library.md](check_library.md), "Configuration file"). `record_dir` and `record_file_bytes` are allowed and ignored, and any other key makes the file invalid. Every line has component `gateway`, and every line of a plan has `corr` the plan id once the plan id exists:
-    *   Refusals, each one `refusal` line, in this order, before any connection: `stopped` (the gateway is stopped), `config_invalid` (with the error in `detail`), `scope_file_invalid`, `not_in_scope`, `unknown_check` (no built-in check with that id), `argument_not_in_file` (no item of the check can have the argument as its key, or, for a null argument, the check has no item of a read that takes no argument), then, only for a check whose fix the helper performs, `target_busy` (the target has a plan that is pending and not expired, running, in plan state `reverse_failed`, or ended `unknown`, or another `fix_plan` of the target runs). The target is then reserved under the lock of the plan table, so two concurrent `fix_plan` of one target cannot both pass. `plan_id_failed` refuses a plan id that `/dev/urandom` cannot give. The argument of a finding is the `key` of its item ("The checks"): the words of the read's argument, the line of a `has_line` comparison, or field 1 of the matching line of an `any_line` comparison, such as a keyword of `sshd_match_keywords`, a service of `active_units` or the firewall manager of `firewall_input`. For `duplicate_field`, it is the value that the lines share. For `any_line` on `unit`, it is the unit, and on `listening_ports` it is `<protocol>/<port>`. It is null for the item that has the fact's name as its key. So the argument of `ssh-match-overrides` is the keyword, such as `permitrootlogin`, and a null argument is `argument_not_in_file`. `Check::can_have_item` in `crates/checks` holds the rule. Before the connection, the gateway checks only that a service name or a socket has its form. A service or a socket with no item gives `not_a_finding`.
-    *   The gateway runs the gate and the one check on the target as `check` does, with no lock held, and writes the same lines with action `fix_plan`. For a reversible check, when the line is a `finding` with an item for the argument, `Check::plan` gives the plan of that item, the plan is pending, and the check line's `outputs` gain `plan`: `{"plan_id","check","argument","step","params","reachability_affecting","guard_delay","health":[{"health","argument"}...],"expires"}`. The plan id is `p` and 16 lower-case hex digits from 8 bytes of `/dev/urandom`. `guard_delay` is the configured value for a reachability-affecting step and null for `account_lock`. `expires` is RFC 3339 UTC. The response is `{"ok":true,"plan":{...},"lines":[...],"fingerprint":<fp>}`, with `lines` in the form of `check`.
-    *   A human-only check, and a reversible check whose step type the helper does not perform yet, such as `sshd_set`, gets no reservation, no `target_busy` and no plan id, because its finding does not become a plan. Its check line has `corr` null. When the line is a `finding` with an item for the argument, the gateway writes one `refusal` line with `not_reversible` and the advice in `detail`, and the response is `{"ok":false,"error":"not_reversible","detail":<advice>,"lines":[...],"fingerprint":<fp of the refusal line>}`, with `lines` in the form of the results of `status`. For a step type that the helper does not perform yet, the error and the reason of the line are `fix_not_yet_available`, in the same form. The advice is `<item key> <item fields>: <advice of the check>`. Every item with the key of the argument counts, such as two services on one port: they are joined with `; `, at most 20 of them, then `and <n> more`. For `package-below-fixed`, that is the package and its installed version, then the advice of `packages.toml`, which names the fixed version of each distribution (CUJ 4). A check line with state `finding` of a human-only check opens a human-only pair for `retest` ("Re-test"), as a `check` line does. `retest` does not select the finding of a reversible check whose step type the helper does not perform yet, so a person who made the change runs `seawall check` to read it again.
-    *   When a check whose fix the helper performs gives a `finding` with an item for the argument and no plan can be made, the gateway writes the check line with `corr` null, then one `refusal` line, and the target is free. The response has the reason and `lines`. The reasons are `argument_not_in_file` for an argument that the step refuses and `plan_id_failed` for a plan block that cannot be made.
-    *   Otherwise (a gate refusal, a failed gate, a check of another distribution, or a line with no finding item for the argument), no plan exists, the target is free, and the response is `{"ok":false,"error":"not_a_finding","lines":[...],"fingerprint":<fp>}`. For a check of another distribution, `lines` holds the target line of `check`. A `fix_plan` of `boot-os-supported` gives only the line of that check.
+*   **`check`.** `{"op":"check"}` starts a run of the checks against every target of the scope file, one after the other in file order, and `{"op":"check","target":"<name>"}` against one.
+    A `target` or a `profile` that is not a string, `null` included, is `malformed_request`.
+    Operators and approvers can run it.
+    Each target runs the checks of its profile, in id order: the request's `profile`, else the target's `profile` key in the scope file, `baseline` by default ([check_library.md](check_library.md), "Profiles").
+    Every record line of a run has component `gateway`, action `check` and the run's id as `corr`:
+    *   Refusals, each one `refusal` line, in this order, before the run starts: `scope_file_invalid` and `not_in_scope`, as for `scope_check`, `config_invalid` (the configuration file is read at each `check` and `retest` for `check_deadline_seconds` only, a missing file or a file without the key gives 900 seconds, and the keys of `fix_plan` are not required), `profile_unknown` (a profile that `Library::profile` does not know, with `profile` in `outputs` and the target when its scope-file key named it), `run_in_progress` (one run of `check` goes at a time, beside at most one run of `retest`, and the line and the response hold the `corr` of the running run) and `run_id_failed` (`/dev/urandom` cannot give the run's id).
+        The lock of the run table is held from the test of `run_in_progress` until the new run is in the table, so two concurrent `check` requests cannot both start a run.
+    *   The run's id is `r` and 16 lower-case hexadecimal digits.
+        The gateway writes the `run` line `started`, with `outputs` `{"phase":"started","targets":[<names>],"profiles":{<name>:<profile>},"hosts":{<name>:{"host","port","host_key"}}}`, with `host_key` the SHA-256 fingerprint of the pinned key, and answers at once: `{"ok":true,"corr":<id>,"targets":[{"target":<name>,"profile":<profile>}...],"fingerprint":<fp>}`.
+        A thread of the gateway then checks the targets.
+        One key and one runtime serve the whole run, and the SSH calls run with no record lock held.
+        A scope file with no target writes `started` and `complete` at once.
+    *   Each target gets one connection and one `inspect batch` call ("The helper"), which ends at the target's deadline: `check_deadline_seconds` of the configuration file, 900 by default, from the start of the target.
+        The batch holds `helper_checksum`, then `os_release`, then each distinct read of the target's checks and of the checks they require, in check-id order and then read order.
+        The gate decides from the first entry, with the function that `scope_check` uses, before any other value is used.
+        When the host key and the helper checksum match, the gateway writes no line for the gate.
+        A `host_key_mismatch` or a `helper_checksum_mismatch` writes the same `refusal` line as `scope_check`.
+        A gate read that fails, or a batch that fails as a whole, writes one `check` line with state `check_failed`, `outputs` `{"reason":<reason>,"detail":<text>}` and no `check` key.
+        A target that the gate stops gets no other line.
+    *   On a target that passed the gate, the gateway writes one `read` line for each read of the batch after `helper_checksum`: `outputs` `{"fact","argument","status":"complete","value"}`.
+        A value over 16 KiB is kept as `value_head`, its first 16 KiB, with `bytes` and `sha256`.
+        A failed read has its reason as `status`, `value` null and `detail`.
+        A read that misses the deadline fails with `deadline`.
+    *   Each check of the target's distribution then writes one `check` line, with the state of "Check files".
+        A check that a check requires is evaluated first.
+        A check of another distribution writes none.
+        A target that passed the gate gets the target line, one more `check` line, in two cases: no check has a line on it, or at least one check of the request names exact releases and none of those lists the target's release.
+        A check that names every release of a distribution, such as `boot-os-supported`, does not count for the second case.
+        The target line comes before the check lines of the target.
+        A target with no known distribution gets none.
+        The target line has state `not_checked`, reason `no_checks_for_distribution` and `outputs` `{"check":null,"checks":0,"reason":"no_checks_for_distribution","os_release":<value>,"profile":<profile>}`.
+        So a target that only `boot-os-supported` checked, or that nothing checked, never counts as clean, also when the run ends between its two lines.
+        A check line's `outputs` are `{"check":<id>,"class":<class>,"reason":<reason or null>,"items":[{"key","fields"}...],"results":[...],"os_release":<value or null>,"profile":<profile>,"reads":[<seq>...]}`, and a `not_checked` line with `requirement_not_met` adds `requirement`, the id of the required check.
+        `profile` is the target's profile, or `requirement` for a check outside it that a check of the profile requires.
+        `reads` holds the `seq` of the `read` lines of `os_release` and of the check's reads.
+        `items` holds the items of a finding, and is empty for any other state.
+        Each result is `{"fact":<fact>,"argument":<argument or null>,"value":<value or null>}`, one for each read of the check in read order.
+        A failed read adds `read_reason`, the reason of the read, such as `cannot_read` or `deadline`, and `detail`, the first stderr line or the error text, cut at 4 KiB.
+        When the `os_release` read failed, every check is `check_failed` with `no_distribution`, and the line holds `os_release_reason` and `os_release_detail` too, so the record says why the distribution is unknown.
+    *   After the last target, the run writes its `run` line `complete`.
+        A `stop` during the run stops it before its next target, and the run writes its `run` line `stopped` ("Stop").
+        A record write that fails ends the run with no end line.
+    *   `fix_plan` keeps the flow of one call for each read: the gate, then `os_release`, then each read of the checks once, skipping the reads of a check that does not list the target's distribution.
+        When `os_release` gives no distribution, the gateway makes no further call to the target: every check is `check_failed` with `no_distribution`, and each of its reads has `value` null, the `read_reason` of the `os_release` read (`helper_failed` for a value of another form) and the detail "not tried without a distribution".
+        After a read of a target ends as `unreachable` or `host_key_mismatch`, the gateway connects to that target no more in this request.
+        Each remaining read of the target fails, with `read_reason` `unreachable` or `host_key_mismatch` and the detail "not tried after an unreachable read" or "not tried after a host key mismatch".
+        A cut-off at `os_release` keeps that detail, and every check is `check_failed` with `no_distribution`.
+        After it, a check with a read not tried is `check_failed` with `read_failed`, unless another read is a finding.
+        `fix_plan` runs one check and the checks that it requires, which have at most 12 reads in total ([check_library.md](check_library.md), "Check format"), so it takes at most 14 calls and 420 seconds.
+        Its check lines have no `profile` and no `reads`.
+        `crates/gateway/src/limits.rs` holds this bound, the size of a page and the longest response line, and the command line uses them.
+        They follow from the limits of one check, so a new check raises none of them, and a test holds the built-in library to them.
+*   **`status`.** `{"op":"status","corr":<run id>}`, with `"results":true,"target":<name>` and an optional `"from":<index>` for a page of the entries of one target, by an operator or an approver.
+    It serves the runs of `check` and of `retest`.
+    A `corr` or `target` that is not a string, a `results` that is not a boolean, `results` true with no `target`, a `from` that is not a whole number of 0 or more, or a `from` without `results` true is `malformed_request`.
+    `status` without `corr` stays `not_available`.
+    It writes no record line.
+    A run in the run table keeps in memory what `status` needs of its `run`, `check` and `refusal` lines, such as the state, the reason, the item keys and the fingerprint, and never the `results`.
+    `status` of that run reads them and no record.
+    For an ended run, and for `results`, it reads the record as `report` does, and keeps the same parts of the lines of the run.
+    It keeps whole entries only for the page that was asked.
+    The answer is `{"ok":true,"corr","state","exit","targets":[{"target","profile","progress","counts","gate","no_checks"}...],"fingerprint"}`, with `fingerprint` the last fingerprint of the record read, or of the run's last line for a run read from memory.
+    The run thread holds a guard that removes the run from the table when the thread ends, also by a panic.
+    `state` is `running` while the run is in the run table, `complete` or `stopped` from its end line, and `interrupted` for a run with neither, as after a restart or a failed record write.
+    `progress` is `checking`, `done`, `partial`, `waiting` or `not_run`.
+    Targets run one after the other, so in an `interrupted` run only the last target with a `read`, `check` or `refusal` line can have lines missing.
+    It is `done` when it has a gate line, which is all that such a target gets.
+    It is also `done` when the ids of its check lines are those that its profile, or in a re-test the `checks` of the `started` line, gives for its distribution, required checks among them, and it has the target line exactly when that distribution gets one (`check_flow::has_every_line`).
+    Otherwise it is `partial`, also when a line names a check that the library does not have, because another version of the library wrote it.
+    A target gets its first line after its whole batch, so a target that was cut off during the batch has no line and is `not_run`.
+    `counts` has the target's entries by state: `clean`, `finding`, `check_failed`, `not_checked` and `refused`.
+    `gate` is `{"state","reason"}` of the target's gate line, or null.
+    `no_checks` is `{"state","reason"}` of its target line, or null.
+    `exit` is 0 when every check line so far counts as accepted by `counts_as_accepted` with no exception ([check_library.md](check_library.md), "Exit codes").
+    A gate line or a target line is not accepted, and a `stopped` or `interrupted` run gives 1.
+    In a run of `retest`, `profile` is null, and `exit` is 0 only when every line is `clean`.
+    With `results`, the answer adds `target`, `from`, `next` and `lines`, a page of the entries of the target's `check` and `refusal` lines in the form `{"target","check","state","reason","items","results","fingerprint"}`, each with the fingerprint of its own line.
+    A gate refusal has state `refused`, a failed gate `check_failed`, and the target line `not_checked` with `no_checks_for_distribution`, each with `check` null, `items` `[]` and `results` `[]`.
+    A `corr` that names no run is `{"ok":false,"error":"unknown_run"}`, a target that is not in the run `not_in_run`, a `from` above 0 that names no line `no_such_line`, and a record that cannot be read `record_unreadable` with `detail`, none of them with a line.
+    *   **Pages.** `from` is the index of the first entry of the page, from 0, and `next` that of the entry after it, or null when the target has no further line now.
+        Only the lines of this run and target count, so other lines in the record move no index.
+        [check_library.md](check_library.md), "Changes to the gateway's check flow", gives the size of a page and the reason why a new check raises no limit ("Results in pages").
+    *   A record write that fails in `fix_plan` gives `record_failed`, and the gateway runs no further read or check.
+        A write that fails in a run ends the run with no end line.
+*   **`report`.** `{"op":"report"}` gives the current state of every target of the scope file, in file order, and `{"op":"report","target":<name>}` that of one, by an operator or an approver.
+    A `target` that is not a string is `malformed_request`.
+    `scope_file_invalid` and `not_in_scope` are refused as for `scope_check`, each with one `refusal` line.
+    Otherwise it writes no record line and connects to no target.
+    The current state of a target is the set of its lines in the latest run of `check` with a `complete` line that lists it with the profile that the scope file gives it ([check_library.md](check_library.md), "Changes to the gateway's check flow"), so the lines of `retest`, of `fix_plan`, of a run with no `complete` line and of a run with another profile do not count.
+    When `hosts` of the run's `started` line has another host, port or host key for the target than the scope file, or the line has no `hosts`, no complete run counts for the target: the same name can then be another machine.
+    The gateway holds the writer lock only to take an `evidence::Snapshot`, which fixes the end of the record, and reads the lines up to that end without the lock.
+    So a long read delays no record line, such as that of `stop`.
+    The answer is `{"ok":true,"targets":[{"target","profile","corr","time","no_checks","by_area","by_exposure","findings"}...],"exit","fingerprint"}`.
+    `time` is that of the `complete` line.
+    `no_checks` is null, or `{"state","reason"}` of the gate line or the target line, or `not_checked` with `no_complete_run`.
+    When no complete run counts for the target, `profile`, `corr` and `time` are null.
+    `by_area` and `by_exposure` hold, for each area and exposure with a line, the counts `clean`, `finding`, `check_failed` and `not_checked`.
+    `findings` holds `{"check","rank","items"}` for each finding, with `items` the number of its items, by rank and then check id.
+    The rank is 1 for the exposure `initial-access`, 2 for `privilege-escalation`, 3 for `detection` and 4 for `hardening`.
+    A check id that the built-in library lacks has area and exposure `unknown` and rank 5.
+    `exit` is 0 when every line of every target in the answer counts as accepted ([check_library.md](check_library.md), "Exit codes"), and a target with `no_checks` gives 1.
+    A record that cannot be read is `record_unreadable` with `detail` and no line.
+*   **`fix_plan`.** `{"op":"fix_plan","target":<name>,"check":<check id>,"argument":<argument or null>}`, by an operator or an approver.
+    A request can leave `argument` out.
+    The gateway reads the configuration file: TOML of at most 64 KiB with `guard_delay_seconds` (30 to 3600) and `plan_expiry_seconds` (1 to 604800), both required.
+    `check_deadline_seconds` (60 to 3600, default 900) is allowed and checked, and `check` and `retest` use it ([check_library.md](check_library.md), "Configuration file").
+    `record_dir` and `record_file_bytes` are allowed and ignored, and any other key makes the file invalid.
+    Every line has component `gateway`, and every line of a plan has `corr` the plan id once the plan id exists:
+    *   Refusals, each one `refusal` line, in this order, before any connection: `stopped` (the gateway is stopped), `config_invalid` (with the error in `detail`), `scope_file_invalid`, `not_in_scope`, `unknown_check` (no built-in check with that id), `argument_not_in_file` (no item of the check can have the argument as its key, or, for a null argument, the check has no item of a read that takes no argument), then, only for a check whose fix the helper performs, `target_busy` (the target has a plan that is pending and not expired, running, in plan state `reverse_failed`, or ended `unknown`, or another `fix_plan` of the target runs).
+        The target is then reserved under the lock of the plan table, so two concurrent `fix_plan` of one target cannot both pass.
+        `plan_id_failed` refuses a plan id that `/dev/urandom` cannot give.
+        The argument of a finding is the `key` of its item ("The checks"): the words of the read's argument, the line of a `has_line` comparison, or field 1 of the matching line of an `any_line` comparison, such as a keyword of `sshd_match_keywords`, a service of `active_units` or the firewall manager of `firewall_input`.
+        For `duplicate_field`, it is the value that the lines share.
+        For `any_line` on `unit`, it is the unit, and on `listening_ports` it is `<protocol>/<port>`.
+        It is null for the item that has the fact's name as its key.
+        So the argument of `ssh-match-overrides` is the keyword, such as `permitrootlogin`, and a null argument is `argument_not_in_file`.
+        `Check::can_have_item` in `crates/checks` holds the rule.
+        Before the connection, the gateway checks only that a service name or a socket has its form.
+        A service or a socket with no item gives `not_a_finding`.
+    *   The gateway runs the gate and the one check on the target as `check` does, with no lock held, and writes the same lines with action `fix_plan`.
+        For a reversible check, when the line is a `finding` with an item for the argument, `Check::plan` gives the plan of that item, the plan is pending, and the check line's `outputs` gain `plan`: `{"plan_id","check","argument","step","params","reachability_affecting","guard_delay","health":[{"health","argument"}...],"expires"}`.
+        The plan id is `p` and 16 lower-case hex digits from 8 bytes of `/dev/urandom`.
+        `guard_delay` is the configured value for a reachability-affecting step and null for `account_lock`.
+        `expires` is RFC 3339 UTC.
+        The response is `{"ok":true,"plan":{...},"lines":[...],"fingerprint":<fp>}`, with `lines` in the form of `check`.
+    *   A human-only check, and a reversible check whose step type the helper does not perform yet, such as `sshd_set`, gets no reservation, no `target_busy` and no plan id, because its finding does not become a plan.
+        Its check line has `corr` null.
+        When the line is a `finding` with an item for the argument, the gateway writes one `refusal` line with `not_reversible` and the advice in `detail`, and the response is `{"ok":false,"error":"not_reversible","detail":<advice>,"lines":[...],"fingerprint":<fp of the refusal line>}`, with `lines` in the form of the results of `status`.
+        For a step type that the helper does not perform yet, the error and the reason of the line are `fix_not_yet_available`, in the same form.
+        The advice is `<item key> <item fields>: <advice of the check>`.
+        Every item with the key of the argument counts, such as two services on one port: they are joined with `; `, at most 20 of them, then `and <n> more`.
+        For `package-below-fixed`, that is the package and its installed version, then the advice of `packages.toml`, which names the fixed version of each distribution (CUJ 4).
+        A check line with state `finding` of a human-only check opens a human-only pair for `retest` ("Re-test"), as a `check` line does.
+        `retest` does not select the finding of a reversible check whose step type the helper does not perform yet, so a person who made the change runs `seawall check` to read it again.
+    *   When a check whose fix the helper performs gives a `finding` with an item for the argument and no plan can be made, the gateway writes the check line with `corr` null, then one `refusal` line, and the target is free.
+        The response has the reason and `lines`.
+        The reasons are `argument_not_in_file` for an argument that the step refuses and `plan_id_failed` for a plan block that cannot be made.
+    *   Otherwise (a gate refusal, a failed gate, a check of another distribution, or a line with no finding item for the argument), no plan exists, the target is free, and the response is `{"ok":false,"error":"not_a_finding","lines":[...],"fingerprint":<fp>}`.
+        For a check of another distribution, `lines` holds the target line of `check`.
+        A `fix_plan` of `boot-os-supported` gives only the line of that check.
     *   A `stop` that arrives while the gate and the check run makes the gateway keep no plan: the insert of the plan checks the stop flag under the lock of the plan table, and the gateway writes a `refusal` line with `stopped` and `corr` the plan id.
-    *   Plans live in memory in the gateway. A restart loses them, except the plans that recovery keeps in plan state `unknown` or `reverse_failed` ("Record", "Unfinished actions").
-*   **`plan_show`.** `{"op":"plan_show","plan_id":<id>}`, by an operator or an approver, gives the plan block, `block_sha256` and the fix card of a plan, and writes no record line. A plan that recovery kept has no block and is `unknown_plan`. `fix_plan` builds the block and adds `block` and `block_sha256` to the plan ([check_library.md](check_library.md), "Approver-signed plans").
-*   **`fix_approve`.** `{"op":"fix_approve","plan_id":<id>,"signature":<armored SSHSIG>}`, by an approver only. Refusals, each one `refusal` line with `corr` the plan id: `stopped`, `signature_missing`, `unknown_plan`, `plan_not_pending`, `plan_expired` (the plan is removed and the target is free), then the signature checks of [check_library.md](check_library.md), "Approver-signed plans": `signature_invalid` for a plan with no block, `approvers_file_invalid`, `key_unknown` or `signature_invalid`, `key_revoked` and `key_not_yours`, then `scope_file_invalid`, `not_in_scope` and `read_key_invalid`. The plan checks are made under the lock, the others with no lock held. Only then does the plan move from pending to running, under the lock. The move checks again that the plan is pending and not expired, then that the gateway is not stopped (`stopped`), then that fewer than 8 plans run (`executor_busy`), so a refusal leaves the plan pending. Each run holds at most one executor connection at a time, so the gateway stays within the executor's limit of 8. Then, in this order:
-    1.  An `approval` line, action `fix_approve`, `outputs` the plan with the signer's `key_id`, `key_fingerprint` and `signature`. An `intent` line, action `apply`, `outputs` the plan. When either write fails, the response is `record_failed`, the plan is pending again, and nothing goes to the executor ("Write order").
-    2.  `apply` to the executor with the plan's step, words and guard delay, its block and the signature. The plan keeps the guard delay of its `fix_plan`, so an edit of the configuration file after the plan does not change it.
-    3.  After an `ok` apply, the health checks of the step type, in order, `ssh_reconnect` with its 20 seconds and `tcp_connect` with its 10, on the scope's target with the read key. They stop at the first that fails. When all pass, `confirm` for a plan with a guard delay, then an `outcome` line, action `apply`, state `applied`, or `unknown` when `confirm` fails. When one fails, an `outcome` line, action `apply`, state `failed`, an `intent` line, action `reverse`, `reverse` to the executor and an `outcome` line, action `reverse`. The reverse runs even when its intent write fails, and no `confirm` goes out. So the guard timer of a plan with a guard delay is still armed, and a reverse that the state map gives `failed` is written `unknown` instead, with plan state `unknown` (CUJ 3).
+    *   Plans live in memory in the gateway.
+        A restart loses them, except the plans that recovery keeps in plan state `unknown` or `reverse_failed` ("Record", "Unfinished actions").
+*   **`plan_show`.** `{"op":"plan_show","plan_id":<id>}`, by an operator or an approver, gives the plan block, `block_sha256` and the fix card of a plan, and writes no record line.
+    A plan that recovery kept has no block and is `unknown_plan`.
+    `fix_plan` builds the block and adds `block` and `block_sha256` to the plan ([check_library.md](check_library.md), "Approver-signed plans").
+*   **`fix_approve`.** `{"op":"fix_approve","plan_id":<id>,"signature":<armored SSHSIG>}`, by an approver only.
+    Refusals, each one `refusal` line with `corr` the plan id: `stopped`, `signature_missing`, `unknown_plan`, `plan_not_pending`, `plan_expired` (the plan is removed and the target is free), then the signature checks of [check_library.md](check_library.md), "Approver-signed plans": `signature_invalid` for a plan with no block, `approvers_file_invalid`, `key_unknown` or `signature_invalid`, `key_revoked` and `key_not_yours`, then `scope_file_invalid`, `not_in_scope` and `read_key_invalid`.
+    The plan checks are made under the lock, the others with no lock held.
+    Only then does the plan move from pending to running, under the lock.
+    The move checks again that the plan is pending and not expired, then that the gateway is not stopped (`stopped`), then that fewer than 8 plans run (`executor_busy`), so a refusal leaves the plan pending.
+    Each run holds at most one executor connection at a time, so the gateway stays within the executor's limit of 8.
+    Then, in this order:
+    1.  An `approval` line, action `fix_approve`, `outputs` the plan with the signer's `key_id`, `key_fingerprint` and `signature`.
+        An `intent` line, action `apply`, `outputs` the plan.
+        When either write fails, the response is `record_failed`, the plan is pending again, and nothing goes to the executor ("Write order").
+    2.  `apply` to the executor with the plan's step, words and guard delay, its block and the signature.
+        The plan keeps the guard delay of its `fix_plan`, so an edit of the configuration file after the plan does not change it.
+    3.  After an `ok` apply, the health checks of the step type, in order, `ssh_reconnect` with its 20 seconds and `tcp_connect` with its 10, on the scope's target with the read key.
+        They stop at the first that fails.
+        When all pass, `confirm` for a plan with a guard delay, then an `outcome` line, action `apply`, state `applied`, or `unknown` when `confirm` fails.
+        When one fails, an `outcome` line, action `apply`, state `failed`, an `intent` line, action `reverse`, `reverse` to the executor and an `outcome` line, action `reverse`.
+        The reverse runs even when its intent write fails, and no `confirm` goes out.
+        So the guard timer of a plan with a guard delay is still armed, and a reverse that the state map gives `failed` is written `unknown` instead, with plan state `unknown` (CUJ 3).
     4.  An apply that is not `ok` writes one `outcome` line, action `apply`, with its state, and runs no health check, no `confirm` and no `reverse`.
-    *   State map of an executor response: `ok` gives `applied` or `reversed`. No connection to the executor socket, a refusal before the mode (`busy` included), `mode_failed` and `helper_refused` give `failed`: the target is as before the request. `mode_failed_changed`, `plan_in_use`, `no_result`, another reason, a lost connection or a timeout after the request was sent, and a response of another form give `unknown`. The gateway connects once for each request, writes one line and reads one line of at most 64 KiB, with a write timeout of 60 seconds and a read timeout of 180 seconds (the executor's 10, 30 and 90 seconds, plus margin). An `outcome` line's `outputs` hold `plan_id`, the executor responses and the health outputs. The apply outcome of `plan_in_use` also holds `reason` `plan_in_use`: the plan ends `unknown` and keeps the target busy, and `fix_reverse` or the next start settles it. The `fix_approve` response holds `reason` `plan_in_use` too. When the other run's step failed and was restored, the plan's `reverse` exits 1, the plan stays `unknown`, and only the next start settles it.
-    *   The guard timer on the target starts with the apply, and the health checks and `confirm` can outlast a short guard delay. Then the target reverses the step by itself, `confirm` fails, and the plan ends `unknown`.
-    *   Plan states at the end: `applied`, `reversed`, `failed` (the step is not applied), `reverse_failed` (a reverse failed, no guard timer can reverse the step, the step is still applied, and its `outcome` line has action `reverse` and state `failed`) and `unknown`. `applied`, `reversed` and `failed` free the target. `reverse_failed` keeps it busy and the plan reversible by `fix_reverse`. `unknown` keeps it busy until `fix_reverse` or until the next start settles it (`recover.rs`).
-    *   The response is `{"ok":true,"plan_id","target","state":<plan state>,"health":[...],"fingerprint"}`, with only the health checks that ran. When a write after the intent fails, the flow finishes and the response is `{"ok":false,"error":"record_failed","plan_id","state":<plan state>}`.
-*   **`fix_reverse`.** `{"op":"fix_reverse","plan_id":<id>}`, by an approver only. Refusals, with `corr` the plan id: `unknown_plan`, `plan_not_applied` (the plan is not `applied`, `reverse_failed` or `unknown`, which includes a running plan), `target_busy` (another plan of the target is pending or running), `scope_file_invalid`, `not_in_scope` and `executor_busy`. The plan then moves to running under the lock, which checks its state again and that fewer than 8 plans run (`executor_busy`). Then an `intent` line, action `reverse` (the reverse runs even when this write fails), `reverse` to the executor and an `outcome` line, action `reverse`, with the state map above. The plan ends `reversed`, `reverse_failed` or `unknown`. The response is the one of `fix_approve` without `health`. A plan in state `unknown` can be reversed, because its apply intent authorises the reverse ("Write order"), and without it a target whose plan ended `unknown` with a saved state and no timer (`account_lock`) stays busy for good. Such a plan can also have no saved state on the target (a lost reply to an `apply` that never ran, or a failed `confirm` that the timer then reversed), and the helper's `reverse` then exits 1, which the executor reports as `mode_failed`. So a reverse of a plan in state `unknown` that changes nothing ends `unknown` (outcome state `unknown`), as a reverse with the timer armed does, and not `reverse_failed`. The next start reads `pending` and settles it.
-*   **Stop.** `seawall stop` makes the gateway refuse new plans and finish no further steps of running ones, and stops a run of `check` and a run of `retest` before their next target. `seawall resume`, by an approver, clears it. The gateway operations are `{"op":"stop"}` (operator and approver) and `{"op":"resume"}` (approver only), with no field:
-    *   Each writes one `control` line, action `stop` or `resume`, `target` and `corr` null, `outputs` `{"stopped":<bool after the request>,"was_stopped":<bool before>}`, then sets the flag. One lock only for control is held from the write of the line through the change of the flag, so two concurrent requests cannot write their lines in one order and set the flag in the other. A `stop` of a stopped gateway and a `resume` of a running one are answered `ok` and recorded. The response is `{"ok":true,"stopped":<bool>,"fingerprint"}`. A failed write is `record_failed` and does not change the flag.
-    *   The flag lives in the plan table, under its lock. While it is set, `fix_plan` and `fix_approve` are refused with `stopped`, the first refusal of each. The move of a plan to running and the insert of a new plan check the flag again under the lock, so no pending plan is made and no plan starts while stopped. `fix_reverse` is not refused, and a running plan still runs its reverse after a failed health check: a reverse restores a state in which the tool was connected ("The helper"), which is what a stop is for. `scope_check`, `check` and `retest` change nothing and are not refused. A `stop` also sets the stop request of each run that is going: the run reads it before each target, so the target in progress ends first, within its deadline, and the run then writes its `run` line `stopped`. A `check` or `retest` after the stop starts a new run.
-    *   `fix_approve` reads the flag before it sends `apply`, before each health check and before `confirm`. Before `apply`, nothing goes to the executor: one `outcome` line, action `apply`, state `failed`, `outputs.stopped` true, and the plan ends `failed`. After an `ok` apply, no further health check and no `confirm`: one `outcome` line, action `apply`, state `unknown`, `outputs.stopped` true, with the health checks that ran. With a guard delay, the timer on the target reverses the step. The plan ends `unknown`, its target stays busy, and an approver can reverse it after `resume`.
-    *   A stop holds back every change that is not sent yet. The executor does not know the flag, so it makes one attempt to connect for `apply` and never tries that connection again. When the attempt fails, nothing was sent, the target is as before and the plan ends `failed`. So no change reaches the target from a later attempt, after a stop. An `apply` that the executor already has when the stop comes can still run when its one attempt opens. `confirm` and `reverse` connect again: they end a change that is already on the target.
-    *   The stop lasts over a restart, because the packaged unit restarts on failure: at start, the last `control` line of the record decides whether the gateway starts stopped. No other file holds the state.
+    *   State map of an executor response: `ok` gives `applied` or `reversed`.
+        No connection to the executor socket, a refusal before the mode (`busy` included), `mode_failed` and `helper_refused` give `failed`: the target is as before the request.
+        `mode_failed_changed`, `plan_in_use`, `no_result`, another reason, a lost connection or a timeout after the request was sent, and a response of another form give `unknown`.
+        The gateway connects once for each request, writes one line and reads one line of at most 64 KiB, with a write timeout of 60 seconds and a read timeout of 180 seconds (the executor's 10, 30 and 90 seconds, plus margin).
+        An `outcome` line's `outputs` hold `plan_id`, the executor responses and the health outputs.
+        The apply outcome of `plan_in_use` also holds `reason` `plan_in_use`: the plan ends `unknown` and keeps the target busy, and `fix_reverse` or the next start settles it.
+        The `fix_approve` response holds `reason` `plan_in_use` too.
+        When the other run's step failed and was restored, the plan's `reverse` exits 1, the plan stays `unknown`, and only the next start settles it.
+    *   The guard timer on the target starts with the apply, and the health checks and `confirm` can outlast a short guard delay.
+        Then the target reverses the step by itself, `confirm` fails, and the plan ends `unknown`.
+    *   Plan states at the end: `applied`, `reversed`, `failed` (the step is not applied), `reverse_failed` (a reverse failed, no guard timer can reverse the step, the step is still applied, and its `outcome` line has action `reverse` and state `failed`) and `unknown`.
+        `applied`, `reversed` and `failed` free the target.
+        `reverse_failed` keeps it busy and the plan reversible by `fix_reverse`.
+        `unknown` keeps it busy until `fix_reverse` or until the next start settles it (`recover.rs`).
+    *   The response is `{"ok":true,"plan_id","target","state":<plan state>,"health":[...],"fingerprint"}`, with only the health checks that ran.
+        When a write after the intent fails, the flow finishes and the response is `{"ok":false,"error":"record_failed","plan_id","state":<plan state>}`.
+*   **`fix_reverse`.** `{"op":"fix_reverse","plan_id":<id>}`, by an approver only.
+    Refusals, with `corr` the plan id: `unknown_plan`, `plan_not_applied` (the plan is not `applied`, `reverse_failed` or `unknown`, which includes a running plan), `target_busy` (another plan of the target is pending or running), `scope_file_invalid`, `not_in_scope` and `executor_busy`.
+    The plan then moves to running under the lock, which checks its state again and that fewer than 8 plans run (`executor_busy`).
+    Then an `intent` line, action `reverse` (the reverse runs even when this write fails), `reverse` to the executor and an `outcome` line, action `reverse`, with the state map above.
+    The plan ends `reversed`, `reverse_failed` or `unknown`.
+    The response is the one of `fix_approve` without `health`.
+    A plan in state `unknown` can be reversed, because its apply intent authorises the reverse ("Write order"), and without it a target whose plan ended `unknown` with a saved state and no timer (`account_lock`) stays busy for good.
+    Such a plan can also have no saved state on the target (a lost reply to an `apply` that never ran, or a failed `confirm` that the timer then reversed), and the helper's `reverse` then exits 1, which the executor reports as `mode_failed`.
+    So a reverse of a plan in state `unknown` that changes nothing ends `unknown` (outcome state `unknown`), as a reverse with the timer armed does, and not `reverse_failed`.
+    The next start reads `pending` and settles it.
+*   **Stop.** `seawall stop` makes the gateway refuse new plans and finish no further steps of running ones, and stops a run of `check` and a run of `retest` before their next target.
+    `seawall resume`, by an approver, clears it.
+    The gateway operations are `{"op":"stop"}` (operator and approver) and `{"op":"resume"}` (approver only), with no field:
+    *   Each writes one `control` line, action `stop` or `resume`, `target` and `corr` null, `outputs` `{"stopped":<bool after the request>,"was_stopped":<bool before>}`, then sets the flag.
+        One lock only for control is held from the write of the line through the change of the flag, so two concurrent requests cannot write their lines in one order and set the flag in the other.
+        A `stop` of a stopped gateway and a `resume` of a running one are answered `ok` and recorded.
+        The response is `{"ok":true,"stopped":<bool>,"fingerprint"}`.
+        A failed write is `record_failed` and does not change the flag.
+    *   The flag lives in the plan table, under its lock.
+        While it is set, `fix_plan` and `fix_approve` are refused with `stopped`, the first refusal of each.
+        The move of a plan to running and the insert of a new plan check the flag again under the lock, so no pending plan is made and no plan starts while stopped.
+        `fix_reverse` is not refused, and a running plan still runs its reverse after a failed health check: a reverse restores a state in which the tool was connected ("The helper"), which is what a stop is for.
+        `scope_check`, `check` and `retest` change nothing and are not refused.
+        A `stop` also sets the stop request of each run that is going: the run reads it before each target, so the target in progress ends first, within its deadline, and the run then writes its `run` line `stopped`.
+        A `check` or `retest` after the stop starts a new run.
+    *   `fix_approve` reads the flag before it sends `apply`, before each health check and before `confirm`.
+        Before `apply`, nothing goes to the executor: one `outcome` line, action `apply`, state `failed`, `outputs.stopped` true, and the plan ends `failed`.
+        After an `ok` apply, no further health check and no `confirm`: one `outcome` line, action `apply`, state `unknown`, `outputs.stopped` true, with the health checks that ran.
+        With a guard delay, the timer on the target reverses the step.
+        The plan ends `unknown`, its target stays busy, and an approver can reverse it after `resume`.
+    *   A stop holds back every change that is not sent yet.
+        The executor does not know the flag, so it makes one attempt to connect for `apply` and never tries that connection again.
+        When the attempt fails, nothing was sent, the target is as before and the plan ends `failed`.
+        So no change reaches the target from a later attempt, after a stop.
+        An `apply` that the executor already has when the stop comes can still run when its one attempt opens.
+        `confirm` and `reverse` connect again: they end a change that is already on the target.
+    *   The stop lasts over a restart, because the packaged unit restarts on failure: at start, the last `control` line of the record decides whether the gateway starts stopped.
+        No other file holds the state.
 *   **One plan per target at a time.** The gateway refuses a second.
 
 ### Threat model
@@ -325,14 +834,23 @@ Each of the four runs on Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04 and
 | An area file of the check library in a merged pull request | Name a step that approvers then sign. Turn a finding into a false clean through a wrong comparison | Reach a target without the helper's rules and an approver's signature |
 | The helper has a flaw | Possibly run commands as root on that target | |
 
-The remaining harm from a compromised machine is denial of service on targets. An attacker with the executor can undo signed changes or hold them back, and the gateway can lie about facts. The operator undoes the changes with their own access. When an approver signs on the machine, the attacker can also get its own plans signed. A hardware key there stops only the theft of the key.
+The remaining harm from a compromised machine is denial of service on targets.
+An attacker with the executor can undo signed changes or hold them back, and the gateway can lie about facts.
+The operator undoes the changes with their own access.
+When an approver signs on the machine, the attacker can also get its own plans signed.
+A hardware key there stops only the theft of the key.
 
 [docs/threat-model.md](../threat-model.md) gives the operator this model with the trust boundaries and the limits that the range runs found.
 
 ### Record
 
-*   **Line format.** UTF-8. One JSON object per line with these keys in this order: `v`, `installation`, `seq`, `time`, `corr`, `kind`, `component`, `target`, `action`, `inputs`, `outputs`, `state`, `prev`. No whitespace between tokens. Lines end with one line feed.
-*   **Fingerprint.** `prev` is the SHA-256, in lower-case hexadecimal, of the previous line without its line feed. The first line uses 64 zeros. A new file's first line continues from the last line of the previous file.
+*   **Line format.** UTF-8.
+    One JSON object per line with these keys in this order: `v`, `installation`, `seq`, `time`, `corr`, `kind`, `component`, `target`, `action`, `inputs`, `outputs`, `state`, `prev`.
+    No whitespace between tokens.
+    Lines end with one line feed.
+*   **Fingerprint.** `prev` is the SHA-256, in lower-case hexadecimal, of the previous line without its line feed.
+    The first line uses 64 zeros.
+    A new file's first line continues from the last line of the previous file.
 *   **Kinds and states.**
 
 | Kind | Written when | States |
@@ -346,44 +864,130 @@ The remaining harm from a compromised machine is denial of service on targets. A
 | `control` | An operator or an approver stopped the gateway, or an approver resumed it | none |
 
 *   **Fix lines.** The `intent` and `outcome` lines of a fix have action `apply` or `reverse`, the `approval` line has action `fix_approve`, and all of them, with the `check` line of the plan, have `corr` the plan id.
-*   **Write order.** An intent is written and flushed to disk before the action starts. If that write fails, the action does not start. An apply intent also authorises the reverse of that plan, so a later write failure cannot block a reverse.
-*   **Unfinished actions.** At start, the gateway finds each intent with no outcome, asks the helper for `pending` on that target, writes an outcome from what it finds or `unknown` if it cannot reach the target, and refuses new plans for that target while the outcome is `unknown`. `crates/gateway/src/recover.rs` does it:
-    *   Start order. Lock the record folder, open the writer, read the whole record with `evidence::read_chain`, set the stop state, run the recovery and write its lines, then bind the socket. No request runs before recovery ends. A record that cannot be read (also a broken chain or a malformed line), or a recovery line that cannot be written, ends the start with code 1 and `seawall-gatewayd: cannot read the record: <error>` or the error of the write: a gateway that starts anyway forgets the unfinished actions. systemd restarts it every 5 seconds, and it fails again until a person acts. The way back: run `seawall evidence verify` to find the damaged line, move the damaged record folder aside (keep it, and anchor it first when it can still be anchored), check each target's `pending` by hand, and start the gateway on a new record folder.
-    *   The unsettled plans. Recovery groups the fix lines (kinds `intent` and `outcome`, actions `apply` and `reverse`) by `corr`, the plan id. A plan is unsettled when its last fix line is an `intent` (an interrupted apply, confirm or reverse: `confirm` runs between the apply intent and its outcome, so it has no intent of its own) or an `outcome` with state `unknown`. The action of that last line is the action to resolve. A plan whose last fix line is an `outcome` apply `failed` whose `outputs.apply` is an executor response with `ok` true is unsettled too, with action `reverse`: a health check failed, and the gateway stopped before the reverse intent, or both reverse lines failed to write. An `outcome` apply `failed` with no `ok` apply (a refused apply, or a stop before the apply) is settled. An `intent` that a later `intent` of the same plan follows is not resolved again.
-    *   The map. For each target with an unsettled plan or a plan that ended `reverse_failed`, one target after the other, the gateway runs the gate of `scope_check` as `seawall-read` and then `inspect pending`, with the timeouts of a read. It writes one `outcome` line for each unsettled plan, action the action to resolve, `corr` the plan id, `inputs` `{"op":"recover"}` and `outputs` `{"plan_id","recovered":true,"pending":[<ids>] or null,"reason":<reason or null>}`. An invalid scope file, a target not in scope, an invalid read key, a failed gate or a failed read gives `unknown` with the reason. A plan id that `pending` lists gives `unknown`: the target holds a saved state or an armed timer of the plan. A plan id that it does not list gives `failed` for an apply and `reversed` for a reverse.
-    *   Restored plans. A plan that recovery leaves `unknown` goes back into the plan table in plan state `unknown`, from the plan in the `outputs` of its apply intent and the line's `target`, with `expires` 0, because a plan in state `unknown` or `reverse_failed` never expires. So its target stays busy. A plan whose last fix line is an `outcome` reverse `failed` is settled by the same read: when `pending` lists it or the read fails, it goes back in plan state `reverse_failed` and no line is written. When `pending` does not list it, one `outcome` line, action `reverse`, state `reversed`, frees the target. A plan whose `outputs` do not parse is not kept: the outcome is still written, and the gateway logs one line to standard error. Plans in other states are lost at a restart. Recovery sends nothing to the executor.
-    *   A plan that really ended `applied` but lost its outcome line (a crash after `confirm`, or a lost reply to a `confirm` that ran) keeps its saved state, because the state stays after `confirm` ("The helper"). `pending` lists it at every start, so it goes back in plan state `unknown` each time. The way out is `fix_reverse`, then a new `fix_plan` and `fix_approve`. A helper fact that tells an armed timer from a confirmed saved state is a follow-up.
-*   **Secrets.** The tool handles no passwords. Key material never appears in `inputs` or `outputs`. Helper output is recorded as returned. The facts in the closed list contain no secrets.
-*   **Tamper evidence.** Each command ends by printing the latest fingerprint. The last line of its output is `fingerprint: <fp>`, or `fingerprint: unknown` when the command did not learn it, and with `--json` the object has the key `fingerprint`, null when unknown. `seawall evidence anchor <file>` writes it to a file. The chain shows edits only against a fingerprint kept off the machine, and only if the operator keeps one.
+*   **Write order.** An intent is written and flushed to disk before the action starts.
+    If that write fails, the action does not start.
+    An apply intent also authorises the reverse of that plan, so a later write failure cannot block a reverse.
+*   **Unfinished actions.** At start, the gateway finds each intent with no outcome, asks the helper for `pending` on that target, writes an outcome from what it finds or `unknown` if it cannot reach the target, and refuses new plans for that target while the outcome is `unknown`.
+    `crates/gateway/src/recover.rs` does it:
+    *   Start order.
+        Lock the record folder, open the writer, read the whole record with `evidence::read_chain`, set the stop state, run the recovery and write its lines, then bind the socket.
+        No request runs before recovery ends.
+        A record that cannot be read (also a broken chain or a malformed line), or a recovery line that cannot be written, ends the start with code 1 and `seawall-gatewayd: cannot read the record: <error>` or the error of the write: a gateway that starts anyway forgets the unfinished actions.
+        systemd restarts it every 5 seconds, and it fails again until a person acts.
+        The way back: run `seawall evidence verify` to find the damaged line, move the damaged record folder aside (keep it, and anchor it first when it can still be anchored), check each target's `pending` by hand, and start the gateway on a new record folder.
+    *   The unsettled plans.
+        Recovery groups the fix lines (kinds `intent` and `outcome`, actions `apply` and `reverse`) by `corr`, the plan id.
+        A plan is unsettled when its last fix line is an `intent` (an interrupted apply, confirm or reverse: `confirm` runs between the apply intent and its outcome, so it has no intent of its own) or an `outcome` with state `unknown`.
+        The action of that last line is the action to resolve.
+        A plan whose last fix line is an `outcome` apply `failed` whose `outputs.apply` is an executor response with `ok` true is unsettled too, with action `reverse`: a health check failed, and the gateway stopped before the reverse intent, or both reverse lines failed to write.
+        An `outcome` apply `failed` with no `ok` apply (a refused apply, or a stop before the apply) is settled.
+        An `intent` that a later `intent` of the same plan follows is not resolved again.
+    *   The map.
+        For each target with an unsettled plan or a plan that ended `reverse_failed`, one target after the other, the gateway runs the gate of `scope_check` as `seawall-read` and then `inspect pending`, with the timeouts of a read.
+        It writes one `outcome` line for each unsettled plan, action the action to resolve, `corr` the plan id, `inputs` `{"op":"recover"}` and `outputs` `{"plan_id","recovered":true,"pending":[<ids>] or null,"reason":<reason or null>}`.
+        An invalid scope file, a target not in scope, an invalid read key, a failed gate or a failed read gives `unknown` with the reason.
+        A plan id that `pending` lists gives `unknown`: the target holds a saved state or an armed timer of the plan.
+        A plan id that it does not list gives `failed` for an apply and `reversed` for a reverse.
+    *   Restored plans.
+        A plan that recovery leaves `unknown` goes back into the plan table in plan state `unknown`, from the plan in the `outputs` of its apply intent and the line's `target`, with `expires` 0, because a plan in state `unknown` or `reverse_failed` never expires.
+        So its target stays busy.
+        A plan whose last fix line is an `outcome` reverse `failed` is settled by the same read: when `pending` lists it or the read fails, it goes back in plan state `reverse_failed` and no line is written.
+        When `pending` does not list it, one `outcome` line, action `reverse`, state `reversed`, frees the target.
+        A plan whose `outputs` do not parse is not kept: the outcome is still written, and the gateway logs one line to standard error.
+        Plans in other states are lost at a restart.
+        Recovery sends nothing to the executor.
+    *   A plan that really ended `applied` but lost its outcome line (a crash after `confirm`, or a lost reply to a `confirm` that ran) keeps its saved state, because the state stays after `confirm` ("The helper").
+        `pending` lists it at every start, so it goes back in plan state `unknown` each time.
+        The way out is `fix_reverse`, then a new `fix_plan` and `fix_approve`.
+        A helper fact that tells an armed timer from a confirmed saved state is a follow-up.
+*   **Secrets.** The tool handles no passwords.
+    Key material never appears in `inputs` or `outputs`.
+    Helper output is recorded as returned.
+    The facts in the closed list contain no secrets.
+*   **Tamper evidence.** Each command ends by printing the latest fingerprint.
+    The last line of its output is `fingerprint: <fp>`, or `fingerprint: unknown` when the command did not learn it, and with `--json` the object has the key `fingerprint`, null when unknown.
+    `seawall evidence anchor <file>` writes it to a file.
+    The chain shows edits only against a fingerprint kept off the machine, and only if the operator keeps one.
 *   **Format document.** [docs/evidence-schema.md](../evidence-schema.md) gives the format for a reviewer who has only the record, and how to run `scripts/verify_chain.py`.
 
 ### Re-test
 
-A systemd timer runs `seawall retest`, which re-runs the checks behind closed findings and open human-only findings, and runs every check with `retest = "always"` on every target. A finding is identified by check id and target.
+A systemd timer runs `seawall retest`, which re-runs the checks behind closed findings and open human-only findings, and runs every check with `retest = "always"` on every target.
+A finding is identified by check id and target.
 
-*   **Closed finding.** A pair of target and check id is closed when the record holds a check line of the pair with state `finding` and, after it, either a check line of the pair with state `clean` or an `outcome` line, action `apply`, state `applied`, whose `corr` is the plan id in `outputs.plan.plan_id` of a check line of the pair. A check line of a pair is kind `check`, component `gateway`, action `check`, `fix_plan` or `retest`, a string `target` and a string `outputs.check`. Once a pair is closed, every later `retest` runs it, so a weakness that returns is reported at each run until it is closed again or its target leaves the scope file. A plan reversed after its apply leaves the pair closed, and the next run reports the finding again.
-*   **Open human-only finding (CUJ 4).** A pair whose check id names a built-in check of class `human-only`, that has a check line with state `finding` and whose latest check line is not `clean`. `retest` runs it too, so the timer writes the `clean` line that closes a package finding once the version changes. A `check_failed` line after the finding keeps the pair in the set.
-*   **`always` check.** A check with `retest = "always"` ([check_library.md](check_library.md), "Check format") runs on every target of the scope file at each `retest`, whatever the target's profile and with no line in the record. `package-below-fixed` is one. A check with `retest = "findings"`, the default, runs only for a closed pair or an open human-only pair.
-*   **The operation.** `{"op":"retest"}`, with no field, by an operator or an approver, also while the gateway is stopped. The gateway reads its record as `report` does (`record_unreadable` when it cannot), finds the pairs in `crates/gateway/src/retest.rs`, then loads the scope file (`scope_file_invalid`) and reads `check_deadline_seconds` (`config_invalid`). It then starts a run, as `check` does, and answers at once. The run table has one place for a run of `check` and one for a run of `retest`, so a `check` never blocks the timer. A second `retest` during a re-test is refused with `run_in_progress` and the `corr` of that run. The run goes over every target in scope-file order, with one connection, one `inspect batch` call and one deadline per target. It runs the checks of that target's pairs, every `always` check (`retest_checks` in `crates/gateway/src/check_flow.rs`) and the checks they require, each check once. The lines are the `run`, gate, `check` and target lines of `check`, with action `retest` and the run's id as `corr`. There are no `read` lines, and the check lines have no `profile` and no `reads`. The `started` line has `checks`, the check ids of each target, with `skipped` and `skipped_checks`, and no `run` line has `profiles`. A target whose release none of the checks with exact releases lists gets the target line, before the line of `boot-os-supported`. A target that the scope file does not hold is not run and goes to `skipped`. A closed pair whose check id names no built-in check is not run and goes to `skipped_checks` as `{"target","check"}`. With no check to run on any target, which with an `always` check in the library means a scope file with no target, the gateway writes one `check` line with state `clean` and `outputs` `{"targets":0}`, action `retest`, with `skipped` and `skipped_checks` added to its `outputs`, and starts no run. The answer is `{"ok":true,"corr":<id or null>,"targets":[{"target":<name>,"profile":null}...],"skipped":[...],"skipped_checks":[...],"fingerprint":<fp>}`, and `status` gives the results in pages. `seawall status` counts the lines with action `retest` (CUJ 5).
-*   **The timer.** `packaging/seawall-retest.timer` (`OnCalendar=daily`, `RandomizedDelaySec=1h`, `Persistent=true`) starts `packaging/seawall-retest.service`, a `Type=oneshot` unit that runs `/usr/local/bin/seawall retest` as the user `seawall-retest`, a member of `seawall-operators`. `seawall retest` exits 1 when an entry is not `clean`, so the unit fails and the failure shows in the system journal (CUJ 5). A re-test that was stopped or interrupted fails it too. An open human-only finding fails it at every run until a person fixes it. A target that fails its gate, also one with no line in the record, fails it too. `seawall status` does not count that line, so the journal of the unit names the target.
+*   **Closed finding.** A pair of target and check id is closed when the record holds a check line of the pair with state `finding` and, after it, either a check line of the pair with state `clean` or an `outcome` line, action `apply`, state `applied`, whose `corr` is the plan id in `outputs.plan.plan_id` of a check line of the pair.
+    A check line of a pair is kind `check`, component `gateway`, action `check`, `fix_plan` or `retest`, a string `target` and a string `outputs.check`.
+    Once a pair is closed, every later `retest` runs it, so a weakness that returns is reported at each run until it is closed again or its target leaves the scope file.
+    A plan reversed after its apply leaves the pair closed, and the next run reports the finding again.
+*   **Open human-only finding (CUJ 4).** A pair whose check id names a built-in check of class `human-only`, that has a check line with state `finding` and whose latest check line is not `clean`.
+    `retest` runs it too, so the timer writes the `clean` line that closes a package finding once the version changes.
+    A `check_failed` line after the finding keeps the pair in the set.
+*   **`always` check.** A check with `retest = "always"` ([check_library.md](check_library.md), "Check format") runs on every target of the scope file at each `retest`, whatever the target's profile and with no line in the record.
+    `package-below-fixed` is one.
+    A check with `retest = "findings"`, the default, runs only for a closed pair or an open human-only pair.
+*   **The operation.** `{"op":"retest"}`, with no field, by an operator or an approver, also while the gateway is stopped.
+    The gateway reads its record as `report` does (`record_unreadable` when it cannot), finds the pairs in `crates/gateway/src/retest.rs`, then loads the scope file (`scope_file_invalid`) and reads `check_deadline_seconds` (`config_invalid`).
+    It then starts a run, as `check` does, and answers at once.
+    The run table has one place for a run of `check` and one for a run of `retest`, so a `check` never blocks the timer.
+    A second `retest` during a re-test is refused with `run_in_progress` and the `corr` of that run.
+    The run goes over every target in scope-file order, with one connection, one `inspect batch` call and one deadline per target.
+    It runs the checks of that target's pairs, every `always` check (`retest_checks` in `crates/gateway/src/check_flow.rs`) and the checks they require, each check once.
+    The lines are the `run`, gate, `check` and target lines of `check`, with action `retest` and the run's id as `corr`.
+    There are no `read` lines, and the check lines have no `profile` and no `reads`.
+    The `started` line has `checks`, the check ids of each target, with `skipped` and `skipped_checks`, and no `run` line has `profiles`.
+    A target whose release none of the checks with exact releases lists gets the target line, before the line of `boot-os-supported`.
+    A target that the scope file does not hold is not run and goes to `skipped`.
+    A closed pair whose check id names no built-in check is not run and goes to `skipped_checks` as `{"target","check"}`.
+    With no check to run on any target, which with an `always` check in the library means a scope file with no target, the gateway writes one `check` line with state `clean` and `outputs` `{"targets":0}`, action `retest`, with `skipped` and `skipped_checks` added to its `outputs`, and starts no run.
+    The answer is `{"ok":true,"corr":<id or null>,"targets":[{"target":<name>,"profile":null}...],"skipped":[...],"skipped_checks":[...],"fingerprint":<fp>}`, and `status` gives the results in pages.
+    `seawall status` counts the lines with action `retest` (CUJ 5).
+*   **The timer.** `packaging/seawall-retest.timer` (`OnCalendar=daily`, `RandomizedDelaySec=1h`, `Persistent=true`) starts `packaging/seawall-retest.service`, a `Type=oneshot` unit that runs `/usr/local/bin/seawall retest` as the user `seawall-retest`, a member of `seawall-operators`.
+    `seawall retest` exits 1 when an entry is not `clean`, so the unit fails and the failure shows in the system journal (CUJ 5).
+    A re-test that was stopped or interrupted fails it too.
+    An open human-only finding fails it at every run until a person fixes it.
+    A target that fails its gate, also one with no line in the record, fails it too.
+    `seawall status` does not count that line, so the journal of the unit names the target.
 
 ### Test range
 
-Range machines are virtual machines started by a development script. They are listed in a test scope file, have the helper and both accounts installed, and are checked and fixed through the gateway and executor like any target. Hardware virtualisation is needed to run the tests, not to run the tool.
+Range machines are virtual machines started by a development script.
+They are listed in a test scope file, have the helper and both accounts installed, and are checked and fixed through the gateway and executor like any target.
+Hardware virtualisation is needed to run the tests, not to run the tool.
 
-The range has twelve machines, three per distribution, Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04, in three roles: `planted` has one weakness for each check, `clean` has none, and `default` is the cloud image with only the helper, its accounts and the guest agent installed. [check_library.md](check_library.md), "Range formats", defines the roles, the plant scripts that `range/up.sh` puts on each machine and the arguments of `up.sh`.
+The range has twelve machines, three per distribution, Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04, in three roles: `planted` has one weakness for each check, `clean` has none, and `default` is the cloud image with only the helper, its accounts and the guest agent installed.
+[check_library.md](check_library.md), "Range formats", defines the roles, the plant scripts that `range/up.sh` puts on each machine and the arguments of `up.sh`.
 
-The machines run unprivileged under QEMU with user-mode networking, so the range needs no root on its host. Each machine's SSH forward is bound to `127.0.0.1` of the range host. Each planted machine also has a loopback address of its own on the range host, `127.0.0.2` to `127.0.0.5` (the key `address` in `range/machines.toml`), with a second SSH forward and a forward of port 8080 on it. The health check `tcp_connect` connects to port 8080 of the target's `host`, so the fix range test names each planted machine by its address in a scratch copy of the scope file. Each needs its own address because all of them forward port 8080. QEMU holds the forwarded socket on the host, so the host completes the TCP handshake whatever the guest's firewall does: the range never sees a real `tcp_connect` failure, and the unit tests of the health checks cover `connect_failed` and `timeout`. The machines boot official cloud images and are provisioned with cloud-init. The range host gets the package lists of the dated snapshot once for all machines of a release, and each machine gets the packages that they name from the distribution's normal archive first, so a slow snapshot archive holds up a start less ([check_library.md](check_library.md), "Range formats"). Each machine also has an admin channel: the QEMU guest agent, on a Unix socket of the range host, through which the cases `signed-plans`, `one-sudo` and `time` of the Rust range test read machine state without SSH, so that no SSH or sudo fix cuts them off. After a failed case, the range test also reads the state of the apt jobs of the `default` machines through it. The other cases read state over SSH, as the tool does. [range/README.md](../../range/README.md) describes the range host, the scripts and what is planted where.
+The machines run unprivileged under QEMU with user-mode networking, so the range needs no root on its host.
+Each machine's SSH forward is bound to `127.0.0.1` of the range host.
+Each planted machine also has a loopback address of its own on the range host, `127.0.0.2` to `127.0.0.5` (the key `address` in `range/machines.toml`), with a second SSH forward and a forward of port 8080 on it.
+The health check `tcp_connect` connects to port 8080 of the target's `host`, so the fix range test names each planted machine by its address in a scratch copy of the scope file.
+Each needs its own address because all of them forward port 8080.
+QEMU holds the forwarded socket on the host, so the host completes the TCP handshake whatever the guest's firewall does: the range never sees a real `tcp_connect` failure, and the unit tests of the health checks cover `connect_failed` and `timeout`.
+The machines boot official cloud images and are provisioned with cloud-init.
+The range host gets the package lists of the dated snapshot once for all machines of a release, and each machine gets the packages that they name from the distribution's normal archive first, so a slow snapshot archive holds up a start less ([check_library.md](check_library.md), "Range formats").
+Each machine also has an admin channel: the QEMU guest agent, on a Unix socket of the range host, through which the cases `signed-plans`, `one-sudo` and `time` of the Rust range test read machine state without SSH, so that no SSH or sudo fix cuts them off.
+After a failed case, the range test also reads the state of the apt jobs of the `default` machines through it.
+The other cases read state over SSH, as the tool does.
+[range/README.md](../../range/README.md) describes the range host, the scripts and what is planted where.
 
-In CI, range tests run on GitHub-hosted Linux runners, which expose `/dev/kvm` ([GitHub changelog, 2024-04-02](https://github.blog/changelog/2024-04-02-github-actions-hardware-accelerated-android-virtualization-now-available/)). The job user can open `/dev/kvm` only after a udev rule grants access. The `integration` workflow, `.github/workflows/integration.yml`, adds that rule and runs `scripts/check-integration.sh`, which runs the range tests for every change outside the light paths of AGENTS.md. Two legs run at the same time, one with Debian 13 and Ubuntu 24.04 and one with Debian 12 and Ubuntu 22.04. In the first leg, the script first runs the domain range, a set of containers that needs no virtual machine ([domain_assessment.md](domain_assessment.md), "Test range for domain assessment"). CI never reaches the owner's first node. The SSH range on the first node is for local and builder runs only.
+In CI, range tests run on GitHub-hosted Linux runners, which expose `/dev/kvm` ([GitHub changelog, 2024-04-02](https://github.blog/changelog/2024-04-02-github-actions-hardware-accelerated-android-virtualization-now-available/)).
+The job user can open `/dev/kvm` only after a udev rule grants access.
+The `integration` workflow, `.github/workflows/integration.yml`, adds that rule and runs `scripts/check-integration.sh`, which runs the range tests for every change outside the light paths of AGENTS.md.
+Two legs run at the same time, one with Debian 13 and Ubuntu 24.04 and one with Debian 12 and Ubuntu 22.04.
+In the first leg, the script first runs the domain range, a set of containers that needs no virtual machine ([domain_assessment.md](domain_assessment.md), "Test range for domain assessment").
+CI never reaches the owner's first node.
+The SSH range on the first node is for local and builder runs only.
 
 ## Alternatives Considered
 
 #### Nothing installed on targets, with permission rules listing commands
 
 *   **Pros**: Nothing to install or audit on a target.
-*   **Cons**: A permission rule can name a command. It cannot safely limit what the command's parameters do. The write account then equals full control.
-*   **Reason for Rejection**: Review found that the containment claim does not hold without a check on the target. Replaced by the helper.
+*   **Cons**: A permission rule can name a command.
+    It cannot safely limit what the command's parameters do.
+    The write account then equals full control.
+*   **Reason for Rejection**: Review found that the containment claim does not hold without a check on the target.
+    Replaced by the helper.
 
 #### A long-running agent on each target
 
@@ -394,20 +998,29 @@ In CI, range tests run on GitHub-hosted Linux runners, which expose `/dev/kvm` (
 #### Signed plans between gateway and executor
 
 *   **Pros**: Another local process cannot forge a plan.
-*   **Cons**: Both services run on one machine. The socket already admits only the gateway's user. A signature adds key handling without closing a path.
-*   **Reason for Rejection**: Removed in review. A signature between two services on one machine stays rejected, because the helper is the check that matters. What is adopted is the approver's signature over the plan block, which the helper checks on the target ([check_library.md](check_library.md), "Approver-signed plans").
+*   **Cons**: Both services run on one machine.
+    The socket already admits only the gateway's user.
+    A signature adds key handling without closing a path.
+*   **Reason for Rejection**: Removed in review.
+    A signature between two services on one machine stays rejected, because the helper is the check that matters.
+    What is adopted is the approver's signature over the plan block, which the helper checks on the target ([check_library.md](check_library.md), "Approver-signed plans").
 
 #### Checks from outside the network with a probe
 
 *   **Pros**: Tests what the internet can reach, which is what an attacker sees.
-*   **Cons**: Needs a second machine and a file exchange. Results cannot be re-run by the timer.
-*   **Reason for Rejection**: Deferred. Seawall judges exposure from inside.
+*   **Cons**: Needs a second machine and a file exchange.
+    Results cannot be re-run by the timer.
+*   **Reason for Rejection**: Deferred.
+    Seawall judges exposure from inside.
 
 #### Copies of real servers for testing a fix first
 
 *   **Pros**: A fix is tried before it touches the target.
-*   **Cons**: A copy differs from its target. Building one needs base images and a package source. Here it serves one check.
-*   **Reason for Rejection**: Deferred. Seawall applies only fixes whose reverse restores a saved state.
+*   **Cons**: A copy differs from its target.
+    Building one needs base images and a package source.
+    Here it serves one check.
+*   **Reason for Rejection**: Deferred.
+    Seawall applies only fixes whose reverse restores a saved state.
 
 #### A benchmark with an AI attack agent
 
@@ -429,16 +1042,28 @@ In CI, range tests run on GitHub-hosted Linux runners, which expose `/dev/kvm` (
 
 #### Product directions set aside earlier
 
-Hidden instructions in decoy pages to identify AI agents ([NebuSec](https://nebusec.ai/research/artexpot/), see Q3). A feed of attacker fingerprints ([andpalmier](https://andpalmier.com/posts/agentic-frameworks-beyond-artex/), see Q3). Integrity monitoring for coding-agent configuration. General code scanning. The reasons are in the author's landscape research and the investigation notes, which are kept outside this repository.
+Hidden instructions in decoy pages to identify AI agents ([NebuSec](https://nebusec.ai/research/artexpot/), see Q3).
+A feed of attacker fingerprints ([andpalmier](https://andpalmier.com/posts/agentic-frameworks-beyond-artex/), see Q3).
+Integrity monitoring for coding-agent configuration.
+General code scanning.
+The reasons are in the author's landscape research and the investigation notes, which are kept outside this repository.
 
 --------------------------------------------------------------------------------
 
 ## Non-Functional Requirements
 
-*   **Privacy.** The tool sends nothing off its machine except SSH to the targets. The program `seawall-fetch` sends HTTPS requests for the public security feeds when an operator starts it, and no service starts it yet ([check_library_advisories.md](check_library_advisories.md), "Fetch and conversion"). The lookup service `seawall-lookupd` sends DNS queries to the internet when a program asks it, and no program asks it yet ([domain_assessment.md](domain_assessment.md), "The lookup service" and "Outbound traffic").
+*   **Privacy.** The tool sends nothing off its machine except SSH to the targets.
+    The program `seawall-fetch` sends HTTPS requests for the public security feeds when an operator starts it, and no service starts it yet ([check_library_advisories.md](check_library_advisories.md), "Fetch and conversion").
+    The lookup service `seawall-lookupd` sends DNS queries to the internet when a program asks it, and no program asks it yet ([domain_assessment.md](domain_assessment.md), "The lookup service" and "Outbound traffic").
 *   **Rollback.** Every applied step has a saved state on the target and a reverse.
-*   **Uninstall.** `seawall uninstall` reverses nothing on a target: a step that stays applied stays, except that a firewall step lasts only until the next reboot, because the commands remove its boot unit and its table file. It lists every `placed` event without a matching `removed` event and prints the commands that remove the helper, rule, firewall boot unit with its drop-in, accounts, the accounts' home folders with their key files, table files and saved states, after a command that stops the guard timers. On the tool's machine it disables the units and removes the tool's own files: the unit files, `/etc/seawall/`, the keys, the sysusers file, the service users and groups and the programs. It keeps the record, given to root, so that it stays checkable without the tool (CUJ 6). A second run removes nothing.
-*   **Upgrade.** The record's schema version is checked at start. An upgrade never rewrites past lines. A new helper version is installed by the operator, and the tool refuses a target whose helper checksum it does not expect.
+*   **Uninstall.** `seawall uninstall` reverses nothing on a target: a step that stays applied stays, except that a firewall step lasts only until the next reboot, because the commands remove its boot unit and its table file.
+    It lists every `placed` event without a matching `removed` event and prints the commands that remove the helper, rule, firewall boot unit with its drop-in, accounts, the accounts' home folders with their key files, table files and saved states, after a command that stops the guard timers.
+    On the tool's machine it disables the units and removes the tool's own files: the unit files, `/etc/seawall/`, the keys, the sysusers file, the service users and groups and the programs.
+    It keeps the record, given to root, so that it stays checkable without the tool (CUJ 6).
+    A second run removes nothing.
+*   **Upgrade.** The record's schema version is checked at start.
+    An upgrade never rewrites past lines.
+    A new helper version is installed by the operator, and the tool refuses a target whose helper checksum it does not expect.
 
 ## Risks and Mitigations
 
@@ -463,11 +1088,13 @@ The other designs in `docs/designs/`: [check_library.md](check_library.md), [dom
 
 ## Detailed Implementation Plan
 
-Paths are relative to the repository root. The program is named `seawall`.
+Paths are relative to the repository root.
+The program is named `seawall`.
 
 ### Dependencies
 
-The versions were checked on 2026-12-18. [docs/dependencies.md](../dependencies.md) lists each library with its features, its users, its license and the newest release on that day.
+The versions were checked on 2026-12-18.
+[docs/dependencies.md](../dependencies.md) lists each library with its features, its users, its license and the newest release on that day.
 
 | Need | Library | Checked that it exists | Version |
 | --- | --- | --- | --- |
@@ -483,9 +1110,23 @@ The versions were checked on 2026-12-18. [docs/dependencies.md](../dependencies.
 | Random keys and the installation identifier | `rand` | Yes | 0.10.5. `rand::rng()` is a cryptographic generator seeded from the operating system |
 | Caller's user and groups, record lock, owners and modes of `init` | `nix` | Yes | 0.32.0 with the features `fs`, `socket` and `user` in the gateway, `socket` and `user` in the executor, and `fs` and `user` in the command line |
 
-The `ring`, `russh` and `curve25519-dalek` crates pull older versions that the workspace cannot remove: `getrandom` 0.2.17 (from `ring`), `nix` 0.31.4 (from `russh-cryptovec`) and `syn` 2.0.119 (from the proc macros of `curve25519-dalek`, `delegate` and `enum_dispatch`). `deny.toml` skips these three in its duplicate check, and checks only the Linux and macOS targets, since the tool runs on Linux.
+The `ring`, `russh` and `curve25519-dalek` crates pull older versions that the workspace cannot remove: `getrandom` 0.2.17 (from `ring`), `nix` 0.31.4 (from `russh-cryptovec`) and `syn` 2.0.119 (from the proc macros of `curve25519-dalek`, `delegate` and `enum_dispatch`).
+`deny.toml` skips these three in its duplicate check, and checks only the Linux and macOS targets, since the tool runs on Linux.
 
-Crate order, each depending only on those before it: `evidence`. `protocol`. `advisories` (uses `protocol`). `checks` (uses `advisories` and `protocol`). `domain` (uses `protocol`). `lookup` (uses `domain`). `gateway` (uses `checks`, `domain`, `evidence` and `protocol`). `executor` (uses `gateway` and `protocol`). `cli` (uses `domain`, `evidence`, `gateway` and `protocol`). `helper` (uses `protocol`). `range-test` (uses `checks` and `protocol`). `library-tool` (uses `checks`). `fetch` (uses `advisories` and `protocol`). `record-trace` and `xtask` (use none).
+Crate order, each depending only on those before it: `evidence`.
+`protocol`.
+`advisories` (uses `protocol`).
+`checks` (uses `advisories` and `protocol`).
+`domain` (uses `protocol`).
+`lookup` (uses `domain`).
+`gateway` (uses `checks`, `domain`, `evidence` and `protocol`).
+`executor` (uses `gateway` and `protocol`).
+`cli` (uses `domain`, `evidence`, `gateway` and `protocol`).
+`helper` (uses `protocol`).
+`range-test` (uses `checks` and `protocol`).
+`library-tool` (uses `checks`).
+`fetch` (uses `advisories` and `protocol`).
+`record-trace` and `xtask` (use none).
 
 ### Target Files to Create/Modify
 
@@ -495,20 +1136,33 @@ Crate order, each depending only on those before it: `evidence`. `protocol`. `ad
 *   `Cargo.lock` (Create): produced by the first build and committed.
 *   `rust-toolchain.toml` (Create): pins the compiler.
 *   `LICENSE` (Create): Apache-2.0.
-*   `README.md` (Create): what the tool claims and does not claim. A link to the install steps in `docs/install.md`.
+*   `README.md` (Create): what the tool claims and does not claim.
+    A link to the install steps in `docs/install.md`.
 *   `SECURITY.md` (Create): how to report a flaw.
 *   `CONTRIBUTING.md` (Create): contribution terms.
 *   `deny.toml` (Create): allowed licenses.
-*   `.github/workflows/ci.yml` (Create): runs `scripts/check.sh` (build, unit tests and lint) on pull requests, in the merge queue and on pushes to `main`, on a GitHub-hosted runner, with sccache on the GitHub Actions cache. Range tests run where "Test range" says.
-*   `CLAUDE.md` (Create): points to `AGENTS.md` and `llms.txt`, for tools that read `CLAUDE.md` and not `AGENTS.md`. It holds no rule of its own.
+*   `.github/workflows/ci.yml` (Create): runs `scripts/check.sh` (build, unit tests and lint) on pull requests, in the merge queue and on pushes to `main`, on a GitHub-hosted runner, with sccache on the GitHub Actions cache.
+    Range tests run where "Test range" says.
+*   `CLAUDE.md` (Create): points to `AGENTS.md` and `llms.txt`, for tools that read `CLAUDE.md` and not `AGENTS.md`.
+    It holds no rule of its own.
 *   `llms.txt` (Create): an index of the documents in the llms.txt convention, one link and one line each.
 *   `crates/README.md` and `scripts/README.md` (Create): what the folder holds, its entry points, its test command and the design sections or rules it serves.
-*   `.github/workflows/integration.yml` and `scripts/check-integration.sh` (Create): the `integration` workflow and its script. They run the range tests on a GitHub-hosted Linux runner, as "Test range" says, and the domain range of [domain_assessment.md](domain_assessment.md). They are gate files of AGENTS.md.
-*   `.github/workflows/records.yml` (Create): runs the record checks of `scripts/merge.sh` (`--check-only`, from the copy on `main`) on pull requests and in GitHub's merge queue, so that the queue refuses a pull request whose records do not hold. The job is skipped while a pull request is a draft and runs when it is marked ready. A new comment does not start it: `records-rerun.yml` reruns it. `scripts/merge.sh` stays the gate.
-*   `.github/workflows/records-rerun.yml` and `scripts/records-rerun.sh` (Create): on each new pull request comment of the repository's owner, a member or a collaborator, rerun the newest non-skipped `pull_request` run of `records.yml` on the head, when it ended `failure`, `cancelled`, `timed_out` or `success`, so that an owner acceptance posted after the records job failed makes the check pass. The job runs from `main` with `actions: write`, `contents: read` and `pull-requests: read`, never checks out the pull request and never reads the comment body.
-*   `specs/` (Create): TLA+ models of the fix flow, the approver-signed plans and the order of the record lines, with their TLC `.cfg` files, a seeded config for each invariant, `suite.json` and a README. `scripts/check.sh` checks them with everystate ([docs/dependencies.md](../dependencies.md)), a build-time tool that never ships.
-*   `crates/record-trace/` (Create): `seawall-record-trace`, a build-time program that converts the record of a run, and the helper calls of the `signed-plans` range case, into traces for `everystate conform`. It does not ship.
-*   `.github/workflows/release.yml` (Create): on a pushed version tag `vX.Y.Z`, rebuilds both helpers, checks them against `helper/SHA256SUMS` and publishes a GitHub release. Its job `publish`, which runs no build, has `contents: write`, and its build job has `contents: read`. `CONTRIBUTING.md` says how a release is made.
+*   `.github/workflows/integration.yml` and `scripts/check-integration.sh` (Create): the `integration` workflow and its script.
+    They run the range tests on a GitHub-hosted Linux runner, as "Test range" says, and the domain range of [domain_assessment.md](domain_assessment.md).
+    They are gate files of AGENTS.md.
+*   `.github/workflows/records.yml` (Create): runs the record checks of `scripts/merge.sh` (`--check-only`, from the copy on `main`) on pull requests and in GitHub's merge queue, so that the queue refuses a pull request whose records do not hold.
+    The job is skipped while a pull request is a draft and runs when it is marked ready.
+    A new comment does not start it: `records-rerun.yml` reruns it.
+    `scripts/merge.sh` stays the gate.
+*   `.github/workflows/records-rerun.yml` and `scripts/records-rerun.sh` (Create): on each new pull request comment of the repository's owner, a member or a collaborator, rerun the newest non-skipped `pull_request` run of `records.yml` on the head, when it ended `failure`, `cancelled`, `timed_out` or `success`, so that an owner acceptance posted after the records job failed makes the check pass.
+    The job runs from `main` with `actions: write`, `contents: read` and `pull-requests: read`, never checks out the pull request and never reads the comment body.
+*   `specs/` (Create): TLA+ models of the fix flow, the approver-signed plans and the order of the record lines, with their TLC `.cfg` files, a seeded config for each invariant, `suite.json` and a README.
+    `scripts/check.sh` checks them with everystate ([docs/dependencies.md](../dependencies.md)), a build-time tool that never ships.
+*   `crates/record-trace/` (Create): `seawall-record-trace`, a build-time program that converts the record of a run, and the helper calls of the `signed-plans` range case, into traces for `everystate conform`.
+    It does not ship.
+*   `.github/workflows/release.yml` (Create): on a pushed version tag `vX.Y.Z`, rebuilds both helpers, checks them against `helper/SHA256SUMS` and publishes a GitHub release.
+    Its job `publish`, which runs no build, has `contents: write`, and its build job has `contents: read`.
+    `CONTRIBUTING.md` says how a release is made.
 
 #### 2. `helper/`
 
@@ -518,20 +1172,29 @@ Crate order, each depending only on those before it: `evidence`. `protocol`. `ad
 *   `helper/nftables-seawall.conf` (Create): the drop-in of `nftables.service`, which runs `load-tables` after each start and reload.
 *   `helper/install.md` (Create): steps for the operator: create both accounts, install the helper, the firewall boot unit and the rule, install the tool's two public keys.
 *   `helper/README.md` (Create): the files of the folder, its test command and its design sections.
-*   `helper/tests/refused_input.sh` (Create): cases the helper must refuse: unknown mode, unknown step type, port out of range, malformed address, account not in an allowed list, the seawall accounts, root, extra arguments, shell metacharacters in any parameter. It prints the list (`--list`), and the tests of `crates/helper` run the cases. Removed since: the list lives in `crates/helper/tests/common/mod.rs`, which the tests of `crates/helper` and the case `refused-forced` of `seawall-range-test` read.
+*   `helper/tests/refused_input.sh` (Create): cases the helper must refuse: unknown mode, unknown step type, port out of range, malformed address, account not in an allowed list, the seawall accounts, root, extra arguments, shell metacharacters in any parameter.
+    It prints the list (`--list`), and the tests of `crates/helper` run the cases.
+    Removed since: the list lives in `crates/helper/tests/common/mod.rs`, which the tests of `crates/helper` and the case `refused-forced` of `seawall-range-test` read.
 
 #### 3. `crates/evidence/`
 
 *   `crates/evidence/Cargo.toml` (Create): crate definition.
 *   `crates/evidence/README.md` (Create): the files of the crate, its test command and its design sections.
-*   `crates/evidence/src/lib.rs` (Create): `read_all`, `verify_chain` and `read_chain`, which checks the chain and passes each parsed line to a function in one pass, so the fingerprint covers exactly the lines read. `Snapshot` fixes the end of the record, so a read can go on while the writer appends. The design's `append` is `Writer::append` in `writer.rs`.
+*   `crates/evidence/src/lib.rs` (Create): `read_all`, `verify_chain` and `read_chain`, which checks the chain and passes each parsed line to a function in one pass, so the fingerprint covers exactly the lines read.
+    `Snapshot` fixes the end of the record, so a read can go on while the writer appends.
+    The design's `append` is `Writer::append` in `writer.rs`.
 *   `crates/evidence/src/event.rs` (Create): kinds, states and key order.
 *   `crates/evidence/src/writer.rs` (Create): `Writer::open` and `Writer::append`: serialise, append, flush, rotate by size.
-*   `crates/evidence/tests/chain_tests.rs` (Create): cases: edited line, removed line, swapped lines, continuation across two files. It also writes each fixed sample with the crate, compares it byte for byte, and verifies it with `verify_chain`. With `scripts/tests/test_verify_chain.sh`, which runs `scripts/verify_chain.py` on the same samples, it shows that the crate and the verifier agree byte for byte.
-*   `crates/evidence/tests/sample/` (Create): the fixed samples, each a record and its last fingerprint in the anchor file format. `v1/` holds seven version 1 lines in two files. `mixed/` continues it with version 2 lines, `v3/` continues `mixed/` with version 3 lines, and `v4/` continues `v3/` with version 4 lines.
+*   `crates/evidence/tests/chain_tests.rs` (Create): cases: edited line, removed line, swapped lines, continuation across two files.
+    It also writes each fixed sample with the crate, compares it byte for byte, and verifies it with `verify_chain`.
+    With `scripts/tests/test_verify_chain.sh`, which runs `scripts/verify_chain.py` on the same samples, it shows that the crate and the verifier agree byte for byte.
+*   `crates/evidence/tests/sample/` (Create): the fixed samples, each a record and its last fingerprint in the anchor file format.
+    `v1/` holds seven version 1 lines in two files.
+    `mixed/` continues it with version 2 lines, `v3/` continues `mixed/` with version 3 lines, and `v4/` continues `v3/` with version 4 lines.
 *   `scripts/verify_chain.py` (Create): standalone verification, standard library only.
 *   `docs/evidence-schema.md` (Create): the format.
-*   `scripts/tests/test_verify_chain.sh` (Create): CUJ 6 as a scripted test. It runs `scripts/verify_chain.py` on the samples and on edited copies of them.
+*   `scripts/tests/test_verify_chain.sh` (Create): CUJ 6 as a scripted test.
+    It runs `scripts/verify_chain.py` on the samples and on edited copies of them.
 
 #### 4. `crates/checks/` and `checks-library/`
 
@@ -550,7 +1213,8 @@ Crate order, each depending only on those before it: `evidence`. `protocol`. `ad
 *   `checks-library/boot.toml` (Create): the check `boot-os-supported`.
 *   `checks-library/packages.toml` (Create): the check `package-below-fixed`, with the one package the range plants.
 *   `checks-library/README.md` (Create): the area file format, the area files and their checks, what the range plants, and its test command.
-*   `crates/checks/tests/library_tests.rs` (Create): loads the built-in library and holds each check to its row of "Check files" and to what `range/README.md` and `range/machines.toml` plant. It tests the comparisons, `Check::evaluate`, `Check::plan`, the profiles and `counts_as_accepted`, and that each `.toml` file of `checks-library/` is an area of `src/areas.txt`.
+*   `crates/checks/tests/library_tests.rs` (Create): loads the built-in library and holds each check to its row of "Check files" and to what `range/README.md` and `range/machines.toml` plant.
+    It tests the comparisons, `Check::evaluate`, `Check::plan`, the profiles and `counts_as_accepted`, and that each `.toml` file of `checks-library/` is an area of `src/areas.txt`.
 
 #### 5. `crates/gateway/`
 
@@ -559,63 +1223,271 @@ Crate order, each depending only on those before it: `evidence`. `protocol`. `ad
 *   `crates/gateway/README.md` (Create): the arguments of `seawall-gatewayd`, the files of the crate, its test command and its design sections.
 *   `crates/gateway/src/main.rs` (Create): the service, its socket, caller identity, the record writer and the refusals.
 *   `crates/gateway/src/scope.rs` (Create): the scope file and its checks, the profile of each target, the domains, the lookup by name, the host-key pin and its SHA-256 fingerprint, and the expected helper checksums: `expected_helper_checksums()` gives the lines of `helper/SHA256SUMS` and `helper/SHA256SUMS.previous`, built into the gateway.
-*   `crates/gateway/src/read.rs` (Create): runs `seawall-helper inspect` over SSH as `seawall-read` for any fact of the closed list. It checks the fact and its argument with the forms of the helper before it connects, pins the host key, applies the timeouts and maps the exit status to a reason. It has separate public functions to connect (pin, SSH user, key, session config), to read the gate's `helper_checksum` on a connected session and to run one command on it with a timeout, which the executor uses as `seawall-write`. It also reads a list of facts on one target with one connection and one `inspect batch` call (`inspect_batch`), with the output limits, the channel timeouts, a deadline from the caller and the fallback to one `inspect` per fact for a helper from before `inspect batch`, within the same channel timeout and deadline. The entries that arrived before a channel closed with no exit status keep their values. A run of `check` or `retest` reads each target with one batch. The gate of `scope_check` and the fix flow read each fact with its own call. The text of a failed read is cut at 4 KiB.
+*   `crates/gateway/src/read.rs` (Create): runs `seawall-helper inspect` over SSH as `seawall-read` for any fact of the closed list.
+    It checks the fact and its argument with the forms of the helper before it connects, pins the host key, applies the timeouts and maps the exit status to a reason.
+    It has separate public functions to connect (pin, SSH user, key, session config), to read the gate's `helper_checksum` on a connected session and to run one command on it with a timeout, which the executor uses as `seawall-write`.
+    It also reads a list of facts on one target with one connection and one `inspect batch` call (`inspect_batch`), with the output limits, the channel timeouts, a deadline from the caller and the fallback to one `inspect` per fact for a helper from before `inspect batch`, within the same channel timeout and deadline.
+    The entries that arrived before a channel closed with no exit status keep their values.
+    A run of `check` or `retest` reads each target with one batch.
+    The gate of `scope_check` and the fix flow read each fact with its own call.
+    The text of a failed read is cut at 4 KiB.
 *   `crates/gateway/src/check_flow.rs` (Create): the reads of a batch, the evaluation of the checks of a profile or of a re-test from the batch's results, the per-read flow of `fix_plan`, the checks that `retest` runs on a target (the checks of its pairs and every `always` check), and the run id.
 *   `crates/gateway/src/config.rs` (Create): the configuration file: its size limit, its keys, their ranges and their defaults, read at each `check`, `retest` and `fix_plan`.
-*   `crates/gateway/src/fix_flow.rs` (Create): plan, approval, intent, call to the executor, health check, outcome, reverse. It holds the plan table with its reservation, expiry and busy targets, the plan id, the executor client, the state map and the run of `fix_approve` and `fix_reverse` against a trait for the executor, a trait for the health checks and a record write, so its unit tests fake each one.
+*   `crates/gateway/src/fix_flow.rs` (Create): plan, approval, intent, call to the executor, health check, outcome, reverse.
+    It holds the plan table with its reservation, expiry and busy targets, the plan id, the executor client, the state map and the run of `fix_approve` and `fix_reverse` against a trait for the executor, a trait for the health checks and a record write, so its unit tests fake each one.
 *   `crates/gateway/src/retest.rs` (Create): the pairs of target and check id of the record that `retest` runs ("Re-test"), as a pure scan of the record lines, and the closed pairs whose check id names no built-in check.
 *   `crates/gateway/src/report.rs` (Create): the current state of each target for `report`, from its latest complete run with the profile of the scope file, as a pure scan of the record lines, with the counts by area and exposure, the ranked findings and the exit code.
-*   `crates/gateway/src/recover.rs` (Create): unfinished actions at start. The scan of the record into the unsettled plans, the plans to keep and the stop state, and the map from a read of `pending` to an outcome state, against a trait for the read, so its unit tests fake it.
+*   `crates/gateway/src/recover.rs` (Create): unfinished actions at start.
+    The scan of the record into the unsettled plans, the plans to keep and the stop state, and the map from a read of `pending` to an outcome state, against a trait for the read, so its unit tests fake it.
 *   `crates/gateway/src/approvers.rs` (Create): reads `/etc/seawall/approvers` and `/etc/seawall/approvers-revoked` at each `fix_approve` and checks the signature, the key's user and its revocation before any target call ([check_library.md](check_library.md), "Approver-signed plans", "The gateway").
 *   `crates/gateway/src/lookup_client.rs` (Create): the client of the lookup service, with its tests in `crates/gateway/tests/lookup_client_tests.rs` ([domain_assessment.md](domain_assessment.md), "The lookup service").
 *   `crates/gateway/tests/scope_domain_tests.rs` and `crates/gateway/tests/test_hooks_off.rs` (Create): the rules of the `[[domain]]` tables, and a build without the feature `test-ranges` that has no test hook ([domain_assessment.md](domain_assessment.md), "Test hooks").
 *   `crates/gateway/tests/support/signing.rs` (Create): signs plan blocks for the tests of the gateway.
 *   `crates/gateway/src/clock.rs` (Create): the time of the tool's machine and its day in UTC, for the record, the plans and the release check.
-*   `crates/gateway/src/health.rs` (Create): the two health types, `ssh_reconnect` and `tcp_connect`, each with its time limit and its outcome. Its unit tests cover a pass, a fail and a timeout of each against the test SSH server and a local listener. For `ssh_reconnect`, they also cover a server that resets the first connections and then accepts, one that resets every connection, another host key after a reset, a refused sign-in with one attempt, and a closed port. The test SSH server is in `crates/gateway/tests/support/ssh_server.rs`, shared with `gateway_tests.rs`, the unit tests of `read.rs` and those of `crates/range-test`.
-*   `crates/gateway/tests/gateway_tests.rs` (Create): cases: target not in scope. Non-approver approves. Second plan for a busy target. Record write fails before apply. Stop then resume. The cases are target not in scope, the host-key and helper-checksum cases of `scope_check` against a test SSH server, the approver key cases of `scope_check` (every key enrolled, a missing key, a revoked key still enrolled, an invalid approvers file on the target or on the tool's machine, a failed read), non-approver approves, the framing, no role, malformed requests and a failed record write. The cases of `check` against the test SSH server: a finding with its `items`, a clean target, a failed read (`check_failed`), a failed `os_release` read (`check_failed` with `no_distribution` on every check), a target of another distribution (the target line and its fingerprint, for `check`, `retest` and `fix_plan`), a refused host key, a refused helper checksum, a target not in scope, an empty scope file and a `target` that is not a string. The run cases: one connection and one `inspect batch` per target, the `run` and `read` lines, the `corr`, `profile` and `reads` of each line, the profile of the scope file and of the request, `profile_unknown` in `check` and `scope_check`, `config_invalid` and the deadline, `status` of a complete, running, stopped, interrupted and unknown run with the results of one target, the pages of a target of a hand-written record, `no_such_line`, a chain that breaks between two pages, `status` writing no line, a second `check` during a run, two `check` requests at once, and a `stop` during a run. The cases of `report`: the whole answer after a finding for both roles, a clean target, a target that was never checked, a target whose host key changed after its run, a target that the gate stopped, `not_in_scope`, `scope_file_invalid`, a `target` that is not a string, `record_unreadable`, and an answer that writes no line and connects to no target. The fix cases against the test SSH server and a fake executor on a Unix socket: non-approver approves, second plan for a busy target, record write fails before apply, a failed health check that reverses, connections reset after the apply that do not reverse the fix, passed health checks and a reverse, a plan that expires, a `fix_plan` with no finding and the `fix_plan` refusals. The `fix_plan` of a human-only check: `not_reversible` with the advice, `not_a_finding` at or above the fixed version, and `argument_not_in_file` with no connection. Stop then resume comes with `stop` and `resume`: a stop by an operator, the `stopped` refusals, a restart on the same record that is still stopped and a resume by an approver. A resume by an operator is refused and recorded. An unfinished action found at start: an apply intent with no outcome, settled `unknown` or `failed` from `pending`, and `unknown` for a target that is not reachable. `retest`: the answer before the run ends, a second `retest` and two at once, a `check` and a `stop` beside it, a restart and a failed record write during it, `config_invalid`, `report` and `fix_plan` after it, a weakness that returns after a fix (CUJ 5), with the exact batch, an `always` check on every target at each `retest` and a `findings` check only with a closed finding, an empty scope file, a package finding that `retest` reports until the version changes (CUJ 4), a check id with no built-in check (`skipped_checks`), a target that left the scope file (`skipped`), a target that fails the gate with and without a line in the record, `scope_file_invalid`, `retest` while stopped and `record_unreadable`. The batch read of `read.rs` against the test SSH server: values, limits, framing, the old-helper fallback and its channel timeout, the deadline, a channel open that the target never answers, the channel timeout and a channel that closes with no exit status. A command run whose channel open gets no answer is not started.
+*   `crates/gateway/src/health.rs` (Create): the two health types, `ssh_reconnect` and `tcp_connect`, each with its time limit and its outcome.
+    Its unit tests cover a pass, a fail and a timeout of each against the test SSH server and a local listener.
+    For `ssh_reconnect`, they also cover a server that resets the first connections and then accepts, one that resets every connection, another host key after a reset, a refused sign-in with one attempt, and a closed port.
+    The test SSH server is in `crates/gateway/tests/support/ssh_server.rs`, shared with `gateway_tests.rs`, the unit tests of `read.rs` and those of `crates/range-test`.
+*   `crates/gateway/tests/gateway_tests.rs` (Create): cases: target not in scope.
+    Non-approver approves.
+    Second plan for a busy target.
+    Record write fails before apply.
+    Stop then resume.
+    The cases are target not in scope, the host-key and helper-checksum cases of `scope_check` against a test SSH server, the approver key cases of `scope_check` (every key enrolled, a missing key, a revoked key still enrolled, an invalid approvers file on the target or on the tool's machine, a failed read), non-approver approves, the framing, no role, malformed requests and a failed record write.
+    The cases of `check` against the test SSH server: a finding with its `items`, a clean target, a failed read (`check_failed`), a failed `os_release` read (`check_failed` with `no_distribution` on every check), a target of another distribution (the target line and its fingerprint, for `check`, `retest` and `fix_plan`), a refused host key, a refused helper checksum, a target not in scope, an empty scope file and a `target` that is not a string.
+    The run cases: one connection and one `inspect batch` per target, the `run` and `read` lines, the `corr`, `profile` and `reads` of each line, the profile of the scope file and of the request, `profile_unknown` in `check` and `scope_check`, `config_invalid` and the deadline, `status` of a complete, running, stopped, interrupted and unknown run with the results of one target, the pages of a target of a hand-written record, `no_such_line`, a chain that breaks between two pages, `status` writing no line, a second `check` during a run, two `check` requests at once, and a `stop` during a run.
+    The cases of `report`: the whole answer after a finding for both roles, a clean target, a target that was never checked, a target whose host key changed after its run, a target that the gate stopped, `not_in_scope`, `scope_file_invalid`, a `target` that is not a string, `record_unreadable`, and an answer that writes no line and connects to no target.
+    The fix cases against the test SSH server and a fake executor on a Unix socket: non-approver approves, second plan for a busy target, record write fails before apply, a failed health check that reverses, connections reset after the apply that do not reverse the fix, passed health checks and a reverse, a plan that expires, a `fix_plan` with no finding and the `fix_plan` refusals.
+    The `fix_plan` of a human-only check: `not_reversible` with the advice, `not_a_finding` at or above the fixed version, and `argument_not_in_file` with no connection.
+    Stop then resume comes with `stop` and `resume`: a stop by an operator, the `stopped` refusals, a restart on the same record that is still stopped and a resume by an approver.
+    A resume by an operator is refused and recorded.
+    An unfinished action found at start: an apply intent with no outcome, settled `unknown` or `failed` from `pending`, and `unknown` for a target that is not reachable.
+    `retest`: the answer before the run ends, a second `retest` and two at once, a `check` and a `stop` beside it, a restart and a failed record write during it, `config_invalid`, `report` and `fix_plan` after it, a weakness that returns after a fix (CUJ 5), with the exact batch, an `always` check on every target at each `retest` and a `findings` check only with a closed finding, an empty scope file, a package finding that `retest` reports until the version changes (CUJ 4), a check id with no built-in check (`skipped_checks`), a target that left the scope file (`skipped`), a target that fails the gate with and without a line in the record, `scope_file_invalid`, `retest` while stopped and `record_unreadable`.
+    The batch read of `read.rs` against the test SSH server: values, limits, framing, the old-helper fallback and its channel timeout, the deadline, a channel open that the target never answers, the channel timeout and a channel that closes with no exit status.
+    A command run whose channel open gets no answer is not started.
 
 #### 6. `crates/executor/`
 
-*   `crates/executor/Cargo.toml` (Create): crate definition, with the binary `seawall-executord`. It uses the `scope` and `read` modules of the gateway crate.
+*   `crates/executor/Cargo.toml` (Create): crate definition, with the binary `seawall-executord`.
+    It uses the `scope` and `read` modules of the gateway crate.
 *   `crates/executor/README.md` (Create): the arguments of `seawall-executord`, the files of the crate, its test command, its design sections and that its socket is for the gateway only.
-*   `crates/executor/src/main.rs` (Create): the service. Socket open to the gateway's user only. Runs the gate and then the helper's `apply`, `confirm` or `reverse` over SSH, as the executor bullet of "Processes on the tool's machine" says.
-*   `crates/executor/tests/executor_tests.rs` (Create): runs `seawall-executord` in a temporary folder with a test SSH server on `127.0.0.1` that accepts only `seawall-write`. Cases: connection from another user refused, the socket mode 0666, unknown operation refused, a malformed request, a line over 64 KiB, a target not in scope, a missing scope file, a missing write key and an unknown `--gateway-user`. `apply` (each step type, with and without a guard delay), `confirm` and `reverse` run the gate command and then the exact mode command. After two reset connections, `confirm` and `reverse` still answer `ok` and run each command once. An `apply` whose connection is reset connects once, gives `unreachable` and runs no command. A `confirm` with no exit status after two resets names the attempts to connect in its `detail`. A host key mismatch, a helper checksum mismatch and a gate exit 1 run no mode command. Mode exits 1, 2, 3 and 64 and a mode channel with no exit status give `mode_failed`, `mode_failed_changed`, `plan_in_use`, `helper_refused` and `no_result`.
+*   `crates/executor/src/main.rs` (Create): the service.
+    Socket open to the gateway's user only.
+    Runs the gate and then the helper's `apply`, `confirm` or `reverse` over SSH, as the executor bullet of "Processes on the tool's machine" says.
+*   `crates/executor/tests/executor_tests.rs` (Create): runs `seawall-executord` in a temporary folder with a test SSH server on `127.0.0.1` that accepts only `seawall-write`.
+    Cases: connection from another user refused, the socket mode 0666, unknown operation refused, a malformed request, a line over 64 KiB, a target not in scope, a missing scope file, a missing write key and an unknown `--gateway-user`.
+    `apply` (each step type, with and without a guard delay), `confirm` and `reverse` run the gate command and then the exact mode command.
+    After two reset connections, `confirm` and `reverse` still answer `ok` and run each command once.
+    An `apply` whose connection is reset connects once, gives `unreachable` and runs no command.
+    A `confirm` with no exit status after two resets names the attempts to connect in its `detail`.
+    A host key mismatch, a helper checksum mismatch and a gate exit 1 run no mode command.
+    Mode exits 1, 2, 3 and 64 and a mode channel with no exit status give `mode_failed`, `mode_failed_changed`, `plan_in_use`, `helper_refused` and `no_result`.
 
 #### 7. `crates/cli/`
 
 *   `crates/cli/Cargo.toml` (Create): crate definition.
 *   `crates/cli/README.md` (Create): the files of the crate, its test command, its design section and a link to `docs/agents.md`.
-*   `crates/cli/src/` (Create): the command line. `main.rs` holds the parser and the dispatch, and each command group has its file in `src/commands/`. Setup and record: `init` (creates the installation identifier and the two SSH key pairs, each readable only by its service user), `key create` and `key show` (the approver's signing key, in `src/commands/key.rs`), `scope check`, `evidence verify`, `evidence export <dir>`, `evidence anchor <file>`. Checks: `check [--target <name>]`, `status`, `report [--target <name>]`. Fixes and control: `fix plan <target> <check> [<argument>]`, `fix approve <plan>...`, `fix export <plan>... --out <folder>`, `fix reverse <plan>`, `retest`, `stop`, `resume`, `uninstall`. Every command accepts `--json`. The commands work as follows:
-    *   Output. Without `--json`, the result goes to standard output in lines, an error goes to standard error as `seawall: <text>`, and the last line of standard output is `fingerprint: <fp>` or `fingerprint: unknown`. With `--json`, a global flag that goes before or after the command words, standard output is one JSON object on one line with `ok`, `error` (a reason or null), `detail` (text or null), the fields of the command and `fingerprint` (null when unknown). The exit code is 0 when the command did what it asked and, for `scope check`, `check`, `retest` and `status`, every result is `clean` (for `scope check`, with no approver key finding), and for `report` the answer's `exit` is 0. It is 2 for a usage error, and 1 otherwise.
-    *   `init [--etc <dir>] [--keys <dir>] [--record <dir>] [--gateway-user <name>] [--executor-user <name>]`, with the defaults `/etc/seawall`, `/var/lib/seawall/keys`, `/var/lib/seawall/record`, `seawall-gw` and `seawall-exec`. It looks up both users first. It refuses with `already_initialised`, and changes nothing, when `<etc>/installation`, `<keys>/gw`, `<keys>/exec`, `<keys>/read.pub` or `<keys>/write.pub` exists, so it never replaces a key. It creates `<keys>/gw/read` (folder 0700, file 0600, owner the gateway user and its primary group) and `<keys>/exec/write` (the same modes, owner the executor user): unencrypted Ed25519 keys in the OpenSSH format with the comments `seawall-read` and `seawall-write`. Their public lines go to `<keys>/read.pub` and `<keys>/write.pub` (0644) for the targets. Last, a random UUID version 4 goes to `<etc>/installation` (0644), the value of the gateway's `--installation`. A failed step removes what the run created. It prints `installation:`, `read key:` and `write key:` (JSON `installation`, `read_key`, `write_key`) and the fingerprint of the record folder, 64 zeros when the folder is missing. It writes no record line.
-    *   `scope check [<name>] [--socket <path>]`, default `/run/seawall/gateway.sock`, sends `scope_check` to the gateway and prints `<name> <state> [<reason>]` for each target and the response's fingerprint. After a target's line, it prints one line for each approver key finding: `<name> key_missing <key id>`, `<name> key_revoked <fingerprint>`, `<name> target_approvers_invalid <reason>` and `<name> approver_keys_unread <error>`, with the detail after `approvers_file_invalid`. The exit code is 0 only when every target is `clean` and no such line is printed. An `approver_keys` that is neither null nor an object of the gateway's form is `bad_response`. The write has a timeout of 60 seconds and the read one of 1260 seconds, which assumes at most 20 targets at two calls of the gateway's 30 seconds each, plus a minute. A refusal prints `scope check refused: <reason>`. A failed connection or a timeout is `gateway_unreachable`, and a response that is not of the gateway's form is `bad_response`. With `--json`, the output is the gateway's response with any missing `error`, `detail` and `fingerprint` set to null.
-    *   `evidence verify [--record <dir>]` checks the chain and prints `record: whole`, or the reason `record_io`, `record_malformed` or `record_broken` with the file and line. Comparing with an anchor stays with `scripts/verify_chain.py --anchor`.
-    *   `evidence export <dir> [--record <dir>]` creates `<dir>` (0700), which must not exist (`export_exists`), copies the record files byte for byte and checks the copy. It prints `exported <n> files to <dir>` (JSON `dir`, `files`) and the fingerprint of the copy. A copy that does not verify is removed.
-    *   `evidence anchor <file> [--record <dir>]` checks the chain and writes the last fingerprint and a line feed to `<file>.tmp`, then renames it over `<file>`, so an old anchor is replaced whole or not at all. A record that does not verify writes nothing. It prints `anchor: <file>` (JSON `anchor`).
-    *   The evidence commands and the fingerprint of `init` read the record folder themselves and check it once more after 100 ms when the first check fails, since the gateway can be in the middle of an append. The gateway operation `evidence_export` stays `not_available` until a later task.
-    *   `check [--target <name>] [--profile <name>] [--socket <path>]`, default `/run/seawall/gateway.sock`, sends `{"op":"check"}`, with `target` and `profile` when given. The gateway answers at once, within a read timeout of 60 seconds and a response line of at most 1 MiB, and the command prints `run: <corr>`. It then sends `{"op":"status","corr"}` at once and every 2 seconds, each on its own connection with a read timeout of 600 seconds and a response line of at most 1 MiB, and prints each target's line when the target is done: `<target> <profile> clean=<n> finding=<n> check_failed=<n> not_checked=<n>`, with the reason of `no_checks` after the counts when it is not null, `<target> <profile> <gate state> <reason>` for a target that the gate stopped, `<target> <profile> partial clean=<n> ...` with the four counts for a target that is `partial`, or `<target> <profile> <progress>`. When the run has ended, it reads the pages of `status` with `results` for each target that is done or `partial`, with a response line of at most 25 MiB, and prints `<target> <check> <state> [<reason>]` for each entry, with `-` for the null `check` of a gate entry or a target line, then the last fingerprint. An answer to `status` has a string `corr` and `state`, `exit` 0 or 1, `targets` objects with a string `target` and `progress`, and entries with a string `target`, a string or null `check`, a string `state` and a string or null `reason`. `results` is passed through. The number of lines of a target is fixed before the second page, from its `counts`, and is at most 10,000. Each page must repeat `from`, hold a line when `next` is set, have `next` right after its lines, and hold no fingerprint that came before. Else the answer is `bad_response`, so a gateway cannot make the loop endless. The pages of a run have 3600 seconds plus 600 per target, and then end with `run_timeout`. As text, the command prints and drops each page. With `--json`, it prints one object at the end, with `corr`, `state`, `exit`, `targets` and `lines`. A refusal prints `check refused: <reason>`, and `run_in_progress` names the running run and `status --run`. A refusal with no fingerprint prints `fingerprint: unknown`. After the run starts, a failed `status` names the run. Only `gateway_unreachable` and `run_timeout` say that the run can still be going. A failed request for the results says that the run has ended. The command follows a run for at most 3600 seconds per target plus 120 seconds, and then ends with `run_timeout` and names the run. The exit code is the run's `exit`.
-    *   `status [--record <dir>]` reads the record folder itself, not the socket. It checks the chain and reads the lines in one pass with `read_chain`, and once more after 100 ms when the first read fails. It keeps the latest line, in record order, of each pair of target and check id among the lines with kind `check`, component `gateway`, action `check` or `retest`, a string `target` and a string `outputs.check`, so a weakness that `retest` finds again shows (CUJ 5). The target line counts as the pair of the target and `-` until a later check line of that target replaces it. The line of a check that runs on every release of a distribution, by the built-in library, does not replace it. When the library does not load, no line does. Gate lines, `scope_check` lines, the check lines of `fix_plan` and refusals do not count. It prints `<target> <check> <state> [<reason>]` for each pair, sorted by target and then check id, with `outputs.reason` as the reason, and the last fingerprint of the record read (JSON `checks`, each with `target`, `check`, `state`, `reason`, `seq` and `time`, with `check` null for a target line). A record that does not verify gives a reason of the record and no state. The exit code is 0 when every pair is `clean`, also with no pair. `status --run <corr> [--results --target <name>] [--socket <path>]` sends one `status` request to the gateway instead and prints `run <corr> <state>`, the target lines of `check`, the result lines of the target with `--results`, and the fingerprint. With `--results`, it reads every page. When the first page says `running`, it stops at the number of lines that this page counts. Its exit code is the run's `exit`, and a refusal such as `unknown_run` exits 1. `--run` with `--record` is a usage error.
-    *   `report [--target <name>] [--socket <path>]`, in `crates/cli/src/commands/report.rs`, sends `{"op":"report"}`, with `target` when given, with a read timeout of 60 seconds and a response line of at most 16 MiB. For each target it prints `<target> <profile> clean=<n> finding=<n> check_failed=<n> not_checked=<n> time=<time>`, or `<target> <profile> <state> <reason> time=<time>` for a target with `no_checks`, with `-` for a null profile and time. Then it prints `<target> <check> rank=<n> items=<n>` for each finding, `<target> exposure <exposure>` with the four counts for each exposure by rank, and `<target> area <area>` with the four counts for each area by name, and last the fingerprint. Only a run with the profile that the scope file gives the target counts, so a `check --profile` with another profile changes nothing here. A finding that was fixed after the run still shows until the next `check`, and a weakness that `retest` found again after the run does not show until then. `status` without `--run` shows it, because it also counts the lines of `retest`. A refusal prints `report refused: <reason>`, and an answer that is not of the gateway's form is `bad_response`. With `--json`, the output is the gateway's answer. The exit code is the answer's `exit`.
-    *   The fix and control commands are in `crates/cli/src/commands/fix.rs` (`fix plan`, `fix approve` and `fix reverse`) and `crates/cli/src/commands/control.rs` (`stop` and `resume`). Each takes `--socket <path>`, default `/run/seawall/gateway.sock`, sends one request through the exchange of `scope check` and follows its rules for `ok`, `error`, `fingerprint`, `gateway_unreachable` and `bad_response`. The write has a timeout of 60 seconds, and a response line over 1 MiB, or over 25 MiB for `fix plan`, is `bad_response`: the longest lines of a check and of the checks that it requires, plus 1 MiB. The command line checks neither a plan id nor a check id, and the gateway refuses a bad one (`unknown_plan`, `unknown_check`). It checks no role either: the gateway refuses with `not_allowed`. After a timeout, the text of `gateway_unreachable` says that the gateway can still be running the request and that the record shows the lines that it wrote, and for `fix approve` and `fix reverse` that the plan can still be running and that the plan id's `outcome` line gives its end.
-    *   `fix plan <target> <check> [<argument>]` sends `{"op":"fix_plan","target","check","argument"}`, with `argument` null when it is left out. A finding is one target, one check id and one argument, the three fields of `fix_plan`. Its argument is the `key` of an item of the finding in `seawall check --json`, left out when the key is the name of the fact. The read has a timeout of 600 seconds: one check and the checks that it requires take at most 14 calls of 30 seconds, 420 seconds, and the rest is margin. An accepted response has a `fingerprint`, `lines` in the form of `check`, and `plan` with a string `plan_id`, `check`, `step` and `expires`, a string or null `argument`, `params` an array of strings, a bool `reachability_affecting`, `guard_delay` an integer or null, and `health` an array of objects with a string `health` and a string or null `argument`. A step type or a health type outside "Closed lists", or a step with the wrong number of words, is `bad_response` with the plan id in `detail`, because the command line and the gateway ship together, and the person can still approve the plan or let it expire. It prints the fix card: the check lines of `lines`, `plan: <id>`, `target: <target>` (from the command line, since the plan holds no target), `finding: <check> <argument or ->`, `what changes:` and `what can break:` from a table of the three step types with the words of `params`, one `health check: <type> [<argument>]` line for each health check with what it tests and what it does not test, `guard delay: <n> seconds` with the text that the target reverses the step by itself when the tool does not confirm it in time (CUJ 3) or `guard delay: none` with the text that the step cannot cut the tool's access, `reverse: seawall fix reverse <id>` by an approver, which restores the saved state, `approve: seawall fix approve <id>` by an approver before `expires`, and the fingerprint line. With `--json`, the output is the response with `target` added and any missing `error`, `detail` and `fingerprint` set to null, without the card text. Exit 0 when the gateway made a plan. `not_a_finding` prints the check lines of `lines`, then `fix plan refused: not_a_finding`, exit 1. `not_reversible` prints the check lines of `lines`, then `advice: <detail>`, then `a person must fix this: seawall applies no fix for a human-only check`, then the fingerprint line, and `fix plan refused: not_reversible`, exit 1. `fix_not_yet_available` prints the same lines, with `a person must fix this: seawall does not apply this fix yet. Run seawall check after the change` in place of the line on a human-only check, exit 1. A response of either reason with no string `detail` prints no `advice:` line. `argument_not_in_file` and `plan_id_failed` print the check lines when the response has them. Every other refusal prints `fix plan refused: <reason>`, exit 1.
-    *   `fix approve <plan>... [--key <file>] [--signer ssh-keygen] [--signatures <folder>]` and `fix export <plan>... --out <folder>` are in `crates/cli/src/commands/approve.rs`. Both first send `{"op":"plan_show","plan_id"}` for each plan, check that the block's SHA-256 is `block_sha256` and that the block names the plan id and the target, and print the fix card from the block. `fix export` then writes each block to `<folder>/<plan id>.plan`. `fix approve` takes one armored SSHSIG with the namespace `seawall-plan` for each block: signed with the key file (`--key`, default `~/.config/seawall/approver_ed25519`), signed by `/usr/bin/ssh-keygen -Y sign` (`--signer ssh-keygen`, for a hardware key), or read from `<folder>/<plan id>.plan.sig` (`--signatures`). Then it sends `{"op":"fix_approve","plan_id","signature"}` for each plan in order and stops at the first plan that does not end `applied`. [docs/agents.md](../agents.md) gives the output and the refusals. `fix reverse <plan>` sends `{"op":"fix_reverse","plan_id"}`. `fix approve`, `fix export` and `fix reverse` are for a person in the approvers group. The read timeouts are 570 seconds for `fix approve` (an executor request of at most 240 seconds for `apply`, the health checks' 20 and 10 seconds, and 240 for `confirm` or `reverse`, 510 in all, plus a minute) and 300 seconds for `fix reverse` (one executor request, plus a minute). An accepted response has a `fingerprint` and a string `plan_id`, `target` and `state`, and for `fix approve` `health`, an array of objects with a string `health`, a string or null `argument`, a bool `passed` and a string `reason` when `passed` is false. They print `plan: <id>`, `target: <name>`, `state: <plan state>` and, for `fix approve`, one line `health <type> [<argument>] passed` or `health <type> [<argument>] failed <reason>` for each health check that ran. Exit 0 only for state `applied` (`fix approve`) or `reversed` (`fix reverse`). Any other state exits 1 with `<command>: plan <id> ended <state>` on standard error. `record_failed` with `plan_id` and `state` prints `plan:` and `state:`, then the refusal, exit 1.
-    *   `stop` sends `{"op":"stop"}` and `resume`, for a person in the approvers group, sends `{"op":"resume"}`, each with a read timeout of 60 seconds for one record write. An accepted response has a `fingerprint` and a bool `stopped`. They print `gateway: stopped` or `gateway: running` from `stopped`, exit 0. A refusal, `not_allowed` for an operator's `resume` included, exits 1.
-    *   `retest [--socket <path>]` asks for the checks of "Re-test", the `always` checks included. It sends `{"op":"retest"}` through the exchange of `scope check`, with a write timeout of 60 seconds, a read timeout of 600 seconds, because the gateway reads its record first, and a response line of at most 1 MiB. An accepted response has a `corr` or null, `targets`, `skipped`, an array of strings, and `skipped_checks`, an array of objects with a string `target` and `check`. With a `corr`, it follows the run and reads the pages as `check` does, and prints nothing before the run has ended. It prints the result lines of `check`, then `skipped: <name>` for each skipped target, `skipped check: <target> <check id>` for each entry of `skipped_checks`, and the fingerprint of the last result line. A refusal prints `retest refused: <reason>`. With `--json`, it prints one object with `lines`, `skipped` and `skipped_checks`. It adds `corr` and `state` when the run did not complete or an error came after its start, and standard error then names the run. Exit 0 when the run completed and every entry is `clean`, also with no entry, else 1, so the unit of the timer fails (CUJ 5). An open human-only finding gives exit 1 at every run until a person fixes it.
-*   `crates/cli/src/commands/uninstall.rs` (Create): `uninstall [--root <dir>]`. It runs as root on the tool's machine. `--root`, default `/`, goes before every path and to `userdel --root` and `groupdel --root`, for tests only, since `systemctl` and `chown` still act on the live host. With `--root /` and an effective user that is not root, it refuses with `not_root` and changes nothing. It first reads the scope file and the record when they exist: the target names and each `placed` line with no later `removed` line of the same `target` and `corr`. A record or a scope file that cannot be read is named in the output and does not stop the run. Then `systemctl disable --now` each of `seawall-retest.timer`, `seawall-gatewayd.service`, `seawall-lookupd.service` and `seawall-executord.service` whose unit file exists, and `systemctl stop seawall-retest.service` when its unit file exists, so no process of `seawall-retest` stays for `userdel`. Then it removes, when they exist: the five unit files and `systemctl daemon-reload`, `/etc/seawall/`, `/var/lib/seawall/keys/`, `/etc/sysusers.d/seawall.conf`, the users `seawall-retest`, `seawall-exec`, `seawall-gw` and `seawall-lookup` (`userdel`), the groups of those names that `/etc/group` still lists and the groups `seawall-operators` and `seawall-approvers` (`groupdel`), then `/usr/local/bin/seawall-gatewayd`, `seawall-lookupd`, `seawall-executord` and `seawall` last. A user or group exists when `/etc/passwd` or `/etc/group` under the root names it. It keeps `/var/lib/seawall/record/` (CUJ 6). Before the `userdel` and `groupdel` calls, while one of the tool's users or groups still exists, it gives the folder to root with `chown -R 0:0`, so a user or group that later gets a freed id cannot read it. Output: `removed <path>`, `removed user <name>` or `removed group <name>` for each item in order, or `nothing to remove`, then `kept <record folder>` with ` owner root` on a run that ran the chown, the `placed` lines, the target names and the target commands: `systemctl stop 'seawall-reverse-*.timer'`, `systemctl disable seawall-firewall.service`, `userdel -r seawall-read`, `userdel -r seawall-write`, `rm -f` of the helper, the rule, the unit and the drop-in, `systemctl daemon-reload`, `rm -rf /etc/seawall-target/nftables` and `rm -rf /var/lib/seawall-target`. JSON: `removed`, `kept` (`{"path","owner_root"}`), `placed`, `targets`, `target_commands`, `record_error` and `scope_error`. A failed command or removal stops the run with `uninstall_failed`, exit 1, after the lines of what it removed so far, the `placed` lines, the target names and the target commands, with the same JSON keys but `kept`. A second run goes on from there. The last line is the fingerprint of the record, or `fingerprint: unknown`.
-*   `crates/cli/tests/cli_tests.rs` (Create): runs `seawall` in a temporary folder against a record written with the evidence crate and a fake gateway socket: the files, modes and owners of `init`, a second `init`, an unknown user, the rollback and a broken record. The `scope check` responses of the gateway, with a missing and a revoked approver key, no gateway and a bad response. A whole, broken, missing and empty record for `evidence verify`, the copy and its refusals for `evidence export`, and `evidence anchor` checked with `scripts/verify_chain.py --anchor`. Checks: the `check` responses of the gateway with all lines clean, a finding and a gate entry, `--target`, a refusal, no gateway, a bad response and a response over 1 MiB. `report` of several targets in text and `--json`, `--target`, a refusal, no gateway and malformed answers. `status` on a record from the evidence crate where a later run changes a state, with lines that do not count, all clean, empty, broken and missing, each in text and `--json`. Fixes: against the fake gateway, with the request line that it got, `fix plan` with a guard delay, with an argument and no guard delay, `not_a_finding`, `not_reversible` with and without `detail` and with `--json`, the refusals `stopped` and `target_busy`, no gateway and a bad response. `fix approve` `applied`, `reversed` after a failed health check, `unknown`, the refusals `not_allowed`, `stopped` and `plan_expired`, and `record_failed` with `plan_id` and `state`. `fix reverse` `reversed`, `reverse_failed` and the refusals `not_allowed` and `plan_not_applied`. `stop` and its `record_failed`, `resume` and its `not_allowed`. `check`, `retest` and `status --results` with one page and with three, with pages that do not fit, with a count over the limit and with a second page that fails. `retest` all clean, with nothing to check, a finding, only a human-only finding, `skipped` and `skipped_checks`, a run that did not complete, a refusal, no gateway and a bad response, and `status` with a `retest` line that changes a state. `uninstall --root <temporary folder>` with every item laid out, a fake `etc/passwd` and `etc/group`, and stubs of `systemctl`, `chown`, `userdel` and `groupdel` first on `PATH` that log their arguments: the removed items and their order, the logged commands, the kept record given to root, the `placed` lines, the target commands, and a second run that removes nothing and runs no command. Also a group that `userdel` left, a stub that fails and a second run that goes on, an installation without the lookup service, a missing scope file and record, and a record and scope file that cannot be read.
-*   `crates/cli/tests/support/script.rs` (Create): writes a script that a test starts. A child process writes it, so the test program never has the file open for writing, and Linux never refuses to start the script with "Text file busy". The tests of `crates/range-test` use it too.
+*   `crates/cli/src/` (Create): the command line.
+    `main.rs` holds the parser and the dispatch, and each command group has its file in `src/commands/`.
+    Setup and record: `init` (creates the installation identifier and the two SSH key pairs, each readable only by its service user), `key create` and `key show` (the approver's signing key, in `src/commands/key.rs`), `scope check`, `evidence verify`, `evidence export <dir>`, `evidence anchor <file>`.
+    Checks: `check [--target <name>]`, `status`, `report [--target <name>]`.
+    Fixes and control: `fix plan <target> <check> [<argument>]`, `fix approve <plan>...`, `fix export <plan>... --out <folder>`, `fix reverse <plan>`, `retest`, `stop`, `resume`, `uninstall`.
+    Every command accepts `--json`.
+    The commands work as follows:
+    *   Output.
+        Without `--json`, the result goes to standard output in lines, an error goes to standard error as `seawall: <text>`, and the last line of standard output is `fingerprint: <fp>` or `fingerprint: unknown`.
+        With `--json`, a global flag that goes before or after the command words, standard output is one JSON object on one line with `ok`, `error` (a reason or null), `detail` (text or null), the fields of the command and `fingerprint` (null when unknown).
+        The exit code is 0 when the command did what it asked and, for `scope check`, `check`, `retest` and `status`, every result is `clean` (for `scope check`, with no approver key finding), and for `report` the answer's `exit` is 0.
+        It is 2 for a usage error, and 1 otherwise.
+    *   `init [--etc <dir>] [--keys <dir>] [--record <dir>] [--gateway-user <name>] [--executor-user <name>]`, with the defaults `/etc/seawall`, `/var/lib/seawall/keys`, `/var/lib/seawall/record`, `seawall-gw` and `seawall-exec`.
+        It looks up both users first.
+        It refuses with `already_initialised`, and changes nothing, when `<etc>/installation`, `<keys>/gw`, `<keys>/exec`, `<keys>/read.pub` or `<keys>/write.pub` exists, so it never replaces a key.
+        It creates `<keys>/gw/read` (folder 0700, file 0600, owner the gateway user and its primary group) and `<keys>/exec/write` (the same modes, owner the executor user): unencrypted Ed25519 keys in the OpenSSH format with the comments `seawall-read` and `seawall-write`.
+        Their public lines go to `<keys>/read.pub` and `<keys>/write.pub` (0644) for the targets.
+        Last, a random UUID version 4 goes to `<etc>/installation` (0644), the value of the gateway's `--installation`.
+        A failed step removes what the run created.
+        It prints `installation:`, `read key:` and `write key:` (JSON `installation`, `read_key`, `write_key`) and the fingerprint of the record folder, 64 zeros when the folder is missing.
+        It writes no record line.
+    *   `scope check [<name>] [--socket <path>]`, default `/run/seawall/gateway.sock`, sends `scope_check` to the gateway and prints `<name> <state> [<reason>]` for each target and the response's fingerprint.
+        After a target's line, it prints one line for each approver key finding: `<name> key_missing <key id>`, `<name> key_revoked <fingerprint>`, `<name> target_approvers_invalid <reason>` and `<name> approver_keys_unread <error>`, with the detail after `approvers_file_invalid`.
+        The exit code is 0 only when every target is `clean` and no such line is printed.
+        An `approver_keys` that is neither null nor an object of the gateway's form is `bad_response`.
+        The write has a timeout of 60 seconds and the read one of 1260 seconds, which assumes at most 20 targets at two calls of the gateway's 30 seconds each, plus a minute.
+        A refusal prints `scope check refused: <reason>`.
+        A failed connection or a timeout is `gateway_unreachable`, and a response that is not of the gateway's form is `bad_response`.
+        With `--json`, the output is the gateway's response with any missing `error`, `detail` and `fingerprint` set to null.
+    *   `evidence verify [--record <dir>]` checks the chain and prints `record: whole`, or the reason `record_io`, `record_malformed` or `record_broken` with the file and line.
+        Comparing with an anchor stays with `scripts/verify_chain.py --anchor`.
+    *   `evidence export <dir> [--record <dir>]` creates `<dir>` (0700), which must not exist (`export_exists`), copies the record files byte for byte and checks the copy.
+        It prints `exported <n> files to <dir>` (JSON `dir`, `files`) and the fingerprint of the copy.
+        A copy that does not verify is removed.
+    *   `evidence anchor <file> [--record <dir>]` checks the chain and writes the last fingerprint and a line feed to `<file>.tmp`, then renames it over `<file>`, so an old anchor is replaced whole or not at all.
+        A record that does not verify writes nothing.
+        It prints `anchor: <file>` (JSON `anchor`).
+    *   The evidence commands and the fingerprint of `init` read the record folder themselves and check it once more after 100 ms when the first check fails, since the gateway can be in the middle of an append.
+        The gateway operation `evidence_export` stays `not_available` until a later task.
+    *   `check [--target <name>] [--profile <name>] [--socket <path>]`, default `/run/seawall/gateway.sock`, sends `{"op":"check"}`, with `target` and `profile` when given.
+        The gateway answers at once, within a read timeout of 60 seconds and a response line of at most 1 MiB, and the command prints `run: <corr>`.
+        It then sends `{"op":"status","corr"}` at once and every 2 seconds, each on its own connection with a read timeout of 600 seconds and a response line of at most 1 MiB, and prints each target's line when the target is done: `<target> <profile> clean=<n> finding=<n> check_failed=<n> not_checked=<n>`, with the reason of `no_checks` after the counts when it is not null, `<target> <profile> <gate state> <reason>` for a target that the gate stopped, `<target> <profile> partial clean=<n> ...` with the four counts for a target that is `partial`, or `<target> <profile> <progress>`.
+        When the run has ended, it reads the pages of `status` with `results` for each target that is done or `partial`, with a response line of at most 25 MiB, and prints `<target> <check> <state> [<reason>]` for each entry, with `-` for the null `check` of a gate entry or a target line, then the last fingerprint.
+        An answer to `status` has a string `corr` and `state`, `exit` 0 or 1, `targets` objects with a string `target` and `progress`, and entries with a string `target`, a string or null `check`, a string `state` and a string or null `reason`.
+        `results` is passed through.
+        The number of lines of a target is fixed before the second page, from its `counts`, and is at most 10,000.
+        Each page must repeat `from`, hold a line when `next` is set, have `next` right after its lines, and hold no fingerprint that came before.
+        Else the answer is `bad_response`, so a gateway cannot make the loop endless.
+        The pages of a run have 3600 seconds plus 600 per target, and then end with `run_timeout`.
+        As text, the command prints and drops each page.
+        With `--json`, it prints one object at the end, with `corr`, `state`, `exit`, `targets` and `lines`.
+        A refusal prints `check refused: <reason>`, and `run_in_progress` names the running run and `status --run`.
+        A refusal with no fingerprint prints `fingerprint: unknown`.
+        After the run starts, a failed `status` names the run.
+        Only `gateway_unreachable` and `run_timeout` say that the run can still be going.
+        A failed request for the results says that the run has ended.
+        The command follows a run for at most 3600 seconds per target plus 120 seconds, and then ends with `run_timeout` and names the run.
+        The exit code is the run's `exit`.
+    *   `status [--record <dir>]` reads the record folder itself, not the socket.
+        It checks the chain and reads the lines in one pass with `read_chain`, and once more after 100 ms when the first read fails.
+        It keeps the latest line, in record order, of each pair of target and check id among the lines with kind `check`, component `gateway`, action `check` or `retest`, a string `target` and a string `outputs.check`, so a weakness that `retest` finds again shows (CUJ 5).
+        The target line counts as the pair of the target and `-` until a later check line of that target replaces it.
+        The line of a check that runs on every release of a distribution, by the built-in library, does not replace it.
+        When the library does not load, no line does.
+        Gate lines, `scope_check` lines, the check lines of `fix_plan` and refusals do not count.
+        It prints `<target> <check> <state> [<reason>]` for each pair, sorted by target and then check id, with `outputs.reason` as the reason, and the last fingerprint of the record read (JSON `checks`, each with `target`, `check`, `state`, `reason`, `seq` and `time`, with `check` null for a target line).
+        A record that does not verify gives a reason of the record and no state.
+        The exit code is 0 when every pair is `clean`, also with no pair.
+        `status --run <corr> [--results --target <name>] [--socket <path>]` sends one `status` request to the gateway instead and prints `run <corr> <state>`, the target lines of `check`, the result lines of the target with `--results`, and the fingerprint.
+        With `--results`, it reads every page.
+        When the first page says `running`, it stops at the number of lines that this page counts.
+        Its exit code is the run's `exit`, and a refusal such as `unknown_run` exits 1.
+        `--run` with `--record` is a usage error.
+    *   `report [--target <name>] [--socket <path>]`, in `crates/cli/src/commands/report.rs`, sends `{"op":"report"}`, with `target` when given, with a read timeout of 60 seconds and a response line of at most 16 MiB.
+        For each target it prints `<target> <profile> clean=<n> finding=<n> check_failed=<n> not_checked=<n> time=<time>`, or `<target> <profile> <state> <reason> time=<time>` for a target with `no_checks`, with `-` for a null profile and time.
+        Then it prints `<target> <check> rank=<n> items=<n>` for each finding, `<target> exposure <exposure>` with the four counts for each exposure by rank, and `<target> area <area>` with the four counts for each area by name, and last the fingerprint.
+        Only a run with the profile that the scope file gives the target counts, so a `check --profile` with another profile changes nothing here.
+        A finding that was fixed after the run still shows until the next `check`, and a weakness that `retest` found again after the run does not show until then.
+        `status` without `--run` shows it, because it also counts the lines of `retest`.
+        A refusal prints `report refused: <reason>`, and an answer that is not of the gateway's form is `bad_response`.
+        With `--json`, the output is the gateway's answer.
+        The exit code is the answer's `exit`.
+    *   The fix and control commands are in `crates/cli/src/commands/fix.rs` (`fix plan`, `fix approve` and `fix reverse`) and `crates/cli/src/commands/control.rs` (`stop` and `resume`).
+        Each takes `--socket <path>`, default `/run/seawall/gateway.sock`, sends one request through the exchange of `scope check` and follows its rules for `ok`, `error`, `fingerprint`, `gateway_unreachable` and `bad_response`.
+        The write has a timeout of 60 seconds, and a response line over 1 MiB, or over 25 MiB for `fix plan`, is `bad_response`: the longest lines of a check and of the checks that it requires, plus 1 MiB.
+        The command line checks neither a plan id nor a check id, and the gateway refuses a bad one (`unknown_plan`, `unknown_check`).
+        It checks no role either: the gateway refuses with `not_allowed`.
+        After a timeout, the text of `gateway_unreachable` says that the gateway can still be running the request and that the record shows the lines that it wrote, and for `fix approve` and `fix reverse` that the plan can still be running and that the plan id's `outcome` line gives its end.
+    *   `fix plan <target> <check> [<argument>]` sends `{"op":"fix_plan","target","check","argument"}`, with `argument` null when it is left out.
+        A finding is one target, one check id and one argument, the three fields of `fix_plan`.
+        Its argument is the `key` of an item of the finding in `seawall check --json`, left out when the key is the name of the fact.
+        The read has a timeout of 600 seconds: one check and the checks that it requires take at most 14 calls of 30 seconds, 420 seconds, and the rest is margin.
+        An accepted response has a `fingerprint`, `lines` in the form of `check`, and `plan` with a string `plan_id`, `check`, `step` and `expires`, a string or null `argument`, `params` an array of strings, a bool `reachability_affecting`, `guard_delay` an integer or null, and `health` an array of objects with a string `health` and a string or null `argument`.
+        A step type or a health type outside "Closed lists", or a step with the wrong number of words, is `bad_response` with the plan id in `detail`, because the command line and the gateway ship together, and the person can still approve the plan or let it expire.
+        It prints the fix card: the check lines of `lines`, `plan: <id>`, `target: <target>` (from the command line, since the plan holds no target), `finding: <check> <argument or ->`, `what changes:` and `what can break:` from a table of the three step types with the words of `params`, one `health check: <type> [<argument>]` line for each health check with what it tests and what it does not test, `guard delay: <n> seconds` with the text that the target reverses the step by itself when the tool does not confirm it in time (CUJ 3) or `guard delay: none` with the text that the step cannot cut the tool's access, `reverse: seawall fix reverse <id>` by an approver, which restores the saved state, `approve: seawall fix approve <id>` by an approver before `expires`, and the fingerprint line.
+        With `--json`, the output is the response with `target` added and any missing `error`, `detail` and `fingerprint` set to null, without the card text.
+        Exit 0 when the gateway made a plan.
+        `not_a_finding` prints the check lines of `lines`, then `fix plan refused: not_a_finding`, exit 1.
+        `not_reversible` prints the check lines of `lines`, then `advice: <detail>`, then `a person must fix this: seawall applies no fix for a human-only check`, then the fingerprint line, and `fix plan refused: not_reversible`, exit 1.
+        `fix_not_yet_available` prints the same lines, with `a person must fix this: seawall does not apply this fix yet. Run seawall check after the change` in place of the line on a human-only check, exit 1.
+        A response of either reason with no string `detail` prints no `advice:` line.
+        `argument_not_in_file` and `plan_id_failed` print the check lines when the response has them.
+        Every other refusal prints `fix plan refused: <reason>`, exit 1.
+    *   `fix approve <plan>... [--key <file>] [--signer ssh-keygen] [--signatures <folder>]` and `fix export <plan>... --out <folder>` are in `crates/cli/src/commands/approve.rs`.
+        Both first send `{"op":"plan_show","plan_id"}` for each plan, check that the block's SHA-256 is `block_sha256` and that the block names the plan id and the target, and print the fix card from the block.
+        `fix export` then writes each block to `<folder>/<plan id>.plan`.
+        `fix approve` takes one armored SSHSIG with the namespace `seawall-plan` for each block: signed with the key file (`--key`, default `~/.config/seawall/approver_ed25519`), signed by `/usr/bin/ssh-keygen -Y sign` (`--signer ssh-keygen`, for a hardware key), or read from `<folder>/<plan id>.plan.sig` (`--signatures`).
+        Then it sends `{"op":"fix_approve","plan_id","signature"}` for each plan in order and stops at the first plan that does not end `applied`.
+        [docs/agents.md](../agents.md) gives the output and the refusals.
+        `fix reverse <plan>` sends `{"op":"fix_reverse","plan_id"}`.
+        `fix approve`, `fix export` and `fix reverse` are for a person in the approvers group.
+        The read timeouts are 570 seconds for `fix approve` (an executor request of at most 240 seconds for `apply`, the health checks' 20 and 10 seconds, and 240 for `confirm` or `reverse`, 510 in all, plus a minute) and 300 seconds for `fix reverse` (one executor request, plus a minute).
+        An accepted response has a `fingerprint` and a string `plan_id`, `target` and `state`, and for `fix approve` `health`, an array of objects with a string `health`, a string or null `argument`, a bool `passed` and a string `reason` when `passed` is false.
+        They print `plan: <id>`, `target: <name>`, `state: <plan state>` and, for `fix approve`, one line `health <type> [<argument>] passed` or `health <type> [<argument>] failed <reason>` for each health check that ran.
+        Exit 0 only for state `applied` (`fix approve`) or `reversed` (`fix reverse`).
+        Any other state exits 1 with `<command>: plan <id> ended <state>` on standard error.
+        `record_failed` with `plan_id` and `state` prints `plan:` and `state:`, then the refusal, exit 1.
+    *   `stop` sends `{"op":"stop"}` and `resume`, for a person in the approvers group, sends `{"op":"resume"}`, each with a read timeout of 60 seconds for one record write.
+        An accepted response has a `fingerprint` and a bool `stopped`.
+        They print `gateway: stopped` or `gateway: running` from `stopped`, exit 0.
+        A refusal, `not_allowed` for an operator's `resume` included, exits 1.
+    *   `retest [--socket <path>]` asks for the checks of "Re-test", the `always` checks included.
+        It sends `{"op":"retest"}` through the exchange of `scope check`, with a write timeout of 60 seconds, a read timeout of 600 seconds, because the gateway reads its record first, and a response line of at most 1 MiB.
+        An accepted response has a `corr` or null, `targets`, `skipped`, an array of strings, and `skipped_checks`, an array of objects with a string `target` and `check`.
+        With a `corr`, it follows the run and reads the pages as `check` does, and prints nothing before the run has ended.
+        It prints the result lines of `check`, then `skipped: <name>` for each skipped target, `skipped check: <target> <check id>` for each entry of `skipped_checks`, and the fingerprint of the last result line.
+        A refusal prints `retest refused: <reason>`.
+        With `--json`, it prints one object with `lines`, `skipped` and `skipped_checks`.
+        It adds `corr` and `state` when the run did not complete or an error came after its start, and standard error then names the run.
+        Exit 0 when the run completed and every entry is `clean`, also with no entry, else 1, so the unit of the timer fails (CUJ 5).
+        An open human-only finding gives exit 1 at every run until a person fixes it.
+*   `crates/cli/src/commands/uninstall.rs` (Create): `uninstall [--root <dir>]`.
+    It runs as root on the tool's machine.
+    `--root`, default `/`, goes before every path and to `userdel --root` and `groupdel --root`, for tests only, since `systemctl` and `chown` still act on the live host.
+    With `--root /` and an effective user that is not root, it refuses with `not_root` and changes nothing.
+    It first reads the scope file and the record when they exist: the target names and each `placed` line with no later `removed` line of the same `target` and `corr`.
+    A record or a scope file that cannot be read is named in the output and does not stop the run.
+    Then `systemctl disable --now` each of `seawall-retest.timer`, `seawall-gatewayd.service`, `seawall-lookupd.service` and `seawall-executord.service` whose unit file exists, and `systemctl stop seawall-retest.service` when its unit file exists, so no process of `seawall-retest` stays for `userdel`.
+    Then it removes, when they exist: the five unit files and `systemctl daemon-reload`, `/etc/seawall/`, `/var/lib/seawall/keys/`, `/etc/sysusers.d/seawall.conf`, the users `seawall-retest`, `seawall-exec`, `seawall-gw` and `seawall-lookup` (`userdel`), the groups of those names that `/etc/group` still lists and the groups `seawall-operators` and `seawall-approvers` (`groupdel`), then `/usr/local/bin/seawall-gatewayd`, `seawall-lookupd`, `seawall-executord` and `seawall` last.
+    A user or group exists when `/etc/passwd` or `/etc/group` under the root names it.
+    It keeps `/var/lib/seawall/record/` (CUJ 6).
+    Before the `userdel` and `groupdel` calls, while one of the tool's users or groups still exists, it gives the folder to root with `chown -R 0:0`, so a user or group that later gets a freed id cannot read it.
+    Output: `removed <path>`, `removed user <name>` or `removed group <name>` for each item in order, or `nothing to remove`, then `kept <record folder>` with ` owner root` on a run that ran the chown, the `placed` lines, the target names and the target commands: `systemctl stop 'seawall-reverse-*.timer'`, `systemctl disable seawall-firewall.service`, `userdel -r seawall-read`, `userdel -r seawall-write`, `rm -f` of the helper, the rule, the unit and the drop-in, `systemctl daemon-reload`, `rm -rf /etc/seawall-target/nftables` and `rm -rf /var/lib/seawall-target`.
+    JSON: `removed`, `kept` (`{"path","owner_root"}`), `placed`, `targets`, `target_commands`, `record_error` and `scope_error`.
+    A failed command or removal stops the run with `uninstall_failed`, exit 1, after the lines of what it removed so far, the `placed` lines, the target names and the target commands, with the same JSON keys but `kept`.
+    A second run goes on from there.
+    The last line is the fingerprint of the record, or `fingerprint: unknown`.
+*   `crates/cli/tests/cli_tests.rs` (Create): runs `seawall` in a temporary folder against a record written with the evidence crate and a fake gateway socket: the files, modes and owners of `init`, a second `init`, an unknown user, the rollback and a broken record.
+    The `scope check` responses of the gateway, with a missing and a revoked approver key, no gateway and a bad response.
+    A whole, broken, missing and empty record for `evidence verify`, the copy and its refusals for `evidence export`, and `evidence anchor` checked with `scripts/verify_chain.py --anchor`.
+    Checks: the `check` responses of the gateway with all lines clean, a finding and a gate entry, `--target`, a refusal, no gateway, a bad response and a response over 1 MiB.
+    `report` of several targets in text and `--json`, `--target`, a refusal, no gateway and malformed answers.
+    `status` on a record from the evidence crate where a later run changes a state, with lines that do not count, all clean, empty, broken and missing, each in text and `--json`.
+    Fixes: against the fake gateway, with the request line that it got, `fix plan` with a guard delay, with an argument and no guard delay, `not_a_finding`, `not_reversible` with and without `detail` and with `--json`, the refusals `stopped` and `target_busy`, no gateway and a bad response.
+    `fix approve` `applied`, `reversed` after a failed health check, `unknown`, the refusals `not_allowed`, `stopped` and `plan_expired`, and `record_failed` with `plan_id` and `state`.
+    `fix reverse` `reversed`, `reverse_failed` and the refusals `not_allowed` and `plan_not_applied`.
+    `stop` and its `record_failed`, `resume` and its `not_allowed`.
+    `check`, `retest` and `status --results` with one page and with three, with pages that do not fit, with a count over the limit and with a second page that fails.
+    `retest` all clean, with nothing to check, a finding, only a human-only finding, `skipped` and `skipped_checks`, a run that did not complete, a refusal, no gateway and a bad response, and `status` with a `retest` line that changes a state.
+    `uninstall --root <temporary folder>` with every item laid out, a fake `etc/passwd` and `etc/group`, and stubs of `systemctl`, `chown`, `userdel` and `groupdel` first on `PATH` that log their arguments: the removed items and their order, the logged commands, the kept record given to root, the `placed` lines, the target commands, and a second run that removes nothing and runs no command.
+    Also a group that `userdel` left, a stub that fails and a second run that goes on, an installation without the lookup service, a missing scope file and record, and a record and scope file that cannot be read.
+*   `crates/cli/tests/support/script.rs` (Create): writes a script that a test starts.
+    A child process writes it, so the test program never has the file open for writing, and Linux never refuses to start the script with "Text file busy".
+    The tests of `crates/range-test` use it too.
 
 #### 8. `packaging/`
 
-*   Programs: `seawall` and `seawall-gatewayd`, built with `cargo build --release --locked`, go to `/usr/local/bin/` (root, 0755). `seawall-executord` and `seawall-lookupd` go there too. `seawall-helper` goes on the targets only.
-*   `packaging/seawall-gatewayd.service` (Create): installed in `/etc/systemd/system/`. It runs the gateway as user `seawall-gw` and group `seawall-operators`, with `UMask=0027`. `StateDirectory=seawall/record` with mode 0750 makes the record folder `/var/lib/seawall/record`, owner `seawall-gw` and group `seawall-operators`, so the record files are 0640 and members of `seawall-operators` can run the evidence commands. `RuntimeDirectory=seawall` (0755) holds `/run/seawall/gateway.sock`. The gateway takes the installation identifier as a value, so `ExecStart=` reads `/etc/seawall/installation` in `/bin/sh` and fails on a missing or empty file, and `AssertPathExists=` names the missing file. The unit starts after `network-online.target`. It wants the lookup service and starts after it, and also runs without it. It restarts on failure and carries systemd hardening that keeps SSH and the Unix socket working.
-*   `packaging/seawall-executord.service` (Create): runs the executor as user and group `seawall-exec`, with `UMask=0077`. Two units cannot share one `RuntimeDirectory=`, so its socket is `/run/seawall-executor/executor.sock`, in `RuntimeDirectory=seawall-executor` (0755). Its arguments are `--socket /run/seawall-executor/executor.sock`, `--write-key /var/lib/seawall/keys/exec/write`, `--scope /etc/seawall/scope.toml` and `--gateway-user seawall-gw`. docs/install.md installs and enables it, since the fix flow calls the executor.
-*   `packaging/seawall-lookupd.service` (Create): runs the lookup service as user and group `seawall-lookup`, with its socket in `RuntimeDirectory=seawall-lookup` (0750). [domain_assessment.md](domain_assessment.md), "The lookup service", gives its keys.
-*   `packaging/seawall-retest.service` and `packaging/seawall-retest.timer` (Create): the service is `Type=oneshot`, `User=seawall-retest`, `ExecStart=/usr/local/bin/seawall retest`, `TimeoutStartSec=infinity` (`seawall retest` bounds its own time by the number of targets), `After=seawall-gatewayd.service`, with the hardening of the gateway unit that applies to a client of a Unix socket. The timer is `OnCalendar=daily`, `RandomizedDelaySec=1h` and `Persistent=true`. "Re-test" gives what the run does.
-*   `packaging/sysusers.conf` (Create): installed as `/etc/sysusers.d/seawall.conf` for `systemd-sysusers`. The three service users `seawall-gw`, `seawall-exec` and `seawall-retest`, each with a group of its own name, home `/var/lib/seawall`, shell `/usr/sbin/nologin` and no password, the two role groups `seawall-operators` and `seawall-approvers`, and `m seawall-retest seawall-operators`, so the gateway gives the re-test the operator role. A fourth service user, `seawall-lookup`, has the home `/`, and `m seawall-gw seawall-lookup` lets the gateway connect to the lookup socket. The gateway reads roles from the user database, not from the groups of the process.
-*   `packaging/approvers` and `packaging/approvers-revoked` (Create): installed as `/etc/seawall/approvers` and `/etc/seawall/approvers-revoked` (root, 0644), with comments only. The approver keys of the tool's machine and the revoked keys, which the gateway reads at each `fix_approve` (`--approvers`, `--approvers-revoked`).
-*   `packaging/config.toml` (Create): installed as `/etc/seawall/config.toml` (root, 0644): `guard_delay_seconds = 300`, `plan_expiry_seconds = 86400` (24 hours), `record_dir = "/var/lib/seawall/record"` and `record_file_bytes = 16777216` (16 MiB, the gateway's `RECORD_FILE_BYTES`). The gateway reads the check deadline at each `check` and `retest`, and the guard delay and the plan expiry at each `fix_plan` (`--config`), and allows and ignores the two record keys: it takes its record folder from `--record` and its file size from its constant. It also allows and checks the optional `check_deadline_seconds` (60 to 3600, default 900), the time of one target in a run of `check` or `retest` ([check_library.md](check_library.md), "Configuration file"). The packaged file leaves it out.
-*   `scripts/tests/test_packaging.sh` (Create): checks that the values of `config.toml`, the units, `sysusers.conf`, the gateway's `RECORD_FILE_BYTES` and the command line's default socket agree. It also checks that the retest service runs `/usr/local/bin/seawall retest` as `seawall-retest`, that `sysusers.conf` has the user and its `m` line for `seawall-operators`, that `TimeoutStartSec` is `infinity` and that `retest` follows its run within the bounds of `check`, and that the timer names the service. For the lookup unit, it checks each key of its sandbox, that `IPAddressDeny=` holds exactly the reserved blocks of [domain_assessment.md](domain_assessment.md), and that `sysusers.conf` has its user and the `m` line for `seawall-gw`. The gateway unit must want the lookup unit and start after it, and the gateway's default lookup socket must be the lookup unit's socket.
+*   Programs: `seawall` and `seawall-gatewayd`, built with `cargo build --release --locked`, go to `/usr/local/bin/` (root, 0755).
+    `seawall-executord` and `seawall-lookupd` go there too.
+    `seawall-helper` goes on the targets only.
+*   `packaging/seawall-gatewayd.service` (Create): installed in `/etc/systemd/system/`.
+    It runs the gateway as user `seawall-gw` and group `seawall-operators`, with `UMask=0027`.
+    `StateDirectory=seawall/record` with mode 0750 makes the record folder `/var/lib/seawall/record`, owner `seawall-gw` and group `seawall-operators`, so the record files are 0640 and members of `seawall-operators` can run the evidence commands.
+    `RuntimeDirectory=seawall` (0755) holds `/run/seawall/gateway.sock`.
+    The gateway takes the installation identifier as a value, so `ExecStart=` reads `/etc/seawall/installation` in `/bin/sh` and fails on a missing or empty file, and `AssertPathExists=` names the missing file.
+    The unit starts after `network-online.target`.
+    It wants the lookup service and starts after it, and also runs without it.
+    It restarts on failure and carries systemd hardening that keeps SSH and the Unix socket working.
+*   `packaging/seawall-executord.service` (Create): runs the executor as user and group `seawall-exec`, with `UMask=0077`.
+    Two units cannot share one `RuntimeDirectory=`, so its socket is `/run/seawall-executor/executor.sock`, in `RuntimeDirectory=seawall-executor` (0755).
+    Its arguments are `--socket /run/seawall-executor/executor.sock`, `--write-key /var/lib/seawall/keys/exec/write`, `--scope /etc/seawall/scope.toml` and `--gateway-user seawall-gw`.
+    docs/install.md installs and enables it, since the fix flow calls the executor.
+*   `packaging/seawall-lookupd.service` (Create): runs the lookup service as user and group `seawall-lookup`, with its socket in `RuntimeDirectory=seawall-lookup` (0750).
+    [domain_assessment.md](domain_assessment.md), "The lookup service", gives its keys.
+*   `packaging/seawall-retest.service` and `packaging/seawall-retest.timer` (Create): the service is `Type=oneshot`, `User=seawall-retest`, `ExecStart=/usr/local/bin/seawall retest`, `TimeoutStartSec=infinity` (`seawall retest` bounds its own time by the number of targets), `After=seawall-gatewayd.service`, with the hardening of the gateway unit that applies to a client of a Unix socket.
+    The timer is `OnCalendar=daily`, `RandomizedDelaySec=1h` and `Persistent=true`.
+    "Re-test" gives what the run does.
+*   `packaging/sysusers.conf` (Create): installed as `/etc/sysusers.d/seawall.conf` for `systemd-sysusers`.
+    The three service users `seawall-gw`, `seawall-exec` and `seawall-retest`, each with a group of its own name, home `/var/lib/seawall`, shell `/usr/sbin/nologin` and no password, the two role groups `seawall-operators` and `seawall-approvers`, and `m seawall-retest seawall-operators`, so the gateway gives the re-test the operator role.
+    A fourth service user, `seawall-lookup`, has the home `/`, and `m seawall-gw seawall-lookup` lets the gateway connect to the lookup socket.
+    The gateway reads roles from the user database, not from the groups of the process.
+*   `packaging/approvers` and `packaging/approvers-revoked` (Create): installed as `/etc/seawall/approvers` and `/etc/seawall/approvers-revoked` (root, 0644), with comments only.
+    The approver keys of the tool's machine and the revoked keys, which the gateway reads at each `fix_approve` (`--approvers`, `--approvers-revoked`).
+*   `packaging/config.toml` (Create): installed as `/etc/seawall/config.toml` (root, 0644): `guard_delay_seconds = 300`, `plan_expiry_seconds = 86400` (24 hours), `record_dir = "/var/lib/seawall/record"` and `record_file_bytes = 16777216` (16 MiB, the gateway's `RECORD_FILE_BYTES`).
+    The gateway reads the check deadline at each `check` and `retest`, and the guard delay and the plan expiry at each `fix_plan` (`--config`), and allows and ignores the two record keys: it takes its record folder from `--record` and its file size from its constant.
+    It also allows and checks the optional `check_deadline_seconds` (60 to 3600, default 900), the time of one target in a run of `check` or `retest` ([check_library.md](check_library.md), "Configuration file").
+    The packaged file leaves it out.
+*   `scripts/tests/test_packaging.sh` (Create): checks that the values of `config.toml`, the units, `sysusers.conf`, the gateway's `RECORD_FILE_BYTES` and the command line's default socket agree.
+    It also checks that the retest service runs `/usr/local/bin/seawall retest` as `seawall-retest`, that `sysusers.conf` has the user and its `m` line for `seawall-operators`, that `TimeoutStartSec` is `infinity` and that `retest` follows its run within the bounds of `check`, and that the timer names the service.
+    For the lookup unit, it checks each key of its sandbox, that `IPAddressDeny=` holds exactly the reserved blocks of [domain_assessment.md](domain_assessment.md), and that `sysusers.conf` has its user and the `m` line for `seawall-gw`.
+    The gateway unit must want the lookup unit and start after it, and the gateway's default lookup socket must be the lookup unit's socket.
 *   `scripts/tests/test_helper_units.sh` (Create): checks the directives of `helper/seawall-firewall.service` and `helper/nftables-seawall.conf`, and that `range/provision.sh`, `helper/install.md`, `docs/install.md` and the uninstall commands of the command line name the same install paths.
 *   `docs/install.md` (Create): the install steps on the tool's machine and the layout: programs, `/etc/seawall/` for configuration, the installation identifier and the scope file `scope.toml` (root, 0644), `/var/lib/seawall/record/`, `/var/lib/seawall/keys/gw/` and `/var/lib/seawall/keys/exec/`, and the runtime folders `/run/seawall/`, `/run/seawall-executor/` and `/run/seawall-lookup/`.
 
@@ -624,30 +1496,63 @@ Crate order, each depending only on those before it: `evidence`. `protocol`. `ad
 *   `range/up.sh` and `range/down.sh` (Create): start and stop the range machines.
 *   `range/provision.sh` (Create): provisions a range machine from inside, at its first boot.
 *   `range/package-lists.sh` (Create): gets the apt package lists of a release at the dated snapshot, once for all its machines.
-*   `range/machines.toml` (Create): four machines, two per distribution: one with all planted weaknesses, one with none. Each planted machine has a loopback `address` of its own ("Test range"). Today the file has twelve machines in three roles, as "Test range" says.
+*   `range/machines.toml` (Create): four machines, two per distribution: one with all planted weaknesses, one with none.
+    Each planted machine has a loopback `address` of its own ("Test range").
+    Today the file has twelve machines in three roles, as "Test range" says.
 *   `range/scope.toml` (Create): the test scope file.
 *   `range/README.md` (Create): what is planted where.
-*   `range/test-inspect.sh` (Create): the check range test. It checks, on a running range, `finding` and `clean` for each check, `check_failed` for a failing helper command, the refusal of a wrong host key and of a wrong helper checksum, and `scripts/verify_chain.py` on an export of the record. Replaced since by the check cases of `seawall-range-test` (`crates/range-test`).
-*   `range/test-fixes.sh` (Create): the fix range test. It checks, on a running range and for each reversible check, that the fix closes the finding, the reverse restores the fact, and a failed health check reverses the step. The two reachability-affecting steps, applied with a guard delay and never confirmed, are reversed by the target itself. The helper refuses each case of the refused-input list that SSH can carry. It ends with `scripts/verify_chain.py` on an export of the record, and copies the export to a folder that the `integration` workflow uploads. Replaced since by the fix cases of `seawall-range-test` (`crates/range-test`).
+*   `range/test-inspect.sh` (Create): the check range test.
+    It checks, on a running range, `finding` and `clean` for each check, `check_failed` for a failing helper command, the refusal of a wrong host key and of a wrong helper checksum, and `scripts/verify_chain.py` on an export of the record.
+    Replaced since by the check cases of `seawall-range-test` (`crates/range-test`).
+*   `range/test-fixes.sh` (Create): the fix range test.
+    It checks, on a running range and for each reversible check, that the fix closes the finding, the reverse restores the fact, and a failed health check reverses the step.
+    The two reachability-affecting steps, applied with a guard delay and never confirmed, are reversed by the target itself.
+    The helper refuses each case of the refused-input list that SSH can carry.
+    It ends with `scripts/verify_chain.py` on an export of the record, and copies the export to a folder that the `integration` workflow uploads.
+    Replaced since by the fix cases of `seawall-range-test` (`crates/range-test`).
 
 #### 10. `docs/`
 
 *   `docs/threat-model.md` (Create).
 *   `docs/dependencies.md` (Create).
-*   `docs/agents.md` (Create): how an agent runs Seawall for a person. Every command of `seawall` with its arguments, output and exit codes, the gateway socket protocol with its fields and refusal reasons, what an agent leaves to a person, and how it checks its own work with the record and `scripts/verify_chain.py`. It covers the code on `main` and grows with each feature.
+*   `docs/agents.md` (Create): how an agent runs Seawall for a person.
+    Every command of `seawall` with its arguments, output and exit codes, the gateway socket protocol with its fields and refusal reasons, what an agent leaves to a person, and how it checks its own work with the record and `scripts/verify_chain.py`.
+    It covers the code on `main` and grows with each feature.
 *   `docs/runs/fixes/` (Create): the record of one CI run of the fix range test, accepted by `scripts/verify_chain.py`, with a README that names the run and its commits.
 *   `docs/runs/signed-plans/` (Create): the record of one CI run of the fix range test with signed approvals, accepted by `scripts/verify_chain.py`, with a README that names the run and gives the reason that each refused plan of the `signed-plans` case returned.
 
 ### Verification Plan
 
-*   **Build**: no step of its own. `cargo clippy --workspace --all-targets --locked` and `cargo test --workspace --locked` in `scripts/check.sh` build the code.
+*   **Build**: no step of its own.
+    `cargo clippy --workspace --all-targets --locked` and `cargo test --workspace --locked` in `scripts/check.sh` build the code.
 *   **Unit tests**: `cargo test --workspace`.
-*   **Lint**: `cargo fmt --check`. `cargo clippy --workspace --all-targets -- -D warnings`. `cargo deny check`.
-*   **Helper**: the tests of `crates/helper` run every case of the refused-input list with its exact words on the build machine, in the `test` step of `scripts/check.sh`, from the list in `crates/helper/tests/common/mod.rs`. That includes the cases that SSH cannot carry: no words, an empty word and a blank inside a word. The `helper-build` step of `scripts/check.sh` builds both binaries and compares them with `helper/SHA256SUMS`.
-*   **Range tests**: scripted runs against `range/`, which need a machine with hardware virtualisation: in CI a GitHub-hosted Linux runner, and otherwise the SSH range on the owner's first node, as "Test range" says. On the range, the helper's five modes work on each distribution.
-    *   The check cases of the range test `seawall-range-test` (`crates/range-test`) check that each check that the base machines plant reports `finding` for its planted weakness and `clean` on a machine without it. The range cannot plant `ssh-pubkey-auth`, because the tool signs in with a key, nor `service-ssh-active`, because it signs in through that service, so both checks are `clean` on every planted machine. The two checks that only a variant plants are `clean` on the base planted machines. A helper command that fails is reported as `check_failed`. A target with a wrong host key or a wrong helper checksum is refused. The case `full-check` also runs `seawall check` in its text form, and checks that it prints the `corr` first and exits with the exit code of the run. The case `verify-chain` runs `scripts/verify_chain.py` on an export of each record.
-    *   The fix cases of the range test check, for each of the three reversible checks whose step the helper performs, that the fix closes the finding, that the reverse restores the fact to its prior value, and that a failed health check triggers the reverse. For each of the three steps, applied with a guard delay and never confirmed, the target reverses the step by itself when the tool is disconnected. The case `refused-forced` sends each refused case of the list through the forced commands of every machine, and each is refused. `verify-chain` copies the checked export of the fix cases' record to a folder that the `integration` workflow uploads. The record of one CI run is in `docs/runs/fixes/`. The record of a CI run with signed approvals, and the reasons that the refused plans of the `signed-plans` range case returned in that run, are in `docs/runs/signed-plans/`.
+*   **Lint**: `cargo fmt --check`.
+    `cargo clippy --workspace --all-targets -- -D warnings`.
+    `cargo deny check`.
+*   **Helper**: the tests of `crates/helper` run every case of the refused-input list with its exact words on the build machine, in the `test` step of `scripts/check.sh`, from the list in `crates/helper/tests/common/mod.rs`.
+    That includes the cases that SSH cannot carry: no words, an empty word and a blank inside a word.
+    The `helper-build` step of `scripts/check.sh` builds both binaries and compares them with `helper/SHA256SUMS`.
+*   **Range tests**: scripted runs against `range/`, which need a machine with hardware virtualisation: in CI a GitHub-hosted Linux runner, and otherwise the SSH range on the owner's first node, as "Test range" says.
+    On the range, the helper's five modes work on each distribution.
+    *   The check cases of the range test `seawall-range-test` (`crates/range-test`) check that each check that the base machines plant reports `finding` for its planted weakness and `clean` on a machine without it.
+        The range cannot plant `ssh-pubkey-auth`, because the tool signs in with a key, nor `service-ssh-active`, because it signs in through that service, so both checks are `clean` on every planted machine.
+        The two checks that only a variant plants are `clean` on the base planted machines.
+        A helper command that fails is reported as `check_failed`.
+        A target with a wrong host key or a wrong helper checksum is refused.
+        The case `full-check` also runs `seawall check` in its text form, and checks that it prints the `corr` first and exits with the exit code of the run.
+        The case `verify-chain` runs `scripts/verify_chain.py` on an export of each record.
+    *   The fix cases of the range test check, for each of the three reversible checks whose step the helper performs, that the fix closes the finding, that the reverse restores the fact to its prior value, and that a failed health check triggers the reverse.
+        For each of the three steps, applied with a guard delay and never confirmed, the target reverses the step by itself when the tool is disconnected.
+        The case `refused-forced` sends each refused case of the list through the forced commands of every machine, and each is refused.
+        `verify-chain` copies the checked export of the fix cases' record to a folder that the `integration` workflow uploads.
+        The record of one CI run is in `docs/runs/fixes/`.
+        The record of a CI run with signed approvals, and the reasons that the refused plans of the `signed-plans` range case returned in that run, are in `docs/runs/signed-plans/`.
     *   `scripts/verify_chain.py` accepts the exported record of each run and rejects a copy with one edited line.
-*   **Model checks**: the step `specs` of `scripts/check.sh` runs `everystate test specs/suite.json`. It checks the TLA+ models of [specs/](../../specs/README.md) in every order and at every failure point of a small model: the fix flow on a target (no half-applied step, every applied step confirmed or reversed or held busy, also when a signed apply reaches the helper twice, a reverse restores the fact, one apply at a time, nothing acts after uninstall), the approver-signed plans (only a valid, unexpired, unused block applies, and a revoked key stops at the next `fix_approve`) and the record (every applied step has its approval and intent lines before it). A seeded config for each invariant shows that the invariant catches the bug it names.
-*   **Trace conformance**: after the range tests, `scripts/check-integration.sh` converts the record of the fix cases of the range test with `seawall-record-trace` and checks each plan against `specs/Record.tla` and `specs/FixFlow.tla` with `everystate conform` (step label `conform`). The `signed-plans` range case sends its plans to the helper directly as `seawall-write`, not through the gateway, so it writes no record line. With `--out`, it writes one line per helper call to `signed-plans.jsonl`, which the step converts into one trace and checks against `specs/SignedPlans.tla`. `scripts/tests/test_record_conform.sh` checks that a record with a line out of order fails, and that a copy of the helper calls in which an unsigned, expired or replayed plan applied fails.
+*   **Model checks**: the step `specs` of `scripts/check.sh` runs `everystate test specs/suite.json`.
+    It checks the TLA+ models of [specs/](../../specs/README.md) in every order and at every failure point of a small model: the fix flow on a target (no half-applied step, every applied step confirmed or reversed or held busy, also when a signed apply reaches the helper twice, a reverse restores the fact, one apply at a time, nothing acts after uninstall), the approver-signed plans (only a valid, unexpired, unused block applies, and a revoked key stops at the next `fix_approve`) and the record (every applied step has its approval and intent lines before it).
+    A seeded config for each invariant shows that the invariant catches the bug it names.
+*   **Trace conformance**: after the range tests, `scripts/check-integration.sh` converts the record of the fix cases of the range test with `seawall-record-trace` and checks each plan against `specs/Record.tla` and `specs/FixFlow.tla` with `everystate conform` (step label `conform`).
+    The `signed-plans` range case sends its plans to the helper directly as `seawall-write`, not through the gateway, so it writes no record line.
+    With `--out`, it writes one line per helper call to `signed-plans.jsonl`, which the step converts into one trace and checks against `specs/SignedPlans.tla`.
+    `scripts/tests/test_record_conform.sh` checks that a record with a line out of order fails, and that a copy of the helper calls in which an unsigned, expired or replayed plan applied fails.
 *   **Journeys**: CUJ 1 to CUJ 6 as scripted runs on the range.

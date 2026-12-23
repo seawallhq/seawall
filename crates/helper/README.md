@@ -1,51 +1,111 @@
 # crates/helper
 
-This crate is the helper `seawall-helper`, the static binary that runs on each target, with its read side and its write side. It answers `inspect <fact> [<argument>...]` for 27 facts, and `inspect batch` for a list of facts on its standard input. It also answers `apply`, `confirm` and `reverse` for 3 step types. `apply` runs a plan only with an approver's signature over it on its standard input. `load-tables` loads the tables of the confirmed firewall steps, for the boot unit [helper/seawall-firewall.service](../../helper/seawall-firewall.service).
+This crate is the helper `seawall-helper`, the static binary that runs on each target, with its read side and its write side.
+It answers `inspect <fact> [<argument>...]` for one fact, and `inspect batch` for a list of facts on its standard input.
+It also answers `apply`, `confirm` and `reverse` for the step types that `IMPLEMENTED_STEPS` of [crates/protocol](../protocol/README.md) lists.
+`apply` runs a plan only with an approver's signature over it on its standard input.
+`load-tables` loads the tables of the confirmed firewall steps, for the boot unit [helper/seawall-firewall.service](../../helper/seawall-firewall.service).
 
-It replaced an earlier POSIX shell helper, and it keeps that helper's interface. It takes the same argument words and refuses with the same reasons. It prints the same values and uses the same exit codes, 0, 1, 2 and 64. It adds one exit code: `apply` exits 3 when another run of the helper holds the plan id or its nonce. It also adds the mode `load-tables`.
+It replaced an earlier POSIX shell helper, and it keeps that helper's interface.
+It takes the same argument words and refuses with the same reasons.
+It prints the same values and uses the same exit codes, 0, 1, 2 and 64.
+It adds one exit code: `apply` exits 3 when another run of the helper holds the plan id or its nonce.
+It also adds the mode `load-tables`.
 
-[docs/designs/check_library.md](../../docs/designs/check_library.md), "The Rust helper", gives its interfaces and code rules. [crates/xtask](../xtask/README.md) builds the binary for `x86_64` and `aarch64`. [helper/SHA256SUMS](../../helper/SHA256SUMS) holds the SHA-256 of each. [helper/install.md](../../helper/install.md) installs it on a target.
+[docs/designs/check_library.md](../../docs/designs/check_library.md), "The Rust helper", gives its interfaces and code rules.
+[crates/xtask](../xtask/README.md) builds the binary for `x86_64` and `aarch64`.
+[helper/SHA256SUMS](../../helper/SHA256SUMS) holds the SHA-256 of each.
+[helper/install.md](../../helper/install.md) installs it on a target.
 
 ## How it reads a fact
 
-The facts, the forms of their arguments and values, and the parsers come from [crates/protocol](../protocol/README.md). This crate runs the programs, reads the files and passes their text to `protocol::parse`.
+The facts, the forms of their arguments and values, and the parsers come from [crates/protocol](../protocol/README.md).
+This crate runs the programs, reads the files and passes their text to `protocol::parse`.
 
-*   Programs run with `std::process::Command`, by the absolute path of the program table `protocol::tables::Program`. The environment is cleared, except `PATH=/usr/sbin:/usr/bin:/sbin:/bin` and `LC_ALL=C`. No shell runs.
-*   Files are opened and `stat`ed through `rustix`. An open file is read with `std::fs::File`, and folders are listed with `std::fs::read_dir`. `helper_checksum` refuses a link on the path `/usr/local/sbin/seawall-helper`. The shell helper's `sha256sum` follows the link.
-*   An open that must refuse a link uses `openat2` with `RESOLVE_NO_SYMLINKS`. A kernel before Linux 5.6 answers `ENOSYS`. Only then does the helper open the path one part at a time, with `openat` and `O_NOFOLLOW`. It refuses a link at every part and gives the same errors. It never falls back to a plain open.
-*   Each value must have the fact's form and fit in the fact's limit, `Fact::max_output()`, else the fact cannot be read. The limit is 256 KiB for `listening_ports`, `active_units`, `glob_meta`, `pam_stack`, `accounts` and `groups`, and 64 KiB for every other fact.
+*   Programs run with `std::process::Command`, by the absolute path of the program table `protocol::tables::Program`.
+    The environment is cleared, except `PATH=/usr/sbin:/usr/bin:/sbin:/bin` and `LC_ALL=C`.
+    No shell runs.
+*   Files are opened and `stat`ed through `rustix`.
+    An open file is read with `std::fs::File`, and folders are listed with `std::fs::read_dir`.
+    `helper_checksum` refuses a link on the path `/usr/local/sbin/seawall-helper`.
+    The shell helper's `sha256sum` follows the link.
+*   An open that must refuse a link uses `openat2` with `RESOLVE_NO_SYMLINKS`.
+    A kernel before Linux 5.6 answers `ENOSYS`.
+    Only then does the helper open the path one part at a time, with `openat` and `O_NOFOLLOW`.
+    It refuses a link at every part and gives the same errors.
+    It never falls back to a plain open.
+*   Each value must have the fact's form and fit in the fact's limit, `Fact::max_output()`, else the fact cannot be read.
 
-`config_value` and `limits` read the files of `protocol::tables::CONFIG_FILES`. `pam_stack` reads the PAM services of `PAM_SERVICES`. All three read the drop-ins and the included files too. They follow links, as the programs that own the files do. A missing file has the meaning that its program gives it. Any other error exits 1, so an unreadable file never looks like one that sets nothing.
+`config_value` and `limits` read the files of `protocol::tables::CONFIG_FILES`.
+`pam_stack` reads the PAM services of `PAM_SERVICES`.
+All three read the drop-ins and the included files too.
+They follow links, as the programs that own the files do.
+A missing file has the meaning that its program gives it.
+Any other error exits 1, so an unreadable file never looks like one that sets nothing.
 
-`approver_keys` reads `/etc/seawall-target/approvers` with the file checks of a signed `apply`, below. It prints the enrolled keys, `none` or `invalid <reason>`, and exits 0 for each.
+`approver_keys` reads `/etc/seawall-target/approvers` with the file checks of a signed `apply`, below.
+It prints the enrolled keys, `none` or `invalid <reason>`, and exits 0 for each.
 
-`sshd_option` runs `sshd -T` once for each read and prints the value of one keyword. `sshd_match_keywords` runs no program and reads `/etc/ssh/sshd_config` and its `Include` files with the scan that `ssh_password_login` uses. In a `Match` block, `ssh_password_login` also reads the old name `SKeyAuthentication`, which the shell helper did not read.
+`sshd_option` runs `sshd -T` once for each read and prints the value of one keyword.
+`sshd_match_keywords` runs no program and reads `/etc/ssh/sshd_config` and its `Include` files with the scan that `ssh_password_login` uses.
+In a `Match` block, `ssh_password_login` also reads the old name `SKeyAuthentication`, which the shell helper did not read.
 
-`listening_ports` runs `ss -Hlntup`, reads `/proc/<pid>/cgroup` once for each process, then runs `nft list ruleset`. A process that has gone gives the unit `-`, and the fact is still printed. `seawall_tables` lists `/etc/seawall-target/nftables/` with no link on its path. It runs `nft` only when the folder holds a table file.
+`listening_ports` runs `ss -Hlntup`, reads `/proc/<pid>/cgroup` once for each process, then runs `nft list ruleset`.
+A process that has gone gives the unit `-`, and the fact is still printed.
+`seawall_tables` lists `/etc/seawall-target/nftables/` with no link on its path.
+It runs `nft` only when the folder holds a table file.
 
-`unit` and `active_units` run `systemctl show` once each. `active_units` passes the pattern `*` to systemctl as it is, because no shell runs.
+`unit` and `active_units` run `systemctl show` once each.
+`active_units` passes the pattern `*` to systemctl as it is, because no shell runs.
 
-`file_meta` and `glob_meta` take a key of `PATH_FILES` or `GLOB_PATTERNS` in `protocol::tables`, never a path. They print the `lstat` of each path, so a link prints as a link. `getent` gives the names of the owner and the group, once for each id. A path that does not exist is `absent`. Any other error makes the fact unreadable. [helper/install.md](../../helper/install.md), "The facts", gives the values.
+`file_meta` and `glob_meta` take a key of `PATH_FILES` or `GLOB_PATTERNS` in `protocol::tables`, never a path.
+They print the `lstat` of each path, so a link prints as a link.
+`getent` gives the names of the owner and the group, once for each id.
+A path that does not exist is `absent`.
+Any other error makes the fact unreadable.
+[helper/install.md](../../helper/install.md), "The facts", gives the values.
 
-`accounts`, `groups`, `shells`, `root_path` and `shell_settings` read the target's account and login files and run no program. A missing `/etc/passwd`, `/etc/shadow` or `/etc/group` exits 1, and any other missing file counts as empty. The owner and mode of a home folder or a folder of `PATH` come from a `stat` that follows links. For a folder of `PATH` that does not exist, they are those of the nearest folder above it. [helper/install.md](../../helper/install.md), "The account and login files", gives the values and the limits of these facts.
+`accounts`, `groups`, `shells`, `root_path` and `shell_settings` read the target's account and login files and run no program.
+A missing `/etc/passwd`, `/etc/shadow` or `/etc/group` exits 1, and any other missing file counts as empty.
+The owner and mode of a home folder or a folder of `PATH` come from a `stat` that follows links.
+For a folder of `PATH` that does not exist, they are those of the nearest folder above it.
+[helper/install.md](../../helper/install.md), "The account and login files", gives the values and the limits of these facts.
 
-`sudo_defaults` and `sudo_rules` run `cvtsudoers -c '' -f sudoers` on `/etc/sudoers`. The empty `-c` makes it ignore `/etc/cvtsudoers.conf`, which can hide rules.
+`sudo_defaults` and `sudo_rules` run `cvtsudoers -c '' -f sudoers` on `/etc/sudoers`.
+The empty `-c` makes it ignore `/etc/cvtsudoers.conf`, which can hide rules.
 
-The output does not name the file of a rule. So `sudo_rules` also runs `cvtsudoers` on each file of `/etc/sudoers.d` that sudo reads, and gives each rule the drop-in that holds the same text. When `cvtsudoers` fails on a drop-in, the rules of that drop-in show under `/etc/sudoers`.
+The output does not name the file of a rule.
+So `sudo_rules` also runs `cvtsudoers` on each file of `/etc/sudoers.d` that sudo reads, and gives each rule the drop-in that holds the same text.
+When `cvtsudoers` fails on a drop-in, the rules of that drop-in show under `/etc/sudoers`.
 
-A refusal prints `seawall-helper: <reason>` on stderr and exits 64. A fact that cannot be read prints `seawall-helper: cannot read <fact>: <reason>` on stderr and exits 1, with nothing on stdout.
+A refusal prints `seawall-helper: <reason>` on stderr and exits 64.
+A fact that cannot be read prints `seawall-helper: cannot read <fact>: <reason>` on stderr and exits 1, with nothing on stdout.
 
 ## How it reads a batch
 
-`inspect batch` reads at most 65,537 bytes of standard input, so that a longer input is refused and never read to its end. `parse_batch` then checks the whole input and each line, with the rules of `protocol::batch` and the argument checks of a single `inspect`. The first check that fails refuses the whole batch with exit 64 and one line `seawall-helper: <reason>`. A line with an unknown fact becomes an entry of its own. So does a line whose `file_meta` or `glob_meta` id is not in the helper's table. [helper/install.md](../../helper/install.md), "A batch of facts", lists the checks in their order.
+`inspect batch` reads at most 65,537 bytes of standard input, so that a longer input is refused and never read to its end.
+`parse_batch` then checks the whole input and each line, with the rules of `protocol::batch` and the argument checks of a single `inspect`.
+The first check that fails refuses the whole batch with exit 64 and one line `seawall-helper: <reason>`.
+A line with an unknown fact becomes an entry of its own.
+So does a line whose `file_meta` or `glob_meta` id is not in the helper's table.
+[helper/install.md](../../helper/install.md), "A batch of facts", lists the checks in their order.
 
-`inspect::batch_on` reads the entries in order, through the same `Host` as a single `inspect`. It writes each entry as soon as it is read: the header line `#seawall <index> <status> <length>`, the bytes and a line feed. It takes the clock as a function, so the unit tests reach the 280-second deadline with a fake clock. The binary uses the real clock. A failed write, such as a closed pipe, stops the batch with exit 1 and the line `seawall-helper: cannot write batch`.
+`inspect::batch_on` reads the entries in order, through the same `Host` as a single `inspect`.
+It writes each entry as soon as it is read: the header line `#seawall <index> <status> <length>`, the bytes and a line feed.
+It takes the clock as a function, so the unit tests reach the 280-second deadline with a fake clock.
+The binary uses the real clock.
+A failed write, such as a closed pipe, stops the batch with exit 1 and the line `seawall-helper: cannot write batch`.
 
 ## How it checks a signed plan
 
-`apply` reads its standard input after the words passed their checks, at most 8193 bytes. The input must be at most 8192 bytes. It holds the nine lines of the plan block, then one armored `SSHSIG` signature from `-----BEGIN SSH SIGNATURE-----` to `-----END SSH SIGNATURE-----` and a line feed. `src/signature.rs` checks it before any change, in this order. It refuses with exit 64 and the line `seawall-helper: refused: <reason>`:
+`apply` reads its standard input after the words passed their checks, at most 8193 bytes.
+The input must be at most 8192 bytes.
+It holds the nine lines of the plan block, then one armored `SSHSIG` signature from `-----BEGIN SSH SIGNATURE-----` to `-----END SSH SIGNATURE-----` and a line feed.
+`src/signature.rs` checks it before any change, in this order.
+It refuses with exit 64 and the line `seawall-helper: refused: <reason>`:
 
-*   `signature_missing`: empty input, or a block with nothing after it. `protocol::SIGNED_PLANS_REQUIRED` is `true`, so no plan runs unsigned.
+*   `signature_missing`: empty input, or a block with nothing after it.
+    `protocol::SIGNED_PLANS_REQUIRED` is `true`, so no plan runs unsigned.
 *   `plan_malformed`: more than 8192 bytes, a block that is not of the form, or bytes after the block that are not one armored signature.
 *   `plan_mismatch`: the block's plan id, step type, words or guard delay differ from the words of the call.
 *   `host_key_mismatch`: the block's `host-key` is not the fingerprint of any `/etc/ssh/ssh_host_*_key.pub`.
@@ -53,51 +113,117 @@ A refusal prints `seawall-helper: <reason>` on stderr and exits 64. A fact that 
 *   `key_unknown`, `signature_invalid`: `protocol::sshsig::verify` refuses the signature.
 *   `plan_expired`: the clock is past `not-after`, or `not-after` is more than 7 days and 5 minutes ahead.
 
-Under the lock, after the checks that change nothing, `apply` creates the nonce file `/var/lib/seawall-target/signed/<nonce>` with `O_EXCL`. An existing file gives `plan_replayed`. The file holds the line `not-after <time>`. `apply` removes the nonce files whose `not-after` passed more than a day ago.
+Under the lock, after the checks that change nothing, `apply` creates the nonce file `/var/lib/seawall-target/signed/<nonce>` with `O_EXCL`.
+An existing file gives `plan_replayed`.
+The file holds the line `not-after <time>`.
+`apply` removes the nonce files whose `not-after` passed more than a day ago.
 
-So a signed block runs at most once, also when its step fails. A refusal before the nonce file leaves none, so the same block can come again. An `apply` whose wait for the lock ends claims the nonce too, so a later copy of the block gets `plan_replayed`. The saved state of a signed `apply` gets the file `signature` with the lines `nonce <nonce>`, `key <key id>` and `block-sha256 <hex>`. The plan id `signed` names the nonce folder, so the write modes refuse it with exit 1, and `pending` does not list it.
+So a signed block runs at most once, also when its step fails.
+A refusal before the nonce file leaves none, so the same block can come again.
+An `apply` whose wait for the lock ends claims the nonce too, so a later copy of the block gets `plan_replayed`.
+The saved state of a signed `apply` gets the file `signature` with the lines `nonce <nonce>`, `key <key id>` and `block-sha256 <hex>`.
+The plan id `signed` names the nonce folder, so the write modes refuse it with exit 1, and `pending` does not list it.
 
 ## How it changes a target
 
-`apply`, `confirm` and `reverse` do what the shell helper does, in the same order. The shell helper wrote no table file ("How a firewall step lasts") and no line `ChallengeResponseAuthentication no` in the sshd drop-in.
+`apply`, `confirm` and `reverse` do what the shell helper does, in the same order.
+The shell helper wrote no table file ("How a firewall step lasts") and no line `ChallengeResponseAuthentication no` in the sshd drop-in.
 
-The three modes keep the same saved state in `/var/lib/seawall-target/<plan id>/`, with the same files and forms. So the Rust helper can reverse or confirm a plan that the shell helper applied. They also keep the lock `/var/lib/seawall-target/.lock`, the reverse timer `seawall-reverse-<plan id>.timer` and the `reverse-failed` marker.
+The three modes keep the same saved state in `/var/lib/seawall-target/<plan id>/`, with the same files and forms.
+So the Rust helper can reverse or confirm a plan that the shell helper applied.
+They also keep the lock `/var/lib/seawall-target/.lock`, the reverse timer `seawall-reverse-<plan id>.timer` and the `reverse-failed` marker.
 
-*   The programs run as for `inspect`. Their standard output goes to `/dev/null`, except where the helper reads it.
-*   Every file change goes through `rustix`. Each file and folder is opened as "How it reads a fact" says, so a link on its path is refused. A name changes only relative to its folder (`mkdirat`, `renameat`, `unlinkat`).
-*   The drop-in `/etc/ssh/sshd_config.d/00-seawall.conf` is written to `.00-seawall.conf.new` with `O_CREAT | O_EXCL`. It gets owner root:root and mode 0644, is synced and is then renamed. The folder is synced after the rename. A table file is written the same way, to `.<name>.new` in its own folder. A restore writes the saved copy to `.00-seawall.conf.new` too, with the owner, mode and times of the copy. It compares the bytes before the rename. It syncs neither the file nor the folder.
-*   `load-tables` waits at most 5 minutes for the lock. The timer's own reverse waits with no limit, and every other run at most 60 seconds. After that wait, `apply` claims the nonce of its block without the lock and exits 1. It exits 3 when another run claimed the nonce first. `confirm`, `reverse` and `load-tables` exit 1.
+*   The programs run as for `inspect`.
+    Their standard output goes to `/dev/null`, except where the helper reads it.
+*   Every file change goes through `rustix`.
+    Each file and folder is opened as "How it reads a fact" says, so a link on its path is refused.
+    A name changes only relative to its folder (`mkdirat`, `renameat`, `unlinkat`).
+*   The drop-in `/etc/ssh/sshd_config.d/00-seawall.conf` is written to `.00-seawall.conf.new` with `O_CREAT | O_EXCL`.
+    It gets owner root:root and mode 0644, is synced and is then renamed.
+    The folder is synced after the rename.
+    A table file is written the same way, to `.<name>.new` in its own folder.
+    A restore writes the saved copy to `.00-seawall.conf.new` too, with the owner, mode and times of the copy.
+    It compares the bytes before the rename.
+    It syncs neither the file nor the folder.
+*   `load-tables` waits at most 5 minutes for the lock.
+    The timer's own reverse waits with no limit, and every other run at most 60 seconds.
+    After that wait, `apply` claims the nonce of its block without the lock and exits 1.
+    It exits 3 when another run claimed the nonce first.
+    `confirm`, `reverse` and `load-tables` exit 1.
 
-A write mode prints nothing on stdout. It exits 0 when it succeeded. Otherwise it prints `seawall-helper: <reason>` on stderr. It exits 1 when the target is as before. It exits 2 when the target can be changed, and then the saved state stays for a later reverse. `apply` exits 3 when the plan id already has a saved state or a scheduled reverse. It also exits 3 when the wait for the lock ended and another run had claimed the nonce of the plan. This run changed nothing, but the run that holds the plan id or its nonce can change the target.
+A write mode prints nothing on stdout.
+It exits 0 when it succeeded.
+Otherwise it prints `seawall-helper: <reason>` on stderr.
+It exits 1 when the target is as before.
+It exits 2 when the target can be changed, and then the saved state stays for a later reverse.
+`apply` exits 3 when the plan id already has a saved state or a scheduled reverse.
+It also exits 3 when the wait for the lock ended and another run had claimed the nonce of the plan.
+This run changed nothing, but the run that holds the plan id or its nonce can change the target.
 
 ## How a firewall step lasts
 
-A table that `apply` loads is gone after a reboot. So `firewall_restrict_port` also has the table file `/etc/seawall-target/nftables/seawall-<plan id>.nft`. The file starts with `table inet <table>` and `delete table inet <table>`, then holds the rules that `apply` loaded. So each load replaces the table in one transaction.
+A table that `apply` loads is gone after a reboot.
+So `firewall_restrict_port` also has the table file `/etc/seawall-target/nftables/seawall-<plan id>.nft`.
+The file starts with `table inet <table>` and `delete table inet <table>`, then holds the rules that `apply` loaded.
+So each load replaces the table in one transaction.
 
-*   `apply` first runs `systemctl is-enabled seawall-firewall.service`, which must print `enabled`. The table folder must pass `fsops::check_owned_dir`, and the table file must not exist. Else `apply` exits 1 and leaves the nonce unused.
-*   With a guard delay, `confirm` writes the file. It builds the rules from the saved `step` line, never from the running ruleset. It requires the loaded table and the enabled unit, writes the file, and only then stops the timer and the service. So a failed write leaves the timer running. Without a guard delay, `apply` writes the file after its checks.
-*   A `confirm` that cannot stop the timer removes the file that it wrote. When it stopped the timer but cannot stop the service, the file stays, because no guard is left. A file with the right rules that was there before it started stays, because an earlier `confirm` can have made that fix last. The file also stays when an earlier `confirm` failed and left it. A `reverse` removes it.
-*   `reverse` and the restore of a failed step remove the file, sync the folder, then delete the table. A run that is killed between the two leaves a table with no file. When the file cannot be removed, the table is still deleted, because the timer runs its reverse only once. The mode then exits 2 with a reason that names the file. When the folder is missing, is a link or is not a folder, there is no file to remove, because `load-tables` loads nothing from it.
-*   `load-tables` loads each file with a valid table name, sorted, with `nft -f -`. It then requires the table in `nft list table`, because `nft` accepts an empty file. It goes on after a file that fails, then exits 1 with one line that names each failed table. It takes the lock of the write modes, so it never loads a file between the two removals of a reverse.
+*   `apply` first runs `systemctl is-enabled seawall-firewall.service`, which must print `enabled`.
+    The table folder must pass `fsops::check_owned_dir`, and the table file must not exist.
+    Else `apply` exits 1 and leaves the nonce unused.
+*   With a guard delay, `confirm` writes the file.
+    It builds the rules from the saved `step` line, never from the running ruleset.
+    It requires the loaded table and the enabled unit, writes the file, and only then stops the timer and the service.
+    So a failed write leaves the timer running.
+    Without a guard delay, `apply` writes the file after its checks.
+*   A `confirm` that cannot stop the timer removes the file that it wrote.
+    When it stopped the timer but cannot stop the service, the file stays, because no guard is left.
+    A file with the right rules that was there before it started stays, because an earlier `confirm` can have made that fix last.
+    The file also stays when an earlier `confirm` failed and left it.
+    A `reverse` removes it.
+*   `reverse` and the restore of a failed step remove the file, sync the folder, then delete the table.
+    A run that is killed between the two leaves a table with no file.
+    When the file cannot be removed, the table is still deleted, because the timer runs its reverse only once.
+    The mode then exits 2 with a reason that names the file.
+    When the folder is missing, is a link or is not a folder, there is no file to remove, because `load-tables` loads nothing from it.
+*   `load-tables` loads each file with a valid table name, sorted, with `nft -f -`.
+    It then requires the table in `nft list table`, because `nft` accepts an empty file.
+    It goes on after a file that fails, then exits 1 with one line that names each failed table.
+    It takes the lock of the write modes, so it never loads a file between the two removals of a reverse.
 
 [helper/install.md](../../helper/install.md), "The firewall boot unit", describes the unit for the operator.
 
 ## Files
 
-*   [src/lib.rs](src/lib.rs): `parse_args`, which checks the words of a call in the shell helper's order, with `Command` and `Refusal`. `check_step` holds the input rules of a step. `read_batch` and `parse_batch` read and check the input of `inspect batch`. It builds on every host.
-*   [src/main.rs](src/main.rs): the thin binary. Off Linux, it prints `seawall-helper: Linux only` and exits 64.
-*   [src/inspect.rs](src/inspect.rs): the 27 facts and `batch_on`, behind the `Host` trait, so that the unit tests can use a fake machine.
-*   [src/files.rs](src/files.rs): the reads of `config_value`, `pam_stack` and `limits`. It holds which files each fact opens, in which order, and what a missing file means. Its unit tests are in `src/inspect.rs`, with the fake machine.
-*   [src/signature.rs](src/signature.rs): the checks of a signed plan behind the `SigEnv` trait, which build on every host, and on Linux the nonce store. Its unit tests sign blocks with keys made from a fixed seed.
-*   [src/write.rs](src/write.rs): `apply`, `confirm`, `reverse` and `load_tables`, behind the `Target` trait. The unit tests use it with a temporary folder, fake programs and a fixed clock.
+*   [src/lib.rs](src/lib.rs): `parse_args`, which checks the words of a call in the shell helper's order, and `parse_batch`, which checks the input of `inspect batch`.
+    It builds on every host.
+*   [src/main.rs](src/main.rs): the thin binary.
+    Off Linux, it prints `seawall-helper: Linux only` and exits 64.
+*   [src/inspect.rs](src/inspect.rs): the reads behind the facts and the batch, behind the `Host` trait, so that the unit tests can use a fake machine.
+*   [src/files.rs](src/files.rs): the reads of `config_value`, `pam_stack` and `limits`.
+    It holds which files each fact opens, in which order, and what a missing file means.
+    Its unit tests are in `src/inspect.rs`, with the fake machine.
+*   [src/signature.rs](src/signature.rs): the checks of a signed plan behind the `SigEnv` trait, which build on every host, and on Linux the nonce store.
+    Its unit tests sign blocks with keys made from a fixed seed.
+*   [src/write.rs](src/write.rs): `apply`, `confirm`, `reverse` and `load_tables`, behind the `Target` trait.
+    The unit tests use it with a temporary folder, fake programs and a fixed clock.
 *   [src/run.rs](src/run.rs): runs a program and captures its standard output, or sends it to `/dev/null`, or writes to its standard input.
-*   [src/fsops.rs](src/fsops.rs): all file access of both sides. It reads a configuration file, lists a folder of them, expands the pattern of an include line, reads the metadata of a path, the target of a link and the matches of a `glob_meta` pattern, opens a file with no link on its path and lists the plan folders. `open_no_links` holds both ways to open with no link, and the unit tests compare them on the same paths. `stat_meta` follows a link at the end of a path, and `lstat_meta` does not. The module also reads the approvers file with its owner and mode checks. For the write side, it creates, renames, copies, syncs and removes files, checks and creates the table folder, and takes the lock.
-*   [tests/common/mod.rs](tests/common/mod.rs): the refused-input list, the inputs that the helper must refuse with exit 64, each with its reason. Both test files below use it. The case `refused-forced` of the range test [crates/range-test](../range-test/README.md) uses it too, and sends each case through the forced commands of both accounts. So this module uses only `protocol` and the standard library.
-*   [tests/refused_input.rs](tests/refused_input.rs): runs every case on `parse_args`. `the_shell_helpers_refusals` checks the reason of each refused case and asserts the count of 495, so a dropped case fails the test. It also checks that the reasons of a signed plan are the rows of the refusal table in the design. It checks every refusal of `parse_batch` with its reason, in the order of the checks.
-*   [tests/binary.rs](tests/binary.rs): runs the built binary on every case. A refused case must exit 64 with no stdout and one stderr line. An accepted case must not exit 64, except `apply`, which comes with no input and must be refused with exactly `signature_missing`. It also sends `apply` empty input, a long input, a malformed block and a block with no signature, and checks the refusal of each. It sends `inspect batch` a good batch, whose entries must equal single `inspect` calls. It checks that `glob_meta bin_dirs` prints `/bin` as a link. It also sends a batch with an unknown fact, a batch with unknown ids, refused batches and a batch of 512 lines. It refuses to run as root unless `SEAWALL_HELPER_TEST_AS_ROOT=1` is set, and then it skips the accepted write cases.
-*   [tests/dependencies.rs](tests/dependencies.rs): fails when `helper` has a direct dependency other than `protocol`, `rustix`, `sha2` and `ed25519-dalek`, or names `ed25519-dalek` as anything but a dev-dependency. The helper's code reaches it through `protocol`.
+*   [src/fsops.rs](src/fsops.rs): all file access of both sides, with the owner and mode checks and the lock.
+    `open_no_links` holds both ways to open with no link, and the unit tests compare them on the same paths.
+    `stat_meta` follows a link at the end of a path, and `lstat_meta` does not.
+*   [tests/common/mod.rs](tests/common/mod.rs): the refused-input list, the inputs that the helper must refuse with exit 64, each with its reason.
+    Both test files below use it, and so does the case `refused-forced` of the range test [crates/range-test](../range-test/README.md).
+    So this module uses only `protocol` and the standard library.
+*   [tests/refused_input.rs](tests/refused_input.rs): runs every case on `parse_args` and every refusal of `parse_batch`, each with its reason.
+    It asserts the number of refused cases, so a dropped case fails the test.
+    It also holds the reasons of a signed plan to the refusal table of the design.
+*   [tests/binary.rs](tests/binary.rs): runs the built binary on every case, and on inputs of `apply` and `inspect batch`.
+    An accepted `apply` comes with no input, so it must be refused with exactly `signature_missing`.
+    The test refuses to run as root unless `SEAWALL_HELPER_TEST_AS_ROOT=1` is set, and then it skips the accepted write cases.
+*   [tests/dependencies.rs](tests/dependencies.rs): fails when `helper` has a direct dependency other than `protocol`, `rustix`, `sha2` and `ed25519-dalek`, or names `ed25519-dalek` as anything but a dev-dependency.
+    The helper's code reaches it through `protocol`.
 
-`inspect.rs`, `files.rs`, `write.rs`, `run.rs` and `fsops.rs` are Linux only (`#[cfg(target_os = "linux")]`), and so are their unit tests, `tests/binary.rs` and `tests/dependencies.rs`. `tests/refused_input.rs` and the tests of `lib.rs` and of the checks in `signature.rs` run on every host.
+`inspect.rs`, `files.rs`, `write.rs`, `run.rs` and `fsops.rs` are Linux only (`#[cfg(target_os = "linux")]`), and so are their unit tests, `tests/binary.rs` and `tests/dependencies.rs`.
+`tests/refused_input.rs` and the tests of `lib.rs` and of the checks in `signature.rs` run on every host.
 
 ## Test
 
@@ -107,7 +233,9 @@ Run the tests of this crate from the repository root:
 cargo test -p helper --locked
 ```
 
-On macOS, this runs only the portable tests. The `ci` job runs the Linux-only tests on Linux. To check that the Linux code compiles on macOS, add the target with `rustup target add x86_64-unknown-linux-musl` and run:
+On macOS, this runs only the portable tests.
+The `ci` job runs the Linux-only tests on Linux.
+To check that the Linux code compiles on macOS, add the target with `rustup target add x86_64-unknown-linux-musl` and run:
 
 ```sh
 cargo clippy -p helper --all-targets --locked --target x86_64-unknown-linux-musl -- -D warnings

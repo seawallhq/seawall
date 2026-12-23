@@ -9,6 +9,8 @@ the path from the repository root, so a docs/... path also works from a subfolde
 
 With no arguments, checks every tracked or untracked Markdown file that is not ignored.
 The link and wording rules skip review records, which hold reviewer output verbatim.
+In the files of ONE_SENTENCE, a line of text holds one sentence, so that two changes to one
+paragraph do not conflict. Headings, table rows and fenced code are out of this rule.
 The local path rule checks every file, review records included. A fenced code block whose
 opening info string has the word "example" (for instance ```text example) may hold a local path.
 Fences follow CommonMark: a block closes only on a fence of the same character, at least as
@@ -67,6 +69,24 @@ LOCAL_PATH = re.compile(
     r"|(?<![\w])[A-Za-z]:\\Users\\"
 )
 LEGEND = "### 🔍 Assumption Lifecycle Legend:"
+
+# The files with one sentence per line (AGENTS.md rule 18).
+ONE_SENTENCE = (
+    "docs/designs/check_library.md",
+    "docs/designs/seawall.md",
+    "docs/agents.md",
+    "crates/checks/README.md",
+    "crates/gateway/README.md",
+    "crates/helper/README.md",
+    "crates/protocol/README.md",
+    "crates/range-test/README.md",
+)
+# A list marker and a bold label at the start of a line belong to its first sentence.
+LINE_START = re.compile(r"^ *(?:(?:[*+-]|\d{1,9}[.)]) +)?(?:\*\*[^*]+\*\* +)?")
+# A sentence end with its closing marks, then more text. The number of a quoted heading, such as
+# "5. Name", ends no sentence.
+SENTENCE_END = re.compile(r"(?<!\"\d)(?<!\"\d\d)[.!?][*_)\"']* +(?=\S)")
+TABLE_OR_HEADING = re.compile(r"^ *(?:\||#{1,6} )")
 
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 FENCE = re.compile(r"^( *)(`{3,}|~{3,})(.*)$")
@@ -235,6 +255,11 @@ def check_file(root: Path, rel: str) -> list[str]:
             wording = False
         if fences.feed(number, line) or fences.is_open() or not wording:
             continue
+        # Code and links are masked, not removed, so that text after them still follows the sentence end.
+        masked = INLINE_CODE.sub("x", LINK.sub("x", line))
+        if rel in ONE_SENTENCE and not TABLE_OR_HEADING.match(line):
+            if SENTENCE_END.search(masked, LINE_START.match(masked).end()):
+                problems.append(f"{rel}:{number}: more than one sentence on a line")
         for target in LINK.findall(line):
             if re.match(r"^[a-z][a-z0-9+.-]*:", target, re.I) or target.startswith("#"):
                 continue

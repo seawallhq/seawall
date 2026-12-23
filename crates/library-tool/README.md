@@ -50,8 +50,8 @@ Each value from `range/plants.toml` is one single-quoted word, with each quote i
 
 ## Files
 
-*   [src/main.rs](src/main.rs): the command and the commands of each action. Its unit tests run the commands of `write_file`, `append_line`, `chmod` and `set_field` with `sh` in a temporary folder, and compare the text of the unit and package commands.
-*   [tests/plants_tests.rs](tests/plants_tests.rs): runs the tool for each machine of `range/machines.toml`, and for each variant on each planted machine. It compares the output with the files of `tests/expected/`. A file there that no run writes fails the test. It also checks the refusals, among them a machine without `role`, and two machines with the role `default`, from a machines file in a temporary folder. One of them is on a distribution that no plant lists. Another test closes the standard output of the tool. A last test checks that only a `planted` machine holds its packages.
+*   [src/main.rs](src/main.rs): the command and the commands of each action. Its unit tests run the commands that change files with `sh` in a temporary folder, and only compare the text of the unit and package commands.
+*   [tests/plants_tests.rs](tests/plants_tests.rs): runs the tool for each machine of `range/machines.toml` and each variant. It compares the output with the files of `tests/expected/`, and a file there that no run writes fails the test. It also checks the refusals.
 *   `tests/expected/`: the committed scripts, one per machine, `<machine>.sh`, and one per variant, `<machine>.<variant>.sh`. `scripts/check.sh` runs shellcheck on them. A copy of the folder is what `SEAWALL_RANGE_PLANTS` of `range/up.sh` names on a range host without `cargo`.
 
 ## Test

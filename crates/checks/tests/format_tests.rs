@@ -19,13 +19,19 @@ fn set(names: &[&str]) -> BTreeSet<String> {
 
 // --- The one list ----------------------------------------------------------------------------
 
-/// The line of "Closed lists" that starts with this bullet label.
-fn design_bullet<'a>(design: &'a str, label: &str) -> &'a str {
+/// The bullet of "Closed lists" that starts with this label, its continuation lines joined with
+/// one space.
+fn design_bullet(design: &str, label: &str) -> String {
     let start = format!("*   **{label}");
-    design
-        .lines()
-        .find(|l| l.starts_with(&start))
-        .unwrap_or_else(|| panic!("no bullet {label} in the design"))
+    let mut lines = design.lines().skip_while(|l| !l.starts_with(&start));
+    let first = lines
+        .next()
+        .unwrap_or_else(|| panic!("no bullet {label} in the design"));
+    let rest = lines.map_while(|l| l.strip_prefix("    "));
+    std::iter::once(first)
+        .chain(rest)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Whether the back-quoted text is a name with its argument forms: `^[a-z_]+( <[a-z ]+>)*$`.
@@ -225,12 +231,12 @@ fn one_list_matches_the_design() {
     let steps = design_bullet(&design, "Step types:**");
     let health = design_bullet(&design, "Health types,**");
     let accounts = design_bullet(&design, "Accounts that `account_lock` locks:**");
-    assert_eq!(design_names(facts), set(&FACTS));
+    assert_eq!(design_names(&facts), set(&FACTS));
     // The bullet of the base design lists the step types that the helper performs.
     let implemented: Vec<&str> = IMPLEMENTED_STEPS.iter().map(|s| s.name()).collect();
-    assert_eq!(design_names(steps), set(&implemented));
-    assert_eq!(design_names(health), set(&HEALTH_TYPES));
-    assert_eq!(design_accounts(accounts), set(&ACCOUNTS));
+    assert_eq!(design_names(&steps), set(&implemented));
+    assert_eq!(design_names(&health), set(&HEALTH_TYPES));
+    assert_eq!(design_accounts(&accounts), set(&ACCOUNTS));
     // A rename in the design fails the comparison.
     let renamed = facts.replace("`pending` (", "`pending_plans` (");
     assert_ne!(design_names(&renamed), set(&FACTS));

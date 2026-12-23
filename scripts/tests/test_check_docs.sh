@@ -19,8 +19,31 @@ out="$(python3 "$root/scripts/check_docs.py" bad.md)" && { echo "FAIL check_docs
 grep -q 'contraction' <<<"$out" || { echo "FAIL check_docs: no contraction finding"; exit 1; }
 grep -q 'broken link' <<<"$out" || { echo "FAIL check_docs: no broken-link finding"; exit 1; }
 
-# Local absolute paths. The test builds each path at run time, so this file holds none.
 fence='```'
+tick='`'
+
+# One sentence per line, in the listed files only.
+mkdir -p docs
+{
+  printf 'One sentence.\nThe next one (with a note).\n\n'
+  printf '*   **Label.** One sentence.\n    The next one.\n1.  One sentence.\n\n'
+  printf '| A. B | C |\n| --- | --- |\n| One. Two. | Three. |\n\n## 1. A heading\n\n'
+  printf '%stext\nOne. Two.\n%s\n\n' "$fence" "$fence"
+  printf 'Read %sa. b%s and [the. guide](../guide.md) now.\n' '`' '`'
+  printf 'See "5. Name" in the design.\nSee "12. Name" in the design.\n'
+} >docs/agents.md
+out="$(python3 "$root/scripts/check_docs.py" docs/agents.md)" || { echo "FAIL check_docs: one sentence per line reported problems: $out"; exit 1; }
+two_sentences=('One. Two.' '*   One. Two.' '*   **Label.** One. Two.' '    One. Two.' '(One.) Two.' '**One.** Two. Three.' 'One **two.** Three.' 'Is it? Yes.' 'It has 12. Two.' 'Read %sa%s. Two.' 'One. %sa%s is two.' 'One. [The guide](../guide.md) is two.')
+for text in "${two_sentences[@]}"; do
+  printf 'Text.\n\n%s\n' "${text//%s/$tick}" >docs/agents.md
+  out="$(python3 "$root/scripts/check_docs.py" docs/agents.md)" && { echo "FAIL check_docs: two sentences on a line passed: $text"; exit 1; }
+  grep -qx "docs/agents.md:3: more than one sentence on a line" <<<"$out" || { echo "FAIL check_docs: no sentence finding for $text: $out"; exit 1; }
+done
+printf 'One. Two.\n' >docs/other.md
+out="$(python3 "$root/scripts/check_docs.py" docs/other.md)" || { echo "FAIL check_docs: the sentence rule ran on another file: $out"; exit 1; }
+rm -r docs
+
+# Local absolute paths. The test builds each path at run time, so this file holds none.
 for dir in Users home private tmp; do
   p="/$dir/someone/notes.txt"
   printf 'Read %s now.\n' "$p" >path-prose.md
