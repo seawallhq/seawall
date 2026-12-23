@@ -29,7 +29,7 @@ The tool prints the date of the list, then each provider with its number of rang
 | 1 | The run failed. One line `seawall-data: <reason>` goes to standard error |
 | 2 | The arguments are wrong |
 
-After a failure, the old list stays as it was, except when the tool cannot replace a file. Then some files can be new and others old, the message says so, and `date` keeps the old day. Correct the cause and run the tool again.
+After a failure, the old list stays as it was, except when the tool cannot replace a file. Then some files can be new and others old, and the message says so. `date` shows the older day of the two lists. Correct the cause and run the tool again.
 
 ## Sources
 

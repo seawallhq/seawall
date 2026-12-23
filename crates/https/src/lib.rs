@@ -27,7 +27,7 @@ use ureq::{Agent, Body};
 
 /// The most addresses of one host. The client library takes no more.
 const MAX_ADDRESSES: usize = 16;
-/// The connection to one address, with its TLS handshake.
+/// The connection, over all addresses, with its TLS handshake.
 const CONNECT_TIME: Duration = Duration::from_secs(30);
 const RESPONSE_HEAD_TIME: Duration = Duration::from_secs(60);
 /// They replace the certificate store of the system, and with it the authorities that count.
@@ -52,7 +52,7 @@ pub enum HttpsError {
 impl fmt::Display for HttpsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            HttpsError::NoAddress => f.write_str("the host has no address that is allowed"),
+            HttpsError::NoAddress => f.write_str("no allowed address was found for the host"),
             HttpsError::Status(status) => write!(f, "status {status}"),
             HttpsError::TooLarge => f.write_str("the answer is too large"),
             HttpsError::Timeout => f.write_str("the request took too long"),

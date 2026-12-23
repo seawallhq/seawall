@@ -484,6 +484,33 @@ fn a_rename_that_fails_keeps_the_old_date_and_the_next_run_repairs_the_list() {
 }
 
 #[test]
+fn copies_older_than_the_list_replace_the_date_first() {
+    let out = Temp::old();
+    out.put("date", b"2026-12-24\n");
+    // The first file of the list, so only the date can be new.
+    let in_the_way = out.0.join("ranges.txt");
+    fs::remove_file(&in_the_way).unwrap();
+    fs::create_dir(&in_the_way).unwrap();
+    let run = || providers(&Origin::Copies(&fixtures("copies")), &out.0, "2026-12-25");
+    let why = run().unwrap_err();
+    assert!(why.starts_with("ranges.txt: "), "{why}");
+    assert_eq!(out.text("date"), format!("{DAY}\n"));
+    assert_eq!(out.text("rdap-ipv4.json"), "old rdap-ipv4.json");
+
+    fs::remove_dir(&in_the_way).unwrap();
+    run().unwrap();
+    assert_new_list(&out);
+}
+
+#[test]
+fn a_date_in_the_folder_that_is_no_day_does_not_stop_a_run() {
+    let out = Temp::old();
+    out.put("date", b"9999\n");
+    offline(&fixtures("copies"), &out).unwrap();
+    assert_new_list(&out);
+}
+
+#[test]
 fn left_over_new_files_are_overwritten() {
     let out = Temp::old();
     for name in ["ranges.txt", "root-hints.txt", "date"] {

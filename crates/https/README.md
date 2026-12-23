@@ -16,6 +16,7 @@ A caller first resolves the host, then sends the request:
 
 ## Rules
 
+*   If the lookup of a host fails, `Checked::resolve` gives `NoAddress`. A host without an allowed address gives the same error.
 *   A URL whose host is not the name in `Checked` gives `NoAddress`, and the client sends nothing. An IP address as host gives the same error.
 *   Only status 200 is a success. The client follows no redirect: a redirect gives `Status` with its number.
 *   The client takes no proxy from the environment.

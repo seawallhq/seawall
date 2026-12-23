@@ -6,10 +6,12 @@ use std::fs::{self, File, TryLockError};
 use std::io::{self, Write};
 use std::path::Path;
 
-/// Writes the files into the folder, in their order. Each file gets its name only when all are
-/// written, so a run that fails before that leaves the old files. The lock is on the open folder,
-/// so it needs no file, and the system frees it with the process.
-pub fn write(dir: &Path, files: &[(&str, &[u8])]) -> Result<(), String> {
+use domain::data;
+
+/// Writes the files and then the file `date` into the folder. Each file gets its name only when all
+/// are written, so a run that fails before that leaves the old files. The lock is on the open
+/// folder, so it needs no file, and the system frees it with the process.
+pub fn write(dir: &Path, files: &[(&str, &[u8])], date: &str) -> Result<(), String> {
     let folder = named(dir.display(), File::open(dir))?;
     match folder.try_lock() {
         Ok(()) => {}
@@ -21,7 +23,9 @@ pub fn write(dir: &Path, files: &[(&str, &[u8])]) -> Result<(), String> {
         }
         Err(TryLockError::Error(error)) => return named(dir.display(), Err(error)),
     }
-    for (name, bytes) in files {
+    let mut files = files.to_vec();
+    files.push(("date", date.as_bytes()));
+    for (name, bytes) in &files {
         let new = new_name(name);
         let write = || {
             let mut file = File::create(dir.join(&new))?;
@@ -30,10 +34,15 @@ pub fn write(dir: &Path, files: &[(&str, &[u8])]) -> Result<(), String> {
         };
         named(&new, write())?;
     }
-    for (name, _) in files {
+    // A list that is half new must show the older of the two days. So the date gets its name last,
+    // or first when it is before the day in the folder.
+    if is_before_the_day_in(dir, date) {
+        files.rotate_right(1);
+    }
+    for (name, _) in &files {
         let rename = || {
-            // The names before this one reach the disk first, so the last file is never the only
-            // new one after a power failure.
+            // The names before this one reach the disk first, so the order also holds after a power
+            // failure.
             folder.sync_all()?;
             fs::rename(dir.join(new_name(name)), dir.join(name))
         };
@@ -42,6 +51,18 @@ pub fn write(dir: &Path, files: &[(&str, &[u8])]) -> Result<(), String> {
         })?;
     }
     named(dir.display(), folder.sync_all())
+}
+
+/// Whether the date is before the one in the folder. A folder without a readable day has none.
+fn is_before_the_day_in(dir: &Path, date: &str) -> bool {
+    let Ok(old) = crate::read(&dir.join("date"), "date") else {
+        return false;
+    };
+    match (data::parse_date(date), data::parse_date(&old)) {
+        // Two days in this form compare as their texts do.
+        (Ok(new), Ok(old)) => new < old,
+        _ => false,
+    }
 }
 
 fn new_name(name: &str) -> String {

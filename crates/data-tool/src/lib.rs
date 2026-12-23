@@ -105,15 +105,13 @@ pub fn providers(origin: &Origin<'_>, out: &Path, today: &str) -> Result<Written
     let rdap_ipv4 = registry(RDAP_IPV4, Family::Ipv4)?;
     let rdap_ipv6 = registry(RDAP_IPV6, Family::Ipv6)?;
 
-    // The date comes last, so a list that is half new still shows its old day.
     let files = [
         ("ranges.txt", ranges.as_bytes()),
         ("rdap-ipv4.json", rdap_ipv4.as_bytes()),
         ("rdap-ipv6.json", rdap_ipv6.as_bytes()),
         ("root-hints.txt", hints.as_bytes()),
-        ("date", date.as_bytes()),
     ];
-    store::write(out, &files)?;
+    store::write(out, &files, &date)?;
     Ok(Written {
         date: day.to_owned(),
         providers: counts,
