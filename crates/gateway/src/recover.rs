@@ -15,7 +15,9 @@
 //! trait `Live`, so the unit tests fake it:
 //!
 //! 1. The gate, as for every read.
-//! 2. The executor's operation `cancel` for each plan, which uses up the nonce of its block.
+//! 2. The executor's operation `cancel` for each plan, which uses up the nonce of its block. A block
+//!    of a key that `fix_approve` refuses now, such as a revoked key, is never sent: the `cancel`
+//!    can be the first to give it to the executor. Such a plan waits for its expiry.
 //! 3. The helper's fact `nonce` for each plan. It alone says whether the block is used and no run
 //!    of the helper holds the write lock: the answer to the `cancel` decides nothing. A block that
 //!    is not used counts as dead only some time after its expiry.
@@ -52,6 +54,9 @@ const BLOCK_NOT_USED: &str = "block_not_used";
 const WRITE_LOCK_HELD: &str = "write_lock_held";
 /// The reason of a plan that was not settled in the time for its target.
 const RECOVERY_TIMEOUT: &str = "recovery_timeout";
+
+/// The reason of a plan that no key can be known for, because the record holds no signature.
+const KEY_UNKNOWN: &str = "key_unknown";
 
 /// What a plan found at start still needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -252,11 +257,16 @@ pub struct Limits {
     pub cancel: Duration,
 }
 
+/// Why the gateway accepts no `cancel` of a block: a reason of `fix_approve` and its detail.
+pub type KeyRefusal = (&'static str, Option<String>);
+
 /// The steps of the recovery on a target, each with the time it may take at most. A step that fails
 /// gives its reason.
 pub trait Live {
     /// The gate of a read.
     fn gate(&mut self, target: &str, limit: Duration) -> Result<(), &'static str>;
+    /// Checks the key that signed the block with `text`, by the approvers files as they are now.
+    fn key(&mut self, block: &PlanBlock, text: &str, signature: &str) -> Result<(), KeyRefusal>;
     /// Sends the `cancel` request of a plan to the executor.
     fn cancel(&mut self, request: &Value, limit: Duration) -> Reply;
     /// Reads the fact `nonce`: one of its values.
@@ -389,8 +399,9 @@ impl Block<'_> {
 /// What the steps for one plan gave.
 #[derive(Default)]
 struct Found {
-    /// The executor's reply to the `cancel`, when one was sent.
-    cancel: Option<Reply>,
+    /// The executor's reply to the `cancel` as the outcome line keeps it, or in the same form why
+    /// the gateway sent none. `None` when there was no block to use up or no time left.
+    cancel: Option<Value>,
     /// The value of the fact `nonce`, when it was read.
     nonce: Option<&'static str>,
     /// Why the block can still run, or `None` when it cannot.
@@ -416,11 +427,20 @@ fn steps(target: &str, plans: &[&OpenPlan], live: &mut dyn Live, limits: Limits)
     let mut found = Vec::new();
     for (plan, block) in plans.iter().zip(&blocks) {
         let mut one = Found::default();
-        if let (Some((parsed, text)), Some(signature)) = (&block.block, &plan.signature)
+        if let Some((parsed, text)) = &block.block
             && !block.expired(live.now())
-            && let Ok(limit) = clock.step(live, limits.cancel)
         {
-            one.cancel = Some(live.cancel(&cancel_request(parsed, text, signature), limit));
+            let signature = plan.signature.as_deref().ok_or((KEY_UNKNOWN, None));
+            let key = signature.and_then(|s| live.key(parsed, text, s).map(|()| s));
+            one.cancel = match key {
+                Ok(signature) => clock.step(live, limits.cancel).ok().map(|limit| {
+                    let request = cancel_request(parsed, text, signature);
+                    live.cancel(&request, limit).outputs()
+                }),
+                Err((reason, detail)) => {
+                    Some(json!({ "ok": false, "error": reason, "detail": detail }))
+                }
+            };
         }
         found.push(one);
     }
@@ -503,7 +523,7 @@ pub fn resolve(open: &[OpenPlan], live: &mut dyn Live, limits: Limits) -> Resolu
                 "plan_id": plan.plan_id,
                 "recovered": true,
                 "nonce": found.nonce,
-                "cancel": found.cancel.as_ref().map(Reply::outputs),
+                "cancel": found.cancel,
                 "pending": pending,
                 "reason": found.open,
             });
@@ -828,6 +848,10 @@ mod tests {
         calls: Vec<String>,
         limits: Vec<Duration>,
         requests: Vec<Value>,
+        /// The signatures whose key is refused, with the reason.
+        refused: HashMap<String, KeyRefusal>,
+        /// The plans whose key was checked.
+        keys: Vec<String>,
         /// What the executor does with a request, apart from its reply.
         acts: Option<fn(&Value, &mut Answers)>,
     }
@@ -846,6 +870,8 @@ mod tests {
                 calls: Vec::new(),
                 limits: Vec::new(),
                 requests: Vec::new(),
+                refused: HashMap::new(),
+                keys: Vec::new(),
                 acts: None,
             }
         }
@@ -863,6 +889,17 @@ mod tests {
         fn gate(&mut self, target: &str, limit: Duration) -> Result<(), &'static str> {
             self.call("gate", target, limit);
             self.targets[target].gate
+        }
+
+        fn key(
+            &mut self,
+            block: &PlanBlock,
+            text: &str,
+            signature: &str,
+        ) -> Result<(), KeyRefusal> {
+            assert_eq!(block.to_bytes().unwrap(), text.as_bytes());
+            self.keys.push(block.plan_id.clone());
+            self.refused.get(signature).cloned().map_or(Ok(()), Err)
         }
 
         fn cancel(&mut self, request: &Value, limit: Duration) -> Reply {
@@ -1225,7 +1262,11 @@ mod tests {
         let resolution = resolve(&[plan], &mut live, LIMITS);
         assert_eq!(live.calls, ["gate web-1", "nonce 1", "pending web-1"]);
         assert_eq!(settled(&resolution), [("p1", State::Failed, None)]);
-        assert_eq!(resolution.lines[0].outputs["cancel"], Value::Null);
+        assert!(live.keys.is_empty());
+        assert_eq!(
+            resolution.lines[0].outputs["cancel"],
+            json!({ "ok": false, "error": "key_unknown", "detail": null })
+        );
 
         // No block, one that does not parse, and one of another plan or another target: the time
         // alone decides.
@@ -1263,6 +1304,60 @@ mod tests {
                 settled(&resolution),
                 [("p1", State::Unknown, Some("block_not_used"))]
             );
+        }
+    }
+
+    #[test]
+    fn a_block_of_a_refused_key_is_not_sent_and_waits_for_its_expiry() {
+        let refusals: [KeyRefusal; 4] = [
+            ("key_revoked", None),
+            ("key_unknown", None),
+            ("signature_invalid", None),
+            ("approvers_file_invalid", Some("no file".into())),
+        ];
+        let plans = [
+            open("p1", "web-1", Open::Unsettled("apply")),
+            open("p2", "web-1", Open::Unsettled("apply")),
+        ];
+        let margin = EXPIRES + EXPIRY_MARGIN;
+        for refusal in refusals {
+            for (nonce, now, state, reason) in [
+                ("unused", NOW, State::Unknown, Some("block_not_used")),
+                ("unused", margin, State::Unknown, Some("block_not_used")),
+                ("unused", margin + 1, State::Failed, None),
+                ("held", NOW, State::Unknown, Some("write_lock_held")),
+                ("used", NOW, State::Failed, None),
+            ] {
+                let case = format!("{refusal:?} {nonce} {now}");
+                let answers = Answers {
+                    nonce: Ok(nonce),
+                    ..Answers::default()
+                };
+                let mut live = FakeLive::new(&[("web-1", answers)]);
+                live.now = now;
+                live.refused = HashMap::from([("signature of p1".into(), refusal.clone())]);
+                let resolution = resolve(&plans, &mut live, LIMITS);
+
+                // The other plan of the target still gets its cancel. An expired block needs none,
+                // so its key is not checked.
+                let expired = now > margin;
+                let mut calls = vec!["gate web-1"];
+                calls.extend((!expired).then_some("cancel p2"));
+                calls.extend(["nonce 1", "nonce 2"]);
+                calls.extend(reason.is_none().then_some("pending web-1"));
+                assert_eq!(live.calls, calls, "{case}");
+                let keys: &[&str] = if expired { &[] } else { &["p1", "p2"] };
+                assert_eq!(live.keys, keys, "{case}");
+
+                assert_eq!(settled(&resolution)[0], ("p1", state, reason), "{case}");
+                let cancel = match expired {
+                    true => Value::Null,
+                    false => json!({ "ok": false, "error": refusal.0, "detail": refusal.1 }),
+                };
+                assert_eq!(resolution.lines[0].outputs["cancel"], cancel, "{case}");
+                let kept = resolution.restore.iter().any(|(plan, _)| plan.id == "p1");
+                assert_eq!(kept, state == State::Unknown, "{case}");
+            }
         }
     }
 
@@ -1336,6 +1431,15 @@ mod tests {
     impl Live for RealExecutor {
         fn gate(&mut self, target: &str, limit: Duration) -> Result<(), &'static str> {
             self.reads.gate(target, limit)
+        }
+
+        fn key(
+            &mut self,
+            block: &PlanBlock,
+            text: &str,
+            signature: &str,
+        ) -> Result<(), KeyRefusal> {
+            self.reads.key(block, text, signature)
         }
 
         fn cancel(&mut self, request: &Value, limit: Duration) -> Reply {

@@ -542,7 +542,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
 *   **The gateway service** is the only writer of the record.
     It runs checks itself over SSH as `seawall-read`.
     Two of its arguments name the scope file (`--scope <file>`) and the private key of `seawall-read` (`--read-key <file>`).
-    Two more name the approvers files of the tool's machine, `--approvers <file>` and `--approvers-revoked <file>`, read at each `fix_approve` and `scope_check` ([check_library.md](check_library.md), "Approver-signed plans").
+    Two more name the approvers files of the tool's machine, `--approvers <file>` and `--approvers-revoked <file>`, read at each `fix_approve` and `scope_check` and before each `cancel` of the recovery ([check_library.md](check_library.md), "Approver-signed plans").
     It reads the scope file at each `scope_check`, `check`, `report`, `retest`, `fix_plan`, `fix_approve` and `fix_reverse` request, and the read key at each `scope_check`, `check`, `retest`, `fix_plan` and `fix_approve` request.
     At start it reads neither, unless the record leaves plans open: recovery then reads both, and calls the executor, to settle them ("Unfinished actions").
     So an edit of the scope file needs no restart, and a missing file gives a refusal or a failed check instead of a failed start.
@@ -944,7 +944,7 @@ A hardware key there stops only the theft of the key.
 *   **Write order.** An intent is written and flushed to disk before the action starts.
     If that write fails, the action does not start.
     An apply intent also authorises the reverse of that plan, so a later write failure cannot block a reverse.
-*   **Unfinished actions.** At start, the gateway finds each intent with no outcome, uses up the signed block of the plan, asks the helper for `nonce` and `pending` on that target, writes an outcome from what it finds or `unknown` if it cannot tell, and refuses new plans for that target while the outcome is `unknown`.
+*   **Unfinished actions.** At start, the gateway finds each intent with no outcome, uses up the signed block of the plan unless its key is revoked, asks the helper for `nonce` and `pending` on that target, writes an outcome from what it finds or `unknown` if it cannot tell, and refuses new plans for that target while the outcome is `unknown`.
     `crates/gateway/src/recover.rs` does it:
     *   Start order.
         Lock the record folder, open the writer, read the whole record once with `evidence::read_chain` (`crates/gateway/src/startup.rs`, which also takes the approved check files, the taken ids and the imports of security data from it), set the stop state, run the recovery and write its lines, then bind the socket.
@@ -970,6 +970,10 @@ A hardware key there stops only the theft of the key.
         2.  The request `cancel` to the executor for each plan with a block and a signature.
             The block is the one of the apply intent, and the signature the one of the last `approval` line before it.
             The request is left out once the block's `not-after` passed more than 5 minutes ago.
+            It is also left out when `fix_approve` does not accept the key that signed the block: `key_revoked`, `key_unknown` (also for an approval with no signature), `signature_invalid` or `approvers_file_invalid`.
+            The gateway reads both approvers files again for each plan, and it does not check the owner of the key, because recovery has no caller.
+            A person who revokes a key wants nothing that it signed to run, and the `cancel` can be the first to give the block to the executor.
+            The other steps do not change, so such a plan is settled when its `nonce` is `used`, or by the expiry below.
         3.  `inspect nonce` as `seawall-read` for each plan with a block.
         4.  One `inspect pending`, when a plan can be settled.
     *   When a plan is settled.
@@ -982,9 +986,10 @@ A hardware key there stops only the theft of the key.
         Everything else gives `unknown`: a plan that `pending` lists (a saved state or an armed timer), `nonce` `held`, `unused` before that time, an invalid scope file, a target not in scope, an invalid read key, and a failed gate or read, also after the expiry.
         The answer to the `cancel` decides nothing, because a compromised executor can answer `ok` and keep the block.
     *   The line.
-        Recovery writes one `outcome` line for each unsettled plan, action the action to resolve, `corr` the plan id, `inputs` `{"op":"recover"}` and `outputs` `{"plan_id","recovered":true,"nonce":<value or null>,"cancel":<executor response or null>,"pending":[<ids>] or null,"reason":<reason or null>}`.
+        Recovery writes one `outcome` line for each unsettled plan, action the action to resolve, `corr` the plan id, `inputs` `{"op":"recover"}` and `outputs` `{"plan_id","recovered":true,"nonce":<value or null>,"cancel":<response or null>,"pending":[<ids>] or null,"reason":<reason or null>}`.
         The reason is `block_not_used`, `write_lock_held` for `held`, `recovery_timeout`, or the reason of the gate or the read that failed.
         It is null for a settled plan and for one that `pending` lists.
+        `cancel` is the executor's response, or `{"ok":false,"error":"<reason>","detail":<text or null>}` when the gateway did not accept the signing key.
         The `cancel` has no line of its own.
     *   Time limits.
         One target has at most 150 seconds: 30 for the gate and for each read, and 60 for a `cancel`, or what is left of the 150.
@@ -1623,7 +1628,7 @@ Crate order, each depending only on those before it: `evidence`.
     A fourth service user, `seawall-lookup`, has the home `/`, and `m seawall-gw seawall-lookup` lets the gateway connect to the lookup socket.
     The gateway reads roles from the user database, not from the groups of the process.
 *   `packaging/approvers` and `packaging/approvers-revoked` (Create): installed as `/etc/seawall/approvers` and `/etc/seawall/approvers-revoked` (root, 0644), with comments only.
-    The approver keys of the tool's machine and the revoked keys, which the gateway reads at each `fix_approve` (`--approvers`, `--approvers-revoked`).
+    The approver keys of the tool's machine and the revoked keys, which the gateway reads at each `fix_approve` and before each `cancel` of the recovery (`--approvers`, `--approvers-revoked`).
 *   `packaging/config.toml` (Create): installed as `/etc/seawall/config.toml` (root, 0644): `guard_delay_seconds = 300`, `plan_expiry_seconds = 86400` (24 hours), `record_dir = "/var/lib/seawall/record"` and `record_file_bytes = 16777216` (16 MiB, the gateway's `RECORD_FILE_BYTES`).
     The gateway reads the check deadline and the table `[advisories]` at each `check` and `retest`, and the guard delay and the plan expiry at each `fix_plan` (`--config`), and allows and ignores the two record keys: it takes its record folder from `--record` and its file size from its constant.
     It also allows and checks the optional `check_deadline_seconds` (60 to 3600, default 900), the time of one target in a run of `check` or `retest` ([check_library.md](check_library.md), "Configuration file").
@@ -1695,7 +1700,7 @@ Crate order, each depending only on those before it: `evidence`.
         The record of a CI run with signed approvals, and the reasons that the refused plans of the `signed-plans` range case returned in that run, are in `docs/runs/signed-plans/`.
     *   `scripts/verify_chain.py` accepts the exported record of each run and rejects a copy with one edited line.
 *   **Model checks**: the step `specs` of `scripts/check.sh` runs `everystate test specs/suite.json`.
-    It checks the TLA+ models of [specs/](../../specs/README.md) in every order and at every failure point of a small model: the fix flow on a target (no half-applied step, every applied step confirmed or reversed or held busy, also when a signed apply reaches the helper twice, a reverse restores the fact, one apply at a time, nothing acts after uninstall), the approver-signed plans (only a valid, unexpired, unused block applies, and a revoked key stops at the next `fix_approve`) and the record (every applied step has its approval and intent lines before it).
+    It checks the TLA+ models of [specs/](../../specs/README.md) in every order and at every failure point of a small model: the fix flow on a target (no half-applied step, every applied step confirmed or reversed or held busy, also when a signed apply reaches the helper twice, a reverse restores the fact, one apply at a time, nothing acts after uninstall), the approver-signed plans (only a valid, unexpired, unused block applies, and the gateway sends no block of a revoked key) and the record (every applied step has its approval and intent lines before it).
     A seeded config for each invariant shows that the invariant catches the bug it names.
 *   **Trace conformance**: after the range tests, `scripts/check-integration.sh` converts the record of the fix cases of the range test with `seawall-record-trace` and checks each plan against `specs/Record.tla` and `specs/FixFlow.tla` with `everystate conform` (step label `conform`).
     The `signed-plans` range case sends its plans to the helper directly as `seawall-write`, not through the gateway, so it writes no record line.

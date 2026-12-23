@@ -475,6 +475,7 @@ The signature is added on top, and the helper checks it, so a compromised gatewa
 *   **Rotation.** Enroll the new key on every target and on the tool's machine, sign with it, then remove the old lines.
     Both keys work in between.
 *   **Revocation.** Add the fingerprint to `/etc/seawall/approvers-revoked`, which makes the gateway refuse it at once with `key_revoked`, and remove the line from every target, which `scope check` then confirms.
+    The recovery at a start of the gateway sends no `cancel` for a block of a revoked key, so the target of such an open plan stays busy until the block expired ([seawall.md](seawall.md), "Unfinished actions").
     A plan signed with the key before the revocation can still reach a target until its `not-after` time if an attacker holds the executor, at most `plan_expiry_seconds` (up to 7 days).
     The fix card says so, and `helper/install.md` tells the operator to remove the line on the targets first when a key is lost.
 
@@ -1717,8 +1718,8 @@ It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root.
 *   The TLA+ model `specs/SignedPlans.tla`, with `specs/FixFlow.tla` and `specs/Record.tla`, checked by `everystate test specs/suite.json` in the step `specs` ([specs/README.md](../../specs/README.md)).
     `OnlyValidPlansApply`: an expired, altered, unsigned or replayed block never applies, also with two applies at once and a helper restart between the check and the apply.
     `OnlySignedBlocksClaim`: only a block that an enrolled key signed gets a nonce file.
-    `RevokedKeyStops`: the gateway sends no block of a revoked key from the next `fix_approve`.
-    Seeded configs show the violation of each: no signature check, no nonce file, no second clock read under the lock, the revoked keys read once, a `cancel` that claims nothing, and a `cancel` without the checks.
+    `RevokedKeyStops`: the gateway sends no block of a revoked key, neither in `fix_approve` nor in the `cancel` of recovery.
+    Seeded configs show the violation of each: no signature check, no nonce file, no second clock read under the lock, the revoked keys read once, a recovery that does not read them, a `cancel` that claims nothing, and a `cancel` without the checks.
     `specs/FixFlow.tla` also models a restart of the gateway: a plan that recovery settles as `failed` or `reversed` has no step that stays applied.
 
 **In the `integration` job, before the range:** `scripts/check-integration.sh` runs `cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl`, with `qemu-aarch64` as the target runner and the binfmt entry of `qemu-user-binfmt` (`helper-test` in [crates/xtask/README.md](../../crates/xtask/README.md)), so the aarch64 helper runs its tests.

@@ -99,7 +99,7 @@ use gateway::scope;
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
 use nix::unistd::{Group, Uid, User};
-use protocol::plan_block::PlanError;
+use protocol::plan_block::{PlanBlock, PlanError};
 use protocol::sums::{Arch, HelperSums, SumMatch};
 use russh::keys::PrivateKey;
 use serde_json::{Map, Value, json};
@@ -182,10 +182,10 @@ struct Config {
     /// The private key of `seawall-read`, read at each `scope_check`, `check` and `retest`
     /// request.
     read_key: PathBuf,
-    /// The tool-side approvers file, read at each `fix_approve` and `scope_check` request.
+    /// The tool-side approvers file, read at each `fix_approve` and `scope_check` request, and before
+    /// each `cancel` of the recovery.
     approvers: PathBuf,
-    /// The fingerprints of the revoked approver keys, read at each `fix_approve` and
-    /// `scope_check` request.
+    /// The fingerprints of the revoked approver keys, read when `approvers` is.
     approvers_revoked: PathBuf,
     operators_group: String,
     approvers_group: String,
@@ -3671,9 +3671,9 @@ fn bind(socket: &Path) -> UnixListener {
 /// The steps of the recovery on the targets of the scope file: the gate of `scope_check` and the
 /// reads as `seawall-read`, and the `cancel` through the executor.
 struct LiveRecovery<'a> {
+    config: &'a Config,
     scope: Result<scope::Scope, String>,
     ssh: &'a Ssh,
-    executor: &'a Path,
     /// What is left of the time to wait for the executor's socket.
     executor_wait: Duration,
     start: Instant,
@@ -3720,8 +3720,38 @@ impl recover::Live for LiveRecovery<'_> {
         }
     }
 
+    fn key(
+        &mut self,
+        block: &PlanBlock,
+        text: &str,
+        signature: &str,
+    ) -> Result<(), recover::KeyRefusal> {
+        let checked = Approvers::load(&self.config.approvers, &self.config.approvers_revoked)
+            .map_err(|detail| ("approvers_file_invalid", Some(detail)))
+            .and_then(|approvers| {
+                approvers
+                    .valid_key(text.as_bytes(), signature)
+                    .map(|_| ())
+                    .map_err(|reason| (reason, None))
+            });
+        if let Err((reason, detail)) = &checked {
+            eprintln!(
+                "seawall-gatewayd: recovery: no cancel of plan {} on {}: {reason}{}",
+                block.plan_id,
+                block.target,
+                detail.as_ref().map_or(String::new(), |d| format!(": {d}"))
+            );
+        }
+        checked
+    }
+
     fn cancel(&mut self, request: &Value, limit: Duration) -> fix_flow::Reply {
-        let reply = fix_flow::call(self.executor, request, limit, &mut self.executor_wait);
+        let reply = fix_flow::call(
+            &self.config.executor_socket,
+            request,
+            limit,
+            &mut self.executor_wait,
+        );
         if fix_flow::effect(&reply) != fix_flow::Effect::Done {
             let outputs = reply.outputs();
             eprintln!(
@@ -3789,9 +3819,9 @@ fn recover(config: &Config, scan: recover::Scan, writer: &mut Writer, plans: &fi
     }
     let resolution = with_ssh(&config.read_key, |ssh| {
         let mut live = LiveRecovery {
+            config,
             scope: scope::load(&config.scope),
             ssh,
-            executor: &config.executor_socket,
             executor_wait: EXECUTOR_START_WAIT,
             start: Instant::now(),
         };

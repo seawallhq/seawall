@@ -138,6 +138,14 @@
     },
     {
       "spec": "SignedPlans.tla",
+      "cfg": "SignedPlans.RecoveryReadsRevoked.cfg",
+      "args": [
+        "-deadlock"
+      ],
+      "expect": "safety"
+    },
+    {
+      "spec": "SignedPlans.tla",
       "cfg": "SignedPlans.CancelClaims.cfg",
       "args": [
         "-deadlock"

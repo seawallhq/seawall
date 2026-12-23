@@ -4554,8 +4554,9 @@ fn signed_record(dir: &TempDir, id: &str) -> Value {
     let block = String::from_utf8(block.to_bytes().unwrap()).unwrap();
     let mut intent = plan_json(id);
     intent["block"] = json!(block);
+    let signature = signing::sign(block.as_bytes(), APPROVER);
     let mut approval = intent.clone();
-    approval["signature"] = json!("the signature");
+    approval["signature"] = json!(signature);
     interrupted_record_of(dir, id, approval, intent);
     json!({
         "op": "cancel",
@@ -4565,7 +4566,7 @@ fn signed_record(dir: &TempDir, id: &str) -> Value {
         "params": [],
         "guard_delay": 30,
         "block": block,
-        "signature": "the signature",
+        "signature": signature,
     })
 }
 
@@ -4715,6 +4716,80 @@ fn a_stopped_gateway_still_sends_the_cancel_at_start() {
     assert_eq!(executor.requests(), [request]);
     assert_eq!(gw.records()[3]["state"], "failed");
     refused(&gw.connect().send(PLAN), "stopped");
+}
+
+/// A block goes to the executor only when `fix_approve` still accepts the key that signed it.
+#[test]
+fn a_block_of_a_key_that_is_not_accepted_gets_no_cancel() {
+    let id = "p00112233aabbccdd";
+    let revoked = format!("{}\n", signing::fingerprint(APPROVER));
+    // The file of the tool's machine to change, its new text or `None` for no file, and the reason.
+    let cases = [
+        ("approvers-revoked", Some(revoked.as_str()), "key_revoked"),
+        ("approvers", Some("# none\n"), "key_unknown"),
+        ("approvers-revoked", None, "approvers_file_invalid"),
+        (
+            "approvers-revoked",
+            Some("broken\n"),
+            "approvers_file_invalid",
+        ),
+        ("approvers", Some("broken\n"), "approvers_file_invalid"),
+    ];
+    for (file, text, error) in cases {
+        for (nonce, state) in [("unused", "unknown"), ("used", "failed")] {
+            let case = format!("{file} {text:?} {nonce}");
+            let (server, dir) = recovery_target(Reply::value(nonce), "none");
+            signed_record(&dir, id);
+            match text {
+                Some(text) => fs::write(dir.path(file), text).unwrap(),
+                None => fs::remove_file(dir.path(file)).unwrap(),
+            }
+            let executor = FakeExecutor::start_in(&dir, Box::new(ok_answer));
+            let gw = Gateway::start_in(dir, NO_GROUP, &primary_group());
+
+            assert!(executor.requests().is_empty(), "{case}");
+            let lines = gw.records();
+            assert_eq!(lines.len(), 3, "{case}");
+            assert_eq!(lines[2]["state"], state, "{case}");
+            let outputs = &lines[2]["outputs"];
+            assert_eq!(outputs["nonce"], nonce, "{case}");
+            assert_eq!(outputs["cancel"]["ok"], false, "{case}");
+            assert_eq!(outputs["cancel"]["error"], error, "{case}");
+            let detail = &outputs["cancel"]["detail"];
+            if error == "approvers_file_invalid" {
+                assert!(detail.as_str().unwrap().contains(file), "{case}: {detail}");
+            } else {
+                assert_eq!(*detail, Value::Null, "{case}");
+            }
+            let mut client = gw.connect();
+            if state == "unknown" {
+                assert_eq!(outputs["reason"], "block_not_used", "{case}");
+                assert_eq!(server.commands(), recovery_commands()[..2], "{case}");
+                refused(&client.send(PLAN), "target_busy");
+            } else {
+                assert_eq!(outputs["reason"], Value::Null, "{case}");
+                assert_eq!(server.commands(), recovery_commands(), "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn each_start_reads_the_revoked_keys_again() {
+    let id = "p00112233aabbccdd";
+    let (_server, dir) = recovery_target(Reply::value("unused"), "none");
+    let request = signed_record(&dir, id);
+    let executor = FakeExecutor::start_in(&dir, Box::new(ok_answer));
+    let mut gw = Gateway::start_in(dir, NO_GROUP, &primary_group());
+    assert_eq!(executor.requests(), [request]);
+    let revoked = format!("{}\n", signing::fingerprint(APPROVER));
+    fs::write(gw.dir.path("approvers-revoked"), revoked).unwrap();
+    gw.restart(NO_GROUP, &primary_group());
+    assert_eq!(executor.requests().len(), 1);
+    let lines = gw.records();
+    assert_eq!(lines[2]["outputs"]["cancel"]["ok"], true);
+    assert_eq!(lines[3]["outputs"]["cancel"]["error"], "key_revoked");
+    assert_eq!(lines[3]["state"], "unknown");
 }
 
 /// An executor that accepts no connection, or that is not there, holds the start for its wait and

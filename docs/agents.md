@@ -2196,6 +2196,9 @@ It takes these steps for each target of those plans, one target after the other:
 1.  It runs the gate of `scope_check`.
 2.  It sends the executor a `cancel` for each plan, which uses up the signed block on the target.
     It sends none when the block's `not-after` passed more than 5 minutes ago.
+    It also sends none when the key that signed the block is revoked or unknown.
+    When it cannot read an approvers file of the tool's machine, every key counts as revoked.
+    It reads both files again for each plan.
 3.  It reads the helper's fact `nonce` for each plan, which says whether the block is used.
     The answer to the `cancel` alone settles nothing.
 4.  It reads the helper's fact `pending`: the plan ids with a saved state or an armed timer on the target.
@@ -2214,7 +2217,9 @@ The steps for one target take at most 150 seconds.
 After that, its open plans stay `unknown` with the reason `recovery_timeout`, and the next target starts.
 The gateway answers on its socket only after the last target.
 
-The line has `inputs` `{"op":"recover"}`, because no caller asked for it, and `outputs` `{"plan_id":"<id>","recovered":true,"nonce":<value or null>,"cancel":<executor response or null>,"pending":[<ids>] or null,"reason":<reason or null>}`.
+The line has `inputs` `{"op":"recover"}`, because no caller asked for it, and `outputs` `{"plan_id":"<id>","recovered":true,"nonce":<value or null>,"cancel":<response or null>,"pending":[<ids>] or null,"reason":<reason or null>}`.
+`cancel` is the executor's response.
+When the gateway did not accept the signing key, it is `{"ok":false,"error":"<reason>","detail":<text or null>}`, with the reason `key_revoked`, `key_unknown`, `signature_invalid` or `approvers_file_invalid`.
 
 A plan that ends `unknown` goes back into the plan table in plan state `unknown`, so its target stays busy.
 When the target holds a saved state of the plan, an approver can reverse it with `fix_reverse`.
@@ -2229,11 +2234,15 @@ Tell the person what to do first, by the `reason` of the `outcome` line:
 
 | Reason | What to repair or wait for |
 | --- | --- |
-| `block_not_used` | `outputs.cancel` says why the block is not used. Start the executor, or repair the write access, the approvers file or the helper on the target. If that is not possible, wait until 5 minutes after the block's `not-after` time. |
+| `block_not_used` | `outputs.cancel` says why the block is not used. Start the executor, or repair the write access, the approvers file or the helper on the target. If that is not possible, wait until 5 minutes after the block's `not-after` time. With `key_revoked`, `key_unknown` or `signature_invalid` in `outputs.cancel.error`, the gateway sends no `cancel`, so wait until that time. With `approvers_file_invalid` there, repair the file that `outputs.cancel.detail` names. |
 | `write_lock_held` | A run of the helper works on the target. Wait until it ends. If it does not end, a person looks at that process on the target. |
 | `recovery_timeout` | The target or the executor answers too slowly. Repair the connection or the executor. |
 | `helper_too_old` | Install the current helper on the target. |
 | Any other reason | Do what "The scope_check operation" says for that reason. |
+
+When the key of an open plan is revoked, tell the person that the server stays busy until the plan expires.
+The gateway refuses every new fix for that server with `target_busy`.
+The `not-after` time is at most 7 days after the plan was made.
 
 Then the person restarts the gateway:
 

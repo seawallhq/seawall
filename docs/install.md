@@ -55,7 +55,7 @@ Install the two approvers files too. They hold no key yet: step 10 adds the keys
 sudo install -o root -g root -m 0644 packaging/approvers packaging/approvers-revoked /etc/seawall/
 ```
 
-The gateway reads both at each `fix_approve` and each `scope_check`. `/etc/seawall/approvers` holds one line `<key id> <user> <key type> <base64 public key>` for each approver key, at most 64. `/etc/seawall/approvers-revoked` holds one `SHA256:<base64>` fingerprint for each revoked key. Lines that start with `#` are comments, and no line is empty. A file that is missing or breaks a rule makes `fix_approve` refuse with `approvers_file_invalid`, and makes `seawall scope check` print `approver_keys_unread approvers_file_invalid` for each target that passes.
+The gateway reads both at each `fix_approve` and each `scope_check`, and at its start when a fix is unfinished. `/etc/seawall/approvers` holds one line `<key id> <user> <key type> <base64 public key>` for each approver key, at most 64. `/etc/seawall/approvers-revoked` holds one `SHA256:<base64>` fingerprint for each revoked key. Lines that start with `#` are comments, and no line is empty. A file that is missing or breaks a rule makes `fix_approve` refuse with `approvers_file_invalid`, and makes `seawall scope check` print `approver_keys_unread approvers_file_invalid` for each target that passes.
 
 ## 4. Create the installation and the keys
 
@@ -191,6 +191,8 @@ seawall key show | sed -n 's/^approver: //p' | awk '{ print $1, $4, $2, $3 }' | 
 Run the first command as the approver. The gateway accepts a signature only from a key of this file whose user is the caller. The same key goes on each target, in step 11.
 
 To revoke a key, add its fingerprint to `/etc/seawall/approvers-revoked`. `ssh-keygen -lf <key>.pub` prints it as the second field. The gateway refuses the key at the next `fix_approve` with `key_revoked`. Remove the key from each target too, as [helper/install.md](../helper/install.md) says. `seawall scope check` then prints `key_revoked` for each target that still holds the key.
+
+If the gateway restarts while a fix that this key signed is unfinished, it does not cancel that fix on the target. The target can then stay busy, and the gateway refuses new fixes for it with `target_busy`. In that case, wait until 5 minutes after the fix expires, then restart the gateway. [agents.md](agents.md), "Recovery at start", gives the rules.
 
 ## 11. Prepare each target
 

@@ -65,8 +65,8 @@ seawall-gatewayd --socket <path> --record <dir> --installation <id> --scope <fil
 | `--record` | Required | The record folder. The gateway locks `gateway.lock` in it. |
 | `--installation` | Required | The installation identifier that `seawall init` wrote |
 | `--scope` | Required | The scope file, read at each `scope_check`, `check`, `report`, `retest`, `fix_plan`, `fix_approve`, `fix_reverse`, `domain_add`, `domain_prove` and `domain_daily`, and at start when the record leaves plans open |
-| `--approvers` | Required | The approvers file of the tool's machine, `/etc/seawall/approvers` when packaged: one `<key id> <user> <key type> <base64 public key>` line for each approver key, at most 64, and `#` comments. It is read whole at each `fix_approve` and `scope_check`, at most 64 KiB, and not through a link. |
-| `--approvers-revoked` | Required | The revoked keys, `/etc/seawall/approvers-revoked` when packaged: one `SHA256:<base64>` fingerprint for each line, and `#` comments. It is read as the approvers file is, so a revocation takes effect at the next `fix_approve`. The next `scope_check` lists each target that still holds the revoked key. |
+| `--approvers` | Required | The approvers file of the tool's machine, `/etc/seawall/approvers` when packaged: one `<key id> <user> <key type> <base64 public key>` line for each approver key, at most 64, and `#` comments. It is read whole at each `fix_approve` and `scope_check`, and at start for each open plan that needs a `cancel`. It has at most 64 KiB and is not read through a link. |
+| `--approvers-revoked` | Required | The revoked keys, `/etc/seawall/approvers-revoked` when packaged: one `SHA256:<base64>` fingerprint for each line, and `#` comments. It is read as the approvers file is, so a revocation takes effect at the next `fix_approve` and the next start. The next `scope_check` lists each target that still holds the revoked key. |
 | `--read-key` | Required | The private key of `seawall-read`, read at each `scope_check`, `check`, `retest`, `fix_plan` and `fix_approve`, and at start when the record leaves plans open |
 | `--operators-group` | `seawall-operators` | The group of the operator role |
 | `--approvers-group` | `seawall-approvers` | The group of the approver role |
@@ -101,7 +101,7 @@ The gateway never waits for it.
     After a failed record write, it reads that state from the record again.
     It refuses a record that lacks the last line that the state knows.
 *   [src/runs.rs](src/runs.rs): `domain_daily`, with the running and the waiting place, the thread of a run, its stop, and its `intent` and `outcome` lines.
-*   [src/approvers.rs](src/approvers.rs): the two approvers files of the tool's machine, and the check of a signature for `fix_approve`.
+*   [src/approvers.rs](src/approvers.rs): the two approvers files of the tool's machine, and the check of a signature for `fix_approve` and for the recovery at start.
 *   [src/config.rs](src/config.rs): the configuration file: its size limit, its keys, their ranges and their defaults.
     The loader of the table `[advisories]` is in [crates/advisories](../advisories/README.md).
 *   [src/advisories.rs](src/advisories.rs): the import of the security data, the data in use, the gateway's own copy, and the answers to `advisories_import` and `advisories_status`.
@@ -120,6 +120,7 @@ The gateway never waits for it.
     It scans the record for the fix actions with no settled outcome and for the stop state.
     It also finds the runs of `domain_daily` with no outcome, and the domains that have their line of the run.
     For each target, it runs the gate and uses up the signed blocks of the open plans with the executor's `cancel`.
+    It sends no `cancel` for a block whose key the approvers files no longer accept, such as a revoked key.
     Then it reads the helper's facts `nonce` and `pending`.
     It settles a plan only when its block can never run again and `pending` does not list it.
     It gives the outcome lines, and the plans to keep in the plan table.

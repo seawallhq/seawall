@@ -595,8 +595,9 @@ Restart ==
 
 \* apply cancel through the executor: the helper claims the nonce and
 \* changes nothing else, with no lock. An executor that lies answers ok and
-\* sends nothing ("told" without a claim). A request that fails, or an
-\* executor that refuses, gives "asked". The block can be used or expired.
+\* sends nothing ("told" without a claim). A request that fails, an executor
+\* that refuses, or a block of a revoked key, for which nothing is sent, gives
+\* "asked". The block can be used or expired.
 RecCancel(p) ==
     /\ rec[p] = "cancel"
     /\ \/ /\ toolUp /\ ~nonce[p] /\ ~expired[p]
