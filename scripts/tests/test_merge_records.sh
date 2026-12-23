@@ -20,7 +20,7 @@ export RECORDS_LIB="$root/scripts/tests/lib/pr_records.sh" GH_RECORDS="$tmp/reco
 # shellcheck disable=SC1090,SC1091 # the stand-in records, read at run time
 . "$RECORDS_LIB"
 
-git init -q --bare -b main "$tmp/origin.git" || exit 1
+bare_origin "$tmp/origin.git" || exit 1
 work="$tmp/work"
 git init -q -b main "$work" || exit 1
 mkdir -p "$work/scripts"

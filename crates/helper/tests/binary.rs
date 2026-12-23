@@ -5,8 +5,8 @@
 //! code than 64.
 //!
 //! A case that the helper wrongly accepts runs a command and can change the machine, so the test
-//! refuses to run as root unless `SEAWALL_HELPER_TEST_AS_ROOT=1` is set, and then it skips the
-//! accepted write cases, as the shell test does with `--on-target`. As a normal user, an accepted
+//! refuses to run as root unless `SEAWALL_HELPER_TEST_AS_ROOT=1` is set, and then it says that
+//! it skips the accepted write cases, and fails when `CI` is set. As a normal user, an accepted
 //! `confirm` or `reverse` fails at the state folder (exit 1) and changes nothing.
 //!
 //! `apply` and `apply cancel` also read their standard input: empty input, a long input, a
@@ -20,6 +20,8 @@
 #![cfg(target_os = "linux")]
 
 mod common;
+#[path = "../../cli/tests/support/skip.rs"]
+mod skip;
 
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
@@ -74,7 +76,8 @@ fn the_binary_refuses_every_refused_case() {
 #[test]
 fn the_binary_accepts_every_accepted_case() {
     let mut calls = common::accepted_read_only();
-    if write_cases_run() {
+    let write = write_cases_run();
+    if write {
         calls.extend(common::accepted_write());
     }
     let mut failed = Vec::new();
@@ -98,6 +101,9 @@ fn the_binary_accepts_every_accepted_case() {
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");
+    if !write {
+        skip::skip("as root, the accepted write cases would change this machine");
+    }
 }
 
 /// Runs `apply` with these bytes on its standard input.
@@ -213,10 +219,12 @@ fn single(words: &[&str]) -> (EntryStatus, Vec<u8>) {
     (status, bytes)
 }
 
+/// The facts of this test change only when a person upgrades the system or edits the account of
+/// root, so two reads of them agree.
 #[test]
 fn a_batch_prints_each_fact_as_a_single_inspect_does() {
     write_cases_run();
-    let out = batch_with(b"os_release\naccount_state root\npending\n");
+    let out = batch_with(b"os_release\naccount_state root\nglob_meta bin_dirs\n");
     assert_eq!(out.status.code(), Some(0));
     assert!(out.stderr.is_empty());
     let got = entries(&out.stdout);
@@ -225,14 +233,14 @@ fn a_batch_prints_each_fact_as_a_single_inspect_does() {
         [
             single(&["os_release"]),
             single(&["account_state", "root"]),
-            single(&["pending"]),
+            single(&["glob_meta", "bin_dirs"]),
         ]
     );
     assert_eq!(got[0].0, EntryStatus::Ok);
 }
 
-/// Each fact on the packages, alone and in a batch, on the files of this machine. On a machine with
-/// dpkg the packages are those of `dpkg-query`.
+/// The form of each fact on the packages, on the files of this machine. The unit tests of
+/// `src/inspect/packages.rs` compare the packages with those of `dpkg-query`.
 #[test]
 fn the_package_facts_of_this_machine() {
     write_cases_run();
@@ -240,7 +248,9 @@ fn the_package_facts_of_this_machine() {
     assert_eq!(out.status.code(), Some(0));
     let facts = [Fact::PackageVersions, Fact::AptSources];
     let got = entries(&out.stdout);
-    assert_eq!(got, facts.map(|fact| single(&[fact.name()])));
+    assert_eq!(got.len(), facts.len());
+    // Only a person changes these files. A run of dpkg can change the packages between two reads.
+    assert_eq!(got[1], single(&[Fact::AptSources.name()]));
     for (fact, (status, bytes)) in facts.iter().zip(&got) {
         assert!(bytes.len() < fact.max_output(), "{fact:?}");
         assert_eq!(*status == EntryStatus::Ok, {
@@ -250,20 +260,6 @@ fn the_package_facts_of_this_machine() {
         let out = run(&["inspect", fact.name(), "extra"].map(str::to_string));
         assert_eq!(out.status.code(), Some(64), "{fact:?}");
     }
-    let format = "-f=${Package} ${Architecture} ${Version} ${source:Package} ${source:Version} \
-                  ${db:Status-Status}\n";
-    let Ok(out) = Command::new("dpkg-query").args(["-W", format]).output() else {
-        return;
-    };
-    assert!(out.status.success());
-    let mut want: Vec<&str> = std::str::from_utf8(&out.stdout)
-        .unwrap()
-        .lines()
-        .filter(|l| !l.ends_with(" not-installed") && !l.ends_with(" config-files"))
-        .collect();
-    want.sort_by_key(|line| line.split(' ').take(2).collect::<Vec<_>>());
-    let value = String::from_utf8(got[0].1.clone()).unwrap();
-    assert_eq!(value.lines().collect::<Vec<_>>(), want);
 }
 
 /// `/bin` is a link to `/usr/bin` on both distributions. The helper prints the link and not the

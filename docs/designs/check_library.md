@@ -1928,7 +1928,9 @@ It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root.
     The cases are in `crates/helper/tests/common/`, with one file for each fact or group of facts and the number of cases of each fact, so a fact with no cases fails.
     A declared fact has two cases, alone and with a word, each refused as an unknown fact.
     `crates/helper/tests/binary.rs`, Linux only: runs the built binary on each refused case and checks exit 64, no standard output and one stderr line, and on each accepted case, read-only or write, and checks that its exit is not 64.
-    As root, it fails unless `SEAWALL_HELPER_TEST_AS_ROOT=1` is set, and then it skips the accepted write cases.
+    As root, it fails unless `SEAWALL_HELPER_TEST_AS_ROOT=1` is set, and then it leaves out the accepted write cases, says so and fails when `CI` is set.
+    The unit tests of `crates/helper/src/inspect/packages.rs` compare the package list with that of `dpkg-query`, both on one copy of the status file.
+*   `crates/helper/tests/linux_only.rs`, on every system but Linux: says how many tests of the helper run on Linux only.
 *   `crates/helper/tests/dependencies.rs`: the direct dependencies.
 *   `cargo run --locked -p xtask -- helper-build`: the helper and its checksums.
     The job `helper-sums` of `ci.yml` checks that the build is reproducible, as "Why the bytes match on every host" of [crates/xtask/README.md](../../crates/xtask/README.md) explains.

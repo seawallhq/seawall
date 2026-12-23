@@ -19,6 +19,9 @@ use evidence::audit::{
 use evidence::{Event, Kind, State, Writer, ZERO_FINGERPRINT, fingerprint, read_all, verify_chain};
 use serde_json::{Value, json};
 
+#[path = "../../cli/tests/support/skip.rs"]
+mod skip;
+
 const INSTALLATION: &str = "inst-audit-sample";
 const RECORD_1: &str = "record/evidence-000001.jsonl";
 const RECORD_2: &str = "record/evidence-000002.jsonl";
@@ -472,6 +475,8 @@ fn an_anchor_beside_an_unsearchable_folder_fails() {
     if refused {
         let detail = failed(result, "manifest", "file_unreadable");
         assert!(detail.contains("content"), "{detail}");
+    } else {
+        skip::skip("root searches a folder of any mode");
     }
 }
 
@@ -1086,6 +1091,8 @@ fn an_unreadable_file_or_folder_fails() {
         if refused {
             let detail = failed(result, check, reason);
             assert!(check == "chain" || detail.contains(path), "{detail}");
+        } else {
+            skip::skip("root reads a file or folder of any mode");
         }
     }
 }

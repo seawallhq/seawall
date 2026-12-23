@@ -6,13 +6,14 @@
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use evidence::{Event, Kind, State, Writer, ZERO_FINGERPRINT};
 use protocol::plan_block::PlanBlock;
@@ -23,6 +24,8 @@ use ssh_key::{Algorithm, HashAlg, LineEnding, PrivateKey};
 
 #[path = "support/script.rs"]
 mod script;
+#[path = "support/skip.rs"]
+mod skip;
 
 const BIN: &str = env!("CARGO_BIN_EXE_seawall");
 
@@ -309,7 +312,7 @@ fn init_with_an_unknown_user_creates_nothing() {
 #[test]
 fn init_rolls_back_when_a_step_fails() {
     if id_of("-u") == "0" {
-        // Root writes into a read-only folder, so the failure cannot be made this way.
+        skip::skip("root writes into a read-only folder, so the failure cannot be made this way");
         return;
     }
     let t = Init::new();
@@ -336,7 +339,7 @@ fn init_rolls_back_when_a_step_fails() {
 #[test]
 fn init_rolls_back_a_key_folder_whose_owner_step_fails() {
     if id_of("-u") == "0" {
-        // Root can give a folder to any user, so the owner step cannot fail this way.
+        skip::skip("root can give a folder to any user, so the owner step cannot fail this way");
         return;
     }
     let t = Init::new();
@@ -383,11 +386,34 @@ fn init_with_a_broken_record_still_installs() {
 const FP: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 const FP2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 
+/// How long a fake gateway waits for the command. Without a limit, a command that sends nothing
+/// would hang the tests.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// The next connection, which must come within [`PATIENCE`], and so must each read of it.
+fn accept(listener: &UnixListener) -> UnixStream {
+    listener.set_nonblocking(true).unwrap();
+    let start = Instant::now();
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                // macOS gives the stream the mode of the listener.
+                stream.set_nonblocking(false).unwrap();
+                stream.set_read_timeout(Some(PATIENCE)).unwrap();
+                return stream;
+            }
+            Err(error) => assert_eq!(error.kind(), ErrorKind::WouldBlock, "{error}"),
+        }
+        assert!(start.elapsed() < PATIENCE, "the command did not connect");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// A fake gateway that takes one connection, saves the request line and answers `response`.
 fn fake_gateway(socket: &Path, response: String) -> JoinHandle<String> {
     let listener = UnixListener::bind(socket).unwrap();
     thread::spawn(move || {
-        let (stream, _) = listener.accept().unwrap();
+        let stream = accept(&listener);
         let mut reader = BufReader::new(&stream);
         let mut request = String::new();
         reader.read_line(&mut request).unwrap();
@@ -3270,11 +3296,12 @@ fn assert_nothing_sent(out: &Output, requests: &[Value], error: &str) {
 const SSH_KEYGEN: &str = "/usr/bin/ssh-keygen";
 
 /// The signers of `fix approve` that this machine has, as arguments.
+#[track_caller]
 fn signers() -> Vec<&'static [&'static str]> {
     if Path::new(SSH_KEYGEN).exists() {
         return vec![&[], &["--signer", "ssh-keygen"]];
     }
-    eprintln!("skipped: {SSH_KEYGEN} is not on this machine");
+    skip::skip(&format!("{SSH_KEYGEN} is not on this machine"));
     vec![&[]]
 }
 

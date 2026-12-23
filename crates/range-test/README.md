@@ -728,7 +728,8 @@ On Linux, one test writes and starts scripts in four threads at the same time.
 It fails when a script start gives "Text file busy".
 
 The unit tests of `src/connect.rs` use the test SSH server of the gateway, `crates/gateway/tests/support/ssh_server.rs`, also with `#[path]`.
-It holds no code of the gateway.
+They also use `clock.rs` from the same folder, which moves tokio's clock past a time limit.
+These two files hold no code of the gateway.
 
 The unit tests of every file run in `scripts/check.sh`.
 

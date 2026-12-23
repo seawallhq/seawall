@@ -80,6 +80,9 @@ mod no_role;
 mod recover;
 mod retest;
 mod runs;
+#[cfg(test)]
+#[path = "../../cli/tests/support/skip.rs"]
+mod skip;
 mod startup;
 mod unchanged;
 

@@ -808,6 +808,8 @@ mod tests {
         let text = host.cgroup(std::process::id()).unwrap();
         assert!(text.contains(":/"), "{text:?}");
         assert!(host.cgroup(u32::MAX).is_err());
+        // The write modes set this mask for the whole process, so every test has it.
+        crate::fsops::private_umask();
         let base = std::env::temp_dir().join(format!("seawall-tables-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("real")).unwrap();

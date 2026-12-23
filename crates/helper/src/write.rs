@@ -1923,6 +1923,7 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     use crate::signature::testing;
+    use crate::skip::skip;
 
     const P: &str = "p1";
     const SSH: &str = "ssh_disable_password_login";
@@ -1971,6 +1972,8 @@ mod tests {
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
+            // The write modes set this mask for the whole process, so every test has it.
+            fsops::private_umask();
             let _ = std::fs::remove_dir_all(&root);
             std::fs::create_dir_all(root.join("sshd_config.d")).unwrap();
             std::fs::create_dir_all(root.join("accounts")).unwrap();
@@ -4880,7 +4883,7 @@ mod tests {
     #[test]
     fn a_confirm_that_cannot_take_the_file_back_names_it() {
         if is_root() {
-            eprintln!("skipped: root writes to a folder with no write permission");
+            skip("root writes to a folder with no write permission");
             return;
         }
         let fake = guarded("stuck-file")
@@ -5006,7 +5009,7 @@ mod tests {
     #[test]
     fn a_reverse_that_cannot_remove_the_file_still_removes_the_table() {
         if is_root() {
-            eprintln!("skipped: root writes to a folder with no write permission");
+            skip("root writes to a folder with no write permission");
             return;
         }
         for (timer, marked) in [(false, false), (true, false), (false, true), (true, true)] {

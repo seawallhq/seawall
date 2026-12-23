@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
+use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -11,6 +12,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use data_tool::sources::{AZURE_PAGE, NAMED_ROOT, PROVIDERS, RDAP_IPV4, RDAP_IPV6};
 use data_tool::{Origin, Written, providers};
+
+#[path = "../../cli/tests/support/skip.rs"]
+mod skip;
 
 /// The day of the saved copies.
 const DAY: &str = "2026-12-23";
@@ -43,10 +47,17 @@ struct Temp(PathBuf);
 impl Temp {
     fn new() -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("seawall-data-{}-{n}", std::process::id()));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        loop {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let name = format!("seawall-data-{}-{n}", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            match fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                // A killed run left it, and this process got the id of that one.
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => panic!("{}: {error}", path.display()),
+            }
+        }
     }
 
     /// A folder with the hand-written suffixes and nothing else.
@@ -541,7 +552,8 @@ fn a_folder_that_cannot_be_written_keeps_the_old_list() {
     let mode = |mode| fs::set_permissions(&out.0, fs::Permissions::from_mode(mode)).unwrap();
     mode(0o500);
     if File::create(out.0.join("file")).is_ok() {
-        eprintln!("skipped: modes do not stop root");
+        mode(0o700);
+        skip::skip("modes do not stop root");
         return;
     }
     let before = files(&out.0);

@@ -1366,6 +1366,7 @@ fn bracket(p: &[u8]) -> Option<(Set, &[u8])> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::skip::skip;
     use std::os::unix::fs::symlink;
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -1384,6 +1385,8 @@ mod tests {
                 std::process::id(),
                 SCRATCH.fetch_add(1, Ordering::Relaxed)
             ));
+            // The write modes set this mask for the whole process, so every test has it.
+            private_umask();
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             Self(dir)
@@ -1560,8 +1563,8 @@ mod tests {
     /// A folder that cannot be read is an error, where `glob` finds no match.
     #[test]
     fn glob_existing_reports_what_it_cannot_read() {
-        // Root reads every folder.
         if rustix::process::getuid().is_root() {
+            skip("root reads every folder");
             return;
         }
         let s = Scratch::new("denied");
@@ -1937,7 +1940,7 @@ mod tests {
         remove_synced(&dir.join("b")).unwrap();
         assert!(file.exists() && !exists_or_link(&dir.join("b")));
         if rustix::process::getuid().is_root() {
-            eprintln!("skipped: root removes from a folder with no write permission");
+            skip("root removes from a folder with no write permission");
             return;
         }
         chmod(&dir, 0o555);
@@ -2028,11 +2031,12 @@ mod tests {
     }
 
     /// Whether the kernel of this test has no `openat2`, so that there is nothing to compare.
+    #[track_caller]
     fn no_openat2() -> bool {
         let result = rustix::fs::openat2(CWD, "/", read_flags(), Mode::empty(), NO_LINKS);
         let missing = matches!(result, Err(rustix::io::Errno::NOSYS));
         if missing {
-            eprintln!("skipped: this kernel has no openat2 to compare with");
+            skip("this kernel has no openat2 to compare with");
         }
         missing
     }

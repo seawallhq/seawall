@@ -363,19 +363,46 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
     use super::*;
+
+    /// A new empty folder of one test, removed at its end.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new() -> Self {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            loop {
+                let n = NEXT.fetch_add(1, Ordering::Relaxed);
+                let name = format!("seawall-fetch-names-{}-{n}", std::process::id());
+                let path = std::env::temp_dir().join(name);
+                match fs::create_dir(&path) {
+                    Ok(()) => return Self(path),
+                    // A killed run left it, and this process got the id of that one.
+                    Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                    Err(error) => panic!("{}: {error}", path.display()),
+                }
+            }
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn a_generation_is_named_by_its_time_or_the_next_free_second() {
-        let dir = std::env::temp_dir().join(format!("seawall-fetch-names-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
+        let folder = Folder::new();
+        let dir = &folder.0;
         // 2023-11-14T22:13:59Z
         let now = 1_700_000_039;
-        assert_eq!(free_name(&dir, now).unwrap(), "20231114T221359Z");
+        assert_eq!(free_name(dir, now).unwrap(), "20231114T221359Z");
         fs::create_dir(dir.join("20231114T221359Z")).unwrap();
         fs::write(dir.join("20231114T221400Z"), "").unwrap();
-        assert_eq!(free_name(&dir, now).unwrap(), "20231114T221401Z");
-        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(free_name(dir, now).unwrap(), "20231114T221401Z");
     }
 
     #[test]

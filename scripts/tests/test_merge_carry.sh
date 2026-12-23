@@ -211,7 +211,7 @@ new_fixture() {
   work="$dir/work"
   export GH_STATE="$dir/gh" GH_RECORDS="$dir/records"
   mkdir -p "$GH_STATE/runs"
-  git init -q --bare -b main "$origin"
+  bare_origin "$origin"
   git -C "$origin" config uploadpack.allowAnySHA1InWant true
   git init -q -b main "$work"
   seq 1 12 >"$work/a.txt"

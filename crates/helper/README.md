@@ -366,9 +366,11 @@ So `nft -f` on the file itself replaces the table in one transaction.
     It also holds the reasons of a signed plan to the refusal table of the design.
 *   [tests/binary.rs](tests/binary.rs): runs the built binary on every case, and on inputs of `apply` and `inspect batch`.
     An accepted `apply` comes with no input, so it must be refused with exactly `signature_missing`.
-    The test refuses to run as root unless `SEAWALL_HELPER_TEST_AS_ROOT=1` is set, and then it skips the accepted write cases.
+    The test refuses to run as root unless `SEAWALL_HELPER_TEST_AS_ROOT=1` is set.
+    With the variable, it leaves out the accepted write cases and says so, as "Test" explains.
 *   [tests/dependencies.rs](tests/dependencies.rs): fails when `helper` has a direct dependency other than `protocol`, `rustix`, `sha2` and `ed25519-dalek`, or names `ed25519-dalek` as anything but a dev-dependency.
     The helper's code reaches it through `protocol`.
+*   [tests/linux_only.rs](tests/linux_only.rs): on macOS, says how many tests of this crate run on Linux only.
 
 `inspect/`, `files.rs`, `write.rs`, `run.rs` and `fsops.rs` are Linux only (`#[cfg(target_os = "linux")]`), and so are their unit tests, `tests/binary.rs` and `tests/dependencies.rs`.
 `tests/refused_input.rs` and the tests of `lib.rs` and of the checks in `signature.rs` run on every host.
@@ -381,7 +383,11 @@ Run the tests of this crate from the repository root:
 cargo test -p helper --locked
 ```
 
-On macOS, this runs only the portable tests.
+On macOS, this runs only the portable tests, and `tests/linux_only.rs` prints how many tests run on Linux only.
+A test that cannot run on this machine prints a line that starts with `skipped:`, with its place and the reason.
+When `CI` is set, that test fails.
+A unit test of `src/inspect/packages.rs` compares the packages that the helper reads with those of `dpkg-query`.
+Both read one copy of `/var/lib/dpkg/status`, so an upgrade during the test does not change the result.
 The `ci` job runs the Linux-only tests on Linux.
 To check that the Linux code compiles on macOS, add the target with `rustup target add x86_64-unknown-linux-musl` and run:
 

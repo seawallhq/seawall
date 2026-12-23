@@ -198,6 +198,8 @@ fn silent() -> Handler {
 /// The servers of one test.
 struct World {
     config: ResolverConfig,
+    /// The sockets of the closed ports.
+    closed: Vec<UdpSocket>,
     log: Arc<Mutex<Vec<(String, Asked)>>>,
 }
 
@@ -208,6 +210,7 @@ impl World {
         let mut world = World {
             config: ResolverConfig::new([root], Policy::loopback_for_tests())
                 .with_times(Duration::from_secs(5), Duration::from_secs(40)),
+            closed: Vec::new(),
             log: Arc::default(),
         };
         world.server(ROOT, delegate(zones)).await;
@@ -249,8 +252,9 @@ impl World {
 
     /// An address with a closed port behind it.
     async fn closed(&mut self, address: &str) {
-        let (udp, _tcp) = bind_both(address).await;
-        self.map(address, udp.local_addr().expect("address"));
+        let sockets = closed_socket(host_of(address)).await;
+        self.map(address, sockets[0].local_addr().expect("address"));
+        self.closed.extend(sockets);
     }
 
     fn resolver(&self) -> Resolver {
@@ -297,12 +301,28 @@ async fn check(resolver: &Resolver, domain: &str) -> DnsProof {
     proof
 }
 
-async fn bind_both(address: &str) -> (UdpSocket, TcpListener) {
-    let host = if address.contains(':') {
+/// The local address for a server that stands for this one.
+fn host_of(address: &str) -> &'static str {
+    if address.contains(':') {
         "::1"
     } else {
         "127.0.0.1"
-    };
+    }
+}
+
+/// A UDP socket whose port refuses the datagrams of every other sender, and that no other socket can
+/// take. It is connected to a peer that sends nothing. A socket that is only closed leaves its port to
+/// other tests.
+async fn closed_socket(host: &str) -> [UdpSocket; 2] {
+    let closed = UdpSocket::bind((host, 0)).await.expect("bind");
+    let peer = UdpSocket::bind((host, 0)).await.expect("bind");
+    let address = peer.local_addr().expect("address");
+    closed.connect(address).await.expect("connect");
+    [closed, peer]
+}
+
+async fn bind_both(address: &str) -> (UdpSocket, TcpListener) {
+    let host = host_of(address);
     loop {
         let udp = UdpSocket::bind((host, 0)).await.expect("bind");
         let port = udp.local_addr().expect("address").port();

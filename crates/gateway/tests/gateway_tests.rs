@@ -6,6 +6,10 @@
 
 #[path = "support/backlog.rs"]
 mod backlog;
+#[path = "support/clock.rs"]
+mod clock;
+#[path = "support/closed_port.rs"]
+mod closed_port;
 #[path = "support/feed.rs"]
 mod feed;
 #[path = "support/full_pipe.rs"]
@@ -29,6 +33,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 // The accounts of `default-account-unlocked`, in read order: the helper's account list.
 use checks::ReadKey;
+use closed_port::ClosedPort;
 use gateway::read::{self, ReadError};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
@@ -164,8 +169,12 @@ impl Gateway {
         Gateway::start_in(prepare(scope, key), operators, approvers)
     }
 
-    /// Starts a gateway in a folder that `prepare` made, and waits until its socket answers.
+    /// Starts a gateway in a folder that `prepare` made, and waits until its socket answers. The
+    /// gateway and `release_state` use the real day, so a test does not start right before a day on
+    /// which the state of a release changes.
     fn start_in(dir: TempDir, operators: &str, approvers: &str) -> Gateway {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        thread::sleep(wait_for_release_day(now.as_secs()));
         let socket = dir.path("s.sock");
         let record = dir.path("record");
         let child = launch(&socket, &record, operators, approvers);
@@ -667,12 +676,6 @@ fn second_gateway_on_the_same_record_exits() {
 
 // --- scope_check -------------------------------------------------------------------------
 
-/// A port on `127.0.0.1` that nothing listens on.
-fn closed_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
-}
-
 /// An approver gateway with this scope file and read key.
 fn scope_gateway(scope: Option<&str>, key: Option<&PrivateKey>) -> Gateway {
     Gateway::start_with(NO_GROUP, &primary_group(), scope, key)
@@ -858,10 +861,11 @@ fn scope_check_accepts_the_aarch64_line() {
 fn scope_check_of_all_targets_runs_in_file_order() {
     let key = random_key();
     let server = SshServer::start(&key, Reply::checksum(&helper_checksum()));
+    let closed = ClosedPort::new();
     let scope = format!(
         "{}{}",
         server.target("web-1", &server.host_key),
-        target_table("db-1", closed_port(), &server.host_key)
+        target_table("db-1", closed.port(), &server.host_key)
     );
     let gw = scope_gateway(Some(&scope), Some(&key));
     let response = gw.connect().send(r#"{"op":"scope_check"}"#);
@@ -1163,6 +1167,31 @@ const CHECKS: [(&str, &str); 11] = [
 
 /// The check of the release of a target. It alone runs on every release of Debian and Ubuntu.
 const RELEASE_CHECK: &str = "boot-os-supported";
+
+/// The longest time that one test takes, in seconds.
+const TEST_TIME: u64 = 600;
+
+/// How long a test that starts at this time waits: until midnight UTC, when that comes within
+/// [`TEST_TIME`] and the free support of a release of the table ends on the new day.
+fn wait_for_release_day(now: u64) -> Duration {
+    let day = |seconds: u64| format_utc(seconds).unwrap()[..10].to_string();
+    let later = day(now + TEST_TIME);
+    let mut releases = checks::tables::SUPPORTED_RELEASES.iter();
+    if later != day(now) && releases.any(|r| later == *r.free_end) {
+        Duration::from_secs(86_400 - now % 86_400)
+    } else {
+        Duration::ZERO
+    }
+}
+
+#[test]
+fn a_start_waits_only_right_before_the_support_of_a_release_ends() {
+    // Midnight UTC of 2027-05-31, the `free_end` of Ubuntu 22.04.
+    let end: u64 = 1_811_721_600;
+    let wait = |now| wait_for_release_day(now).as_secs();
+    assert_eq!([601, 600, 1].map(|n| wait(end - n)), [0, 600, 1]);
+    assert_eq!([end, end + 86_400 - 1].map(wait), [0, 0]);
+}
 
 /// The state of [`RELEASE_CHECK`] today on a release of the table. The gateway of a test uses the
 /// real clock, so the test takes the state from the table and the day.
@@ -2107,7 +2136,8 @@ fn check_refuses_another_helper_checksum() {
 fn check_of_an_unreachable_target_fails_at_the_gate() {
     let key = random_key();
     let server = SshServer::start(&key, Reply::checksum(&helper_checksum()));
-    let scope = target_table("db-1", closed_port(), &server.host_key);
+    let closed = ClosedPort::new();
+    let scope = target_table("db-1", closed.port(), &server.host_key);
     let gw = scope_gateway(Some(&scope), Some(&key));
     let response = run_check(&mut gw.connect(), r#"{"op":"check"}"#);
     assert_eq!(response["ok"], true, "{response}");
@@ -4985,12 +5015,13 @@ fn an_unfinished_action_is_found_at_start() {
             "not-listening",
             "1.1.3-0+deb13u1",
         );
+        let closed = ClosedPort::new();
         let scope = match pending {
             Some(value) => {
                 server.set_reply("inspect pending", Reply::value(value));
                 server.target("web-1", &server.host_key)
             }
-            None => target_table("web-1", closed_port(), &server.host_key),
+            None => target_table("web-1", closed.port(), &server.host_key),
         };
         let dir = prepare(Some(&scope), Some(&key));
         interrupted_record(&dir, id);
@@ -6055,6 +6086,17 @@ fn an_interrupted_retest_shows_a_target_with_missing_lines_as_partial() {
     }
 }
 
+/// Asks until a refusal cannot be written to the record, for at most `PROGRESS_TIMEOUT`.
+fn wait_record_failed(client: &mut Client) {
+    let start = Instant::now();
+    while client.send(r#"{"op":"status"}"#)["error"] != "record_failed" {
+        assert!(
+            start.elapsed() < PROGRESS_TIMEOUT,
+            "the gateway still writes its record"
+        );
+    }
+}
+
 /// A record that cannot be written during a re-test ends the run with no end line.
 #[test]
 fn a_failed_record_write_ends_a_retest() {
@@ -6070,7 +6112,7 @@ fn a_failed_record_write_ends_a_retest() {
     let away = gw.dir.path("away");
     fs::rename(&gw.record, &away).unwrap();
     fs::write(&gw.record, b"not a folder").unwrap();
-    while client.send(r#"{"op":"status"}"#)["error"] != "record_failed" {}
+    wait_record_failed(&mut client);
     server.release_command("inspect batch");
     // The run leaves the table, so its status needs the record, which is not there.
     let start = Instant::now();
@@ -7365,7 +7407,7 @@ fn an_import_that_cannot_be_recorded_changes_no_data() {
     let away = gw.dir.path("away");
     fs::rename(&gw.record, &away).unwrap();
     fs::write(&gw.record, b"not a folder").unwrap();
-    while client.send(r#"{"op":"status"}"#)["error"] != "record_failed" {}
+    wait_record_failed(&mut client);
     assert_eq!(
         client.send(IMPORT),
         json!({ "ok": false, "error": "record_failed" })
@@ -7459,6 +7501,81 @@ fn batch(
         reads,
         deadline,
     ))
+}
+
+/// The limit that the tests below pass by moving the clock of tokio, once the test server has what
+/// must come before it. It is over the time that a connection may take, and under each other limit of
+/// a read.
+const PASSED: Duration = Duration::from_secs(20);
+
+/// Moves the clock to just after the deadline, before the time that a batch has to close its channel
+/// is over too.
+async fn pass_deadline(deadline: Instant) {
+    let after = tokio::time::Instant::from_std(deadline) + Duration::from_millis(100);
+    clock::pass(after - tokio::time::Instant::now()).await;
+}
+
+/// The batch of `batch_reads` with the deadline [`PASSED`], which passes once `done` holds. The
+/// batch must end soon after it.
+fn batch_past_its_deadline(
+    server: &SshServer,
+    key: &PrivateKey,
+    missing: &str,
+    done: impl Fn() -> bool,
+) -> BatchResults {
+    let target = batch_target(server, &server.host_key);
+    let deadline = Instant::now() + PASSED;
+    block_on(async {
+        let reads = batch_reads();
+        let call = read::inspect_batch(&target, Arc::new(key.clone()), &reads, deadline);
+        let steps = async {
+            clock::wait_until(missing, done).await;
+            pass_deadline(deadline).await;
+        };
+        let results = clock::beside(call, steps).await;
+        let ended = tokio::time::Instant::now().into_std();
+        assert!(
+            ended < deadline + Duration::from_secs(5),
+            "the batch ran past its deadline"
+        );
+        results
+    })
+}
+
+/// The batch of `batch_reads` with the channel timeout [`PASSED`], which passes once `done` holds.
+/// The batch must end soon after it. The deadline is far away.
+fn batch_past_its_channel_timeout(
+    server: &SshServer,
+    key: &PrivateKey,
+    missing: &str,
+    done: impl Fn() -> bool,
+) -> BatchResults {
+    let target = batch_target(server, &server.host_key);
+    block_on(async {
+        let reads = batch_reads();
+        let key = Arc::new(key.clone());
+        let call = read::inspect_batch_within(&target, key, &reads, later(60), PASSED);
+        let passed = std::cell::Cell::new(None);
+        let steps = async {
+            clock::wait_until(missing, done).await;
+            clock::pass(PASSED).await;
+            passed.set(Some(tokio::time::Instant::now()));
+        };
+        let results = clock::beside(call, steps).await;
+        let passed = passed
+            .get()
+            .expect("the batch ended before its channel timeout");
+        assert!(
+            passed.elapsed() < Duration::from_secs(8),
+            "the batch ran past the channel timeout"
+        );
+        results
+    })
+}
+
+/// Whether the server got the command.
+fn got(server: &SshServer, command: &str) -> bool {
+    server.commands().iter().any(|c| c == command)
 }
 
 fn later(seconds: u64) -> Instant {
@@ -7663,7 +7780,11 @@ fn a_helper_from_before_the_batch_gets_one_inspect_per_read() {
     let server = batch_server(&key);
     server.set_reply("inspect batch", unknown_fact());
     server.stall_command("inspect ssh_password_login");
-    let results = batch(&server, &key, &reads, later(2)).unwrap();
+    let results =
+        batch_past_its_deadline(&server, &key, "the read that stalls did not come", || {
+            got(&server, "inspect ssh_password_login")
+        })
+        .unwrap();
     assert_eq!(results[0], Ok(helper_checksum()));
     assert_eq!(
         reasons(&results),
@@ -7814,12 +7935,10 @@ fn a_batch_keeps_the_entries_that_arrived_before_the_deadline() {
     let key = random_key();
     let server = batch_server(&key);
     server.stall_batch_after(1);
-    let deadline = later(2);
-    let results = batch(&server, &key, &batch_reads(), deadline).unwrap();
-    assert!(
-        Instant::now() < deadline + Duration::from_secs(5),
-        "the batch ran past its deadline"
-    );
+    let results = batch_past_its_deadline(&server, &key, "the entry did not arrive", || {
+        server.batches_arrived() == 1
+    })
+    .unwrap();
     assert_eq!(results[0], Ok(helper_checksum()));
     assert_eq!(
         reasons(&results),
@@ -7836,12 +7955,10 @@ fn a_channel_that_never_opens_ends_at_the_deadline() {
     let key = random_key();
     let server = batch_server(&key);
     server.hold_channel_opens();
-    let deadline = later(2);
-    let results = batch(&server, &key, &batch_reads(), deadline).unwrap();
-    assert!(
-        Instant::now() < deadline + Duration::from_secs(5),
-        "the batch ran past its deadline"
-    );
+    let results = batch_past_its_deadline(&server, &key, "the channel open did not come", || {
+        server.opens_held() == 1
+    })
+    .unwrap();
     assert_eq!(
         reasons(&results),
         ["deadline", "deadline", "deadline", "deadline", "deadline"]
@@ -7854,14 +7971,9 @@ fn a_batch_keeps_the_entries_that_arrived_before_the_channel_timeout() {
     let key = random_key();
     let server = batch_server(&key);
     server.stall_batch_after(1);
-    let target = batch_target(&server, &server.host_key);
-    let results = block_on(read::inspect_batch_within(
-        &target,
-        Arc::new(key.clone()),
-        &batch_reads(),
-        later(30),
-        Duration::from_secs(1),
-    ))
+    let results = batch_past_its_channel_timeout(&server, &key, "the entry did not arrive", || {
+        server.batches_arrived() == 1
+    })
     .unwrap();
     assert_eq!(results[0], Ok(helper_checksum()));
     assert_eq!(
@@ -7876,7 +7988,7 @@ fn a_batch_keeps_the_entries_that_arrived_before_the_channel_timeout() {
     );
     assert_eq!(
         results[1].as_ref().unwrap_err().detail(),
-        "no result within 1 seconds"
+        "no result within 20 seconds"
     );
 }
 
@@ -7910,20 +8022,11 @@ fn the_fallback_for_a_helper_from_before_the_batch_ends_at_the_channel_timeout()
     let server = batch_server(&key);
     server.set_reply("inspect batch", unknown_fact());
     server.stall_command("inspect ssh_password_login");
-    let target = batch_target(&server, &server.host_key);
-    let start = Instant::now();
-    let results = block_on(read::inspect_batch_within(
-        &target,
-        Arc::new(key.clone()),
-        &batch_reads(),
-        later(30),
-        Duration::from_secs(2),
-    ))
+    let missing = "the read that stalls did not come";
+    let results = batch_past_its_channel_timeout(&server, &key, missing, || {
+        got(&server, "inspect ssh_password_login")
+    })
     .unwrap();
-    assert!(
-        start.elapsed() < Duration::from_secs(10),
-        "the fallback ran past the channel timeout"
-    );
     assert_eq!(results[0], Ok(helper_checksum()));
     assert_eq!(
         reasons(&results),
@@ -7938,7 +8041,7 @@ fn the_fallback_for_a_helper_from_before_the_batch_ends_at_the_channel_timeout()
     for result in &results[1..] {
         assert_eq!(
             result.as_ref().unwrap_err().detail(),
-            "no result within 2 seconds"
+            "no result within 20 seconds"
         );
     }
     assert_eq!(
@@ -7956,7 +8059,6 @@ fn a_channel_open_with_no_answer_did_not_start_the_command() {
     let key = random_key();
     let server = batch_server(&key);
     let target = batch_target(&server, &server.host_key);
-    let timeout = Duration::from_secs(1);
     block_on(async {
         // A command start with no answer can have started the command.
         server.stall_command("inspect pending");
@@ -7968,8 +8070,14 @@ fn a_channel_open_with_no_answer_did_not_start_the_command() {
         )
         .await
         .unwrap();
-        let ran = read::run_command(&mut connection, "inspect pending", None, timeout).await;
-        assert_eq!(ran, Err(read::RunError::TimedOut(timeout)));
+        let call = read::run_command(&mut connection, "inspect pending", None, PASSED);
+        let steps = async {
+            let done = || got(&server, "inspect pending");
+            clock::wait_until("the command did not come", done).await;
+            clock::pass(PASSED).await;
+        };
+        let ran = clock::beside(call, steps).await;
+        assert_eq!(ran, Err(read::RunError::TimedOut(PASSED)));
         connection.disconnect().await;
 
         // A channel open with no answer sent no command.
@@ -7982,11 +8090,16 @@ fn a_channel_open_with_no_answer_did_not_start_the_command() {
         )
         .await
         .unwrap();
-        let ran = read::run_command(&mut connection, "inspect pending", None, timeout).await;
+        let call = read::run_command(&mut connection, "inspect pending", None, PASSED);
+        let steps = async {
+            clock::wait_until("the channel open did not come", || server.opens_held() == 1).await;
+            clock::pass(PASSED).await;
+        };
+        let ran = clock::beside(call, steps).await;
         assert_eq!(
             ran,
             Err(read::RunError::NotStarted(
-                "no answer to the channel open within 1 seconds".into()
+                "no answer to the channel open within 20 seconds".into()
             ))
         );
         connection.disconnect().await;
@@ -8866,7 +8979,8 @@ fn a_restart_keeps_the_approved_files_and_the_taken_ids() {
 fn lines_of_check_files_do_not_change_the_recovery() {
     let id = "p00112233aabbccdd";
     let key = random_key();
-    let scope = target_table("web-1", closed_port(), key.public_key());
+    let closed = ClosedPort::new();
+    let scope = target_table("web-1", closed.port(), key.public_key());
     let recovered = |files: bool| {
         let dir = prepare(Some(&scope), Some(&key));
         let mut gw = Gateway::start_in(dir, NO_GROUP, &primary_group());

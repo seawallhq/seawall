@@ -1613,16 +1613,48 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_text_call_notes_when_its_first_line_came() {
-        // The zeros do not fit in the pipe, so the `sleep` starts after the read of the first line.
-        let text = sh("echo first; head -c 2000000 /dev/zero; sleep 1; echo last; exit 1");
+        /// The first line, then the rest. It notes when the rest is asked for.
+        struct Parts {
+            first: &'static [u8],
+            rest: &'static [u8],
+            asked: std::rc::Rc<std::cell::Cell<Option<Instant>>>,
+        }
+        impl Read for Parts {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                if !self.first.is_empty() {
+                    return self.first.read(buffer);
+                }
+                if self.asked.get().is_none() {
+                    let now = Instant::now();
+                    self.asked.set(Some(now));
+                    // Every time that is read after this one is later, not equal.
+                    while Instant::now() == now {}
+                }
+                self.rest.read(buffer)
+            }
+        }
+        let asked = std::rc::Rc::default();
+        let parts = Parts {
+            first: b"first\n",
+            rest: b"more\nlast\n",
+            asked: std::rc::Rc::clone(&asked),
+        };
+        let start = Instant::now();
+        let (bytes, first_line) = read_timed(parts, start).unwrap();
+        assert_eq!(bytes, b"first\nmore\nlast\n");
+        // A read that took the time only at its end would note it after the rest was asked for.
+        let asked = asked.get().expect("the rest was asked for");
+        assert!(start + first_line <= asked);
+
+        // The real call. The zeros do not fit in the pipe, so the last line comes after them.
+        let text = sh("echo first; head -c 2000000 /dev/zero; echo last; exit 1");
         assert!(text.out.stdout.starts_with(b"first\n"));
         assert!(text.out.stdout.ends_with(b"\0last\n"));
         assert_eq!(text.out.json, serde_json::Value::Null);
         assert!(text.out.expect_exit(&[1]).is_ok());
         assert!(text.out.expect_exit(&[0]).is_err());
-        // A call that read the output only at its end would give two equal times.
         assert!(
-            text.ended - text.first_line >= Duration::from_millis(500),
+            text.first_line <= text.ended,
             "{:?} {:?}",
             text.first_line,
             text.ended

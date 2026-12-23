@@ -539,6 +539,14 @@ fn quoted(values: &[String]) -> String {
 }
 
 #[cfg(test)]
+#[path = "../tests/support/clock.rs"]
+mod clock;
+
+#[cfg(test)]
+#[path = "../tests/support/closed_port.rs"]
+mod closed_port;
+
+#[cfg(test)]
 #[path = "../tests/support/ssh_server.rs"]
 mod ssh_server;
 
@@ -546,12 +554,12 @@ mod ssh_server;
 mod tests {
     use std::net::TcpListener;
     use std::thread;
-    use std::time::Instant;
 
     #[cfg(target_os = "linux")]
     use nix::sys::socket::{Backlog, listen};
     use russh::keys::PublicKey;
 
+    use super::closed_port::ClosedPort;
     use super::ssh_server::{Reply, SshServer, helper_checksum, helper_checksum_of, random_key};
     use super::*;
 
@@ -567,6 +575,14 @@ mod tests {
             .build()
             .unwrap()
             .block_on(future)
+    }
+
+    /// The call, which must end by its own limit. The outer limit is only for a call that does not.
+    /// A machine that is slow lets both limits pass, and then the result of the call counts.
+    async fn within_reason<F: std::future::Future>(call: F) -> F::Output {
+        tokio::time::timeout(Duration::from_secs(60), call)
+            .await
+            .expect("the call ran past its limit")
     }
 
     fn target(port: u16, pin: &PublicKey) -> Target {
@@ -725,20 +741,22 @@ mod tests {
         let server = SshServer::start(&key, Reply::checksum(&helper_checksum()));
         server.reset_always();
         let target = target(server.port, &server.host_key);
-        let limit = Duration::from_secs(1);
-        let start = Instant::now();
-        let outcome = block_on(ssh_reconnect(&target, Arc::new(key), limit));
-        let elapsed = start.elapsed();
+        // Longer than a step of the clock waits, so a client that stops trying fails the test there
+        // and does not reach this limit in real time.
+        let limit = Duration::from_secs(90);
+        let (outcome, elapsed) = block_on(async {
+            let start = tokio::time::Instant::now();
+            let call = ssh_reconnect(&target, Arc::new(key), limit);
+            let steps = clock::pass_with_attempts(limit, || server.connections());
+            (clock::beside(call, steps).await, start.elapsed())
+        });
         assert!(!outcome.passed);
         assert_eq!(outcome.reason, Some("timeout"), "{outcome:?}");
-        assert!(
-            elapsed >= limit && elapsed < Duration::from_secs(5),
-            "{elapsed:?}"
-        );
+        assert!(elapsed >= limit, "{elapsed:?}");
         assert!(
             outcome
                 .detail
-                .starts_with("no result within 1 seconds, last failure: connecting: "),
+                .starts_with("no result within 90 seconds, last failure: connecting: "),
             "{outcome:?}"
         );
         assert!(
@@ -781,15 +799,10 @@ mod tests {
 
     #[test]
     fn ssh_reconnect_times_out_on_a_closed_port() {
-        // The port of the client's own socket: nothing listens on it, and the open connection keeps
-        // it from the servers of the other tests.
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let port = client.local_addr().unwrap().port();
-        let target = target(port, random_key().public_key());
+        let closed = ClosedPort::new();
+        let target = target(closed.port(), random_key().public_key());
         let limit = Duration::from_secs(1);
         let outcome = block_on(ssh_reconnect(&target, Arc::new(random_key()), limit));
-        drop(client);
         assert_eq!(outcome.reason, Some("timeout"), "{outcome:?}");
         assert!(
             outcome.detail.ends_with(" attempts to connect"),
@@ -805,14 +818,15 @@ mod tests {
         // client an EOF and `unreachable`.
         let accepted = thread::spawn(move || listener.accept().unwrap().0);
         let target = target(port, random_key().public_key());
-        let start = Instant::now();
-        let outcome = block_on(ssh_reconnect(&target, Arc::new(random_key()), SHORT));
-        let elapsed = start.elapsed();
+        let outcome = block_on(within_reason(ssh_reconnect(
+            &target,
+            Arc::new(random_key()),
+            SHORT,
+        )));
         let stream = accepted.join().unwrap();
         drop(stream);
         assert_eq!(outcome.reason, Some("timeout"), "{outcome:?}");
         assert_eq!(outcome.detail, "no result within 300 milliseconds");
-        assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
     }
 
     #[test]
@@ -835,10 +849,8 @@ mod tests {
 
     #[test]
     fn tcp_connect_fails_on_a_closed_port() {
-        let port = {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            listener.local_addr().unwrap().port()
-        };
+        let closed = ClosedPort::new();
+        let port = closed.port();
         let target = target(1, random_key().public_key());
         let outcome = block_on(tcp_connect(&target, port, LONG));
         assert!(!outcome.passed);
@@ -879,22 +891,29 @@ mod tests {
             assert!(fillers.len() < 16, "the accept queue never filled");
         }
         let target = target(1, random_key().public_key());
-        let start = Instant::now();
-        let outcome = block_on(tcp_connect(&target, address.port(), SHORT));
+        let outcome = block_on(within_reason(tcp_connect(&target, address.port(), SHORT)));
         assert_eq!(outcome.reason, Some("timeout"), "{outcome:?}");
         assert_eq!(outcome.detail, "no result within 300 milliseconds");
-        assert!(start.elapsed() < Duration::from_secs(5));
     }
 
     /// A connect that never ends, on every platform: the limit gives `timeout`.
     #[test]
     fn tcp_connect_times_out_on_a_held_connect() {
-        let start = Instant::now();
-        let held = std::future::pending::<io::Result<TcpStream>>();
-        let outcome = block_on(connect_outcome("127.0.0.1", 22, held, SHORT));
+        // No socket is involved, so the paused clock of tokio jumps to the limit by itself.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        let (outcome, elapsed) = runtime.block_on(async {
+            let start = tokio::time::Instant::now();
+            let held = std::future::pending::<io::Result<TcpStream>>();
+            let outcome = within_reason(connect_outcome("127.0.0.1", 22, held, SHORT)).await;
+            (outcome, start.elapsed())
+        });
         assert_eq!(outcome.reason, Some("timeout"), "{outcome:?}");
         assert_eq!(outcome.detail, "no result within 300 milliseconds");
-        assert!(start.elapsed() < Duration::from_secs(5));
+        assert_eq!(elapsed, SHORT);
     }
 
     const PORTS_CHECK: HealthSpec = HealthSpec::PortsUnchanged {

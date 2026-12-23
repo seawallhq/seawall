@@ -25,10 +25,7 @@ export RECORDS_LIB="$root/scripts/tests/lib/pr_records.sh" GH_RECORDS="$tmp/reco
 # shellcheck disable=SC1090,SC1091 # the stand-in records, read at run time
 . "$RECORDS_LIB"
 
-git init -q --bare -b main "$tmp/origin.git" || exit 1
-# A push starts maintenance in the background of the repository that receives it. Its repack can remove an object
-# folder while the next push writes there, and git then refuses that push.
-git -C "$tmp/origin.git" config receive.autogc false || exit 1
+bare_origin "$tmp/origin.git" || exit 1
 work="$tmp/work"
 git init -q -b main "$work" || exit 1
 mkdir -p "$work/scripts/lib" "$work/.github/workflows"

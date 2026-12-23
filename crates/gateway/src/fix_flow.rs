@@ -3003,7 +3003,7 @@ mod tests {
     #[test]
     fn the_connect_waits_for_a_socket_that_opens_late() {
         if nix::unistd::geteuid().is_root() {
-            eprintln!("skipped: root connects to a socket of any mode");
+            crate::skip::skip("root connects to a socket of any mode");
             return;
         }
         let folder = peers::Folder::new("mode");
