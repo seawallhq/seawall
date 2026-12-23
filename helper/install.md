@@ -779,7 +779,7 @@ The unit works beside `ufw` and `firewalld`. A reload, a restart or a stop of ei
 | Start, restart or reload | Load from `/etc/nftables.conf` | Load again right after them |
 | Stop | Are gone | Load again right after the flush |
 
-A `flush ruleset` by hand, such as `nft -f /etc/nftables.conf`, removes the confirmed tables until the next load. Each action in the table, a restart of the unit and a reboot run a load. To open the port again, reverse the plan. A stop of `nftables.service` does not open it.
+A `flush ruleset` by hand, such as `nft -f /etc/nftables.conf`, removes the confirmed tables until the next load. Each action in the table, a restart of the unit and a reboot run a load. To remove a confirmed table for good, reverse its plan with `seawall fix reverse <plan id>`. A stop of `nftables.service` does not remove it.
 
 A server can have `firewalld.service` and `nftables.service` both enabled. On Debian 12, Ubuntu 22.04 and Ubuntu 24.04, `firewalld.service` conflicts with `nftables.service`. At boot, systemd then starts `firewalld.service` and not `nftables.service`, so the rules in `/etc/nftables.conf` do not load. Later, a start of one stops the other. The confirmed tables stay loaded in each case.
 
