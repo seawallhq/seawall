@@ -2900,6 +2900,195 @@ values = [
   { fact = "unit", argument = "logrotate.timer", planted_value = "disabled inactive", clean_value = "enabled active" },
 ]
 
+# The checks of cron and at. The Debian images have no cron: the planted machine installs it, and the
+# clean one stays without it. With its dependency cron-daemon-common, the package brings /etc/crontab,
+# /etc/cron.hourly and /etc/cron.monthly, so cron-active comes before the plants that change them. In
+# the same way, at comes before the plant that writes /etc/at.deny: dpkg asks a question about a
+# configuration file that is already there.
+
+[[plant]]
+check = "cron-active"
+distributions = ["debian 13"]
+planted = [
+  { action = "install_package", name = "cron", version = "3.0pl1-197" },
+  { action = "systemctl", verb = "disable-now", unit = "cron.service" },
+]
+values = [{ fact = "unit", argument = "cron.service", planted_value = "disabled inactive", clean_value = "not-found" }]
+
+[[plant]]
+check = "cron-active"
+distributions = ["debian 12"]
+planted = [
+  { action = "install_package", name = "cron", version = "3.0pl1-162" },
+  { action = "systemctl", verb = "disable-now", unit = "cron.service" },
+]
+values = [{ fact = "unit", argument = "cron.service", planted_value = "disabled inactive", clean_value = "not-found" }]
+
+[[plant]]
+check = "cron-active"
+distributions = ["ubuntu 24.04", "ubuntu 22.04"]
+planted = [{ action = "systemctl", verb = "disable-now", unit = "cron.service" }]
+values = [{ fact = "unit", argument = "cron.service", planted_value = "disabled inactive", clean_value = "enabled active" }]
+
+# The package brings /etc/at.deny, and the plant of at-files-perms below sets its mode. The Debian
+# machines have no at.allow, and the Ubuntu machines have one that at cannot read, because its group is
+# not daemon.
+[[plant]]
+check = "at-allow-exists"
+distributions = ["debian 13"]
+planted = [{ action = "install_package", name = "at", version = "3.2.5-2.2" }]
+clean = [
+  { action = "write_file", path = "/etc/at.allow", content = "root\n", mode = "0640", owner = "root", group = "daemon" },
+]
+values = [
+  { fact = "file_meta", argument = "at_allow", planted_value = "absent", clean_value = "file 0640 root daemon" },
+  { fact = "package_version", argument = "at", planted_value = "3.2.5-2.2", clean_value = "not-installed" },
+  { fact = "glob_meta", argument = "at_files", planted_value = "/etc/at.deny file 0666 root daemon", clean_value = "/etc/at.allow file 0640 root daemon\n/etc/at.deny file 0640 root daemon" },
+]
+
+[[plant]]
+check = "at-allow-exists"
+distributions = ["ubuntu 24.04"]
+planted = [
+  { action = "install_package", name = "at", version = "3.2.5-2.1ubuntu3" },
+  { action = "write_file", path = "/etc/at.allow", content = "root\n", mode = "0640", owner = "root", group = "root" },
+]
+clean = [
+  { action = "write_file", path = "/etc/at.allow", content = "root\n", mode = "0640", owner = "root", group = "daemon" },
+]
+values = [
+  { fact = "file_meta", argument = "at_allow", planted_value = "file 0640 root root", clean_value = "file 0640 root daemon" },
+  { fact = "package_version", argument = "at", planted_value = "3.2.5-2.1ubuntu3", clean_value = "not-installed" },
+  { fact = "glob_meta", argument = "at_files", planted_value = "/etc/at.allow file 0640 root root\n/etc/at.deny file 0666 root daemon", clean_value = "/etc/at.allow file 0640 root daemon\n/etc/at.deny file 0640 root daemon" },
+]
+
+[[plant]]
+check = "at-allow-exists"
+distributions = ["debian 12"]
+planted = [{ action = "install_package", name = "at", version = "3.2.5-1+b1" }]
+clean = [
+  { action = "write_file", path = "/etc/at.allow", content = "root\n", mode = "0640", owner = "root", group = "daemon" },
+]
+values = [
+  { fact = "file_meta", argument = "at_allow", planted_value = "absent", clean_value = "file 0640 root daemon" },
+  { fact = "package_version", argument = "at", planted_value = "3.2.5-1+b1", clean_value = "not-installed" },
+  { fact = "glob_meta", argument = "at_files", planted_value = "/etc/at.deny file 0666 root daemon", clean_value = "/etc/at.allow file 0640 root daemon\n/etc/at.deny file 0640 root daemon" },
+]
+
+[[plant]]
+check = "at-allow-exists"
+distributions = ["ubuntu 22.04"]
+planted = [
+  { action = "install_package", name = "at", version = "3.2.5-1ubuntu1" },
+  { action = "write_file", path = "/etc/at.allow", content = "root\n", mode = "0640", owner = "root", group = "root" },
+]
+clean = [
+  { action = "write_file", path = "/etc/at.allow", content = "root\n", mode = "0640", owner = "root", group = "daemon" },
+]
+values = [
+  { fact = "file_meta", argument = "at_allow", planted_value = "file 0640 root root", clean_value = "file 0640 root daemon" },
+  { fact = "package_version", argument = "at", planted_value = "3.2.5-1ubuntu1", clean_value = "not-installed" },
+  { fact = "glob_meta", argument = "at_files", planted_value = "/etc/at.allow file 0640 root root\n/etc/at.deny file 0666 root daemon", clean_value = "/etc/at.allow file 0640 root daemon\n/etc/at.deny file 0640 root daemon" },
+]
+
+[[plant]]
+check = "at-files-perms"
+distributions = ["debian 13", "debian 12"]
+# The clean value has the at.allow of the clean plant above too.
+planted = [
+  { action = "write_file", path = "/etc/at.deny", content = "nobody\n", mode = "0666", owner = "root", group = "daemon" },
+]
+clean = [
+  { action = "write_file", path = "/etc/at.deny", content = "nobody\n", mode = "0640", owner = "root", group = "daemon" },
+]
+values = [{ fact = "glob_meta", argument = "at_files", planted_value = "/etc/at.deny file 0666 root daemon", clean_value = "/etc/at.allow file 0640 root daemon\n/etc/at.deny file 0640 root daemon" }]
+
+[[plant]]
+check = "at-files-perms"
+distributions = ["ubuntu 24.04", "ubuntu 22.04"]
+# Both values have the at.allow of the plant above too.
+planted = [
+  { action = "write_file", path = "/etc/at.deny", content = "nobody\n", mode = "0666", owner = "root", group = "daemon" },
+]
+clean = [
+  { action = "write_file", path = "/etc/at.deny", content = "nobody\n", mode = "0640", owner = "root", group = "daemon" },
+]
+values = [{ fact = "glob_meta", argument = "at_files", planted_value = "/etc/at.allow file 0640 root root\n/etc/at.deny file 0666 root daemon", clean_value = "/etc/at.allow file 0640 root daemon\n/etc/at.deny file 0640 root daemon" }]
+
+[[plant]]
+check = "cron-allow-exists"
+not_on_range = "The plant of cron-allow-perms needs the file on the same machine. The variant no-cron-allow plants it."
+values = [{ fact = "file_meta", argument = "cron_allow", planted_value = "absent", clean_value = "file 0640 root root" }]
+
+[[plant]]
+check = "cron-allow-perms"
+# The group is root: a clean Debian machine has no group crontab, and no account of the range uses
+# crontab.
+planted = [
+  { action = "write_file", path = "/etc/cron.allow", content = "root\n", mode = "0666", owner = "root", group = "root" },
+]
+clean = [
+  { action = "write_file", path = "/etc/cron.allow", content = "root\n", mode = "0640", owner = "root", group = "root" },
+]
+values = [{ fact = "file_meta", argument = "cron_allow", planted_value = "file 0666 root root", clean_value = "file 0640 root root" }]
+
+[[plant]]
+check = "cron-crontab-perms"
+distributions = ["debian 13", "debian 12"]
+planted = [{ action = "chmod", path = "/etc/crontab", mode = "0644" }]
+values = [{ fact = "file_meta", argument = "crontab", planted_value = "file 0644 root root", clean_value = "absent" }]
+
+[[plant]]
+check = "cron-crontab-perms"
+distributions = ["ubuntu 24.04", "ubuntu 22.04"]
+planted = [{ action = "chmod", path = "/etc/crontab", mode = "0644" }]
+clean = [{ action = "chmod", path = "/etc/crontab", mode = "0600" }]
+values = [{ fact = "file_meta", argument = "crontab", planted_value = "file 0644 root root", clean_value = "file 0600 root root" }]
+
+[[plant]]
+check = "cron-d-perms"
+planted = [{ action = "chmod", path = "/etc/cron.d", mode = "0755" }]
+clean = [{ action = "chmod", path = "/etc/cron.d", mode = "0700" }]
+values = [{ fact = "file_meta", argument = "cron_d", planted_value = "directory 0755 root root", clean_value = "directory 0700 root root" }]
+
+[[plant]]
+check = "cron-daily-perms"
+planted = [{ action = "chmod", path = "/etc/cron.daily", mode = "0755" }]
+clean = [{ action = "chmod", path = "/etc/cron.daily", mode = "0700" }]
+values = [{ fact = "file_meta", argument = "cron_daily", planted_value = "directory 0755 root root", clean_value = "directory 0700 root root" }]
+
+[[plant]]
+check = "cron-hourly-perms"
+distributions = ["debian 13", "debian 12"]
+planted = [{ action = "chmod", path = "/etc/cron.hourly", mode = "0755" }]
+values = [{ fact = "file_meta", argument = "cron_hourly", planted_value = "directory 0755 root root", clean_value = "absent" }]
+
+[[plant]]
+check = "cron-hourly-perms"
+distributions = ["ubuntu 24.04", "ubuntu 22.04"]
+planted = [{ action = "chmod", path = "/etc/cron.hourly", mode = "0755" }]
+clean = [{ action = "chmod", path = "/etc/cron.hourly", mode = "0700" }]
+values = [{ fact = "file_meta", argument = "cron_hourly", planted_value = "directory 0755 root root", clean_value = "directory 0700 root root" }]
+
+[[plant]]
+check = "cron-monthly-perms"
+distributions = ["debian 13", "debian 12"]
+planted = [{ action = "chmod", path = "/etc/cron.monthly", mode = "0755" }]
+values = [{ fact = "file_meta", argument = "cron_monthly", planted_value = "directory 0755 root root", clean_value = "absent" }]
+
+[[plant]]
+check = "cron-monthly-perms"
+distributions = ["ubuntu 24.04", "ubuntu 22.04"]
+planted = [{ action = "chmod", path = "/etc/cron.monthly", mode = "0755" }]
+clean = [{ action = "chmod", path = "/etc/cron.monthly", mode = "0700" }]
+values = [{ fact = "file_meta", argument = "cron_monthly", planted_value = "directory 0755 root root", clean_value = "directory 0700 root root" }]
+
+[[plant]]
+check = "cron-weekly-perms"
+planted = [{ action = "chmod", path = "/etc/cron.weekly", mode = "0755" }]
+clean = [{ action = "chmod", path = "/etc/cron.weekly", mode = "0700" }]
+values = [{ fact = "file_meta", argument = "cron_weekly", planted_value = "directory 0755 root root", clean_value = "directory 0700 root root" }]
+
 # The checks of the accounts. They come after every base plant that installs a package or starts a
 # service, because an odd entry of /etc/passwd can stop the scripts of a package. guest and guest2
 # have an empty password. No password opens any other planted account: a password field holds
@@ -3307,7 +3496,8 @@ values = [{ fact = "file_meta", argument = "shells", planted_value = "file 0646 
 
 # The variant dpkg-unreadable: a line without a colon at the end of the dpkg status file is not
 # a dpkg field, so dpkg-query exits 2, the helper's read fails and the check is check_failed
-# with the reason read_failed. The read has no planted value: it fails.
+# with the reason read_failed. The read has no planted value: it fails. The read of the package at
+# fails too, so at-allow-exists is check_failed there as well.
 [[plant]]
 check = "package-below-fixed"
 variant = "dpkg-unreadable"
@@ -3347,6 +3537,14 @@ planted = [
   { action = "append_line", path = "/var/lib/dpkg/status", line = "seawall-range not a dpkg field" },
 ]
 values = [{ fact = "package_version", argument = "libde265-0" }]
+
+# The variant no-cron-allow removes the file that the plant of cron-allow-perms writes, so
+# cron-allow-perms is clean there.
+[[plant]]
+check = "cron-allow-exists"
+variant = "no-cron-allow"
+planted = [{ action = "remove", path = "/etc/cron.allow" }]
+values = [{ fact = "file_meta", argument = "cron_allow", planted_value = "absent" }]
 
 # The variant ufw-allow-ssh: ufw is on, denies incoming traffic by default and allows port 22 with
 # no limit. The rules files are those that `ufw allow 22/tcp` writes. The Ubuntu images have ufw.

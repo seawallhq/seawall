@@ -690,7 +690,7 @@ fn parse_fix(
         _ => {}
     }
     check_setting(at, step, raw.setting.as_deref(), &arguments)?;
-    check_unit(at, step, raw.unit.as_deref())?;
+    check_unit(at, step, raw.unit.as_deref(), &arguments)?;
     check_path_and_glob(at, step, &raw, &arguments)?;
     for key in arguments {
         let argument = key.words.join(" ");
@@ -765,10 +765,16 @@ fn check_setting(
     Ok(())
 }
 
-/// Checks `fix.unit`: `service_disable` and `service_enable` need it, and no other step type takes it.
-/// It is an entry of the step's table, `units_disable` or `units_enable`, which names a service and not
-/// a unit, so nothing here ties it to the units that the check reads.
-fn check_unit(at: &At<'_>, step: StepType, unit: Option<&str>) -> Result<(), FormatError> {
+/// Checks `fix.unit`: `service_disable` and `service_enable` need it, and no other step type takes
+/// it. It is an entry of the step's table, `units_disable` or `units_enable`. An entry of
+/// `units_disable` names a service and not a unit, so nothing here ties it to the units that the
+/// check reads. An entry of `units_enable` stands for one unit, and one of the `reads` must read it.
+fn check_unit(
+    at: &At<'_>,
+    step: StepType,
+    unit: Option<&str>,
+    reads: &[&ReadKey],
+) -> Result<(), FormatError> {
     let refused = |detail: String| Err(FormatError::BadParameter(at.key("fix.unit", detail)));
     let (table, unit) = match (step, unit) {
         (StepType::ServiceDisable, Some(unit)) => ("units_disable", unit),
@@ -781,6 +787,14 @@ fn check_unit(at: &At<'_>, step: StepType, unit: Option<&str>) -> Result<(), For
     };
     if step.check_words(&[unit]).is_err() {
         return refused(format!("{unit:?} is not an entry of {table}"));
+    }
+    let stands_for = match unit {
+        "aide-timer" => "dailyaidecheck.timer".to_string(),
+        "logrotate-timer" => "logrotate.timer".to_string(),
+        _ => format!("{unit}.service"),
+    };
+    if step == StepType::ServiceEnable && !reads.iter().any(|k| k.words == [stands_for.as_str()]) {
+        return refused(format!("the check does not read the unit of {unit:?}"));
     }
     Ok(())
 }

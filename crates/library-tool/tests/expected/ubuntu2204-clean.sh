@@ -492,6 +492,42 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/rsyslog.d/zz-seawall-range
 printf '%s' 'action(type="omfwd" target="192.0.2.10" port="514" protocol="tcp")
 ' >'/etc/rsyslog.d/zz-seawall-range-omfwd.conf'
 
+# at-allow-exists
+mkdir -p '/etc'
+install -o 'root' -g 'daemon' -m '0640' /dev/null '/etc/at.allow'
+printf '%s' 'root
+' >'/etc/at.allow'
+
+# at-files-perms
+mkdir -p '/etc'
+install -o 'root' -g 'daemon' -m '0640' /dev/null '/etc/at.deny'
+printf '%s' 'nobody
+' >'/etc/at.deny'
+
+# cron-allow-perms
+mkdir -p '/etc'
+install -o 'root' -g 'root' -m '0640' /dev/null '/etc/cron.allow'
+printf '%s' 'root
+' >'/etc/cron.allow'
+
+# cron-crontab-perms
+chmod '0600' '/etc/crontab'
+
+# cron-d-perms
+chmod '0700' '/etc/cron.d'
+
+# cron-daily-perms
+chmod '0700' '/etc/cron.daily'
+
+# cron-hourly-perms
+chmod '0700' '/etc/cron.hourly'
+
+# cron-monthly-perms
+chmod '0700' '/etc/cron.monthly'
+
+# cron-weekly-perms
+chmod '0700' '/etc/cron.weekly'
+
 # accounts-inactive
 if [ -s '/etc/default/useradd' ] && [ -n "$(tail -c 1 '/etc/default/useradd')" ]; then printf '\n' >>'/etc/default/useradd'; fi
 printf '%s\n' 'INACTIVE=45' >>'/etc/default/useradd'

@@ -1338,35 +1338,6 @@ fn area_fix_with_a_unit() {
     assert!(matches!(error, FormatError::BadParameter(_)));
 }
 
-/// `service_enable` takes an entry of its own table.
-#[test]
-fn area_fix_service_enable() {
-    let area = |unit: &str| {
-        with(
-            SERVICE_DISABLE_AREA,
-            "step = \"service_disable\", unit = \"avahi\"",
-            &format!("step = \"service_enable\"{unit}"),
-        )
-    };
-    let library = Library::parse_area("services", &area(", unit = \"rsyslog\"")).unwrap();
-    let check = library.check("service-avahi-off").unwrap();
-    assert_eq!(check.unit(), Some("rsyslog"));
-    assert!(!check.step_is_performed());
-    for (keys, key) in [
-        ("", "fix.unit"),
-        // An entry of the table of service_disable, and a unit name.
-        (", unit = \"avahi\"", "fix.unit"),
-        (", unit = \"rsyslog.service\"", "fix.unit"),
-        (
-            ", unit = \"rsyslog\", allowed = \"10.0.0.0/8\"",
-            "fix.allowed",
-        ),
-    ] {
-        let error = area_refused("services", &area(keys), &["service-avahi-off", key]);
-        assert!(matches!(error, FormatError::BadParameter(_)), "{keys}");
-    }
-}
-
 /// An area file of accounts with one reversible check, whose fix the helper does not perform yet.
 fn account_step_area(read: &str, fix: &str) -> String {
     format!(
@@ -1660,6 +1631,98 @@ fn area_fix_sudo_default_set() {
         &["c", "fix.step", "sudo_defaults"],
     );
     assert!(matches!(error, FormatError::StepMismatch(_)));
+}
+
+/// `service_enable` names an entry of `units_enable` whose unit the check reads. The helper does not
+/// perform it yet.
+#[test]
+fn area_fix_service_enable() {
+    let area = |unit: &str, fix: &str| {
+        format!(
+            "[[check]]\nid = \"c\"\narea = \"cron\"\ntitle = \"A check\"\nclass = \"reversible\"\n\
+             exposure = \"hardening\"\ndistributions = [\"debian 13\"]\nprofiles = [\"strict\"]\n\
+             advice = \"Some advice.\"\nread = [{{ fact = \"unit\", argument = \"{unit}\", \
+             finding_when = {{ not_equals = \"enabled active\" }}, unset_is = \"clean\" }}]\n\
+             fix = {{ step = \"service_enable\"{fix} }}\n"
+        )
+    };
+    let (service, timer) = ("cron.service", "dailyaidecheck.timer");
+    for (unit, entry) in [
+        (service, "cron"),
+        ("rsyslog.service", "rsyslog"),
+        (timer, "aide-timer"),
+        ("logrotate.timer", "logrotate-timer"),
+    ] {
+        let text = area(unit, &format!(", unit = \"{entry}\""));
+        let library = Library::parse_area("cron", &text).unwrap();
+        let check = library.check("c").unwrap();
+        assert_eq!(check.unit(), Some(entry));
+        assert!(!check.step_is_performed(), "{entry}");
+    }
+    for (unit, fix, key, message) in [
+        (service, "", "fix.unit", "service_enable needs a unit entry"),
+        // Not in the table: a unit name, and an entry of units_disable.
+        (
+            service,
+            ", unit = \"cron.service\"",
+            "fix.unit",
+            "is not an entry of units_enable",
+        ),
+        (
+            service,
+            ", unit = \"avahi\"",
+            "fix.unit",
+            "is not an entry of units_enable",
+        ),
+        // An entry whose unit the check does not read.
+        (
+            service,
+            ", unit = \"auditd\"",
+            "fix.unit",
+            "does not read the unit of",
+        ),
+        (
+            service,
+            ", unit = \"aide-timer\"",
+            "fix.unit",
+            "does not read the unit of",
+        ),
+        (
+            timer,
+            ", unit = \"cron\"",
+            "fix.unit",
+            "does not read the unit of",
+        ),
+        // A timer that another entry stands for.
+        (
+            "logrotate.timer",
+            ", unit = \"aide-timer\"",
+            "fix.unit",
+            "does not read the unit of",
+        ),
+        // The key of another step.
+        (
+            service,
+            ", unit = \"cron\", path = \"cron_d\"",
+            "fix.path",
+            "takes no path",
+        ),
+        (
+            service,
+            ", unit = \"cron\", setting = \"maxsessions-10\"",
+            "fix.setting",
+            "",
+        ),
+        (
+            service,
+            ", unit = \"cron\", allowed = \"10.0.0.0/8\"",
+            "fix.allowed",
+            "",
+        ),
+    ] {
+        let error = area_refused("cron", &area(unit, fix), &["cron", "c", key, message]);
+        assert!(matches!(error, FormatError::BadParameter(_)), "{unit}{fix}");
+    }
 }
 
 #[test]

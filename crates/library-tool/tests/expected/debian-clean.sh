@@ -485,6 +485,33 @@ DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lo
 systemctl daemon-reload
 systemctl enable --now -- 'logrotate.timer'
 
+# at-allow-exists
+mkdir -p '/etc'
+install -o 'root' -g 'daemon' -m '0640' /dev/null '/etc/at.allow'
+printf '%s' 'root
+' >'/etc/at.allow'
+
+# at-files-perms
+mkdir -p '/etc'
+install -o 'root' -g 'daemon' -m '0640' /dev/null '/etc/at.deny'
+printf '%s' 'nobody
+' >'/etc/at.deny'
+
+# cron-allow-perms
+mkdir -p '/etc'
+install -o 'root' -g 'root' -m '0640' /dev/null '/etc/cron.allow'
+printf '%s' 'root
+' >'/etc/cron.allow'
+
+# cron-d-perms
+chmod '0700' '/etc/cron.d'
+
+# cron-daily-perms
+chmod '0700' '/etc/cron.daily'
+
+# cron-weekly-perms
+chmod '0700' '/etc/cron.weekly'
+
 # accounts-inactive
 if [ -s '/etc/default/useradd' ] && [ -n "$(tail -c 1 '/etc/default/useradd')" ]; then printf '\n' >>'/etc/default/useradd'; fi
 printf '%s\n' 'INACTIVE=45' >>'/etc/default/useradd'

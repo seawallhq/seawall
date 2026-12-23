@@ -240,6 +240,7 @@ fn commands(action: &Action, role: Role) -> String {
             )
         }
         Action::Groupadd { name } => format!("groupadd -- {}\n", q(name)),
+        Action::Remove { path } => format!("rm -f -- {}\n", q(path)),
         Action::Systemctl { verb, unit } => {
             let command = match verb {
                 Verb::EnableNow => "enable --now",
@@ -435,6 +436,18 @@ mod tests {
         for _ in 0..2 {
             run(&action);
             assert_eq!(mode(&path), 0o777);
+        }
+    }
+
+    #[test]
+    fn remove_takes_a_file_away_once_or_twice() {
+        let dir = Temp::new("remove");
+        let path = dir.path("it's a file");
+        std::fs::write(&path, "a\n").unwrap();
+        let action = Action::Remove { path: path.clone() };
+        for _ in 0..2 {
+            run(&action);
+            assert!(!Path::new(&path).exists());
         }
     }
 

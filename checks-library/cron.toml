@@ -1,0 +1,145 @@
+# The cron area. The format is in "Check format" of docs/designs/check_library.md. file_meta prints
+# <type> <mode> <owner> <group>, and glob_meta the path before them. One table of any_line joins its
+# fields by "and", so each check of a mode, an owner and a group has one read for each: the read is
+# made once, and any of them is a finding. A link has the mode 0777, and what is behind it is not read,
+# so a link is a finding. A file or folder that is absent is clean, except for the two lists of users.
+#
+# The helper does not perform the steps of this area yet, so the advice names the commands. For a
+# folder, chmod gets a mode of five digits, because with four digits it keeps the setgid bit of a folder.
+
+[defaults]
+area = "cron"
+distributions = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"]
+profiles = ["baseline", "strict"]
+exposure = "privilege-escalation"
+
+# at reads its two lists with the group daemon. When it cannot read /etc/at.allow, it follows
+# /etc/at.deny, and when it cannot read that file either, only root can schedule a job. So a server with
+# neither file is clean. The first read is a finding when at.allow is absent, or when it is not a file
+# that the group daemon can read. Its modes are those that give the group a read bit within 0640, the
+# limit of at-files-perms.
+[[check]]
+id = "at-allow-exists"
+title = "Only listed users can schedule at jobs"
+class = "human-only"
+profiles = ["strict"]
+combine = "all"
+read = [
+  { fact = "file_meta", argument = "at_allow", finding_when = { no_line = { 1 = { equals = "file" }, 2 = { in = ["0640", "0440", "0240", "0040"] }, 4 = { equals = "daemon" } } }, unset_is = "finding" },
+  { fact = "package_version", argument = "at", finding_when = { not_equals = "not-installed" } },
+  { fact = "glob_meta", argument = "at_files", finding_when = { not_equals = "absent" }, unset_is = "clean" },
+]
+advice = "The package at is installed, but /etc/at.allow does not exist, or Seawall does not accept it. The list must be a real file, not a link, with the group daemon and a mode such as 0640. When at cannot read the list, it follows /etc/at.deny: every user that this file does not name can schedule a job. Remove the package when nobody needs it. Otherwise write /etc/at.allow with one user name per line. Then run chown root:daemon /etc/at.allow and chmod 0640 /etc/at.allow. Users who are not listed can no longer schedule a job, so list each account whose jobs you want to keep."
+
+[[check]]
+id = "at-files-perms"
+title = "at.allow and at.deny, when present, are closed to others"
+class = "reversible"
+read = [
+  { fact = "glob_meta", argument = "at_files", finding_when = { any_line = { 3 = { mode_exceeds = "0640" } } }, unset_is = "clean" },
+  { fact = "glob_meta", argument = "at_files", finding_when = { any_line = { 4 = { owner_not = "root" } } }, unset_is = "clean" },
+]
+fix = { step = "glob_restrict", glob = "at_files" }
+advice = "A list of the users who can schedule at jobs is open to more than root and its group, or root does not own it. A user who can write it can allow any account. To fix it, run chown root:daemon and chmod 0640 on the file that the finding names. Keep the group daemon: at ignores an at.allow that this group cannot read, and follows /etc/at.deny. When the finding is a link, Seawall does not read the file behind it: put a real file in place of the link. A program that reads the file as an ordinary user can no longer do so."
+
+[[check]]
+id = "cron-allow-exists"
+title = "Only listed users can schedule cron jobs"
+class = "human-only"
+profiles = ["strict"]
+read = [{ fact = "file_meta", argument = "cron_allow", finding_when = { equals = "absent" }, unset_is = "finding" }]
+advice = "/etc/cron.allow does not exist, so where the package cron is installed, every user that /etc/cron.deny does not name can schedule a job. Write the file with one user name per line, and list each account that keeps a crontab: other users can no longer change their jobs. Then run chown root:crontab /etc/cron.allow and chmod 0640 /etc/cron.allow. With another group, crontab cannot read the file and refuses every ordinary user. Without the package there is no group crontab, and no user can schedule a job: run chown root:root /etc/cron.allow instead, and change the group after you install cron."
+
+[[check]]
+id = "cron-allow-perms"
+title = "cron.allow, when present, is closed to others"
+class = "reversible"
+read = [
+  { fact = "file_meta", argument = "cron_allow", finding_when = { any_line = { 2 = { mode_exceeds = "0640" } } }, unset_is = "clean" },
+  { fact = "file_meta", argument = "cron_allow", finding_when = { any_line = { 3 = { owner_not = "root" } } }, unset_is = "clean" },
+]
+fix = { step = "file_restrict", path = "cron_allow" }
+advice = "The list of the users who can schedule cron jobs is open to more than root and its group, or root does not own it. A user who can write it can allow any account. To fix it, run chown root:crontab /etc/cron.allow and chmod 0640 /etc/cron.allow. With another group, crontab cannot read the list and refuses every ordinary user, a listed one too. When the finding is a link, Seawall does not read the file behind it: put a real file in place of the link. A program that reads the list as an ordinary user can no longer do so."
+
+[[check]]
+id = "cron-crontab-perms"
+title = "The system crontab is closed to others"
+class = "reversible"
+read = [
+  { fact = "file_meta", argument = "crontab", finding_when = { any_line = { 2 = { mode_exceeds = "0600" } } }, unset_is = "clean" },
+  { fact = "file_meta", argument = "crontab", finding_when = { any_line = { 3 = { owner_not = "root" } } }, unset_is = "clean" },
+  { fact = "file_meta", argument = "crontab", finding_when = { any_line = { 4 = { group_not_in = ["root"] } } }, unset_is = "clean" },
+]
+fix = { step = "file_restrict", path = "crontab" }
+advice = "The system crontab /etc/crontab is open to more than root. A user who can read it learns which jobs run as root, and one who can write it can run any command as root. To fix it, run chown root:root /etc/crontab and chmod 0600 /etc/crontab. When the finding is a link, Seawall does not read the file behind it: put a real file in place of the link. Cron runs as root, so the jobs go on. A user or monitoring program that reads the file without root can no longer do so."
+
+[[check]]
+id = "cron-d-perms"
+title = "The cron.d folder is closed to others"
+class = "reversible"
+read = [
+  { fact = "file_meta", argument = "cron_d", finding_when = { any_line = { 2 = { mode_exceeds = "0700" } } }, unset_is = "clean" },
+  { fact = "file_meta", argument = "cron_d", finding_when = { any_line = { 3 = { owner_not = "root" } } }, unset_is = "clean" },
+  { fact = "file_meta", argument = "cron_d", finding_when = { any_line = { 4 = { group_not_in = ["root"] } } }, unset_is = "clean" },
+]
+fix = { step = "file_restrict", path = "cron_d" }
+advice = "The folder /etc/cron.d is open to more than root. A user who can list it learns which jobs packages and administrators run, and one who can write to it can run any command as root. To fix it, run chown root:root /etc/cron.d and chmod 00700 /etc/cron.d. When the finding is a link, Seawall does not read the folder behind it: put a real folder in place of the link. Cron runs as root, so the jobs go on. A user or monitoring program that lists the folder without root can no longer do so."
+
+[[check]]
+id = "cron-daily-perms"
+title = "The daily job folder is closed to others"
+class = "reversible"
+read = [
+  { fact = "file_meta", argument = "cron_daily", finding_when = { any_line = { 2 = { mode_exceeds = "0700" } } }, unset_is = "clean" },
+  { fact = "file_meta", argument = "cron_daily", finding_when = { any_line = { 3 = { owner_not = "root" } } }, unset_is = "clean" },
+  { fact = "file_meta", argument = "cron_daily", finding_when = { any_line = { 4 = { group_not_in = ["root"] } } }, unset_is = "clean" },
+]
+fix = { step = "file_restrict", path = "cron_daily" }
+advice = "The folder /etc/cron.daily is open to more than root. A user who can list it learns which scripts run as root each day, and one who can write to it can add a script. To fix it, run chown root:root /etc/cron.daily and chmod 00700 /etc/cron.daily. When the finding is a link, Seawall does not read the folder behind it: put a real folder in place of the link. Cron runs as root, so the jobs go on. A user or monitoring program that lists the folder without root can no longer do so."
+
+[[check]]
+id = "cron-hourly-perms"
+title = "The hourly job folder is closed to others"
+class = "reversible"
+read = [
+  { fact = "file_meta", argument = "cron_hourly", finding_when = { any_line = { 2 = { mode_exceeds = "0700" } } }, unset_is = "clean" },
+  { fact = "file_meta", argument = "cron_hourly", finding_when = { any_line = { 3 = { owner_not = "root" } } }, unset_is = "clean" },
+  { fact = "file_meta", argument = "cron_hourly", finding_when = { any_line = { 4 = { group_not_in = ["root"] } } }, unset_is = "clean" },
+]
+fix = { step = "file_restrict", path = "cron_hourly" }
+advice = "The folder /etc/cron.hourly is open to more than root. A user who can list it learns which scripts run as root each hour, and one who can write to it can add a script. To fix it, run chown root:root /etc/cron.hourly and chmod 00700 /etc/cron.hourly. When the finding is a link, Seawall does not read the folder behind it: put a real folder in place of the link. Cron runs as root, so the jobs go on. A user or monitoring program that lists the folder without root can no longer do so."
+
+[[check]]
+id = "cron-monthly-perms"
+title = "The monthly job folder is closed to others"
+class = "reversible"
+read = [
+  { fact = "file_meta", argument = "cron_monthly", finding_when = { any_line = { 2 = { mode_exceeds = "0700" } } }, unset_is = "clean" },
+  { fact = "file_meta", argument = "cron_monthly", finding_when = { any_line = { 3 = { owner_not = "root" } } }, unset_is = "clean" },
+  { fact = "file_meta", argument = "cron_monthly", finding_when = { any_line = { 4 = { group_not_in = ["root"] } } }, unset_is = "clean" },
+]
+fix = { step = "file_restrict", path = "cron_monthly" }
+advice = "The folder /etc/cron.monthly is open to more than root. A user who can list it learns which scripts run as root each month, and one who can write to it can add a script. To fix it, run chown root:root /etc/cron.monthly and chmod 00700 /etc/cron.monthly. When the finding is a link, Seawall does not read the folder behind it: put a real folder in place of the link. Cron runs as root, so the jobs go on. A user or monitoring program that lists the folder without root can no longer do so."
+
+[[check]]
+id = "cron-weekly-perms"
+title = "The weekly job folder is closed to others"
+class = "reversible"
+read = [
+  { fact = "file_meta", argument = "cron_weekly", finding_when = { any_line = { 2 = { mode_exceeds = "0700" } } }, unset_is = "clean" },
+  { fact = "file_meta", argument = "cron_weekly", finding_when = { any_line = { 3 = { owner_not = "root" } } }, unset_is = "clean" },
+  { fact = "file_meta", argument = "cron_weekly", finding_when = { any_line = { 4 = { group_not_in = ["root"] } } }, unset_is = "clean" },
+]
+fix = { step = "file_restrict", path = "cron_weekly" }
+advice = "The folder /etc/cron.weekly is open to more than root. A user who can list it learns which scripts run as root each week, and one who can write to it can add a script. To fix it, run chown root:root /etc/cron.weekly and chmod 00700 /etc/cron.weekly. When the finding is a link, Seawall does not read the folder behind it: put a real folder in place of the link. Cron runs as root, so the jobs go on. A user or monitoring program that lists the folder without root can no longer do so."
+
+# A server where systemd finds no cron.service is clean, also when cron was removed by mistake. On
+# Ubuntu 22.04, a removal without a purge masks the unit, so the finding stays until the purge.
+[[check]]
+id = "cron-active"
+title = "The job scheduler runs"
+class = "reversible"
+exposure = "detection"
+read = [{ fact = "unit", argument = "cron.service", finding_when = { not_equals = "enabled active" }, unset_is = "clean" }]
+fix = { step = "service_enable", unit = "cron" }
+advice = "The scheduler cron does not run, or does not start at boot. Jobs such as log rotation and backups can stop unnoticed. First read /etc/crontab, /etc/cron.d and the users' crontabs: a job that a person stopped this way runs again. Then run systemctl enable --now cron.service, and systemctl unmask cron.service before it when the unit is masked. If nothing needs cron, run apt purge cron instead. On Ubuntu this also removes the package ubuntu-standard, which only names other packages. On Ubuntu 22.04 it deletes /etc/crontab, and a removal without a purge masks the unit, so the finding stays."
