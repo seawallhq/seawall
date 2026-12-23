@@ -5,6 +5,11 @@
 //! machine's role and distribution in range/machines.toml. A machine without a `role` is
 //! refused. range/up.sh puts the script on the machine's seed and range/provision.sh runs it.
 //! "Range formats" of docs/designs/check_library.md describes both files.
+//!
+//! `seawall-library advisories-fixture` writes a fixed set of advisory data for the range, from the
+//! pins of the images in a machines file (`fixture.rs`).
+
+mod fixture;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -13,7 +18,7 @@ use std::process::ExitCode;
 use checks::Library;
 use checks::plants::{Action, Password, Plants, Role, Verb};
 
-const USAGE: &str = "usage: seawall-library plants <machine> [<variant>]";
+const USAGE: &str = "usage: seawall-library plants <machine> [<variant>] | seawall-library advisories-fixture --machines <file> --out <folder> [--data-time <time>] [--empty]";
 
 /// The options of every apt-get call: those of range/provision.sh, and --no-install-recommends.
 /// Recommended packages would make a planted machine install two to four times as many packages,
@@ -21,16 +26,23 @@ const USAGE: &str = "usage: seawall-library plants <machine> [<variant>]";
 const APT_GET: &str = "DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false";
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let (machine, variant) = match args.as_slice() {
-        [command, machine] if command == "plants" => (machine, None),
-        [command, machine, variant] if command == "plants" => (machine, Some(variant.as_str())),
-        _ => {
-            eprintln!("{USAGE}");
-            return ExitCode::from(2);
-        }
+    // Not args(), which panics on an argument that is not UTF-8. No arguments give the usage.
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.into_string().ok())
+        .collect::<Option<_>>()
+        .unwrap_or_default();
+    let output = match args.as_slice() {
+        [command, machine] if command == "plants" => plants(machine, None),
+        [command, machine, variant] if command == "plants" => plants(machine, Some(variant)),
+        [command, rest @ ..] if command == "advisories-fixture" => match fixture_options(rest) {
+            // The command prints nothing.
+            Some(options) => fixture::run(&options).map(|()| String::new()),
+            None => return usage(),
+        },
+        _ => return usage(),
     };
-    match plants(machine, variant) {
+    match output {
         Ok(script) => {
             // Not print!, which panics on a closed pipe.
             let mut out = std::io::stdout().lock();
@@ -47,6 +59,39 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+fn usage() -> ExitCode {
+    eprintln!("{USAGE}");
+    ExitCode::from(2)
+}
+
+/// The options of advisories-fixture, in any order and each at most once. `None` for wrong ones.
+fn fixture_options(args: &[String]) -> Option<fixture::Options<'_>> {
+    let (mut machines, mut out, mut data_time, mut empty) = (None, None, None, false);
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let slot = match arg.as_str() {
+            "--machines" => &mut machines,
+            "--out" => &mut out,
+            "--data-time" => &mut data_time,
+            "--empty" if !empty => {
+                empty = true;
+                continue;
+            }
+            _ => return None,
+        };
+        let value = args.next().filter(|value| !value.starts_with("--"))?;
+        if slot.replace(value.as_str()).is_some() {
+            return None;
+        }
+    }
+    Some(fixture::Options {
+        machines: machines?,
+        out: out?,
+        data_time,
+        empty,
+    })
 }
 
 /// The root of the workspace, two folders above this crate.
