@@ -351,8 +351,8 @@ impl State {
     /// The state of these bytes, if they have the form exactly: the bytes that
     /// [`State::to_bytes`] gives for it, and no others.
     ///
-    /// The limit of 366 days is a rule of [`decide`] and not of the form, so a state with a later end
-    /// parses.
+    /// The limit of 366 days and [`MAX_GROWN`] are rules of [`decide`] and not of the form. So a state
+    /// with a later end, or of any action with up to [`MAX_STATE`] bytes, parses.
     pub fn parse(bytes: &[u8]) -> Result<Self, StateError> {
         if bytes.len() > MAX_STATE {
             return Err(StateError);
