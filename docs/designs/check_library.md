@@ -18,7 +18,8 @@ The check library has four design documents:
 *   [check_library_profiles.md](check_library_profiles.md): custom profiles, exceptions, the mapping to CIS and STIG identifiers, and the published coverage measure.
 *   [check_library_catalogue.md](check_library_catalogue.md): every check, one row each, with its reads, expected values, profiles, fix, STIG rule ids and range plant.
 
-The check library brings Seawall to 342 checks in 17 areas, tied to the DISA STIG rules that they cover, with a reversible fix wherever a safe reverse exists.
+The check library brings Seawall to 342 checks in 17 areas, each with a reversible fix wherever a safe reverse exists.
+A check is tied to the DISA STIG rules that it serves, where such a rule exists: the STIG column of the catalogue names them, and most checks have none.
 It makes the base design's containment claim stronger: a target applies a change only when an approver's own key signed that exact change, so a compromised tool machine without an approver's key cannot change any target.
 
 The Status columns of this document say which parts are built, and "What the check library changes" lists the parts that no other Status column covers.
@@ -101,7 +102,7 @@ The owner decided (2026-12-18) that every change must carry an approver's signat
 | CG3 Containment | A compromise of the tool's machine cannot run an arbitrary command on a target, and without an approver's private key it cannot change a target at all. | A Rust helper with closed tables, gated free arguments and no-follow file changes. Approver-signed plans checked by the helper. | An approver's key signs what its holder approves. A stolen key and an approver deceived about a plan are limits ("Approver-signed plans"). |
 | CG4 Defaults tracked | A change of default in a new pinned image or snapshot fails the `integration` job of the pull request that brings the new pin in. A weekly job reports a change in the newest image and notifies the maintainers. | Per-distribution expectations, default-machine expectations, the drift job. | A server can take an update that changes a default between two weekly runs. |
 | CG5 One helper anyone can rebuild | The helper is one static binary per architecture, and an operator can rebuild it from the source and get the checksum that the tool pins. | Reproducible builds through `cargo run -p xtask -- helper-build`, `helper/SHA256SUMS`. | The operator trusts the pinned Rust toolchain. |
-| CG6 Traceable | Each check is mapped to STIG identifiers, and to CIS identifiers once CIS agrees, and the STIG coverage is published. CIS coverage is not published yet. | [check_library_profiles.md](check_library_profiles.md). | Seawall never claims compliance. |
+| CG6 Traceable | Each check that serves a STIG rule is mapped to it, and the STIG coverage is published once the mapping files are built. The mapping to CIS identifiers waits for CIS's answer, and CIS coverage is not published yet. | [check_library_profiles.md](check_library_profiles.md). | Seawall never claims compliance. |
 | CG7 Packages | Every installed package below a fixed version of its distribution is a finding. | [check_library_advisories.md](check_library_advisories.md). | Human-only. |
 | CG8 A check is data | A check that uses an existing fact and step type is an entry in an area file, a plant on the range and a line in a mapping file. Table-driven tests cover it with no new test code. | Table-driven tests over every check. | A new table entry, fact or step type is root code: it needs a spec review and a new helper on every target. |
 | CG9 Exposure first | The checks tagged `initial-access` or `privilege-escalation` come first in `seawall report`. | The `exposure` key. | Ordering only. No check is left out. |

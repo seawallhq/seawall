@@ -67,6 +67,7 @@ These counts are upper bounds: a rule counts when at least one check names it, b
 | STIG UBTU-24-600090 | Encryption of data at rest. It is set at installation and has no reverse |
 | STIG UBTU-24-600230 | Wireless adapters. Servers on the range have none, so the range cannot test a check. It lands with the first range machine that has one |
 | STIG UBTU-24-700300 | The firmware's no-execute setting. The helper cannot read firmware settings |
+| No STIG rule | Which package signing keys to trust, whether the server uses IPv6, which outbound traffic to allow, and who reads the journal. Each is a decision of the site, so no value is right on every server |
 
 ## What the catalogue adds to the core document
 
