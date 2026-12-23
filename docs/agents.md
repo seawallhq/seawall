@@ -18,6 +18,7 @@ An agent acts for the operator, the person who installs and runs the tool.
 Give the agent's user the operators group only:
 
 *   The approver role is a person (design, "Vocabulary" and "Processes on the tool's machine").
+*   Run the agent as a user of its own, never as a user who approves.
 *   Never add the agent's user to the approvers group.
 *   Never approve a plan, never reverse a fix and never resume a stopped gateway.
     These are the commands `seawall fix approve`, `seawall fix reverse` and `seawall resume`, and the operations `fix_approve`, `fix_reverse` and `resume`.
@@ -33,6 +34,19 @@ Give the agent's user the operators group only:
     It is only worth something off the machine, out of the agent's reach.
 *   Never run `seawall uninstall`.
     It removes the tool from the machine, and it is for the person who installed it.
+
+`seawall fix approve` signs only for a person at a terminal, with a locked key file or a hardware key.
+These rules stop an accident, and an agent that runs as a user of its own.
+They do not stop software that runs as the approver.
+Such software can open a terminal, catch the passphrase or sign with other tools.
+When an agent works in the approver's account, the person must use a hardware key, because it needs a finger.
+A hardware key does not show what it signs, so a machine that is taken over can give it another plan.
+On a machine that can be taken over, the person signs elsewhere, on a clean machine, with `seawall fix export` and `--signatures`.
+The target cannot see how a key file was used.
+A target with the line `hardware-keys-only` in its approvers file refuses keys of the file type.
+The line cannot prove that a key lives in a device.
+So the person with root on the target enrolls only a key that they know was made on one.
+The SSH fix and the account fix are as strong as root on the target.
 
 An agent in the operators group can run the commands `seawall scope check`, `seawall check`, `seawall report`, `seawall retest`, `seawall fix plan`, `seawall stop`, `seawall advisories import` and `seawall advisories status`.
 They send the operations `scope_check`, `check`, `report`, `retest`, `fix_plan`, `stop`, `advisories_import` and `advisories_status`.
@@ -225,6 +239,7 @@ The states and reasons are in "The scope_check operation".
 After the line of a target, one line follows for each approver key finding of that target:
 
 *   `<name> key_missing <key id>`: the target does not enroll this approver of the tool's machine.
+    "Approver keys" below says what a target with the line `hardware-keys-only` leaves out.
 *   `<name> key_revoked <fingerprint>`: the target still enrolls this revoked key.
 *   `<name> target_approvers_invalid <reason>`: the target's approvers file is invalid, with the reason that `inspect approver_keys` gives, such as `bad_owner`.
 *   `<name> approver_keys_unread <error>`: the gateway did not read the target's keys, or their value has the wrong form.
@@ -666,6 +681,10 @@ This command is for a person in the approvers group.
 An agent never runs it.
 The gateway refuses it to an operator with `not_allowed`.
 
+Without `--signatures`, the command signs only when standard input is a terminal.
+It checks this before any request, and otherwise ends with `terminal_required`.
+So it takes no passphrase from a pipe, a file or `/dev/null`.
+
 The command signs each plan's block with the approver's key, as "Approver-signed plans" in [designs/check_library.md](designs/check_library.md) describes.
 First it sends `{"op":"plan_show","plan_id":"<plan>"}` for each plan, in the order given.
 It checks that the block's SHA-256 is `block_sha256`, that the block parses, and that it names the plan id and the target of the answer.
@@ -695,14 +714,18 @@ With `--json`, the cards go to standard error.
 Then the command takes one signature for each block, an armored `SSHSIG` with the namespace `seawall-plan`:
 
 *   By default, it signs with the key file `--key`, `~/.config/seawall/approver_ed25519` when not given.
-    An encrypted key needs its passphrase, asked for once for all the plans.
-    From a terminal, the prompt reads it without echo.
-    When standard input is not a terminal, the command reads one line of standard input.
+    The key must be an `ssh-ed25519` key that is locked with a passphrase.
+    A key without one is `key_not_locked`.
+    The prompt reads the passphrase from the terminal without echo, once for all the plans.
 *   With `--signer ssh-keygen`, it runs `/usr/bin/ssh-keygen -Y sign -n seawall-plan -f <key>` on each block, in a private temporary folder.
     Use it for a hardware key.
-    `ssh-keygen` asks for the passphrase or the touch itself.
+    `--key` must be an OpenSSH private key file: a hardware key, or a locked `ssh-ed25519` key.
+    A `.pub` file or a key of another type is `key_invalid`.
+    `ssh-keygen` asks for the passphrase or the touch itself, on the terminal.
+    It gets no ssh-agent and no askpass program, because either one can sign with no person.
 *   With `--signatures <folder>`, it reads `<folder>/<plan id>.plan.sig` for each plan, at most 8192 bytes.
     The approver made it on another machine from the file of `seawall fix export`.
+    This needs no terminal and no key file.
 
 Last, it sends `{"op":"fix_approve","plan_id":"<plan>","signature":"<armored SSHSIG>"}` for each plan, one after the other, and reads one response line each time.
 It stops at the first plan that does not end `applied`, and sends no request for the plans after it.
@@ -746,7 +769,9 @@ The command prints `plan:` and `state:`, then `seawall: fix approve refused: rec
 | None | 0 | The plan state is `applied`. |
 | None | 1 | The plan state is `reversed`, `failed`, `reverse_failed` or `unknown`. `state` gives the result. |
 | A refusal reason of the gateway | 1 | The gateway refused `plan_show` or `fix_approve`, such as `not_allowed`, `unknown_plan`, `stopped`, `plan_expired`, or a reason of the signature check in "The fix_approve operation", such as `key_revoked`. A failed record write is `record_failed`. Standard error has `seawall: fix approve refused: <reason>`. |
-| `key_invalid` | 1 | The key file cannot be read, is not an Ed25519 key in OpenSSH form, or the passphrase does not open it. Nothing was signed or sent after `plan_show`. |
+| `terminal_required` | 1 | Standard input is not a terminal, and `--signatures` is not given. Nothing was sent. |
+| `key_invalid` | 1 | The key file cannot be read, is not a private key in OpenSSH form, or has another type than `ssh-ed25519` or `sk-ssh-ed25519@openssh.com`. Or it is a hardware key without `--signer ssh-keygen`, the terminal does not open, or the passphrase does not open the key. Nothing was signed or sent after `plan_show`. |
+| `key_not_locked` | 1 | The key file is an `ssh-ed25519` key without a passphrase. Standard error names `ssh-keygen -p -f <file>`, which sets one. Nothing was signed or sent after `plan_show`. |
 | `signing_failed` | 1 | Signing failed, or `ssh-keygen` failed. Nothing was sent after `plan_show`. |
 | `signature_unreadable` | 1 | A file of `--signatures` is missing, unreadable, not UTF-8 or over 8192 bytes. Nothing was sent after `plan_show`. |
 | `gateway_unreachable` | 1 | The connection failed, the gateway closed it before it answered, or no answer came in time. |
@@ -1203,13 +1228,16 @@ The other entries get this object:
 
 | Field | Meaning |
 | --- | --- |
-| `missing` | The key id of each line of `/etc/seawall/approvers` whose key the target does not enroll, in file order. A key that `/etc/seawall/approvers-revoked` lists is never missing. A target value `none` gives every other key. |
+| `missing` | The key id of each line of `/etc/seawall/approvers` whose key the target does not enroll, in file order. A key that `/etc/seawall/approvers-revoked` lists is never missing. A target value `none` gives every other key. When the first line of the value is `hardware-keys-only`, the `ssh-ed25519` keys are left out, because that target refuses them. |
 | `revoked` | Each fingerprint of the target's value, in the target's order, that `/etc/seawall/approvers-revoked` lists. |
-| `invalid` | The reason of a target value `invalid <reason>`, such as `missing` or `bad_owner`. |
+| `invalid` | The reason of a target value `invalid <reason>`, such as `missing`, `bad_owner` or `file_key`. |
 | `error` | `approvers_file_invalid` when the files of the tool's machine did not load. The gateway then makes no read. A read reason of the table above when the read failed, or `helper_too_old` from a helper that does not know the fact. `unexpected_value` when the value is not of the form of `approver_keys`. |
 | `detail` | With `approvers_file_invalid`, the error text, which names the file and the cause. With a read reason, the text of the failed read. For `host_key_mismatch`, it names the pinned and the offered fingerprints. Otherwise null. |
 
 When `invalid` or `error` is set, `missing` and `revoked` are empty.
+A target that takes hardware keys only and has no key yet also gives `none`.
+So `missing` then lists the keys of the file type too.
+Never enroll one there: it makes the file invalid with `file_key`.
 The `state` and `reason` of the target stay those of the gate, so a target can be `clean` and still lack a key.
 
 An approver key finding writes no other record line.

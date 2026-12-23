@@ -216,7 +216,17 @@ The steps above set them.
 
 An approver is a person who approves fixes. `apply` runs a plan only with an approver's signature, and checks it against the keys in `/etc/seawall-target/approvers`. Seawall never writes this file, so a compromised tool cannot enroll a key of its own.
 
-Each approver picks a key id that matches `^[a-z0-9][a-z0-9-]{0,31}$`, such as `alice`, and makes an Ed25519 key with a passphrase:
+Each approver picks a key id that matches `^[a-z0-9][a-z0-9-]{0,31}$`, such as `alice`, and makes a key. Take a hardware key when you can: it signs only when a person touches it, so a program cannot approve a fix on its own.
+
+With a FIDO hardware key connected, the approver runs:
+
+```sh
+mkdir -p ~/.config/seawall
+ssh-keygen -t ed25519-sk -C alice -f ~/.config/seawall/approver_ed25519
+seawall key show
+```
+
+Without a hardware key, the approver makes a key file with a passphrase:
 
 ```sh
 seawall key create --id alice
@@ -225,7 +235,7 @@ seawall key show
 
 `seawall key create` writes `~/.config/seawall/approver_ed25519` and its `.pub` file, and asks twice for the passphrase. `seawall key show` prints the approver's line `<key id> <key type> <base64 public key> <user>`. The approver sends you that line. It is a valid line of the target's file, with the user name as its comment.
 
-An approver who signs on another machine makes the key there with `ssh-keygen`. A FIDO hardware key works too, made with `ssh-keygen -t ed25519-sk -C <key id>`. The line is then the key id, then the first two fields of the `.pub` file, the key type and the base64 public key:
+An approver who signs on another machine makes the key there with `ssh-keygen`. The `ssh-keygen` command above makes a hardware key. The one below makes a key file. The line is then the key id, then the first two fields of the `.pub` file, the key type and the base64 public key:
 
 ```sh
 mkdir -p ~/.config/seawall
@@ -242,12 +252,35 @@ install -o root -g root -m 0644 approvers /etc/seawall-target/approvers
 
 The file must follow these rules:
 
-*   Each line is `<key id> <key type> <base64 public key>` with an optional ` <comment>`, the fields separated by one space, or a comment that starts with `#`. Each line ends in a line feed, and no line is empty.
+*   Each line is `<key id> <key type> <base64 public key>` with an optional ` <comment>`, the fields separated by one space, or a comment that starts with `#`. One line can be `hardware-keys-only`, described below. Each line ends in a line feed, and no line is empty.
 *   The key type is `ssh-ed25519` or `sk-ssh-ed25519@openssh.com`.
 *   At most 64 key lines. No key id and no key appears twice.
 *   The file is a regular file, not a link, owned by root and writable by root only.
 
 A file that is missing or breaks a rule is invalid. `apply` then refuses every plan with `approvers_file_invalid`. `confirm` and `reverse` still work.
+
+### Take hardware keys only
+
+A target can refuse every key of the file type. Install the helper of this version first (step 3), because an older helper refuses a file with the new line. Then put the line `hardware-keys-only` first in your file `approvers`, and keep only the lines of hardware keys:
+
+```text
+hardware-keys-only
+alice sk-ssh-ed25519@openssh.com <base64 public key>
+```
+
+Install the file with the two commands above. They replace the whole file. An edit in place that stops halfway can lose the line, and the target then takes key files again.
+
+With the line in the file:
+
+*   An `ssh-ed25519` line makes the file invalid, with the reason `file_key`. `apply` then refuses every plan.
+*   A signature of a key file that is not listed is refused with `key_unknown`, wherever it was made.
+*   A signature of a hardware key needs the touch, as on every target.
+
+The helper sees the type of a key and the touch flag of a signature. It cannot see whether the key lives in a device, because software can make a key of the same type. Enroll only a key that you know was made on a hardware key.
+
+The SSH fix and the account fix are as strong as root on the target. Enroll a key only for a person whom you trust with root.
+
+### Enroll the keys on the tool's machine
 
 Enroll each key on the tool's machine too, in `/etc/seawall/approvers`, as [docs/install.md](../docs/install.md) describes. The gateway checks each signature there before it calls a target.
 
@@ -257,7 +290,7 @@ To see the keys that a target has enrolled:
 sudo -u seawall-read sudo -n /usr/local/sbin/seawall-helper inspect approver_keys
 ```
 
-It prints `<key id> <SHA256 fingerprint>` for each key, `none` when the file has no key line, or `invalid <reason>`.
+It prints `<key id> <SHA256 fingerprint>` for each key, `none` when the file has no key line, or `invalid <reason>`. On a target that takes hardware keys only, the first line is `hardware-keys-only`. When such a target has no key yet, the value is `none`.
 
 To change an approver's key, add the line of the new key on every target, sign with the new key, then remove the line of the old key. Both keys work in between.
 
@@ -299,7 +332,7 @@ After the install, step 7 prints the installed checksum, and `seawall scope chec
 | `package_version` | A package name that matches `^[a-z0-9][a-z0-9+.-]+$` | The installed version, such as `1:10.0p1-7+deb13u4`, or `not-installed`. The `dpkg` states `installed`, `triggers-pending`, `triggers-awaited`, `half-configured` and `unpacked` count as installed. `not-installed` and `config-files` give `not-installed`. Any other state, such as `half-installed`, exits 1 |
 | `helper_checksum` | None | The 64 hex digits of the SHA-256 checksum of `/usr/local/sbin/seawall-helper` |
 | `pending` | None | The plan ids with a saved state or a scheduled reverse, one per line and sorted, or `none`. When the folder of the saved states cannot be read, the helper exits 1 and never prints `none` |
-| `approver_keys` | None | `<key id> <SHA256 fingerprint>` for each key of `/etc/seawall-target/approvers`, one per line in file order, `none` when the file has no key line, or `invalid <reason>`. The reasons are `missing`, `not_regular`, `bad_owner`, `bad_mode`, `bad_line`, `too_many`, `duplicate_id`, `duplicate_key` and `too_big` (more than 64 KiB). Each value exits 0 |
+| `approver_keys` | None | `<key id> <SHA256 fingerprint>` for each key of `/etc/seawall-target/approvers`, one per line in file order. The line `hardware-keys-only` comes first when the file has it and at least one key. The value is `none` when the file has no key line, and `invalid <reason>` when the file is invalid. The reasons are `missing`, `not_regular`, `bad_owner`, `bad_mode`, `bad_line`, `too_many`, `duplicate_id`, `duplicate_key`, `too_big` (more than 64 KiB) and `file_key` (an `ssh-ed25519` key next to the line `hardware-keys-only`). Each value exits 0 |
 | `nonce` | The nonce of a signed plan: 32 lower-case hex digits | `unused` when no `apply` and no `apply cancel` claimed the nonce. `held` when it is claimed and a run of the helper holds the lock `/var/lib/seawall-target/.lock`, also a run of another plan. `used` when it is claimed and that lock is free, so the plan can change nothing any more |
 | `os_release` | None | The distribution as `<id> <version>`: the values of `ID` and `VERSION_ID` in `/etc/os-release`, such as `debian 13` or `ubuntu 24.04`. The helper reads only `/etc/os-release` and never falls back to `/usr/lib/os-release`. On Debian and Ubuntu the first is a link to the second. A missing file, a missing or repeated `ID` or `VERSION_ID`, or a value outside `^[a-z0-9._-]+$` exits 1. Debian testing and unstable have no `VERSION_ID`, so they exit 1 |
 | `sshd_option` | A keyword of the SSH server in lower case that matches `^[a-z][a-z0-9]{1,40}$`, such as `permitrootlogin` | The keyword's value in `sshd -T`. A keyword that `sshd -T` prints on several lines, such as `port` or `allowgroups`, gives one value per line in the same order. `unset` when `sshd -T` prints no line of the keyword. `setenv`, `forcecommand`, `authorizedkeyscommand`, `authorizedprincipalscommand` and `subsystem` give `set`, `none` or `unset`, never the value |

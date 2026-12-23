@@ -49,9 +49,9 @@ pub(crate) fn prompt_passphrase(prompt: &str) -> Result<String, String> {
     rpassword::prompt_password(prompt).map_err(|e| format!("cannot read the passphrase: {e}"))
 }
 
-/// Reads a passphrase of `key create`. From a terminal it prompts and reads without echo. When standard input is
-/// not a terminal, it reads one line of standard input, without the prompt: a script or a test
-/// gives one line for each prompt.
+/// Reads a passphrase of `key create`. From a terminal it prompts and reads without echo. When
+/// standard input is not a terminal, it reads one line of standard input, without the prompt: a
+/// script or a test gives one line for each prompt.
 pub(crate) fn read_passphrase(prompt: &str) -> Result<String, String> {
     if io::stdin().is_terminal() {
         return prompt_passphrase(prompt);

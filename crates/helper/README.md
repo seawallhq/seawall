@@ -46,6 +46,8 @@ Any other error exits 1, so an unreadable file never looks like one that sets no
 
 `approver_keys` reads `/etc/seawall-target/approvers` with the file checks of a signed `apply`, below.
 It prints the enrolled keys, `none` or `invalid <reason>`, and exits 0 for each.
+The line `hardware-keys-only` comes before the keys when the file has it.
+With that line, an `ssh-ed25519` key makes the file invalid with `file_key`, here and for `apply`.
 
 `sshd_option` runs `sshd -T` once for each read and prints the value of one keyword.
 `sshd_match_keywords` runs no program and reads `/etc/ssh/sshd_config` and its `Include` files with the scan that `ssh_password_login` uses.

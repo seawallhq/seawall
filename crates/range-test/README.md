@@ -7,8 +7,9 @@ It runs the checks and the fixes of the tool through them.
 It talks to the machines over SSH, with the keys and the pinned host keys of the run folder.
 The fix cases and `refused-forced` read each fact and `pending` as `seawall-read` over SSH.
 `guard-reverse` and `firewall-persist` apply their steps as `seawall-write`.
-Only `signed-plans`, `one-sudo`, `time` and `firewall-persist` use the admin channel, the QEMU guest agent of each machine.
-The first three read machine state through it, and `firewall-persist` also reboots its machines and runs `systemctl` through it.
+Only `signed-plans`, `hardware-keys-only`, `one-sudo`, `time` and `firewall-persist` use the admin channel, the QEMU guest agent of each machine.
+The first four read machine state through it.
+`hardware-keys-only` also changes the approvers file through it, and `firewall-persist` reboots its machines and runs `systemctl` through it.
 After a failed case, the program also reads the state of the apt jobs of the default machines through it.
 
 With `--suite domain`, the program runs the domain suite instead, on the containers of [range/domain/](../../range/domain/README.md).
@@ -29,7 +30,8 @@ cargo run --locked --release -p range-test -- --run <run folder> [--distribution
 It needs `cargo` and `python3`, and no root.
 The run folder is `<dir>/run/` of `range/up.sh`.
 It must hold `scope.toml`, `read_key`, `write_key`, `approver_ed25519` and `approvers`.
-The cases that use the admin channel, `one-sudo`, `time`, `firewall-persist` and `signed-plans`, also need the socket `<machine>.qga` of their machine, and check it themselves.
+The cases `one-sudo`, `time`, `firewall-persist`, `signed-plans` and `hardware-keys-only` use the admin channel.
+They also need the socket `<machine>.qga` of their machine, and check it themselves.
 The test never writes to the run folder.
 
 Without `--case`, the program runs every case, in this order:
@@ -39,7 +41,7 @@ Without `--case`, the program runs every case, in this order:
 3.  The cases of the default machines: `default-expected` and `one-sudo`
 4.  `time`
 5.  The fix cases: `check`, `fix-closes`, `reverse`, `health-fails`, `guard-reverse` and `firewall-persist`
-6.  `refused-forced` and `signed-plans`
+6.  `refused-forced`, `signed-plans` and `hardware-keys-only`
 7.  `verify-chain`
 
 `scripts/check-integration.sh` runs every case with `--export <dir>/fixes-record --out <dir>/signed-plans-record`, as [AGENTS.md](../../AGENTS.md) "The integration check" says.
@@ -243,7 +245,9 @@ When `--distribution` leaves out Debian 13, the case is skipped.
 The fix cases plan, approve and reverse the fixes of three reversible checks on the planted machines.
 These are the checks whose step the helper performs.
 They go through `gateway-main` and the executor, and through `gateway-ssh-health` for `health-fails`.
-Each `fix approve` signs with `--key approver_ed25519`, the range's test approver key.
+Each approval signs outside `seawall`, because the range has no terminal and its test approver key has no passphrase.
+The case runs `fix export` to a new folder and signs the block with `approver_ed25519`.
+Then it runs `fix approve --signatures` on that folder.
 The gateway reads the run's `approvers`, which names the user that ran `range/up.sh`.
 
 The case reads each fact as `seawall-read` over SSH, as the tool sees it: `inspect ssh_password_login`, `inspect account_state guest` and `inspect listening 8080`.
@@ -552,9 +556,31 @@ The read has 15 seconds for each machine.
 When it fails, the line gives the reason.
 The failed case and the exit code stay the same.
 
+## The case hardware-keys-only
+
+The case runs on the machine of `signed-plans`, with the same step and the same plan blocks.
+It shows that a target with the line `hardware-keys-only` refuses the range's key file and takes a hardware key.
+The hardware key is emulated: a fixed seed signs in the form of a touched `sk-ssh-ed25519@openssh.com` key.
+So the case also shows that the key type does not prove a device.
+
+The case reads the machine's approvers file through the admin channel first.
+When the file already starts with `hardware-keys-only`, the case fails, because an earlier run did not put the first file back.
+Then it takes these steps:
+
+| Approvers file | `inspect approver_keys` | Plan | What passes |
+| --- | --- | --- | --- |
+| The line and the emulated hardware key | The line, then the key | Signed by `approver_ed25519` | Refused with `key_unknown` |
+| The same, and the first file with the range's key | `invalid file_key` | The same signed plan | Refused with `approvers_file_invalid` |
+| The line and the emulated hardware key | The line, then the key | Signed by the emulated hardware key | Exit 0, and `guest` is `locked`. Then `reverse` exits 0 |
+
+After each refusal and after the reverse, the case compares `/etc/shadow` as `signed-plans` does.
+At its end, also after a failure, it puts the first file back and requires the first value of `approver_keys`.
+When that fails too, the message has both errors.
+The case writes no line to `signed-plans.jsonl`.
+
 ## Files
 
-*   [src/main.rs](src/main.rs): the program: the arguments, the case order, `refused-forced`, `signed-plans` and `verify-chain`, and the SSH sessions and their calls.
+*   [src/main.rs](src/main.rs): the program: the arguments, the case order, `refused-forced`, `signed-plans`, `hardware-keys-only` and `verify-chain`, and the SSH sessions and their calls.
     The SSH sessions and the cases are Linux only, and the other parts run on every host.
 *   [src/connect.rs](src/connect.rs): the SSH connection: the pinned host key, the sign-in and the attempts after a failed connection.
     The program uses it on Linux only, and its unit tests run on every host.

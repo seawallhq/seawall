@@ -188,7 +188,7 @@ It does not mean the target is secure.
 | Firewall boot unit | `/etc/systemd/system/seawall-firewall.service` and the drop-in `/etc/systemd/system/nftables.service.d/seawall.conf` | Load the tables of the confirmed firewall steps at boot, and after each start, reload and stop of `nftables.service` ([check_library.md](check_library.md), "The firewall boot unit"). The helper refuses a firewall step on a target that lacks one of them | Same |
 | Table files | `/etc/seawall-target/nftables/seawall-<plan id>.nft` with the mark `seawall-<plan id>.mark`, owned by root, mode 0644, written by the helper, and the lock file `/etc/seawall-target/.lock` | The table of each confirmed firewall step | `seawall-helper reverse` removes each. Uninstall removes the rest |
 | Saved states | `/var/lib/seawall-target/`, with the lock file `.lock` of the write modes and the folder `signed/` of the nonces of signed plans | Prior state for each applied step | `seawall-helper reverse` removes each after it restores the state. Uninstall removes the rest |
-| Approvers file | `/etc/seawall-target/approvers`, owned by root, mode 0644 | The approver keys whose signature a signed plan needs ([check_library.md](check_library.md), "Approver-signed plans") | The operator, who wrote it. Seawall never writes it |
+| Approvers file | `/etc/seawall-target/approvers`, owned by root, mode 0644 | The approver keys whose signature a signed plan needs, and the optional line `hardware-keys-only` ([check_library.md](check_library.md), "Approver-signed plans") | The operator, who wrote it. Seawall never writes it |
 | Timers | Transient systemd timers `seawall-reverse-<plan id>.timer`, started with `systemd-run` | Lock-out guard | Unloaded when `confirm` stops them or when they fire |
 
 The operator installs these with their own administrator access.
@@ -408,7 +408,7 @@ They live in `crates/protocol`, and [check_library.md](check_library.md) extends
     One pair of matching quotes around a value is removed, and each part must match `^[a-z0-9._-]+$`.
     The helper reads only `/etc/os-release`, with no fallback to `/usr/lib/os-release`, its link target on Debian and Ubuntu.
     A missing file, a missing or repeated key or a value of another form exits 1, so Debian testing and unstable, which have no `VERSION_ID`, exit 1).
-    `approver_keys` (`<key id> <SHA256 fingerprint>` for each key of `/etc/seawall-target/approvers`, one per line, `none`, or `invalid <reason>`, [check_library.md](check_library.md), "Approver-signed plans").
+    `approver_keys` (`<key id> <SHA256 fingerprint>` for each key of `/etc/seawall-target/approvers`, one per line, `none`, or `invalid <reason>`, with the line `hardware-keys-only` first on a target that takes hardware keys only, [check_library.md](check_library.md), "Approver-signed plans").
     `sshd_option <keyword>` (the keyword's value in `sshd -T`, one value per line in its order, or `unset` when `sshd -T` prints no line of it.
     The value of `setenv`, `forcecommand`, `authorizedkeyscommand`, `authorizedprincipalscommand` and `subsystem` can hold a credential, so the helper prints `set` in its place, or `none` when `sshd -T` says so).
     `sshd_match_keywords` (the keywords that the `Match` blocks of `/etc/ssh/sshd_config` and its `Include` files set, one per line and sorted, or `none`).
@@ -663,6 +663,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         For each target whose gate passes, it then reads `approver_keys` in a second call as `seawall-read`, with the same timeouts, and compares it with those files ([check_library.md](check_library.md), "Approver-signed plans").
         The response entry gets `approver_keys` `{"missing":[<key id>...],"revoked":[<fingerprint>...],"invalid":<reason or null>,"error":<reason or null>,"detail":<text or null>}`, and the `clean` line holds the same object in `outputs.approver_keys`.
         `missing` holds each enrolled key of the tool's machine, not revoked, that the target lacks.
+        When the first line of the value is `hardware-keys-only`, it leaves out the `ssh-ed25519` keys.
         `revoked` holds each revoked key that the target still enrolls.
         `invalid` is the reason of a target value `invalid <reason>`.
         `error` is `approvers_file_invalid` when the files of the tool's machine do not load (no read is made, and `detail` holds the error), a read reason when the read fails, `helper_too_old` for a helper that does not know the fact (`detail` holds the text of the failed read, for `host_key_mismatch` the pinned and the offered fingerprints), or `unexpected_value`.
@@ -908,6 +909,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
 | The gateway service | Read facts from targets. Build the plan blocks that approvers sign. Send a plan that an approver signed to the executor. Stop writing the record | Apply a plan that no approver signed, or change a signed one, because it holds no approver key. Run anything on a target except the helper's modes. Rewrite the record before the last fingerprint stored off the machine |
 | The executor service | Apply a plan that an approver signed, once, before its `not-after` time. Confirm or reverse an applied plan | Apply an unsigned or altered plan, replay a signed one, or use it on another target. Run arbitrary commands on a target |
 | The whole machine | All of the above. When an approver signs on this machine with a key file, steal the file and its passphrase, then sign any plan. When an approver signs here with a hardware key, show one plan's card and pass another block to the key. Each touch then signs a plan of the attacker's choice | Sign a plan when approvers read and sign its block off the machine. Steal a hardware key. Run arbitrary commands on a target, unless the helper has a flaw |
+| Software that runs as the approver, such as an agent in the approver's account | With a key file, open a terminal, catch the passphrase or sign with other tools, then sign any plan. With a hardware key, give it another plan at a touch | Sign with a hardware key that nobody touches. Sign a plan when the approver signs on another, clean machine |
 | An approver's key, with its passphrase | Sign any plan for every target where the key is enrolled, until a person removes its line there | Reach a target without the gateway's and the executor's keys. Apply a step outside the helper's step types |
 | An area file of the check library in a merged pull request | Name a step that approvers then sign. Turn a finding into a false clean through a wrong comparison | Reach a target without the helper's rules and an approver's signature |
 | The helper has a flaw | Possibly run commands as root on that target | |
@@ -1081,7 +1083,7 @@ Each needs its own address because all of them forward port 8080.
 QEMU holds the forwarded socket on the host, so the host completes the TCP handshake whatever the guest's firewall does: the range never sees a real `tcp_connect` failure, and the unit tests of the health checks cover `connect_failed` and `timeout`.
 The machines boot official cloud images and are provisioned with cloud-init.
 The range host gets the package lists of the dated snapshot once for all machines of a release, and each machine gets the packages that they name from the distribution's normal archive first, so a slow snapshot archive holds up a start less ([check_library.md](check_library.md), "Range formats").
-Each machine also has an admin channel: the QEMU guest agent, on a Unix socket of the range host, through which the cases `signed-plans`, `one-sudo` and `time` of the Rust range test read machine state without SSH, so that no SSH or sudo fix cuts them off.
+Each machine also has an admin channel: the QEMU guest agent, on a Unix socket of the range host, through which the cases `signed-plans`, `hardware-keys-only`, `one-sudo` and `time` of the Rust range test read machine state without SSH, so that no SSH or sudo fix cuts them off.
 After a failed case, the range test also reads the state of the apt jobs of the `default` machines through it.
 The other cases read state over SSH, as the tool does.
 [range/README.md](../../range/README.md) describes the range host, the scripts and what is planted where.
@@ -1382,7 +1384,7 @@ Crate order, each depending only on those before it: `evidence`.
     Second plan for a busy target.
     Record write fails before apply.
     Stop then resume.
-    The cases are target not in scope, the host-key and helper-checksum cases of `scope_check` against a test SSH server, the approver key cases of `scope_check` (every key enrolled, a missing key, a revoked key still enrolled, an invalid approvers file on the target or on the tool's machine, a failed read), non-approver approves, the framing, no role, malformed requests and a failed record write.
+    The cases are target not in scope, the host-key and helper-checksum cases of `scope_check` against a test SSH server, the approver key cases of `scope_check` (every key enrolled, a missing key, a revoked key still enrolled, a target with hardware keys only, an invalid approvers file on the target or on the tool's machine, a failed read), non-approver approves, the framing, no role, malformed requests and a failed record write.
     The cases of `check` against the test SSH server: a finding with its `items`, a clean target, a failed read (`check_failed`), a failed `os_release` read (`check_failed` with `no_distribution` on every check), a target of another distribution (the target line and its fingerprint, for `check`, `retest` and `fix_plan`), a refused host key, a refused helper checksum, a target not in scope, an empty scope file and a `target` that is not a string.
     The run cases: one connection and one `inspect batch` per target, the `run` and `read` lines, the `corr`, `profile` and `reads` of each line, the profile of the scope file and of the request, `profile_unknown` in `check` and `scope_check`, `config_invalid` and the deadline, `status` of a complete, running, stopped, interrupted and unknown run with the results of one target, the pages of a target of a hand-written record, `no_such_line`, a chain that breaks between two pages, `status` writing no line, a second `check` during a run, two `check` requests at once, and a `stop` during a run.
     The cases of `report`: the whole answer after a finding for both roles, a clean target, a target that was never checked, a target whose host key changed after its run, a target that the gate stopped, `not_in_scope`, `scope_file_invalid`, a `target` that is not a string, `record_unreadable`, and an answer that writes no line and connects to no target.
@@ -1531,6 +1533,8 @@ Crate order, each depending only on those before it: `evidence`.
         Both first send `{"op":"plan_show","plan_id"}` for each plan, check that the block's SHA-256 is `block_sha256` and that the block names the plan id and the target, and print the fix card from the block.
         `fix export` then writes each block to `<folder>/<plan id>.plan`.
         `fix approve` takes one armored SSHSIG with the namespace `seawall-plan` for each block: signed with the key file (`--key`, default `~/.config/seawall/approver_ed25519`), signed by `/usr/bin/ssh-keygen -Y sign` (`--signer ssh-keygen`, for a hardware key), or read from `<folder>/<plan id>.plan.sig` (`--signatures`).
+        The first two need a terminal as standard input (`terminal_required`) and refuse a key file without a passphrase (`key_not_locked`).
+        `ssh-keygen` gets no ssh-agent and no askpass program.
         Then it sends `{"op":"fix_approve","plan_id","signature"}` for each plan in order and stops at the first plan that does not end `applied`.
         [docs/agents.md](../agents.md) gives the output and the refusals.
         `fix reverse <plan>` sends `{"op":"fix_reverse","plan_id"}`.
@@ -1591,6 +1595,8 @@ Crate order, each depending only on those before it: `evidence`.
     `status` on a record from the evidence crate where a later run changes a state, with lines that do not count, all clean, empty, broken and missing, each in text and `--json`.
     Fixes: against the fake gateway, with the request line that it got, `fix plan` with a guard delay, with an argument and no guard delay, `not_a_finding`, `not_reversible` with and without `detail` and with `--json`, the refusals `stopped` and `target_busy`, no gateway and a bad response.
     `fix approve` `applied`, `reversed` after a failed health check, `unknown`, the refusals `not_allowed`, `stopped` and `plan_expired`, and `record_failed` with `plan_id` and `state`.
+    `fix approve` on a pseudo-terminal, with `tests/support/terminal.py`: a locked key, a wrong passphrase, Ctrl-C, an open key, a `.pub` file, and `--signer ssh-keygen` with an ssh-agent and an askpass program that must not sign.
+    A passphrase on a pipe is `terminal_required` with no request.
     `fix reverse` `reversed`, `reverse_failed` and the refusals `not_allowed` and `plan_not_applied`.
     `stop` and its `record_failed`, `resume` and its `not_allowed`.
     `check`, `retest` and `status --results` with one page and with three, with pages that do not fit, with a count over the limit and with a second page that fails.
@@ -1600,6 +1606,7 @@ Crate order, each depending only on those before it: `evidence`.
     Also a group that `userdel` left, a stub that fails and a second run that goes on, an installation without the lookup service, a missing scope file and record, and a record and scope file that cannot be read.
 *   `crates/cli/tests/support/script.rs` (Create): writes a script that a test starts.
     A child process writes it, so the test program never has the file open for writing, and Linux never refuses to start the script with "Text file busy".
+*   `crates/cli/tests/support/terminal.py` (Create): starts a program on a pseudo-terminal, types at each prompt, and ends the program after 30 seconds.
     The tests of `crates/range-test` use it too.
 
 #### 8. `packaging/`

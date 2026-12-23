@@ -52,7 +52,7 @@ pub struct ApproversFile {
 /// `approvers_file_invalid`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApproversError {
-    /// A line that is neither a comment, nor a key line, nor the first line
+    /// A line that is neither a comment, nor a key line, nor the one line
     /// [`HARDWARE_KEYS_ONLY`], or text that does not end in a line feed.
     BadLine,
     /// More than [`MAX_APPROVERS`] key lines.

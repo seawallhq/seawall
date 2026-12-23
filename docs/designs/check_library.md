@@ -456,20 +456,33 @@ The signature is added on top, and the helper checks it, so a compromised gatewa
 
 *   **Kinds.** `ssh-ed25519`, and `sk-ssh-ed25519@openssh.com` for a FIDO hardware key.
     No other kind is accepted.
+    `docs/install.md` and `helper/install.md` offer the hardware key first, because it signs only when a person touches it.
 *   **Creation.** `seawall key create`, run as the approver, writes an Ed25519 key pair in OpenSSH form to `~/.config/seawall/approver_ed25519` (mode 0600) and `.pub`, encrypted with a passphrase that it requires.
-    A hardware key is created with `ssh-keygen -t ed25519-sk -C <key id>`, because `seawall key show` takes the key id from the comment of the `.pub` line.
+    A hardware key is created with `ssh-keygen -t ed25519-sk -C <key id> -f ~/.config/seawall/approver_ed25519`, because `seawall key show` takes the key id from the comment of the `.pub` line.
     `seawall key show [--key <file>]` prints the enrollment line `<key id> <key type> <base64 public key> <user>`.
     The key id matches `^[a-z0-9][a-z0-9-]{0,31}$` and is chosen by the approver.
 *   **Enrollment on a target.** A person with root on the target adds the line to `/etc/seawall-target/approvers` (owner root, mode 0644, a regular file), as `helper/install.md` describes.
     Seawall never writes this file, so a compromised tool cannot enroll a key of its own.
     The file holds at most 64 lines of `<key id> <key type> <base64 public key> [comment]`, and lines starting with `#`.
+    One line can be exactly `hardware-keys-only` ("Hardware keys only" below).
     A file that is missing, not owned by root, writable by group or others, a link, or with a line of another form is invalid: every `apply` is refused with `approvers_file_invalid`, and `confirm` and `reverse` still work.
+*   **Hardware keys only.** The line `hardware-keys-only`, at most once and anywhere in the target's approvers file, makes the target take hardware keys only.
+    An `ssh-ed25519` key in such a file makes it invalid with the reason `file_key`.
+    Without the line, both kinds pass, which is the default.
+    The line is no comment, so a helper that does not know it refuses the whole file with `bad_line` and fails closed.
+    A key line has at least three fields, so `hardware-keys-only` stays a legal key id.
+    The line checks the key type, and each hardware signature needs the touch flag.
+    Neither proves that the key lives in a device, because software can make a key of that type.
+    So the person with root enrolls only a key that they know was made on one.
+    The choice is one of each target: `/etc/seawall/approvers` on the tool's machine does not take the line.
 *   **Enrollment on the tool's machine.** `/etc/seawall/approvers` (root, 0644) holds `<key id> <user> <key type> <base64 public key>` per approver.
     The gateway reads it to check, before any target call, that a signature verifies and that the key belongs to the calling user.
     `/etc/seawall/approvers-revoked` holds the SHA-256 fingerprints of revoked keys.
 *   **The fact `approver_keys`** prints `<key id> <SHA256 fingerprint>` per enrolled key, `none`, or `invalid <reason>`.
+    The line `hardware-keys-only` comes before the keys when the file has it and at least one key.
     `seawall scope check` reads it on each target that passes the gate and lists, per target, the approvers of the tool's machine whose key is missing (`key_missing`) and every revoked key that is still enrolled (`key_revoked`).
     A key that `/etc/seawall/approvers-revoked` lists is never reported missing.
+    When the whole first line of the value is `hardware-keys-only`, no `ssh-ed25519` key is reported missing.
     An invalid approvers file on the target prints `target_approvers_invalid <reason>`, and a read that fails, or approvers files of the tool's machine that do not load, print `approver_keys_unread <reason>`.
     Each such line makes the command exit 1, while the target's state stays that of the gate.
 *   **Rotation.** Enroll the new key on every target and on the tool's machine, sign with it, then remove the old lines.
@@ -504,9 +517,17 @@ nonce <32 lowercase hex digits from the gateway's random source>
     With several plans, it sends one `fix_approve` for each, in the order given, and stops at the first plan that does not end `applied`.
     `--key <file>` chooses the key.
     `--signer ssh-keygen` runs `/usr/bin/ssh-keygen -Y sign -n seawall-plan -f <key>` on each block instead, for a hardware key.
+    Both need a person: standard input is a terminal (`terminal_required`, before any request), and an `ssh-ed25519` key file has a passphrase (`key_not_locked`).
+    The passphrase is read from the terminal, never from a pipe.
+    `ssh-keygen` runs with no `SSH_AUTH_SOCK` and no `SSH_ASKPASS`, and with `SSH_ASKPASS_REQUIRE=never`, because an ssh-agent or an askpass program can sign with no person.
+    A hardware key file needs no passphrase, because the touch is its lock.
 *   **Off the tool's machine.** `seawall fix export <plan>... --out <folder>` writes each block as `<plan id>.plan`.
     The approver copies the folder to their own machine, checks each block, runs `ssh-keygen -Y sign -n seawall-plan -f <key> <plan id>.plan` on each, copies the `.sig` files back, and runs `seawall fix approve <plan>... --signatures <folder>`.
     This keeps the key off the tool's machine.
+    `--signatures` needs no terminal and no key.
+*   **The limit of these rules.** They are rules of the command, not of the gateway or the target, which cannot see how a key file was used.
+    They stop an accident, and an agent that runs as a user of its own.
+    They do not stop software that runs as the approver.
 
 **The gateway.** `fix_approve` takes `{"plan_id": <id>, "signature": <armored SSHSIG>}`, and a list of these in `plans` ("Approving several plans").
 It finds the key by the signature's public key bytes, as the helper does, so no key id comes with it.
@@ -592,6 +613,7 @@ A hardware key on the tool's machine stops only the theft of the key: root there
 Each change in the record names the key that signed it.
 
 **What it does not protect against.** A stolen approver key with its passphrase, or a hardware key in an attacker's hands.
+Software that runs as the approver, such as an agent in the approver's account: it can open a terminal, catch the passphrase or sign with other tools, and it can give a hardware key another plan at a touch.
 Root on the tool's machine when the approver signs there: with a key file, root can read the file and the passphrase, and with a hardware key, root can pass a block of its choice to the key at each touch.
 An approver who signs a plan without reading its card.
 A wrong step in a merged check file: the approver signs the step that the check names.
@@ -1739,14 +1761,15 @@ The Rust test `seawall-range-test --run <run folder> [--distribution <d>] [--cas
 [crates/range-test/README.md](../../crates/range-test/README.md) gives each case.
 It talks to the gateway and the command line that it builds from the tree.
 The fix cases and `refused-forced` read each fact and `pending` through the helper's `inspect` as `seawall-read` over SSH, as the tool sees it, and `guard-reverse` and `firewall-persist` apply their steps as `seawall-write` over SSH.
-Only `signed-plans`, `one-sudo`, `time` and `firewall-persist` use the admin channel of "Range formats", which exists only on range machines.
-The first three read machine state through it, and `firewall-persist` reboots its machines through it.
+Only `signed-plans`, `hardware-keys-only`, `one-sudo`, `time` and `firewall-persist` use the admin channel of "Range formats", which exists only on range machines.
+The first four read machine state through it, `hardware-keys-only` also changes the approvers file through it, and `firewall-persist` reboots its machines through it.
 After a failed case, the program also reads the state of the apt jobs of the `default` machines through it.
 
 | Case | What passes | Status |
 | --- | --- | --- |
 | `signed-plans` | On `debian-planted`: a plan signed with the range's test approver key applies. An unsigned plan, a plan with changed arguments, a plan past its `not-after`, the same signed plan sent again after its reverse, a plan signed by a key that is not enrolled, and a plan for another target's host key are each refused with exit 64 and their reason, and the SHA-256, mode, owner and inode of the step's object are unchanged | built |
-| The cases of the former check and fix range tests | As in "Verification Plan" of [docs/designs/seawall.md](seawall.md), with signed approvals: each fix approval and each direct guarded `apply` is signed with the range's approver key | built |
+| `hardware-keys-only` | On the machine of `signed-plans`, with the line `hardware-keys-only` and an emulated hardware key in the approvers file: a plan signed by the range's key file is refused with `key_unknown`, and with `approvers_file_invalid` when the file also lists that key. A plan signed by the emulated hardware key applies and reverses. The case puts the first approvers file back | built |
+| The cases of the former check and fix range tests | As in "Verification Plan" of [docs/designs/seawall.md](seawall.md), with signed approvals: each fix approval and each direct guarded `apply` is signed with the range's approver key. A fix approval goes through `fix export` and `fix approve --signatures`, because the range has no terminal and its key has no passphrase | built |
 | `default-expected` | Every check on each `default` machine has its expected state | built |
 | `one-sudo` | One check of a `default` machine adds exactly one `sudo` entry of the helper to its journal | built |
 | `detect` | Every check that does not read `scan` is `finding` on the `planted` machine and `clean` on the `clean` machine of each distribution it lists, with the expected states from `range/plants.toml`. A check that `range/plants.toml` marks `not_on_range` has one line in any state | built |
@@ -1801,7 +1824,7 @@ Ubuntu 26.04 LTS adds three machines.
     The header of the expectations file lists these differences from the stock image.
     `clean` and `planted`: the base design's provisioning, then the plant script.
     The half-installed `seawall-range-broken` entry is on `debian-planted`, after its plant script, so a clean machine stays clean for the package checks.
-*   **The admin channel.** The cases `signed-plans`, `one-sudo` and `time` of `seawall-range-test` read machine state through the QEMU guest agent, so the SSH and sudo fixes cannot cut them off and the machines carry no extra account or sudo rule.
+*   **The admin channel.** The cases `signed-plans`, `hardware-keys-only`, `one-sudo` and `time` of `seawall-range-test` read machine state through the QEMU guest agent, so the SSH and sudo fixes cannot cut them off and the machines carry no extra account or sudo rule.
     The other cases read state over SSH.
     After a failed case, `seawall-range-test` also reads the state of `apt-daily-upgrade.service` and `unattended-upgrades.service` on the `default` machines through the agent, and prints it.
     Its socket is `<run folder>/<machine>.qga` on the range host.

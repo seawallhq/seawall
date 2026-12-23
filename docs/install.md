@@ -175,7 +175,17 @@ sudo usermod -aG seawall-operators <user>
 
 The record folder and the content folder belong to the group `seawall-operators`. So add an approver to `seawall-operators` too when they run the `seawall evidence` commands or approve draft check files. They must read a draft before they approve it. No command approves a draft yet. A new group takes effect at the user's next login.
 
-Each approver signs every plan that they approve with a key of their own. The approver makes the key and prints its line:
+Each approver signs every plan that they approve with a key of their own. Take a hardware key when you can: it signs only when a person touches it, so a program cannot approve a fix on its own. With a FIDO hardware key connected, the approver makes the key and prints its line:
+
+```sh
+mkdir -p ~/.config/seawall
+ssh-keygen -t ed25519-sk -C <key id> -f ~/.config/seawall/approver_ed25519
+seawall key show
+```
+
+The approver then signs with `seawall fix approve <plan> --signer ssh-keygen`.
+
+Without a hardware key, the approver makes a key file with a passphrase:
 
 ```sh
 seawall key create --id <key id>
@@ -188,7 +198,15 @@ The key id is 1 to 32 of `a-z`, `0-9` and `-`, and does not start with `-`. `sea
 seawall key show | sed -n 's/^approver: //p' | awk '{ print $1, $4, $2, $3 }' | sudo tee -a /etc/seawall/approvers
 ```
 
-Run the first command as the approver. The gateway accepts a signature only from a key of this file whose user is the caller. The same key goes on each target, in step 11.
+Run `seawall key show` as the approver. The gateway accepts a signature only from a key of this file whose user is the caller. The same key goes on each target, in step 11.
+
+`seawall fix approve` signs only when a person is at a terminal. It refuses a passphrase from a pipe and a key file without a passphrase. It uses no ssh-agent and no askpass program.
+
+These rules stop an accident, and an agent that runs as a user of its own. They do not stop software that runs as the approver. Such software can open a terminal, catch the passphrase or sign with other tools. The target cannot see how a key file was used. Choose who signs, and where:
+
+*   Run an agent as a user of its own, never as an approver.
+*   If an agent works in the approver's account, use a hardware key, because it needs a finger.
+*   If the machine can be taken over, sign on a clean machine with `seawall fix export` and `--signatures`. A hardware key does not show what it signs, so a machine that is taken over can give it another plan.
 
 To revoke a key, add its fingerprint to `/etc/seawall/approvers-revoked`. `ssh-keygen -lf <key>.pub` prints it as the second field. The gateway refuses the key at the next `fix_approve` with `key_revoked`. Remove the key from each target too, as [helper/install.md](../helper/install.md) says. `seawall scope check` then prints `key_revoked` for each target that still holds the key.
 
@@ -197,6 +215,8 @@ If the gateway restarts while a fix that this key signed is unfinished, it does 
 ## 11. Prepare each target
 
 Follow [helper/install.md](../helper/install.md) on each target. It installs the two accounts, the helper, its permission rule and the two public keys from step 4. It also installs the approvers file with the keys of your approvers, the lines that `seawall key show` printed in step 10.
+
+Each target can take hardware keys only. The line `hardware-keys-only` in its approvers file refuses every key of the file type. It cannot prove that a key lives in a device. So the person with root on the target enrolls only a key that they know was made on one. The SSH fix and the account fix are as strong as root on the target. "Take hardware keys only" in [helper/install.md](../helper/install.md) gives the steps.
 
 ## 12. Check the targets
 
@@ -208,7 +228,7 @@ It prints each target with its state. A target is `clean` when its host key matc
 
 For each target that passes, it also compares the target's approvers file with the files of step 3. It adds a line for each finding:
 
-*   `key_missing <key id>`: the target lacks the key of an approver in `/etc/seawall/approvers`.
+*   `key_missing <key id>`: the target lacks the key of an approver in `/etc/seawall/approvers`. A target that takes hardware keys only gets no such line for a key file.
 *   `key_revoked <fingerprint>`: the target still holds a key in `/etc/seawall/approvers-revoked`.
 *   `target_approvers_invalid <reason>`: the target's approvers file is invalid.
 *   `approver_keys_unread <reason>`: the gateway did not compare the keys, and the reason says why.
