@@ -13,9 +13,9 @@
 mod digest;
 mod forward;
 
-use std::fs::{self, File, Metadata, OpenOptions};
+use std::fs;
 use std::io::{self, BufReader, ErrorKind, Read, Write};
-use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -42,6 +42,10 @@ const NOT_GATEWAY_TIME: Duration = Duration::from_secs(1);
 /// The pause after a failed accept, so an error such as EMFILE does not spin the loop.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
+/// The most bytes of one write. The system can apply the timeout of the socket to each part of a
+/// larger write again.
+const MAX_WRITE: usize = 16 * 1024;
+
 /// The limits of the connections.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
@@ -67,7 +71,8 @@ fn log(message: impl std::fmt::Display) {
 /// Binds the socket, open to every local user: the check of the caller is the one gate.
 ///
 /// A socket at the path that refuses connections is stale, and it is replaced. Anything else at the
-/// path stops the start and stays.
+/// path stops the start and stays. Nothing joins these steps: of two services that start at the same
+/// moment over a stale socket, one can remove the socket of the other.
 pub fn bind(socket: &Path) -> Result<UnixListener, String> {
     let shown = socket.display();
     match fs::symlink_metadata(socket) {
@@ -103,24 +108,9 @@ fn probe(socket: &Path) -> io::Result<()> {
     receiver.recv_timeout(PROBE_TIME).unwrap_or(Ok(()))
 }
 
-/// Opens a regular file. A FIFO at the path does not block the open.
-fn open_regular(path: &Path) -> io::Result<(File, Metadata)> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(nix::libc::O_NONBLOCK)
-        .open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() {
-        return Err(io::Error::new(
-            ErrorKind::InvalidInput,
-            "it is not a regular file",
-        ));
-    }
-    Ok((file, meta))
-}
-
 /// A stream with a deadline for a whole message. It lowers the timeout of the socket before each
-/// read and write, so a slow drip does not extend the time.
+/// read and write, and writes at most [`MAX_WRITE`] bytes at once, so a slow drip does not extend the
+/// time.
 struct Timed<'a> {
     stream: &'a UnixStream,
     deadline: Instant,
@@ -146,7 +136,7 @@ impl Read for Timed<'_> {
 impl Write for Timed<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.stream.set_write_timeout(Some(self.left()?))?;
-        self.stream.write(bytes)
+        self.stream.write(&bytes[..bytes.len().min(MAX_WRITE)])
     }
 
     fn flush(&mut self) -> io::Result<()> {

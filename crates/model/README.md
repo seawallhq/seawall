@@ -6,7 +6,7 @@ The model service [crates/modeld](../modeld/README.md) uses the crate. The gatew
 
 ## Settings
 
-The settings file is `/etc/seawall/model.toml`. A missing file means that models are off. This file allows a model on the same machine:
+The settings file is `/etc/seawall/model.toml`. A missing file means that models are off. The crate refuses a path that is not a regular file, such as a folder or a FIFO. This file allows a model on the same machine:
 
 ```toml
 mode = "local"
@@ -79,7 +79,7 @@ In two cases, the packages are an `AnswerError`, and the counts and the model na
 ## Files
 
 *   [src/lib.rs](src/lib.rs): the contract of the crate, the routes and the closed list of reasons.
-*   [src/config.rs](src/config.rs): the settings file, its rules and its digest.
+*   [src/config.rs](src/config.rs): the settings file, its rules and its digest, and the open of a regular file, which the model service also uses.
 *   [src/wire.rs](src/wire.rs): the messages for `status` and `call`, their limits, the functions that read and write them, and the user of a caller.
 *   [src/chat.rs](src/chat.rs): the request body, its check against the settings, and the reading of the reply.
 *   [src/schema.rs](src/schema.rs): the form of an answer, as the JSON schema of a request and as the strict reading of an answer.

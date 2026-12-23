@@ -28,6 +28,11 @@ pub const MAX_TOKENS: u32 = 64;
 /// A digest that no file of a test has.
 pub const NO_FILE: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
+/// The service checks no model file that changed in the last 2 seconds. This wait is a little longer.
+pub fn wait_old_file() {
+    thread::sleep(Duration::from_millis(2100));
+}
+
 /// Calls `ready` until it gives a value.
 pub fn wait_for<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
     let start = Instant::now();
@@ -68,6 +73,14 @@ impl Folder {
     pub fn file(&self, name: &str, bytes: impl AsRef<[u8]>) -> PathBuf {
         let path = self.path(name);
         fs::write(&path, bytes).expect("a file");
+        path
+    }
+
+    /// Makes a FIFO that nobody writes to.
+    pub fn fifo(&self, name: &str) -> PathBuf {
+        let path = self.path(name);
+        let made = Command::new("mkfifo").arg(&path).status();
+        assert!(made.expect("mkfifo runs").success());
         path
     }
 }

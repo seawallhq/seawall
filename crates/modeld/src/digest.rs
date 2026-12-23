@@ -6,19 +6,22 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use model::config::LocalRoute;
+use model::config::{LocalRoute, open_regular};
 use model::wire::ModelFile;
 use sha2::{Digest, Sha256};
 
-use crate::open_regular;
+/// How old the last change of a file must be before a check. Two writes within one tick of the file
+/// system's clock have the same change time, so a result for a newer file can miss the second one.
+const SETTLE_TIME: Duration = Duration::from_secs(2);
 
 /// What the service knows about the model file now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FileState {
     /// The file has its digest, or the settings name no file.
     Known(ModelFile),
-    /// The check runs.
+    /// The check runs, or the file changed too recently for one.
     Checking,
     /// The file has another digest, or it cannot be read.
     Mismatch,
@@ -46,6 +49,16 @@ impl Subject {
             size: meta.size(),
             changed: (meta.ctime(), meta.ctime_nsec()),
         }
+    }
+
+    /// Whether the last change is at least [`SETTLE_TIME`] old. So is one in the future: only a clock
+    /// that was set back gives it, and the wait for that time could be long.
+    fn settled(&self, now: SystemTime) -> bool {
+        let now = now.duration_since(UNIX_EPOCH).unwrap_or_default();
+        let nanos = |seconds: i128, rest: i128| seconds * 1_000_000_000 + rest;
+        let age = nanos(now.as_secs().into(), now.subsec_nanos().into())
+            - nanos(self.changed.0.into(), self.changed.1.into());
+        age < 0 || age >= SETTLE_TIME.as_nanos() as i128
     }
 }
 
@@ -75,7 +88,8 @@ impl FileCheck {
     }
 
     /// The state of the model file of the settings. It starts a check in the background when no
-    /// result holds for the file as it is now.
+    /// result holds for the file as it is now. A file that changed within [`SETTLE_TIME`] gets no
+    /// check yet, because its result could not be kept.
     pub fn state(&self, local: &LocalRoute) -> FileState {
         let Some(path) = &local.model_path else {
             return FileState::Known(ModelFile::NotChecked);
@@ -90,7 +104,7 @@ impl FileCheck {
             Some((last, false)) if *last == subject => return FileState::Mismatch,
             _ => {}
         }
-        if checks.running {
+        if checks.running || !subject.settled(SystemTime::now()) {
             return FileState::Checking;
         }
         checks.running = true;
@@ -167,6 +181,11 @@ mod tests {
         }
     }
 
+    /// Waits until the last change of a file is old enough for a check.
+    fn wait_old() {
+        thread::sleep(SETTLE_TIME + Duration::from_millis(100));
+    }
+
     fn settled(check: &FileCheck, route: &LocalRoute) -> FileState {
         let start = Instant::now();
         loop {
@@ -201,8 +220,52 @@ mod tests {
     }
 
     #[test]
+    fn a_recent_change_is_not_settled() {
+        let file = TempFile::new("settled", b"abc");
+        let mut subject = Subject::new(&file.0, ABC, &fs::metadata(&file.0).expect("metadata"));
+        subject.changed = (1000, 999_999_999);
+        for (seconds, nanos, settled) in [
+            (1000, 999_999_999, false),
+            (1002, 999_999_998, false),
+            (1002, 999_999_999, true),
+            (5000, 0, true),
+            // The clock was set back.
+            (1000, 999_999_998, true),
+            (0, 0, true),
+        ] {
+            let now = UNIX_EPOCH + Duration::new(seconds, nanos);
+            assert_eq!(subject.settled(now), settled, "{seconds}.{nanos:09}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_just_changed_gets_no_result() {
+        let file = TempFile::new("recent", b"abc");
+        let good = route(&file.0, ABC);
+        // A slow machine can take longer than the limit between the two lines, so it tries again.
+        let start = Instant::now();
+        let check = loop {
+            assert!(start.elapsed() < Duration::from_secs(20), "too slow");
+            let check = FileCheck::default();
+            let change = Instant::now();
+            fs::write(&file.0, b"abc").expect("a new change time");
+            assert_eq!(check.state(&good), FileState::Checking);
+            if change.elapsed() < SETTLE_TIME {
+                break check;
+            }
+        };
+        let checks = check.lock();
+        assert!(!checks.running && checks.last.is_none());
+        drop(checks);
+        // A write of the same size, right after the first look at the file.
+        fs::write(&file.0, b"abd").expect("other bytes");
+        assert_eq!(settled(&check, &good), FileState::Mismatch);
+    }
+
+    #[test]
     fn a_result_holds_until_the_file_or_its_digest_changes() {
         let file = TempFile::new("holds", b"abc");
+        wait_old();
         let check = FileCheck::default();
         let good = route(&file.0, ABC);
         assert_eq!(check.state(&good), FileState::Checking);
@@ -224,6 +287,7 @@ mod tests {
     #[test]
     fn one_check_runs_at_a_time_and_a_lost_one_starts_again() {
         let file = TempFile::new("lost", b"abc");
+        wait_old();
         let check = FileCheck::default();
         check.lock().running = true;
         let running = Running(check.clone());

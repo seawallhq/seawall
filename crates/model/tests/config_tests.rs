@@ -2,6 +2,10 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use model::Route;
 use model::config::{Config, ConfigError, LocalRoute, Mode, Settings, load, parse};
@@ -360,6 +364,24 @@ fn a_file_that_cannot_be_read_is_an_error() {
         let error = load(&path).expect_err("no settings");
         assert_eq!(error.key, None, "{error}");
     }
+}
+
+/// The open of a FIFO would wait for a writer, so the load runs in a thread of its own.
+#[test]
+fn a_fifo_is_refused_at_once() {
+    let path = folder("fifo").join("model.toml");
+    let made = Command::new("mkfifo").arg(&path).status();
+    assert!(made.expect("mkfifo runs").success());
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = sender.send(load(&path));
+    });
+    let error = receiver
+        .recv_timeout(Duration::from_secs(20))
+        .expect("no wait")
+        .expect_err("no settings");
+    assert_eq!(error.key, None);
+    assert!(error.text.ends_with("it is not a regular file"), "{error}");
 }
 
 #[test]

@@ -9,7 +9,7 @@
 //! answer. [`templates`] holds the built-in instructions and the advisory of the model test,
 //! [`schema`] the form of an answer, and [`pseudonym`] the stand-in names of the targets.
 //!
-//! The crate opens no network connection. It opens one file, the settings file, and writes none. An
+//! The crate opens no network connection. It reads one file, the settings file, and writes none. An
 //! input never panics: every failure is a value. docs/designs/models_local_operation.md, "The model
 //! service", gives the rules.
 
@@ -63,7 +63,7 @@ pub enum Reason {
     BodyTooLarge,
     /// The body does not ask for the model and the output limit of the settings.
     RequestFieldsInvalid,
-    /// Another call on the route runs, or the model file is being checked.
+    /// Another call on the route runs, or the check of the model file has no result yet.
     Busy,
     /// The model file is not the one of the settings.
     ModelDigestMismatch,

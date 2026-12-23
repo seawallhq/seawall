@@ -5,12 +5,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use model::Reason;
-use model::config::{ConfigError, LocalRoute};
+use model::config::{ConfigError, LocalRoute, open_regular};
 use model::wire::MAX_ANSWER;
 use ureq::http::HeaderValue;
 use ureq::{Agent, Error, Timeout};
-
-use crate::open_regular;
 
 /// The most bytes of a key file.
 const MAX_KEY_FILE: usize = 4096;

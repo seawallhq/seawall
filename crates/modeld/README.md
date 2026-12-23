@@ -23,7 +23,9 @@ The service exits 2 for a usage error. It exits 1 when it cannot start, and prin
 *   Another kind of file is at the path of the socket. The service leaves it there.
 *   The service cannot create the socket.
 
-The service replaces a socket that refuses connections, which a killed service leaves behind. A settings file with an error does not stop the start. The service prints the error, and each request is refused until the file is right.
+The service replaces a socket that refuses connections, which a killed service leaves behind. Start one service only. When two start at the same moment over such a socket, neither finds it in use. One can then remove the socket of the other, and no caller reaches that other service.
+
+A settings file with an error does not stop the start. The service prints the error, and each request is refused until the file is right.
 
 ## Requests
 
@@ -48,7 +50,7 @@ The service checks a `call` in the order of this table and refuses it with the f
 | `body_too_large` | The body is over 64 KiB |
 | `malformed_request` | The body is cut short |
 | `request_fields_invalid` | The body asks for another model or another output limit than the settings |
-| `busy` | Another call runs, or the check of the model file runs |
+| `busy` | Another call runs, the check of the model file runs, or the model file changed in the last 2 seconds |
 | `model_digest_mismatch` | The model file has another digest than the settings, or the service cannot read it |
 
 ## The call to the runtime
@@ -69,7 +71,9 @@ One call runs at a time. When the gateway closes its connection during a call, t
 
 With `local.model_path` in the settings, the service compares the SHA-256 of the file with `local.model_sha256`. It does this at the start, and again at the first request after the file or one of these settings changes. The check has no time limit, and a large file takes minutes. During the check, a call gets `busy`, and `status` shows a null `model_file`.
 
-The service finds a change by the file's identity, size and change time. A write of the same size within one tick of the file system's clock can stay unseen. Only root and the owner of the file can write it.
+The service finds a change by the file's identity, size and change time. Two writes in quick succession can leave the same change time. So the service checks a file only when its last change is at least 2 seconds old. Until then, a call gets `busy` too, and the next request looks again.
+
+The service does not check the mode of the file. Give write access only to root or the owner of the file.
 
 ## The key and the log
 

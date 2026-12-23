@@ -28,7 +28,7 @@ use nix::unistd::Uid;
 use common::{
     Folder, MAX_TOKENS, MODEL, Modeld, NO_FILE, Program, RawServer, Reply, Stub, ask, call_request,
     connect, modeld_command, own_user, plain_settings, prompt, raw_call, read_reply, read_rest,
-    send_raw, settings, sha256_hex, stub_command, try_ask, wait_for, wait_socket,
+    send_raw, settings, sha256_hex, stub_command, try_ask, wait_for, wait_old_file, wait_socket,
 };
 
 /// The refusal of a response.
@@ -204,6 +204,14 @@ fn each_refusal_alone() {
     refused(&modeld.call(&body).response, Reason::ModelOff, None);
     let config_sha256 = None;
     assert_eq!(modeld.status(), Response::Off { config_sha256 });
+    // The open of a FIFO would wait for a writer.
+    modeld.folder.fifo("model.toml");
+    refused(&modeld.status(), Reason::ConfigInvalid, None);
+    refused(
+        &ask_route(Route::Local, NO_FILE, &body),
+        Reason::ConfigInvalid,
+        None,
+    );
 
     assert!(stub.stored().is_empty());
 }
@@ -401,10 +409,11 @@ fn the_model_file_is_checked_again_after_a_change() {
     assert_eq!(stub.stored().len(), 2);
 
     // Nothing to read, so no check runs.
-    let fifo = folder.path("fifo");
-    let made = std::process::Command::new("mkfifo").arg(&fifo).status();
-    assert!(made.expect("mkfifo runs").success());
-    for path in [folder.path("missing"), folder.path("stub"), fifo] {
+    for path in [
+        folder.path("missing"),
+        folder.path("stub"),
+        folder.fifo("fifo"),
+    ] {
         modeld.write_settings(&file_settings(&url, &path, NO_FILE));
         mismatch(&modeld.call(&body));
         assert_eq!(local_status(modeld.status()).model_file, None);
@@ -419,6 +428,7 @@ fn the_model_file_is_checked_at_the_start() {
     let stub = Stub::start(&folder, "stub", TEST_ANSWER);
     let file = folder.file("model", "weights");
     let text = file_settings(&stub.url("ok"), &file, &sha256_hex(b"weights"));
+    wait_old_file();
     let mut wait = Duration::from_millis(200);
     loop {
         let modeld = Modeld::start(&text);
@@ -440,6 +450,7 @@ fn a_running_check_makes_a_call_busy_and_answers_a_status() {
     let path = folder.path("model");
     let file = fs::File::create(&path).expect("a file");
     file.set_len(256 * 1024 * 1024).expect("a sparse file");
+    wait_old_file();
     let modeld = Modeld::start(&file_settings(&stub.url("ok"), &path, NO_FILE));
     refused(
         &modeld.call(&prompt("an advisory")).response,
@@ -598,8 +609,46 @@ fn no_key_prompt_or_answer_in_the_log_or_a_header() {
         let request = call_request(route, digest, body.len() as u64);
         keep(ask(&modeld.socket, &request, &body));
     }
-    headers.extend(send_raw(&modeld.socket, b"prompt-marker\n"));
-    headers.extend(send_raw(&modeld.socket, b"{\"op\":\"prompt-marker\"}\n"));
+
+    // A call that runs makes the next one busy.
+    let held = Stub::start(&folder, "held", "answer-marker");
+    let slow = format!("{more}\ntimeout_seconds = 900");
+    modeld.write_settings(&plain_settings(&held.url("slow"), &slow));
+    let running = start_call(&modeld, &body);
+    held.wait_stored(1);
+    keep(modeld.call(&body));
+    drop(held);
+    keep(finish(running));
+    let missing = folder.path("prompt-marker");
+    let more = format!("{more}\nmodel_path = '{}'", missing.display());
+    modeld.write_settings(&plain_settings(&stub.url("ok"), &more));
+    keep(modeld.call(&body));
+    modeld.write_settings("mode = 'off'");
+    keep(modeld.call(&body));
+    let own = own_user();
+    let other = if own == "nobody" { "daemon" } else { "nobody" };
+    let text = plain_settings(&stub.url("ok"), &bad);
+    let stranger = Modeld::start_in(Folder::new(), &text, other, |_| {});
+    keep(stranger.call(&body));
+
+    let text = plain_settings(&stub.url("ok"), &more);
+    modeld.write_settings(&text);
+    let mut long = b"prompt-marker ".repeat(MAX_HEADER);
+    long.push(b'\n');
+    let too_large = b"prompt-marker ".repeat(MAX_PROMPT as usize / 14 + 1);
+    let mut large = raw_call("local", &sha256_hex(text.as_bytes()), too_large.len());
+    large.extend_from_slice(&too_large);
+    for (bytes, reason) in [
+        (b"prompt-marker\n".as_slice(), "malformed_request"),
+        (b"{\"op\":\"prompt-marker\"}\n", "unknown_operation"),
+        (&long, "line_too_long"),
+        (&large, "body_too_large"),
+    ] {
+        let answer = send_raw(&modeld.socket, bytes);
+        let shown = String::from_utf8_lossy(&answer).into_owned();
+        assert!(shown.contains(&format!("\"{reason}\"")), "{shown}");
+        headers.extend(answer);
+    }
 
     assert_eq!(
         reasons,
@@ -614,13 +663,19 @@ fn no_key_prompt_or_answer_in_the_log_or_a_header() {
             Some(Reason::RequestFieldsInvalid),
             Some(Reason::ConfigChanged),
             Some(Reason::RouteOff),
+            Some(Reason::Busy),
+            Some(Reason::BadResponse),
+            Some(Reason::ModelDigestMismatch),
+            Some(Reason::ModelOff),
+            Some(Reason::NotGateway),
         ]
     );
-    let log = modeld.stderr();
-    assert!(log.contains("local.api_key_file"), "{log}");
-    for text in [log, String::from_utf8(headers).expect("text")] {
-        assert!(!text.contains("marker"), "{text}");
+    for log in [modeld.stderr(), stranger.stderr()] {
+        assert!(log.contains("local.api_key_file"), "{log}");
+        assert!(!log.contains("marker"), "{log}");
     }
+    let headers = String::from_utf8(headers).expect("text");
+    assert!(!headers.contains("marker"), "{headers}");
 }
 
 // --- Replies that the stand-in does not give -------------------------------------------------
@@ -759,6 +814,39 @@ fn a_caller_that_does_not_read_loses_its_connection() {
     });
     let rest = read_rest(&mut stream);
     assert!((rest.len() as u64) < MAX_ANSWER, "{} bytes", rest.len());
+}
+
+/// Each step of this caller frees some room in the socket, so a timeout for one write would start
+/// again at each step.
+#[test]
+fn a_caller_that_reads_slowly_loses_its_connection() {
+    let folder = Folder::new();
+    let stub = Stub::start(&folder, "stub", TEST_ANSWER);
+    let limit = Duration::from_millis(500);
+    let limits = Limits {
+        response_time: limit,
+        ..LIMITS
+    };
+    let service = InProcess::start(&plain_settings(&stub.url("huge"), ""), limits);
+    let body = prompt("an advisory");
+    let mut stream = connect(&service.socket);
+    model::wire::write_request(&mut stream, &service.call(&body), &body).expect("a call");
+    // The first byte shows that the time of the response runs.
+    let mut part = vec![0; 64 * 1024];
+    stream.read_exact(&mut part[..1]).expect("a response");
+    let mut length = 1;
+    loop {
+        thread::sleep(limit * 4 / 5);
+        match stream.read(&mut part) {
+            Ok(0) => break,
+            Ok(n) => length += n as u64,
+            Err(error) => {
+                assert_eq!(error.kind(), ErrorKind::ConnectionReset, "{error}");
+                break;
+            }
+        }
+    }
+    assert!(length < MAX_ANSWER, "{length} bytes");
 }
 
 #[test]
