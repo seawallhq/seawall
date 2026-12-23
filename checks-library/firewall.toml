@@ -44,7 +44,7 @@ title = "Every Seawall firewall table with a file is loaded"
 class = "human-only"
 retest = "always"
 read = [{ fact = "seawall_tables", finding_when = { any_line = { 2 = { equals = "missing" } } }, unset_is = "clean" }]
-advice = "A firewall table of Seawall has a file on the server but is not loaded, so its rules do not protect the server. The table is seawall-<plan id>. In the record, read the last intent or outcome line of that plan. Only if it is an outcome with action apply and state applied, and the server has no /var/lib/seawall-target/<plan id>/reverse-failed, run systemctl restart seawall-firewall.service. Its journal names a table that fails. In every other case, a restart can load a reversed rule, or leaves out a rule that no confirm confirmed: repair the cause, then run seawall fix reverse <plan id>."
+advice = "A firewall table of Seawall has a file on the server but is not loaded, so its rules do not protect the server. The table is seawall-<plan id>. In the record, read the last intent or outcome line of that plan. Only if it is an outcome with action apply and state applied, and the server has no /var/lib/seawall-target/<plan id>/reverse-failed, run systemctl restart seawall-firewall.service. The journal of that unit names a table that fails. In every other case, a reverse can have failed, and a restart loads the reversed rule: repair the cause, then run seawall fix reverse <plan id> again."
 
 [[check]]
 id = "firewall-ufw-rate-limit"

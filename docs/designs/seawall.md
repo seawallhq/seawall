@@ -347,19 +347,11 @@ With a guard delay, `confirm` writes the file, and without one, `apply` writes i
     When a file that a boot loads cannot be removed, `reverse` still deletes the table, because the timer runs it only once and a locked-out client needs the port open.
     It then exits 2 with the marker and names the file, whose table a later load brings back until a `reverse` removes the file.
 *   A stop of `nftables.service`, or a `flush ruleset` by hand, removes the table until the next restart of the unit or the next reboot, and the re-test then finds the open port again.
-    The check `firewall-seawall-tables-loaded` finds the missing table in this case, after a `reverse` that failed to remove the file, and for an unconfirmed table that `load-tables` left out.
+    The check `firewall-seawall-tables-loaded` finds the missing table in this case and after a `reverse` that failed to remove the file.
     A restart of the unit is right only in the first case, so the advice asks for two signs of it: no `reverse-failed`, and a last `intent` or `outcome` line of the plan with action `apply` and state `applied`.
-*   A power loss during `confirm` ends the timer, so the marker decides whether `load-tables` loads the file at boot.
-    With an empty marker, `confirm` had written the file and had not passed all its checks.
-    The table does not load, so the reboot undoes the step, as it does for a step with no file.
-    With `stopping-timer`, `confirm` had passed every check and can have stopped the timer.
-    The table loads, for the same reason that a failed `confirm` keeps this file.
-    A power loss right before the stop also gives this marker, so the table then loads with no guard.
-    That is accepted, because the health checks and every check of `confirm` had passed, and `reverse` removes the rule.
-    With another text, or with a marker that is no regular file or cannot be read, nothing proves a passed check, so the table does not load.
-    `load-tables` exits 1 and names each table that it leaves out, and `firewall-seawall-tables-loaded` finds it.
-    A `confirm` then exits 2 and takes the file back when the marker is empty.
-    When the marker proves nothing, `confirm` keeps the file and only `reverse` clears it.
+*   A power loss after `confirm` wrote the file and before it stopped the timer leaves a table that comes back at boot with no successful `confirm`.
+    The health checks had passed by then, and `reverse` removes it.
+    The other order leaves a running rule with neither a timer nor a file, so this one is accepted.
 
 A table with no file does not survive a reboot.
 A transient timer does not survive a reboot either: after a reboot inside the guard delay, the saved state stays and `pending` lists the plan id.

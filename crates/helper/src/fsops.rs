@@ -659,6 +659,7 @@ pub mod sync_log {
         static PATHS: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
         static FAIL: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
         static FULL: Cell<bool> = const { Cell::new(false) };
+        static NO_NEW: Cell<bool> = const { Cell::new(false) };
     }
 
     /// Forgets the earlier syncs, and makes the syncs with a number in `fail` from now on fail. The
@@ -676,6 +677,18 @@ pub mod sync_log {
 
     pub(super) fn take_write() -> rustix::io::Result<()> {
         if FULL.with(Cell::get) {
+            return Err(rustix::io::Errno::NOSPC);
+        }
+        Ok(())
+    }
+
+    /// From now on, whether each [`create_new`] fails, as on a disk with no free inode.
+    pub fn no_new_file(none: bool) {
+        NO_NEW.with(|n| n.set(none));
+    }
+
+    pub(super) fn take_create() -> rustix::io::Result<()> {
+        if NO_NEW.with(Cell::get) {
             return Err(rustix::io::Errno::NOSPC);
         }
         Ok(())
@@ -868,6 +881,8 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> Result<(), FsError> {
 /// Creates the empty file of [`write_new`], for a caller that must tell a file that it could not
 /// create from one that it could not write.
 pub fn create_new(path: &Path) -> Result<File, FsError> {
+    #[cfg(test)]
+    sync_log::take_create()?;
     let (parent, name) = split(path)?;
     let dir = open_dir(parent)?;
     let fd = open_in(
@@ -1771,6 +1786,17 @@ mod tests {
         std::fs::create_dir(s.0.join(".a.nft.new")).unwrap();
         assert!(write_replace_keep(&s.0, "a.nft", b"newer", me(), 0o644).is_err());
         assert_eq!(std::fs::read(s.0.join("a.nft")).unwrap(), b"new");
+        std::fs::remove_dir(s.0.join(".a.nft.new")).unwrap();
+        // Only the sync of the folder fails, after the rename: the name stays, or goes with
+        // write_replace.
+        sync_log::start(1..2);
+        let kept = write_replace_keep(&s.0, "a.nft", b"newer", me(), 0o644);
+        sync_log::start(1..2);
+        let removed = write_replace(&s.0, "b.nft", b"b", me(), 0o644);
+        sync_log::start(0..0);
+        assert!(kept.is_err() && removed.is_err());
+        assert_eq!(std::fs::read(s.0.join("a.nft")).unwrap(), b"newer");
+        assert_eq!(list_names(&s.0).unwrap(), ["a.nft"]);
     }
 
     #[test]

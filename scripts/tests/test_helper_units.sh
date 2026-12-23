@@ -64,21 +64,13 @@ got="$(lines "$unit" | LC_ALL=C sort)"
 [ "$got" = "$want" ] ||
   fail "the directives of the unit differ: $(diff <(echo "$want") <(echo "$got"))"
 
-# The drop-in has no mount unit in its order. One puts nftables.service in an ordering cycle when
-# /var is on a network mount. systemd then leaves out a start, and the server can run with no
-# firewall.
-if lines "$drop_in" | grep -E '[a-z-]+\.mount|RequiresMountsFor=|WantsMountsFor=|remote-fs' >/dev/null; then
-  fail "the drop-in orders nftables.service after a mount unit"
-fi
 # The drop-in runs the loader after each start and reload of nftables.service. The leading - keeps
-# a failure of the helper away from that service. The order after local-fs.target makes the saved
-# states readable, also when /var is a mount of its own.
-want="$(printf '%s\n' After=local-fs.target TimeoutStartSec=420 "ExecStartPost=-$loader" "ExecReload=-$loader")"
+# a failure of the helper away from that service.
+want="$(printf '%s\n' TimeoutStartSec=420 "ExecStartPost=-$loader" "ExecReload=-$loader")"
 got="$(lines "$drop_in")"
 [ "$got" = "$want" ] ||
   fail "the directives of the drop-in differ: $(diff <(echo "$want") <(echo "$got"))"
-[ "$(grep -e '^\[' -e '^After=' "$drop_in")" = "$(printf '%s\n' '[Unit]' After=local-fs.target '[Service]')" ] ||
-  fail "the drop-in does not have After= in [Unit] and the rest in [Service]"
+[ "$(grep '^\[' "$drop_in")" = "[Service]" ] || fail "the drop-in has another section than [Service]"
 
 # The start timeout of both covers the longest wait of the loader for the lock, and a minute more.
 wait="$(sed -n 's/^pub const LOAD_LOCK_WAIT: Duration = Duration::from_secs(\([0-9]*\));$/\1/p' \

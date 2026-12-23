@@ -1,9 +1,8 @@
 # The Seawall firewall boot unit of a target. Install as
 # /etc/systemd/system/seawall-firewall.service, with the drop-in nftables-seawall.conf of
 # nftables.service, then enable it. It loads each table file in /etc/seawall-target/nftables/, so
-# that a confirmed firewall fix is in force again after a restart of the target. It leaves out a
-# table that no confirm confirmed. A file that does not load does not stop the others. In both
-# cases the unit ends failed, and the journal names the tables.
+# that a confirmed firewall fix is in force again after a restart of the target. A file that does
+# not load does not stop the others, and the unit then ends failed. The journal names the tables.
 [Unit]
 Description=Seawall firewall tables
 Documentation=https://github.com/seawallhq/seawall/blob/main/helper/install.md

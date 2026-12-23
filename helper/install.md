@@ -93,22 +93,15 @@ systemctl daemon-reload
 systemctl enable seawall-firewall.service
 systemctl is-enabled seawall-firewall.service
 systemctl show -p DropInPaths --value nftables.service
-systemctl show -p After --value nftables.service
 ```
 
-On a target that has an earlier version of these files, run the same commands again. They replace the installed unit and drop-in.
-
-The last three commands show whether the install worked:
+The last two commands show whether the install worked:
 
 *   `is-enabled` prints `enabled`. Without the unit, the rule does not last over a reboot.
 *   `show` prints a list that holds `/etc/systemd/system/nftables.service.d/seawall.conf`. Without the drop-in, a start of `nftables.service` removes the rule.
-*   The second `show` prints a list that holds `local-fs.target`. If the list lacks it, the installed drop-in is an earlier version. That version can load the tables before `/var` is mounted, when `/var` is a file system of its own. The helper then cannot read which tables are unconfirmed, and loads them all.
 
-The drop-in waits for the local file systems. It does not wait for a `/var` or `/var/lib` with the mount option `nofail` or on a network mount. It also starts when that mount fails. In these cases `load-tables` can run without the saved states. It then cannot read which tables are unconfirmed, and loads them all.
+If either one prints something else, `apply firewall_restrict_port` refuses each plan on this target with exit 1. `confirm` of such a plan exits 2. The helper asks systemd for the drop-in and does not look for the file, so this check has two limits:
 
-If one of the first two prints something else, `apply firewall_restrict_port` refuses each plan on this target with exit 1. `confirm` of such a plan exits 2. The helper asks systemd for the drop-in and does not look for the file, so this check has three limits:
-
-*   The helper does not tell an earlier version of the drop-in from this one. Only the second `show` above does.
 *   On Debian 13, systemd lists no drop-in for a masked `nftables.service`. The helper then refuses the plan. Run `systemctl unmask nftables.service` first.
 *   After somebody deletes the drop-in file, systemd still lists it until the next `systemctl daemon-reload` or reboot. The helper does not see the loss before that.
 
@@ -730,9 +723,7 @@ Then `apply` creates the nonce file `/var/lib/seawall-target/signed/<nonce>` and
 
 `seawall-firewall.service` runs `seawall-helper load-tables`, before the network starts and after `nftables.service`, `ufw.service` and `firewalld.service`. This mode takes no argument. It loads each file `seawall-<plan id>.nft` in `/etc/seawall-target/nftables/`, in the order of the names, and leaves out every other name. Each file replaces its own table, so a second load never doubles a rule. With no folder or no table file, it loads nothing and exits 0.
 
-`load-tables` does not load a table that no `confirm` confirmed. The file `unconfirmed-table` in the saved state shows such a table. "The saved states, the lock and the timers" below gives each text of that file and its effect.
-
-A file that does not load does not stop the others, and neither does an unconfirmed table. In both cases, `load-tables` exits 1. Its one line in the journal names each table that failed and each unconfirmed table. What systemd shows depends on the job:
+A file that does not load does not stop the others. `load-tables` then exits 1, and its one line in the journal names each table that failed. What systemd shows depends on the job:
 
 *   After a boot, a start or a restart of the unit, the unit is `failed`.
 *   After a reload, only the reload job fails. The unit stays `active`, so read the journal.
@@ -761,11 +752,10 @@ The unit works beside `ufw` and `firewalld`. A reload, a restart or a stop of ei
 
 ### A table with a file that is not loaded
 
-The check `firewall-seawall-tables-loaded` finds a table that has a file and is not loaded, `missing` in `inspect seawall_tables`. There are three cases:
+The check `firewall-seawall-tables-loaded` finds a table that has a file and is not loaded, `missing` in `inspect seawall_tables`. There are two cases, and they need opposite steps:
 
 *   Something removed the table of a confirmed fix, such as a stop of `nftables.service`, or the table did not load. A restart of the unit loads it again.
 *   A reverse removed the table but failed to remove its file. A restart of the unit then loads the reversed rule again, so do not restart it. Repair the cause, then run `seawall fix reverse <plan id>` again.
-*   A `confirm` was cut off before it had passed all its checks. Then the target restarted, or `nftables.service` flushed the tables. The rule is not in force, and a restart of the unit does not load it. The journal names the table as unconfirmed. Run `seawall fix reverse <plan id>`, then make a new plan if you still want the fix.
 
 To tell them apart, look at the target first:
 
@@ -790,7 +780,7 @@ Restart the unit only when both of these hold:
 systemctl restart seawall-firewall.service
 ```
 
-In every other case, reverse the plan with `seawall fix reverse <plan id>`, also when an earlier reverse ran. A restart of the gateway loses most plans, and the command then answers `unknown_plan`. If it does, run the reverse as root on the target:
+In every other case, reverse the plan again with `seawall fix reverse <plan id>`. A restart of the gateway loses most plans, and the command then answers `unknown_plan`. If it does, run the reverse as root on the target:
 
 ```sh
 /usr/local/sbin/seawall-helper reverse <plan id>
@@ -877,16 +867,12 @@ The limits on Debian 11 and Ubuntu 20.04 are:
 *   Before `confirm` writes a new table file, it writes the empty file `unconfirmed-table` in the saved state. Right before it stops the timer, it writes `stopping-timer` into that file. It removes the file when the timer is stopped. If it cannot remove it, it exits 2, the timer is stopped and the table file stays. Send `confirm` again.
 *   When `confirm` of a firewall step stopped the timer but cannot stop the service, it exits 2 and keeps the file. No timer is left to reverse the step, so the step lasts, also after a reboot. If a reverse of the timer already waits for the lock, it still removes the file and the table. To finish the `confirm`, send it again. To undo the step, run `reverse`.
 *   `unconfirmed-table` tells `confirm` what to do with a table file when it fails before the timer is stopped. A table file without it belongs to a confirmed plan, and no failed `confirm` removes it. So a failed second `confirm` cannot undo a fix that already lasts. A table file with it comes from a `confirm` that failed or was cut off. If no `confirm` has stopped the timer, the next `confirm` that fails removes both files.
-*   `unconfirmed-table` also tells `load-tables` whether to load the table file. After a reboot no timer is left, so a table that loads has no automatic reverse:
-    *   With no `unconfirmed-table`, the plan is confirmed. The table loads.
-    *   When `unconfirmed-table` is empty, no `confirm` passed all its checks. The table does not load, and `load-tables` names it. A `confirm` then exits 2 and removes both files, and `reverse` clears the saved state.
-    *   When `unconfirmed-table` holds `stopping-timer`, a `confirm` had passed every check, and only the stop of the timer was left. The table loads. To finish the `confirm`, send it again. To undo the step, run `reverse`.
-    *   `unconfirmed-table` can also hold another text, be a link or a folder, or be unreadable. Then nothing shows that a `confirm` passed its checks. The table does not load, and `load-tables` names it. If the table is not in force, `confirm` fails and keeps both files. Run `reverse`, which removes them.
+*   `load-tables` loads each table file and does not read `unconfirmed-table`. A restart can cut off a `confirm` after it wrote the table file and before it stopped the timer. The table then loads, and no timer is left. To finish the `confirm`, send it again. To undo the step, run `reverse`.
 *   When `unconfirmed-table` holds `stopping-timer`, an earlier `confirm` can have stopped the timer. A `confirm` that fails then asks systemd for the timer. If the timer is loaded, `confirm` removes both files, and the timer reverses the step. If the timer is gone or systemd does not answer, `confirm` keeps both files, and its reason says that no table file is removed. Repair the cause, then send `confirm` again. To undo the step, run `reverse`.
 *   When `confirm` removes the two files, `/etc/seawall-target/nftables/` can be missing or a link. `confirm` then keeps `unconfirmed-table`, and its reason says that an unconfirmed table file can be left. Put the folder back, then send `confirm` again or run `reverse`.
 *   An earlier helper wrote no `unconfirmed-table`. So a table file that its failed `confirm` left behind counts as confirmed. To remove such a file, run `reverse`.
 *   `reverse` of a `firewall_restrict_port` step removes the table file first, then the table. A file or a table that is already gone counts as removed. When `reverse` cannot remove the file, it still deletes the table, so the port is open again. It then exits 2, and the reason names the file. The next load of the table files, such as at a reboot, brings the table back. Repair the cause, then run `reverse` again.
-*   A transient timer does not survive a reboot. After a reboot inside the guard delay, the saved state stays and `pending` lists the plan id. The step stays too, except the table of `firewall_restrict_port`. That table is gone, unless a `confirm` had passed every check before the reboot. When the table is gone, `confirm` fails for that plan, and `reverse` clears its saved state.
+*   A transient timer does not survive a reboot. After a reboot inside the guard delay, the saved state stays and `pending` lists the plan id. The step stays too, except the table of `firewall_restrict_port`. That table is gone, unless a `confirm` had written its file before the reboot. When the table is gone, `confirm` fails for that plan, and `reverse` clears its saved state.
 *   When a reverse exits 2, or `apply` exits 2, the helper leaves the file `reverse-failed` in the saved state. It leaves none when it cannot write there. `confirm` then exits 2 and leaves the timer and the service as they are. A later `reverse` that succeeds removes the saved state with the file.
 
 To list the applied steps and reverse one by hand, run as root:
