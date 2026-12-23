@@ -26,7 +26,7 @@ The gateway checks it against the approvers files of the tool's machine before a
 It then sends the plan with the block and the signature to the executor, runs its health checks and reverses the plan when a check fails.
 `fix_reverse` reverses an applied plan.
 `stop` makes the gateway refuse new plans and finish no further steps of running ones.
-It also stops the runs that are going, each before its next target.
+It also stops the runs of `check` and `retest` that are going, each before its next target.
 `resume`, by an approver, clears the stop.
 `retest` reads the record and starts a run of the checks behind closed findings and open findings that only a person can fix (`src/retest.rs`).
 It also runs every check with `retest = "always"` on every target (`src/check_flow.rs`).
@@ -40,11 +40,17 @@ No check uses the data yet.
 `draft_add` stores a draft check file and says whether it is valid.
 `check_approve`, by an approver, approves the exact bytes of a draft, and `check_withdraw` withdraws them (`src/drafts.rs`).
 No command sends these three operations, and an approved file does not run yet.
+`domain_add` makes the proof token of a domain of the scope file.
+`domain_prove` asks the lookup service for the proof record and writes the result (`src/domain_flow.rs`).
+`domain_daily` starts a run that checks the proof of every domain (`src/runs.rs`).
+One such run goes at a time, one more can wait, and `stop` ends both at once.
 At start, before it binds the socket, the gateway reads the record once (`src/startup.rs`).
-It takes the stop state, the approved check files, the taken ids and the imports of security data from it.
+It takes the stop state, the state of the domains, the approved check files, the taken ids and the imports of security data from it.
 It removes the unfinished files that a stopped gateway left in the content folder (`src/content.rs`).
-Then it settles each fix action that the record leaves unfinished (`src/recover.rs`), and imports the security data.
+Then it writes the outcome of each interrupted run of `domain_daily` and settles each fix action that the record leaves unfinished (`src/recover.rs`).
+After that, it imports the security data.
 It implements "Processes on the tool's machine" and "5. `crates/gateway/`" of [docs/designs/seawall.md](../../docs/designs/seawall.md), and "Import" of [docs/designs/check_library_advisories.md](../../docs/designs/check_library_advisories.md).
+The three domain operations implement "Ownership proof" and "Runs" of [docs/designs/domain_assessment.md](../../docs/designs/domain_assessment.md).
 The socket protocol is in [docs/agents.md](../../docs/agents.md).
 
 ## Run
@@ -58,7 +64,7 @@ seawall-gatewayd --socket <path> --record <dir> --installation <id> --scope <fil
 | `--socket` | Required | The Unix socket to listen on, mode 0666 |
 | `--record` | Required | The record folder. The gateway locks `gateway.lock` in it. |
 | `--installation` | Required | The installation identifier that `seawall init` wrote |
-| `--scope` | Required | The scope file, read at each `scope_check`, `check`, `report`, `retest`, `fix_plan`, `fix_approve` and `fix_reverse`, and at start when the record leaves plans open |
+| `--scope` | Required | The scope file, read at each `scope_check`, `check`, `report`, `retest`, `fix_plan`, `fix_approve`, `fix_reverse`, `domain_add`, `domain_prove` and `domain_daily`, and at start when the record leaves plans open |
 | `--approvers` | Required | The approvers file of the tool's machine, `/etc/seawall/approvers` when packaged: one `<key id> <user> <key type> <base64 public key>` line for each approver key, at most 64, and `#` comments. It is read whole at each `fix_approve` and `scope_check`, at most 64 KiB, and not through a link. |
 | `--approvers-revoked` | Required | The revoked keys, `/etc/seawall/approvers-revoked` when packaged: one `SHA256:<base64>` fingerprint for each line, and `#` comments. It is read as the approvers file is, so a revocation takes effect at the next `fix_approve`. The next `scope_check` lists each target that still holds the revoked key. |
 | `--read-key` | Required | The private key of `seawall-read`, read at each `scope_check`, `check`, `retest`, `fix_plan` and `fix_approve`, and at start when the record leaves plans open |
@@ -66,12 +72,14 @@ seawall-gatewayd --socket <path> --record <dir> --installation <id> --scope <fil
 | `--approvers-group` | `seawall-approvers` | The group of the approver role |
 | `--config` | `/etc/seawall/config.toml` | The configuration file. The gateway reads it at start and at each `check`, `retest`, `advisories_import` and `advisories_status`. These use two parts of it. `check_deadline_seconds` is the time for one target of a run. The table `[advisories]` gives the folder and the releases of the security data. At each `fix_plan`, it reads the guard delay and the plan expiry, and checks the whole file. Only `fix_plan` needs the file: without it, the others use 900 seconds and the defaults of the table. |
 | `--executor-socket` | `/run/seawall-executor/executor.sock` | The socket of the executor `seawall-executord` |
-| `--lookup-socket` | `/run/seawall-lookup/lookup.sock` | The socket of the lookup service `seawall-lookupd`. No operation asks it yet. |
+| `--lookup-socket` | `/run/seawall-lookup/lookup.sock` | The socket of the lookup service `seawall-lookupd`, which `domain_prove` and `domain_daily` ask |
+| `--lapse-seconds` | 3600 | The time from the first failed proof to the lapse of a domain, from 1 to 3600 seconds. Only a build with the feature `test-ranges` has it. |
 | `--advisories-dir` | `/var/lib/seawall/advisories` | The folder of the gateway's own copy of the security data. The gateway uses the copy at start when the folder of `seawall-fetch` is missing or bad. The gateway creates it. When it cannot, it says so on standard error and works without the copy. The packaged unit does not let it create the folder yet (not built yet). |
 | `--content` | `/var/lib/seawall/content` | The folder of the draft check files, each named by the SHA-256 of its bytes. The gateway also starts without the folder. It creates the folder at the first draft, when the parent folder exists. |
 
 It exits 2 for a usage error, and 1 when it cannot start.
 For example, another gateway holds the record lock, the record cannot be read, or a line of the recovery or of the import cannot be written.
+A `proof` line that the gateway does not know stops the start too.
 A build whose profile `strict` has no check does not start either.
 A socket that another process listens on stops the start too.
 On Linux, that includes a process that accepts nothing and has a full backlog.
@@ -86,9 +94,13 @@ The gateway never waits for it.
     It also holds the thread of a run, `status` of a run with its pages, and the `report` request.
     Its run table has one place for a run of `check` and one for a run of `retest`.
 *   [src/scope.rs](src/scope.rs): the scope file and its checks, the profile of each target, the `[[domain]]` tables, the host-key pin and the expected helper checksum.
-    No operation reads the domains yet.
 *   [src/lookup_client.rs](src/lookup_client.rs): `LookupClient`, the client of the lookup service ([crates/lookup](../lookup/README.md)).
+    Every request and every run shares one client, each on a runtime of its own.
     "Connections" and "Checks on both sides" of [domain_assessment.md](../../docs/designs/domain_assessment.md) give its limits and its refusals.
+*   [src/domain_flow.rs](src/domain_flow.rs): `domain_add`, `domain_prove`, and the one function that writes a `proof` line and keeps the state of the domains with it.
+    After a failed record write, it reads that state from the record again.
+    It refuses a record that lacks the last line that the state knows.
+*   [src/runs.rs](src/runs.rs): `domain_daily`, with the running and the waiting place, the thread of a run, its stop, and its `intent` and `outcome` lines.
 *   [src/approvers.rs](src/approvers.rs): the two approvers files of the tool's machine, and the check of a signature for `fix_approve`.
 *   [src/config.rs](src/config.rs): the configuration file: its size limit, its keys, their ranges and their defaults.
     The loader of the table `[advisories]` is in [crates/advisories](../advisories/README.md).
@@ -97,7 +109,7 @@ The gateway never waits for it.
     The command line takes its limits from them.
     They follow from the limits of one check, so a new check does not change them.
 *   [src/fix_flow.rs](src/fix_flow.rs): the plan table, the stop flag, the plan block with its nonce, the executor client, and the run of `fix_approve` and `fix_reverse`.
-*   [src/startup.rs](src/startup.rs): the one read of the record at start, for the recovery, for the check files and for the imports of security data.
+*   [src/startup.rs](src/startup.rs): the one read of the record at start, for the recovery, the check files, the state of the domains and the imports of security data.
 *   [src/drafts.rs](src/drafts.rs): the drafts, the approved check files and the taken ids, built from the record lines.
     It holds the validation of a draft and the rules of `check_approve` and `check_withdraw`.
     It reads and writes no file.
@@ -105,6 +117,7 @@ The gateway never waits for it.
     It also has the sweep of unfinished files at start.
 *   [src/recover.rs](src/recover.rs): the recovery at start.
     It scans the record for the fix actions with no settled outcome and for the stop state.
+    It also finds the runs of `domain_daily` with no outcome, and the domains that have their line of the run.
     It maps the helper's fact `pending` on each target to an outcome state, and gives the plans to keep in the plan table.
 *   [src/check_flow.rs](src/check_flow.rs): the reads and the evaluation of the checks on one target that passed the gate.
     A run of `check` or `retest` reads a target with one batch, and `fix_plan` reads each fact with its own call.
@@ -126,10 +139,16 @@ The gateway never waits for it.
 *   [tests/gateway_tests.rs](tests/gateway_tests.rs): the operations of the gateway against a test SSH server and a fake executor.
     The names of the test functions say what each case covers.
 *   [tests/lookup_client_tests.rs](tests/lookup_client_tests.rs): the client of the lookup service against a fake service: the responses, the two reasons, the time limit, the connection limit, dropped requests and a service that starts again.
+    Two tests use one client on several threads.
+*   [tests/domain_tests.rs](tests/domain_tests.rs): the three domain operations against the fake lookup service: the roles, each refusal in order, the exact record lines, the waiting run, the stop, the restart, and a record that is replaced after a failed write.
+*   [tests/lapse_tests.rs](tests/lapse_tests.rs): the lapse with `--lapse-seconds`, and the values of that argument.
+    It runs only with the feature.
 *   [tests/scope_domain_tests.rs](tests/scope_domain_tests.rs): each rule of the `[[domain]]` tables, with and without the feature `test-ranges`.
 *   [tests/test_hooks_off.rs](tests/test_hooks_off.rs): a build without the feature has no test argument and refuses 10.0.0.1.
 *   [tests/support/fake_lookup.rs](tests/support/fake_lookup.rs): the fake lookup service.
     The test accepts each connection and sends what comes back.
+*   [tests/support/domain_gateway.rs](tests/support/domain_gateway.rs): a gateway in a temporary folder with the fake lookup service.
+    Each test ends with a check of the record by [scripts/verify_chain.py](../../scripts/verify_chain.py).
 *   [tests/support/backlog.rs](tests/support/backlog.rs): a socket whose backlog is full, for the tests on Linux.
 *   [tests/support/feed.rs](tests/support/feed.rs): folders of security data as `seawall-fetch` writes them, with small made-up data.
     The unit tests of `src/advisories.rs` use it too.

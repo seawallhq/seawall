@@ -78,7 +78,7 @@ host_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA..."
 
 On the target, `cat /etc/ssh/ssh_host_ed25519_key.pub` prints its host key line. The design gives the rules of the file in "Processes on the tool's machine", under "Scope file".
 
-The file can also hold up to five `[[domain]]` tables for domain assessment. Nothing reads them yet, so you can leave them out. The gateway checks them, and one bad table makes the whole file invalid. A gateway or an executor from before these tables refuses a file that has one, so replace all programs first. [docs/designs/domain_assessment.md](designs/domain_assessment.md), "Scope file", gives the rules.
+The file can also hold up to five `[[domain]]` tables for domain assessment. The gateway operations `domain_add`, `domain_prove` and `domain_daily` read them. No command of `seawall` sends these operations yet, so you can leave the tables out. The gateway checks them, and one bad table makes the whole file invalid. A gateway or an executor from before these tables refuses a file that has one, so replace all programs first. [docs/designs/domain_assessment.md](designs/domain_assessment.md), "Scope file", gives the rules.
 
 ## 6. Start the gateway
 
@@ -121,7 +121,7 @@ A failed run of `seawall-retest.service` shows in the system journal. The failur
 
 ## 9. Start the lookup service
 
-The lookup service asks DNS servers on the internet for domain assessment. It holds no key. The gateway does not ask it yet, so it sends nothing today.
+The lookup service asks DNS servers on the internet for domain assessment. It holds no key. The gateway asks it only for the operations `domain_prove` and `domain_daily`. No command of `seawall` and no timer sends them yet.
 
 ```sh
 sudo install -o root -g root -m 0644 packaging/seawall-lookupd.service /etc/systemd/system/
@@ -163,7 +163,7 @@ Follow these steps on a machine that already runs Seawall, with or without the l
 
 7.  Run `seawall scope check`. If it prints `helper_checksum_mismatch` for a target, install the new helper there as [helper/install.md](../helper/install.md) says.
 
-The restarts start the new programs. Until its restart, a running lookup service keeps the program and the view of `/run` that it started with. The gateway gets the group `seawall-lookup` at its restart, and nothing needs that group yet.
+The restarts start the new programs. Until its restart, a running lookup service keeps the program and the view of `/run` that it started with. The gateway gets the group `seawall-lookup` at its restart. It needs that group to connect to the lookup service.
 
 ## 10. Give people their roles
 

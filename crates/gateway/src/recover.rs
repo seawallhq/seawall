@@ -1,4 +1,5 @@
-//! Recovery at start: the fix actions that the record shows unfinished, and the stop state.
+//! Recovery at start: the fix actions and the runs of domains that the record shows unfinished, and
+//! the stop state.
 //!
 //! At start, before the socket binds, the gateway reads the whole record (`startup.rs`) and gives
 //! each line to `Scanner`. It groups the fix lines (kinds `intent` and `outcome`, actions `apply` and
@@ -9,6 +10,10 @@
 //! too. `resolve` reads the helper's fact `pending` once for each target of those plans,
 //! through the `ReadPending` trait, so the unit tests fake it, and gives the `outcome` lines to
 //! write and the plans to keep in the plan table.
+//!
+//! A run of domains is open when its `intent` line has no `outcome` line, whether it was going or
+//! waiting. It gets the `outcome` `unknown` and does not start again: docs/designs/
+//! domain_assessment.md, "Runs".
 //!
 //! See docs/designs/seawall.md, "The helper" (the saved state and the timer), "Closed lists"
 //! (the fact `pending`), "Processes on the tool's machine" (Stop and "One plan per target at a
@@ -21,6 +26,7 @@ use evidence::State;
 use serde_json::{Value, json};
 
 use crate::fix_flow::{Plan, PlanState};
+use crate::runs::{DOMAIN_DAILY, RUN};
 
 /// What a plan found at start still needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,9 +48,20 @@ pub struct OpenPlan {
     pub plan: Option<Value>,
 }
 
+/// A run of domains with no `outcome` line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenRun {
+    /// The run id, the `corr` of its lines.
+    pub id: String,
+    /// The domains that have their `proof` or `refusal` line of the run, in record order.
+    pub domains: Vec<String>,
+}
+
 /// What the scan of the record found.
 #[derive(Debug, Default, PartialEq)]
 pub struct Scan {
+    /// The open runs of domains, in the order of their `intent` lines.
+    pub runs: Vec<OpenRun>,
     /// The open plans, in the order of their first fix line.
     pub open: Vec<OpenPlan>,
     /// Whether the last `control` line is a `stop`.
@@ -71,6 +88,7 @@ struct Track {
 pub struct Scanner {
     order: Vec<String>,
     plans: HashMap<String, Track>,
+    runs: Vec<OpenRun>,
     stopped: bool,
 }
 
@@ -86,6 +104,22 @@ impl Scanner {
                 _ => {}
             }
             return;
+        }
+        if let Some(corr) = text("corr") {
+            match (kind, text("action")) {
+                (Some("intent"), Some(RUN)) => self.runs.push(OpenRun {
+                    id: corr.to_owned(),
+                    domains: Vec::new(),
+                }),
+                (Some("outcome"), Some(RUN)) => self.runs.retain(|run| run.id != corr),
+                (Some("proof"), Some("daily")) | (Some("refusal"), Some(DOMAIN_DAILY)) => {
+                    let run = self.runs.iter_mut().find(|run| run.id == corr);
+                    if let (Some(run), Some(domain)) = (run, text("target")) {
+                        run.domains.push(domain.to_owned());
+                    }
+                }
+                _ => {}
+            }
         }
         let intent = match kind {
             Some("intent") => true,
@@ -159,6 +193,7 @@ impl Scanner {
             });
         }
         Scan {
+            runs: self.runs,
             open,
             stopped: self.stopped,
         }
@@ -448,6 +483,45 @@ mod tests {
         assert!(scan(&[control("stop")]).stopped);
         assert!(!scan(&[control("stop"), control("resume")]).stopped);
         assert!(scan(&[control("resume"), control("stop"), control("stop")]).stopped);
+    }
+
+    /// A line of the run `id`, about this domain.
+    fn run_line(kind: &str, action: &str, id: &str, domain: Option<&str>) -> Value {
+        json!({ "kind": kind, "action": action, "corr": id, "target": domain })
+    }
+
+    #[test]
+    fn a_run_without_an_outcome_is_open_with_the_domains_of_its_lines() {
+        let open = |id: &str, domains: &[&str]| OpenRun {
+            id: id.into(),
+            domains: domains.iter().map(|d| d.to_string()).collect(),
+        };
+        let mut lines = vec![
+            run_line("intent", "run", "r1", None),
+            run_line("proof", "daily", "r1", Some("a.example")),
+            run_line("outcome", "run", "r1", None),
+            run_line("intent", "run", "r2", None),
+            run_line("proof", "daily", "r2", Some("b.example")),
+            run_line("intent", "run", "r3", None),
+            run_line("refusal", "domain_daily", "r2", Some("a.example")),
+            // Lines of no run: a check by hand, and refused requests.
+            json!({ "kind": "proof", "action": "domain_prove", "corr": null, "target": "c.example" }),
+            json!({ "kind": "refusal", "action": "domain_daily", "corr": null, "target": null }),
+            // A run of `check` is none of these runs.
+            run_line("run", "check", "r4", None),
+            json!({ "kind": "control", "action": "stop", "corr": null }),
+        ];
+        let found = scan(&lines);
+        let expected = [open("r2", &["b.example", "a.example"]), open("r3", &[])];
+        assert_eq!(found.runs, expected);
+        assert!(found.stopped);
+        assert!(found.open.is_empty());
+
+        // A start that was cut off between two outcomes leaves the second run open.
+        lines.push(run_line("outcome", "run", "r2", None));
+        assert_eq!(scan(&lines).runs, [open("r3", &[])]);
+        lines.push(run_line("outcome", "run", "r3", None));
+        assert!(scan(&lines).runs.is_empty());
     }
 
     /// Answers `pending` from a map, and counts the reads of each target.

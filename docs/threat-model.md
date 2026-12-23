@@ -54,7 +54,7 @@ No service on the tool's machine holds the approver's key. By default the key is
 
 ## What leaves the tool's machine
 
-The gateway and the executor connect to the targets over SSH. The lookup service sends DNS queries to public DNS servers, for the names that a program asks it about. Each server on the way sees the name that is asked. No part of Seawall asks the service yet, so it sends no query today.
+The gateway and the executor connect to the targets over SSH. The lookup service sends DNS queries to public DNS servers, for the names that a program asks it about. Each server on the way sees the name that is asked. The gateway asks the service only when an operator or an approver sends it `domain_prove` or `domain_daily`.
 
 The program `seawall-fetch` downloads the security feeds of Debian and Ubuntu over HTTPS when the operator starts it. No service starts it yet. A request names only the public file. The server and the network see the address of the tool's machine. [crates/fetch/README.md](../crates/fetch/README.md) describes the program.
 

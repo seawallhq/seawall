@@ -8,6 +8,20 @@ use std::fmt;
 /// Why a request was refused or a check has no result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
+    /// The stop state is set, or a stop ended the run.
+    Stopped,
+    /// A daily run already waits for the run in progress.
+    ChainQueued,
+    /// The scope file does not load.
+    ScopeFileInvalid,
+    /// The scope file does not hold the domain.
+    NotInScope,
+    /// The scope file holds no domain.
+    NoDomain,
+    /// The domain has no proof token.
+    NoToken,
+    /// The domain has a proof token already.
+    DomainExists,
     /// The lookup service did not answer on its socket in time.
     LookupUnavailable,
     /// The response of the lookup service failed the second parse.
@@ -38,8 +52,6 @@ pub enum Reason {
     EgressInvalid,
     /// The nuclei binary or a template is not the one of the reviewed set.
     NucleiMismatch,
-    /// The stop state is set.
-    Stopped,
     /// Every session slot is taken, or another session tests one of the addresses.
     Busy,
     /// The built-in provider list is too old.
@@ -84,7 +96,14 @@ pub enum Reason {
 
 impl Reason {
     /// Every reason of the list.
-    pub const ALL: [Reason; 36] = [
+    pub const ALL: [Reason; 42] = [
+        Reason::Stopped,
+        Reason::ChainQueued,
+        Reason::ScopeFileInvalid,
+        Reason::NotInScope,
+        Reason::NoDomain,
+        Reason::NoToken,
+        Reason::DomainExists,
         Reason::LookupUnavailable,
         Reason::LookupBadOutput,
         Reason::NoAuthorisation,
@@ -100,7 +119,6 @@ impl Reason {
         Reason::LimitsInvalid,
         Reason::EgressInvalid,
         Reason::NucleiMismatch,
-        Reason::Stopped,
         Reason::Busy,
         Reason::ProviderListStale,
         Reason::DomainNotAllowed,
@@ -126,6 +144,13 @@ impl Reason {
     /// The name that a record line and a response carry.
     pub fn as_str(self) -> &'static str {
         match self {
+            Reason::Stopped => "stopped",
+            Reason::ChainQueued => "chain_queued",
+            Reason::ScopeFileInvalid => "scope_file_invalid",
+            Reason::NotInScope => "not_in_scope",
+            Reason::NoDomain => "no_domain",
+            Reason::NoToken => "no_token",
+            Reason::DomainExists => "domain_exists",
             Reason::LookupUnavailable => "lookup_unavailable",
             Reason::LookupBadOutput => "lookup_bad_output",
             Reason::NoAuthorisation => "no_authorisation",
@@ -141,7 +166,6 @@ impl Reason {
             Reason::LimitsInvalid => "limits_invalid",
             Reason::EgressInvalid => "egress_invalid",
             Reason::NucleiMismatch => "nuclei_mismatch",
-            Reason::Stopped => "stopped",
             Reason::Busy => "busy",
             Reason::ProviderListStale => "provider_list_stale",
             Reason::DomainNotAllowed => "domain_not_allowed",

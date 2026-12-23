@@ -279,7 +279,7 @@ No check has a mark yet. "Mapping files" in [check_library_profiles.md](../docs/
 
 ## Provider files
 
-[providers/](providers/) holds the data that domain assessment builds into its library, [crates/domain](../crates/domain/README.md). With it, the library says whether an address belongs to a third party. "Host classes and the provider list" in [domain_assessment.md](../docs/designs/domain_assessment.md) gives the formats. No program reads the provider list yet, and the gateway does not read this folder. The lookup service uses the root servers.
+[providers/](providers/) holds the data that domain assessment builds into its library, [crates/domain](../crates/domain/README.md). With it, the library says whether an address belongs to a third party. "Host classes and the provider list" in [domain_assessment.md](../docs/designs/domain_assessment.md) gives the formats. No program uses the provider list yet. The lookup service uses the root servers. The gateway writes the checksum of `root-hints.txt` into the `intent` line of each daily run.
 
 | File | Holds | Written by |
 | --- | --- | --- |

@@ -9,6 +9,7 @@ mod fake_lookup;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 use std::time::Duration;
 
 use domain::lookup::{
@@ -17,6 +18,8 @@ use domain::lookup::{
 use domain::reasons::Reason;
 use fake_lookup::FakeLookup;
 use gateway::lookup_client::{ANSWER_TIME, LookupClient, LookupError, MAX_CONNECTIONS};
+use tokio::runtime::{Builder, Runtime};
+use tokio::sync::watch;
 use tokio::time::{Instant, timeout};
 
 const RUN: &str = "r0123456789abcdef";
@@ -300,4 +303,80 @@ async fn the_client_keeps_its_side_open_until_the_response() {
     call.answer(&Response::Ended).await;
     assert_eq!(ask.await.expect("the task"), Ok(Response::Ended));
     timeout(PATIENCE, call.closed()).await.expect("a close");
+}
+
+/// A runtime of one thread, as each thread of the gateway that asks the service has.
+fn runtime() -> Runtime {
+    Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime")
+}
+
+/// The threads of the gateway share one client, each with a runtime of its own.
+#[test]
+fn a_permit_released_on_one_thread_wakes_a_call_on_another() {
+    let folder = Folder::new();
+    let client = Arc::new(LookupClient::new(folder.socket()));
+    let service_runtime = runtime();
+    let service = service_runtime.block_on(async { FakeLookup::bind(&folder.socket()) });
+    let holder = thread::spawn({
+        let client = Arc::clone(&client);
+        move || {
+            runtime().block_on(async {
+                let mut results = Vec::new();
+                for ask in ask_at_once(&client, MAX_CONNECTIONS) {
+                    results.push(ask.await.expect("the task"));
+                }
+                results
+            })
+        }
+    });
+    let waited = service_runtime.block_on(async {
+        let mut calls = Vec::new();
+        for _ in 0..MAX_CONNECTIONS {
+            let call = timeout(PATIENCE, service.accept()).await;
+            calls.push(call.expect("a connection"));
+        }
+        let waiter = thread::spawn(move || runtime().block_on(client.ask(&end_run())));
+        assert!(timeout(WATCH, service.accept()).await.is_err());
+        calls.remove(0).answer(&Response::Ended).await;
+        let last = timeout(PATIENCE, service.accept()).await;
+        calls.push(last.expect("the last connection"));
+        for call in &mut calls {
+            call.answer(&Response::Ended).await;
+        }
+        waiter
+    });
+    assert_eq!(waited.join().expect("the waiter"), Ok(Response::Ended));
+    let held = holder.join().expect("the holder");
+    assert_eq!(held, vec![Ok(Response::Ended); MAX_CONNECTIONS]);
+}
+
+/// The `stop` of the gateway comes from a thread without a runtime.
+#[test]
+fn a_stop_from_a_plain_thread_ends_a_pending_ask() {
+    let folder = Folder::new();
+    let client = LookupClient::new(folder.socket());
+    let service_runtime = runtime();
+    let service = service_runtime.block_on(async { FakeLookup::bind(&folder.socket()) });
+    let (stop, mut stopped) = watch::channel(false);
+    let run = thread::spawn(move || {
+        let request = end_run();
+        runtime().block_on(async {
+            tokio::select! {
+                _ = client.ask(&request) => false,
+                _ = stopped.wait_for(|stopped| *stopped) => true,
+            }
+        })
+    });
+    service_runtime.block_on(async {
+        let call = timeout(PATIENCE, service.accept()).await;
+        let mut call = call.expect("a connection");
+        assert!(timeout(WATCH, call.closed()).await.is_err());
+        let sender = thread::spawn(move || stop.send(true).expect("the run listens"));
+        sender.join().expect("the sender");
+        timeout(PATIENCE, call.closed()).await.expect("a close");
+    });
+    assert!(run.join().expect("the run"), "the stop ended the call");
 }

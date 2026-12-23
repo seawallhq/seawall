@@ -23,8 +23,7 @@
 //!
 //! A `[[domain]]` table declares a domain, the operator's own public address ranges and extra DKIM
 //! selectors. docs/designs/domain_assessment.md, "Scope file", gives its rules. The range of the
-//! example lies in a reserved block, so only a build with the feature `test-ranges` accepts it. No
-//! operation reads the domains yet.
+//! example lies in a reserved block, so only a build with the feature `test-ranges` accepts it.
 //!
 //! An unknown key, a duplicate name, a bad value or a file over 1 MiB makes the whole file
 //! invalid.
