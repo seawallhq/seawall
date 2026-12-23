@@ -91,7 +91,7 @@ The workspace tests name a check without a plant. They do not find a check that 
 
 No pull request waits for a scheduled job. The job never closes its issue. Close it by hand after the fix, so that the next failure opens a new one.
 
-A failure before the conversion, such as a failed build, opens the issue too. The issue then says that the failure is no sign of a changed feed.
+A failure before the conversion, such as a failed build, opens the issue too. The issue then has no error lines and says so.
 
 To start a job by hand, run this command:
 

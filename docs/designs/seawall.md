@@ -1205,7 +1205,8 @@ Crate order, each depending only on those before it: `evidence`.
     Its job `publish`, which runs no build, has `contents: write`, and its build job has `contents: read`.
     `CONTRIBUTING.md` says how a release is made.
 *   `.github/workflows/advisory-feeds.yml` and `scripts/advisory-feeds.sh` (Create): once a week and by hand, run `seawall-fetch` on the live security feeds.
-    A failure opens or updates one GitHub issue, and the job has `contents: read` and `issues: write` only.
+    Its job `feeds`, which builds and runs the program, has `contents: read` only.
+    After a failure, its job `issue`, which runs no build, opens or updates one GitHub issue, and has `contents: read` and `issues: write`.
     [check_library_advisories.md](check_library_advisories.md), "Testing", describes it.
 
 #### 2. `helper/`

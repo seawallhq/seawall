@@ -99,7 +99,7 @@ issue() {
   if [ -L "$folder/errors" ] || { [ -e "$folder/errors" ] && [ ! -f "$folder/errors" ]; }; then
     note="The file with the error lines is not a regular file, so its text is left out."
   elif [ ! -e "$folder/errors" ]; then
-    note="The run failed before the conversion, or its error lines were lost. This is no sign that a feed changed."
+    note="The run failed before the conversion, or its error lines were lost. The log of the run says which step failed."
   else
     # awk reads to the end, so no command of the pipe ends early.
     errors="$(head -c "$max_bytes" "$folder/errors" | LC_ALL=C tr -cd '\n\040-\176' |

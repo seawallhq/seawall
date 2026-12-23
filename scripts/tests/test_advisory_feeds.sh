@@ -151,7 +151,7 @@ same_body() {
 
 fence='```'
 link="Run: https://github.com/o/r/actions/runs/77"
-early="The run failed before the conversion, or its error lines were lost. This is no sign that a feed changed.
+early="The run failed before the conversion, or its error lines were lost. The log of the run says which step failed.
 
 $link"
 silent="The conversion started and gave no error line. The log of the run says more.
