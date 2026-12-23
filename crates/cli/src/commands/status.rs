@@ -758,7 +758,7 @@ mod tests {
                 "check": null,
                 "checks": 0,
                 "reason": "no_checks_for_distribution",
-                "os_release": "debian 12",
+                "os_release": "debian 10",
                 "state": "not_checked",
             }),
         );
@@ -792,7 +792,7 @@ mod tests {
                     "check": null,
                     "checks": 0,
                     "reason": "no_checks_for_distribution",
-                    "os_release": "ubuntu 22.04",
+                    "os_release": "debian 10",
                     "state": "not_checked",
                 }),
             )

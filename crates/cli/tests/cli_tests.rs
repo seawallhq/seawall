@@ -1701,7 +1701,7 @@ fn status_keeps_the_target_line_beside_the_release_check() {
         "check": null,
         "checks": 0,
         "reason": "no_checks_for_distribution",
-        "os_release": "ubuntu 22.04",
+        "os_release": "debian 10",
     });
     let release = check_event("old-1", "boot-os-supported", State::Clean, None);
     let retest = |event: &Event| {
