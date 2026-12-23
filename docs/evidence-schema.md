@@ -149,7 +149,7 @@ Version 4 adds no key to a line. Its new fields live in `inputs` and `outputs`. 
 
 The `intent` line comes before the call starts, and the `model_call` line after it ends. A field whose name ends in `_sha256`, and `digest`, hold a SHA-256 value in lower-case hexadecimal. The line names a prompt, an advisory or an answer by its digest and does not hold the text. The design section [New and changed kinds](designs/models_local_operation.md#new-and-changed-kinds) gives the meaning of each field.
 
-The readers do not check these fields. The gateway writes the lines of `draft_add`, `check_approve` and `check_withdraw`. The lines of `draft_new`, `model_test` and `model_evaluate` are not built yet, and their reasons come with the code that writes them.
+The readers of the chain do not check these fields. The gateway writes the lines of `draft_add`, `check_approve` and `check_withdraw`. The lines of `draft_new`, `model_test` and `model_evaluate` are not built yet, and their reasons come with the code that writes them.
 
 ### Lines of check files
 
@@ -178,14 +178,27 @@ A refusal line of these operations has `reason` in `outputs`, and `id` when the 
 | `too_many_reads` | `check_approve` | With this file, the approved files add more than 20 reads to those of the built-in checks |
 | `not_approved` | `check_withdraw` | No approved file has the id |
 
+### Content fields
+
+These fields, and only these, name a stored prompt, advisory, answer or draft by the SHA-256 of its bytes:
+
+| Kind | `action` | Field | `null` allowed |
+| --- | --- | --- | --- |
+| `intent` | `model_call` | `inputs.prompt_sha256` | no |
+| `intent` | `model_call` | `inputs.input_sha256` | no |
+| `model_call` | any | `outputs.output_sha256` | yes, for a call with no answer |
+| `draft` | any | `outputs.digest` | no |
+| `approval` | `check_approve` | `inputs.digest` | no |
+
+The gateway writes the fields of the `draft` and `approval` lines. Those of the `intent` and `model_call` lines are not built yet.
+
+The other digests of a line name things that are not stored, such as `template_sha256`, `config_sha256` and `source.sha256`, the digest of an imported record. The inputs of a `model_call` line repeat the digests of its `intent` line. The `digest` of a `withdrawal` line repeats the one of the draft. The check of an audit folder reads the content fields ("Verifying an audit folder"). `verify_chain` and the Python verifier do not.
+
 ### Content files
 
-The gateway stores the text of each draft in the folder `/var/lib/seawall/content/`, outside the record. The name of a file is the SHA-256 of its bytes. These fields, and only these, name a content file:
+The gateway stores the text of each draft in the folder `/var/lib/seawall/content/`, outside the record. The name of a file is the SHA-256 of its bytes, and a content field holds it.
 
-*   `draft.outputs.digest` and `approval.inputs.digest` of a `check_approve` line.
-*   `intent.inputs.prompt_sha256`, `intent.inputs.input_sha256` and `model_call.outputs.output_sha256` when it is not `null` (not built yet).
-
-Every other digest names something that is not stored there, such as `source.sha256`, the digest of an imported record. The chain covers the digests and not the files. To check a file, compare its SHA-256 with the line that names it. `sha256sum <file>` prints it. The gateway ignores a file that no line names, such as one whose `draft` line the gateway failed to write. A file named `<digest>.new` is an unfinished write, and the next start of the gateway removes it. A caller can add the bytes of an approved file again with `draft_add`. The gateway then replaces a missing or damaged file, and writes one more `draft` line. The verifier does not read the folder.
+The chain covers the digests and not the files. To check a file, compare its SHA-256 with the line that names it. `sha256sum <file>` prints it. The gateway ignores a file that no line names, such as one whose `draft` line the gateway failed to write. A file named `<digest>.new` is an unfinished write, and the next start of the gateway removes it. A caller can add the bytes of an approved file again with `draft_add`. The gateway then replaces a missing or damaged file, and writes one more `draft` line. The verifier does not read this folder. It reads the stored content only in an audit folder.
 
 ## Reasons, version 2
 
@@ -306,16 +319,123 @@ No later line holds the fingerprint of the last line. Without an anchor, the cha
 
 Only an anchor that the operator stored off the machine shows them, as `ANCHOR MISMATCH`.
 
+## The audit folder
+
+An audit folder holds a copy of a record for an auditor, with the stored content that the record names. The command that writes one, `seawall evidence export --audit`, is not built yet. The folder holds:
+
+*   `manifest.json`: the file list.
+*   `record/`: the record files, and no other file.
+*   `content/`: one file for each digest that a content field of the record names. The file name is the digest. The folder is there only when the file list says that content is included.
+*   Any other file that the file list names, such as `README.txt`.
+
+The file list is one JSON object with exactly these keys:
+
+| Key | Value |
+| --- | --- |
+| `content` | `true` when the folder holds the stored content, else `false` |
+| `exported` | the export time, a string that is not empty |
+| `files` | a list of `{"path","sha256","size"}`, one for every other file of the folder |
+| `installation` | the installation identifier of the last record line, or `null` for a record with no line |
+| `last_fingerprint` | the last fingerprint of the record, or 64 zeros for a record with no line |
+| `release` | the release tag of the `seawall` binary that wrote the folder, or `null` |
+
+The file list has one spelling: UTF-8, sorted keys, an indent of two spaces and one line feed at the end, as `serde_json` prints it. Any other spelling, an unknown key and a duplicate key are refused. The list has at most 16 MiB, which is enough for about 70,000 files.
+
+*   `files` is sorted by path in byte order, with no path twice. The list does not name itself.
+*   A path is relative to the folder and has at most 255 bytes, with `/` between its parts. Each part has only the characters `A-Z a-z 0-9 . _ -`, and is neither `.` nor `..`.
+*   A path under `record/` is the name of a record file. A path under `content/` is a digest in lower-case hexadecimal.
+
+## Verifying an audit folder
+
+Run `seawall` from inside the folder. It needs no installation, no configuration and no gateway, and it writes nothing:
+
+```sh
+seawall evidence verify --anchor <file> --content content --manifest manifest.json record
+```
+
+Give `--content` also for a folder without stored content. The command then does not read that path. Without `--anchor`, it does not compare the record with an anchor. To check a copy of a record that has no file list, leave out `--content` and `--manifest`:
+
+```sh
+seawall evidence verify --anchor <file> <record directory>
+```
+
+Add nothing to the folder. Keep the anchor outside it, because an anchor from inside the folder proves nothing. Keep a `seawall` binary that you downloaded outside it too, and run it by its path.
+
+An added file fails the check with `file_unlisted`, and the detail names the path. On macOS, the Finder can add a file `.DS_Store`, which fails too.
+
+The command checks a copy, so it reads the record once. On a record that the gateway still writes, it can meet a line that is not finished and fail with `record_malformed`.
+
+The checks run in this order and stop at the first failure:
+
+1.  `manifest`, the first part: the form of the file list, then the names in the folder against the list. A link is refused before the command opens any other file. The record and content folders of the command must be the ones beside the file list.
+2.  `chain`: every line of the record, as in "Running the verifier", and its canonical form.
+3.  `anchor`: the last fingerprint against the anchor.
+4.  `manifest`, the second part: `last_fingerprint` and `installation` against the record, then the size of each file, then the SHA-256 of each file.
+5.  `content`: the name of each content file against its bytes. Then every digest of a content field must have its file, and a content field must name every content file.
+
+A check that passes exits 0 and prints one line for each check, then the last fingerprint:
+
+```text
+chain: ok <fingerprint>
+anchor: ok
+manifest: ok 7 files
+content: ok 4 files
+fingerprint: <fingerprint>
+```
+
+The line for `anchor`, `manifest` or `content` says `not given` when the command did not get that file. The line for `content` says `not included` when the file list has `content` `false`.
+
+A failure exits 1 and prints `<check>: <reason>`, with the detail on standard error. The detail names the path, or the `seq` of the line and its field. It is printable ASCII, and any other character is written as its escape. [agents.md](agents.md), "seawall evidence verify", gives the output with `--json`.
+
+| Check | Reason | When |
+| --- | --- | --- |
+| `chain` | `record_io` | The record cannot be read |
+| `chain` | `record_malformed` | A line is not in the record format |
+| `chain` | `record_broken` | The chain breaks at a line |
+| `chain`, `manifest` | `link_refused` | A record file, the file list or another entry of the folder is a link |
+| `chain`, `manifest` | `special_refused` | One of them is not a regular file, such as a named pipe |
+| `anchor` | `anchor_invalid` | The anchor file cannot be read, has more than 4096 bytes or holds no fingerprint |
+| `anchor` | `anchor_mismatch` | The last fingerprint of the record differs from the anchor |
+| `manifest` | `manifest_unreadable` | The file list cannot be read |
+| `manifest` | `manifest_too_large` | The file list has more than 16 MiB |
+| `manifest` | `manifest_invalid` | The file list is not in the form of "The audit folder" |
+| `manifest` | `path_refused` | A path of the list leaves the folder, or breaks another rule for paths |
+| `manifest` | `folder_mismatch` | The record or content folder of the command does not exist, or is not the one beside the file list |
+| `manifest` | `file_unlisted` | The folder holds a file or a folder that the list does not name |
+| `manifest` | `file_missing` | The list names a file that the folder does not hold |
+| `manifest` | `file_unreadable` | A file or a folder cannot be read |
+| `manifest` | `fingerprint_mismatch` | `last_fingerprint` differs from the record |
+| `manifest` | `installation_mismatch` | `installation` differs from the last line of the record |
+| `manifest` | `size_mismatch` | The size of a file differs from its entry |
+| `manifest` | `digest_mismatch` | The SHA-256 of a file differs from its entry |
+| `manifest` | `entry_mismatch` | The same for a content file whose bytes still match its name, so its entry changed |
+| `content` | `content_field_invalid` | A content field is missing or holds no digest |
+| `content` | `content_name_mismatch` | The bytes of a content file do not match its name |
+| `content` | `content_missing` | The record names a content file that the folder does not hold |
+| `content` | `content_unnamed` | No line of the record names a content file |
+
+Only a content file has its digest in its name. For any other file, `digest_mismatch` covers an edited file and an edited entry, because the command cannot tell them apart. `size_mismatch` covers both for every file.
+
+## What the check of an audit folder cannot show
+
+*   The file list is not signed. An anchor that you keep elsewhere protects the record, and the digests of the record protect the stored content. Nothing else protects `exported`, `release` and the files outside `record/` and `content/`.
+*   Without an anchor, the person who made the folder can make a whole new one that passes.
+*   The command assumes that nobody changes the folder while it runs. It reads each record file whole into memory.
+*   The check shows that nothing changed. It does not show that an approval or an answer was right.
+
 ## The fixed samples
 
-[crates/evidence/tests/sample/](../crates/evidence/tests/sample/) holds four records, each with its last fingerprint in `last-fingerprint`:
+[crates/evidence/tests/sample/](../crates/evidence/tests/sample/) holds four records and one audit folder, each with its last fingerprint in `last-fingerprint`:
 
 *   `v1/`, the version 1 sample: seven version 1 lines in two files, one line of each kind of version 1 but `control`. It is frozen: no test rewrites it.
 *   `mixed/`, the mixed sample: the version 1 sample, continued with version 2 lines. It adds one line of each kind and one `outcome` line with each state that version 2 brings. It also adds a `check` and an `approval` line with version 2 fields. The version 1 sample is a byte prefix of it. It is frozen too.
 *   `v3/`, the version 3 sample: the mixed sample, continued with seven version 3 lines. Three are `proof` lines: one for each state, `null` included. The others are a `discovery` line, a `check` line of a domain, and an `outcome` line each for `completed` and `stopped`. The mixed sample is a byte prefix of it. The version 3 sample is frozen too.
 *   `v4/`, the version 4 sample: the version 3 sample, continued with eight version 4 lines. Three are `model_call` lines, one for each state. The others are a `draft`, a `withdrawal` and an `evaluation` line, the `intent` line of a call and the `approval` line of a draft. The version 3 sample is a byte prefix of it.
+*   `audit/`, the sample audit folder: `export/` holds a file list, a `README.txt`, a record in two files and four content files. Its `last-fingerprint` lies beside `export/`, as an anchor does.
 
-The Rust tests `v1_sample_written_by_the_crate`, `mixed_sample_written_by_the_crate`, `v3_sample_written_by_the_crate` and `v4_sample_written_by_the_crate` in [crates/evidence/tests/chain_tests.rs](../crates/evidence/tests/chain_tests.rs) write the same events with the crate and compare the files byte for byte. The tests `v1_sample_verified_by_the_crate`, `mixed_sample_verified_by_the_crate`, `v3_sample_verified_by_the_crate` and `v4_sample_verified_by_the_crate` check the samples with the crate's `verify_chain`. [scripts/tests/test_verify_chain.sh](../scripts/tests/test_verify_chain.sh) runs the Python verifier on the four samples and on edited copies of them.
+The Rust tests `v1_sample_written_by_the_crate`, `mixed_sample_written_by_the_crate`, `v3_sample_written_by_the_crate` and `v4_sample_written_by_the_crate` in [crates/evidence/tests/chain_tests.rs](../crates/evidence/tests/chain_tests.rs) write the same events with the crate and compare the files byte for byte. The tests `v1_sample_verified_by_the_crate`, `mixed_sample_verified_by_the_crate`, `v3_sample_verified_by_the_crate` and `v4_sample_verified_by_the_crate` check the samples with the crate's `verify_chain`. [scripts/tests/test_verify_chain.sh](../scripts/tests/test_verify_chain.sh) runs the Python verifier on the four samples and on edited copies of them. It also runs it on the record of the sample audit folder.
+
+The test `audit_sample_written_by_the_crate` in [crates/evidence/tests/audit_tests.rs](../crates/evidence/tests/audit_tests.rs) writes the audit folder and compares it byte for byte. The other tests of that file check the folder and changed copies of it.
 
 After an intended change of the line format, rebuild the version 4 lines of `v4/` and commit them:
 
@@ -324,3 +444,9 @@ EVIDENCE_BLESS=1 cargo test -p evidence --locked --test chain_tests v4_sample_wr
 ```
 
 Before it writes anything, the test checks that the version 3 sample is still a byte prefix of the record that it wrote. So a rebuild changes only the version 4 lines.
+
+After an intended change of the audit folder, rebuild `audit/` and commit it:
+
+```sh
+EVIDENCE_BLESS=1 cargo test -p evidence --locked --test audit_tests audit_sample_written_by_the_crate
+```

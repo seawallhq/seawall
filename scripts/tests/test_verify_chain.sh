@@ -7,6 +7,8 @@
 # v1_sample_written_by_the_crate, mixed_sample_written_by_the_crate,
 # v3_sample_written_by_the_crate and v4_sample_written_by_the_crate show that the crate writes the
 # same bytes, so together they show that the crate and the verifier agree on the four samples.
+# The verifier also runs on the record of the sample audit folder in audit/export/, whose other files
+# only `seawall evidence verify` checks.
 set -uo pipefail
 
 # Inside the pre-push hook, the GIT_* variables point at the real repository.
@@ -28,6 +30,9 @@ v3_fingerprint="$(tr -d '\n' <"$v3_anchor")"
 v4="$root/crates/evidence/tests/sample/v4"
 v4_anchor="$v4/last-fingerprint"
 v4_fingerprint="$(tr -d '\n' <"$v4_anchor")"
+audit="$root/crates/evidence/tests/sample/audit"
+audit_anchor="$audit/last-fingerprint"
+audit_fingerprint="$(tr -d '\n' <"$audit_anchor")"
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/verify-chain.XXXXXX")" || exit 1
 trap 'rm -rf "$work"' EXIT
@@ -333,6 +338,10 @@ expect "version 2 kind in a version 4 line" 0 "verify_chain: OK"
 if [ "$out" = "verify_chain: OK $v4_fingerprint" ]; then
   fail "version 2 kind in a version 4 line: the edit changed nothing"
 fi
+
+# The record of the sample audit folder with its anchor.
+run --anchor "$audit_anchor" "$audit/export/record"
+expect "record of the audit folder" 0 "verify_chain: OK $audit_fingerprint anchor matches"
 
 # A v of 5.
 dir="$(fresh)"

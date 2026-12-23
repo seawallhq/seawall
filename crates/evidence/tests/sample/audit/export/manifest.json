@@ -1,0 +1,44 @@
+{
+  "content": true,
+  "exported": "2026-12-21T10:00:00Z",
+  "files": [
+    {
+      "path": "README.txt",
+      "sha256": "450f9a9966f542fc4c47c2f03b520d125a60f3b9a37bca876f10306ea398e8ac",
+      "size": 208
+    },
+    {
+      "path": "content/637a5c930fd2ab61b2845fcfe3d7fe5bde5ca6894985ef8fb127b393c8b08fe5",
+      "sha256": "637a5c930fd2ab61b2845fcfe3d7fe5bde5ca6894985ef8fb127b393c8b08fe5",
+      "size": 65
+    },
+    {
+      "path": "content/b8789a9ca7f46d5bd5811d01a2ba0d42de279f346ad37f3a8bf5078b75a45ed8",
+      "sha256": "b8789a9ca7f46d5bd5811d01a2ba0d42de279f346ad37f3a8bf5078b75a45ed8",
+      "size": 65
+    },
+    {
+      "path": "content/b879bece2fe1916c9e8582743b86d6119443fb101684cbd6348cc189f6ed5863",
+      "sha256": "b879bece2fe1916c9e8582743b86d6119443fb101684cbd6348cc189f6ed5863",
+      "size": 76
+    },
+    {
+      "path": "content/bdd1eafa59f7d026026f563082a2560a741d9a4e852646efe9d5fe89c28bd028",
+      "sha256": "bdd1eafa59f7d026026f563082a2560a741d9a4e852646efe9d5fe89c28bd028",
+      "size": 51
+    },
+    {
+      "path": "record/evidence-000001.jsonl",
+      "sha256": "4b0973f6eeeb6fab5af72643fbb2a34e46e6655c883979772815ebaed1f53fee",
+      "size": 1577
+    },
+    {
+      "path": "record/evidence-000002.jsonl",
+      "sha256": "d92ef3b081164b16f03ceefa4d59dde918a01e953c732ad5ffe11003e3d21a0d",
+      "size": 976
+    }
+  ],
+  "installation": "inst-audit-sample",
+  "last_fingerprint": "dd9b1e0fdbd41d679ff93fd4b2f27ff5fb749424b9d77ef6eab468803015ea3c",
+  "release": null
+}

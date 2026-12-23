@@ -1821,6 +1821,244 @@ fn evidence_verify_whole_record() {
     let json = json_of(&out);
     assert_eq!(json["ok"], true);
     assert_eq!(json["fingerprint"], fp);
+    // The whole line: the record of the installation gets no field of the audit folder.
+    assert_eq!(
+        stdout(&out),
+        format!("{{\"detail\":null,\"error\":null,\"fingerprint\":\"{fp}\",\"ok\":true}}\n")
+    );
+}
+
+/// A copy of the fixed audit folder of crates/evidence in `dir`/export, its anchor beside it, and
+/// its last fingerprint.
+fn audit_copy(dir: &TempDir) -> (PathBuf, PathBuf, String) {
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../evidence/tests/sample/audit");
+    let copied = Command::new("cp")
+        .arg("-R")
+        .arg(sample.join("export"))
+        .arg(sample.join("last-fingerprint"))
+        .arg(&dir.0)
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    let anchor = dir.path("last-fingerprint");
+    let fp = fs::read_to_string(&anchor).unwrap().trim_end().to_string();
+    (dir.path("export"), anchor, fp)
+}
+
+/// Runs `evidence verify` on the audit folder with its content and its file list.
+fn verify_folder(export: &Path, extra: &[&str]) -> Output {
+    Command::new(BIN)
+        .args(["evidence", "verify", "--content"])
+        .arg(export.join("content"))
+        .arg("--manifest")
+        .arg(export.join("manifest.json"))
+        .arg(export.join("record"))
+        .args(extra)
+        .output()
+        .unwrap()
+}
+
+/// Changes the file list of the audit folder and writes it in its canonical form.
+fn edit_list(export: &Path, change: impl FnOnce(&mut Value)) {
+    let path = export.join("manifest.json");
+    let mut list: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    change(&mut list);
+    fs::write(path, format!("{list:#}\n")).unwrap();
+}
+
+/// Removes the content folder and its entries of the file list.
+fn leave_content_out(export: &Path) {
+    fs::remove_dir_all(export.join("content")).unwrap();
+    edit_list(export, |list| {
+        list["content"] = json!(false);
+        let files = list["files"].as_array_mut().unwrap();
+        files.retain(|f| !f["path"].as_str().unwrap().starts_with("content/"));
+    });
+}
+
+#[test]
+fn evidence_verify_audit_folder() {
+    let dir = TempDir::new();
+    let (export, anchor, fp) = audit_copy(&dir);
+    let anchor = anchor.to_str().unwrap();
+    for (extra, word) in [(&[][..], "not given"), (&["--anchor", anchor], "ok")] {
+        let out = verify_folder(&export, extra);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        assert_eq!(
+            stdout(&out),
+            format!(
+                "chain: ok {fp}\nanchor: {word}\nmanifest: ok 7 files\ncontent: ok 4 files\n\
+                 fingerprint: {fp}\n"
+            )
+        );
+        let out = verify_folder(&export, &[extra, &["--json"]].concat());
+        assert_eq!(out.status.code(), Some(0));
+        assert_eq!(
+            json_of(&out),
+            json!({
+                "ok": true, "error": null, "detail": null, "fingerprint": fp,
+                "chain": "ok", "anchor": word, "manifest": "ok", "content": "ok",
+                "manifest_files": 7, "content_files": 4,
+            })
+        );
+    }
+
+    // A record alone.
+    let record = export.join("record");
+    let record = record.to_str().unwrap();
+    let out = run(&["evidence", "verify", "--anchor", anchor, record]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "chain: ok {fp}\nanchor: ok\nmanifest: not given\ncontent: not given\n\
+             fingerprint: {fp}\n"
+        )
+    );
+    let json = json_of(&run(&["evidence", "verify", record, "--json"]));
+    assert_eq!(json["anchor"], "not given");
+    assert_eq!(json["manifest"], "not given");
+    assert_eq!(json["content"], "not given");
+    assert_eq!(json["manifest_files"], Value::Null);
+    assert_eq!(json["content_files"], Value::Null);
+}
+
+#[test]
+fn evidence_verify_audit_folder_without_content() {
+    let dir = TempDir::new();
+    let (export, _, fp) = audit_copy(&dir);
+    leave_content_out(&export);
+    let out = verify_folder(&export, &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "chain: ok {fp}\nanchor: not given\nmanifest: ok 3 files\ncontent: not included\n\
+             fingerprint: {fp}\n"
+        )
+    );
+    let json = json_of(&verify_folder(&export, &["--json"]));
+    assert_eq!(json["content"], "not included");
+    assert_eq!(json["manifest_files"], 3);
+    assert_eq!(json["content_files"], Value::Null);
+}
+
+#[test]
+fn evidence_verify_audit_folder_names_the_first_failed_check() {
+    type Change = fn(&Path);
+    let cases: [(&str, &str, bool, Change); 4] = [
+        ("chain", "record_broken", false, |export| {
+            let file = export.join("record/evidence-000001.jsonl");
+            let text = fs::read_to_string(&file).unwrap();
+            let edited = text.replacen("09:00:00Z", "09:00:09Z", 1);
+            assert_ne!(text, edited);
+            fs::write(file, edited).unwrap();
+        }),
+        ("anchor", "anchor_mismatch", true, |export| {
+            let anchor = export.with_file_name("last-fingerprint");
+            fs::write(anchor, "0".repeat(64)).unwrap();
+        }),
+        ("manifest", "size_mismatch", true, |export| {
+            fs::write(export.join("README.txt"), "short").unwrap();
+        }),
+        ("content", "content_missing", true, |export| {
+            fs::remove_dir_all(export.join("content")).unwrap();
+            fs::create_dir(export.join("content")).unwrap();
+            edit_list(export, |list| {
+                let files = list["files"].as_array_mut().unwrap();
+                files.retain(|f| !f["path"].as_str().unwrap().starts_with("content/"));
+            });
+        }),
+    ];
+    for (check, reason, chain_passed, change) in cases {
+        let dir = TempDir::new();
+        let (export, anchor, fp) = audit_copy(&dir);
+        change(&export);
+        let extra = ["--anchor", anchor.to_str().unwrap()];
+        let out = verify_folder(&export, &extra);
+        assert_eq!(out.status.code(), Some(1), "{check}");
+        let shown = if chain_passed { fp.as_str() } else { "unknown" };
+        assert_eq!(
+            stdout(&out),
+            format!("{check}: {reason}\nfingerprint: {shown}\n")
+        );
+        let out_json = verify_folder(&export, &[&extra[..], &["--json"]].concat());
+        assert_eq!(out_json.status.code(), Some(1), "{check}");
+        let json = json_of(&out_json);
+        let detail = json["detail"].as_str().unwrap();
+        assert_eq!(stderr(&out), format!("seawall: {reason}: {detail}\n"));
+        let fp = if chain_passed { json!(fp) } else { Value::Null };
+        assert_eq!(
+            json,
+            json!({
+                "ok": false, "error": reason, "detail": detail, "fingerprint": fp, "check": check,
+            })
+        );
+    }
+}
+
+/// The names, the bytes and the modes of the files under `root`.
+fn contents(root: &Path) -> Vec<(PathBuf, Vec<u8>, u32)> {
+    let mut found = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let bytes = if path.is_dir() {
+                pending.push(path.clone());
+                Vec::new()
+            } else {
+                fs::read(&path).unwrap()
+            };
+            let mode = mode(&path);
+            found.push((path, bytes, mode));
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The auditor's command from inside a read-only folder that holds the program, with an empty
+/// environment. A test cannot change its user, so the empty environment stands for a user with no
+/// installation.
+#[test]
+fn evidence_verify_from_inside_the_audit_folder() {
+    let dir = TempDir::new();
+    let (export, _, fp) = audit_copy(&dir);
+    let program = export.join("seawall");
+    // A child process copies the program: a file that this process still has open for writing in
+    // another thread's fork cannot be started on Linux.
+    let copied = Command::new("cp").arg(BIN).arg(&program).status().unwrap();
+    assert!(copied.success());
+    let bytes = fs::read(&program).unwrap();
+    edit_list(&export, |list| {
+        let files = list["files"].as_array_mut().unwrap();
+        files.push(json!({
+            "path": "seawall", "sha256": hex_sha256(&bytes), "size": bytes.len(),
+        }));
+    });
+    for folder in ["record", "content", ""] {
+        let path = export.join(folder);
+        fs::set_permissions(path, fs::Permissions::from_mode(0o500)).unwrap();
+    }
+    let before = contents(&export);
+    let out = Command::new("./seawall")
+        .args(["evidence", "verify", "--anchor", "../last-fingerprint"])
+        .args(["--content", "content", "--manifest", "manifest.json"])
+        .arg("record")
+        .current_dir(&export)
+        .env_clear()
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "chain: ok {fp}\nanchor: ok\nmanifest: ok 8 files\ncontent: ok 4 files\n\
+             fingerprint: {fp}\n"
+        )
+    );
+    assert!(contents(&export) == before, "the run changed the folder");
 }
 
 #[test]

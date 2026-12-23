@@ -1,8 +1,9 @@
 //! `seawall`: the command line of Seawall.
 //!
 //! The record and scope commands are `init`, `scope check`, `evidence verify`, `evidence export
-//! <dir>` and `evidence anchor <file>`. The approver's key commands are `key create` and `key
-//! show`. The check commands are `check`, which asks the gateway to start a run of the checks
+//! <dir>` and `evidence anchor <file>`. `evidence verify` checks the record of the installation,
+//! or with `<record>` a copy or a whole folder made for an auditor. The approver's key commands
+//! are `key create` and `key show`. The check commands are `check`, which asks the gateway to start a run of the checks
 //! of its built-in library and follows the run until it ends, `status`, which reads the latest
 //! state of each check from the record, or with `--run <corr>` asks the gateway about one run, and
 //! `report`, which asks the gateway for the state of each target by area and exposure.
@@ -301,11 +302,29 @@ enum ScopeCommand {
 
 #[derive(Debug, Subcommand)]
 enum EvidenceCommand {
-    /// Check the chain of the record.
+    /// Check the chain of the record, or a folder made for an auditor.
     Verify {
-        /// The record folder.
-        #[arg(long, default_value = DEFAULT_RECORD)]
+        /// The record folder of the installation.
+        #[arg(
+            long,
+            default_value = DEFAULT_RECORD,
+            conflicts_with_all = ["copy", "anchor", "content", "manifest"]
+        )]
         record: PathBuf,
+        /// A copy of a record to check instead, such as record/ in an audit folder. The command
+        /// then reads only the files that it is given.
+        #[arg(value_name = "RECORD")]
+        copy: Option<PathBuf>,
+        /// The file with the fingerprint that the copy must end at.
+        #[arg(long, requires = "copy")]
+        anchor: Option<PathBuf>,
+        /// The content folder of the audit folder. It is not read when the file list says that
+        /// content is left out.
+        #[arg(long, requires_all = ["copy", "manifest"])]
+        content: Option<PathBuf>,
+        /// The file list of the audit folder, manifest.json.
+        #[arg(long, requires_all = ["copy", "content"])]
+        manifest: Option<PathBuf>,
     },
     /// Copy the record files to a new folder and check the copy.
     Export {
@@ -361,7 +380,20 @@ fn main() -> ExitCode {
             command: ScopeCommand::Check { target, socket },
         } => commands::scope::scope_check(&socket, target.as_deref()),
         Command::Evidence { command } => match command {
-            EvidenceCommand::Verify { record } => commands::evidence::evidence_verify(&record),
+            EvidenceCommand::Verify {
+                record, copy: None, ..
+            } => commands::evidence::evidence_verify(&record),
+            EvidenceCommand::Verify {
+                copy: Some(copy),
+                anchor,
+                content,
+                manifest,
+                ..
+            } => commands::evidence::evidence_verify_folder(
+                &copy,
+                content.as_deref().zip(manifest.as_deref()),
+                anchor.as_deref(),
+            ),
             EvidenceCommand::Export { dir, record } => {
                 commands::evidence::evidence_export(&record, &dir)
             }
@@ -437,7 +469,7 @@ mod tests {
 
     #[test]
     fn json_goes_before_or_after_the_command_words() {
-        let commands: [&[&str]; 33] = [
+        let commands: [&[&str]; 35] = [
             &["init"],
             &["key", "create", "--id", "alice-laptop"],
             &["key", "show"],
@@ -467,6 +499,18 @@ mod tests {
             &["report"],
             &["report", "--target", "web-1", "--socket", "s"],
             &["evidence", "verify"],
+            &["evidence", "verify", "record"],
+            &[
+                "evidence",
+                "verify",
+                "--anchor",
+                "a",
+                "--content",
+                "c",
+                "--manifest",
+                "m",
+                "record",
+            ],
             &["evidence", "export", "out"],
             &["evidence", "anchor", "anchor.txt"],
             &["fix", "plan", "web-1", "ssh-password-login"],
@@ -529,6 +573,23 @@ mod tests {
             &["frobnicate"][..],
             &["evidence", "export"],
             &["evidence", "anchor"],
+            &["evidence", "verify", "r1", "r2"],
+            &["evidence", "verify", "--anchor", "a"],
+            &["evidence", "verify", "--anchor", "a", "--record", "r"],
+            &["evidence", "verify", "--record", "r", "f"],
+            &["evidence", "verify", "--content", "c", "f"],
+            &["evidence", "verify", "--manifest", "m", "f"],
+            &["evidence", "verify", "--content", "c", "--manifest", "m"],
+            &[
+                "evidence",
+                "verify",
+                "--content",
+                "c",
+                "--manifest",
+                "m",
+                "--record",
+                "r",
+            ],
             &["scope"],
             &["check", "web-1"],
             &["check", "--target"],
@@ -596,6 +657,25 @@ mod tests {
         };
         assert_eq!(target, None);
         assert_eq!(socket, PathBuf::from(DEFAULT_SOCKET));
+    }
+
+    #[test]
+    fn evidence_verify_defaults() {
+        let Command::Evidence {
+            command:
+                EvidenceCommand::Verify {
+                    record,
+                    copy,
+                    anchor,
+                    content,
+                    manifest,
+                },
+        } = parse(&["evidence", "verify"]).unwrap().command
+        else {
+            panic!("not evidence verify");
+        };
+        assert_eq!(record, PathBuf::from(DEFAULT_RECORD));
+        assert_eq!((copy, anchor, content, manifest), (None, None, None, None));
     }
 
     #[test]

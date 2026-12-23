@@ -11,10 +11,14 @@ use crate::{Error, Event, MIN_VERSION, ZERO_FINGERPRINT, file_name, parse_line, 
 /// The fingerprint of a line: the lower-case hexadecimal SHA-256 of the line without its line
 /// feed.
 pub fn fingerprint(line: &str) -> String {
+    hex(&Sha256::digest(line.as_bytes()))
+}
+
+/// The bytes in lower-case hexadecimal.
+pub(crate) fn hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let digest = Sha256::digest(line.as_bytes());
-    let mut out = String::with_capacity(64);
-    for b in digest.iter() {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
         out.push(char::from(HEX[usize::from(b >> 4)]));
         out.push(char::from(HEX[usize::from(b & 0x0f)]));
     }

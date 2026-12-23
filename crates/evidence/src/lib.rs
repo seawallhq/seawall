@@ -15,7 +15,11 @@
 //! checks the whole chain, and [`read_chain`] does both in one pass. A [`Snapshot`] fixes the end
 //! of the record, so a read can go on while the writer appends. One writer per directory: the
 //! crate takes no lock.
+//!
+//! [`audit`] checks a whole folder made for an auditor: the record, an anchor, the list of the
+//! files and the stored content that the record names.
 
+pub mod audit;
 mod event;
 mod writer;
 
@@ -73,6 +77,19 @@ pub enum Error {
         /// What is wrong.
         reason: String,
     },
+}
+
+impl Error {
+    /// The reason that the commands print for this error.
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Error::Io(_) => "record_io",
+            Error::BrokenChain { .. } => "record_broken",
+            Error::Malformed { .. }
+            | Error::StateNotAllowed { .. }
+            | Error::VersionLowered { .. } => "record_malformed",
+        }
+    }
 }
 
 impl fmt::Display for Error {
@@ -275,6 +292,24 @@ pub(crate) fn file_name(n: u64) -> String {
     format!("evidence-{n:06}.jsonl")
 }
 
+/// The number of the record file with this name, or none for any other name. Only the canonical
+/// spelling counts, so each number has one name.
+pub(crate) fn record_number(name: &str) -> Option<u64> {
+    let digits = name.strip_prefix("evidence-")?.strip_suffix(".jsonl")?;
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok().filter(|n| file_name(*n) == name)
+}
+
+/// Whether the text is 64 lower-case hexadecimal characters: a fingerprint or a digest.
+pub(crate) fn is_digest(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 /// The record files of `dir`, in order from number 1, named `evidence-NNNNNN.jsonl`.
 ///
 /// Other names in the directory are ignored. A gap in the numbering is an error, and a missing
@@ -283,22 +318,7 @@ pub fn record_files(dir: &Path) -> Result<Vec<PathBuf>, Error> {
     let mut numbers = Vec::new();
     for entry in fs::read_dir(dir)? {
         let name = entry?.file_name();
-        let Some(name) = name.to_str() else { continue };
-        let Some(digits) = name
-            .strip_prefix("evidence-")
-            .and_then(|s| s.strip_suffix(".jsonl"))
-        else {
-            continue;
-        };
-        if !digits.bytes().all(|b| b.is_ascii_digit()) {
-            continue;
-        }
-        // Only the canonical spelling counts, so each number has one name.
-        if let Ok(n) = digits.parse::<u64>()
-            && file_name(n) == name
-        {
-            numbers.push(n);
-        }
+        numbers.extend(name.to_str().and_then(record_number));
     }
     numbers.sort_unstable();
     let mut files = Vec::with_capacity(numbers.len());
@@ -398,11 +418,7 @@ pub(crate) fn parse_line(
         return Err(bad(version_problem(v, kind, state)));
     }
     let prev = string(&obj, "prev").map_err(&bad)?;
-    if prev.len() != 64
-        || !prev
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
+    if !is_digest(&prev) {
         return Err(bad(
             "prev is not 64 lower-case hexadecimal characters".into()
         ));
