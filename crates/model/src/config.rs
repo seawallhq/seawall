@@ -12,10 +12,9 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
 use toml::{Table, Value};
 
-use crate::{Route, valid_sha256};
+use crate::{Route, sha256_hex, valid_sha256};
 
 /// The largest settings file.
 const MAX_CONFIG_BYTES: usize = 64 * 1024;
@@ -137,10 +136,9 @@ pub fn load(path: &Path) -> Result<Config, ConfigError> {
         .read_to_end(&mut bytes)
         .map_err(|error| failed("reading", error))?;
     let settings = parse(&bytes)?;
-    let digest = Sha256::digest(&bytes);
     Ok(Config {
         settings,
-        sha256: Some(digest.iter().map(|byte| format!("{byte:02x}")).collect()),
+        sha256: Some(sha256_hex(&bytes)),
     })
 }
 

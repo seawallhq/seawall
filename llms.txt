@@ -42,7 +42,7 @@ The links are relative to the repository root. The specs in docs/designs/ descri
 - [crates/helper/README.md](crates/helper/README.md): the source of seawall-helper, the helper binary that runs on a target, read and write sides
 - [crates/library-tool/README.md](crates/library-tool/README.md): the build-time tool seawall-library, which writes the plant script of a range machine from range/plants.toml and a fixed set of advisory data for the range
 - [crates/lookup/README.md](crates/lookup/README.md): the lookup service seawall-lookupd, which asks the DNS servers of the internet
-- [crates/model/README.md](crates/model/README.md): the library of the model settings file, the messages between the gateway and the model service, and the list of open-weight models
+- [crates/model/README.md](crates/model/README.md): the library of the model settings file, the messages between the gateway and the model service, the prompt with its filter, the reading of an answer, and the list of open-weight models
 - [crates/protocol/README.md](crates/protocol/README.md): the library of the lists, forms, exit codes and fact parsers that the helper and the tool share
 - [crates/range-stubs/README.md](crates/range-stubs/README.md): the stub servers of the domain range
 - [crates/range-test/README.md](crates/range-test/README.md): the range test seawall-range-test, run on the machines of a range run or on the containers of the domain range
