@@ -26,9 +26,10 @@ use modeld::{LIMITS, Limits, Service};
 use nix::unistd::Uid;
 
 use common::{
-    Folder, MAX_TOKENS, MODEL, Modeld, NO_FILE, Program, RawServer, Reply, Stub, ask, call_request,
-    connect, modeld_command, own_user, plain_settings, prompt, raw_call, read_reply, read_rest,
-    send_raw, settings, sha256_hex, stub_command, try_ask, wait_for, wait_old_file, wait_socket,
+    End, Folder, MAX_TOKENS, MODEL, Modeld, NO_FILE, Program, RawServer, Reply, Stub, ask,
+    call_request, connect, modeld_command, own_user, plain_settings, prompt, raw_call, read_reply,
+    read_rest, send_raw, settings, sha256_hex, stub_command, try_ask, wait_for, wait_old_file,
+    wait_socket,
 };
 
 /// The refusal of a response.
@@ -589,7 +590,7 @@ fn no_key_prompt_or_answer_in_the_log_or_a_header() {
     let gone = TcpListener::bind("127.0.0.1:0").expect("a port");
     let nobody = format!("http://{}/v1", gone.local_addr().expect("an address"));
     drop(gone);
-    let not_http = RawServer::start("answer-marker answer-marker\r\n\r\n", false);
+    let not_http = RawServer::start("answer-marker answer-marker\r\n\r\n", End::Close);
     for url in [
         stub.url("ok"),
         stub.url("server_error"),
@@ -691,7 +692,7 @@ fn other_replies_of_a_runtime() {
 
     // A redirect to the same server comes back as it is.
     let target = "Location: /v1/chat/completions\r\nContent-Length: 2\r\n\r\nhi";
-    let server = RawServer::start(format!("HTTP/1.1 307 Moved\r\n{target}"), false);
+    let server = RawServer::start(format!("HTTP/1.1 307 Moved\r\n{target}"), End::Close);
     let reply = ask_server(&server);
     assert_eq!(called(&reply).http_status, 307);
     assert_eq!(reply.body, b"hi");
@@ -700,7 +701,7 @@ fn other_replies_of_a_runtime() {
     let whole = vec![b'a'; MAX_ANSWER as usize];
     let mut bytes = format!("HTTP/1.1 200 OK\r\nContent-Length: {MAX_ANSWER}\r\n\r\n").into_bytes();
     bytes.extend_from_slice(&whole);
-    let reply = ask_server(&RawServer::start(bytes, false));
+    let reply = ask_server(&RawServer::start(bytes, End::Close));
     assert!(!called(&reply).truncated);
     assert!(reply.body == whole);
 
@@ -711,12 +712,15 @@ fn other_replies_of_a_runtime() {
         "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nno length\r\n",
         "HTTP/1.1 200 OK\r\nContent-",
     ] {
-        let server = RawServer::start(bad, false);
+        let server = RawServer::start(bad, End::Close);
         refused(&ask_server(&server).response, Reason::BadResponse, None);
         assert_eq!(server.connections(), 1, "{bad}");
     }
 
-    let stalled = RawServer::start("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nshort", true);
+    let stalled = RawServer::start(
+        "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nshort",
+        End::Hold,
+    );
     modeld.write_settings(&plain_settings(&stalled.url(), "timeout_seconds = 1"));
     refused(&modeld.call(&body).response, Reason::Timeout, None);
 
@@ -725,6 +729,67 @@ fn other_replies_of_a_runtime() {
     drop(gone);
     modeld.write_settings(&plain_settings(&url, ""));
     refused(&modeld.call(&body).response, Reason::Unreachable, None);
+}
+
+/// A reply that says where its body ends is whole or refused. Any other reply is refused, because
+/// nobody can see whether it was cut.
+#[test]
+fn a_reply_shows_its_end() {
+    let modeld = Modeld::start("");
+    let body = prompt("an advisory");
+    let ask_server = |reply: &str, end: End| {
+        let server = RawServer::start(reply, end);
+        modeld.write_settings(&plain_settings(&server.url(), "timeout_seconds = 30"));
+        let answer = modeld.call(&body);
+        assert_eq!(server.connections(), 1, "{reply}");
+        answer
+    };
+
+    for (reply, status, text) in [
+        ("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi", 200, "hi"),
+        ("HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nhi", 200, "hi"),
+        ("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", 200, ""),
+        (
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: Chunked\r\n\r\n1\r\nh\r\n1\r\ni\r\n0\r\n\r\n",
+            200,
+            "hi",
+        ),
+        // These never have a body.
+        ("HTTP/1.1 204 No Content\r\n\r\n", 204, ""),
+        ("HTTP/1.1 304 Not Modified\r\n\r\n", 304, ""),
+    ] {
+        let answer = ask_server(reply, End::Close);
+        let Response::Called(called) = &answer.response else {
+            panic!("{reply}: {:?}", answer.response);
+        };
+        assert_eq!((called.http_status, called.truncated), (status, false));
+        assert_eq!(answer.body, text.as_bytes(), "{reply}");
+    }
+
+    for cut in [
+        // Neither a length nor chunks.
+        "HTTP/1.1 200 OK\r\n\r\n{\"cut",
+        "HTTP/1.1 200 OK\r\n\r\n",
+        "HTTP/1.1 500 Error\r\n\r\ncut",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\ncut",
+        "HTTP/1.1 200 OK\r\nContent-Length: x\r\n\r\ncut",
+        "HTTP/1.1 200 OK\r\nContent-Length:\r\n\r\ncut",
+        // Chunks do not count in HTTP/1.0.
+        "HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n",
+        // A length that is longer than the body, and chunks without the last one.
+        "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nshort",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n9\r\nshort",
+    ] {
+        for end in [End::Close, End::Reset] {
+            let answer = ask_server(cut, end);
+            assert_eq!(
+                answer.response,
+                Response::refused(Reason::BadResponse, None),
+                "{end:?}: {cut}"
+            );
+        }
+    }
 }
 
 // --- The limits of a connection --------------------------------------------------------------

@@ -17,6 +17,7 @@ use model::Route;
 use model::wire::{
     MAX_ANSWER, MAX_HEADER, Request, Response, parse_response, read_body, write_request,
 };
+use nix::sys::socket::{setsockopt, sockopt};
 use nix::unistd::{Uid, User};
 use sha2::{Digest, Sha256};
 
@@ -413,15 +414,23 @@ pub fn raw_call(route: &str, config_sha256: &str, body_bytes: usize) -> Vec<u8> 
     format!("{line}\n").into_bytes()
 }
 
-/// A server on 127.0.0.1 that reads each request whole and gives the same raw reply. Then it closes
-/// the connection, or holds it.
+/// What a [`RawServer`] does with the connection after its reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    Close,
+    /// Closes with a reset, a moment after the reply, so that the service gets the reply first.
+    Reset,
+    Hold,
+}
+
+/// A server on 127.0.0.1 that reads each request whole and gives the same raw reply.
 pub struct RawServer {
     pub port: u16,
     connections: Arc<AtomicUsize>,
 }
 
 impl RawServer {
-    pub fn start(reply: impl Into<Vec<u8>>, hold: bool) -> Self {
+    pub fn start(reply: impl Into<Vec<u8>>, end: End) -> Self {
         let reply = reply.into();
         let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
         let port = listener.local_addr().expect("an address").port();
@@ -434,8 +443,20 @@ impl RawServer {
                 read_http_request(&mut stream);
                 // The service can stop reading before the end.
                 let _ = stream.write_all(&reply);
-                if hold {
-                    let _ = std::io::copy(&mut stream, &mut std::io::sink());
+                match end {
+                    End::Close => {}
+                    End::Reset => {
+                        thread::sleep(Duration::from_millis(100));
+                        let at_once = nix::libc::linger {
+                            l_onoff: 1,
+                            l_linger: 0,
+                        };
+                        // macOS refuses the option when the service has closed the connection.
+                        let _ = setsockopt(&stream, sockopt::Linger, &at_once);
+                    }
+                    End::Hold => {
+                        let _ = std::io::copy(&mut stream, &mut std::io::sink());
+                    }
                 }
             }
         });

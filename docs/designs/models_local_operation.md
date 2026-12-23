@@ -415,7 +415,7 @@ Then the service sends `POST <url>/chat/completions` with `Content-Type: applica
 
 *   `unreachable`: the name did not resolve, or the connect or the TLS handshake failed within 5 seconds (10 for the hosted route). Every other I/O error before the head of the reply counts here, unless it is one of the errors of `bad_response`.
 *   `timeout`: no whole response within `timeout_seconds`. With a `timeout_seconds` below 5, a connect that hangs is `timeout` too.
-*   `bad_response`: the reply is not HTTP, its status is outside 100 to 599, its head is over 64 KiB, or the runtime closed the connection before a whole reply. After the head of the reply, every error but a timeout counts here, such as a malformed chunk.
+*   `bad_response`: the reply is not HTTP, its status is outside 100 to 599, its head is over 64 KiB, the reply does not show where its body ends, or the runtime closed the connection before a whole reply. A reply shows its end by a `Content-Length`, by chunks (not in HTTP/1.0) or by a status that never has a body (1xx, 204 or 304). Without any of these, the end of the connection is the end of the body, and a cut reply looks whole. So the service refuses it before it reads the body, also when it is complete. An operator whose runtime or proxy ends a body only by closing the connection gets this reason for every call, and must make it send one of the two headers. `llama-server` sends one with every body. After the head of the reply, every error but a timeout counts here, such as a malformed chunk.
 
 The `detail` of these three is null.
 

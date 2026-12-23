@@ -57,13 +57,15 @@ The service checks a `call` in the order of this table and refuses it with the f
 
 The service sends `POST <url>/chat/completions` with the bytes of the body as they came. It sends a call once. It uses no proxy, also when the environment names one, and it follows no redirect.
 
-The service returns every HTTP status from 100 to 599 with its body. It cuts the body of a 2xx status at 256 KiB and any other body at 4 KiB, and sets `truncated`. A call without an answer has one of these reasons:
+The service returns every HTTP status from 100 to 599 with its body. The reply must show where its body ends, by a `Content-Length` or by chunks. Only a 1xx, 204 or 304 reply needs neither. It cuts the body of a 2xx status at 256 KiB and any other body at 4 KiB, and sets `truncated`. A call without an answer has one of these reasons:
 
 | Reason | Cause |
 | --- | --- |
 | `unreachable` | No connection to the runtime within 5 seconds |
 | `timeout` | No whole reply within `local.timeout_seconds` |
-| `bad_response` | The reply is not valid HTTP or is cut short, its status is outside 100 to 599, or its head is over 64 KiB |
+| `bad_response` | The reply is not valid HTTP, is cut short or does not show where its body ends, its status is outside 100 to 599, or its head is over 64 KiB |
+
+A runtime or a proxy in front of it can end a body only by closing the connection. The service refuses each reply of this kind with `bad_response`, because a cut reply looks the same as a whole one. If every call gets this reason, make sure that the runtime or the proxy sends a `Content-Length` or chunks.
 
 One call runs at a time. When the gateway closes its connection during a call, the call still runs to its end or its time limit. Another call gets `busy` until then.
 

@@ -1,8 +1,8 @@
 //! The settings file of the model service, `/etc/seawall/model.toml` by default.
 //!
 //! The file is a regular file of at most 64 KiB of UTF-8 TOML. A missing file means that models are
-//! off. Any other file that cannot be read or breaks a rule is an error, never "off". The hosted route is not built
-//! yet, so every setting that sends a prompt to another machine is refused.
+//! off. Any other file that cannot be read or breaks a rule is an error, never "off". The hosted
+//! route is not built yet, so every setting that sends a prompt to another machine is refused.
 //! docs/designs/models_local_operation.md, "Configuration", lists the keys.
 
 use std::fmt;

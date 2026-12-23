@@ -7,8 +7,8 @@ use std::time::Duration;
 use model::Reason;
 use model::config::{ConfigError, LocalRoute, open_regular};
 use model::wire::MAX_ANSWER;
-use ureq::http::HeaderValue;
-use ureq::{Agent, Error, Timeout};
+use ureq::http::{HeaderValue, Response, Version, header};
+use ureq::{Agent, Body, Error, Timeout};
 
 /// The most bytes of a key file.
 const MAX_KEY_FILE: usize = 4096;
@@ -87,6 +87,9 @@ pub(crate) fn send(
     if !(100..=599).contains(&status) {
         return Err(Reason::BadResponse);
     }
+    if !shows_its_end(&response) {
+        return Err(Reason::BadResponse);
+    }
     let most = if response.status().is_success() {
         MAX_ANSWER
     } else {
@@ -110,6 +113,26 @@ pub(crate) fn send(
         body,
         truncated,
     })
+}
+
+/// Whether the reply says where its body ends: by a length, by chunks, or by a status that never has
+/// a body. Without any of these, `ureq` takes the end of the connection as the end of the body, also
+/// after a reset, so a cut reply looks whole. `shows_its_end` in crates/https/src/lib.rs has the same
+/// rule for a length and for chunks. This crate does not use that one, because it brings TLS, a DNS
+/// resolver and `tokio`.
+fn shows_its_end(response: &Response<Body>) -> bool {
+    // `ureq` ignores chunks in HTTP/1.0.
+    let chunked = response.version() != Version::HTTP_10
+        && response
+            .headers()
+            .get_all(header::TRANSFER_ENCODING)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(','))
+            .any(|coding| coding.trim().eq_ignore_ascii_case("chunked"));
+    let no_body = matches!(response.status().as_u16(), 100..=199 | 204 | 304);
+    // `ureq` refuses a length that is not a number. It shows no `content_length` for a length of 0.
+    chunked || no_body || response.headers().contains_key(header::CONTENT_LENGTH)
 }
 
 /// The reason of an error before the whole head of the reply.
