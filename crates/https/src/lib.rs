@@ -14,16 +14,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use domain::dns::Resolver;
-use domain::lookup::{Rcode, RecordType, Resolved};
+use domain::lookup::{Rcode, RecordType, ResolveError, Resolved};
 use domain::net::Policy;
 use rustls::crypto::CryptoProvider;
 pub use rustls::pki_types::CertificateDer;
-use ureq::Agent;
 use ureq::config::Config;
-use ureq::http::Uri;
+use ureq::http::{Response, Uri, Version, header};
 use ureq::tls::{Certificate, RootCerts, TlsConfig};
 use ureq::unversioned::resolver::{self, ResolvedSocketAddrs};
 use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
+use ureq::{Agent, Body};
 
 /// The most addresses of one host. The client library takes no more.
 const MAX_ADDRESSES: usize = 16;
@@ -44,7 +44,8 @@ pub enum HttpsError {
     TooLarge,
     /// The request took longer than its limit.
     Timeout,
-    /// Anything else, such as a refused certificate or a cut body, with the reason.
+    /// Anything else, such as a refused certificate, a cut body or a body whose cut would not
+    /// show, with the reason.
     Failed(String),
 }
 
@@ -94,7 +95,12 @@ impl Checked {
     }
 
     fn from_answer(resolved: Resolved, policy: Policy) -> Result<Self, HttpsError> {
-        if resolved.rcode != Rcode::Noerror || resolved.error.is_some() {
+        // With `Noerror`, a limit only cut a list, and the addresses in it are good.
+        let usable = matches!(
+            (resolved.rcode, resolved.error),
+            (Rcode::Noerror, None | Some(ResolveError::Limit))
+        );
+        if !usable {
             return Err(HttpsError::NoAddress);
         }
         let ipv4 = resolved.answers.a.into_iter().flatten().map(IpAddr::V4);
@@ -172,6 +178,21 @@ fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
+/// Whether the answer says where its body ends, by a length or by chunks. Without either, the
+/// client library takes the end of the connection as the end of the body, also after a reset.
+fn shows_its_end(response: &Response<Body>) -> bool {
+    // The client library ignores chunks in HTTP/1.0.
+    let chunked = response.version() != Version::HTTP_10
+        && response
+            .headers()
+            .get_all(header::TRANSFER_ENCODING)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(','))
+            .any(|coding| coding.trim().eq_ignore_ascii_case("chunked"));
+    chunked || response.body().content_length().is_some()
+}
+
 impl Client {
     /// A client that trusts only the authorities of `roots`, such as those of [`system_roots`].
     pub fn new(roots: &[CertificateDer<'static>], limits: Limits) -> Self {
@@ -202,13 +223,20 @@ impl Client {
     }
 
     /// The body of `url`, an `https` address whose host is the one of `checked`. Only status 200
-    /// is a success. It blocks until the answer is there.
+    /// is a success, and only with a content length or chunks, so that a cut body is an error. It
+    /// blocks until the answer is there.
     pub fn get(&self, url: &str, checked: &Checked) -> Result<Vec<u8>, HttpsError> {
         let connector = DefaultConnector::default();
         let agent = Agent::with_parts(self.config.clone(), connector, checked.clone());
         let response = agent.get(url).call()?;
         if response.status() != 200 {
             return Err(HttpsError::Status(response.status().as_u16()));
+        }
+        if !shows_its_end(&response) {
+            return Err(HttpsError::Failed(
+                "the answer has neither a content length nor chunks, so a cut would not show"
+                    .to_owned(),
+            ));
         }
         let body = response.into_body();
         if body
@@ -246,7 +274,7 @@ pub fn system_roots() -> Result<Vec<CertificateDer<'static>>, HttpsError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use domain::lookup::{Answers, ResolveError};
+    use domain::lookup::{Answers, MAX_ENTRIES};
     use std::net::{Ipv4Addr, Ipv6Addr};
 
     fn answer(a: &[&str], aaaa: &[&str]) -> Resolved {
@@ -288,6 +316,15 @@ mod tests {
                 error: Some(ResolveError::Timeout),
                 ..good.clone()
             },
+            Resolved {
+                rcode: Rcode::Servfail,
+                error: Some(ResolveError::Limit),
+                ..good.clone()
+            },
+            Resolved {
+                error: Some(ResolveError::Limit),
+                ..answer(&["127.0.0.1"; MAX_ENTRIES], &[])
+            },
         ];
         assert!(checked(good).is_ok());
         for resolved in failed {
@@ -306,6 +343,17 @@ mod tests {
         let expected = ["8.8.8.8", "8.8.4.4", "2001:4860::1"];
         let expected = expected.map(|text| text.parse::<IpAddr>().unwrap());
         assert_eq!(kept.addresses, expected);
+    }
+
+    #[test]
+    fn a_list_that_the_resolver_cut_keeps_its_allowed_addresses() {
+        let mut cut = answer(&["127.0.0.1"; MAX_ENTRIES], &["2001:4860::1"]);
+        cut.error = Some(ResolveError::Limit);
+        let last = Ipv4Addr::new(8, 8, 8, 8);
+        cut.answers.a.as_mut().unwrap()[MAX_ENTRIES - 1] = last;
+        let expected = ["8.8.8.8", "2001:4860::1"];
+        let expected = expected.map(|text| text.parse::<IpAddr>().unwrap());
+        assert_eq!(checked(cut).unwrap().addresses, expected);
     }
 
     #[test]

@@ -87,12 +87,11 @@ fn a_good_answer_gives_its_bytes() {
         [
             ("/length", ok(b"body")),
             ("/chunks", chunked(b"body")),
-            ("/end", without_length(b"body")),
             ("/full", ok(&full)),
             ("/full-chunks", chunked(&full)),
         ],
     );
-    for path in ["/length", "/chunks", "/end"] {
+    for path in ["/length", "/chunks"] {
         assert_eq!(get(&server, LIMITS, path).unwrap(), b"body", "{path}");
     }
     for path in ["/full", "/full-chunks"] {
@@ -129,15 +128,37 @@ fn a_body_over_the_limit_is_too_large() {
             // The length alone is enough.
             ("/claim", with_length(1001, b"")),
             ("/chunks", chunked(&long)),
-            ("/end", without_length(&long)),
         ],
     );
-    for path in ["/length", "/claim", "/chunks", "/end"] {
+    for path in ["/length", "/claim", "/chunks"] {
         assert_eq!(
             get(&server, LIMITS, path),
             Err(HttpsError::TooLarge),
             "{path}"
         );
+    }
+}
+
+#[test]
+fn an_answer_whose_cut_would_not_show_fails() {
+    let old = b"HTTP/1.0 200 OK\r\ntransfer-encoding: chunked\r\n\r\n4\r\nbody\r\n0\r\n\r\n";
+    let other = b"HTTP/1.1 200 OK\r\ntransfer-encoding: gzip\r\n\r\nbody";
+    let server = Server::with_name(
+        HOST,
+        [
+            ("/end", without_length(b"body")),
+            ("/empty", without_length(b"")),
+            ("/long", without_length(&[b'x'; 1001])),
+            ("/old", Reply::Send(old.to_vec())),
+            ("/other", Reply::Send(other.to_vec())),
+        ],
+    );
+    for path in ["/end", "/empty", "/long", "/old", "/other"] {
+        let result = get(&server, LIMITS, path);
+        let Err(HttpsError::Failed(why)) = result else {
+            panic!("{path}: {result:?}");
+        };
+        assert!(why.contains("neither a content length nor chunks"), "{why}");
     }
 }
 

@@ -20,6 +20,7 @@ A caller first resolves the host, then sends the request:
 *   Only status 200 is a success. The client follows no redirect: a redirect gives `Status` with its number.
 *   The client takes no proxy from the environment.
 *   If `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, `system_roots` gives an error, because each one replaces the system's store.
+*   If an answer has neither a content length nor chunks, the client refuses it with `Failed`. Without them, a cut body looks complete.
 *   A body over the limit gives `TooLarge`, and a request over its time gives `Timeout`. Every other error is `Failed` with the reason.
 
 ## Why `ureq`
