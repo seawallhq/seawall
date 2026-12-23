@@ -1112,8 +1112,10 @@ The first libseccomp of Ubuntu 20.04 does not know `openat2`, so the filter refu
     The unit opens the lock for writing, so it has `ReadWritePaths=-/var/lib/seawall-target`.
 *   **A drop-in of `nftables.service`.** `helper/nftables-seawall.conf`, installed as `/etc/systemd/system/nftables.service.d/seawall.conf`, adds `ExecStartPost=` and `ExecReload=` lines that run `load-tables`.
     The unit's own directives lose the tables in the two cases that A9 names.
-    `nftables.service` has `DefaultDependencies=no` and starts before the local file systems are mounted, so the drop-in also adds `After=local-fs.target`.
+    `nftables.service` has `DefaultDependencies=no` and starts before the local file systems are mounted, so the drop-in also adds `After=local-fs.target var.mount var-lib.mount`.
+    The two mount units cover a mount with the option `nofail`, which `local-fs.target` does not wait for.
     Without it, `load-tables` can run before a separate `/var` is mounted, find no marker and load an unconfirmed table.
+    That limit stays for a network mount and for a mount that fails.
     `apply` and `confirm` do not see an earlier version of the drop-in without this line, so `helper/install.md` gives the command that shows it.
     The lines start with `-`, so an exit code of the helper never fails `nftables.service`.
     Both the unit and the drop-in set `TimeoutStartSec=420`, which covers the 5 minutes that `load-tables` waits for the lock.
@@ -1138,7 +1140,7 @@ So it covers a confirmed `firewall_restrict_port` step, which has a file.
 A step that no `confirm` reached has no file, so the check does not see its table, and a reboot removes that table for good.
 A `confirm` that was cut off can leave a file, and the check finds its table when `load-tables` leaves it out.
 A table whose reverse failed to remove the file is a finding too.
-A restart of the unit then loads the reversed rule, and it never loads an unconfirmed table, so the advice of the check gives the signs of a table that a restart can load.
+A restart of the unit then loads the reversed rule, and it does not load an unconfirmed table while the saved state can be read, so the advice of the check gives the signs of a table that a restart can load.
 
 ### Health types
 

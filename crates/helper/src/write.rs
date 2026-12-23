@@ -1097,7 +1097,7 @@ pub fn apply(
     if let Err(why) = saved_ok {
         // Nothing is changed yet. The plan had no saved state before this run.
         let _ = fsops::remove_tree(&tmp);
-        let _ = remove_saved(&plan);
+        let _ = remove_saved(&plan, false);
         return quit(EXIT_CANNOT, why);
     }
 
@@ -1122,7 +1122,7 @@ pub fn apply(
             // systemd-run can fail after it created the units, which would block a retry.
             stop_unit(target, &plan.timer());
             stop_unit(target, &plan.service());
-            let _ = remove_saved(&plan);
+            let _ = remove_saved(&plan, false);
             return quit(EXIT_CANNOT, "systemd-run failed, so the step did not run");
         }
     }
@@ -1159,7 +1159,7 @@ pub fn apply(
             ),
         );
     }
-    let _ = remove_saved(&plan);
+    let _ = remove_saved(&plan, false);
     quit(EXIT_CANNOT, format!("{step_why}. The state is restored"))
 }
 
@@ -1225,16 +1225,20 @@ fn write_mode_plan<'a>(
 /// Removes the saved state of a plan whose prior state is back and on the disk. The folder first
 /// gets its temporary name, so a run that is cut off leaves the whole saved state or none: with
 /// only a part of it, a later `reverse` would remove a prior drop-in that it no longer finds a
-/// copy of. On a failure, the whole saved state stays. The next `apply` of the plan id removes a
-/// temporary folder that is left.
-fn remove_saved(plan: &Plan<'_>) -> Result<(), fsops::FsError> {
+/// copy of. When the state folder cannot be synced, the whole saved state stays with `keep`, for the
+/// next `reverse`. Without `keep` it goes all the same: an `apply` that failed left the target as
+/// before, so nothing needs it. The next `apply` of the plan id removes a temporary folder that is
+/// left.
+fn remove_saved(plan: &Plan<'_>, keep: bool) -> Result<(), fsops::FsError> {
     let tmp = plan.temporary();
     fsops::remove_tree(&tmp)?;
     if !fsops::exists_or_link(&plan.saved) {
         return Ok(());
     }
     fsops::rename(&plan.saved, &tmp)?;
-    if let Err(e) = fsops::sync_dir(&plan.target.state_dir()) {
+    if let Err(e) = fsops::sync_dir(&plan.target.state_dir())
+        && keep
+    {
         let _ = fsops::rename(&tmp, &plan.saved);
         return Err(e);
     }
@@ -1442,7 +1446,7 @@ pub fn reverse(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
     if let Some(why) = restore(&plan, &step) {
         return fail_reverse(saved, format!("{why}. The saved state stays"));
     }
-    if remove_saved(&plan).is_err() {
+    if remove_saved(&plan, true).is_err() {
         return fail_reverse(
             saved,
             "the state is restored, but its saved state cannot be removed",
@@ -2381,6 +2385,15 @@ mod tests {
         let mut first = synced[..files.len()].to_vec();
         first.sort_unstable();
         assert_eq!(first, files);
+        // All that comes before the rename has the temporary name at its sync.
+        let paths = fsops::sync_log::paths();
+        let tmp = fake.state().join(".p1.new");
+        assert!(
+            paths[..files.len()]
+                .iter()
+                .all(|p| p.parent() == Some(&tmp))
+        );
+        assert_eq!(paths[files.len()], tmp);
         let folders: Vec<u64> = synced[files.len()..].iter().map(|s| s.0).take(3).collect();
         let expected = [&fake.saved(), &fake.state(), &fake.root].map(|p| id(p).0);
         assert_eq!(folders, expected);
@@ -2402,7 +2415,7 @@ mod tests {
                     assert_saved_on_the_disk(f);
                     std::fs::write(f.root.join("seen"), "").unwrap();
                 });
-                fsops::sync_log::start(None);
+                fsops::sync_log::start(0..0);
                 assert_eq!(apply(&fake, guard), Ok(()), "{command}");
                 assert!(fake.root.join("seen").exists(), "{command}");
             }
@@ -2417,10 +2430,14 @@ mod tests {
                 if fail_at >= files + 3 {
                     continue;
                 }
-                fsops::sync_log::start(Some(fail_at));
-                let result = apply(&fake, Some(300));
-                fsops::sync_log::start(None);
-                assert_eq!(result, fail(1, "cannot write the saved state"), "{fail_at}");
+                // One sync that fails, or each one from there on.
+                for end in [fail_at + 1, usize::MAX] {
+                    fsops::sync_log::start(fail_at..end);
+                    let result = apply(&fake, Some(300));
+                    fsops::sync_log::start(0..0);
+                    assert_eq!(result, fail(1, "cannot write the saved state"), "{fail_at}");
+                    assert!(!fake.saved().exists(), "{fail_at} {end}");
+                }
                 assert!(!fake.saved().exists(), "{fail_at}");
                 assert!(!fake.state().join(".p1.new").exists(), "{fail_at}");
                 assert!(!fake.calls().iter().any(|call| {
@@ -2472,7 +2489,7 @@ mod tests {
         for (fake, _, changed) in each_saved("rev-disk") {
             // A temporary folder that an earlier run left does not block the removal.
             std::fs::create_dir_all(fake.state().join(".p1.new/inner")).unwrap();
-            fsops::sync_log::start(None);
+            fsops::sync_log::start(0..0);
             assert_eq!(reverse(&fake, P), Ok(()), "{changed}");
             let folders: Vec<u64> = fsops::sync_log::synced().iter().map(|s| s.0).collect();
             let expected = [fake.root.join(changed), fake.state()].map(|p| inode(&p));
@@ -2482,7 +2499,7 @@ mod tests {
         }
         // The file that is put back is synced too, with its whole text.
         let [(fake, ..), ..] = each_saved("rev-disk-copy");
-        fsops::sync_log::start(None);
+        fsops::sync_log::start(0..0);
         assert_eq!(reverse(&fake, P), Ok(()));
         let meta = std::fs::metadata(fake.drop_in()).unwrap();
         assert_eq!(fsops::sync_log::synced()[0], (meta.ino(), meta.len()));
@@ -2495,15 +2512,18 @@ mod tests {
         for (at, syncs) in [3, 2, 2, 2].into_iter().enumerate() {
             for fail_at in 0..syncs {
                 let (fake, mut names, _) = each_saved("rev-no-disk").into_iter().nth(at).unwrap();
-                fsops::sync_log::start(Some(fail_at));
-                let result = reverse(&fake, P);
-                fsops::sync_log::start(None);
-                assert_eq!(result.unwrap_err().code, 2, "{at} {fail_at}");
-                let mut left = fsops::list_names(&fake.saved()).unwrap();
-                left.sort_unstable();
                 names.push("reverse-failed");
                 names.sort_unstable();
-                assert_eq!(left, names, "{at} {fail_at}");
+                // The repeated reverse finds the change undone already, and its first sync fails.
+                for fail in [fail_at..fail_at + 1, 0..1] {
+                    fsops::sync_log::start(fail);
+                    let result = reverse(&fake, P);
+                    fsops::sync_log::start(0..0);
+                    assert_eq!(result.unwrap_err().code, 2, "{at} {fail_at}");
+                    let mut left = fsops::list_names(&fake.saved()).unwrap();
+                    left.sort_unstable();
+                    assert_eq!(left, names, "{at} {fail_at}");
+                }
                 assert_eq!(reverse(&fake, P), Ok(()), "{at} {fail_at}");
                 assert!(!fake.saved().exists());
             }
@@ -2513,7 +2533,7 @@ mod tests {
     #[test]
     fn an_account_lock_reaches_the_disk() {
         let [_, (fake, apply, _), _] = each_step("lock-disk");
-        fsops::sync_log::start(None);
+        fsops::sync_log::start(0..0);
         assert_eq!(apply(&fake, Some(300)), Ok(()));
         let last = fsops::sync_log::synced().last().unwrap().0;
         assert_eq!(last, inode(&fake.root.join("accounts")));
@@ -2528,9 +2548,9 @@ mod tests {
                 "getent shadow admin",
                 &[(0, SHADOW_NEVER), (0, SHADOW_1), (0, SHADOW_NEVER)],
             );
-        fsops::sync_log::start(Some(7));
+        fsops::sync_log::start(7..8);
         let result = apply(&fake, Some(300));
-        fsops::sync_log::start(None);
+        fsops::sync_log::start(0..0);
         let dir = fake.root.join("accounts");
         let reason = format!("cannot sync {}. The state is restored", dir.display());
         assert_eq!(result, fail(1, &reason));

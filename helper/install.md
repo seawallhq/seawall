@@ -104,6 +104,8 @@ The last three commands show whether the install worked:
 *   `show` prints a list that holds `/etc/systemd/system/nftables.service.d/seawall.conf`. Without the drop-in, a start of `nftables.service` removes the rule.
 *   The second `show` prints a list that holds `local-fs.target`. If the list lacks it, the installed drop-in is an earlier version. That version can load the tables before `/var` is mounted, when `/var` is a file system of its own. The helper then cannot read which tables are unconfirmed, and loads them all.
 
+The drop-in waits for a local mount of `/var` or `/var/lib`, also with the mount option `nofail`. It does not wait for a network mount. When the mount fails, `load-tables` cannot read which tables are unconfirmed either. In both cases it loads them all.
+
 If one of the first two prints something else, `apply firewall_restrict_port` refuses each plan on this target with exit 1. `confirm` of such a plan exits 2. The helper asks systemd for the drop-in and does not look for the file, so this check has three limits:
 
 *   The helper does not tell an earlier version of the drop-in from this one. Only the second `show` above does.

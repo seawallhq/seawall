@@ -67,11 +67,11 @@ got="$(lines "$unit" | LC_ALL=C sort)"
 # The drop-in runs the loader after each start and reload of nftables.service. The leading - keeps
 # a failure of the helper away from that service. The order after local-fs.target makes the saved
 # states readable, also when /var is a mount of its own.
-want="$(printf '%s\n' After=local-fs.target TimeoutStartSec=420 "ExecStartPost=-$loader" "ExecReload=-$loader")"
+want="$(printf '%s\n' 'After=local-fs.target var.mount var-lib.mount' TimeoutStartSec=420 "ExecStartPost=-$loader" "ExecReload=-$loader")"
 got="$(lines "$drop_in")"
 [ "$got" = "$want" ] ||
   fail "the directives of the drop-in differ: $(diff <(echo "$want") <(echo "$got"))"
-[ "$(grep -e '^\[' -e '^After=' "$drop_in")" = "$(printf '%s\n' '[Unit]' After=local-fs.target '[Service]')" ] ||
+[ "$(grep -e '^\[' -e '^After=' "$drop_in")" = "$(printf '%s\n' '[Unit]' 'After=local-fs.target var.mount var-lib.mount' '[Service]')" ] ||
   fail "the drop-in does not have After= in [Unit] and the rest in [Service]"
 
 # The start timeout of both covers the longest wait of the loader for the lock, and a minute more.

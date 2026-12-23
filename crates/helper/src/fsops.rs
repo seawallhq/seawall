@@ -652,16 +652,25 @@ fn sync(fd: impl AsFd) -> rustix::io::Result<()> {
 pub mod sync_log {
     use super::*;
     use std::cell::{Cell, RefCell};
+    use std::os::fd::AsRawFd;
 
     thread_local! {
         static SYNCED: RefCell<Vec<(u64, u64)>> = const { RefCell::new(Vec::new()) };
-        static FAIL_AT: Cell<Option<usize>> = const { Cell::new(None) };
+        static PATHS: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+        static FAIL: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
     }
 
-    /// Forgets the earlier syncs, and makes the sync number `fail_at` from now on fail, from 0.
-    pub fn start(fail_at: Option<usize>) {
+    /// Forgets the earlier syncs, and makes the syncs with a number in `fail` from now on fail. The
+    /// first one has the number 0.
+    pub fn start(fail: std::ops::Range<usize>) {
         SYNCED.with(|s| s.borrow_mut().clear());
-        FAIL_AT.with(|f| f.set(fail_at));
+        PATHS.with(|p| p.borrow_mut().clear());
+        FAIL.with(|f| f.set((fail.start, fail.end)));
+    }
+
+    /// The path of each file and folder at the time of its sync, in order.
+    pub fn paths() -> Vec<PathBuf> {
+        PATHS.with(|p| p.borrow().clone())
     }
 
     /// The inode and the size of each file and folder at its sync, in order.
@@ -675,7 +684,10 @@ pub mod sync_log {
             s.borrow_mut().push((stat.st_ino, stat.st_size as u64));
             s.borrow().len() - 1
         });
-        if FAIL_AT.with(Cell::get) == Some(number) {
+        let link = format!("/proc/self/fd/{}", fd.as_fd().as_raw_fd());
+        PATHS.with(|p| p.borrow_mut().push(std::fs::read_link(link).unwrap()));
+        let (from, to) = FAIL.with(Cell::get);
+        if (from..to).contains(&number) {
             return Err(rustix::io::Errno::IO);
         }
         Ok(())
@@ -770,7 +782,8 @@ pub fn remove_file(path: &Path) -> Result<(), FsError> {
 /// does not come back after a power loss. It fails only when the file can still be there: the name
 /// exists as anything but a folder and its removal or the sync fails, or the folder cannot be
 /// read. A missing folder, a link on the folder's path, a path that is not a folder, and a folder
-/// at the name itself hold no file. The name is looked up first, because an unlink of an absent
+/// at the name itself hold no file. For an absent name, the folder is synced too, because an earlier
+/// removal can have failed to sync it. The name is looked up first, because an unlink of an absent
 /// name fails too on a read-only file system.
 pub fn remove_synced(path: &Path) -> Result<(), FsError> {
     let (parent, name) = split(path)?;
@@ -787,11 +800,8 @@ pub fn remove_synced(path: &Path) -> Result<(), FsError> {
             unlink_in(&dir, name)?;
             Ok(sync(&dir)?)
         }
-        // An earlier removal can have ended before its sync.
-        Err(rustix::io::Errno::NOENT) => {
-            let _ = sync(&dir);
-            Ok(())
-        }
+        // An earlier removal can have ended before its sync, or its sync failed.
+        Err(rustix::io::Errno::NOENT) => Ok(sync(&dir)?),
         Err(e) => Err(e.into()),
     }
 }

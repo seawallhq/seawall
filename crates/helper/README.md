@@ -169,6 +169,7 @@ They also keep the lock `/var/lib/seawall-target/.lock`, the reverse timer `seaw
     So a run that is cut off leaves the whole saved state or none.
     With only a part of it, a later `reverse` removes an earlier drop-in and does not put it back.
     When a sync fails, `reverse` exits 2 and the whole saved state stays.
+    This holds for each repeated `reverse`, also when the change is undone already.
 *   `load-tables` waits at most 5 minutes for the lock.
     The timer's own reverse waits with no limit, and every other run at most 60 seconds.
     After that wait, `apply` claims the nonce of its block without the lock and exits 1.
