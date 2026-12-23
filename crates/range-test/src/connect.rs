@@ -12,11 +12,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use russh::Preferred;
 use russh::client::{self, Handle};
 use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
 use tokio::time::Instant;
 
-use super::Target;
+use super::{KEX_ORDER, Target};
 
 /// How long the TCP connect, the SSH handshake and the sign-in of one try may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -82,21 +83,36 @@ struct Fail {
     again: bool,
 }
 
+/// The session config of every SSH client of the range test. A session with no bytes for
+/// `inactivity` ends. `nodelay` sets TCP_NODELAY, as `session_config` of
+/// `crates/gateway/src/read.rs` does, so that no small message waits for the one before.
+fn session_config(inactivity: Duration) -> Arc<client::Config> {
+    Arc::new(client::Config {
+        preferred: Preferred {
+            kex: KEX_ORDER.into(),
+            ..Preferred::DEFAULT
+        },
+        inactivity_timeout: Some(inactivity),
+        nodelay: true,
+        ..Default::default()
+    })
+}
+
 /// Connects to the machine, accepts only its pinned host key and signs in as `user`. It returns
 /// the session and the number of tries. An error names the number of tries when there was more
-/// than one.
+/// than one. The session has the config of `session_config` with `inactivity`.
 pub(crate) async fn connect(
     target: &Target,
     user: &str,
     key: Arc<PrivateKey>,
-    config: Arc<client::Config>,
+    inactivity: Duration,
     retry_limit: Duration,
 ) -> Result<(Handle<Pin>, u32), String> {
     let first = Instant::now();
     let mut attempts = 0;
     let error = loop {
         attempts += 1;
-        match connect_once(target, user, Arc::clone(&key), Arc::clone(&config)).await {
+        match connect_once(target, user, Arc::clone(&key), inactivity).await {
             Ok(handle) => return Ok((handle, attempts)),
             Err(fail) if fail.again => {
                 tokio::time::sleep(RETRY_PAUSE).await;
@@ -118,7 +134,7 @@ async fn connect_once(
     target: &Target,
     user: &str,
     key: Arc<PrivateKey>,
-    config: Arc<client::Config>,
+    inactivity: Duration,
 ) -> Result<Handle<Pin>, Fail> {
     let offered = Arc::new(Mutex::new(None));
     let seen = Arc::new(AtomicBool::new(false));
@@ -132,7 +148,8 @@ async fn connect_once(
         again: false,
     };
     let sign_in = async {
-        let mut handle = client::connect(config, (target.host.as_str(), target.port), handler)
+        let address = (target.host.as_str(), target.port);
+        let mut handle = client::connect(session_config(inactivity), address, handler)
             .await
             .map_err(|e| Fail {
                 error: format!("connecting: {e}"),
@@ -175,6 +192,8 @@ mod tests {
     use super::*;
 
     const USER: &str = "seawall-read";
+    /// The inactivity timeout of the test sessions.
+    const INACTIVITY: Duration = Duration::from_secs(60);
 
     /// Connects to the server with this pin, and returns the number of tries or the error.
     fn try_connect(
@@ -189,14 +208,21 @@ mod tests {
             port: server.port,
             host_key: pin.clone(),
         };
-        let config = Arc::new(client::Config::default());
         tokio::runtime::Builder::new_current_thread()
             .enable_io()
             .enable_time()
             .build()
             .unwrap()
-            .block_on(connect(&target, USER, Arc::new(key), config, limit))
+            .block_on(connect(&target, USER, Arc::new(key), INACTIVITY, limit))
             .map(|(_, attempts)| attempts)
+    }
+
+    #[test]
+    fn every_session_sends_small_messages_at_once() {
+        let config = session_config(INACTIVITY);
+        assert!(config.nodelay);
+        assert_eq!(config.inactivity_timeout, Some(INACTIVITY));
+        assert_eq!(config.preferred.kex, KEX_ORDER);
     }
 
     #[test]

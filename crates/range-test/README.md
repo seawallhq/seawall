@@ -536,6 +536,7 @@ The failed case and the exit code stay the same.
     The SSH sessions and the cases are Linux only, and the other parts run on every host.
 *   [src/connect.rs](src/connect.rs): the SSH connection: the pinned host key, the sign-in and the attempts after a failed connection.
     The program uses it on Linux only, and its unit tests run on every host.
+    `session_config` turns on TCP_NODELAY for every session, as it does in the gateway.
 *   [src/domain/mod.rs](src/domain/mod.rs): the domain suite: its arguments, the run of the scripts and the cases, the time limits and the signals.
     [src/domain/tests.rs](src/domain/tests.rs) runs it with stub scripts.
 *   [src/domain/lookup.rs](src/domain/lookup.rs): the cases of the stage `lookup`.

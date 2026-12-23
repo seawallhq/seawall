@@ -435,6 +435,8 @@ impl SshServer {
                         let _ = socket.set_zero_linger();
                         continue;
                     }
+                    // `run_stream` does not set it, and a client that is gone is no error.
+                    let _ = socket.set_nodelay(true);
                     let config = Arc::clone(&config);
                     let handler = handler.clone();
                     tokio::spawn(async move {

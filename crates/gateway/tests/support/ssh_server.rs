@@ -456,6 +456,8 @@ impl SshServer {
                         let _ = socket.set_zero_linger();
                         continue;
                     }
+                    // `run_stream` does not set it, and a client that is gone is no error.
+                    let _ = socket.set_nodelay(true);
                     let config = Arc::clone(&config);
                     // Two connections can use the same channel id, so each has its own channels.
                     let handler = TestHandler {

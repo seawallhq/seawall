@@ -100,9 +100,9 @@ async fn reconnect_with(
 ) -> Outcome {
     let mut attempts = Attempts::default();
     let read = async {
-        let config = read::call_config();
+        let inactivity = read::CALL_TIMEOUT;
         let mut connection =
-            read::connect_again(target, read::READ_USER, key, config, &mut attempts).await?;
+            read::connect_again(target, read::READ_USER, key, inactivity, &mut attempts).await?;
         let result = read::gate_checksum(&mut connection).await;
         connection.disconnect().await;
         result

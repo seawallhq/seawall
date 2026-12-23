@@ -998,9 +998,9 @@ mod linux {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use russh::client::{self, Handle};
+    use russh::client::Handle;
     use russh::keys::PrivateKey;
-    use russh::{ChannelMsg, Disconnect, Preferred};
+    use russh::{ChannelMsg, Disconnect};
 
     use std::os::unix::fs::FileTypeExt;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -1009,10 +1009,10 @@ mod linux {
     use super::connect::{self, Pin};
     use super::tools::{Ctx, Outcome, Role};
     use super::{
-        APT_UNITS, Account, Args, CallRecord, KEX_ORDER, LOCKED, OBJECT, ObjectState, Refuser,
-        Snapshot, Target, VALID_FOR, account_lock_block, apply_command, apt_jobs_line, call_line,
-        check_done, check_refusal, compare, expected, host_key_fingerprint, load_scope,
-        new_plan_id, refused_plans, sent_cases, signed_input,
+        APT_UNITS, Account, Args, CallRecord, LOCKED, OBJECT, ObjectState, Refuser, Snapshot,
+        Target, VALID_FOR, account_lock_block, apply_command, apt_jobs_line, call_line, check_done,
+        check_refusal, compare, expected, host_key_fingerprint, load_scope, new_plan_id,
+        refused_plans, sent_cases, signed_input,
     };
 
     /// How long one call may take.
@@ -1041,18 +1041,15 @@ mod linux {
             key: Arc<PrivateKey>,
         ) -> Result<Session, String> {
             let what = format!("{} as {}", target.name, account.user());
-            let config = Arc::new(client::Config {
-                preferred: Preferred {
-                    kex: KEX_ORDER.into(),
-                    ..Preferred::DEFAULT
-                },
-                inactivity_timeout: Some(CALL_TIMEOUT),
-                ..Default::default()
-            });
-            let (handle, attempts) =
-                connect::connect(target, account.user(), key, config, connect::RETRY_LIMIT)
-                    .await
-                    .map_err(|e| format!("{what}: {e}"))?;
+            let (handle, attempts) = connect::connect(
+                target,
+                account.user(),
+                key,
+                CALL_TIMEOUT,
+                connect::RETRY_LIMIT,
+            )
+            .await
+            .map_err(|e| format!("{what}: {e}"))?;
             if attempts > 1 {
                 println!("range-test: {what}: connected after {attempts} attempts");
             }

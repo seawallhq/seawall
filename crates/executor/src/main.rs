@@ -39,7 +39,6 @@ use nix::unistd::User;
 use protocol::args::valid_plan_id;
 use protocol::steps::StepType;
 use protocol::sums::{HelperSums, SumMatch};
-use russh::client;
 use russh::keys::PrivateKey;
 use serde_json::{Map, Value, json};
 
@@ -378,16 +377,6 @@ fn mode_outcome(result: Result<Output, RunError>) -> Result<(), (&'static str, S
     }
 }
 
-/// The session config of the executor: its inactivity timeout covers the whole mode command,
-/// because the helper prints nothing while it waits for its lock.
-fn session_config() -> Arc<client::Config> {
-    Arc::new(client::Config {
-        preferred: read::preferred(),
-        inactivity_timeout: Some(MODE_TIMEOUT),
-        ..Default::default()
-    })
-}
-
 /// The gate's failure from the error of its read. The pin passed when the helper answered.
 fn gate_failure(error: ReadError, target: &Target) -> Failure {
     let reason = match error {
@@ -436,11 +425,12 @@ async fn gate_and_mode(
     attempts: &mut Attempts,
 ) -> Result<String, Failure> {
     let gate = async {
-        let config = session_config();
+        // The inactivity timeout covers the whole mode command, because the helper prints nothing
+        // while it waits for its lock.
         let mut connection = if request.op == "apply" {
-            read::connect(target, WRITE_USER, key, config).await?
+            read::connect(target, WRITE_USER, key, MODE_TIMEOUT).await?
         } else {
-            read::connect_again(target, WRITE_USER, key, config, attempts).await?
+            read::connect_again(target, WRITE_USER, key, MODE_TIMEOUT, attempts).await?
         };
         match read::gate_checksum(&mut connection).await {
             Ok(installed) => Ok((connection, installed)),
@@ -1081,7 +1071,8 @@ mod tests {
 
     #[test]
     fn the_session_outlives_the_mode() {
-        let timeout = session_config().inactivity_timeout.unwrap();
+        let config = read::session_config(MODE_TIMEOUT);
+        let timeout = config.inactivity_timeout.unwrap();
         assert!(timeout >= MODE_TIMEOUT);
         assert!(MODE_TIMEOUT >= read::CALL_TIMEOUT + Duration::from_secs(60));
     }

@@ -5484,7 +5484,7 @@ fn a_server_with_curve25519_and_the_nist_curves_gets_curve25519() {
     let handler = KexSeen(Arc::clone(&seen));
     block_on(async {
         let address = ("127.0.0.1", server.port);
-        russh::client::connect(read::call_config(), address, handler)
+        russh::client::connect(read::session_config(read::CALL_TIMEOUT), address, handler)
             .await
             .unwrap();
     });
@@ -5826,7 +5826,7 @@ fn a_channel_open_with_no_answer_did_not_start_the_command() {
             &target,
             read::READ_USER,
             Arc::new(key.clone()),
-            read::call_config(),
+            read::CALL_TIMEOUT,
         )
         .await
         .unwrap();
@@ -5840,7 +5840,7 @@ fn a_channel_open_with_no_answer_did_not_start_the_command() {
             &target,
             read::READ_USER,
             Arc::new(key.clone()),
-            read::call_config(),
+            read::CALL_TIMEOUT,
         )
         .await
         .unwrap();

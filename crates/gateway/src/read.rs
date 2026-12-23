@@ -246,18 +246,21 @@ const KEX_ORDER: &[kex::Name] = &[
 ];
 
 /// The algorithms that the gateway and the executor offer a target.
-pub fn preferred() -> Preferred {
+fn preferred() -> Preferred {
     Preferred {
         kex: Cow::Borrowed(KEX_ORDER),
         ..Preferred::DEFAULT
     }
 }
 
-/// The session config of a call: the inactivity timeout of the whole call.
-pub fn call_config() -> Arc<client::Config> {
+/// The session config of every SSH client of the gateway and the executor. A session with no
+/// bytes for `inactivity` ends. `nodelay` sets TCP_NODELAY: a call sends several small messages,
+/// and without the option the system holds each one until the target confirms the one before.
+pub fn session_config(inactivity: Duration) -> Arc<client::Config> {
     Arc::new(client::Config {
         preferred: preferred(),
-        inactivity_timeout: Some(CALL_TIMEOUT),
+        inactivity_timeout: Some(inactivity),
+        nodelay: true,
         ..Default::default()
     })
 }
@@ -400,14 +403,14 @@ impl From<ReadError> for ConnectFail {
 /// Connects to the target, accepts only the pinned host key and signs in as `user` with
 /// `key`. The TCP connect and the SSH handshake have `CONNECT_TIMEOUT`. A host key that
 /// differs from the pin is `HostKeyMismatch`, and every other failure is `Unreachable`. It makes
-/// one attempt.
+/// one attempt. The session has the config of `session_config` with `inactivity`.
 pub async fn connect(
     target: &Target,
     user: &str,
     key: Arc<PrivateKey>,
-    config: Arc<client::Config>,
+    inactivity: Duration,
 ) -> Result<Connection, ReadError> {
-    connect_once(target, user, key, config)
+    connect_once(target, user, key, inactivity)
         .await
         .map_err(|fail| fail.error)
 }
@@ -419,12 +422,12 @@ pub async fn connect_again(
     target: &Target,
     user: &str,
     key: Arc<PrivateKey>,
-    config: Arc<client::Config>,
+    inactivity: Duration,
     attempts: &mut Attempts,
 ) -> Result<Connection, ReadError> {
     loop {
         attempts.count += 1;
-        match connect_once(target, user, Arc::clone(&key), Arc::clone(&config)).await {
+        match connect_once(target, user, Arc::clone(&key), inactivity).await {
             Err(fail) if fail.again => attempts.last_failure = Some(fail.error.detail()),
             result => {
                 attempts.last_failure = None;
@@ -440,7 +443,7 @@ async fn connect_once(
     target: &Target,
     user: &str,
     key: Arc<PrivateKey>,
-    config: Arc<client::Config>,
+    inactivity: Duration,
 ) -> Result<Connection, ConnectFail> {
     let offered = Arc::new(Mutex::new(None));
     let seen = Arc::new(AtomicBool::new(false));
@@ -449,7 +452,8 @@ async fn connect_once(
         offered: Arc::clone(&offered),
         seen: Arc::clone(&seen),
     };
-    let connect = client::connect(config, (target.host.as_str(), target.port), handler);
+    let address = (target.host.as_str(), target.port);
+    let connect = client::connect(session_config(inactivity), address, handler);
     let connected = tokio::time::timeout(CONNECT_TIMEOUT, connect).await;
     let mismatch = offered
         .lock()
@@ -713,7 +717,7 @@ pub async fn inspect(
     // `command` refuses a fact that is not on the closed list.
     let known = Fact::from_name(fact).ok_or_else(|| ReadError::InvalidFact(fact.into()))?;
     let call = async {
-        let mut connection = connect(target, READ_USER, key, call_config()).await?;
+        let mut connection = connect(target, READ_USER, key, CALL_TIMEOUT).await?;
         let result = read_fact(&mut connection, known, &command).await;
         connection.disconnect().await;
         result
@@ -1015,12 +1019,9 @@ pub async fn inspect_batch_within(
 ) -> Result<Vec<Result<String, ReadError>>, ReadError> {
     let input = batch_input(reads)?;
     let deadline = Instant::from_std(deadline);
-    let config = Arc::new(client::Config {
-        preferred: preferred(),
-        inactivity_timeout: Some(channel_timeout + BATCH_SESSION_MARGIN),
-        ..Default::default()
-    });
-    let connecting = tokio::time::timeout_at(deadline, connect(target, READ_USER, key, config));
+    let inactivity = channel_timeout + BATCH_SESSION_MARGIN;
+    let connecting = connect(target, READ_USER, key, inactivity);
+    let connecting = tokio::time::timeout_at(deadline, connecting);
     let Ok(connected) = connecting.await else {
         return Err(ReadError::Deadline(
             "the check deadline passed before the sign-in".into(),
@@ -1098,7 +1099,7 @@ mod tests {
             .enable_time()
             .build()
             .unwrap();
-        let result = runtime.block_on(connect(&target, READ_USER, Arc::new(key), call_config()));
+        let result = runtime.block_on(connect(&target, READ_USER, Arc::new(key), CALL_TIMEOUT));
         let Err(error) = result else {
             panic!("the connection opened");
         };
@@ -1631,6 +1632,15 @@ mod tests {
     }
 
     #[test]
+    fn every_session_sends_small_messages_at_once() {
+        let inactivity = Duration::from_secs(7);
+        let config = session_config(inactivity);
+        assert!(config.nodelay);
+        assert_eq!(config.inactivity_timeout, Some(inactivity));
+        assert_eq!(config.preferred.kex, preferred().kex);
+    }
+
+    #[test]
     fn connect_signs_in_as_the_user_it_is_given() {
         use russh::keys::{Algorithm, PrivateKey};
         let random = || PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
@@ -1665,6 +1675,8 @@ mod tests {
             };
             tokio::spawn(async move {
                 while let Ok((socket, _)) = listener.accept().await {
+                    // `run_stream` does not set it, and a client that is gone is no error.
+                    let _ = socket.set_nodelay(true);
                     let (config, handler) = (Arc::clone(&config), handler.clone());
                     tokio::spawn(async move {
                         if let Ok(session) =
@@ -1679,12 +1691,12 @@ mod tests {
                 &target,
                 "seawall-write",
                 Arc::clone(&client_key),
-                call_config(),
+                CALL_TIMEOUT,
             )
             .await
             .unwrap_or_else(|e| panic!("{e:?}"));
             write.disconnect().await;
-            let Err(error) = connect(&target, READ_USER, client_key, call_config()).await else {
+            let Err(error) = connect(&target, READ_USER, client_key, CALL_TIMEOUT).await else {
                 panic!("the sign-in as {READ_USER} was accepted");
             };
             assert_eq!(error.reason(), "unreachable");

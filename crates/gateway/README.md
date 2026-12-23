@@ -96,6 +96,7 @@ The gateway never waits for it.
 *   [src/read.rs](src/read.rs): connects over SSH with the pinned host key and runs the helper, for one fact, for a batch and for the executor's commands.
     "Batched reads" of [docs/designs/check_library.md](../../docs/designs/check_library.md) gives the limits, the timeouts and the fallback of a batch.
     `KEX_ORDER` also offers the three NIST curves after Curve25519, for a server that has no Curve25519.
+    `session_config` turns on TCP_NODELAY for every session, so that a small message does not wait until the target confirms the one before.
 *   [src/health.rs](src/health.rs): the health checks `ssh_reconnect` and `tcp_connect`.
     Each runs under a time limit and gives a pass, or a fail with a reason.
     `ssh_reconnect` connects through `connect_again`, because the step before it can reload sshd.
