@@ -1378,6 +1378,7 @@ Crate order, each depending only on those before it: `evidence`.
     *   `evidence verify [--record <dir>]` checks the chain and prints `record: whole`, or the reason `record_io`, `record_malformed` or `record_broken` with the file and line.
         `evidence verify [--anchor <file>] [--content <dir> --manifest <file>] <record>` checks a copy of a record, or a whole audit folder, and reads nothing else.
         It prints one line for each of the checks `chain`, `anchor`, `manifest` and `content`, or the first that failed as `<check>: <reason>`.
+        Without `--manifest`, a folder that holds no record file fails with `record_missing`, so the audit folder given as `<record>` never passes.
         `scripts/verify_chain.py --anchor` checks the chain and the anchor with Python alone.
     *   `evidence export <dir> [--record <dir>]` creates `<dir>` (0700), which must not exist (`export_exists`), copies the record files byte for byte and checks the copy.
         It prints `exported <n> files to <dir>` (JSON `dir`, `files`) and the fingerprint of the copy.
@@ -1510,7 +1511,7 @@ Crate order, each depending only on those before it: `evidence`.
 *   `crates/cli/tests/cli_tests.rs` (Create): runs `seawall` in a temporary folder against a record written with the evidence crate and a fake gateway socket: the files, modes and owners of `init`, a second `init`, an unknown user, the rollback and a broken record.
     The `scope check` responses of the gateway, with a missing and a revoked approver key, no gateway and a bad response.
     A whole, broken, missing and empty record for `evidence verify`, the copy and its refusals for `evidence export`, and `evidence anchor` checked with `scripts/verify_chain.py --anchor`.
-    `evidence verify` on the sample audit folder: whole, without content, with a failure of each check, and from inside the folder with an empty environment.
+    `evidence verify` on the sample audit folder: whole, without content, with a failure of each check, given as the record itself, and from inside the folder with an empty environment.
     Checks: the `check` responses of the gateway with all lines clean, a finding and a gate entry, `--target`, a refusal, no gateway, a bad response and a response over 1 MiB.
     `report` of several targets in text and `--json`, `--target`, a refusal, no gateway and malformed answers.
     `status` on a record from the evidence crate where a later run changes a state, with lines that do not count, all clean, empty, broken and missing, each in text and `--json`.

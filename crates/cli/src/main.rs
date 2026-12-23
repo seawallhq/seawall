@@ -311,8 +311,9 @@ enum EvidenceCommand {
             conflicts_with_all = ["copy", "anchor", "content", "manifest"]
         )]
         record: PathBuf,
-        /// A copy of a record to check instead, such as record/ in an audit folder. The command
-        /// then reads only the files that it is given.
+        /// A copy of a record to check instead: the folder that holds the record files. For an
+        /// audit folder, give its folder record with --content and --manifest. The command then
+        /// reads only the files that it is given.
         #[arg(value_name = "RECORD")]
         copy: Option<PathBuf>,
         /// The file with the fingerprint that the copy must end at.

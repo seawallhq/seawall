@@ -265,7 +265,7 @@ type Problem = (&'static str, String);
 /// The order: the form of the list and a walk of the folder, the chain, the anchor, the listed
 /// values, sizes and digests, and last the content files against the lines that name them. The
 /// walk comes before the chain, because the chain reader follows links. Without a list, only the
-/// chain and the anchor are checked.
+/// chain and the anchor are checked, and a folder with no record file fails.
 pub fn verify_export(
     record: &Path,
     list: Option<ListPaths<'_>>,
@@ -276,7 +276,7 @@ pub fn verify_export(
             Some(open_folder(record, paths).map_err(|p| AuditError::new("manifest", None, p))?)
         }
         None => {
-            refuse_special_record_files(record).map_err(|p| AuditError::new("chain", None, p))?;
+            check_record_files(record).map_err(|p| AuditError::new("chain", None, p))?;
             None
         }
     };
@@ -419,9 +419,22 @@ fn walk(root: &Path, manifest: &Manifest) -> Result<(), Problem> {
     }
 }
 
-/// Refuses a record file that is a link or not a regular file, for a record with no file list.
-fn refuse_special_record_files(record: &Path) -> Result<(), Problem> {
-    for file in record_files(record).map_err(record_problem)? {
+/// Refuses a folder with no record file, and a record file that is a link or not a regular file,
+/// for a record with no file list. The chain reader ignores other names, so it would pass a wrong
+/// folder, such as the audit folder itself, as an empty record.
+fn check_record_files(record: &Path) -> Result<(), Problem> {
+    let files = record_files(record).map_err(record_problem)?;
+    if files.is_empty() {
+        return Err((
+            "record_missing",
+            format!(
+                "{} holds no record file; for an audit folder, give --content <dir>, \
+                 --manifest <file> and its folder record",
+                record.display()
+            ),
+        ));
+    }
+    for file in files {
         let kind = fs::symlink_metadata(&file)
             .map_err(|e| record_problem(e.into()))?
             .file_type();

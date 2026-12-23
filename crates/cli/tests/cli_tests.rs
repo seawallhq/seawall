@@ -1997,6 +1997,31 @@ fn evidence_verify_audit_folder_names_the_first_failed_check() {
     }
 }
 
+#[test]
+fn evidence_verify_refuses_a_folder_with_no_record_file() {
+    let dir = TempDir::new();
+    let (export, _, _) = audit_copy(&dir);
+    let export = export.to_str().unwrap();
+    let out = run(&["evidence", "verify", export]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stdout(&out),
+        "chain: record_missing\nfingerprint: unknown\n"
+    );
+    let out_json = run(&["evidence", "verify", export, "--json"]);
+    assert_eq!(out_json.status.code(), Some(1));
+    let json = json_of(&out_json);
+    let detail = json["detail"].as_str().unwrap();
+    assert_eq!(stderr(&out), format!("seawall: record_missing: {detail}\n"));
+    assert_eq!(
+        json,
+        json!({
+            "ok": false, "error": "record_missing", "detail": detail, "fingerprint": null,
+            "check": "chain",
+        })
+    );
+}
+
 /// The names, the bytes and the modes of the files under `root`.
 fn contents(root: &Path) -> Vec<(PathBuf, Vec<u8>, u32)> {
     let mut found = Vec::new();

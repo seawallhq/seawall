@@ -873,6 +873,32 @@ fn an_empty_record_and_a_record_alone_pass() {
     assert_eq!((report.manifest_files, report.content_files), (None, None));
 }
 
+/// Without a file list, only the names of the record files show that a folder is a record.
+#[test]
+fn a_folder_with_no_record_file_fails() {
+    let Some(folder) = Folder::sample() else {
+        return;
+    };
+    let export = folder.path("");
+    let anchor = folder.anchor();
+    let refused = |path: &Path| {
+        for anchor in [None, Some(anchor.as_path())] {
+            let e = verify_export(path, None, anchor).unwrap_err();
+            assert_eq!((e.check, e.reason), ("chain", "record_missing"));
+            assert_eq!(e.fingerprint, None);
+            for part in [path.to_str().unwrap(), "--content", "--manifest"] {
+                assert!(e.detail.contains(part), "{}", e.detail);
+            }
+        }
+    };
+    refused(&export);
+    folder.replace(RECORD_1, "09:01:00Z", "09:01:09Z");
+    refused(&export);
+    let empty = folder.0.join("empty");
+    fs::create_dir(&empty).unwrap();
+    refused(&empty);
+}
+
 #[test]
 fn an_unreadable_file_fails() {
     let Some(folder) = Folder::sample() else {

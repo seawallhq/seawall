@@ -359,6 +359,8 @@ Give `--content` also for a folder without stored content. The command then does
 seawall evidence verify --anchor <file> <record directory>
 ```
 
+The record directory must hold a record file. If you give the audit folder itself without a file list, the check fails with `record_missing`.
+
 Add nothing to the folder. Keep the anchor outside it, because an anchor from inside the folder proves nothing. Keep a `seawall` binary that you downloaded outside it too, and run it by its path.
 
 An added file fails the check with `file_unlisted`, and the detail names the path. On macOS, the Finder can add a file `.DS_Store`, which fails too.
@@ -390,6 +392,7 @@ A failure exits 1 and prints `<check>: <reason>`, with the detail on standard er
 | Check | Reason | When |
 | --- | --- | --- |
 | `chain` | `record_io` | The record cannot be read |
+| `chain` | `record_missing` | The command got no file list, and the folder holds no record file |
 | `chain` | `record_malformed` | A line is not in the record format |
 | `chain` | `record_broken` | The chain breaks at a line |
 | `chain`, `manifest` | `link_refused` | A record file, the file list or another entry of the folder is a link |
