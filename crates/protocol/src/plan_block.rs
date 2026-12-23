@@ -187,7 +187,7 @@ pub fn valid_target_name(name: &str) -> bool {
 }
 
 /// A nonce: 32 lower-case hexadecimal digits.
-fn valid_nonce(s: &str) -> bool {
+pub fn valid_nonce(s: &str) -> bool {
     s.len() == 32 && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 

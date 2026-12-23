@@ -9,9 +9,9 @@
 //! accepted write cases, as the shell test does with `--on-target`. As a normal user, an accepted
 //! `confirm` or `reverse` fails at the state folder (exit 1) and changes nothing.
 //!
-//! `apply` also reads its standard input: empty input, a long input, a malformed block and a block
-//! with no signature are refused with exit 64 and one line `seawall-helper: refused: <reason>`,
-//! before anything else, as any user.
+//! `apply` and `apply cancel` also read their standard input: empty input, a long input, a
+//! malformed block and a block with no signature are refused with exit 64 and one line
+//! `seawall-helper: refused: <reason>`, before anything else, as any user.
 //!
 //! `inspect batch` prints each fact as a single `inspect` of it does, behind its header, gives an
 //! unknown fact status 64 and goes on, and refuses an oversize batch, too many lines or a bad line
@@ -133,6 +133,7 @@ fn the_binary_refuses_a_bad_signed_plan() {
     .to_bytes()
     .unwrap();
     let words = ["ssh_disable_password_login", "p1", "300"];
+    let cancel = [&["cancel"], &words[..]].concat();
     let cases: [(&str, Vec<u8>); 4] = [
         ("signature_missing", Vec::new()),
         ("plan_malformed", vec![b'x'; 8193]),
@@ -140,13 +141,15 @@ fn the_binary_refuses_a_bad_signed_plan() {
         ("signature_missing", block),
     ];
     for (reason, input) in cases {
-        let out = apply_with(&words, &input);
-        assert_eq!(out.status.code(), Some(64), "{reason}");
-        assert!(out.stdout.is_empty(), "{reason}");
-        assert_eq!(
-            String::from_utf8_lossy(&out.stderr),
-            format!("seawall-helper: refused: {reason}\n")
-        );
+        for words in [&words[..], &cancel] {
+            let out = apply_with(words, &input);
+            assert_eq!(out.status.code(), Some(64), "{reason} {words:?}");
+            assert!(out.stdout.is_empty(), "{reason} {words:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&out.stderr),
+                format!("seawall-helper: refused: {reason}\n")
+            );
+        }
     }
 }
 

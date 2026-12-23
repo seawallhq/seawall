@@ -1,15 +1,17 @@
 //! The checks of a signed plan before `apply`, as "Approver-signed plans" of
 //! docs/designs/check_library.md gives them, and the store of the nonces that the helper used.
 //!
-//! [`check`] reads what `apply` got on its standard input: the plan block and the approver's
-//! armored `SSHSIG` signature over it. Nothing at all is refused with `signature_missing`, as
-//! [`protocol::SIGNED_PLANS_REQUIRED`] says. Anything else must pass every check, in the order of
-//! [`REASONS`] up to `plan_expired`. The checks ask the machine through the [`SigEnv`]
-//! trait, so they build and run on every host.
+//! [`check`] reads what `apply` or `apply cancel` got on its standard input: the plan block and the
+//! approver's armored `SSHSIG` signature over it. Nothing at all is refused with
+//! `signature_missing`, as [`protocol::SIGNED_PLANS_REQUIRED`] says. Anything else must pass every
+//! check, in the order of [`REASONS`] up to `plan_expired`. The checks ask the machine through the
+//! [`SigEnv`] trait, so they build and run on every host.
 //!
-//! On Linux, [`claim_nonce`] creates `<state folder>/signed/<nonce>` under the lock of the write
-//! modes, which refuses a block sent a second time with `plan_replayed`, and [`purge`] removes the
-//! nonce files of plans that expired more than a day ago.
+//! On Linux, [`claim_nonce`] creates `<state folder>/signed/<nonce>`, which refuses a block sent a
+//! second time with `plan_replayed`. `apply` claims under the lock of the write modes, before every
+//! other check there. Two callers claim without the lock and change nothing on the target after it:
+//! an `apply` that did not get the lock, and `apply cancel`. [`purge`] removes the nonce files of
+//! plans that expired more than a day ago.
 
 use protocol::SIGNED_PLANS_REQUIRED;
 use protocol::parse::approvers::{self, ApproversError};
@@ -292,11 +294,12 @@ mod linux {
     }
 
     /// Creates the nonce file `<state_dir>/signed/<nonce>` with `O_EXCL`, holding the block's
-    /// `not-after`, and the folder `signed` (mode 0700) when it is absent. The file, its name and the
-    /// name of the folder are on the disk when it returns, so a power loss after a change does not
-    /// let the same block run again. When the file cannot be written or synced, the claim fails and
-    /// the file stays, so the block is used and nothing is changed. The caller holds the lock of the
-    /// write modes, or changes nothing after the claim.
+    /// `not-after`, and the folder `signed` (mode 0700) when it is absent. The file and the names
+    /// of the file, of the folder and of the state folder are on the disk when it returns, so a
+    /// power loss after it does not let the same block run again. When the file cannot be written
+    /// or synced, the claim fails and the file stays, so the block is used and nothing is changed.
+    /// The caller holds the lock of the write modes, or changes nothing after the claim: an `apply`
+    /// that did not get the lock, and `apply cancel`. `O_EXCL` decides between two runs.
     pub fn claim_nonce(state_dir: &Path, signed: &Signed) -> Result<(), ClaimError> {
         let dir = state_dir.join(SIGNED_DIR);
         if !fsops::is_dir_no_follow(&dir)
@@ -323,6 +326,7 @@ mod linux {
         fsops::sync_file(&file)
             .and_then(|()| fsops::sync_dir(&dir))
             .and_then(|()| fsops::sync_dir(state_dir))
+            .and_then(|()| state_dir.parent().map_or(Ok(()), fsops::sync_dir))
             .map_err(|_| cannot("sync"))
     }
 

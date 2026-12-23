@@ -543,6 +543,8 @@ mod tests {
             assert_eq!(HealthType::from_name(health.name()), Some(health));
         }
         assert_eq!(StepType::from_name("account_unlock"), None);
+        // The word after `apply` that uses up a signed block and runs no step.
+        assert_eq!(StepType::from_name("cancel"), None);
         assert_eq!(StepType::implemented("account_unlock"), None);
         assert_eq!(HealthType::from_name("http_get"), None);
         assert_eq!(

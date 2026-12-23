@@ -121,6 +121,10 @@ pub(crate) struct Fake {
     pub(crate) matches: HashMap<String, Vec<PathBuf>>,
     /// Patterns with a folder that cannot be read.
     pub(crate) closed: HashSet<String>,
+    /// Whether the nonce file exists. `None` cannot be read.
+    pub(crate) nonce: Option<bool>,
+    /// Whether the lock of the write modes is free. `None` cannot be read.
+    pub(crate) lock_free: Option<bool>,
 }
 
 impl Fake {
@@ -150,6 +154,8 @@ impl Fake {
             metas: HashMap::new(),
             matches: HashMap::new(),
             closed: HashSet::new(),
+            nonce: Some(false),
+            lock_free: Some(true),
         }
     }
 
@@ -425,6 +431,16 @@ impl Host for Fake {
     fn list_names(&self, dir: &Path) -> Result<Vec<String>, FsError> {
         assert_eq!(dir, Path::new(TABLES_DIR));
         self.tables.clone().map_err(|e| e())
+    }
+
+    fn has_entry(&self, path: &Path) -> Result<bool, FsError> {
+        self.read.borrow_mut().push(path.to_path_buf());
+        self.nonce.ok_or(FsError::NotDirectory)
+    }
+
+    fn lock_is_free(&self, path: &Path) -> Result<bool, FsError> {
+        self.read.borrow_mut().push(path.to_path_buf());
+        self.lock_free.ok_or(FsError::NotRegular)
     }
 }
 

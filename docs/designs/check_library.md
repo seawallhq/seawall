@@ -88,7 +88,7 @@ The library must also stay true.
 A check that was right for one OpenSSH version can be wrong for the next, a distribution can change a default in a point release, and a benchmark renumbers its recommendations between versions.
 
 Two more problems come with the size.
-First, the helper: the shell helper that Seawall first shipped had 1609 lines for 7 facts and 3 step types, and the check library needs 45 facts, more than six times as many, with configuration parsing that is unsafe in root shell.
+First, the helper: the shell helper that Seawall first shipped had 1609 lines for 7 facts and 3 step types, and the check library needs 46 facts, more than six times as many, with configuration parsing that is unsafe in root shell.
 The owner decided that the helper becomes a Rust binary.
 Second, the reach of a compromised tool machine: with 18 step types, an attacker who holds the executor can apply many more changes than with the base design's 3.
 The owner decided (2026-12-18) that every change must carry an approver's signature, checked on the target.
@@ -97,7 +97,7 @@ The owner decided (2026-12-18) that every change must carry an approver's signat
 
 | Goal | Claim | Mechanism | Limit |
 | --- | --- | --- | --- |
-| CG1 Breadth | Seawall checks 17 areas of a Debian or Ubuntu server: `ssh`, `sudo`, `accounts`, `pam`, `sysctl`, `kmod`, `files`, `scans`, `services`, `time`, `logging`, `audit`, `cron`, `mounts`, `firewall`, `boot` and `packages`. 342 checks in the catalogue, against the owner's target of about 280. | 45 facts and 18 step types in the helper. Each check is an entry in an area file. | The count is the catalogue's. |
+| CG1 Breadth | Seawall checks 17 areas of a Debian or Ubuntu server: `ssh`, `sudo`, `accounts`, `pam`, `sysctl`, `kmod`, `files`, `scans`, `services`, `time`, `logging`, `audit`, `cron`, `mounts`, `firewall`, `boot` and `packages`. 342 checks in the catalogue, against the owner's target of about 280. | 46 facts and 18 step types in the helper. Each check is an entry in an area file. | The count is the catalogue's. |
 | CG2 Reversible where safe | Each check whose fix has a safe reverse gets one. Every other check is human-only, and the areas table states why. | Step types that change one object and save it. Property-gated steps. The lock-out guard on every step. An optional watch period. | A health check sees only what it tests. A failure later than the watch period is named on the fix card. |
 | CG3 Containment | A compromise of the tool's machine cannot run an arbitrary command on a target, and without an approver's private key it cannot change a target at all. | A Rust helper with closed tables, gated free arguments and no-follow file changes. Approver-signed plans checked by the helper. | An approver's key signs what its holder approves. A stolen key and an approver deceived about a plan are limits ("Approver-signed plans"). |
 | CG4 Defaults tracked | A change of default in a new pinned image or snapshot fails the `integration` job of the pull request that brings the new pin in. A weekly job reports a change in the newest image and notifies the maintainers. | Per-distribution expectations, default-machine expectations, the drift job. | A server can take an update that changes a default between two weekly runs. |
@@ -143,7 +143,7 @@ This table is the decision record that the "Rejected by owner" entries of "Alter
 
 | Question | Decision | Trade-off accepted |
 | --- | --- | --- |
-| Q1 How the helper grows | A Rust binary with the same modes, arguments and exit codes as today's shell helper, plus exit 3 for `apply` when another run holds the plan id or its nonce. One file, one checksum per architecture | Operators can no longer read the helper as one script. A build and a reproducible-build check are needed |
+| Q1 How the helper grows | A Rust binary with the same modes, arguments and exit codes as today's shell helper, plus exit 3 for `apply` when another run holds the plan id or its nonce, and the form `apply cancel`. One file, one checksum per architecture | Operators can no longer read the helper as one script. A build and a reproducible-build check are needed |
 | Q2 Library layout | One area file per area | A diff of one check sits in a file with other checks |
 | Q3 Advisory data | The distributions' own feeds. OSV.dev only if it gives the same fixed versions | Two parsers instead of one |
 | Q4 CIS content | Identifiers only, Seawall's own wording, never "compliant". The owner asks CIS in writing before CIS coverage is published | CIS coverage waits for CIS's answer |
@@ -317,7 +317,7 @@ The changes against the base design:
 
 | Part | Base design | Check library |
 | --- | --- | --- |
-| Helper | Shell script, 7 facts, 3 step types | Rust binary per architecture, 45 facts, 18 step types |
+| Helper | Shell script, 7 facts, 3 step types | Rust binary per architecture, 46 facts, 18 step types |
 | Helper checksum | SHA-256 of `helper/seawall-helper`, embedded by `include_bytes!` | `helper/SHA256SUMS` (current) and `helper/SHA256SUMS.previous`, embedded by `include_str!` |
 | `apply` | Words on the command line | The same words, and the signed plan block on standard input |
 | Approval | The approver's group membership | Group membership and a signature with the approver's enrolled key |
@@ -516,6 +516,7 @@ The gateway reads `/etc/seawall/approvers` and `/etc/seawall/approvers-revoked` 
 `plan_show` writes no record line.
 The `approval` line's `outputs` hold `key_id`, `key_fingerprint`, `block_sha256` and `signature`.
 The executor's `apply` request gains `block` and `signature`, which the executor writes to the helper's standard input.
+Its request `cancel` has the same fields.
 
 **The helper.** `apply` reads its standard input [Assumption A12], until the end or 8193 bytes: the block's bytes, then the armored signature from `-----BEGIN SSH SIGNATURE-----` to `-----END SSH SIGNATURE-----` and a line feed, at most 8192 bytes in all.
 `sshsig::verify` finds the key by its public key bytes, so no key id line comes with it.
@@ -533,23 +534,50 @@ It refuses with exit 64, the target unchanged, and one stderr line `seawall-help
 | `key_unknown` | The signature's public key is none of the keys of the approvers file |
 | `signature_invalid` | The namespace, the hash or the Ed25519 signature is wrong, or a hardware-key signature lacks the user-presence flag |
 | `plan_expired` | The target's clock is past `not-after`, or `not-after` is more than 7 days and 5 minutes ahead |
-| `plan_replayed` | `/var/lib/seawall-target/signed/<nonce>` exists. Checked last, under the lock. Before it, a plan id with a saved state or a loaded timer exits 3, not 64: another run, such as a copy of the same block, applied it |
+| `plan_replayed` | `/var/lib/seawall-target/signed/<nonce>` exists. Checked under the lock. A plan id with a saved state or a loaded timer exits 3, not 64: another run, such as a copy of the same block, applied it |
 
 The helper verifies with `ed25519-dalek` (BSD-3-Clause, `verify_strict`) and `sha2`, and parses `SSHSIG` and the OpenSSH public key form in `crates/protocol`.
 For a hardware key, the signed message is the SHA-256 of the key's application string, the flags byte, the counter and the SHA-256 of the `SSHSIG` data, as OpenSSH defines it.
 The host keys are the files `/etc/ssh/ssh_host_*_key.pub` of any key type, read with no link on the path and at most 16 KiB each.
 Their fingerprint is the SHA-256 of the decoded blob, as `ssh-keygen -l` prints it.
-The nonce comes after the checks that change nothing.
-Under the lock, after the base design's refusal of a plan id with a saved state or a loaded timer and after the precondition of the step type, right before the first change, the helper reads the clock again and refuses a block whose `not-after` has passed with `plan_expired`, since the wait for the lock can outlast it.
+The nonce comes first under the lock.
+The helper reads the clock again, since the wait for the lock can outlast the `not-after`, and does not claim an expired block (`plan_expired`).
 It then creates `/var/lib/seawall-target/signed/<nonce>` with `O_EXCL`, in a folder of mode 0700, holding the line `not-after <time>`.
 The file and both names are on the disk before the first change.
 When they cannot reach the disk, `apply` exits 1 with nothing changed, and the plan is used.
+It exits 1 too when it cannot create the file, and the plan is then not used.
 An existing file gives `plan_replayed`, also when its text was cut.
 It then removes the files whose `not-after` passed more than a day ago, and leaves a file it cannot read.
-A refusal before the nonce file leaves none, so the same signed plan can come again.
-An `apply` whose wait for the lock ends claims the nonce without the lock.
+The result of the claim counts only after the base design's refusal of a plan id with a saved state or a loaded timer, which exits 3.
+For `firewall_restrict_port`, `apply` then waits for the lock of the table files ("The firewall boot unit").
+It keeps the first lock during that wait and reads the clock once more after it.
+It refuses a block whose `not-after` has passed by then with `plan_expired`.
+The plan is used by then, so a wait that ends or a lock file that cannot be opened exits 1 with no second claim.
+The precondition of the step type comes after that, so a precondition that fails leaves a used plan.
+The gateway records such an `apply` as `failed`, and no copy of the block can run after it.
+A refusal before the lock leaves no nonce file, so the same signed plan can come again.
+An `apply` that does not get the first lock, because the wait ended or the lock file cannot be opened, claims the nonce without the lock.
 It exits 1, or 3 when another run claimed the nonce first.
-After it, the plan is used, also when its step fails.
+
+**Using up a signed plan.** `apply cancel <step type> <parameters> <plan id> [<guard delay>]` takes the same standard input as `apply`, makes the checks of the table and claims the nonce.
+It takes neither lock, because a claim changes nothing and `O_EXCL` lets only one succeed.
+It runs no program and touches no setting, saved state, timer or old nonce file.
+It exits 0 when the block was unused, 64 with the reason when a check refuses it (`plan_replayed` for a used nonce), and 1 when the nonce file cannot be created or cannot reach the disk.
+The fact `nonce <nonce>` then says whether the block can still change the target:
+
+| Value | Meaning |
+| --- | --- |
+| `unused` | No entry of that name in `/var/lib/seawall-target/signed/` |
+| `held` | An entry exists, and a run holds the write lock, perhaps a run of another plan |
+| `used` | An entry exists, and the lock is free |
+
+The helper reads the entry first and the lock second.
+A run that changes the target claims under the lock and holds it to its end, also while it waits for the lock of the table files.
+So `used` means that the run which claimed has ended.
+The other order can see the lock free before a run takes it, claims and works, and then reports that run as ended.
+The read of the lock opens `/var/lib/seawall-target/.lock` read-only and tries a shared lock without waiting, so it creates and writes nothing.
+The gateway uses both at its start, before it settles a plan that the record leaves open ([seawall.md](seawall.md), "Unfinished actions").
+
 The saved state of a signed `apply` holds the file `signature` with the lines `nonce <nonce>`, `key <key id>` and `block-sha256 <hex>`, which `confirm` and `reverse` do not read.
 The plan id `signed` names the nonce folder: `apply`, `confirm` and `reverse` refuse it with exit 1 before any change, and `pending` skips it.
 
@@ -579,18 +607,19 @@ The `time` area checks the clock's sync.
     A request without `signature` is refused with `signature_missing`.
     "Approving several plans" adds the list form.
 *   **Gateway to executor**: the `apply` request gets `"block"` and `"signature"`, strings.
+    The request `cancel` has the fields of `apply`, and the executor sends it as `apply cancel`.
 *   **Executor to helper**: `apply` writes to the helper's standard input the block's bytes, then the armored signature from `-----BEGIN SSH SIGNATURE-----` to `-----END SSH SIGNATURE-----` and a newline, at most 8192 bytes in all.
     The helper reads until end of input or 8193 bytes.
     It refuses more, or bytes after the block that are not one armored signature, with `plan_malformed`, and a block with nothing after it with `signature_missing`.
     `crates/gateway/src/read.rs` has `run_command(session, command, stdin: Option<&[u8]>, timeout)`, which writes the bytes and then the end of input.
-    The executor's `apply` passes the block and the signature.
+    The executor's `apply` and `cancel` pass the block and the signature.
     Every other call passes none, and the end of input follows the command at once.
-    The executor refuses an `apply` request without `block` and `signature` strings, or with more than 8192 bytes of them, as `malformed_request` before any connection.
+    The executor refuses an `apply` or `cancel` request without `block` and `signature` strings, or with more than 8192 bytes of them, as `malformed_request` before any connection.
 *   **Approver files**: the gateway gets the arguments `--approvers <file>` and `--approvers-revoked <file>`, both required.
     `packaging/seawall-gatewayd.service` passes `/etc/seawall/approvers` and `/etc/seawall/approvers-revoked`.
     The range test passes the run folder's files.
 
-**Changes to the base design's contract.** `fix_approve` needs a signature, the executor's `apply` request carries `block` and `signature`, the helper's `apply` reads a required signed plan from standard input and refuses an `apply` without one, the helper reads the fact `approver_keys`, and `helper/install.md` adds the approvers file to the install.
+**Changes to the base design's contract.** `fix_approve` needs a signature, the executor's `apply` request carries `block` and `signature`, the helper's `apply` reads a required signed plan from standard input and refuses an `apply` without one, the helper gets the form `apply cancel` and the facts `approver_keys` and `nonce`, and `helper/install.md` adds the approvers file to the install.
 [docs/install.md](../install.md) adds the approvers files of the tool's machine.
 The base design, `docs/agents.md` and `docs/threat-model.md` describe these changes.
 
@@ -751,8 +780,9 @@ The facts `package_versions` and `apt_sources` are in [check_library_advisories.
 | `limits` | Free: `^[a-z]{2,16}$` | The hard limit of the item for `*` from `limits.conf` and `limits.d`: a whole number, `unlimited`, or `unset` |
 | `apt_setting` | Table `apt_keys` | The value from `apt-config dump`, blanked when it carries a user, or `unset` |
 | `approver_keys` | None | `<key id> <SHA256 fingerprint>` per key of `/etc/seawall-target/approvers`, `none`, or `invalid <reason>` ("Approver-signed plans") |
+| `nonce` | The nonce of a plan block: 32 lower-case hex digits | `unused`, `held` or `used` ("Approver-signed plans") |
 
-That is 36 new facts here and 2 in the advisories document: 45 with the base design's 7.
+That is 37 new facts here and 2 in the advisories document: 46 with the base design's 7.
 [check_library_catalogue.md](check_library_catalogue.md) names the facts that each check reads.
 
 **Declared facts.** The closed list also has the facts that the helper does not read yet, each marked in its own file.
@@ -923,6 +953,7 @@ Each new fact has a parser module in `crates/protocol/src/parse/` with fixtures 
 | Facts | Source on the target | Module | Status |
 | --- | --- | --- | --- |
 | `approver_keys` | `/etc/seawall-target/approvers` | `approvers` | built |
+| `nonce` | The folder `/var/lib/seawall-target/signed/` and the lock file `.lock` beside it | None: the helper parses no text | built |
 | `sshd_option`, `sshd_match_keywords` | `sshd -T`, `sshd_config` and its `Include` files | `sshd` | built |
 | `sysctl`, `sysctl_persisted` | `/proc/sys`, `/etc/sysctl.conf`, `/etc/sysctl.d`, `/run/sysctl.d`, `/usr/lib/sysctl.d` | `sysctl_d` | not built yet |
 | `config_value`, `limits` | The files of `config_files` | `config`, `limits` | built |
@@ -1685,8 +1716,10 @@ It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root.
 *   The tests of the companion documents.
 *   The TLA+ model `specs/SignedPlans.tla`, with `specs/FixFlow.tla` and `specs/Record.tla`, checked by `everystate test specs/suite.json` in the step `specs` ([specs/README.md](../../specs/README.md)).
     `OnlyValidPlansApply`: an expired, altered, unsigned or replayed block never applies, also with two applies at once and a helper restart between the check and the apply.
+    `OnlySignedBlocksClaim`: only a block that an enrolled key signed gets a nonce file.
     `RevokedKeyStops`: the gateway sends no block of a revoked key from the next `fix_approve`.
-    Seeded configs show the violation of each: no signature check, no nonce file, no second clock read under the lock, and the revoked keys read once.
+    Seeded configs show the violation of each: no signature check, no nonce file, no second clock read under the lock, the revoked keys read once, a `cancel` that claims nothing, and a `cancel` without the checks.
+    `specs/FixFlow.tla` also models a restart of the gateway: a plan that recovery settles as `failed` or `reversed` has no step that stays applied.
 
 **In the `integration` job, before the range:** `scripts/check-integration.sh` runs `cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl`, with `qemu-aarch64` as the target runner and the binfmt entry of `qemu-user-binfmt` (`helper-test` in [crates/xtask/README.md](../../crates/xtask/README.md)), so the aarch64 helper runs its tests.
 
@@ -1826,7 +1859,7 @@ Ubuntu 26.04 LTS adds three machines.
 
 ### Keeping the library's size manageable
 
-*   **Most checks are data.** 45 facts, 18 step types and 22 comparisons serve the 342 checks of [check_library_catalogue.md](check_library_catalogue.md).
+*   **Most checks are data.** 46 facts, 18 step types and 22 comparisons serve the 342 checks of [check_library_catalogue.md](check_library_catalogue.md).
     A new check in an existing fact and table is a few lines of TOML.
 *   **Root code changes are reviewed as root code.** A new fact, step type or table entry changes `crates/protocol` or `crates/helper`.
     AGENTS.md rule 3 gets a new condition: a change to either crate always needs the spec review.

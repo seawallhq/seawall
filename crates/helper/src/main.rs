@@ -1,10 +1,11 @@
 //! `seawall-helper`: the thin binary. [`helper::parse_args`] checks the words. On Linux,
 //! [`helper::inspect`] reads a fact and [`helper::write`] runs `apply`, `confirm`, `reverse` and
-//! `load-tables`.
+//! `load-tables`, and `apply cancel`, which uses up a signed plan block.
 //! `inspect batch` reads its list of facts on standard input, refuses the whole batch with exit 64
 //! when the list breaks a rule, and otherwise prints each fact behind its header and exits 0, or
 //! exits 1 when stdout cannot be written.
-//! `apply` reads its standard input, an optional signed plan block, after the words passed.
+//! `apply` and `apply cancel` read their standard input, a signed plan block, after the words
+//! passed.
 //! A write mode prints nothing on stdout: it exits 0, or prints one stderr line and exits 1 or 2,
 //! or 3 when `apply` finds another run holding the plan id or its nonce.
 //! Off Linux, it prints one line and exits 64.
@@ -41,6 +42,22 @@ fn main() -> ExitCode {
         Err(Failure { code: c, reason }) => {
             line(false, &format!("{PREFIX}{reason}"));
             code(c)
+        }
+    };
+
+    // The standard input of `apply` and `apply cancel`: at most one byte more than a signed plan
+    // can have, so that a longer input is refused and never read to its end.
+    let signed_input = || {
+        let mut input = Vec::new();
+        let limit = u64::try_from(MAX_INPUT)
+            .unwrap_or(u64::MAX)
+            .saturating_add(1);
+        match std::io::stdin().lock().take(limit).read_to_end(&mut input) {
+            Ok(_) => Ok(input),
+            Err(_) => Err(Failure {
+                code: EXIT_REFUSED,
+                reason: format!("refused: {}", Reason::PlanMalformed.name()),
+            }),
         }
     };
 
@@ -92,31 +109,19 @@ fn main() -> ExitCode {
             words,
             plan_id,
             delay,
+        }) => finish(
+            signed_input()
+                .and_then(|input| write::apply(&RealTarget, step, &words, &plan_id, delay, &input)),
+        ),
+        Ok(Command::Cancel {
+            step,
+            words,
+            plan_id,
+            delay,
         }) => {
-            // At most one byte more than a signed plan can have, so that a longer input is
-            // refused and never read to its end.
-            let mut input = Vec::new();
-            let limit = u64::try_from(MAX_INPUT)
-                .unwrap_or(u64::MAX)
-                .saturating_add(1);
-            if std::io::stdin()
-                .lock()
-                .take(limit)
-                .read_to_end(&mut input)
-                .is_err()
-            {
-                let reason = Reason::PlanMalformed.name();
-                line(false, &format!("{PREFIX}refused: {reason}"));
-                return code(EXIT_REFUSED);
-            }
-            finish(write::apply(
-                &RealTarget,
-                step,
-                &words,
-                &plan_id,
-                delay,
-                &input,
-            ))
+            finish(signed_input().and_then(|input| {
+                write::cancel(&RealTarget, step, &words, &plan_id, delay, &input)
+            }))
         }
         Ok(Command::Confirm { plan_id }) => finish(write::confirm(&RealTarget, &plan_id)),
         Ok(Command::Reverse { plan_id }) => finish(write::reverse(&RealTarget, &plan_id)),

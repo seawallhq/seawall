@@ -26,6 +26,7 @@ mod listening;
 mod listening_ports;
 mod login_files;
 mod mount;
+mod nonce;
 mod os_release;
 mod packages;
 mod pam_stack;
@@ -134,6 +135,7 @@ pub fn all() -> Vec<FactCases> {
         listening_ports::cases(),
         login_files::cases(),
         mount::cases(),
+        nonce::cases(),
         os_release::cases(),
         packages::cases(),
         pam_stack::cases(),

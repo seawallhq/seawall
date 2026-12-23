@@ -163,6 +163,35 @@ fn an_accepted_write_call_keeps_its_words() {
     );
 }
 
+/// `apply cancel` takes the words of `apply` for each step type and is never an `apply`.
+#[test]
+fn a_cancel_keeps_the_words_of_its_apply() {
+    for words in [
+        &[common::SSH_STEP, "p1"][..],
+        &["account_lock", "admin", "p1", "300"],
+        &[common::FW_STEP, "22", "10.0.0.1,::1", "p1", "30"],
+    ] {
+        let Ok(Command::Apply {
+            step,
+            words: parameters,
+            plan_id,
+            delay,
+        }) = parse_args(&[&["apply"], words].concat())
+        else {
+            panic!("refused {words:?}");
+        };
+        assert_eq!(
+            parse_args(&[&["apply", "cancel"], words].concat()),
+            Ok(Command::Cancel {
+                step,
+                words: parameters,
+                plan_id,
+                delay,
+            })
+        );
+    }
+}
+
 #[test]
 fn load_tables_takes_no_argument() {
     assert_eq!(parse_args(&["load-tables"]), Ok(Command::LoadTables));

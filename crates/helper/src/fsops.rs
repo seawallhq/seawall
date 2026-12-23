@@ -1147,6 +1147,43 @@ pub fn lock_within(fd: &OwnedFd, wait: Duration) -> Result<bool, FsError> {
     }
 }
 
+/// Whether no descriptor holds the exclusive lock on the lock file `path`. It opens the file
+/// read-only with no link on its path, tries a shared lock without waiting, and closes the file. A
+/// file that does not exist is free, because only a write mode creates it. A path that is not a
+/// regular file is an error. A write mode that tries at the same moment tries again.
+pub fn lock_is_free(path: &Path) -> Result<bool, FsError> {
+    let fd = match open_no_follow(path) {
+        Ok(fd) => fd,
+        Err(FsError::Io(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
+        Err(e) => return Err(e),
+    };
+    loop {
+        match rustix::fs::flock(&fd, FlockOperation::NonBlockingLockShared) {
+            Ok(()) => return Ok(true),
+            Err(rustix::io::Errno::WOULDBLOCK) => return Ok(false),
+            Err(rustix::io::Errno::INTR) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+/// Whether the folder of `path` holds an entry of that name, of any kind, with no link on the path
+/// of the folder. A folder that does not exist holds none. Any other error is an error, also a
+/// folder that is a file or a link.
+pub fn has_entry(path: &Path) -> Result<bool, FsError> {
+    let (parent, name) = split(path)?;
+    let dir = match open_dir_raw(parent) {
+        Ok(dir) => dir,
+        Err(rustix::io::Errno::NOENT) => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    match rustix::fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(_) => Ok(true),
+        Err(rustix::io::Errno::NOENT) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// The pathname expansion of `for ssh_file in $ssh_pattern` under `LC_ALL=C`. Per path
 /// component: `*`, `?` and bracket expressions (`[...]`, `[!...]`, ranges), a leading `.`
 /// matched only by a literal `.`, the matches in byte order. A `[` with no closing `]` matches
@@ -2317,5 +2354,52 @@ mod tests {
         assert_eq!(count(), 1);
         drop(file);
         assert_eq!(count(), 0);
+    }
+
+    #[test]
+    fn has_entry_sees_an_entry_of_any_kind() {
+        let dir = Scratch::new("entry");
+        let folder = dir.0.join("signed");
+        let at = |name: &str| has_entry(&folder.join(name));
+        assert!(!at("a").unwrap());
+        std::fs::create_dir(&folder).unwrap();
+        assert!(!at("a").unwrap());
+        std::fs::write(folder.join("whole"), "not-after 2025-12-19T10:30:00Z\n").unwrap();
+        std::fs::write(folder.join("cut"), "").unwrap();
+        std::fs::create_dir(folder.join("folder")).unwrap();
+        symlink("/nowhere", folder.join("link")).unwrap();
+        for name in ["whole", "cut", "folder", "link"] {
+            assert!(at(name).unwrap(), "{name}");
+        }
+        assert!(!at("a").unwrap());
+        // A folder that is a file or a link is an error, never "no entry".
+        let file = dir.file("file", "");
+        assert!(has_entry(&file.join("a")).is_err());
+        let link = dir.0.join("linked");
+        symlink(&folder, &link).unwrap();
+        assert!(has_entry(&link.join("whole")).is_err());
+    }
+
+    #[test]
+    fn lock_is_free_tries_the_lock_and_leaves_it_free() {
+        let dir = Scratch::new("probe");
+        let path = dir.0.join(".lock");
+        // No lock file: no run held it yet, and the probe creates none.
+        assert!(lock_is_free(&path).unwrap());
+        assert!(!exists_or_link(&path));
+        let held = open_lock(&path).unwrap();
+        assert!(lock_is_free(&path).unwrap());
+        lock(&held).unwrap();
+        assert!(!lock_is_free(&path).unwrap());
+        drop(held);
+        assert!(lock_is_free(&path).unwrap());
+        // The probe holds nothing after it.
+        let next = open_lock(&path).unwrap();
+        assert!(lock_within(&next, Duration::ZERO).unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), b"");
+        let link = dir.0.join("link");
+        symlink(&path, &link).unwrap();
+        assert!(lock_is_free(&link).is_err());
+        assert!(lock_is_free(&dir.0).is_err());
     }
 }

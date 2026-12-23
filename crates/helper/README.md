@@ -4,13 +4,14 @@ This crate is the helper `seawall-helper`, the static binary that runs on each t
 It answers `inspect <fact> [<argument>...]` for one fact, and `inspect batch` for a list of facts on its standard input.
 It also answers `apply`, `confirm` and `reverse` for the step types that `IMPLEMENTED_STEPS` of [crates/protocol](../protocol/README.md) lists.
 `apply` runs a plan only with an approver's signature over it on its standard input.
+`apply cancel` uses up such a signed plan and changes nothing else on the target.
 `load-tables` loads the tables of the confirmed firewall steps, for the boot unit [helper/seawall-firewall.service](../../helper/seawall-firewall.service) and the drop-in [helper/nftables-seawall.conf](../../helper/nftables-seawall.conf).
 
 It replaced an earlier POSIX shell helper, and it keeps that helper's interface.
 It takes the same argument words and refuses with the same reasons.
 It prints the same values and uses the same exit codes, 0, 1, 2 and 64.
 It adds one exit code: `apply` exits 3 when another run of the helper holds the plan id or its nonce.
-It also adds the mode `load-tables`.
+It also adds the form `apply cancel` and the mode `load-tables`.
 
 [docs/designs/check_library.md](../../docs/designs/check_library.md), "The Rust helper", gives its interfaces and code rules.
 [crates/xtask](../xtask/README.md) builds the binary for `x86_64` and `aarch64`.
@@ -126,16 +127,31 @@ It refuses with exit 64 and the line `seawall-helper: refused: <reason>`:
 *   `key_unknown`, `signature_invalid`: `protocol::sshsig::verify` refuses the signature.
 *   `plan_expired`: the clock is past `not-after`, or `not-after` is more than 7 days and 5 minutes ahead.
 
-Under the lock, after the checks that change nothing, `apply` creates the nonce file `/var/lib/seawall-target/signed/<nonce>` with `O_EXCL`.
+As its first act under the first lock, `apply` creates the nonce file `/var/lib/seawall-target/signed/<nonce>` with `O_EXCL`.
 An existing file gives `plan_replayed`.
 The file holds the line `not-after <time>`.
-`apply` syncs the file, the folder `signed/` and the state folder before it goes on, so a power loss after a change does not let the block run again.
+`apply` syncs the file, the folder `signed/`, the state folder and its parent before it goes on.
+So a power loss after a change does not let the block run again.
 When the file cannot be written or a sync fails, `apply` exits 1 with nothing changed, and the block is used.
+It uses the result of the claim only after the checks of the plan id.
+So a saved state or a loaded timer still exits 3.
+For `firewall_restrict_port`, it then waits for the second lock, with the first one held.
+When that wait ends or that lock file cannot be opened, it exits 1 and never claims again.
+After that wait, it reads the clock again and refuses an expired block with `plan_expired`.
+The block is used in each of these cases.
 `apply` removes the nonce files whose `not-after` passed more than a day ago.
 
-So a signed block runs at most once, also when its step fails.
-A refusal before the nonce file leaves none, so the same block can come again.
-An `apply` whose wait for the lock ends claims the nonce too, so a later copy of the block gets `plan_replayed`.
+So a signed block runs at most once, also when a check under the lock or its step fails.
+A refusal before the lock leaves no nonce file, so the same block can come again.
+An `apply` that does not get the first lock claims the nonce too, so a later copy of the block gets `plan_replayed`.
+
+`apply cancel` makes the same checks and claims the nonce with the same function.
+It takes neither lock, because a claim changes nothing and `O_EXCL` lets only one claim succeed.
+It exits 0, 1 or 64.
+The fact `nonce` reads the nonce file first and the first lock after it, through `has_entry` and `lock_is_free` of `src/fsops.rs`.
+A run that changes the target claims under the lock and holds it to its end.
+So `used` means that this run has ended.
+
 The saved state of a signed `apply` gets the file `signature` with the lines `nonce <nonce>`, `key <key id>` and `block-sha256 <hex>`.
 The plan id `signed` names the nonce folder, so the write modes refuse it with exit 1, and `pending` does not list it.
 
@@ -184,7 +200,8 @@ They also keep the lock `/var/lib/seawall-target/.lock`, the reverse timer `seaw
     To see whether a mode holds the write lock, look at the first one: `apply` takes it first.
 *   `load-tables` waits at most 5 minutes for its lock.
     The timer's own reverse waits with no limit, and every other run at most 60 seconds for both locks together.
-    After that wait, `apply` claims the nonce of its block without the lock and exits 1.
+    An `apply` that does not get the first lock claims the nonce of its block without it and exits 1.
+    That is an `apply` whose wait ended or whose lock file cannot be opened.
     It exits 3 when another run claimed the nonce first.
     `confirm`, `reverse` and `load-tables` exit 1.
 
@@ -194,7 +211,7 @@ Otherwise it prints `seawall-helper: <reason>` on stderr.
 It exits 1 when the target is as before.
 It exits 2 when the target can be changed, and then the saved state stays for a later reverse.
 `apply` exits 3 when the plan id already has a saved state or a scheduled reverse.
-It also exits 3 when the wait for the lock ended and another run had claimed the nonce of the plan.
+It also exits 3 when it did not get the lock and another run had claimed the nonce of the plan.
 This run changed nothing, but the run that holds the plan id or its nonce can change the target.
 
 ## How a firewall step lasts
@@ -210,7 +227,7 @@ So each load replaces the table in one transaction.
     `/proc/self/mountinfo` must show no mount of its own above the helper or the table folder, except `/`, `/usr` and `/etc`.
     The boot unit waits for no mount, so files on such a mount are not there when it starts.
     The table folder must pass `fsops::check_owned_dir`, and the table file and its mark must not exist.
-    Else `apply` exits 1 and leaves the nonce unused.
+    Else `apply` exits 1 with no change, and the nonce is used.
 *   With a guard delay, `confirm` writes the file and its mark.
     It builds the rules from the saved `step` line, never from the running ruleset.
     It requires the loaded table and what `apply` requires of the unit, the drop-in and the mounts.
@@ -272,10 +289,11 @@ So each load replaces the table in one transaction.
     Its unit tests use the same fake machine.
 *   [src/signature.rs](src/signature.rs): the checks of a signed plan behind the `SigEnv` trait, which build on every host, and on Linux the nonce store.
     Its unit tests sign blocks with keys made from a fixed seed.
-*   [src/write.rs](src/write.rs): `apply`, `confirm`, `reverse` and `load_tables`, behind the `Target` trait.
+*   [src/write.rs](src/write.rs): `apply`, `cancel`, `confirm`, `reverse` and `load_tables`, behind the `Target` trait.
     The unit tests use it with a temporary folder, fake programs and a fixed clock.
 *   [src/run.rs](src/run.rs): runs a program and captures its standard output, or sends it to `/dev/null`, or writes to its standard input.
 *   [src/fsops.rs](src/fsops.rs): all file access of both sides, with the owner and mode checks and the lock.
+    `lock_is_free` tells whether a run holds the lock.
     `open_no_links` holds both ways to open with no link, and the unit tests compare them on the same paths.
     `stat_meta` follows a link at the end of a path, and `lstat_meta` does not.
 *   [tests/common/](tests/common/): the refused-input list, the inputs that the helper must refuse with exit 64, each with its reason, and the calls that it must accept.
