@@ -286,3 +286,6 @@ export TMOUT
 # accounts-umask-login-defs
 if [ -s '/etc/login.defs' ] && [ -n "$(tail -c 1 '/etc/login.defs')" ]; then printf '\n' >>'/etc/login.defs'; fi
 printf '%s\n' 'UMASK 027' >>'/etc/login.defs'
+
+# files-cloud-init-log
+chmod '0640' '/var/log/cloud-init.log'

@@ -557,6 +557,7 @@ A finding whose fix the helper does not perform yet gets no plan either.
 Today these are the 25 checks with the step type `sshd_set` in [checks-library/ssh.toml](../checks-library/ssh.toml) and the 25 checks with `service_disable` in [checks-library/services.toml](../checks-library/services.toml).
 In [checks-library/firewall.toml](../checks-library/firewall.toml), they are `firewall-default-drop` and `firewall-loopback-only-local`.
 In [checks-library/accounts.toml](../checks-library/accounts.toml), they are the eight reversible checks other than `default-account-unlocked`, such as `accounts-empty-password`.
+In [checks-library/files.toml](../checks-library/files.toml), they are all checks except `files-hosts-equiv`, which is human-only.
 The gateway answers `fix_not_yet_available` with the advice in `detail`, and the command prints:
 
 ```text example
@@ -1056,7 +1057,7 @@ The checks are the `[[check]]` entries of the area files of `checks-library/`, b
 Each target runs the checks of its profile, in id order.
 The profile is the target's `profile` key in the scope file, by default `baseline`, or the request's `profile` string for every target.
 The library has the profiles `baseline` and `strict`.
-`strict` has all 106 checks, and `baseline` has 78 of them.
+`strict` has all 131 checks, and `baseline` has 103 of them.
 [checks-library/README.md](../checks-library/README.md) names the other 28.
 
 These refusals come before the run starts, in this order, each with the refusal form and a `fingerprint`:
@@ -1150,6 +1151,8 @@ The fields are the release, the date on which its free support ended, and each e
 A check that looks for lines in a value has other items.
 With `any_line`, the key is the first field of the matching line, such as a keyword of `sshd_match_keywords`, a service of `active_units`, the firewall manager of `firewall_input` or a table of `seawall_tables`.
 For `unit`, the key is the unit, the argument of the read.
+For `file_meta`, it is the path id, also the argument of the read, such as `passwd`.
+For `glob_meta`, it is the path of the file.
 For `listening_ports`, the key is the protocol and the port, such as `tcp/8081`.
 Two services on one port give two items with the same key.
 The `fields` are all fields of the line.
@@ -1302,7 +1305,7 @@ A record that cannot be read gives `{"ok":false,"error":"record_unreadable","det
 ### The fix_plan operation
 
 `{"op":"fix_plan","target":"<name>","check":"<check id>","argument":"<argument>"}` plans the fix of one finding on one target.
-`argument` is the `key` of the finding item, such as an account name, a port, a keyword of `sshd_match_keywords`, a service of `active_units` or a socket such as `tcp/8081`.
+`argument` is the `key` of the finding item, such as an account name, a port, a keyword of `sshd_match_keywords`, a service of `active_units`, a path id of `file_meta`, a path of `glob_meta` or a socket such as `tcp/8081`.
 When the key is the name of the fact, as for `ssh-password-login`, leave `argument` out or give `null`.
 An operator and an approver can run it.
 
@@ -1365,6 +1368,7 @@ A reversible check whose step type the helper does not perform yet takes the sam
 Today these are the 25 checks with the step type `sshd_set`, the 25 with `service_disable` and the two with `firewall_default_drop`: `firewall-default-drop` and `firewall-loopback-only-local`.
 The accounts area has eight more.
 Six have `config_set`, `accounts-empty-password` has `account_lock_empty`, and `accounts-system-no-shell` has `account_nologin`.
+The files area adds each check with `file_restrict` or `glob_restrict`.
 The `refusal` line and the answer have the reason `fix_not_yet_available` in place of `not_reversible`.
 The gateway reserves no target and makes no plan id.
 `retest` does not select such a finding.

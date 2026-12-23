@@ -13,6 +13,7 @@ A check file that a person approves is separate from the files of this folder. I
     *   The range plants each of them except `ssh-pubkey-auth`, because the tool signs in with a key.
 *   [accounts.toml](accounts.toml): the 32 checks of "The accounts checks" below.
 *   [firewall.toml](firewall.toml): the eight checks of "The firewall checks" below.
+*   [files.toml](files.toml): the 25 checks of "The files checks" below.
 *   [packages.toml](packages.toml): `package-below-fixed` finds `libde265-0` below its fixed version, with one fixed version for each distribution. Human-only: the tool gives advice and changes nothing. It has `retest = "always"`, so each re-test runs it on every target. The range plants the release version of `libde265-0`.
 *   [services.toml](services.toml): 36 checks of services that run on the target and of packages that a server rarely needs.
     *   25 checks each read the state of one service, such as Avahi or CUPS, from its one to four units. A service is a finding when it is active or its unit file state is `enabled`. A unit in the state `generated` or `indirect` can also start at boot. It is a finding only while it is active. `service-ctrl-alt-del-off` is a finding until its unit is masked. The 25 checks are reversible with the step `service_disable`, which the helper does not perform yet. Until then, `fix plan` gives their advice, with the command to run, and no plan.
@@ -21,7 +22,7 @@ A check file that a person approves is separate from the files of this folder. I
     *   The range plants each of them except `service-ssh-active`, because the tool signs in through that service.
 *   [boot.toml](boot.toml): the check of "The release check" below.
 
-Each check runs on Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04, and `boot-os-supported` on every Debian and Ubuntu release. All 106 checks are in the profile `strict`, and 78 are also in `baseline`. The other 28 are in `strict` only. Thirteen of them are checks of accounts, which "The accounts checks" marks. The other 15 are `firewall-open-ports-ruled`, `firewall-ufw-rate-limit`, `package-ldap-client-absent`, `service-autofs-off`, `service-kdump-off`, `service-restart-loop`, `service-web-server-off`, `ssh-ciphers-fips`, `ssh-client-alive-count`, `ssh-gssapi-off`, `ssh-kex-fips`, `ssh-macs-fips`, `ssh-match-overrides`, `ssh-tcp-forwarding-off` and `ssh-x11-localhost`. On a target of another distribution, a check writes no line.
+Each check runs on Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04, and `boot-os-supported` on every Debian and Ubuntu release. All 131 checks are in the profile `strict`, and 103 are also in `baseline`. The other 28 are in `strict` only. Thirteen of them are checks of accounts, which "The accounts checks" marks. The other 15 are `firewall-open-ports-ruled`, `firewall-ufw-rate-limit`, `package-ldap-client-absent`, `service-autofs-off`, `service-kdump-off`, `service-restart-loop`, `service-web-server-off`, `ssh-ciphers-fips`, `ssh-client-alive-count`, `ssh-gssapi-off`, `ssh-kex-fips`, `ssh-macs-fips`, `ssh-match-overrides`, `ssh-tcp-forwarding-off` and `ssh-x11-localhost`. On a target of another distribution, a check writes no line.
 
 The `[defaults]` table of each area file but `boot.toml` lists the four releases. A check that cannot hold on one of them leaves it out with a `distributions` list of its own. No check does so today. The reason for such a gap goes into this section, and the check and the release go into the list `LEFT_OUT` of [crates/checks/src/tables.rs](../crates/checks/src/tables.rs). A test there fails on a gap that the list does not have.
 
@@ -105,6 +106,38 @@ The `[defaults]` table of each area file but `boot.toml` lists the four releases
 *   The day comes from the clock of the tool's machine. A day earlier than the one on which the dates were read is `check_failed` with `clock_too_early`. A wrong clock that shows a later day gives a wrong state, and the check cannot detect it.
 *   For Debian, the free support includes LTS, which covers fewer architectures and packages than the full support.
 *   The range plants the check with the variant `os-release-old`.
+
+### The files checks
+
+The checks of this table read the metadata of one file, or of each file that matches a pattern. A mode is a finding when it has a bit that the widest mode lacks. An owner or a group is a finding when neither the table nor the notes below it list it. A file that does not exist is clean.
+
+| Check | Files | Widest mode | Owner | Groups |
+| --- | --- | --- | --- | --- |
+| `files-bin-dirs` | `/bin`, `/sbin` and the program folders below `/usr` | `0755` | `root` | Not read |
+| `files-lib-dirs` | `/lib`, `/lib64` and the library folders below `/usr` | `0755` | `root` | Not read |
+| `files-passwd`, `files-passwd-backup` | `/etc/passwd`, `/etc/passwd-` | `0644` | `root` | `root` |
+| `files-group`, `files-group-backup` | `/etc/group`, `/etc/group-` | `0644` | `root` | `root` |
+| `files-shadow`, `files-shadow-backup` | `/etc/shadow`, `/etc/shadow-` | `0640` | `root` | `root`, `shadow` |
+| `files-gshadow`, `files-gshadow-backup` | `/etc/gshadow`, `/etc/gshadow-` | `0640` | `root` | `root`, `shadow` |
+| `files-opasswd` | `/etc/security/opasswd` | `0600` | `root` | `root` |
+| `files-tls-private-keys` | `/etc/ssl/private` and the files in it | `0710` for the folder, `0640` for a file | `root` | Not read |
+| `files-auth-log` | `/var/log/auth.log` | `0640` | Not read | `adm`, `root` |
+| `files-syslog` | `/var/log/syslog` | `0640` | `root` on Debian, `syslog` on Ubuntu | `adm`, `root` |
+| `files-cloud-init-log` | `/var/log/cloud-init.log` | `0640` | Not read | Not read |
+| `files-var-log-dir` | `/var/log` | `0775` | `root` | `root`, `syslog` |
+| `files-journal-dirs` | The journal folders | `2755` | `root` | `root`, `systemd-journal` |
+| `files-journal-files` | The files in the journal folders | `0640` | `root` | `root`, `systemd-journal` |
+| `files-journalctl` | `/usr/bin/journalctl` | `0755` | `root` | Not read |
+| `files-wtmp-btmp` | The login records, such as `/var/log/wtmp` | `0660` for `/var/log/btmp`, `0664` for the others | Not read | `root`, `utmp` |
+| `files-issue`, `files-issue-net`, `files-motd` | `/etc/issue`, `/etc/issue.net`, `/etc/motd` | `0644` | `root` | `root` |
+| `files-shells` | `/etc/shells` | `0644` | `root` | `root` |
+
+*   `files-hosts-equiv` finds the file `/etc/hosts.equiv`, whatever its mode. It is human-only.
+*   The other 24 are reversible with the step `file_restrict` or `glob_restrict`, which the helper does not perform yet. Until then, `fix plan` gives their advice and no plan.
+*   A link always has the mode `0777`, and the helper does not read what is behind it. `/bin`, `/sbin`, `/lib` and `/lib64` are links on each of the four releases, so their mode is not a finding while they are links. A link in place of any other file or folder of the table is a finding, except a linked key in `/etc/ssl/private`. The check reads only the owner of such a key.
+*   The service `systemd-journal-remote` keeps the journals of other servers in `/var/log/journal/remote`. So `files-journal-dirs` also accepts the user and the group of the service on that folder. `files-journal-files` accepts that user as the owner of any journal file, because no comparison reads the folder of a path. It accepts that group only on a file that the user owns.
+*   A stock Debian 12 image has the finding `files-cloud-init-log`, because its cloud-init leaves the log at `0644`. The other three images have no finding of these checks.
+*   The range plants all 25 checks on each planted machine.
 
 ## Expected files
 

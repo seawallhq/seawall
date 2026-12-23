@@ -1079,6 +1079,36 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
         for account in checks::ACCOUNTS {
             expected.push(format!("account_state {account}"));
         }
+        expected.extend(
+            [
+                "file_meta auth_log",
+                "glob_meta bin_dirs",
+                "file_meta cloud_init_log",
+                "file_meta group",
+                "file_meta group_backup",
+                "file_meta gshadow",
+                "file_meta gshadow_backup",
+                "file_meta hosts_equiv",
+                "file_meta issue",
+                "file_meta issue_net",
+                "glob_meta journal_dirs",
+                "glob_meta journal_files",
+                "file_meta journalctl",
+                "glob_meta lib_dirs",
+                "file_meta motd",
+                "file_meta opasswd",
+                "file_meta passwd",
+                "file_meta passwd_backup",
+                "file_meta shadow",
+                "file_meta shadow_backup",
+                "file_meta shells",
+                "file_meta syslog_file",
+                "glob_meta ssl_private",
+                "file_meta var_log",
+                "glob_meta login_records",
+            ]
+            .map(String::from),
+        );
         expected.extend(["firewall_input", "seawall_tables", "listening_ports"].map(String::from));
         expected.push("listening 8080".into());
         expected.push("package_version libde265-0".into());
@@ -2230,7 +2260,12 @@ read = [
         let fields: Vec<&str> = line.split(' ').collect();
         let item = json!({"key": key, "fields": fields});
         let library = library();
-        let mut fake = Fake::new(&[("os_release", Ok("debian 13")), (fact.name(), Ok(line))]);
+        let read = library.check(id).unwrap().needed_reads().remove(0);
+        let words = [&[fact.name().to_string()], read.words.as_slice()].concat();
+        let mut fake = Fake::new(&[
+            ("os_release", Ok("debian 13")),
+            (&words.join(" "), Ok(line)),
+        ]);
         let lines = run_ids(&library, &[id], &mut fake);
         assert_eq!(lines[0].outputs["items"], json!([item]));
         let result = json!({"items": vec![item; count], "results": [{"value": value}]});
@@ -2252,6 +2287,26 @@ read = [
             let bytes = largest_result("firewall-open-ports-ruled", fact, &line, "tcp/1");
             assert!(bytes <= bound, "{bytes} > {bound}");
         }
+    }
+
+    /// One result of `glob_meta` takes at most its factor times its value. The longest file name of
+    /// double quotes takes more than the factor of `listening_ports`, so the fact needs a larger one.
+    #[test]
+    fn a_result_of_glob_meta_stays_within_its_factor() {
+        let fact = Fact::GlobMeta;
+        let bound = fact.max_output() as u64 * gateway::limits::result_factor(fact);
+        let bytes = |name: &str| {
+            let path = format!("/etc/ssl/private/{name}");
+            let line = format!("{path} file 0644 root root");
+            largest_result("files-tls-private-keys", fact, &line, &path)
+        };
+        for name in ["a", "\\134", &"\"".repeat(255)] {
+            let bytes = bytes(name);
+            assert!(bytes <= bound, "{bytes} > {bound}");
+        }
+        let bytes = bytes(&"\"".repeat(255));
+        let bound = fact.max_output() as u64 * gateway::limits::result_factor(Fact::ListeningPorts);
+        assert!(bytes > bound, "{bytes} <= {bound}");
     }
 
     /// One result of `active_units` takes at most its factor times its value. With the longest names

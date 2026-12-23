@@ -444,7 +444,9 @@ impl Check {
                         key.is_some_and(|k| form.check_field(*number, k))
                     }
                     Comparison::AnyLine(_) if lines_have_names(form) => {
-                        key.is_some_and(|k| form.check_field(1, k) || of_the_read)
+                        // The key is field 1 also for a read with an argument, such as glob_meta.
+                        key.is_some_and(|k| form.check_field(1, k))
+                            || (form.fields().is_empty() && of_the_read)
                     }
                     _ => of_the_read,
                 })
@@ -606,13 +608,14 @@ impl Check {
 
 /// Whether field 1 of a line of this form names what the line is about, so that it keys an
 /// `any_line` item. In a line of [`ValueForm::UnitState`], field 1 is the unit file state, in a
-/// line of [`ValueForm::ListeningPorts`] it is only the protocol, in a line of
-/// [`ValueForm::PamStack`] only the type of the rule, and in a line of [`ValueForm::SudoRules`]
-/// only the file of the rule.
+/// line of [`ValueForm::FileMeta`] the type of the file, in a line of
+/// [`ValueForm::ListeningPorts`] it is only the protocol, in a line of [`ValueForm::PamStack`] only
+/// the type of the rule, and in a line of [`ValueForm::SudoRules`] only the file of the rule.
 fn lines_have_names(form: ValueForm) -> bool {
     !matches!(
         form,
         ValueForm::UnitState
+            | ValueForm::FileMeta
             | ValueForm::ListeningPorts
             | ValueForm::PamStack
             | ValueForm::SudoRules
@@ -633,11 +636,13 @@ fn is_sudo_rule(key: &str) -> bool {
 }
 
 /// The items of a finding on this value of the read, empty for a clean value. An `any_line` item
-/// has the key of its line's field 1, except for four forms:
+/// has the key of its line's field 1, except for five forms:
 ///
 /// *   In a line of [`ValueForm::UnitState`] that field is the unit file state, so the item gets
 ///     the key of the read, the unit: two units with the same value stay two items, and an
 ///     exception for one never covers the other.
+/// *   In the line of [`ValueForm::FileMeta`] that field is the type of the file, so the item gets
+///     the key of the read, the path id.
 /// *   In a line of [`ValueForm::ListeningPorts`] that field is only the protocol, so the item
 ///     gets the key `<protocol>/<port>`: with the protocol as the key, one accepted port would
 ///     accept every port of the protocol.
@@ -664,7 +669,7 @@ fn finding_items(
     }
     for item in &mut items {
         match form {
-            ValueForm::UnitState => item.key.clone_from(&key),
+            ValueForm::UnitState | ValueForm::FileMeta => item.key.clone_from(&key),
             ValueForm::ListeningPorts => {
                 let [protocol, port, ..] = item.fields.as_slice() else {
                     return Err(Unexpected::Value);
@@ -821,8 +826,8 @@ mod tests {
     use super::*;
 
     /// Of the step types that the helper does not perform, the loader takes only `sshd_set`,
-    /// `config_set`, `account_lock_empty`, `account_nologin`, `firewall_default_drop` and
-    /// `service_disable`, so the check is built by hand here.
+    /// `config_set`, `account_lock_empty`, `account_nologin`, `firewall_default_drop`,
+    /// `service_disable`, `file_restrict` and `glob_restrict`, so the check is built by hand here.
     #[test]
     fn a_step_that_is_not_performed_gives_no_plan() {
         let library = Library::built_in().unwrap();
@@ -854,8 +859,9 @@ mod tests {
         }
     }
 
-    /// The loader refuses `any_line` on every fact that takes an argument, except `unit` and
-    /// `pam_stack`, whose lines have no name. So the read is built by hand here.
+    /// The loader refuses `any_line` on every fact that takes an argument, except `unit`,
+    /// `file_meta` and `pam_stack`, whose lines have no name, and `glob_meta`, whose lines have
+    /// one. So the read is built by hand here.
     #[test]
     fn an_any_line_read_with_an_argument_can_have_the_item_of_its_words() {
         let library = Library::built_in().unwrap();

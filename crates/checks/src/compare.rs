@@ -322,8 +322,7 @@ impl Comparison {
     /// `any_line` and `no_line` need a form whose lines have fields: each field number must exist,
     /// and each comparison must be able to match its field ([`Self::fits_field`]). `owner_not`
     /// and `group_not_in` fit no form as a whole. `duplicate_field` needs [`ValueForm::Accounts`] or
-    /// [`ValueForm::Groups`], whose lines can repeat, and a field number that exists. Of the fields of
-    /// [`ValueForm::FileMeta`] and [`ValueForm::GlobMeta`], no comparison reads one yet.
+    /// [`ValueForm::Groups`], whose lines can repeat, and a field number that exists.
     pub fn fits(&self, form: ValueForm) -> bool {
         // A text with a line feed can never equal one line.
         let one_line = |text: &String| !text.contains('\n') && form.check(text);
@@ -413,8 +412,9 @@ impl Comparison {
     /// *   `has_line`: one item per matching line, keyed by the line.
     /// *   `any_line`: one item per matching line, keyed by its field 1, with its fields. For a
     ///     value form with no name in field 1, `finding_items` of `library.rs` replaces this key:
-    ///     by the key of the read, for `listening_ports` by `<protocol>/<port>`, or for `sudo_rules`
-    ///     by the whole line. The matching rules of a `pam_stack` become one item there.
+    ///     by the key of the read, as for `unit` and `file_meta`, for `listening_ports` by
+    ///     `<protocol>/<port>`, or for `sudo_rules` by the whole line. The matching rules of a
+    ///     `pam_stack` become one item there.
     /// *   `duplicate_field`: one item per shared value, keyed by it, with field 1 of each line
     ///     that shares it.
     /// *   `lacks_line` and `no_line`: one item keyed by `key`, with the given text or the

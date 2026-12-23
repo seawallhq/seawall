@@ -61,13 +61,13 @@ For an organisation without a security team this leaves three gaps:
 2.  **Nobody is on watch when an attacker arrives.**
 3.  **A report of "no problems" cannot be told apart from a check that did not run.** One vendor lists this among the failures of AI triage tools ([D3 Security](https://d3security.com/blog/ai-soc-when-its-wrong/)).
 
-Seawall addresses gaps 1 and 3 for weaknesses in six areas: the SSH server, accounts, the firewall, packages, services and the support of the distribution release.
+Seawall addresses gaps 1 and 3 for weaknesses in seven areas: the SSH server, accounts, the firewall, packages, services, the permissions of system files and the support of the distribution release.
 It does not address gap 2.
 ## Goals
 
 | Goal | Claim | Mechanism | Limit |
 | --- | --- | --- | --- |
-| G1 Check | The tool reports weaknesses in six areas on each target: the SSH server, accounts, the firewall, packages, services and the support of the distribution release. | Checks run through the helper's read-only mode. | Checks are made from inside the target. The tool does not test what is reachable from the internet. |
+| G1 Check | The tool reports weaknesses in seven areas on each target: the SSH server, accounts, the firewall, packages, services, the permissions of system files and the support of the distribution release. | Checks run through the helper's read-only mode. | Checks are made from inside the target. The tool does not test what is reachable from the internet. |
 | G2 Fix and verify | A reversible fix is applied after approval, health-checked, reversed on failure, and re-tested on a timer. | Plans built from step types. The helper saves state and applies. | Package upgrades are reported, not applied. A health check sees only what it tests. |
 | G3 Record | Every intended action is written before it starts, and every result is one of a fixed set of states. | Append-only record with chained fingerprints. | Edits are detectable only against a fingerprint the operator stored off the machine. |
 | G4 Containment of the tool | A compromise of the tool's machine cannot run arbitrary commands on targets. | The tool's accounts on a target are allowed to run only the helper, which checks every parameter. | The attacker applies only plans that an approver signed, and can still deny service by reversing signed changes or holding them back. An approver who signs on the tool's machine lets the attacker get its own plans signed. With a key file, the attacker also gets the key. A flaw in the helper removes this limit. |
@@ -443,7 +443,7 @@ A finding has items: one for each account, port, package or unit of the finding.
 Its key is the argument of the read.
 For a read that takes no argument, the key is the fact's name.
 A finding of a line comparison has other keys: `any_line` gives one item for each matching line, keyed by field 1 of the line, such as a keyword of `sshd_match_keywords` or a service of `active_units`, with all fields of the line in `fields`.
-For `unit`, whose field 1 is the unit file state, the key is the argument of the read.
+For `unit`, whose field 1 is the unit file state, and for `file_meta`, whose field 1 is the file type, the key is the argument of the read.
 `has_line` gives one item for each matching line, keyed by the whole line, with empty `fields`.
 The plan of a finding item holds the words of the `apply` command form after the step type: none, the account name, or the port and the allowed addresses.
 
@@ -714,7 +714,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         `plan_id_failed` refuses a plan id that `/dev/urandom` cannot give.
         The argument of a finding is the `key` of its item ("The checks"): the words of the read's argument, the line of a `has_line` comparison, or field 1 of the matching line of an `any_line` comparison, such as a keyword of `sshd_match_keywords`, a service of `active_units` or the firewall manager of `firewall_input`.
         For `duplicate_field`, it is the value that the lines share.
-        For `any_line` on `unit`, it is the unit, and on `listening_ports` it is `<protocol>/<port>`.
+        For `any_line` on `unit`, it is the unit, on `file_meta` the path id, and on `listening_ports` it is `<protocol>/<port>`.
         It is null for the item that has the fact's name as its key.
         So the argument of `ssh-match-overrides` is the keyword, such as `permitrootlogin`, and a null argument is `argument_not_in_file`.
         `Check::can_have_item` in `crates/checks` holds the rule.

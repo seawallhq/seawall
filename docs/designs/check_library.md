@@ -302,7 +302,6 @@ The change that builds a part of this table deletes its row.
 | The reason `helper_too_old` for the read of an unknown id | "Batched reads" | not built yet |
 | The cut of an entry at its output limit | "Batched reads" | not built yet |
 | Batches for the plan-time and health-check reads of the fix flow | "Batched reads" | not built yet |
-| Comparisons of the fields of `file_meta` and `glob_meta`, `any_line` and `no_line` included | "Facts" | not built yet |
 | The scope key `scan_exclude` | "The scan" | not built yet |
 | The watch period | "Watch period" | not built yet |
 | The checks of the catalogue that "Overview" of [check_library_catalogue.md](check_library_catalogue.md) does not name as built, with their area files | "The areas" | not built yet |
@@ -829,7 +828,7 @@ A line for a user or a group does not count.
 *   **Type.** `file`, `directory`, `link`, `fifo`, `socket`, `char-device`, `block-device` or `unknown`.
     The last name of a path is never followed, so a link prints as `link` with mode `0777`.
     Links in the folders above it are followed.
-    `/bin`, `/sbin`, `/lib` and `/lib64` of the tables print as links on both distributions.
+    `/bin`, `/sbin`, `/lib` and `/lib64` of the tables print as links on each release of the range.
 *   **Mode.** `st_mode & 0o7777`, so setuid, setgid and sticky are in the first digit.
 *   **Owner and group.** The name that `getent` gives for the id, asked once per id and fact read.
     An id that `getent` reports as unknown (exit 2) prints as its number.
@@ -844,8 +843,12 @@ A line for a user or a group does not count.
     A match that is gone before its `lstat` is left out.
 *   **Patterns.** `*` does not match a name that starts with `.`.
 
-Of the comparisons, `equals`, `not_equals`, `in` and `not_in` fit both facts, and `has_line` and `lacks_line` fit `glob_meta`.
-The loader refuses every other comparison on them.
+The comparisons `equals`, `not_equals`, `in`, `not_in`, `any_line` and `no_line` fit both facts, and `has_line` and `lacks_line` fit `glob_meta`.
+The fields of `file_meta` are the type, the mode, the owner and the group.
+`glob_meta` has the path as field 1 before them.
+The value `absent` has no fields.
+All field comparisons of one `any_line` must match one line, so a check reads the mode, the owner and the group in reads of their own.
+A link always has the mode `0777`, so a check that covers `/bin`, `/sbin`, `/lib` or `/lib64` leaves out the mode of these paths while they are links.
 
 **Sudo values.** `sudo_defaults` and `sudo_rules` print `none` or lines of fields with one blank between them.
 A word has the escapes of "File metadata": each byte outside `!` to `~`, and the backslash, prints as a backslash and three octal digits.
@@ -1042,7 +1045,7 @@ Every step type is guarded ("The lock-out guard on every step").
 
 **Staging.** `crates/protocol` declares each step type and its tables, with `IMPLEMENTED_STEPS` listing those that the helper performs.
 Until a step type is in that list, `StepType::implemented` does not give it, so every part that takes a step type by its name refuses it as an unknown one: the helper with exit 64, the executor with `malformed_request`, and the plan block with `plan_malformed`.
-The area-file loader refuses it too, except `sshd_set` and `config_set` with their `setting`, `service_disable` with its `unit`, `account_lock_empty`, `account_nologin` and `firewall_default_drop`.
+The area-file loader refuses it too, except `sshd_set` and `config_set` with their `setting`, `service_disable` with its `unit`, `file_restrict` with its `path`, `glob_restrict` with its `glob`, `account_lock_empty`, `account_nologin` and `firewall_default_drop`.
 `Check::plan` returns no plan for such a check: `fix_plan` writes the check line of the finding, then refuses with `fix_not_yet_available`, with the check line in `lines` and the advice of the finding in `detail`.
 `retest` does not select such a finding, so a person who made the change runs `seawall check` to read it again.
 A step type joins the list in the same change that implements it.
@@ -1244,6 +1247,8 @@ The keys:
     `config_set` takes `setting` too, an entry of `config_settings` such as `"login_defs PASS_MAX_DAYS-365"`: the file id and the key are the argument of a `config_value` read of the check.
     `account_lock_empty` and `account_nologin` take no key, and the check must read `accounts`.
     `service_disable` takes `unit`, an entry of `units_disable`, and the check must read the fact `unit`.
+    `file_restrict` takes `path`, an entry of `paths`, and `glob_restrict` takes `glob`, an entry of `globs`.
+    That entry is the argument of a `file_meta` or `glob_meta` read of the check.
     `firewall_restrict_port` takes `allowed`, its allowed addresses in the helper's comma-separated form, and the other two step types of the base design take no key.
     The fix's step type must change a fact that the check reads.
     For a gated step, the argument is the account name or path of the finding's result.
@@ -1268,7 +1273,7 @@ Facts arrive normalised, so no comparison parses a file:
 | `word_missing`, `word_present` | The word is missing from, or present in, the value split on blanks and commas |
 | `list_has_any` | The value split on commas and line feeds holds any given word |
 | `has_line`, `lacks_line` | A line equals, or no line equals, the given text |
-| `any_line`, `no_line` | Any line, or no line, matches every field comparison of the table, by field number. A field comparison is one of the comparisons above. The item of `any_line` is field 1 of the line. For `pam_stack` it is the service, with all matching rules as its fields. For `sudo_rules` it is the whole line, because many rules share the file in field 1. A false one settles the line, also when another cannot read its field, such as `int_above` on `unset`. A line without a field of the table is `unexpected_value`. A value of exactly `none` has no line |
+| `any_line`, `no_line` | Any line, or no line, matches every field comparison of the table, by field number. A field comparison is one of the comparisons above. The item of `any_line` is field 1 of the line. For `pam_stack` it is the service, with all matching rules as its fields. For `file_meta` it is the path id of the read. For `sudo_rules` it is the whole line, because many rules share the file in field 1. A false one settles the line, also when another cannot read its field, such as `int_above` on `unset`. A line without a field of the table is `unexpected_value`. A value of exactly `none` has no line |
 | `not_empty` | The fact printed a line other than `none` |
 | `duplicate_field` | Two lines share the value of the given field. A value of exactly `none` has no line |
 | `support_ended` | `os_release` only, written `support_ended = true`: the free security support of the release has ended on the day of the check, by the table `supported_releases` |
@@ -1314,6 +1319,8 @@ A word of `list_has_any` is not empty and has no comma, no line feed and no blan
 A finding of `any_line` has one item per matching line, with the fields of the line.
 The item's key is field 1 of the line, such as the service of `active_units`.
 For `unit`, whose field 1 is the unit file state, the key is the argument of the read, the unit.
+For `file_meta`, whose field 1 is the file type, it is the argument of the read too, such as `passwd`.
+For `glob_meta`, field 1 is the path of the file.
 For `listening_ports`, whose field 1 is only the protocol, the key is `<protocol>/<port>`.
 A finding of `duplicate_field` has one item per shared value, with that value as its key and field 1 of each of its lines as its fields.
 `fix_plan` takes the key as its argument ([seawall.md](seawall.md)).

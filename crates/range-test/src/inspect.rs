@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::tools::{Distribution, Machine};
 
 /// The checks of the library. A full check must give a line for each of them, no more.
-pub const CHECKS: [&str; 106] = [
+pub const CHECKS: [&str; 131] = [
     "accounts-duplicate-name",
     "accounts-duplicate-uid",
     "accounts-empty-password",
@@ -45,6 +45,31 @@ pub const CHECKS: [&str; 106] = [
     "accounts-umask-login-defs",
     "boot-os-supported",
     "default-account-unlocked",
+    "files-auth-log",
+    "files-bin-dirs",
+    "files-cloud-init-log",
+    "files-group",
+    "files-group-backup",
+    "files-gshadow",
+    "files-gshadow-backup",
+    "files-hosts-equiv",
+    "files-issue",
+    "files-issue-net",
+    "files-journal-dirs",
+    "files-journal-files",
+    "files-journalctl",
+    "files-lib-dirs",
+    "files-motd",
+    "files-opasswd",
+    "files-passwd",
+    "files-passwd-backup",
+    "files-shadow",
+    "files-shadow-backup",
+    "files-shells",
+    "files-syslog",
+    "files-tls-private-keys",
+    "files-var-log-dir",
+    "files-wtmp-btmp",
     "firewall-default-drop",
     "firewall-loopback-only-local",
     "firewall-one-manager",
@@ -844,7 +869,7 @@ mod tests {
         assert!(
             full_check(&response(lines), &p, &c)
                 .unwrap_err()
-                .contains("423 lines, not 424")
+                .contains("523 lines, not 524")
         );
         let mut lines = full(&p, &c);
         lines[0]["state"] = json!("clean");

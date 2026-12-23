@@ -417,6 +417,38 @@ The other checks of the SSH server read `sshd_option` or `sshd_match_keywords`. 
 
 The FIPS lists are those of the `-fips` checks in [checks-library/ssh.toml](../checks-library/ssh.toml). Two checks of one keyword, such as `ssh-ciphers-fips` and `ssh-ciphers-no-weak`, share one file. The default lists of ciphers and key exchanges differ between releases. For those checks, `plants.toml` has one entry for each different list.
 
+The checks of `files` read `file_meta` or `glob_meta`:
+
+| Check | Planted machine | Fact and value on a planted machine | Value on a clean machine |
+| --- | --- | --- | --- |
+| `files-hosts-equiv` | The file `/etc/hosts.equiv` with only a comment | `file_meta hosts_equiv`: `file 0644 root root` | `absent` |
+| `files-bin-dirs` | Mode `0757` on `/usr/local/bin` | A line of `glob_meta bin_dirs`: `/usr/local/bin directory 0757 root root` | The line has `0755` |
+| `files-group` | Mode `0646` on `/etc/group` | `file_meta group`: `file 0646 root root` | `file 0644 root root` |
+| `files-group-backup` | Mode `0646` on `/etc/group-` | `file_meta group_backup`: `file 0646 root root` | `file 0644 root root` |
+| `files-gshadow` | Mode `0644` on `/etc/gshadow` | `file_meta gshadow`: `file 0644 root shadow` | `file 0640 root shadow` |
+| `files-gshadow-backup` | Mode `0644` on `/etc/gshadow-` | `file_meta gshadow_backup`: `file 0644 root shadow` | `file 0640 root shadow` |
+| `files-lib-dirs` | Mode `0757` on `/usr/local/lib` | A line of `glob_meta lib_dirs`: `/usr/local/lib directory 0757 root root` | The line has `0755` |
+| `files-opasswd` | Mode `0644` on `/etc/security/opasswd` | `file_meta opasswd`: `file 0644 root root` | `file 0600 root root` |
+| `files-passwd` | Mode `0646` on `/etc/passwd` | `file_meta passwd`: `file 0646 root root` | `file 0644 root root` |
+| `files-passwd-backup` | Mode `0646` on `/etc/passwd-` | `file_meta passwd_backup`: `file 0646 root root` | `file 0644 root root` |
+| `files-shadow` | Mode `0644` on `/etc/shadow` | `file_meta shadow`: `file 0644 root shadow` | `file 0640 root shadow` |
+| `files-shadow-backup` | Mode `0644` on `/etc/shadow-` | `file_meta shadow_backup`: `file 0644 root shadow` | `file 0640 root shadow` |
+| `files-tls-private-keys` | The file `/etc/ssl/private/seawall-range.key` with mode `0644`. It holds no key | A line of `glob_meta ssl_private`: `/etc/ssl/private/seawall-range.key file 0644 root root` | No such line. The folder is empty |
+| `files-auth-log` | Debian: the file `/var/log/auth.log` with mode `0644`. Ubuntu: mode `0644` on the file of the image | `file_meta auth_log`: `file 0644 root adm` (Debian), `file 0644 syslog adm` (Ubuntu) | `absent` (Debian), `file 0640 syslog adm` (Ubuntu) |
+| `files-cloud-init-log` | Mode `0644` on `/var/log/cloud-init.log` | `file_meta cloud_init_log`: `file 0644 root adm` (Debian), `file 0644 syslog adm` (Ubuntu) | `file 0640 root adm` (Debian), `file 0640 syslog adm` (Ubuntu). On Debian 12, the plant sets the mode, because the image has `0644` |
+| `files-journal-dirs` | Mode `2757` on `/var/log/journal` | A line of `glob_meta journal_dirs`: `/var/log/journal directory 2757 root systemd-journal` | The line has `2755` |
+| `files-journal-files` | The file `/var/log/journal/seawall-range/seawall-range.txt` with mode `0644` | A line of `glob_meta journal_files`: `/var/log/journal/seawall-range/seawall-range.txt file 0644 root systemd-journal` | No such line. Each journal file has `0640` |
+| `files-journalctl` | Mode `0757` on `/usr/bin/journalctl` | `file_meta journalctl`: `file 0757 root root` | `file 0755 root root` |
+| `files-syslog` | Debian: the file `/var/log/syslog` with mode `0644`. Ubuntu: mode `0644` on the file of the image | `file_meta syslog_file`: `file 0644 root adm` (Debian), `file 0644 syslog adm` (Ubuntu) | `absent` (Debian), `file 0640 syslog adm` (Ubuntu) |
+| `files-var-log-dir` | Mode `0757` (Debian) or `0777` (Ubuntu) on `/var/log` | `file_meta var_log`: `directory 0757 root root` (Debian), `directory 0777 root syslog` (Ubuntu) | `directory 0755 root root` (Debian), `directory 0775 root syslog` (Ubuntu) |
+| `files-wtmp-btmp` | Mode `0666` on `/var/log/wtmp` | A line of `glob_meta login_records`: `/var/log/wtmp file 0666 root utmp` | The line has `0664` |
+| `files-issue` | Mode `0646` on `/etc/issue` | `file_meta issue`: `file 0646 root root` | `file 0644 root root` |
+| `files-issue-net` | Mode `0646` on `/etc/issue.net` | `file_meta issue_net`: `file 0646 root root` | `file 0644 root root` |
+| `files-motd` | Debian: mode `0646` on `/etc/motd`. Ubuntu: the file `/etc/motd` with mode `0646` | `file_meta motd`: `file 0646 root root` | `file 0644 root root` (Debian), `absent` (Ubuntu) |
+| `files-shells` | Mode `0646` on `/etc/shells` | `file_meta shells`: `file 0646 root root` | `file 0644 root root` |
+
+The images have no `/etc/hosts.equiv`. The Debian images have no rsyslog, so they have no `auth.log` and no `syslog`. The Ubuntu images have no `/etc/motd`. A plant writes such a file, and `chmod` changes the mode of a file that the image has. The plants of the account files come after the plants of `accounts`, because `useradd` writes those files again. The path of a journal file holds the machine id, so `files-journal-files` plants a file in a folder of its own.
+
 The checks of `services` read `unit`, `package_version`, `active_units` or `listening_ports`. Where the second column names a package, the planted machine has it from the snapshot, held, at the version of `plants.toml`. Most packages turn their service on when they are installed. A clean machine has none of these packages, except for `rsync` and `apport`, which the Ubuntu image has. A unit of a check that the table does not name is `not-found` on both machines, and a package that it does not name is `not-installed`.
 
 | Check | Planted machine | Fact and value on a planted machine | Value on a clean machine |

@@ -1322,6 +1322,118 @@ fn area_fix_of_the_account_steps() {
     }
 }
 
+/// An area file can name `file_restrict` with its key `path` and `glob_restrict` with its key
+/// `glob`, which the helper does not perform yet.
+#[test]
+fn area_fix_file_restrict_and_glob_restrict() {
+    let area = |fact: &str, fix: &str| {
+        format!(
+            "[[check]]\nid = \"c\"\narea = \"files\"\ntitle = \"A check\"\nclass = \"reversible\"\n\
+             exposure = \"hardening\"\ndistributions = [\"debian 13\"]\nprofiles = [\"strict\"]\n\
+             advice = \"Some advice.\"\nread = [{{ fact = {fact}, finding_when = {{ not_equals = \"absent\" }}, \
+             unset_is = \"clean\" }}]\nfix = {{ {fix} }}\n"
+        )
+    };
+    let passwd = "\"file_meta\", argument = \"passwd\"";
+    let bin_dirs = "\"glob_meta\", argument = \"bin_dirs\"";
+    for (fact, fix) in [
+        (passwd, "step = \"file_restrict\", path = \"passwd\""),
+        (bin_dirs, "step = \"glob_restrict\", glob = \"bin_dirs\""),
+    ] {
+        let library = Library::parse_area("files", &area(fact, fix)).unwrap();
+        let check = library.check("c").unwrap();
+        assert_eq!(check.class(), Class::Reversible, "{fix}");
+        assert!(!check.step_is_performed(), "{fix}");
+    }
+    for (fact, fix, key, text) in [
+        (
+            passwd,
+            "step = \"file_restrict\"",
+            "fix.path",
+            "needs a path",
+        ),
+        (
+            bin_dirs,
+            "step = \"glob_restrict\"",
+            "fix.glob",
+            "needs a glob",
+        ),
+        // No entry of the step's table.
+        (
+            passwd,
+            "step = \"file_restrict\", path = \"/etc/passwd\"",
+            "fix.path",
+            "is not a path of file_restrict",
+        ),
+        // The fact reads at_allow, and the step does not take it.
+        (
+            "\"file_meta\", argument = \"at_allow\"",
+            "step = \"file_restrict\", path = \"at_allow\"",
+            "fix.path",
+            "is not a path of file_restrict",
+        ),
+        (
+            bin_dirs,
+            "step = \"glob_restrict\", glob = \"passwd\"",
+            "fix.glob",
+            "is not a glob of glob_restrict",
+        ),
+        // An entry that the check does not read.
+        (
+            passwd,
+            "step = \"file_restrict\", path = \"shadow\"",
+            "fix.path",
+            "the check does not read shadow",
+        ),
+        (
+            bin_dirs,
+            "step = \"glob_restrict\", glob = \"lib_dirs\"",
+            "fix.glob",
+            "the check does not read lib_dirs",
+        ),
+        // The key of another step.
+        (
+            passwd,
+            "step = \"file_restrict\", path = \"passwd\", glob = \"bin_dirs\"",
+            "fix.glob",
+            "file_restrict takes no glob",
+        ),
+        (
+            bin_dirs,
+            "step = \"glob_restrict\", glob = \"bin_dirs\", path = \"passwd\"",
+            "fix.path",
+            "glob_restrict takes no path",
+        ),
+        (
+            passwd,
+            "step = \"file_restrict\", path = \"passwd\", setting = \"maxsessions-10\"",
+            "fix.setting",
+            "file_restrict takes no setting",
+        ),
+        (
+            passwd,
+            "step = \"file_restrict\", path = \"passwd\", allowed = \"10.0.0.0/8\"",
+            "fix.allowed",
+            "file_restrict takes no allowed addresses",
+        ),
+    ] {
+        let error = area_refused("files", &area(fact, fix), &["files", "c", key, text]);
+        assert!(matches!(error, FormatError::BadParameter(_)), "{fix}");
+    }
+    // A step whose fact the check does not read.
+    let text = area(bin_dirs, "step = \"file_restrict\", path = \"passwd\"");
+    let error = area_refused("files", &text, &["c", "fix.step", "file_meta"]);
+    assert!(matches!(error, FormatError::StepMismatch(_)));
+    // Another step type takes no path.
+    let text = with(
+        SSH_AREA,
+        "step = \"ssh_disable_password_login\"",
+        "step = \"ssh_disable_password_login\", path = \"passwd\"",
+    );
+    let error = area_refused("ssh", &text, &["ssh", "ssh-password-login", "fix.path"]);
+    assert!(matches!(error, FormatError::BadParameter(_)));
+}
+
 #[test]
 fn area_fix_arguments() {
     for account in ["root", "nobody"] {
