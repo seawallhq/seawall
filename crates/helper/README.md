@@ -146,6 +146,10 @@ The three modes keep the same saved state in `/var/lib/seawall-target/<plan id>/
 So the Rust helper can reverse or confirm a plan that the shell helper applied.
 They also keep the lock `/var/lib/seawall-target/.lock`, the reverse timer `seawall-reverse-<plan id>.timer` and the `reverse-failed` marker.
 
+*   `apply` writes the saved state to a temporary folder and syncs each file and the folder.
+    It renames the folder, then syncs the state folder and its parent.
+    Only then does it start the guard and the step, so a reverse finds the whole saved state after a power loss.
+    When a sync fails, `apply` removes the saved state and exits 1 with the target as before.
 *   The programs run as for `inspect`.
     Their standard output goes to `/dev/null`, except where the helper reads it.
 *   Every file change goes through `rustix`.
@@ -156,8 +160,15 @@ They also keep the lock `/var/lib/seawall-target/.lock`, the reverse timer `seaw
     The folder is synced after the rename.
     A table file is written the same way, to `.<name>.new` in its own folder, with mode 0644.
     A restore writes the saved copy to `.00-seawall.conf.new` too, with the owner, mode and times of the copy.
-    It compares the bytes before the rename.
-    It syncs neither the file nor the folder.
+    It compares the bytes and syncs the file before the rename, and syncs the folder after it.
+    When the plan had no earlier drop-in, a restore removes the file and syncs the folder.
+*   `usermod`, `chage` and `passwd` sync the new `/etc/shadow` before they rename it, but not the folder.
+    So the helper syncs `/etc` after an account step and after its restore.
+*   The saved state goes only when the restored state is on the disk.
+    The helper renames the folder to `.<plan id>.new`, syncs the state folder, then removes what the folder holds.
+    So a run that is cut off leaves the whole saved state or none.
+    With only a part of it, a later `reverse` removes an earlier drop-in and does not put it back.
+    When a sync fails, `reverse` exits 2 and the whole saved state stays.
 *   `load-tables` waits at most 5 minutes for the lock.
     The timer's own reverse waits with no limit, and every other run at most 60 seconds.
     After that wait, `apply` claims the nonce of its block without the lock and exits 1.

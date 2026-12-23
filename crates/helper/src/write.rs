@@ -38,6 +38,8 @@ use crate::{Refusal, check_step};
 
 /// The folder of the sshd drop-ins.
 pub const DROP_IN_DIR: &str = "/etc/ssh/sshd_config.d";
+/// The folder of `/etc/shadow`, which `usermod`, `chage` and `passwd` replace by a rename.
+const ACCOUNT_DIR: &str = "/etc";
 /// The name of the drop-in of `ssh_disable_password_login` in [`DROP_IN_DIR`].
 pub const DROP_IN_NAME: &str = "00-seawall.conf";
 /// The text of the drop-in. On OpenSSH 8.2 and 8.4, `ChallengeResponseAuthentication` is a keyword
@@ -121,6 +123,8 @@ pub trait Target: SigEnv {
     fn state_dir(&self) -> PathBuf;
     /// The folder of the sshd drop-ins, [`DROP_IN_DIR`].
     fn drop_in_dir(&self) -> PathBuf;
+    /// The folder of the account files that the shadow tools change, [`ACCOUNT_DIR`].
+    fn account_dir(&self) -> PathBuf;
     /// The folder of the table files, [`TABLES_DIR`].
     fn tables_dir(&self) -> PathBuf;
     /// The owner and group of the drop-in, of the table files and of their folder: root:root.
@@ -177,6 +181,10 @@ impl Target for RealTarget {
 
     fn drop_in_dir(&self) -> PathBuf {
         PathBuf::from(DROP_IN_DIR)
+    }
+
+    fn account_dir(&self) -> PathBuf {
+        PathBuf::from(ACCOUNT_DIR)
     }
 
     fn tables_dir(&self) -> PathBuf {
@@ -422,6 +430,14 @@ struct Plan<'a> {
 }
 
 impl Plan<'_> {
+    /// The saved state while it is written or removed. The name starts with ".", which
+    /// `valid_plan_id` refuses and `pending` does not count.
+    fn temporary(&self) -> PathBuf {
+        self.target
+            .state_dir()
+            .join(format!(".{}.new", self.plan_id))
+    }
+
     fn drop_in(&self) -> PathBuf {
         self.target.drop_in_dir().join(DROP_IN_NAME)
     }
@@ -519,7 +535,10 @@ fn restore_ssh(plan: &Plan<'_>) -> Option<String> {
         if fsops::restore_copy(&copy, &target.drop_in_dir(), DROP_IN_NAME).is_err() {
             return Some(format!("cannot put back {}", drop_in.display()));
         }
-    } else if fsops::remove_file(&drop_in).is_err() || fsops::exists(&drop_in) {
+    } else if fsops::remove_file(&drop_in).is_err()
+        || fsops::sync_dir(&target.drop_in_dir()).is_err()
+        || fsops::exists(&drop_in)
+    {
         return Some(format!("cannot remove {}", drop_in.display()));
     }
     if !ok(target.status(Program::Sshd, &["-t"])) {
@@ -887,11 +906,20 @@ fn restore_firewall(plan: &Plan<'_>) -> Option<String> {
 /// arms below that give it only keep a step type without its code from doing anything.
 const NOT_PERFORMED: &str = "the helper does not perform this step type";
 
+/// Writes the renames of the shadow tools to the disk. They sync the new `/etc/shadow`, but not
+/// its folder, so without this a power loss can bring the old file back.
+fn sync_accounts(target: &dyn Target) -> Option<String> {
+    let dir = target.account_dir();
+    fsops::sync_dir(&dir)
+        .is_err()
+        .then(|| format!("cannot sync {}", dir.display()))
+}
+
 /// Restores the prior state of the step type.
 fn restore(plan: &Plan<'_>, step: &Step) -> Option<String> {
     match step.step {
         StepType::SshDisablePasswordLogin => restore_ssh(plan),
-        StepType::AccountLock => restore_account(plan, step),
+        StepType::AccountLock => restore_account(plan, step).or_else(|| sync_accounts(plan.target)),
         StepType::FirewallRestrictPort => restore_firewall(plan),
         _ => Some(NOT_PERFORMED.to_string()),
     }
@@ -1034,9 +1062,8 @@ pub fn apply(
         signature::purge(&state_dir, now);
     }
 
-    // The prior state goes into a temporary folder, renamed when complete. Its name starts with
-    // ".", which valid_plan_id refuses and pending does not count.
-    let tmp = state_dir.join(format!(".{plan_id}.new"));
+    // The prior state goes into a temporary folder, renamed when complete.
+    let tmp = plan.temporary();
     if fsops::remove_tree(&tmp).is_err() {
         return quit(EXIT_CANNOT, format!("cannot remove {}", tmp.display()));
     }
@@ -1057,10 +1084,20 @@ pub fn apply(
             StepType::FirewallRestrictPort => save_firewall(&plan, &tmp)?,
             _ => return Err(NOT_PERFORMED.to_string()),
         }
-        fsops::rename(&tmp, &plan.saved).map_err(|_| CANNOT.to_string())
+        // The whole saved state is on the disk before the change starts, so that a reverse finds it
+        // after a power loss. The name of the state folder too, which this run can have created.
+        (|| {
+            fsops::sync_files(&tmp)?;
+            fsops::rename(&tmp, &plan.saved)?;
+            fsops::sync_dir(&state_dir)?;
+            state_dir.parent().map_or(Ok(()), fsops::sync_dir)
+        })()
+        .map_err(|_| CANNOT.to_string())
     })();
     if let Err(why) = saved_ok {
+        // Nothing is changed yet. The plan had no saved state before this run.
         let _ = fsops::remove_tree(&tmp);
+        let _ = remove_saved(&plan);
         return quit(EXIT_CANNOT, why);
     }
 
@@ -1085,14 +1122,16 @@ pub fn apply(
             // systemd-run can fail after it created the units, which would block a retry.
             stop_unit(target, &plan.timer());
             stop_unit(target, &plan.service());
-            let _ = fsops::remove_tree(&plan.saved);
+            let _ = remove_saved(&plan);
             return quit(EXIT_CANNOT, "systemd-run failed, so the step did not run");
         }
     }
 
     let step_why = match step.step {
         StepType::SshDisablePasswordLogin => perform_ssh(&plan),
-        StepType::AccountLock => perform_account(&plan, &step),
+        StepType::AccountLock => {
+            perform_account(&plan, &step).or_else(|| sync_accounts(plan.target))
+        }
         // With a guard delay, confirm writes the table file.
         StepType::FirewallRestrictPort => perform_firewall(&plan, &step).or_else(|| {
             if delay.is_none() {
@@ -1120,7 +1159,7 @@ pub fn apply(
             ),
         );
     }
-    let _ = fsops::remove_tree(&plan.saved);
+    let _ = remove_saved(&plan);
     quit(EXIT_CANNOT, format!("{step_why}. The state is restored"))
 }
 
@@ -1181,6 +1220,26 @@ fn write_mode_plan<'a>(
         return quit(EXIT_CANNOT, format!("no applied step for {plan_id}"));
     }
     Ok((plan, timer_run, lock))
+}
+
+/// Removes the saved state of a plan whose prior state is back and on the disk. The folder first
+/// gets its temporary name, so a run that is cut off leaves the whole saved state or none: with
+/// only a part of it, a later `reverse` would remove a prior drop-in that it no longer finds a
+/// copy of. On a failure, the whole saved state stays. The next `apply` of the plan id removes a
+/// temporary folder that is left.
+fn remove_saved(plan: &Plan<'_>) -> Result<(), fsops::FsError> {
+    let tmp = plan.temporary();
+    fsops::remove_tree(&tmp)?;
+    if !fsops::exists_or_link(&plan.saved) {
+        return Ok(());
+    }
+    fsops::rename(&plan.saved, &tmp)?;
+    if let Err(e) = fsops::sync_dir(&plan.target.state_dir()) {
+        let _ = fsops::rename(&tmp, &plan.saved);
+        return Err(e);
+    }
+    let _ = fsops::remove_tree(&tmp);
+    Ok(())
 }
 
 /// The step of a saved state, read and checked again. The words are checked one by one, and the
@@ -1383,7 +1442,7 @@ pub fn reverse(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
     if let Some(why) = restore(&plan, &step) {
         return fail_reverse(saved, format!("{why}. The saved state stays"));
     }
-    if fsops::remove_tree(saved).is_err() {
+    if remove_saved(&plan).is_err() {
         return fail_reverse(
             saved,
             "the state is restored, but its saved state cannot be removed",
@@ -1519,6 +1578,7 @@ mod tests {
             ));
             let _ = std::fs::remove_dir_all(&root);
             std::fs::create_dir_all(root.join("sshd_config.d")).unwrap();
+            std::fs::create_dir_all(root.join("accounts")).unwrap();
             Self {
                 root,
                 replies: RefCell::new(HashMap::from([
@@ -1730,6 +1790,10 @@ mod tests {
 
         fn drop_in_dir(&self) -> PathBuf {
             self.root.join("sshd_config.d")
+        }
+
+        fn account_dir(&self) -> PathBuf {
+            self.root.join("accounts")
         }
 
         fn tables_dir(&self) -> PathBuf {
@@ -2278,6 +2342,200 @@ mod tests {
         std::fs::remove_dir_all(&fake.root).unwrap();
         let reason = format!("cannot create {}", fake.state().display());
         assert_eq!(apply_ssh(&fake, None), fail(1, &reason));
+    }
+
+    type Apply = fn(&Fake, Option<u32>) -> Result<(), Failure>;
+
+    /// One apply of each step type that works, with a prior state to save, and the number of files
+    /// in its saved state.
+    fn each_step(name: &str) -> [(Fake, Apply, usize); 3] {
+        let ssh = Fake::new(&format!("{name}-ssh")).fact("ssh_password_login", &["disabled"]);
+        std::fs::write(ssh.drop_in(), "PasswordAuthentication yes\n").unwrap();
+        let account = Fake::new(&format!("{name}-account"))
+            .reply("passwd -S admin", &[(0, PASSWD_P), (0, PASSWD_L)])
+            .reply("getent shadow admin", &[(0, SHADOW_NEVER), (0, SHADOW_1)]);
+        let firewall = Fake::new(&format!("{name}-fw"))
+            .fact("listening 22", &["non-local firewall=restricted"]);
+        [
+            (ssh, apply_ssh, 3),
+            (account, apply_account, 4),
+            (firewall, apply_fw, 3),
+        ]
+    }
+
+    /// Each file of the saved state is on the disk with its whole text, then its folder, the state
+    /// folder and the parent of that, and no sync of anything else came before.
+    fn assert_saved_on_the_disk(fake: &Fake) {
+        let id = |path: &Path| {
+            let meta = std::fs::metadata(path).unwrap();
+            (meta.ino(), meta.len())
+        };
+        let mut files: Vec<_> = std::fs::read_dir(fake.saved())
+            .unwrap()
+            .map(|entry| id(&entry.unwrap().path()))
+            .collect();
+        files.sort_unstable();
+        assert!(files.len() >= 3, "{files:?}");
+        assert!(files.iter().all(|&(_, size)| size > 0), "{files:?}");
+        let synced = fsops::sync_log::synced();
+        let mut first = synced[..files.len()].to_vec();
+        first.sort_unstable();
+        assert_eq!(first, files);
+        let folders: Vec<u64> = synced[files.len()..].iter().map(|s| s.0).take(3).collect();
+        let expected = [&fake.saved(), &fake.state(), &fake.root].map(|p| id(p).0);
+        assert_eq!(folders, expected);
+    }
+
+    #[test]
+    fn the_saved_state_is_on_the_disk_before_the_change() {
+        // The first program after the save: the guard, or without one the first call of the step.
+        // The step of SSH writes its file before that call.
+        let first = ["sshd -t", "usermod -L -e 1 admin", "nft -f -"];
+        for guard in [Some(300), None] {
+            for ((fake, apply, _), command) in each_step("disk").into_iter().zip(first) {
+                let command = if guard.is_some() {
+                    SYSTEMD_RUN
+                } else {
+                    command
+                };
+                let fake = fake.on(command, |f| {
+                    assert_saved_on_the_disk(f);
+                    std::fs::write(f.root.join("seen"), "").unwrap();
+                });
+                fsops::sync_log::start(None);
+                assert_eq!(apply(&fake, guard), Ok(()), "{command}");
+                assert!(fake.root.join("seen").exists(), "{command}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_saved_state_that_cannot_reach_the_disk_stops_the_apply() {
+        for fail_at in 0..7 {
+            for (fake, apply, files) in each_step("no-disk") {
+                // The files, and the three folders.
+                if fail_at >= files + 3 {
+                    continue;
+                }
+                fsops::sync_log::start(Some(fail_at));
+                let result = apply(&fake, Some(300));
+                fsops::sync_log::start(None);
+                assert_eq!(result, fail(1, "cannot write the saved state"), "{fail_at}");
+                assert!(!fake.saved().exists(), "{fail_at}");
+                assert!(!fake.state().join(".p1.new").exists(), "{fail_at}");
+                assert!(!fake.calls().iter().any(|call| {
+                    ["systemd-run", "usermod", "nft -f", "sshd"]
+                        .iter()
+                        .any(|change| call.starts_with(change))
+                }));
+            }
+        }
+    }
+
+    /// A plan of each step type that a reverse can restore, the names of its saved files, and the
+    /// folder that its restore changes.
+    fn each_saved(name: &str) -> [(Fake, Vec<&'static str>, &'static str); 4] {
+        let step = format!("{SSH}\n");
+        let copy = Fake::new(&format!("{name}-copy")).with_saved(&[
+            ("step", &step),
+            ("sshd_conf", "PasswordAuthentication yes\n"),
+        ]);
+        let none = Fake::new(&format!("{name}-none")).with_saved(&[("step", &step)]);
+        for fake in [&copy, &none] {
+            std::fs::write(fake.drop_in(), DROP_IN_TEXT).unwrap();
+        }
+        let account = Fake::new(&format!("{name}-account"))
+            .with_saved(&[
+                ("step", "account_lock admin\n"),
+                ("status", "P\n"),
+                ("expire", "\n"),
+            ])
+            .reply("passwd -S admin", &[(0, PASSWD_P)])
+            .reply("getent shadow admin", &[(0, SHADOW_NEVER)]);
+        let firewall = Fake::new(&format!("{name}-fw"))
+            .with_saved(&FW_SAVED)
+            .with_tables(&[("seawall-p1.nft", "x")]);
+        [
+            (copy, vec!["sshd_conf", "step"], "sshd_config.d"),
+            (none, vec!["step"], "sshd_config.d"),
+            (account, vec!["expire", "status", "step"], "accounts"),
+            (firewall, vec!["step", "table"], "nftables"),
+        ]
+    }
+
+    fn inode(path: &Path) -> u64 {
+        std::fs::metadata(path).unwrap().ino()
+    }
+
+    #[test]
+    fn a_reverse_reaches_the_disk_before_the_saved_state_goes() {
+        for (fake, _, changed) in each_saved("rev-disk") {
+            // A temporary folder that an earlier run left does not block the removal.
+            std::fs::create_dir_all(fake.state().join(".p1.new/inner")).unwrap();
+            fsops::sync_log::start(None);
+            assert_eq!(reverse(&fake, P), Ok(()), "{changed}");
+            let folders: Vec<u64> = fsops::sync_log::synced().iter().map(|s| s.0).collect();
+            let expected = [fake.root.join(changed), fake.state()].map(|p| inode(&p));
+            assert!(folders.ends_with(&expected), "{changed}");
+            assert!(!fake.saved().exists());
+            assert!(!fake.state().join(".p1.new").exists());
+        }
+        // The file that is put back is synced too, with its whole text.
+        let [(fake, ..), ..] = each_saved("rev-disk-copy");
+        fsops::sync_log::start(None);
+        assert_eq!(reverse(&fake, P), Ok(()));
+        let meta = std::fs::metadata(fake.drop_in()).unwrap();
+        assert_eq!(fsops::sync_log::synced()[0], (meta.ino(), meta.len()));
+        assert_eq!(text(&fake.drop_in()), "PasswordAuthentication yes\n");
+    }
+
+    #[test]
+    fn a_reverse_that_cannot_reach_the_disk_keeps_the_whole_saved_state() {
+        // The file that is put back, the folder of the change, and the state folder.
+        for (at, syncs) in [3, 2, 2, 2].into_iter().enumerate() {
+            for fail_at in 0..syncs {
+                let (fake, mut names, _) = each_saved("rev-no-disk").into_iter().nth(at).unwrap();
+                fsops::sync_log::start(Some(fail_at));
+                let result = reverse(&fake, P);
+                fsops::sync_log::start(None);
+                assert_eq!(result.unwrap_err().code, 2, "{at} {fail_at}");
+                let mut left = fsops::list_names(&fake.saved()).unwrap();
+                left.sort_unstable();
+                names.push("reverse-failed");
+                names.sort_unstable();
+                assert_eq!(left, names, "{at} {fail_at}");
+                assert_eq!(reverse(&fake, P), Ok(()), "{at} {fail_at}");
+                assert!(!fake.saved().exists());
+            }
+        }
+    }
+
+    #[test]
+    fn an_account_lock_reaches_the_disk() {
+        let [_, (fake, apply, _), _] = each_step("lock-disk");
+        fsops::sync_log::start(None);
+        assert_eq!(apply(&fake, Some(300)), Ok(()));
+        let last = fsops::sync_log::synced().last().unwrap().0;
+        assert_eq!(last, inode(&fake.root.join("accounts")));
+        // The four files and the three folders of the saved state come first.
+        let [_, (fake, apply, _), _] = each_step("lock-no-disk");
+        let fake = fake
+            .reply(
+                "passwd -S admin",
+                &[(0, PASSWD_P), (0, PASSWD_L), (0, PASSWD_P)],
+            )
+            .reply(
+                "getent shadow admin",
+                &[(0, SHADOW_NEVER), (0, SHADOW_1), (0, SHADOW_NEVER)],
+            );
+        fsops::sync_log::start(Some(7));
+        let result = apply(&fake, Some(300));
+        fsops::sync_log::start(None);
+        let dir = fake.root.join("accounts");
+        let reason = format!("cannot sync {}. The state is restored", dir.display());
+        assert_eq!(result, fail(1, &reason));
+        assert!(fake.called("usermod -U admin"));
+        assert!(!fake.saved().exists());
     }
 
     #[test]

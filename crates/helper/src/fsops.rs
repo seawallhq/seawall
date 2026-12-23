@@ -622,8 +622,8 @@ pub fn ensure_owned_dir(path: &Path, owner: (u32, u32), mode: u32) -> Result<(),
                 Some(Gid::from_raw(owner.1)),
             )?;
             rustix::fs::fchmod(&dir, Mode::from_raw_mode(mode))?;
-            rustix::fs::fsync(&dir)?;
-            rustix::fs::fsync(&parent)?;
+            sync(&dir)?;
+            sync(&parent)?;
         }
         Err(rustix::io::Errno::EXIST) => {}
         Err(e) => return Err(e.into()),
@@ -639,10 +639,63 @@ pub fn list_owned_dir(path: &Path, owner: u32) -> Result<Vec<String>, OwnedDirEr
     })
 }
 
+/// Writes an open file or folder to the disk. Every sync of the helper goes through here, so that a
+/// test can see their order and make one fail.
+fn sync(fd: impl AsFd) -> rustix::io::Result<()> {
+    #[cfg(test)]
+    sync_log::record(&fd)?;
+    rustix::fs::fsync(fd)
+}
+
+/// What a test sees of the syncs of its thread.
+#[cfg(test)]
+pub mod sync_log {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+
+    thread_local! {
+        static SYNCED: RefCell<Vec<(u64, u64)>> = const { RefCell::new(Vec::new()) };
+        static FAIL_AT: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    /// Forgets the earlier syncs, and makes the sync number `fail_at` from now on fail, from 0.
+    pub fn start(fail_at: Option<usize>) {
+        SYNCED.with(|s| s.borrow_mut().clear());
+        FAIL_AT.with(|f| f.set(fail_at));
+    }
+
+    /// The inode and the size of each file and folder at its sync, in order.
+    pub fn synced() -> Vec<(u64, u64)> {
+        SYNCED.with(|s| s.borrow().clone())
+    }
+
+    pub(super) fn record(fd: &impl AsFd) -> rustix::io::Result<()> {
+        let stat = rustix::fs::fstat(fd)?;
+        let number = SYNCED.with(|s| {
+            s.borrow_mut().push((stat.st_ino, stat.st_size as u64));
+            s.borrow().len() - 1
+        });
+        if FAIL_AT.with(Cell::get) == Some(number) {
+            return Err(rustix::io::Errno::IO);
+        }
+        Ok(())
+    }
+}
+
+/// Writes each file of the folder `path` to the disk, then the names of the folder. The folder
+/// holds files only.
+pub fn sync_files(path: &Path) -> Result<(), FsError> {
+    let folder = open_dir(path)?;
+    for name in names_in(&folder)? {
+        sync(open_in(&folder, OsStr::new(&name), OFlags::RDONLY, 0)?)?;
+    }
+    Ok(sync(&folder)?)
+}
+
 /// Writes the names of a folder to the disk, so that a rename or a removal in it outlasts a
 /// power loss.
 pub fn sync_dir(path: &Path) -> Result<(), FsError> {
-    Ok(rustix::fs::fsync(open_dir(path)?)?)
+    Ok(sync(open_dir(path)?)?)
 }
 
 /// Opens `name` in the open folder `dir` with `flags`, refusing a link.
@@ -732,11 +785,11 @@ pub fn remove_synced(path: &Path) -> Result<(), FsError> {
         Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::Directory => Ok(()),
         Ok(_) => {
             unlink_in(&dir, name)?;
-            Ok(rustix::fs::fsync(&dir)?)
+            Ok(sync(&dir)?)
         }
         // An earlier removal can have ended before its sync.
         Err(rustix::io::Errno::NOENT) => {
-            let _ = rustix::fs::fsync(&dir);
+            let _ = sync(&dir);
             Ok(())
         }
         Err(e) => Err(e.into()),
@@ -887,9 +940,9 @@ fn replace(
             Some(Gid::from_raw(owner.1)),
         )?;
         rustix::fs::fchmod(&file, Mode::from_raw_mode(mode))?;
-        rustix::fs::fsync(&file)?;
+        sync(&file)?;
         rustix::fs::renameat(&folder, new, &folder, name)?;
-        if let Err(e) = rustix::fs::fsync(&folder) {
+        if let Err(e) = sync(&folder) {
             if !keep {
                 let _ = unlink_in(&folder, OsStr::new(name));
             }
@@ -950,9 +1003,10 @@ pub fn copy_new(from: &Path, to: &Path) -> Result<(), FsError> {
 
 /// Puts the saved copy `from` back as the file `name` of the folder `dir`: the shell's `cp -p`
 /// and `cmp -s` of `restore_ssh`. The bytes go to the file of [`temporary_name`],
-/// created as in [`write_replace`], which gets the owner, mode and times of the copy. The bytes of that file are
-/// read back and compared with the copy before the rename to `name`. On a failure, the temporary
-/// file is removed.
+/// created as in [`write_replace`], which gets the owner, mode and times of the copy. The bytes of
+/// that file are read back and compared with the copy, and the file is synced, before the rename
+/// to `name`. Then the folder is synced. On a failure, the temporary file is removed. After a
+/// failed sync of the folder, the file `name` is the copy.
 pub fn restore_copy(from: &Path, dir: &Path, name: &str) -> Result<(), FsError> {
     let source = open_no_follow(from)?;
     let mut bytes = Vec::new();
@@ -977,8 +1031,9 @@ pub fn restore_copy(from: &Path, dir: &Path, name: &str) -> Result<(), FsError> 
         if back != bytes {
             return Err(FsError::Io(io::Error::other("the copy differs")));
         }
+        sync(&file)?;
         rustix::fs::renameat(&folder, new, &folder, name)?;
-        Ok(())
+        Ok(sync(&folder)?)
     })();
     if result.is_err() {
         let _ = unlink_in(&folder, new);

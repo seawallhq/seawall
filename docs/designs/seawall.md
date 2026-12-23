@@ -299,6 +299,8 @@ It exits 3 when another run claimed the nonce first.
 `confirm` and `reverse` exit 1.
 `confirm` takes the lock first, so a `confirm` that gets the lock after a waiting reverse of the timer exits 1, because the reverse ran.
 `apply` works in this order: it checks the input, refuses a plan id that has a saved state or a loaded timer with exit 3, checks the precondition of the step type, and writes the prior state into a temporary directory that it then renames to the plan id.
+It syncs each file and the directory before the rename, and the state folder after it, so a power loss after the first change leaves a whole saved state.
+When a sync fails, `apply` exits 1 and nothing is changed.
 With a guard delay, it then schedules the reverse with `systemd-run --unit=seawall-reverse-<plan id> --on-active=<delay>s --timer-property=AccuracySec=1s --timer-property=RemainAfterElapse=no --collect`, which runs `seawall-helper reverse <plan id>`.
 When `systemd-run` fails, the step does not run, and `apply` stops the timer and the service of the plan id, which `systemd-run` can have created before it failed, so that they do not block a retry.
 Last, `apply` performs the step and checks that it took effect.
@@ -307,6 +309,9 @@ A step that did not take effect is restored.
 `confirm` stops the timer and its service, which also ends a reverse that the timer started and that still waits for the lock.
 A manual `reverse` stops them too, after it took the lock and before it restores, so that a waiting reverse of the timer never acts on a later `apply` of the same plan id.
 The timer's own run stops only the timer, because a stop of its service ends the run before it restores.
+
+`reverse` syncs what it restored before it removes the saved state, and it removes the whole saved state with one rename.
+So a power loss during a `reverse` leaves either the restored state on the disk or a saved state for a second `reverse`.
 
 A reverse that exits 2, and an `apply` that exits 2 because the restore of a failed step failed, leave the marker file `reverse-failed` in the saved state.
 The write of the marker is best-effort, so its absence does not prove that no reverse failed.
