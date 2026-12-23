@@ -4842,9 +4842,9 @@ fn field_comparisons_read_the_sudo_facts() {
 }
 
 /// Two package sources of one type are two items with their own keys, so an exception for one does
-/// not cover the other. An item of `package_versions` has the name of the package as its key.
+/// not cover the other. So are two architectures of one package.
 #[test]
-fn an_item_of_apt_sources_has_the_whole_line_as_its_key() {
+fn an_item_of_apt_sources_and_package_versions_has_its_own_key() {
     let read = |fact: &str, table: &str, unset: &str| {
         let any_line = format!("finding_when = {{ any_line = {table} }}");
         format!("{{ fact = \"{fact}\", {any_line}{unset} }}")
@@ -4874,9 +4874,18 @@ fn an_item_of_apt_sources_has_the_whole_line_as_its_key() {
         for key in &keys {
             assert!(check.can_have_item(Some(key)), "{key}");
         }
-        for other in ["deb", "none", "", &format!("{first}\n{second}")] {
-            let name = fact == Fact::PackageVersions && matches!(other, "deb" | "none");
-            assert_eq!(check.can_have_item(Some(other)), name, "{other:?}");
+        for other in [
+            "deb",
+            "none",
+            "",
+            ":amd64",
+            "libc6:",
+            "libc6",
+            "libc6:a b",
+            "Libc6:amd64",
+            &format!("{first}\n{second}"),
+        ] {
+            assert!(!check.can_have_item(Some(other)), "{other:?}");
         }
         keys
     };
@@ -4886,8 +4895,13 @@ fn an_item_of_apt_sources_has_the_whole_line_as_its_key() {
     // Two sources that print the same line are one item.
     let value = format!("{first}\n{second}\n{first}");
     assert_eq!(keys(&sources, Fact::AptSources, &value), [first, second]);
-    let value = "aa amd64 1 aa 1 installed\nbb amd64 - bb - half-installed";
-    assert_eq!(keys(&packages, Fact::PackageVersions, value), ["bb"]);
+    let value = "aa amd64 1 aa 1 installed\nbb - - bb - half-installed\n\
+                 libc6 amd64 2.41-12 glibc 2.41-12 unpacked\n\
+                 libc6 arm64 2.41-12 glibc 2.41-12 half-configured";
+    assert_eq!(
+        keys(&packages, Fact::PackageVersions, value),
+        ["bb:-", "libc6:amd64", "libc6:arm64"]
+    );
 }
 
 /// Two rules of one file are two items with their own keys, so an exception for one does not cover

@@ -497,9 +497,10 @@ impl Check {
     /// Whether a finding of the check can have the item that `key` names, on any distribution.
     /// `Some` is the key of the item: the line of `has_line`, a name that field 1 of the fact's
     /// lines can print for `any_line`, the shared value of `duplicate_field`, the
-    /// `<protocol>/<port>` of a line of `listening_ports`, a whole line of `sudo_rules` or
-    /// `apt_sources`, or the argument words of the read. `None` is the item of a read that takes no argument, whose
-    /// key is the fact's name.
+    /// `<protocol>/<port>` of a line of `listening_ports`, the
+    /// `<name>:<architecture>` of a line of `package_versions`, a whole line of `sudo_rules` or
+    /// `apt_sources`, or the argument words of the read. `None` is the item of a read that takes no
+    /// argument, whose key is the fact's name.
     pub fn can_have_item(&self, key: Option<&str>) -> bool {
         self.reads.iter().any(|read| {
             let of_the_read = match key {
@@ -514,6 +515,9 @@ impl Check {
                     Comparison::HasLine(line) => key == Some(line.as_str()),
                     Comparison::AnyLine(_) if form == ValueForm::ListeningPorts => {
                         key.is_some_and(is_socket_key)
+                    }
+                    Comparison::AnyLine(_) if form == ValueForm::PackageVersions => {
+                        key.is_some_and(is_package_key)
                     }
                     Comparison::AnyLine(_) if line_is_the_key(form) => {
                         key.is_some_and(|k| is_line_key(form, k))
@@ -684,8 +688,9 @@ impl Check {
 /// `any_line` item. In a line of [`ValueForm::UnitState`], field 1 is the unit file state, in a
 /// line of [`ValueForm::FileMeta`] the type of the file, in a line of
 /// [`ValueForm::ListeningPorts`] it is only the protocol, in a line of
-/// [`ValueForm::PamStack`] only the type of the rule, and the whole line is the key of a form of
-/// [`line_is_the_key`].
+/// [`ValueForm::PamStack`] only the type of the rule, and in a line of
+/// [`ValueForm::PackageVersions`] a name that the package of another architecture can share. The
+/// whole line is the key of a form of [`line_is_the_key`].
 fn lines_have_names(form: ValueForm) -> bool {
     !line_is_the_key(form)
         && !matches!(
@@ -694,6 +699,7 @@ fn lines_have_names(form: ValueForm) -> bool {
                 | ValueForm::FileMeta
                 | ValueForm::ListeningPorts
                 | ValueForm::PamStack
+                | ValueForm::PackageVersions
         )
 }
 
@@ -712,13 +718,21 @@ fn is_socket_key(key: &str) -> bool {
         .is_some_and(|(protocol, port)| form.check_field(1, protocol) && form.check_field(2, port))
 }
 
+/// Whether `key` is `<name>:<architecture>`, the key of an `any_line` item of
+/// [`ValueForm::PackageVersions`]. A name has no colon.
+fn is_package_key(key: &str) -> bool {
+    let form = ValueForm::PackageVersions;
+    key.split_once(':')
+        .is_some_and(|(name, arch)| form.check_field(1, name) && form.check_field(2, arch))
+}
+
 /// Whether `key` is one line of this form of [`line_is_the_key`], the key of its `any_line` item.
 fn is_line_key(form: ValueForm, key: &str) -> bool {
     key != "none" && !key.contains('\n') && form.check(key)
 }
 
 /// The items of a finding on this value of the read, empty for a clean value. An `any_line` item
-/// has the key of its line's field 1, except for six forms:
+/// has the key of its line's field 1, except for seven forms:
 ///
 /// *   In a line of [`ValueForm::UnitState`] that field is the unit file state, so the item gets
 ///     the key of the read, the unit: two units with the same value stay two items, and an
@@ -728,6 +742,9 @@ fn is_line_key(form: ValueForm, key: &str) -> bool {
 /// *   In a line of [`ValueForm::ListeningPorts`] that field is only the protocol, so the item
 ///     gets the key `<protocol>/<port>`: with the protocol as the key, one accepted port would
 ///     accept every port of the protocol.
+/// *   In a line of [`ValueForm::PackageVersions`] that field is the name of a package, which can be
+///     installed for more than one architecture. The item gets the key `<name>:<architecture>`, so
+///     an exception for one architecture never covers another.
 /// *   In a line of [`ValueForm::PamStack`] that field is only the type of the rule. The whole stack
 ///     is one item with the key of the read, the service, and each matching rule is one field.
 /// *   In a line of [`ValueForm::SudoRules`] that field is only the file of the rule, so the item
@@ -761,6 +778,12 @@ fn finding_items(
                     return Err(Unexpected::Value);
                 };
                 item.key = format!("{protocol}/{port}");
+            }
+            ValueForm::PackageVersions => {
+                let [name, architecture, ..] = item.fields.as_slice() else {
+                    return Err(Unexpected::Value);
+                };
+                item.key = format!("{name}:{architecture}");
             }
             _ if line_is_the_key(form) => item.key = item.fields.join(" "),
             _ => {}
