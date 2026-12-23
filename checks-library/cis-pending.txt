@@ -71,6 +71,7 @@ boot-banner-issue
 boot-banner-issue-net
 boot-banner-motd
 boot-core-dumps-limited
+boot-coredump-storage-off
 boot-grub-cfg-perms
 boot-grub-password
 cron-active
@@ -191,6 +192,7 @@ pam-unix-present
 pam-unix-strong-hash
 scans-setuid-modified
 scans-setuid-unowned
+scans-sticky-missing
 scans-unowned
 scans-world-writable
 security-source-missing
@@ -241,6 +243,7 @@ ssh-root-login-off
 ssh-tcp-forwarding-off
 ssh-use-pam
 ssh-user-environment-off
+ssh-x11-forwarding-off
 su-restricted
 sudo-installed
 sudo-logfile

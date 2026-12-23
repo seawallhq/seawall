@@ -218,6 +218,7 @@ title = "SSH does not forward X11"
 read = [{ fact = "sshd_option", argument = "x11forwarding", finding_when = { not_equals = "no" }, unset_is = "finding" }]
 fix = { step = "sshd_set", setting = "x11forwarding-no" }
 advice = "SSH forwards X11, so a program on this server can read the keyboard and the screen of a person who signs in with X11 forwarding. To fix it, write X11Forwarding no in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. Graphical programs of this server no longer show on the client's screen."
+refs = "cis-pending"
 
 # Each comparison of the file checks is a read of its own, so a wrong mode or a wrong owner alone
 # is a finding. The gateway sends a read that a check repeats only once.
