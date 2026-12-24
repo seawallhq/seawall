@@ -89,6 +89,14 @@ fn the_first_registrant_with_a_name_is_the_owner() {
             Some("A[1mB"),
         ),
         (
+            json!([entity(&["registrant"], &full_name("A\u{202e}B\u{2066}"))]),
+            Some("AB"),
+        ),
+        (
+            json!([entity(&["registrant"], &full_name("\u{200b}")), two]),
+            Some("Two"),
+        ),
+        (
             json!([entity(&["registrant"], &full_name(&long))]),
             Some(&long[2..]),
         ),

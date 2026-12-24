@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde::de::{Deserializer, IgnoredAny, SeqAccess, Visitor};
 
 use crate::data::{DataError, Family, RDAP_IPV4, RDAP_IPV6, RegistryRange, parse_rdap};
+use crate::decision::hides_or_moves_text;
 use crate::lookup::{MAX_OWNER_TEXT, Malformed, Network};
 use crate::net::Policy;
 
@@ -123,9 +124,12 @@ impl<'de> Deserialize<'de> for Property {
     }
 }
 
-/// The text without control characters, cut to the limit. `None` when nothing is left.
+/// The text without control characters and without those that [`hides_or_moves_text`], cut to the
+/// limit. `None` when nothing is left.
 fn clean(text: &str) -> Option<String> {
-    let kept = text.chars().filter(|c| !c.is_control());
+    let kept = text
+        .chars()
+        .filter(|&c| !c.is_control() && !hides_or_moves_text(c));
     let kept: String = kept.take(MAX_OWNER_TEXT).collect();
     (!kept.is_empty()).then_some(kept)
 }

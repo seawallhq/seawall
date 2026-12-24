@@ -16,6 +16,7 @@ use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
 
 use crate::ct::{LoggedName, MAX_NAMES, Source, is_under};
+use crate::decision::hides_or_moves_text;
 use crate::proof::{record_name, valid_token};
 use crate::runs::valid_run_id;
 
@@ -389,7 +390,7 @@ impl From<Malformed> for SourceError {
 }
 
 /// The network of an address, as its registry names it. Each text has 1 to [`MAX_OWNER_TEXT`]
-/// characters and no control character.
+/// characters, no control character and none that hides or moves text, such as U+200B and U+202E.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Network {
     pub network: Option<String>,
@@ -843,10 +844,14 @@ impl Network {
         let good = |text: &String| {
             !text.is_empty()
                 && text.chars().count() <= MAX_OWNER_TEXT
-                && !text.chars().any(char::is_control)
+                && !text
+                    .chars()
+                    .any(|c| c.is_control() || hides_or_moves_text(c))
         };
         if ![&self.network, &self.owner].into_iter().flatten().all(good) {
-            return bad("`network` or `owner` is empty, too long or has a control character");
+            return bad(
+                "`network` or `owner` is empty, too long or has a control or invisible character",
+            );
         }
         Ok(())
     }
@@ -1551,6 +1556,7 @@ mod tests {
             line(null(), null(), json!("other")),
             line(json!(""), null(), null()),
             line(json!("a\nb"), null(), null()),
+            line(null(), json!("a\u{202e}b"), null()),
             line(null(), json!(format!("{longest}a")), null()),
             json!({"ok": true, "network": null, "owner": null}),
             json!({"ok": true, "network": null, "owner": null, "reason": null, "x": 1}),
