@@ -423,7 +423,7 @@ After the install, step 7 prints the installed checksum, and `seawall scope chec
 | `groups` | None | `<name> <GID> <members>` for each group of `/etc/group`. The members are separated by commas, and `-` stands for none. A file with no group exits 1 |
 | `shells` | None | The path of each line of `/etc/shells`, or `none` |
 | `root_path` | None | `<folder> <type> <mode> <owner> <group>` for each folder of root's `PATH`. The type is `directory`, or another file type such as `file`. It is `relative` for a folder that does not start with `/`, and the last three fields are then `-`. It is `absent` for a folder that does not exist. The last three fields are those of the first folder on the way that another user can change, or else of the entry or the nearest folder above it |
-| `shell_settings` | None | Three lines: `umask_system <value> -`, `umask_root <value> -` and `tmout <value> <readonly or not-readonly>`. The value is a number, `unset` when no file sets it, or `other` when the helper cannot tell it |
+| `shell_settings` | None | Three lines: `umask_system <value> -`, `umask_root <value> -` and `tmout <value> <readonly or not-readonly>`. The value is a number, or `unset` when no file sets it. When the helper cannot tell a value, the fact exits 1 and names the file and the line. A helper of the previous release prints `other` for such a value |
 | `sudo_defaults` | None | `<name> <value> <scope>` for each `Defaults` setting of sudo, one per line and sorted, or `none` |
 | `sudo_rules` | None | `<file> <users> <run-as> <tags> <command>` for each command of each sudo rule, one per line in the order that sudo reads them, or `none`. The rules that step 4 installs are left out |
 | `package_versions` | None | `<name> <architecture> <version> <source> <source version> <state>` for each installed or partly installed package, one per line, sorted by name and then architecture. "The package facts" gives the fields |
@@ -529,7 +529,7 @@ The helper reads each fact with these commands, the same on each release:
 | `groups` | `/etc/group` |
 | `shells` | `/etc/shells` |
 | `root_path` | `ENV_SUPATH` in `/etc/login.defs`, `PATH` in `/etc/environment`, the names in `/etc/passwd` and `/etc/group`, and the owner and mode of each folder from `/` to each entry. Also the links on the way |
-| `shell_settings` | `/etc/profile`, `/etc/bash.bashrc`, `/etc/profile.d/*.sh`, the first of `.bash_profile`, `.bash_login` and `.profile` in `/root`, and `.bashrc` there |
+| `shell_settings` | `/etc/profile` and the first of `.bash_profile`, `.bash_login` and `.profile` in `/root`. Also `/etc/bash.bashrc`, `/etc/profile.d/*.sh`, and `.bash_profile`, `.bash_login`, `.profile`, `.bashrc` and `.bash_aliases` in `/root`, each only when a command of the login sources it. For `/etc/byobu/autolaunch` and root's own `.bash_completion` and `.config/bash_completion`, only whether they exist |
 | `sudo_defaults` | `cvtsudoers -c '' -f sudoers /etc/sudoers` |
 | `sudo_rules` | The same command, the same with `-e`, which expands the aliases, and the first one again for each file of `/etc/sudoers.d/` that sudo reads |
 | `package_versions` | The numbered files of `/var/lib/dpkg/updates/`, then `/var/lib/dpkg/status`. It runs no command |
@@ -646,20 +646,62 @@ When every folder on the way belongs to `root`, and only `root` can write to it,
 
 An empty element of `PATH` prints `.`. The owner and the group of id 0 print as `root`, also when another name has id 0. An id with no name prints as a number, and so does another id that is named `root`. The fact does not read the `PATH` that `/etc/profile` or root's own files set.
 
-`shell_settings` reads what an interactive login bash of root reads, and runs nothing. It puts each file at the line that sources it, because a later line wins:
+`shell_settings` gives what an interactive login bash of root ends with, and runs nothing. It follows the commands of the login files in the order of bash, and goes into each file at the line that sources it:
 
-*   `umask_system` and `tmout` come from `/etc/profile`, with `/etc/bash.bashrc` and the files of `/etc/profile.d` where it sources them. A file that it does not source does not count. On Debian 13, `/etc/profile` skips some files of `/etc/profile.d`, and so does the helper. Both take only names of letters, digits, `_`, `-` and `.`.
-*   `umask_root` is the last umask of those files and of root's profile, with root's `.bashrc` where the profile sources it.
-*   A umask prints as three octal digits. A symbolic or computed one, such as `u=rwx,g=rx`, is `other`.
-*   `TMOUT` prints as a decimal number, and `0` means no timeout. After `readonly TMOUT`, later assignments do not count, as in the shell.
+*   `umask_system` and `tmout` come from `/etc/profile` and the files that it sources. A file that it does not source does not count. On Debian 13, `/etc/profile` skips some files of `/etc/profile.d`, and so does the helper. Both take only names of letters, digits, `_`, `-` and `.`.
+*   `umask_root` is the umask after those files and root's profile. The profile is the first of `.bash_profile`, `.bash_login` and `.profile`.
+*   A umask prints as three octal digits.
+*   `TMOUT` prints as a decimal number, and `0` means no timeout.
 
-The helper does not evaluate the shell code, so `shell_settings` can differ from a real login:
+The helper does not evaluate shell code. It knows a closed list of lines:
 
-*   A line inside a condition, a function or a here-document counts as run.
-*   The helper does not see a umask or `TMOUT` that `eval`, a called program or a file sourced in another way sets.
-*   Commands in parentheses or backquotes do not count, because they run in another shell.
-*   A umask or `TMOUT` in a pipeline or a background command counts, although bash runs it in another shell.
-*   A quote or a parenthesis can still be open at the end of a file. The umask and `TMOUT` of that file are then `other`. An apostrophe in a here-document can cause this. Two of them hide the lines between them.
+*   `umask` with an octal number of one to four digits, at most `0777`.
+*   `TMOUT=<seconds>`, alone or after `export`, `readonly`, `declare` or `typeset`. The last two take the options `-r` and `-x`. `readonly TMOUT`, `export TMOUT` and `unset TMOUT` count too.
+*   A source command, `.` or `source`, for one of the files that the table of commands above names for `shell_settings`. `~`, `$HOME` and `${HOME}` can stand for `/root`. A test of the same file can stand before it, as in `[ -f ~/.bashrc ] && . ~/.bashrc`, or around it with `if`. Only spaces and tabs can separate the words, so a line with a Windows line end is not on the list.
+*   An assignment to one of the variables that the next list names, with plain text or values such as `$HOME`. It can stand alone or after `export`, `declare` or `typeset`. `unset` of such a variable counts too.
+*   An assignment to `PATH`.
+*   `alias` with plain text. The name cannot be a command that the helper knows, and no part of it can be a word of a shipped command. So `alias run-parts=...` is not on the list.
+*   Comments, and `echo`, `true`, `:`, `mesg`, `stty`, `clear`, `date`, `uptime`, `uname` and `hostname` with plain words.
+*   The commands of the login files that Debian 11 to 13 and Ubuntu 20.04 to 26.04 ship, word for word. [login_forms.txt](../crates/protocol/src/parse/login_forms.txt) holds them.
+
+A line can set these variables:
+
+*   `EDITOR`, `VISUAL`, `PAGER`, `MANPAGER`, `LESS`, `LESSCHARSET`, `LS_OPTIONS`, `LS_COLORS`, `GREP_COLORS`, `GCC_COLORS`, `CLICOLOR`, `COLORTERM`, `TERM` and `TZ`
+*   `LANG`, `LANGUAGE`, `LC_ALL`, `LC_COLLATE`, `LC_CTYPE`, `LC_MESSAGES`, `LC_MONETARY`, `LC_NUMERIC` and `LC_TIME`
+*   `HISTCONTROL`, `HISTFILESIZE`, `HISTIGNORE`, `HISTSIZE` and `HISTTIMEFORMAT`. `HISTFILE` is not on the list, because `HISTFILESIZE=0` empties the file that it names.
+*   `http_proxy`, `https_proxy`, `ftp_proxy`, `all_proxy` and `no_proxy`, and the same names in capitals
+*   `GOPATH`, `GOROOT`, `JAVA_HOME`, `KUBECONFIG`, `DEBIAN_FRONTEND`, `SYSTEMD_EDITOR`, `SYSTEMD_PAGER` and `NEEDRESTART_MODE`
+
+Any other line can change every line after it. At the first one, the fact exits 1 with a line such as `seawall-helper: cannot read shell_settings: cannot tell: /etc/profile line 12`. The check then has the state `check_failed` and the reason `cannot_tell`. One such line ends all three values, so a line in root's `.bashrc` ends the check of `TMOUT` too.
+
+The fact also ends this way in these cases:
+
+*   A line changes `TMOUT` after `readonly TMOUT`, because bash then skips the rest of the login files.
+*   Two files of `/etc/profile.d` set the same value in different ways. The language of the login decides which one comes last.
+*   A line sets an alias, and a shipped file then reads a file of the package `bash-completion` or `byobu`. The alias can change what that file does. The aliases `ll`, `la` and `l` of the shipped `.bashrc` do not count.
+*   One of root's own files for `bash-completion` exists, and a shipped file reads it.
+*   `/etc/byobu/autolaunch` exists, and a shipped file tests for it. `byobu` then starts another program at the login.
+*   `/etc/profile` reads a file of `/etc/profile.d` whose name has other characters than letters, digits, `_`, `-` and `.`. The place is then the line of `/etc/profile`.
+*   A file has a NUL character in a line. bash does not read a file with many of them.
+*   The login files have more than 20,000 lines together, or source more than 256 files.
+
+On Debian 13 and Ubuntu 26.04, `/etc/profile` calls the program `run-parts` to list `/etc/profile.d`. A program does not start when the variables of the shell are too large, and the login then skips the folder. So the fact also ends at that line in these cases:
+
+*   The helper read more than 16 KiB of login files before it.
+*   An earlier line gives a variable the value of another one, such as `export LESS=$PAGER`. `$HOME` does not count, and neither does one `$PATH` in a value of `PATH`.
+*   An earlier line is a shipped command with `dircolors`. Its output comes from `~/.dircolors`, which can have any size.
+
+To get a value, change the line to one of the list, or move it out of the login files.
+
+A real login can still differ from `shell_settings` in these cases:
+
+*   The shipped files source files of the packages `bash-completion` and `byobu`. The helper does not read these files, and assumes that they change neither value.
+*   `bash-completion` also sources every file of `/etc/bash_completion.d`. The helper does not read that folder, so it does not see a `umask` that a person or a package puts there. If you do not know all the files of the folder, look at them yourself.
+*   The shipped files run `dircolors`, `lesspipe` and `locale-check` with `eval`. The helper assumes that their output changes neither value.
+*   The environment before the login, such as a `TMOUT` in `/etc/environment`, is not in these files.
+*   A umask that PAM or the program of the login sets is not in these files.
+
+A file that cannot be read ends the fact only when the login reads it.
 
 ### The package facts
 

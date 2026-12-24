@@ -341,6 +341,7 @@ The text output has these lines, in this order:
     A target that has no line when the run ends has `<target> <profile> not_run`.
     When an interrupted run left out some lines of a target, `partial` comes before its counts: `<target> <profile> partial clean=<n> ...`.
 *   One line for each entry of the results, target after target: `<target> <check> <state>` or `<target> <check> <state> <reason>`.
+    After `cannot_tell`, the line ends with the file and the line on the target.
     A gate entry has no check id, and neither has the target line of "The check operation".
     Their line has `-` in its place.
     The states and reasons are in "The check operation".
@@ -398,6 +399,7 @@ Gate lines, `scope_check` lines, the check lines of `fix_plan` and refusals do n
 
 The text output has one line for each pair, sorted by target name and then check id.
 Each line is `<target> <check> <state>` or `<target> <check> <state> <reason>`, with `outputs.reason` as the reason.
+After `cannot_tell`, the line ends with the file and the line on the target.
 The last line is the last fingerprint of the record, or 64 zeros for an empty record.
 The status does not read the scope file, so a target that has left it keeps its last state.
 
@@ -1554,6 +1556,10 @@ The reasons of `check_failed` are:
 *   `no_distribution`: the read of `os_release` failed or gave a value that `os_release` cannot print.
     Every check of the target gets it.
 *   `read_failed`: a read of the check failed, and no read is a finding.
+*   `cannot_tell`: the helper read a file of the target and does not know what a line of it does.
+    No read is a finding.
+    The `detail` of the read names the file and the line, such as `/etc/profile line 12`.
+    [helper/install.md](../helper/install.md), "The account and login files", lists the lines that the helper knows.
 *   `deadline`: a read passed its deadline, and no read is a finding.
 *   `unexpected_value`: the helper printed a value that the fact cannot print.
 *   `release_unknown`: `boot-os-supported` does not know the Debian or Ubuntu release of the target, such as one that is newer than the installed Seawall.
@@ -1599,7 +1605,7 @@ The `results` of a check line hold one entry for each read of the check, in read
 ```
 
 A failed read adds two fields.
-`read_reason` is the reason of the read, such as `cannot_read`, `deadline`, `unreachable`, `host_key_mismatch` or `helper_too_old`.
+`read_reason` is the reason of the read, such as `cannot_read`, `cannot_tell`, `deadline`, `unreachable`, `host_key_mismatch` or `helper_too_old`.
 `detail` is the first line of the helper's stderr or the error text, at most 4 KiB of it.
 
 Each check line holds `os_release`, the value read, or null when the read failed.

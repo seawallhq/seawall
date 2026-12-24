@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use checks::Library;
 use serde_json::{Map, Value};
 
-use crate::commands::check::{check_check_item, check_line};
+use crate::commands::check::{cannot_tell_place, check_check_item, check_line};
 use crate::gateway::{Limits, ask_map, refusal, str_of, with_reason};
 use crate::output::{Outcome, print_line};
 use crate::record::{RETRY_DELAY, record_failure};
@@ -465,6 +465,8 @@ fn run_results(pages: &mut Pages, as_json: bool) -> Result<RunStatus, Outcome> {
 struct CheckState {
     state: String,
     reason: Option<String>,
+    /// The file and the line after the reason `cannot_tell`.
+    place: Option<String>,
     seq: Value,
     time: Value,
 }
@@ -540,6 +542,7 @@ impl Latest {
                     .pointer("/outputs/reason")
                     .and_then(Value::as_str)
                     .map(str::to_string),
+                place: cannot_tell_place(line.pointer("/outputs/results")).map(str::to_string),
                 seq: line.get("seq").cloned().unwrap_or(Value::Null),
                 time: line.get("time").cloned().unwrap_or(Value::Null),
             },
@@ -555,10 +558,8 @@ impl Latest {
         for ((target, check), entry) in self.states {
             all_clean &= entry.state == "clean";
             let text = format!("{target} {check} {}", entry.state);
-            lines.push(match &entry.reason {
-                Some(reason) => format!("{text} {reason}"),
-                None => text,
-            });
+            let words = [Some(text), entry.reason.clone(), entry.place];
+            lines.push(words.into_iter().flatten().collect::<Vec<_>>().join(" "));
             let mut item = Map::new();
             item.insert("target".into(), Value::from(target));
             let check = (check != TARGET_LINE).then_some(check);
@@ -703,12 +704,24 @@ mod tests {
         for line in &lines {
             latest.add(line);
         }
+        let mut unknown = checked(
+            11,
+            "web-1",
+            "accounts",
+            "check_failed",
+            "cannot_tell".into(),
+        );
+        unknown["outputs"]["results"] = serde_json::json!([
+            {"read_reason": "cannot_tell", "detail": "x: cannot tell: /etc/profile line 3"}
+        ]);
+        latest.add(&unknown);
         let o = latest.outcome(FP.to_string());
         assert_eq!(
             o.lines,
             [
                 "db-1 open-port clean",
                 "web-1 account-lock check_failed read_failed",
+                "web-1 accounts check_failed cannot_tell /etc/profile line 3",
                 "web-1 open-port clean",
             ]
         );
@@ -718,7 +731,7 @@ mod tests {
         assert_eq!(json["error"], Value::Null);
         assert_eq!(json["fingerprint"], FP);
         assert_eq!(
-            json["checks"][2],
+            json["checks"][3],
             serde_json::json!({"target": "web-1", "check": "open-port", "state": "clean", "reason": null, "seq": 10, "time": "2026-12-18T00:00:10Z"})
         );
         assert_eq!(json["checks"][1]["reason"], "read_failed");

@@ -84,6 +84,8 @@ pub enum ReadError {
     HostKeyMismatch { pinned: String, offered: String },
     /// The helper exited 1: it could not read the fact.
     CannotRead(String),
+    /// The helper exited 1: it cannot tell what a line of a file does. The line names the place.
+    CannotTell(String),
     /// The helper exited 64: it refused the request.
     HelperRefused(String),
     /// The helper is from before the fact or the id in its argument: it refused the read as an unknown
@@ -106,6 +108,7 @@ impl ReadError {
             ReadError::Unreachable(_) => "unreachable",
             ReadError::HostKeyMismatch { .. } => "host_key_mismatch",
             ReadError::CannotRead(_) => "cannot_read",
+            ReadError::CannotTell(_) => "cannot_tell",
             ReadError::HelperRefused(_) => "helper_refused",
             ReadError::HelperTooOld(_) => "helper_too_old",
             ReadError::HelperFailed(_) => "helper_failed",
@@ -120,6 +123,7 @@ impl ReadError {
             | ReadError::ReadKeyInvalid(d)
             | ReadError::Unreachable(d)
             | ReadError::CannotRead(d)
+            | ReadError::CannotTell(d)
             | ReadError::HelperRefused(d)
             | ReadError::HelperTooOld(d)
             | ReadError::HelperFailed(d)
@@ -165,6 +169,22 @@ fn first_line(stderr: &[u8]) -> String {
     }
 }
 
+/// The error of a read that ended with exit 1 and this line. The text after
+/// [`CANNOT_TELL`](protocol::CANNOT_TELL) is shown to a person, so it must be short and printable.
+fn cannot(fact: &str, line: String) -> ReadError {
+    let place = line
+        .strip_prefix(HELPER_PREFIX)
+        .and_then(|rest| rest.strip_prefix("cannot read "))
+        .and_then(|rest| rest.strip_prefix(fact))
+        .and_then(|rest| rest.strip_prefix(": "))
+        .and_then(protocol::cannot_tell_place);
+    if place.is_some() {
+        ReadError::CannotTell(line)
+    } else {
+        ReadError::CannotRead(line)
+    }
+}
+
 /// The error of a read that the helper refused with this line. A helper that does not know the fact
 /// is from before it, so the read is `HelperTooOld`. The same holds for a helper whose table does
 /// not hold the id, because the gateway checks the words against its own table before it sends them.
@@ -196,7 +216,7 @@ pub fn outcome(
 ) -> Result<String, ReadError> {
     match exit {
         Some(0) => {}
-        Some(1) => return Err(ReadError::CannotRead(first_line(stderr))),
+        Some(1) => return Err(cannot(fact, first_line(stderr))),
         Some(64) => return Err(refusal(fact, first_line(stderr))),
         Some(n) => return Err(ReadError::HelperFailed(format!("the helper exited {n}"))),
         None => return Err(ReadError::HelperFailed("no exit status".into())),
@@ -543,7 +563,7 @@ fn entry_value(fact: Fact, entry: &batch::Entry<'_>) -> Result<String, ReadError
             stdout.push(b'\n');
             outcome(fact.name(), Some(0), &stdout, b"")
         }
-        EntryStatus::Cannot => Err(ReadError::CannotRead(first_line(entry.bytes))),
+        EntryStatus::Cannot => Err(cannot(fact.name(), first_line(entry.bytes))),
         EntryStatus::Refused => Err(refusal(fact.name(), first_line(entry.bytes))),
         EntryStatus::Skipped => Err(ReadError::Deadline(
             "the helper's batch deadline passed before the read started".into(),
@@ -1137,6 +1157,25 @@ mod tests {
                 "seawall-helper: cannot read x".into()
             ))
         );
+        let long = format!("/{} line 1", "a".repeat(protocol::MAX_PLACE));
+        for (place, tells) in [
+            ("/root/.bashrc line 12", true),
+            ("", false),
+            ("/etc/a\u{1b}[2J line 1", false),
+            (&long, false),
+        ] {
+            let line = format!("seawall-helper: cannot read shell_settings: cannot tell: {place}");
+            let error = if tells {
+                ReadError::CannotTell(line.clone())
+            } else {
+                ReadError::CannotRead(line.clone())
+            };
+            assert_eq!(
+                outcome("shell_settings", Some(1), b"", line.as_bytes()),
+                Err(error),
+                "{place:?}"
+            );
+        }
         assert_eq!(
             outcome(
                 "helper_checksum",

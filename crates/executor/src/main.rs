@@ -403,6 +403,7 @@ fn gate_failure(error: ReadError, target: &Target) -> Failure {
     if matches!(
         error,
         ReadError::CannotRead(_)
+            | ReadError::CannotTell(_)
             | ReadError::HelperRefused(_)
             | ReadError::HelperTooOld(_)
             | ReadError::HelperFailed(_)

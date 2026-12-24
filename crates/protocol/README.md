@@ -56,8 +56,14 @@ The helper runs the programs of the program table, reads the files and passes th
 *   [src/parse/passwd_shadow.rs](src/parse/passwd_shadow.rs): `account_state` from `passwd -S` and field 8 of `getent shadow`.
     Also `accounts` and `groups` from `/etc/passwd`, `/etc/shadow` and `/etc/group`, and the names of the owners in `root_path`.
     No parsed type and no error holds a password hash.
-*   [src/parse/shell_settings.rs](src/parse/shell_settings.rs): `shells`, `root_path` and `shell_settings`, and `UID_MIN` for `accounts`.
-    `read_script` finds the commands of a shell file that change the umask or `TMOUT` or source another file, and runs nothing.
+*   [src/parse/shell_settings.rs](src/parse/shell_settings.rs): `shells` and `root_path`, and `UID_MIN` for `accounts`.
+*   [src/parse/login_shell.rs](src/parse/login_shell.rs): `shell_settings`.
+    It evaluates no shell code.
+    It knows a closed list of lines and stops at any other one with the file and the number of the line.
+    [src/parse/login_forms.txt](src/parse/login_forms.txt) holds the commands of the files that the releases ship.
+    When a release changes one of these files, add its new commands there and the file to `tests/fixtures/login_files/`.
+    The caller gives the files through the trait `LoginFiles`.
+    [tests/login_shell_generated.rs](tests/login_shell_generated.rs) compares the reader with recorded results of seven versions of bash, and its module comment says how to record them again.
 *   [src/parse/dpkg_status.rs](src/parse/dpkg_status.rs): `package_version` from `dpkg-query`.
     Also `package_versions` from the texts of `/var/lib/dpkg/status` and of dpkg's journal, whose files it applies in the order that the caller gives.
     Its module comment lists the rules of dpkg that it does not check, and the entries that it refuses and dpkg accepts.

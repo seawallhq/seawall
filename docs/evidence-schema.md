@@ -284,6 +284,7 @@ A line that gives a reason has it in `outputs.reason`. Version 2 brings the reas
 | `deadline` | `check` | `check_failed`: the time for the target ran out before every read arrived |
 | `helper_too_old` | `check`, `refusal` | `not_checked` when the previous helper does not know a fact that the check reads, or an id in its argument, and no read failed for another reason. The refusal of `fix_plan` on a target with the previous helper |
 | `read_failed` | `check`, `refusal` | `check_failed`: a read failed or was partial. The refusal of `fix_approve` when the gateway failed to read the target before the step. `outputs.detail` holds the fact and the cause |
+| `cannot_tell` | `check` | `check_failed`: the helper does not know what a line of a file on the target does. The `detail` of the read names the file and the line |
 | `unexpected_value` | `check` | `check_failed`: the value does not have the form that the test needs |
 | `release_unknown` | `check` | `check_failed`: the table of the ends of support does not have the Debian or Ubuntu release of the target |
 | `clock_too_early` | `check` | `check_failed`: the day of the tool's machine is before the day on which the table of the ends of support was read |

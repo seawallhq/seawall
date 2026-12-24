@@ -75,6 +75,7 @@ The `[defaults]` table of each area file but `boot.toml` lists the four releases
 *   The other 23 are human-only.
 *   `accounts-system-no-shell` leaves out `seawall-read` and `seawall-write`, because their forced command needs their shell. It also leaves out `root`, `sync`, `shutdown` and `halt`.
 *   The checks named `accounts-existing-*` cover every account with a password, `root` and system accounts included. The checks of `INACTIVE` and the `PASS_` keys cover the accounts that you make later. A maximum age on an old password can expire it at once.
+*   `accounts-root-umask` and `accounts-shell-timeout` can end as `check_failed` with the reason `cannot_tell`. "When a check cannot tell" below says what to do.
 *   `accounts-root-umask` reads shell files only. It does not see a umask that only PAM sets, so it is a finding on such a server too.
 *   A login shell is any shell but `nologin` and `false` in `/usr/sbin`, `/sbin`, `/usr/bin` or `/bin`.
 *   `accounts-shadow-group-empty` finds a primary group by the group id 42, which Debian and Ubuntu reserve for `shadow`. When `shadow` has another id on your server, the check sees its members only.
@@ -82,6 +83,25 @@ The `[defaults]` table of each area file but `boot.toml` lists the four releases
 *   In a finding of `accounts-root-path`, `.` is the current folder. An `ENV_SUPATH` with no value in `/etc/login.defs` gives that line. A `PATH` in `/etc/environment` replaces the empty `PATH` for a login through `su`. The line is then about `/etc/login.defs` alone.
 *   A stock cloud image has these findings: `accounts-inactive`, `accounts-pass-max-days`, `accounts-pass-min-days`, `accounts-root-umask`, `accounts-shell-timeout` and `accounts-umask-login-defs`. The Debian 12 image also has `accounts-home-owner-mode`, because the home folder of its default account has mode 0755.
 *   The range plants each check except `accounts-root-gid0` and `accounts-root-locked-or-set`. [range/README.md](../range/README.md), "What is planted where", gives the reasons.
+
+#### When a check cannot tell
+
+`accounts-root-umask` and `accounts-shell-timeout` read the login files of `root` and do not run them. The helper knows a list of lines. At any other line it stops, because that line can change the umask or `TMOUT` in a way that the helper cannot see. Both checks then have the state `check_failed` and the reason `cannot_tell`. One line is enough for both, also when it can change only one of the two values.
+
+The check then has no answer: the server does not count as clean, and there is no finding.
+
+Look at the file and the line that the check names, such as `/etc/profile line 12`. Then do one of these:
+
+*   Change the line to one that the helper knows. [helper/install.md](../helper/install.md), "The account and login files", has the list.
+*   Move the line out of the login files.
+*   Keep the line, and read the values yourself. Log in as `root` and run `umask` and `echo $TMOUT`. The umask must be `0027` or `0077`, and `TMOUT` must be from 1 to 900. `readonly -p` must list `TMOUT`.
+
+The check names only the first such line. After you change it, run the check again, because a later line can stop it too.
+
+Two causes are common:
+
+*   A version manager, such as one for Node.js or Python, added lines to the `.bashrc` of `root`.
+*   A line exports a variable that is not on the list, such as `export APP_ENV=production`.
 
 ### The login stack checks
 

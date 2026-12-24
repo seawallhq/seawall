@@ -13,7 +13,7 @@ use protocol::tables::Program;
 use rustix::fs::FileType;
 
 use super::accounts::{GROUP, PASSWD, SHADOW};
-use super::login_files::{BASH_BASHRC, ENVIRONMENT, PROFILE, PROFILE_D, ROOT_BASHRC, SHELLS};
+use super::login_files::{ENVIRONMENT, PROFILE_D, SHELLS};
 use super::packages::DPKG_FORMAT;
 use super::{
     Cannot, HELPER_PATH, Host, LOGIN_DEFS, PENDING_DIR, RULESET_RETRY_TIME, TABLES_DIR, batch_on,
@@ -29,6 +29,11 @@ pub(crate) const MACHINES: [&str; 4] = [
     "ubuntu-clean",
     "ubuntu-planted",
 ];
+
+/// The files of a login shell, for `shell_settings`.
+pub(crate) const PROFILE: &str = "/etc/profile";
+pub(crate) const BASH_BASHRC: &str = "/etc/bash.bashrc";
+pub(crate) const ROOT_BASHRC: &str = "/root/.bashrc";
 
 pub(crate) const DISTRIBUTIONS: [&str; 2] = ["debian-13", "ubuntu-24.04"];
 
