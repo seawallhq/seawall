@@ -1468,7 +1468,11 @@ The reasons are in the author's landscape research and the investigation notes, 
     It can also send HTTPS requests with a domain name to crt.sh and Cert Spotter, and with an address to the address registries, and no gateway operation asks for them yet ([domain_assessment.md](domain_assessment.md), "The lookup service" and "Outbound traffic").
 *   **Rollback.** Every applied step has a saved state on the target and a reverse.
 *   **Uninstall.** `seawall uninstall` reverses nothing on a target: a step that stays applied stays, except that a firewall step lasts only until the next reboot, because the commands remove the firewall boot unit and its table file.
-    It lists every `placed` event without a matching `removed` event and prints the commands that remove the helper, rule, firewall boot unit with the drop-ins of `nftables.service`, accounts, the accounts' home folders with their key files, table files, saved states and names of the waiting plans, after a command that stops the guard timers.
+    It lists every `placed` event without a matching `removed` event and prints the commands for each target.
+    The commands first close the four sockets, wait for the fixes that run and list the waiting plans, so that the operator can reverse each plan that must not stay.
+    Then they stop the guard timers and wait for a reverse that a timer started.
+    Last, they remove the helper, the sockets and their services, the firewall boot unit with the drop-ins of `nftables.service`, the accounts, the login folders with their key files, the table files, the saved states and the names of the waiting plans.
+    They also remove the `sudo` rule and the home folders of the accounts that an earlier version left.
     On the tool's machine it disables the units and removes the tool's own files: the unit files, `/etc/seawall/`, the keys, the sysusers file, the service users and groups and the programs.
     It keeps the record, given to root, so that it stays checkable without the tool (CUJ 6).
     It keeps the content folder in the same way, because the record names its files.
@@ -1961,7 +1965,28 @@ Crate order, each depending only on those before it: `evidence`.
     A user or group exists when `/etc/passwd` or `/etc/group` under the root names it.
     It keeps `/var/lib/seawall/record/` (CUJ 6), and `/var/lib/seawall/content/` when it exists.
     Before the `userdel` and `groupdel` calls, while one of the tool's users or groups still exists, it gives both folders to root with `chown -R 0:0`, so a user or group that later gets a freed id cannot read it.
-    Output: `removed <path>`, `removed user <name>` or `removed group <name>` for each item in order, or `nothing to remove`, then `kept <record folder>` with ` owner root` on a run that ran the chown, the same line for the content folder when it exists, the `placed` lines, the target names and the target commands: `systemctl stop 'seawall-reverse-*.timer'`, `systemctl disable seawall-firewall.service`, `userdel -r seawall-read`, `userdel -r seawall-write`, `rm -f` of the helper, the rule, the boot unit, the drop-ins `00-seawall.conf`, `seawall.conf` and `seawall-path.conf` and `/etc/seawall-target/.lock`, `systemctl daemon-reload`, `rm -rf /etc/seawall-target/nftables`, `rm -rf /var/lib/seawall-target` and `rm -rf /var/lib/seawall-pending`.
+    Output: `removed <path>`, `removed user <name>` or `removed group <name>` for each item in order, or `nothing to remove`, then `kept <record folder>` with ` owner root` on a run that ran the chown, the same line for the content folder when it exists, the `placed` lines, the target names and the target commands.
+    The target commands, in this order:
+
+    ```text
+    systemctl disable --now seawall-check.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
+    while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-fix-*@*.service' | grep -q .; do sleep 1; done
+    /usr/local/sbin/seawall-helper inspect pending
+    # Undo each listed plan that must not stay: /usr/local/sbin/seawall-helper reverse <plan id>
+    systemctl stop 'seawall-reverse-*.timer'
+    while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-reverse-*.service' | grep -q .; do sleep 1; done
+    systemctl stop 'seawall-check@*.service'
+    systemctl disable seawall-firewall.service
+    userdel seawall-read
+    userdel seawall-write
+    rm -f /usr/local/sbin/seawall-helper /etc/sudoers.d/seawall /etc/systemd/system/seawall-check.socket /etc/systemd/system/seawall-check@.service /etc/systemd/system/seawall-fix-ssh.socket /etc/systemd/system/seawall-fix-ssh@.service /etc/systemd/system/seawall-fix-account.socket /etc/systemd/system/seawall-fix-account@.service /etc/systemd/system/seawall-fix-firewall.socket /etc/systemd/system/seawall-fix-firewall@.service /etc/systemd/system/seawall-firewall.service /etc/systemd/system/nftables.service.d/00-seawall.conf /etc/systemd/system/nftables.service.d/seawall.conf /etc/systemd/system/nftables.service.d/seawall-path.conf /etc/seawall-target/.lock
+    systemctl daemon-reload
+    rm -rf /run/seawall-target /etc/seawall-target/login /var/lib/seawall-read /var/lib/seawall-write
+    rm -rf /etc/seawall-target/nftables
+    rm -rf /var/lib/seawall-target
+    rm -rf /var/lib/seawall-pending
+    ```
+
     JSON: `removed`, `kept` (`{"path","owner_root"}`), `kept_content` (the same form, or null without the folder), `placed`, `targets`, `target_commands`, `record_error` and `scope_error`.
     A failed command or removal stops the run with `uninstall_failed`, exit 1, after the lines of what it removed so far, the `placed` lines, the target names and the target commands, with the same JSON keys but `kept` and `kept_content`.
     A second run goes on from there.

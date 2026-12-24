@@ -37,4 +37,4 @@ The binaries go to `target/helper/seawall-helper-x86_64` and `target/helper/seaw
 cargo test -p helper --locked
 ```
 
-`scripts/tests/test_helper_units.sh` checks the directives of the sockets, the services, the boot unit and the drop-ins. It runs the commands of the second drop-in with stubs. It refuses a start order that can make a cycle at boot, and a dependency on the state of `nftables.service`. It also checks that the install steps, the test range and the uninstall commands use the same paths. The uninstall commands must close the sockets and wait for the fixes before they stop a timer.
+`scripts/tests/test_helper_units.sh` checks the directives of the sockets, the services, the boot unit and the drop-ins. It runs the commands of both drop-ins with stubs. It refuses a start order that can make a cycle at boot, and a dependency on the state of `nftables.service`. It also checks that the install steps, the test range and the uninstall commands use the same paths. The uninstall commands must close the sockets and wait for the fixes before they stop a timer.

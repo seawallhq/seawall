@@ -2184,7 +2184,7 @@ After a failed case, the program also reads the state of the apt jobs of the `de
 | `delayed` | A unit planted to crash 30 seconds after start: `units_unchanged` fails on `auto-restart` or `NRestarts`. `kmod_disable` of `squashfs` is refused while `snapd` runs. A target under `firewall_default_drop` renews its DHCPv4 lease | not built yet |
 | `watch` | A fix with a 1-hour watch and a forced health failure at the second watch run is reversed, with `watch_failed` | not built yet |
 | The cases of the companion documents | As in [check_library_advisories.md](check_library_advisories.md) and [check_library_profiles.md](check_library_profiles.md) | not built yet |
-| `refused-forced` | Every refused case of `refused_input.rs`, sent through the forced commands of both accounts, gets exit 64 or `sudo`'s refusal | built |
+| `refused-forced` | Every refused case of `refused_input.rs`, sent through the forced commands of both accounts, gets exit 64 | built |
 
 **Test-only switches.** `crates/gateway` has a Cargo feature `test-faults`, off by default and never passed by packaging, with the test clock `SEAWALL_TEST_NOW` ([check_library_profiles.md](check_library_profiles.md)).
 `SEAWALL_TEST_FAULT=<health type>[:<run>]` makes that health type fail once, at the given watch run.

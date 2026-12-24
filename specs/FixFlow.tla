@@ -272,12 +272,16 @@ TimerFires(p) ==
     /\ UNCHANGED <<fact, saved, marker, lock, gw, guard, revFrom, toolUp,
                    uninstalled, revOk, nonce, faults, replays, lines>>
 
-\* reverse, from the timer or over SSH: no saved state exits 1. It stops the
-\* timer, and a reverse over SSH also stops the service, which ends a
-\* reverse of the timer that waits. Then it restores the saved value and
-\* removes the saved state, or leaves the marker and exits 2. A reverse that
-\* fails before it stops the timer (a broken step file or saved state, or a
-\* failed stop) leaves the timer loaded.
+\* reverse, from the timer or over SSH: no saved state exits 1. It restores
+\* the saved value and then stops the timer. A reverse over SSH also stops
+\* the service, which ends a reverse of the timer that waits. Last, it
+\* removes the saved state. A failure at any of these leaves the marker and
+\* the saved state, and exits 2:
+\*  - A broken step file or saved state, or a failed restore, changes no
+\*    unit. The timer and a waiting reverse of the timer stay.
+\*  - After the restore, the fact has its saved value. The timer stays when
+\*    its stop failed. The waiting reverse stays when the stop of the timer
+\*    or of the service failed, and is gone when only the removal failed.
 ReverseRun(p, r) ==
     /\ UNCHANGED given
     /\ UNCHANGED RecVars
@@ -295,13 +299,19 @@ ReverseRun(p, r) ==
                 /\ pc' = [pc EXCEPT ![p][r] = ResultOf(r, "r0"),
                                     ![p]["timer"] = IF r = "reverse" /\ @ = "wait"
                                                        THEN "idle" ELSE @]
-             \/ /\ timer' \in {timer, [timer EXCEPT ![p] = "none"]}
-                /\ marker' = [marker EXCEPT ![p] = TRUE]
+             \/ /\ marker' = [marker EXCEPT ![p] = TRUE]
                 /\ revOk' = [revOk EXCEPT ![p] = FALSE]
-                /\ pc' = [pc EXCEPT ![p][r] = ResultOf(r, "r2"),
-                                    ![p]["timer"] = IF r = "reverse" /\ @ = "wait"
-                                                       THEN "idle" ELSE @]
-                /\ UNCHANGED <<fact, saved>>
+                /\ UNCHANGED saved
+                /\ \/ /\ SetPc(p, r, ResultOf(r, "r2"))
+                      /\ UNCHANGED <<fact, timer>>
+                   \/ /\ SetPc(p, r, ResultOf(r, "r2"))
+                      /\ fact' = [fact EXCEPT ![p] = saved[p]]
+                      /\ timer' \in {timer, [timer EXCEPT ![p] = "none"]}
+                   \/ /\ pc' = [pc EXCEPT ![p][r] = ResultOf(r, "r2"),
+                                          ![p]["timer"] = IF r = "reverse" /\ @ = "wait"
+                                                             THEN "idle" ELSE @]
+                      /\ fact' = [fact EXCEPT ![p] = saved[p]]
+                      /\ timer' = [timer EXCEPT ![p] = "none"]
           /\ lock' = lock \ {Me(p, r)}
     /\ UNCHANGED <<gw, guard, revFrom, toolUp, uninstalled, nonce, faults, replays, lines>>
 
@@ -349,9 +359,10 @@ Replay(p) ==
     /\ UNCHANGED <<fact, saved, marker, timer, lock, gw, guard, revFrom, toolUp,
                    uninstalled, revOk, nonce, faults, lines>>
 
-\* The uninstall commands, on a target where no write mode runs: first a
-\* command that stops the guard timers, then the removal of the saved
-\* states. They reverse nothing: a step that stays applied stays.
+\* The uninstall commands. They first close the sockets and wait for the
+\* fixes that run, which NoProcess and the end of toolUp stand for. Then they
+\* stop the guard timers, and last they remove the saved states. They reverse
+\* nothing: a step that stays applied stays.
 UninstallStopTimers ==
     /\ UNCHANGED given
     /\ UNCHANGED RecVars
