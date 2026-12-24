@@ -51,8 +51,9 @@
 //!
 //! What a step changes, and how it is taken back, is a [`Recipe`] of `protocol`. This file holds
 //! the order that every step type shares: the locks, the signed plan, the marks and the exit codes.
-//! It starts no program and changes no file itself. [`crate::runner`] carries out the actions of
-//! the recipe on the [`Target`], and [`crate::saved`] keeps the saved state and its name.
+//! It starts no program, and the two lock files are the only files that it makes. [`crate::runner`]
+//! carries out the actions of the recipe on the [`Target`], and [`crate::saved`] keeps the saved
+//! state and its name.
 
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};

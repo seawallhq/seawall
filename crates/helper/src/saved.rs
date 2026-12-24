@@ -1,6 +1,7 @@
 //! The saved state of a plan in the state folder: what `reverse` needs to restore the target. It is
 //! the only file of the write side, beside the nonce store of [`crate::signature`], that changes
 //! the state folder and the folder of the names of the waiting plans, and it changes nothing else.
+//! [`crate::write`] makes the lock file in the state folder.
 //!
 //! The folder `<kind>/<plan id>` holds one line in each file: `step` with the step line,
 //! `signature` with the signed block's record, `status` and `expire` with the letter and the expiry

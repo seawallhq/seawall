@@ -406,7 +406,7 @@ So `nft -f` on the file itself replaces the table in one transaction.
     It builds on every host.
 *   [src/write.rs](src/write.rs): `apply`, `cancel`, `confirm`, `reverse`, `load_tables` and `load_ruleset`.
     It holds what every step type shares: the order, the locks, the nonce, the marks and the exit codes.
-    It starts no program and writes no file itself.
+    It starts no program, and the two lock files are the only files that it makes.
     Its unit tests cover the whole write side.
 *   [src/runner.rs](src/runner.rs): carries out the actions of a recipe on the machine, behind the `Target` trait.
     The recipes are in `src/recipe.rs` of [crates/protocol](../protocol/README.md).

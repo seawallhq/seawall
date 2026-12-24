@@ -5,9 +5,11 @@
 //! A recipe is data. Nothing here runs a program, opens a file or asks a clock. [`Call`] is the
 //! closed list of the program calls of the write side, reads included, and no part of a call takes
 //! a free word: a plan id, an account, a table and an expiry date have types that check their form.
-//! A path names the place on a target ([`Place`], [`Folder`]), and the runner finds the place on
-//! the machine that it works on. What a read must say is judged here too, by the `judge_` functions,
-//! with the reason of a value that does not fit.
+//! The input of `nft` can also hold the bytes of a table file and the path of the operator's own
+//! ruleset, which the caller has checked ([`Ruleset`]). A path names the place on a target
+//! ([`Place`], [`Folder`]), and the runner finds the place on the machine that it works on. What a
+//! read must say is judged here too, by the `judge_` functions, with the reason of a value that
+//! does not fit.
 //!
 //! The order of the lists, the locks, the signed plan, the saved state and the exit codes are the
 //! same for each fix, so they are not in a recipe. `crates/helper/src/write.rs` holds them.
@@ -247,8 +249,8 @@ impl Guard {
 }
 
 /// One program call that the write side makes itself, reads included. The checks
-/// [`Check::PasswordLoginOff`] and [`Check::PortRestricted`] also read a fact through the read side of
-/// the helper, which runs its own fixed programs.
+/// [`Check::PasswordLoginOff`] and [`Check::PortRestricted`] also read a fact through the read side
+/// of the helper, which runs its own fixed programs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Call {
     /// Tests the configuration of the SSH server.
@@ -642,7 +644,7 @@ impl Action {
 /// fix can do more than this says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rights {
-    /// The folders that the fix writes.
+    /// The folders in which the fix writes, makes or removes a file or a folder.
     pub folders: &'static [&'static str],
     /// The capabilities that the fix needs, beside the user id of root.
     pub capabilities: &'static [&'static str],
@@ -788,7 +790,8 @@ impl Recipe {
             why: "Addresses that do not need the port can open a connection to it.",
             worst_effect: StepType::FirewallRestrictPort.worst_effect(),
             rights: Rights {
-                folders: &[TABLES_DIR],
+                // The lock of the table files is in the first folder, and so is the second folder.
+                folders: &["/etc/seawall-target", TABLES_DIR],
                 capabilities: &["CAP_NET_ADMIN"],
                 sentence: "This fix can change every firewall rule, network address and route of \
                            the machine.",

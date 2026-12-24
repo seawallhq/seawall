@@ -468,9 +468,11 @@ The fixes for SSH and for accounts are as strong as root, and their `rights` say
 The write side of the helper has three parts:
 
 *   `crates/helper/src/runner.rs` carries out the actions.
-    It is the only file of the write side that starts a program or changes a file outside the state folder.
-*   `crates/helper/src/saved.rs` holds the saved state of a plan.
+    It is the only file of the write side that starts a program or changes a file of a fix.
+*   `crates/helper/src/saved.rs` holds the saved state of a plan and its name for `pending`.
+    It changes only the folders of the two.
 *   `crates/helper/src/write.rs` holds what every step type shares: the order of the modes, the locks, the nonce, the marks and the exit codes.
+    It makes the two lock files and changes no other file.
 
 `crates/helper/tests/runner_only.rs` reads the source of both crates and holds each file to a table of the names that it can use.
 It fails when a file can change something that its entry in the table does not allow, and when `write.rs`, `saved.rs` or a new file can start a program.

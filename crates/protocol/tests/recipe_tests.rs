@@ -417,7 +417,7 @@ fn the_rights_and_the_worst_effect() {
         (
             firewall("22", "10.0.0.1"),
             StepType::FirewallRestrictPort,
-            &["/etc/seawall-target/nftables"],
+            &["/etc/seawall-target", "/etc/seawall-target/nftables"],
             &["CAP_NET_ADMIN"],
         ),
     ] {

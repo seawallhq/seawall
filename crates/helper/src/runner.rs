@@ -1,5 +1,6 @@
 //! Carries out the recipes of `protocol::recipe` on the machine: the only file of the write side
-//! that starts a program, reads a fact or changes a file outside the state folder.
+//! that starts a program, reads a fact or changes a file of a fix. [`crate::saved`] changes the
+//! folders of the saved states and of their names, and [`crate::write`] makes the two lock files.
 //!
 //! [`perform`] does one [`Action`], [`perform_all`] a list of them and [`undo`] the second list of
 //! a recipe. The program calls are those of the closed list [`Call`], and the paths come from a
