@@ -1,7 +1,7 @@
 //! The test SSH server on `127.0.0.1` that the integration tests in `gateway_tests.rs` and
-//! `ssh_tests.rs`, the unit tests of `src/health.rs` and `src/read.rs`, and the unit tests of
-//! `src/connect.rs` of `crates/range-test` share. It never touches a real server or a key of the
-//! user.
+//! `ssh_tests.rs`, the unit tests of `src/main.rs`, `src/health.rs` and `src/read.rs`, and the unit
+//! tests of `src/connect.rs` of `crates/range-test` share. It never touches a real server or a key
+//! of the user.
 //!
 //! It plays a target by default. With another user and a script for a command, it plays a server
 //! that streams its output, such as a probe.

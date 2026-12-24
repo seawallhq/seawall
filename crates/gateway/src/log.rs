@@ -1,6 +1,7 @@
 //! The error messages of the threads that a slow standard error must not hold up.
 //!
-//! A write to a full pipe blocks until its reader reads again, and the callers here can hold a lock.
+//! A write to a full pipe blocks until its reader reads again. The callers here can hold a lock, or
+//! are the accept loop and the threads of the connections, which would keep out other connections.
 //! So one thread prints the messages, and a caller only puts its message into a short queue. A
 //! message that finds the queue full is lost. The next one that gets a place names the number of the
 //! lost ones. A standard error that cannot be written, such as a pipe with no reader, loses its

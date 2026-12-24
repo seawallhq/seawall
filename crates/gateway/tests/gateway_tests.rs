@@ -573,11 +573,15 @@ fn record_write_failure_answers_record_failed() {
     }
 }
 
-/// Connects and sends one `status` request. It returns `None` when the gateway closes the
-/// connection without an answer.
 fn try_status(socket: &Path) -> Option<(Client, Value)> {
+    try_send(socket, r#"{"op":"status"}"#)
+}
+
+/// Connects and sends one request. It returns `None` when the gateway closes the connection without
+/// an answer.
+fn try_send(socket: &Path, request: &str) -> Option<(Client, Value)> {
     let mut client = Client::new(socket);
-    let _ = client.stream.write_all(b"{\"op\":\"status\"}\n");
+    let _ = client.stream.write_all(format!("{request}\n").as_bytes());
     let mut line = String::new();
     match client.reader.read_line(&mut line) {
         Ok(n) if n > 0 => Some((client, serde_json::from_str(&line).unwrap())),
@@ -608,14 +612,25 @@ fn one_user_has_at_most_four_connections() {
             client
         })
         .collect();
-    // The fifth connection of the same user is closed before it is read.
+    // The fifth connection of the same user gets no answer to `status`.
     assert!(try_status(&gw.socket).is_none());
     assert_eq!(gw.records().len(), 4);
+    // It gets one to `stop`, once the place of the connection before it is back.
+    let start = Instant::now();
+    let answer = loop {
+        if let Some((_, answer)) = try_send(&gw.socket, r#"{"op":"stop"}"#) {
+            break answer;
+        }
+        assert!(start.elapsed() < TIMEOUT, "no answer to stop");
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(answer["stopped"], true, "{answer}");
+    assert_eq!(gw.records().len(), 5);
     // Closing one connection gives its slot back.
     open.pop();
     let (_client, response) = answered(&gw.socket);
     refused(&response, "not_available");
-    assert_eq!(gw.records().len(), 5);
+    assert_eq!(gw.records().len(), 6);
 }
 
 #[test]

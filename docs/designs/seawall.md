@@ -697,6 +697,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     [domain_assessment.md](domain_assessment.md), "Gateway operations", gives the last three.
     Executor operations: `apply`, `cancel`, `confirm`, `reverse`.
     On the gateway socket, every request of a user with a role, but an answered `plan_show`, `status`, `report`, `advisories_status` and `advisories_import` that finds no change, writes at least one record line, a `scope_check` of several targets writes one line for each target, a run of `check` writes its `run` lines, one `read` line for each read and one line for each check and target, or one target line for a target on which no check has a line, a `retest` writes its `run` lines and one line for each check that it runs ("Re-test"), and a `domain_daily` writes an `intent` line, one line for each domain and an `outcome` line.
+    A line on a stop place that is not a `stop` is the exception: it does not run and writes no record line (below).
     An import of security data writes one line for each release whose data changed or was refused, or one for a generation that was refused as a whole.
     Every response after a written line carries `fingerprint`, the fingerprint of the last line the request wrote.
     A refused request gets `error` with one of these reasons, checked in this order: `line_too_long` (a line over 64 KiB, after which the gateway closes the connection), `no_role`, `malformed_request`, `unknown_operation`, `not_allowed` and `not_available` (an operation that this version does not build).
@@ -714,21 +715,61 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     *   At most 4 users have a window of their own at a time.
         The requests of all other users without a role go into one shared count, which names no user.
         So all of them together write at most 5 lines in a minute, whatever the number of accounts, about 3.2 MB a day.
+    *   The shared count also takes connections that the gateway closed for lack of a place: those of a user without a role, and those that found no lookup place as a user not seen with a role.
+        The role of the second kind was never read, so the count can hold a connection of an operator or an approver.
+        The accept loop and the threads of the connections add to an atomic number and take no lock for it, because the lock of the counts is held over a write to the disk.
+        The thread of the counts takes that number at least once in each window length, and the end by SIGTERM or SIGINT takes it too.
+        A connection of a user with a role that finds no other place leaves no line and no count.
     *   A line that cannot be written also uses up its window, so refused requests do not try to write to a broken record again and again.
         Its request goes into the count.
     *   One thread writes the counts.
         SIGTERM and SIGINT write every open count, then end the gateway with code 0.
         A failed write of a count ends neither the thread nor the stop, also when standard error cannot take the message about it.
         Another thread prints the messages about a record that cannot take a line from a queue of 64, so a standard error that blocks holds up neither of them.
+        It also prints those of the accept loop, of the role lookups and of the write timeout of a connection, so that a full pipe does not keep out new connections.
         A message that finds the queue full is lost, and the next one that gets a place names the number of the lost ones.
         The stop waits at most 2 seconds until the messages are printed.
         SIGKILL, a crash or a power loss loses the open counts.
-        They cover at most the last minute, unless writes to the record failed.
+        They cover at most the last minute, and about the last 2 minutes for closed connections, unless writes to the record failed.
     *   The counts have a lock of their own, which a request of a user with a role never takes.
 
     The gateway reads the caller's user when it accepts a connection.
-    It serves at most 64 connections at once, and at most 4 for each user, so one user cannot take the slots of another.
-    It closes a connection over either limit before it reads a request.
+    Each role has places of its own, so that no role can take the places of another:
+
+    | Places | Number | For |
+    | --- | --- | --- |
+    | No role | 8 | All users without a role together, at most 4 for each user |
+    | Operator | 24 | Users with the role operator, at most 4 for each user |
+    | Approver | 24 | Users with the role approver, at most 4 for each user |
+    | Stop, operator | 4 | One `stop` each, at most one place for each user |
+    | Stop, approver | 4 | The same for approvers |
+    | Lookup, not seen with a role | 40 | The role lookup of these users, at most 5 for each user |
+    | Lookup, operator | 20 | The role lookup of users whose last lookup gave this role, at most 5 for each user |
+    | Lookup, approver | 20 | The same for approvers |
+
+    No group borrows a free place of another, because the gateway cannot take a place back.
+    So the gateway has at most 64 connections that it serves and 80 that wait for a role.
+    *   **Lookup places.** The accept loop reads the user id, takes a lookup place and starts the thread of the connection, which looks up the role.
+        The loop never looks up a role itself: on the target distributions, systemd answers for a user id with no entry in the user file, and under a flood of such ids it stops for about 1 second at a time.
+        Every connection gets a fresh lookup.
+        The gateway keeps the last role of each user who had one, in memory only, and it decides only which lookup places the user has.
+        A lookup that gives no role removes the entry.
+        So users without a role cannot take the lookup places of an operator or an approver whom the gateway has seen.
+    *   **The start.** Before the socket binds, a thread looks up the role of each user that the member lists of the two groups name, so that a restart does not forget them.
+        The start waits for it for at most 5 seconds, and the thread then goes on.
+        A failed lookup, a missing group and a user with no role add no entry and do not stop the start.
+        A member list does not name a user who has the group only as the primary group.
+    *   **Stop places.** With the role, the lookup place becomes a place of the role in one step.
+        A user with a role who finds none gets a stop place.
+        There the gateway reads one line, which must arrive whole within 5 seconds.
+        It runs and answers a `stop`, then closes the connection.
+        On anything else, it closes the connection with no response.
+    *   **No place.** The gateway closes a connection that finds no place, with no response.
+    *   **Backlog.** The socket has a backlog of 128, not the limit of the kernel, which is 4096 on the target distributions.
+        The queue is first in, first out, so a flood of connects delays an operator by the short queue in front of them.
+        A blocking connect waits while the queue is full, and the wait has no guaranteed limit.
+
+    "Limits" in [docs/threat-model.md](../threat-model.md) says what local users can still do.
     A request line must arrive whole within 60 seconds of the connect or of the previous response, so a line sent one byte at a time cannot hold a connection.
     The gateway closes a connection that misses that deadline, or that does not take a response for 60 seconds.
 *   **Scope file.** The scope file is TOML of at most 1 MiB, with a list of `[[target]]` tables, an optional list of `[[domain]]` tables and no other key.
@@ -1047,8 +1088,8 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
 
 | If this is compromised | The attacker can | The attacker cannot |
 | --- | --- | --- |
-| The operator's account | View findings and create plans | Approve, unless the account is also an approver |
-| A user of the machine without a role | Get refusals. Make the gateway write at most 5 short record lines in a minute, together with all other users without a role | Run an operation. Put text of a request into the record |
+| The operator's account | View findings and create plans. Hold its own connections to the gateway. With five more operator accounts, hold all places of the operators | Approve, unless the account is also an approver. Take the places of the approvers |
+| A user of the machine without a role | Get refusals. Make the gateway write at most 5 short record lines in a minute, together with all other users without a role. Hold the 8 places of the users without a role. With many user ids, keep out an operator or an approver whom the gateway has not seen with a role | Run an operation. Take the places of operators and approvers whom the gateway has seen. Put text of a request into the record |
 | The gateway service | Read facts from targets. Build the plan blocks that approvers sign. Send a plan that an approver signed to the executor. Stop writing the record | Apply a plan that no approver signed, or change a signed one, because it holds no approver key. Run anything on a target except the helper's modes. Rewrite the record before the last fingerprint stored off the machine |
 | The executor service | Apply a plan that an approver signed, once, before its `not-after` time. Confirm or reverse an applied plan | Apply an unsigned or altered plan, replay a signed one, or use it on another target. Run arbitrary commands on a target |
 | The whole machine | All of the above. When an approver signs on this machine with a key file, steal the file and its passphrase, then sign any plan. When an approver signs here with a hardware key, show one plan's card and pass another block to the key. Each touch then signs a plan of the attacker's choice | Sign a plan when approvers read and sign its block off the machine. Steal a hardware key. Run arbitrary commands on a target, unless the helper has a flaw |
@@ -1088,7 +1129,7 @@ A hardware key there stops only the theft of the key.
 | `check` | A check ran | `finding`, `clean`, `not_checked`, `check_failed` |
 | `intent` | Before an apply or reverse starts | none |
 | `outcome` | After it ends | `applied`, `reversed`, `failed`, `unknown` |
-| `refusal` | The gateway or helper refused a request, or a minute of counted requests without a role ended | none. The reason is in `outputs`, and `counted` in the line of a count |
+| `refusal` | The gateway or helper refused a request, or a minute of counted requests without a role, of closed connections or of both ended | none. The reason is in `outputs`, and `counted` in the line of a count |
 | `approval` | An approver approved a plan | none |
 | `placed`, `removed` | A saved state or timer was created or removed on a target | none |
 | `control` | An operator or an approver stopped the gateway, or an approver resumed it | none |
@@ -1569,10 +1610,13 @@ Crate order, each depending only on those before it: `evidence`.
 *   `crates/gateway/build.rs` (Create): refuses missing helper checksums, and in a release build checksums of other helper sources.
 *   `crates/gateway/src/lib.rs` (Create): the library target with the public modules `scope` and `read`, which the gateway's binary and the executor share, so both check a target the same way, `ssh`, the SSH client that `read` uses, `approvers`, `config` and `lookup_client`, which only the gateway and its tests use, and `report`, `run_line` and `role`, which the gateway and `crates/web` share.
 *   `crates/gateway/README.md` (Create): the arguments of `seawall-gatewayd`, the files of the crate, its test command and its design sections.
-*   `crates/gateway/src/main.rs` (Create): the service, its socket, caller identity, the record writer, the refusals, the thread that writes the counts of `no_role.rs`, and the stop by SIGTERM or SIGINT.
+*   `crates/gateway/src/main.rs` (Create): the service, its socket, caller identity, the record writer, the refusals, the thread that writes the counts of `no_role.rs`, the accept loop, the role lookup of the group members at the start, the connections on a stop place, and the stop by SIGTERM or SIGINT.
     Its unit tests cover two users without a role that send 500 requests each, the shared count, an operator who is served meanwhile, a line that is too long, a count line that cannot be written, and the thread.
-*   `crates/gateway/src/log.rs` (Create): the thread that prints the messages about a record that cannot take a line and the error that ends a start, with its queue ("Messages").
-*   `crates/gateway/src/no_role.rs` (Create): the windows and the counts of the refused requests without a role ("Messages"), with no record and no thread, so its unit tests give the time.
+    Behind the real accept loop, they also cover 16 users without a role that hold every place they can get while an operator checks and plans, an approver approves and a `stop` gets through, the stop places with their 5 seconds, one role with all its places taken, a flood of connects, the backlog on Linux, the closed connections in the counts, lookups that hang, and the lookup of the members at the start.
+    The accept loop takes the function that reads the user id and the one that looks up the role as arguments, so the tests give it users of their own.
+*   `crates/gateway/src/places.rs` (Create): the places of the connections and the last role of each user ("Messages"), with no socket and no thread.
+*   `crates/gateway/src/log.rs` (Create): the thread that prints the messages about a record that cannot take a line, about connections and role lookups, and the error that ends a start, with its queue ("Messages").
+*   `crates/gateway/src/no_role.rs` (Create): the windows and the counts of the refused requests without a role and of the closed connections ("Messages"), with no record and no thread, so its unit tests give the time.
 *   `crates/gateway/src/scope.rs` (Create): the scope file and its checks, the profile of each target, the domains, the lookup by name, the host-key pin and its SHA-256 fingerprint, and the expected helper checksums: `expected_helper_checksums()` gives the lines of `helper/SHA256SUMS` and `helper/SHA256SUMS.previous`, built into the gateway.
 *   `crates/gateway/src/ssh.rs` (Create): the one SSH client: it pins the host key, signs in as the user that the caller names, runs a command, and can hand over its output line by line ([domain_assessment.md](domain_assessment.md), "Reuse").
     Its tests are in `crates/gateway/tests/ssh_tests.rs`.
@@ -1603,7 +1647,7 @@ Crate order, each depending only on those before it: `evidence`.
 *   `crates/gateway/src/approvers.rs` (Create): reads `/etc/seawall/approvers` and `/etc/seawall/approvers-revoked` at each `fix_approve` and checks the signature, the key's user and its revocation before any target call ([check_library.md](check_library.md), "Approver-signed plans", "The gateway").
 *   `crates/gateway/src/lookup_client.rs` (Create): the client of the lookup service, with its tests in `crates/gateway/tests/lookup_client_tests.rs` ([domain_assessment.md](domain_assessment.md), "The lookup service").
 *   `crates/gateway/tests/scope_domain_tests.rs` and `crates/gateway/tests/test_hooks_off.rs` (Create): the rules of the `[[domain]]` tables, and a build without the feature `test-ranges` that has no test hook ([domain_assessment.md](domain_assessment.md), "Test hooks").
-*   `crates/gateway/tests/support/signing.rs` (Create): signs plan blocks for the tests of the gateway.
+*   `crates/gateway/tests/support/signing.rs` (Create): signs plan blocks for the tests of the gateway and of `main.rs`.
 *   `crates/gateway/tests/support/feed.rs` (Create): writes generations of made-up security data for the tests of the import.
 *   `crates/gateway/tests/support/full_pipe.rs` (Create): a full pipe whose reader does not read, for the tests of the gateway and of `main.rs`.
 *   `crates/gateway/tests/support/fix_approve_unknown.json` (Create): the response of a `fix_approve` that ended `unknown`, which a unit test of the gateway builds and a test of the command line reads.
@@ -1615,7 +1659,7 @@ Crate order, each depending only on those before it: `evidence`.
 *   `crates/gateway/src/health.rs` (Create): the five health types, each with its time limit and its outcome, and the read of the state before a step.
     Its unit tests cover a pass, a fail and a timeout of each against the test SSH server and a local listener.
     For `ssh_reconnect`, they also cover a server that resets the first connections and then accepts, one that resets every connection, another host key after a reset, a refused sign-in with one attempt, and a closed port.
-    The test SSH server is in `crates/gateway/tests/support/ssh_server.rs`, shared with `gateway_tests.rs`, `ssh_tests.rs`, the unit tests of `read.rs` and those of `crates/range-test`.
+    The test SSH server is in `crates/gateway/tests/support/ssh_server.rs`, shared with `gateway_tests.rs`, `ssh_tests.rs`, the unit tests of `main.rs` and `read.rs`, and those of `crates/range-test`.
 *   `crates/gateway/src/unchanged.rs` (Create): the comparisons of `ports_unchanged` and `units_unchanged` as pure functions of two values, with the closed list of the ports and services that they leave out.
 *   `crates/gateway/tests/gateway_tests.rs` (Create): cases: target not in scope.
     Non-approver approves.

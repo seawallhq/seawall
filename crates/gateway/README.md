@@ -3,6 +3,9 @@
 This crate is `seawall-gatewayd`, the gateway service of Seawall.
 It listens on a Unix socket, gives each caller a role by group, writes the requests to the record, and runs `scope_check` and `check` over SSH.
 For users without a role, it writes only a few lines and counts the other requests (`src/no_role.rs`).
+It also counts connections that it closed because no place was free.
+It does so when the user has no role, or when it did not read the role.
+Each role has its own places for connections, and `stop` has places of its own (`src/places.rs`).
 `check` runs the checks of the area files of [checks-library/](../../checks-library/), which are built into the gateway.
 It starts a run and answers at once with the run's `corr`.
 The run checks the targets one after the other, each with one `inspect batch` call.
@@ -50,6 +53,8 @@ It takes the stop state, the state of the domains, the approved check files, the
 It removes the unfinished files that a stopped gateway left in the content folder (`src/content.rs`).
 Then it writes the outcome of each interrupted run of `domain_daily` and settles the fix actions that the record leaves unfinished, as far as it can (`src/recover.rs`).
 After that, it imports the security data.
+Last, it looks up the roles of the users in the member lists of the two groups.
+It waits at most 5 seconds for that.
 It implements "Processes on the tool's machine" and "5. `crates/gateway/`" of [docs/designs/seawall.md](../../docs/designs/seawall.md), and "Import" of [docs/designs/check_library_advisories.md](../../docs/designs/check_library_advisories.md).
 The three domain operations implement "Ownership proof" and "Runs" of [docs/designs/domain_assessment.md](../../docs/designs/domain_assessment.md).
 The socket protocol is in [docs/agents.md](../../docs/agents.md).
@@ -78,7 +83,7 @@ seawall-gatewayd --socket <path> --record <dir> --installation <id> --scope <fil
 | `--advisories-dir` | `/var/lib/seawall/advisories` | The folder of the gateway's own copy of the security data. The gateway uses the copy at start when the folder of `seawall-fetch` is missing or bad. The gateway creates it. When it cannot, it says so on standard error and works without the copy. The packaged unit does not let it create the folder yet (not built yet). |
 | `--content` | `/var/lib/seawall/content` | The folder of the draft check files, each named by the SHA-256 of its bytes. The gateway also starts without the folder. It creates the folder at the first draft, when the parent folder exists. |
 
-On SIGTERM or SIGINT, it writes the open counts of the requests without a role, then exits 0.
+On SIGTERM or SIGINT, it writes the open counts of the requests without a role and of the closed connections, then exits 0.
 
 It exits 2 for a usage error, and 1 when it cannot start.
 For example, another gateway holds the record lock, the record cannot be read, or a line of the recovery or of the import cannot be written.
@@ -97,11 +102,13 @@ The gateway never waits for it.
     When the file belongs to other sources of the helper, a release build fails and a debug build gives a warning.
     [crates/xtask](../xtask/README.md) holds the comparison.
 *   [src/main.rs](src/main.rs): the service, its socket, the caller's role, the refusals and the record writes.
+    It accepts the connections, looks up each role in the thread of the connection, and serves a connection that can only send `stop`.
     It also holds the thread of a run, `status` of a run with its pages, and the `report` request.
     Its run table has one place for a run of `check` and one for a run of `retest`.
-*   [src/log.rs](src/log.rs): the messages about a record that cannot take a line, printed on standard error by a thread of their own.
-    A standard error that blocks holds up neither the counts nor the stop.
-*   [src/no_role.rs](src/no_role.rs): which refused requests of users without a role get a record line, and the counts of the others.
+*   [src/log.rs](src/log.rs): the messages about a record that cannot take a line and about connections and role lookups, printed on standard error by a thread of their own.
+    A standard error that blocks holds up neither the counts, nor the stop, nor new connections.
+*   [src/no_role.rs](src/no_role.rs): which refused requests of users without a role get a record line, and the counts of the others and of the closed connections.
+*   [src/places.rs](src/places.rs): the places of the connections for each role, for a `stop` and for the role lookup, and the last role of each user.
 *   [src/scope.rs](src/scope.rs): the scope file and its checks, the profile of each target, the `[[domain]]` tables, the host-key pin and the expected helper checksum.
     It also compares the approver keys of a target with those of the tool's machine.
     For a target with the line `hardware-keys-only`, a key of the file type is not missing.
@@ -192,8 +199,9 @@ The gateway never waits for it.
 *   [tests/support/fix_approve_unknown.json](tests/support/fix_approve_unknown.json): the response of a `fix_approve` that ended `unknown`.
     A unit test of `src/fix_flow.rs` builds it, and a test of [crates/cli](../cli/README.md) reads it.
 *   [tests/support/signing.rs](tests/support/signing.rs): approver keys made from fixed seeds, their approvers lines and their signatures over a block.
+    The unit tests of `src/main.rs` use it too.
 *   [tests/support/ssh_server.rs](tests/support/ssh_server.rs): the test SSH server on `127.0.0.1`.
-    The integration tests, the unit tests of `src/health.rs` and `src/read.rs`, and the unit tests of [crates/range-test](../range-test/README.md) share it.
+    The integration tests, the unit tests of `src/main.rs`, `src/health.rs` and `src/read.rs`, and the unit tests of [crates/range-test](../range-test/README.md) share it.
     A test can change, hold or cut off a reply, or reset a connection, while a run checks a target.
     It can also name the user and give a command a script, so that the server streams lines as a probe does.
 *   [Cargo.toml](Cargo.toml): the crate, its binary `seawall-gatewayd` and the feature `test-ranges`.
