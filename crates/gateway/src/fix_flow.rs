@@ -2981,8 +2981,8 @@ mod tests {
     #[test]
     fn a_reverse_that_changes_nothing_keeps_a_plan_in_use_unknown() {
         // A copy of the block claimed the nonce, and its step failed and was restored, so the
-        // target holds no saved state for it: the reverse exits 1, and only a start of
-        // the gateway settles the plan.
+        // target holds no saved state for it: the reverse exits 1, and only a `fix_settle` or a
+        // start of the gateway settles the plan.
         let plan = password_plan("p1");
         let table = table_with(&plan);
         let mut executor = FakeExecutor::default()
