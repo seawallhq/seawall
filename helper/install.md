@@ -926,7 +926,7 @@ A restart of the unit can load a rule that somebody reversed. [A table with a fi
 | --- | --- |
 | `the file is writable by its group or by others` or `the file has another owner` | Another account can have changed the file. Read the file and its mark first. If both are right, give them back to root as shown below the table, and restart the unit. If not, reverse the plan and make a new one |
 | `the file is not a regular file, or has a link on its path` or `the file has more than 65536 bytes` | The helper never writes such a file. Find out what changed it. Then reverse the plan and make a new one |
-| `the file cannot be read` | The line has the error of the system. Repair its cause and restart the unit |
+| `the file cannot be read` | The line has the error of the system. `Permission denied` can mean that the file has another owner, because the boot unit cannot read every file. If the owner is not root, do the repair for `the file has another owner`. If it is root, repair the cause of the error and restart the unit |
 | `nft did not load it` | The journal does not have the error text of `nft`. Get it with the command below the table |
 | `did not load the unconfirmed tables` | No restart loads such a table. Reverse the plan, as [A table with a file that is not loaded](#a-table-with-a-file-that-is-not-loaded) says. Then restart the unit to clear its state |
 | `/etc/seawall-target/nftables` with a reason, then `so no table is loaded` | Give the folder back to root with mode 0755, or put the folder back in place of a link. Read each file and mark in it, as for a file with wrong rights. Then restart the unit |
