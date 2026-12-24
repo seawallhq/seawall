@@ -250,6 +250,14 @@ fn a_file_that_is_not_fully_understood_is_refused() {
             change("<select idref=\"V-900003\" selected=\"true\" />", ""),
             "\"V-900003\" is not both",
         ),
+        (
+            "a select that is false",
+            change(
+                "<select idref=\"V-900003\" selected=\"true\" />",
+                "<select idref=\"V-900003\" selected=\"false\" />",
+            ),
+            "selected of a select",
+        ),
         ("no profile", no_profile, "no Profile"),
         ("no rule at all", no_rules, "one or more items"),
         // The fields of a rule.
@@ -266,7 +274,7 @@ fn a_file_that_is_not_fully_understood_is_refused() {
         (
             "no control number",
             change(ident, ""),
-            "V-900002: the Rule has no ident",
+            "V-900002: the Rule has no CCI",
         ),
         (
             "an ident of another system",
@@ -389,9 +397,9 @@ fn refused_options() {
         (
             4,
             "https://stig.example/\"\nnote = \"x",
-            "--source-url is not",
+            "seawall-library: --source-url is not",
         ),
-        (6, "0123", "source_sha256"),
+        (6, "0123", "seawall-library: --source-sha256 is not"),
     ] {
         let mut args = all;
         args[at] = value;

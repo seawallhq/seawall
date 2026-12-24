@@ -9,13 +9,16 @@ use std::collections::BTreeSet;
 use std::error::Error;
 use std::path::Path;
 
-use checks::mapping::Mapping;
+use checks::mapping::{Mapping, valid_source_sha256, valid_source_url};
 use quick_xml::XmlVersion;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 
 /// The `system` of an `ident` that holds a control correlation identifier.
 const CCI_SYSTEM: &str = "http://cyber.mil/cci";
+/// The `system` of an `ident` that holds an id of the rule in an older STIG. The mapping has no key
+/// for it.
+const LEGACY_SYSTEM: &str = "http://cyber.mil/legacy";
 /// The most characters of a value that goes to the mapping.
 const MAX_VALUE: usize = 300;
 
@@ -33,10 +36,24 @@ pub struct Options<'a> {
 
 /// The text of the mapping, complete and checked.
 pub fn run(options: &Options) -> Result<String, String> {
+    check_source(options)?;
     let text = crate::read(Path::new(options.file))?;
     read_stig(&text)
         .and_then(|stig| mapping(stig, options))
         .map_err(|e| format!("{}: {e}", options.file))
+}
+
+/// Checks the two options that the file says nothing about, so that a refusal names the option and
+/// not the file.
+fn check_source(options: &Options) -> Result<(), String> {
+    let (url, sha256) = ("--source-url", "--source-sha256");
+    if !valid_source_url(&plain(url, options.source_url.to_string())?) {
+        return Err(format!("{url} is not an https:// address"));
+    }
+    if !valid_source_sha256(&plain(sha256, options.source_sha256.to_string())?) {
+        return Err(format!("{sha256} is not 64 lower-case hexadecimal digits"));
+    }
+    Ok(())
 }
 
 /// What the command reads from the file.
@@ -208,6 +225,10 @@ impl Walk {
             Place::Profile => self.stig.profiles.push(BTreeSet::new()),
             Place::Select => {
                 let id = required(element, "idref")?;
+                // The two forms of true in XML Schema. A group that is not selected is not expected.
+                if !matches!(required(element, "selected")?.as_str(), "true" | "1") {
+                    return Err("the selected of a select is not true or 1".to_string());
+                }
                 if let Some(profile) = self.stig.profiles.last_mut() {
                     profile.insert(id);
                 }
@@ -236,13 +257,16 @@ impl Walk {
                     set_once("Rule", &mut group.rule, rule)?;
                 }
             }
-            Place::Ident => {
+            Place::Ident => match required(element, "system")?.as_str() {
+                CCI_SYSTEM => self.open(place),
+                LEGACY_SYSTEM => {}
                 // Another system can hide a control number.
-                if required(element, "system")? != CCI_SYSTEM {
-                    return Err(format!("the system of an ident is not {CCI_SYSTEM}"));
+                _ => {
+                    return Err(format!(
+                        "the system of an ident is not {CCI_SYSTEM} or {LEGACY_SYSTEM}"
+                    ));
                 }
-                self.open(place);
-            }
+            },
         }
         Ok(())
     }
@@ -347,8 +371,8 @@ fn mapping(stig: Stig, options: &Options) -> Result<String, String> {
             "the file is {version}, which --version does not say"
         ));
     }
-    let source_url = plain("--source-url", options.source_url.to_string())?;
-    let source_sha256 = plain("--source-sha256", options.source_sha256.to_string())?;
+    // run has checked both.
+    let (source_url, source_sha256) = (options.source_url, options.source_sha256);
 
     // DISA's profiles name every group, so they show a group that was cut out.
     let groups: BTreeSet<String> = stig.groups.iter().map(|g| g.vuln_id.clone()).collect();
@@ -378,7 +402,7 @@ fn mapping(stig: Stig, options: &Options) -> Result<String, String> {
             .id
             .ok_or_else(|| format!("{vuln_id}: the Rule has no version"))?;
         if rule.cci.is_empty() {
-            return Err(format!("{vuln_id}: the Rule has no ident"));
+            return Err(format!("{vuln_id}: the Rule has no CCI"));
         }
         text.push_str(&format!(
             "\n[[item]]\n\

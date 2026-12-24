@@ -39,6 +39,7 @@
         <dc:publisher>NOT-COPIED publisher</dc:publisher>
         <dc:identifier>9999</dc:identifier>
       </reference>
+      <ident system="http://cyber.mil/legacy">NOT-COPIED older id 1</ident>
       <ident system="http://cyber.mil/cci">CCI-900001</ident>
       <ident system="http://cyber.mil/cci">CCI-900002</ident>
       <fixtext fixref="F-900001r1_fix">NOT-COPIED fix 1: write &lt;ident&gt; &amp; "quotes"</fixtext>

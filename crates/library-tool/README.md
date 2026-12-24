@@ -84,10 +84,13 @@ DISA publishes a STIG as a zip archive with one XCCDF file, whose name ends in `
 ```sh
 cargo run --locked -p library-tool -- import-stig <xccdf file> --version <V1R6> --source-url <url> --source-sha256 <hex> > <new file> &&
     mkdir -p checks-library/mapping &&
-    mv -n <new file> checks-library/mapping/<short>.toml
+    test ! -e checks-library/mapping/<short>.toml &&
+    mv <new file> checks-library/mapping/<short>.toml
 ```
 
 `<new file>` is a path outside `checks-library/mapping/`. `<short>` is the value of `short` in the output, such as `stig-ubuntu-24.04-v1r6`. Keep the file only when the command exits 0. A stopped run can leave a part of the mapping that is still valid TOML. Never write the output over a reviewed mapping, because that deletes its judgments.
+
+When the mapping exists already, `test` stops the command line without a message. The output then stays in `<new file>`.
 
 | Argument | Meaning |
 | --- | --- |
@@ -98,15 +101,16 @@ cargo run --locked -p library-tool -- import-stig <xccdf file> --version <V1R6> 
 
 All three options are required, in any order, each once.
 
-The output has the keys of the benchmark, then one `[[item]]` for each rule in the order of the file: `id`, `vuln_id`, `rule_id`, `severity`, `cci` and `status = "unreviewed"`. It holds no title, description, check or fix text of DISA.
+The output has the keys of the benchmark, then one `[[item]]` for each rule in the order of the file: `id`, `vuln_id`, `rule_id`, `severity`, `cci` and `status = "unreviewed"`. It holds no title, description, check or fix text of DISA. An `ident` of the system `http://cyber.mil/legacy` holds an id of the rule in an older STIG. The command skips it.
 
 So that no rule is left out, the command refuses the file in these cases:
 
-*   The file is not complete, is not valid XML in UTF-8, or has a document type declaration.
+*   The file is not complete, is not UTF-8 text, or has a document type declaration.
+*   The command finds an XML error, such as a wrong end tag. It does not find every error in the parts that it does not read, such as a malformed attribute.
 *   The title is not that of a STIG for an LTS release of Ubuntu.
 *   A group has no rule or more than one, or a group or a rule stands at another place.
-*   The groups differ from those that a profile of the file selects.
-*   A rule has no id, no CCI, an `ident` that is not a CCI, or a severity other than `high`, `medium` and `low`.
+*   The groups differ from those that a profile of the file selects, or a `select` is not `selected`.
+*   A rule has no id, no CCI, an `ident` of an unknown system, or a severity other than `high`, `medium` and `low`.
 *   A value does not have the form that a mapping needs, or an id occurs twice.
 
 ## Exit codes
