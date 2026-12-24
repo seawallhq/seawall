@@ -603,7 +603,7 @@ fn the_token_stays_after_a_restart() {
     gateway.verify();
 }
 
-/// After a failed write, the gateway reads the state of the domains again from the same record.
+/// A failed write changes no state of the domains, and the gateway goes on in the same record.
 #[test]
 fn the_domains_go_on_when_the_record_is_back() {
     let gateway = Gateway::start(&[A]);
@@ -630,63 +630,89 @@ fn the_domains_go_on_when_the_record_is_back() {
     gateway.verify();
 }
 
-/// After a failed write, a folder in the place of the record gets no line that rests on the state
-/// of the domains: neither an empty one nor an older copy of the record. So the next start on that
-/// folder works.
+/// A folder in the place of the record gets no line: neither an empty one nor an older copy of the
+/// record nor a record of another gateway. The right record then goes on.
 #[test]
 fn another_record_gets_no_line_of_the_domains() {
-    for older in [false, true] {
-        // Another operation can open the folder first.
-        for opened in [false, true] {
+    for kind in ["empty", "older", "foreign"] {
+        // A request of another operation can come first.
+        for status in [false, true] {
             let mut gateway = Gateway::start(&[A, B]);
             let token = gateway.add(A);
             let other = gateway.folder.path("other");
             fs::create_dir(&other).expect("a folder");
-            if older {
-                for file in evidence::record_files(&gateway.record()).expect("the record") {
-                    let name = file.file_name().expect("a name");
-                    fs::copy(&file, other.join(name)).expect("a copy");
+            match kind {
+                "older" => {
+                    for file in evidence::record_files(&gateway.record()).expect("the record") {
+                        let name = file.file_name().expect("a name");
+                        fs::copy(&file, other.join(name)).expect("a copy");
+                    }
                 }
+                "foreign" => {
+                    let mut writer = Writer::open(&other, 1024 * 1024).expect("a record");
+                    let event = Event {
+                        version: VERSION,
+                        installation: "other-install".into(),
+                        time: "2026-12-23T09:00:00Z".into(),
+                        corr: None,
+                        kind: Kind::Control,
+                        component: Some("gateway".into()),
+                        target: None,
+                        action: Some("resume".into()),
+                        inputs: json!({}),
+                        outputs: json!({}),
+                        state: None,
+                    };
+                    writer.append(&event).expect("a line");
+                }
+                _ => {}
             }
             let mut service = gateway.service();
             service.prove(&gateway, A, &token, &good(A));
-            gateway.lose_record();
+            let right = gateway.bare_lines();
+            let saved = gateway.lose_record();
             fs::rename(&other, gateway.record()).expect("the other folder");
-            if opened {
-                let answer = gateway.send(&json!({ "op": "status" }));
-                assert!(answer["fingerprint"].is_string(), "{answer}");
-            }
             let lines = gateway.lines();
-            assert_eq!(lines.len(), usize::from(older) + usize::from(opened));
+            assert_eq!(lines.len(), usize::from(kind != "empty"));
+            if status {
+                let answer = gateway.send(&json!({ "op": "status" }));
+                assert_eq!(answer, record_failed(), "{kind}");
+            }
             for request in [add(A), add(B), prove(A), daily()] {
                 let answer = service.during(&gateway, &request);
-                assert_eq!(answer, record_failed(), "{request}");
+                assert_eq!(answer, record_failed(), "{kind} {request}");
             }
-            service.no_proof();
-            assert_eq!(gateway.lines(), lines);
+            assert_eq!(gateway.lines(), lines, "{kind}");
 
-            gateway.restart();
-            let again = gateway.send(&add(A));
-            assert_eq!(again["error"] == "domain_exists", older, "{again}");
+            fs::rename(gateway.record(), &other).expect("the other folder");
+            fs::rename(saved, gateway.record()).expect("the record folder");
+            assert_eq!(gateway.bare_lines(), right, "{kind}");
+            for restart in [false, true] {
+                if restart {
+                    gateway.restart();
+                }
+                let again = gateway.send(&add(A));
+                refused(&again, "domain_exists");
+                assert_eq!(again["value"], format!("seawall-proof={token}"));
+            }
             gateway.add(B);
             gateway.verify();
         }
     }
 }
 
-/// Loses the record, lets another operation write to a new folder in its place, and then puts the
-/// record back, as a person repairs it.
+/// Loses the record, sends a request of another operation with a new folder in its place, and then
+/// puts the record back, as a person repairs it.
 fn repair_after_another_folder(gateway: &Gateway) {
     let saved = gateway.lose_record();
     fs::create_dir(gateway.record()).expect("an empty folder");
     let answer = gateway.send(&json!({ "op": "status" }));
-    assert!(answer["fingerprint"].is_string(), "{answer}");
+    assert_eq!(answer, record_failed());
     fs::rename(gateway.record(), gateway.folder.path("other")).expect("the other folder");
     fs::rename(saved, gateway.record()).expect("the record folder");
 }
 
-/// The gateway still has the other folder open when the record is back. The next line of a domain
-/// follows the last line of the record all the same.
+/// The next line of a domain follows the last line of the record that is back.
 #[test]
 fn a_token_follows_the_record_that_is_back() {
     let mut gateway = Gateway::start(&[A, B]);

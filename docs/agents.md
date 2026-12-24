@@ -1178,7 +1178,27 @@ When the line is too long or is not a JSON object, the record keeps nothing of i
 It keeps the number of bytes that the gateway read and their SHA-256 ([evidence-schema.md](evidence-schema.md), "The request in a line").
 
 When the record write fails, the response is `{"ok":false,"error":"record_failed"}`, with no `fingerprint`.
-The gateway opens the record again before the next request.
+The gateway takes a failed line back before it writes or reads the record again.
+If the gateway ends before that, the line can still be in the record, and the next start reads it.
+
+The gateway writes only to the record that it read at its start.
+Before each line, it compares the record folder and the last record file with the ones that it opened.
+If the folder is missing, or if another folder or file is in its place, the response is `record_failed` and the gateway writes nothing.
+The same holds when another program changed the length of the last file.
+The journal shows `seawall-gatewayd: writing the record: <error>`, and the error says what is wrong.
+
+There are two ways back:
+
+*   Move the original folder back to its path with a rename.
+    The next request then works, with no restart.
+*   Put a complete copy of the record at the path, then restart the gateway.
+    A copy always needs the restart, even when it is complete.
+
+Never restart the gateway while the record is missing or incomplete.
+A start with a missing or empty folder begins a new record.
+The gateway then no longer knows that it was stopped, so it accepts fixes again without a `resume`.
+It also loses the approved check files, the taken ids, the domain tokens and the unfinished actions.
+An older copy lacks everything that was written after it.
 
 ### The scope_check operation
 
@@ -1484,7 +1504,7 @@ These answers write no line:
 *   `{"ok":false,"error":"unknown_run"}`: the `corr` names no run.
 *   `{"ok":false,"error":"not_in_run"}`: the `target` is not in the run.
 *   `{"ok":false,"error":"no_such_line"}`: `from` is above 0, and the target has no line with that index.
-*   `{"ok":false,"error":"record_unreadable","detail":"<text>"}`: the record cannot be read.
+*   `{"ok":false,"error":"record_unreadable","detail":"<text>"}`: the record cannot be read, or another record is in its place.
 
 ### The report operation
 
@@ -1525,6 +1545,7 @@ Its area and exposure are `unknown`, and its rank is 5.
 A scope file that does not load is refused as `scope_file_invalid`, and a `target` that it lacks as `not_in_scope`.
 Each refusal writes one line.
 A record that cannot be read gives `{"ok":false,"error":"record_unreadable","detail":"<text>"}` and writes no line.
+So does another record in its place.
 
 ### The fix_plan operation
 
@@ -1896,6 +1917,8 @@ The refusals:
 
 *   `record_unreadable`: the record cannot be read, a broken chain or a malformed line included.
     The `refusal` line holds the error in `outputs.detail`, and no check runs.
+    When the record is missing, or another one is in its place, the gateway cannot write that line.
+    The response is then `record_failed`.
 *   `scope_file_invalid`: the scope file does not load.
 *   `config_invalid`: the configuration file has an invalid `check_deadline_seconds` or an invalid table `[advisories]`, as for `check`.
 *   `run_in_progress`: a re-test is going.
@@ -2102,8 +2125,7 @@ Otherwise the gateway writes one `withdrawal` line and answers as `check_approve
 The id stays taken.
 
 The three operations on check files reach no target, so they also run while the gateway is stopped.
-When the record write of one fails, the response is `record_failed`, and the line can still be in the record.
-The next of the three operations reads the record again before it decides.
+When the record write of one fails, the response is `record_failed`, and the approved files and the taken ids stay as they were.
 While the record is missing, or another one is in its place, each of them answers `record_failed`.
 
 ### The domain_add operation
@@ -2137,11 +2159,10 @@ A refusal of `domain_add`, `domain_prove` and `domain_daily` also has `detail`, 
 The refusals of "Requests and responses" come before the operation starts and have no `detail`.
 
 When the record write of one of the three operations fails, the response is `record_failed`.
-The line can still be in the record.
-After a failed write of any operation, the gateway reads the tokens and the proof results again before it uses them.
-While the record is missing, or another one is in its place, a request that needs them gets `record_failed`.
-An older copy that lacks the last line that the gateway knows for the domains counts as another one.
-A refusal that needs neither, such as `not_in_scope`, is written as usual.
+The tokens and the proof results stay as they were.
+While the record is missing, or another one is in its place, each of the three operations answers `record_failed`.
+A refusal such as `not_in_scope` then also becomes `record_failed`.
+No DNS query goes out in that case.
 
 ### The domain_prove operation
 
@@ -2205,7 +2226,7 @@ The run writes these lines, each with the run id as `corr`:
 | `failed` | A record write failed, or the run was not able to start. |
 | `unknown` | The gateway ended during the run, or while the run waited. It also ends a run whose `outcome` line was not written. |
 
-After a failed write, the record can be missing, or another one can be in its place.
+When a run writes a line, the record can be missing, or another one can be in its place.
 The run then asks for no further domain, and a waiting run does not start.
 The gateway goes on, and neither run gets an `outcome` line at that time.
 The next start on the record of these runs writes `unknown` for both.
@@ -2301,6 +2322,9 @@ The way out is `fix_reverse`, then a new `fix_plan` and `fix_approve`.
 A record that cannot be read, a broken chain or a malformed line included, stops the start with exit code 1.
 So does a `proof` line that the gateway does not know, and the error names the line.
 So does a recovery line that cannot be written.
+The start also stops when the gateway cannot open the last record file for writing.
+The journal then shows `seawall-gatewayd: opening the record: <error>`.
+Another record that comes to the path during the start stops it too.
 A gateway that starts anyway forgets the unfinished actions.
 systemd restarts the gateway every 5 seconds, and the start fails again until a person acts.
 The journal shows `seawall-gatewayd: cannot read the record: <error>`.

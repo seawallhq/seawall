@@ -1,9 +1,18 @@
 //! The writer: serialise an event, append it with a flush to disk, and rotate files by size.
+//!
+//! The writer keeps the folder and the last file open. It writes through these handles and never
+//! through the path, so a line reaches only the record that the writer opened. Before each line it
+//! compares the handles with the path, and refuses the line when another record is there.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::fs::{self, File, Metadata, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use nix::errno::Errno;
+use nix::fcntl::{OFlag, openat};
+use nix::sys::stat::Mode;
+use nix::unistd::{UnlinkatFlags, unlinkat};
 use sha2::{Digest, Sha256};
 
 use crate::{Error, Event, MIN_VERSION, ZERO_FINGERPRINT, file_name, parse_line, record_files};
@@ -25,26 +34,68 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     out
 }
 
+/// What is left to take back of an append that did not end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unfinished {
+    /// Bytes after the last line of the last file.
+    Tail,
+    /// The next file, which the append created.
+    NewFile,
+    /// The next file is gone, and the folder is not synced yet.
+    FolderSync,
+}
+
+/// How much of a line a failing write leaves in the file.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Left {
+    Nothing,
+    Part,
+    Whole,
+}
+
+/// The step of a take-back that fails.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// The cut of the tail, or the removal of the new file.
+    Undo,
+    /// The sync of the file or of the folder.
+    Sync,
+}
+
 /// Appends events to the record in one directory.
 ///
-/// Only one writer may write to a directory at a time.
+/// Only one writer may write to a directory at a time. The writer goes on only in the directory
+/// that it opened: while another one is at the path, each append is an error and writes nothing.
 #[derive(Debug)]
 pub struct Writer {
     dir: PathBuf,
     max_bytes: u64,
-    /// The number of the file that the next line goes into, unless it rotates.
+    /// The folder that [`Writer::open`] opened. An open handle keeps the device and inode number
+    /// from being given to another folder.
+    folder: File,
+    /// The last file, or `None` while the record has no file.
+    file: Option<File>,
+    /// The number of the last file, or 0 while the record has no file.
     file_no: u64,
+    /// The length of the last file after its last line.
+    len: u64,
     seq: u64,
     prev: String,
     /// The version of the last line, or [`MIN_VERSION`] for an empty record. An event of a lower
     /// version is refused.
     version: u64,
-    /// Set when a rollback failed. The file can then hold a partial line, so the writer refuses
-    /// every append until the record is opened again.
-    failed: bool,
-    /// Makes every write fail, so a test can reach the rollback.
+    /// Set before the first byte of an append and cleared when its line is synced or taken back. So
+    /// it stays after a take-back that failed and after a panic, and the bytes go before the next
+    /// line or read.
+    unfinished: Option<Unfinished>,
+    /// Makes every write fail after it wrote this much, so a test can reach the take-back.
     #[cfg(test)]
-    fail_writes: bool,
+    fail_writes: Option<Left>,
+    /// Makes this step of every take-back fail.
+    #[cfg(test)]
+    fail_take_back: Option<Step>,
 }
 
 impl Writer {
@@ -61,75 +112,157 @@ impl Writer {
     /// The last line can be of any version from [`MIN_VERSION`] to [`crate::VERSION`], so the
     /// writer goes on from a record whose last line has an older version: the next line has the
     /// next `seq`, the fingerprint of that line in `prev` and its own event's version in `v`.
+    ///
+    /// The last file is opened for writing, so a file that cannot be written is an error here. So is
+    /// another record that comes to the path during the call.
     pub fn open(dir: impl AsRef<Path>, max_bytes: u64) -> Result<Writer, Error> {
         let dir = dir.as_ref().to_path_buf();
         create_dirs(&dir)?;
+        let folder = File::open(&dir)?;
         let files = record_files(&dir)?;
         let mut writer = Writer {
             dir,
             max_bytes,
-            file_no: 1,
+            folder,
+            file: None,
+            file_no: files.len() as u64,
+            len: 0,
             seq: 0,
             prev: ZERO_FINGERPRINT.to_string(),
             version: MIN_VERSION,
-            failed: false,
+            unfinished: None,
             #[cfg(test)]
-            fail_writes: false,
+            fail_writes: None,
+            #[cfg(test)]
+            fail_take_back: None,
         };
-        let Some(last) = files.last() else {
-            return Ok(writer);
-        };
-        writer.file_no = files.len() as u64;
-        remove_torn_tail(last)?;
-        if files.len() > 1 && fs::metadata(last)?.len() == 0 {
-            remove_torn_tail(&files[files.len() - 2])?;
-        }
-        // Only the last file can be empty, so the last line is in one of the last two files.
-        for (i, file) in files.iter().enumerate().rev().take(2) {
-            let bytes = fs::read(file)?;
-            if bytes.is_empty() {
-                if i + 1 < files.len() {
+        if let Some((last, older)) = files.split_last() {
+            let mut file = open_file(&writer.folder, writer.file_no, OFlag::O_RDWR)?;
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)?;
+            let whole = whole_lines(&bytes);
+            writer.len = whole as u64;
+            if whole < bytes.len() {
+                cut(&file, writer.len)?;
+                bytes.truncate(whole);
+            }
+            writer.file = Some(file);
+            if !bytes.is_empty() {
+                writer.go_on_from(last, &bytes)?;
+            } else if let Some(before) = older.last() {
+                // Only the last file can be empty, so the last line is in the file before it.
+                let mut bytes = fs::read(before)?;
+                let whole = whole_lines(&bytes);
+                if whole < bytes.len() {
+                    cut(&OpenOptions::new().write(true).open(before)?, whole as u64)?;
+                    bytes.truncate(whole);
+                }
+                if bytes.is_empty() {
                     return Err(Error::Malformed {
-                        file: file.clone(),
+                        file: before.clone(),
                         line: 0,
                         reason: "empty file before the last file".into(),
                     });
                 }
-                continue;
+                writer.go_on_from(before, &bytes)?;
             }
-            let body = &bytes[..bytes.len() - 1];
-            let start = body.iter().rposition(|&b| b == b'\n').map_or(0, |p| p + 1);
-            let line_no = body[..start].iter().filter(|&&b| b == b'\n').count() + 1;
-            let raw = std::str::from_utf8(&body[start..]).map_err(|e| Error::Malformed {
-                file: file.clone(),
-                line: line_no,
-                reason: e.to_string(),
-            })?;
-            let (last, seq, _) = parse_line(file, line_no, raw)?;
-            writer.seq = seq;
-            writer.version = last.version;
-            writer.prev = fingerprint(raw);
-            break;
         }
+        writer.check()?;
         Ok(writer)
+    }
+
+    /// Takes the chain state from the last line in `bytes`, the whole lines of the file at `path`.
+    fn go_on_from(&mut self, path: &Path, bytes: &[u8]) -> Result<(), Error> {
+        let body = &bytes[..bytes.len() - 1];
+        let start = body.iter().rposition(|&b| b == b'\n').map_or(0, |p| p + 1);
+        let line_no = body[..start].iter().filter(|&&b| b == b'\n').count() + 1;
+        let raw = std::str::from_utf8(&body[start..]).map_err(|e| Error::Malformed {
+            file: path.to_path_buf(),
+            line: line_no,
+            reason: e.to_string(),
+        })?;
+        let (last, seq, _) = parse_line(path, line_no, raw)?;
+        self.seq = seq;
+        self.version = last.version;
+        self.prev = fingerprint(raw);
+        Ok(())
+    }
+
+    /// Makes sure that the record at the path is the one that this writer opened, and that it ends
+    /// with the writer's last line. [`Writer::append`] calls it before each line. A caller that only
+    /// reads the record calls [`Writer::check_for_read`].
+    ///
+    /// It first takes back what an append left that did not end. Then it compares the device and
+    /// inode numbers of the folder and of the last file with those at the path, and the length of the
+    /// last file with the length after the last line. It is an [`Error::Io`] when they differ. A
+    /// record that comes back by a rename passes again, and a copy of it does not.
+    pub fn check(&mut self) -> Result<(), Error> {
+        self.take_back()?;
+        self.compare()
+    }
+
+    /// Like [`Writer::check`], for a caller that then only reads the record.
+    ///
+    /// It also passes when the take-back fails but left nothing to read after the last line, as on a
+    /// file system that turned read-only before the first byte. The take-back, with its sync, is then
+    /// still due before the next line.
+    pub fn check_for_read(&mut self) -> Result<(), Error> {
+        match self.take_back() {
+            Ok(()) => self.compare(),
+            Err(_) if self.ends_at_the_last_line() => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Whether the record at the path is the writer's and has no byte after the last line.
+    fn ends_at_the_last_line(&self) -> bool {
+        // The comparison covers the last file only, and an unfinished append can have made the next.
+        let next = self.dir.join(file_name(self.file_no + 1));
+        self.compare().is_ok()
+            && (self.unfinished != Some(Unfinished::NewFile)
+                || fs::metadata(next).is_ok_and(|next| next.len() == 0))
+    }
+
+    /// Compares the open folder and the last file with the path, as [`Writer::check`] says.
+    fn compare(&self) -> Result<(), Error> {
+        let there = fs::metadata(&self.dir).map_err(|e| {
+            let text = format!("the record folder cannot be read: {e}: put it back. {RESTART}");
+            io::Error::new(e.kind(), text)
+        })?;
+        if !same(&there, &self.folder.metadata()?) {
+            return Err(other_record("another folder is in the place of the record"));
+        }
+        let Some(file) = &self.file else {
+            return Ok(());
+        };
+        let there = fs::metadata(self.dir.join(file_name(self.file_no))).map_err(|e| {
+            let text = format!("the last record file cannot be read: {e}: put it back. {RESTART}");
+            io::Error::new(e.kind(), text)
+        })?;
+        if !same(&there, &file.metadata()?) {
+            return Err(other_record(
+                "another file is in the place of the last record file",
+            ));
+        }
+        if there.len() != self.len {
+            return Err(other_record("another program changed the last record file"));
+        }
+        Ok(())
     }
 
     /// Appends one event and returns the fingerprint of its line.
     ///
     /// It returns `Ok` only after the line is written and synced to disk, so an error means
-    /// that the caller must not start the action. On an error it removes what it wrote and keeps
-    /// its chain state, so the next append retries from the same `seq` and fingerprint.
+    /// that the caller must not start the action. On an error it takes back what it wrote and keeps
+    /// its chain state, so the next append retries from the same `seq` and fingerprint. When the
+    /// take-back fails too, the next [`Writer::append`] or [`Writer::check`] does it first.
     ///
     /// Before it writes, it refuses an event whose version is outside [`MIN_VERSION`] to
     /// [`crate::VERSION`], whose kind does not exist in its version or does not allow its state
     /// there ([`Error::StateNotAllowed`]), and an event whose version is lower than the version
-    /// of the last line ([`Error::VersionLowered`]).
+    /// of the last line ([`Error::VersionLowered`]). Then it refuses another record at the path, as
+    /// [`Writer::check`] does.
     pub fn append(&mut self, event: &Event) -> Result<String, Error> {
-        if self.failed {
-            return Err(Error::Io(io::Error::other(
-                "an earlier append could not roll back; open the record again",
-            )));
-        }
         if !event.kind.allows(event.version, event.state) {
             return Err(Error::StateNotAllowed {
                 version: event.version,
@@ -143,43 +276,55 @@ impl Writer {
                 previous: self.version,
             });
         }
-        let seq = self.seq + 1;
-        let body = event.to_line(seq, &self.prev);
-        let mut line = body.clone().into_bytes();
-        line.push(b'\n');
+        self.check()?;
+        self.write(event)
+    }
 
-        let mut file_no = self.file_no;
-        let current_len = match fs::metadata(self.dir.join(file_name(file_no))) {
-            Ok(m) => m.len(),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
-            Err(e) => return Err(e.into()),
+    /// Writes the line of an event that may go into the record. It uses only the open handles, so a
+    /// folder that comes to the path after the comparison gets nothing.
+    fn write(&mut self, event: &Event) -> Result<String, Error> {
+        let seq = self.seq + 1;
+        let mut line = event.to_line(seq, &self.prev);
+        let prev = fingerprint(&line);
+        line.push('\n');
+        let bytes = line.len() as u64;
+
+        let is_full = self.len > 0 && self.len.saturating_add(bytes) > self.max_bytes;
+        let new_file = if self.file.is_none() || is_full {
+            let flags = OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL;
+            let file = open_file(&self.folder, self.file_no + 1, flags).map_err(|e| {
+                if e.kind() == io::ErrorKind::AlreadyExists {
+                    other_record("another program made the next record file")
+                } else {
+                    e.into()
+                }
+            })?;
+            // Only now is the file the writer's own. A file that was there stays.
+            self.unfinished = Some(Unfinished::NewFile);
+            Some(file)
+        } else {
+            self.unfinished = Some(Unfinished::Tail);
+            None
         };
-        if current_len > 0 && current_len.saturating_add(line.len() as u64) > self.max_bytes {
-            file_no += 1;
+        if let Err(e) = self.write_line(new_file.as_ref(), line.as_bytes()) {
+            return Err(match self.take_back() {
+                Ok(()) => e.into(),
+                Err(back) => {
+                    io::Error::other(format!("{e}; taking the line back failed: {back}")).into()
+                }
+            });
         }
-        let path = self.dir.join(file_name(file_no));
-        let mut file = OpenOptions::new().append(true).create(true).open(&path)?;
-        let start_len = file.metadata()?.len();
-        if let Err(e) = self.write_line(&mut file, &line, start_len == 0) {
-            let rollback = if start_len == 0 {
-                // The file was empty, so this append may have created it. Remove it, so the
-                // writer never appends to a file that has a higher-numbered file after it.
-                drop(file);
-                fs::remove_file(&path).and_then(|()| sync_dir(&self.dir))
-            } else {
-                // Remove what this append wrote, so the file ends with the last good line.
-                file.set_len(start_len).and_then(|()| file.sync_all())
-            };
-            if rollback.is_err() {
-                self.failed = true;
-            }
-            return Err(e.into());
+        self.unfinished = None;
+        if let Some(file) = new_file {
+            self.file = Some(file);
+            self.file_no += 1;
+            self.len = 0;
         }
-        self.file_no = file_no;
+        self.len += bytes;
         self.seq = seq;
-        self.prev = fingerprint(&body);
         self.version = event.version;
-        Ok(self.prev.clone())
+        self.prev.clone_from(&prev);
+        Ok(prev)
     }
 
     /// The `seq` of the last line of the record: the line that the last append wrote, or the
@@ -188,33 +333,128 @@ impl Writer {
         self.seq
     }
 
-    fn write_line(&self, file: &mut File, line: &[u8], new_file: bool) -> io::Result<()> {
+    /// The fingerprint of the last line, or 64 zeros for an empty record.
+    pub fn fingerprint(&self) -> &str {
+        &self.prev
+    }
+
+    /// Writes the line to the new file, or else to the last one, and syncs it.
+    fn write_line(&self, new_file: Option<&File>, line: &[u8]) -> io::Result<()> {
+        let Some(mut file) = new_file.or(self.file.as_ref()) else {
+            return Err(io::Error::other("the record has no open file"));
+        };
         #[cfg(test)]
-        if self.fail_writes {
+        if let Some(left) = self.fail_writes {
+            let bytes = match left {
+                Left::Nothing => 0,
+                Left::Part => line.len() / 2,
+                Left::Whole => line.len(),
+            };
+            file.write_all(&line[..bytes])?;
             return Err(io::Error::other("write failed for the test"));
         }
         file.write_all(line)?;
         file.sync_data()?;
-        // The file was empty, so this append may have created it: sync the directory too, so the
-        // new directory entry is on disk.
-        if new_file {
-            sync_dir(&self.dir)?;
+        // The first line of a file: sync the folder too, so the entry of the file is on disk.
+        if new_file.is_some() || self.len == 0 {
+            self.folder.sync_all()?;
+        }
+        Ok(())
+    }
+
+    /// Takes back what an append left that did not end, so the record ends with the last line that
+    /// was acknowledged. The mark goes only when the last step worked.
+    fn take_back(&mut self) -> io::Result<()> {
+        match self.unfinished {
+            None => return Ok(()),
+            Some(Unfinished::Tail) => {
+                if let Some(file) = &self.file {
+                    // `set_len` would make a shorter file longer.
+                    if file.metadata()?.len() < self.len {
+                        return Err(io::Error::other(refusal(
+                            "another program made the last record file shorter",
+                        )));
+                    }
+                    #[cfg(test)]
+                    self.fail_step(Step::Undo)?;
+                    file.set_len(self.len)?;
+                    #[cfg(test)]
+                    self.fail_step(Step::Sync)?;
+                    file.sync_all()?;
+                }
+            }
+            Some(Unfinished::NewFile) => {
+                #[cfg(test)]
+                self.fail_step(Step::Undo)?;
+                let name = file_name(self.file_no + 1);
+                match unlinkat(&self.folder, name.as_str(), UnlinkatFlags::NoRemoveDir) {
+                    Ok(()) | Err(Errno::ENOENT) => {}
+                    Err(e) => return Err(e.into()),
+                }
+                // From here on, a file with this name is another program's, so it is not removed.
+                self.unfinished = Some(Unfinished::FolderSync);
+                self.sync_removal()?;
+            }
+            Some(Unfinished::FolderSync) => self.sync_removal()?,
+        }
+        self.unfinished = None;
+        Ok(())
+    }
+
+    /// Syncs the folder after the removal of a new file.
+    fn sync_removal(&self) -> io::Result<()> {
+        #[cfg(test)]
+        self.fail_step(Step::Sync)?;
+        self.folder.sync_all()
+    }
+
+    #[cfg(test)]
+    fn fail_step(&self, step: Step) -> io::Result<()> {
+        if self.fail_take_back == Some(step) {
+            return Err(io::Error::other("take-back failed for the test"));
         }
         Ok(())
     }
 }
 
-/// Truncates a file that does not end with a line feed to its last line feed, or to length 0.
-fn remove_torn_tail(path: &Path) -> Result<(), Error> {
-    let bytes = fs::read(path)?;
-    if bytes.last().is_none_or(|&b| b == b'\n') {
-        return Ok(());
-    }
-    let keep = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |p| p + 1);
-    let file = OpenOptions::new().write(true).open(path)?;
-    file.set_len(keep as u64)?;
-    file.sync_all()?;
-    Ok(())
+/// Whether both are the same file or folder.
+fn same(a: &Metadata, b: &Metadata) -> bool {
+    (a.dev(), a.ino()) == (b.dev(), b.ino())
+}
+
+/// What a restart needs. A start creates a missing folder and takes an empty record, and its state
+/// comes from the record alone.
+const RESTART: &str = "Restart the gateway only with the complete record at the path: a start \
+                       without it loses the stop state, the approvals and the unfinished fixes";
+
+/// The text of a refusal, with what a person can do.
+fn refusal(what: &str) -> String {
+    format!("{what}: put the right one back. {RESTART}")
+}
+
+/// The refusal of a record that is not the writer's.
+fn other_record(what: &str) -> Error {
+    Error::Io(io::Error::other(refusal(what)))
+}
+
+/// Opens the record file with this number in the open folder, for appending. A file that it creates
+/// gets the mode 0666 under the umask, as [`OpenOptions`] gives it.
+fn open_file(folder: &File, number: u64, flags: OFlag) -> io::Result<File> {
+    let flags = flags | OFlag::O_APPEND | OFlag::O_CLOEXEC;
+    let mode = Mode::from_bits_truncate(0o666);
+    let file = openat(folder, file_name(number).as_str(), flags, mode)?;
+    Ok(File::from(file))
+}
+
+/// The length of the whole lines of a file with these bytes. What follows is a torn tail.
+fn whole_lines(bytes: &[u8]) -> usize {
+    bytes.iter().rposition(|&b| b == b'\n').map_or(0, |p| p + 1)
+}
+
+/// Cuts a file, open for writing, to this length.
+fn cut(file: &File, len: u64) -> io::Result<()> {
+    file.set_len(len)?;
+    file.sync_all()
 }
 
 fn sync_dir(dir: &Path) -> io::Result<()> {
@@ -260,11 +500,12 @@ fn create_dirs(dir: &Path) -> io::Result<()> {
 mod tests {
     use std::fs::{self, OpenOptions};
     use std::io::Write;
+    use std::path::{Path, PathBuf};
 
     use serde_json::json;
 
-    use super::{Writer, fingerprint};
-    use crate::{Event, Kind, State, VERSION, file_name, read_all, verify_chain};
+    use super::{Left, Step, Unfinished, Writer, fingerprint};
+    use crate::{Event, Kind, State, VERSION, ZERO_FINGERPRINT, file_name, read_all, verify_chain};
 
     fn event(target: &str) -> Event {
         Event {
@@ -282,6 +523,29 @@ mod tests {
         }
     }
 
+    /// A new temporary folder, which the caller removes, and the path of a record in it.
+    fn temp(name: &str) -> (PathBuf, PathBuf) {
+        let tmp = std::env::temp_dir().join(format!(
+            "evidence-writer-unit-{}-{name}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir(&tmp).unwrap();
+        let dir = tmp.join("record");
+        (tmp, dir)
+    }
+
+    /// The names and the bytes of the files in a folder.
+    fn content(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut files: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .map(|path| (path.clone(), fs::read(path).unwrap()))
+            .collect();
+        files.sort();
+        files
+    }
+
     #[test]
     fn seq_is_the_seq_of_the_last_line() {
         let tmp =
@@ -294,9 +558,9 @@ mod tests {
         w.append(&event("b")).unwrap();
         assert_eq!(w.seq(), 2);
         // A failed append keeps the seq of the last line written.
-        w.fail_writes = true;
+        w.fail_writes = Some(Left::Part);
         assert!(w.append(&event("c")).is_err());
-        w.fail_writes = false;
+        w.fail_writes = None;
         assert_eq!(w.seq(), 2);
         // A writer that opens the record goes on from its last line.
         assert_eq!(Writer::open(&dir, 2000).unwrap().seq(), 2);
@@ -315,9 +579,9 @@ mod tests {
         w.append(&event(&"a".repeat(700))).unwrap();
 
         // This line does not fit, so the append rotates into file 2, and the write fails.
-        w.fail_writes = true;
+        w.fail_writes = Some(Left::Part);
         assert!(w.append(&event(&"b".repeat(1500))).is_err());
-        w.fail_writes = false;
+        w.fail_writes = None;
         assert!(!dir.join(file_name(2)).exists());
 
         // The next small line goes into file 1, which is still the last file.
@@ -362,6 +626,200 @@ mod tests {
         assert_eq!(verify_chain(&dir).unwrap(), good);
         let fp = w.append(&event("b")).unwrap();
         assert_eq!(verify_chain(&dir).unwrap(), fp);
+        fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    /// The comparison and the write are two steps, so a folder can be swapped between them.
+    #[test]
+    fn a_swap_after_the_comparison_reaches_only_the_right_record() {
+        // In a small file size, the line goes to a new file.
+        for (max_bytes, files) in [(1 << 20, 1), (1, 2)] {
+            let (tmp, dir) = temp(&format!("swap-{files}"));
+            let mut w = Writer::open(&dir, max_bytes).unwrap();
+            w.append(&event("a")).unwrap();
+            w.check().unwrap();
+            let moved = tmp.join("moved");
+            fs::rename(&dir, &moved).unwrap();
+            let mut other = Writer::open(&dir, max_bytes).unwrap();
+            other.append(&event("other")).unwrap();
+            let before = content(&dir);
+
+            let good = w.write(&event("b")).unwrap();
+            assert_eq!(content(&dir), before);
+            assert_eq!(content(&moved).len(), files);
+            assert_eq!(verify_chain(&moved).unwrap(), good);
+            fs::remove_dir_all(&tmp).unwrap();
+        }
+    }
+
+    /// Bytes that could not be taken back are in no later line and in no read.
+    #[test]
+    fn a_take_back_that_failed_is_done_before_the_next_line() {
+        for max_bytes in [1 << 20, 1] {
+            for left in [Left::Part, Left::Whole] {
+                for step in [Step::Undo, Step::Sync] {
+                    let (tmp, dir) = temp(&format!("take-back-{max_bytes}-{left:?}-{step:?}"));
+                    let mut w = Writer::open(&dir, max_bytes).unwrap();
+                    let first = w.append(&event("a")).unwrap();
+                    let whole = content(&dir);
+                    w.fail_writes = Some(left);
+                    w.fail_take_back = Some(step);
+                    assert!(w.append(&event("b")).is_err());
+                    assert_eq!(content(&dir) == whole, step == Step::Sync);
+                    // Until the take-back works, there is no line.
+                    w.fail_writes = None;
+                    assert!(w.append(&event("b")).is_err());
+                    assert!(w.check().is_err());
+                    // A read goes on only when nothing but the sync is left.
+                    assert_eq!(w.check_for_read().is_ok(), step == Step::Sync);
+                    assert!(w.unfinished.is_some());
+                    assert_eq!((w.seq(), w.fingerprint()), (1, first.as_str()));
+
+                    w.fail_take_back = None;
+                    if left == Left::Part {
+                        w.check().unwrap();
+                        assert_eq!(content(&dir), whole);
+                    }
+                    let good = w.append(&event("c")).unwrap();
+                    let lines = read_all(&dir).unwrap();
+                    assert_eq!(lines.len(), 2);
+                    assert_eq!(lines[1]["target"], "c");
+                    assert_eq!(verify_chain(&dir).unwrap(), good);
+                    fs::remove_dir_all(&tmp).unwrap();
+                }
+            }
+        }
+    }
+
+    /// A file system that turned read-only fails the write before its first byte, and the take-back.
+    #[test]
+    fn a_read_goes_on_when_nothing_is_left_to_cut() {
+        for max_bytes in [1 << 20, 1] {
+            let (tmp, dir) = temp(&format!("read-only-{max_bytes}"));
+            let mut w = Writer::open(&dir, max_bytes).unwrap();
+            let first = w.append(&event("a")).unwrap();
+            w.fail_writes = Some(Left::Nothing);
+            w.fail_take_back = Some(Step::Undo);
+            for _ in 0..2 {
+                assert!(w.append(&event("b")).is_err());
+                assert!(w.check().is_err());
+                w.check_for_read().unwrap();
+                assert_eq!(verify_chain(&dir).unwrap(), first);
+                // The read leaves the take-back to the next line.
+                assert!(w.unfinished.is_some());
+            }
+            // Another folder is refused for a read too.
+            let moved = tmp.join("moved");
+            fs::rename(&dir, &moved).unwrap();
+            fs::create_dir(&dir).unwrap();
+            assert!(w.check_for_read().is_err());
+            fs::remove_dir(&dir).unwrap();
+            fs::rename(&moved, &dir).unwrap();
+
+            (w.fail_writes, w.fail_take_back) = (None, None);
+            let good = w.append(&event("b")).unwrap();
+            assert_eq!(read_all(&dir).unwrap().len(), 2);
+            assert_eq!(verify_chain(&dir).unwrap(), good);
+            fs::remove_dir_all(&tmp).unwrap();
+        }
+    }
+
+    /// A start with a missing or empty folder begins a new record, so each text names the condition.
+    #[test]
+    fn a_refusal_says_what_a_restart_needs() {
+        let (tmp, dir) = temp("restart-text");
+        let mut w = Writer::open(&dir, 1 << 20).unwrap();
+        w.append(&event("a")).unwrap();
+        let file = dir.join(file_name(1));
+        let refused = |w: &mut Writer, what: &str| {
+            let error = w.check().unwrap_err().to_string();
+            assert!(error.contains(what), "{error}");
+            assert!(error.contains("only with the complete record"), "{error}");
+        };
+
+        let moved = tmp.join("moved");
+        fs::rename(&dir, &moved).unwrap();
+        refused(&mut w, "the record folder cannot be read");
+        fs::create_dir(&dir).unwrap();
+        refused(&mut w, "another folder");
+        fs::remove_dir(&dir).unwrap();
+        fs::rename(&moved, &dir).unwrap();
+
+        fs::rename(&file, &moved).unwrap();
+        refused(&mut w, "the last record file cannot be read");
+        fs::rename(&moved, &file).unwrap();
+
+        w.fail_writes = Some(Left::Part);
+        w.fail_take_back = Some(Step::Undo);
+        assert!(w.append(&event("b")).is_err());
+        w.fail_take_back = None;
+        OpenOptions::new()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_len(10)
+            .unwrap();
+        refused(&mut w, "shorter");
+        fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    /// A new file that is gone is not removed again, because its name can be another program's.
+    #[test]
+    fn a_file_that_came_after_the_take_back_stays() {
+        let (tmp, dir) = temp("take-back-other");
+        let mut w = Writer::open(&dir, 1).unwrap();
+        w.append(&event("a")).unwrap();
+        w.fail_writes = Some(Left::Whole);
+        w.fail_take_back = Some(Step::Sync);
+        assert!(w.append(&event("b")).is_err());
+        assert_eq!(w.unfinished, Some(Unfinished::FolderSync));
+        (w.fail_writes, w.fail_take_back) = (None, None);
+
+        let next = dir.join(file_name(2));
+        fs::write(&next, b"another program").unwrap();
+        for _ in 0..2 {
+            let error = w.append(&event("b")).unwrap_err().to_string();
+            assert!(error.contains("made the next record file"), "{error}");
+            assert_eq!(fs::read(&next).unwrap(), b"another program");
+        }
+        fs::remove_file(&next).unwrap();
+        let good = w.append(&event("b")).unwrap();
+        assert_eq!(verify_chain(&dir).unwrap(), good);
+        fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn a_take_back_never_makes_a_file_longer() {
+        let (tmp, dir) = temp("take-back-short");
+        let mut w = Writer::open(&dir, 1 << 20).unwrap();
+        w.append(&event("a")).unwrap();
+        w.append(&event("b")).unwrap();
+        w.fail_writes = Some(Left::Part);
+        w.fail_take_back = Some(Step::Undo);
+        assert!(w.append(&event("c")).is_err());
+        (w.fail_writes, w.fail_take_back) = (None, None);
+        let file = OpenOptions::new()
+            .write(true)
+            .open(dir.join(file_name(1)))
+            .unwrap();
+        file.set_len(10).unwrap();
+        let error = w.append(&event("c")).unwrap_err().to_string();
+        assert!(error.contains("shorter"), "{error}");
+        assert_eq!(file.metadata().unwrap().len(), 10);
+        fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn the_fingerprint_is_that_of_the_last_line() {
+        let (tmp, dir) = temp("fingerprint");
+        let mut w = Writer::open(&dir, 1 << 20).unwrap();
+        assert_eq!(w.fingerprint(), ZERO_FINGERPRINT);
+        let first = w.append(&event("a")).unwrap();
+        assert_eq!(w.fingerprint(), first);
+        w.fail_writes = Some(Left::Whole);
+        assert!(w.append(&event("b")).is_err());
+        assert_eq!(w.fingerprint(), first);
+        assert_eq!(Writer::open(&dir, 1 << 20).unwrap().fingerprint(), first);
         fs::remove_dir_all(&tmp).unwrap();
     }
 

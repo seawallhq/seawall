@@ -689,6 +689,7 @@ dependencies = [
 name = "evidence"
 version = "0.0.0"
 dependencies = [
+ "nix 0.32.0",
  "serde_json",
  "sha2",
 ]

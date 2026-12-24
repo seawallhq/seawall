@@ -238,6 +238,183 @@ fn failed_write_returns_an_error_and_the_chain_goes_on() {
     verify_chain(&dir).unwrap();
 }
 
+/// The names and the bytes of the files in a folder, or `None` when there is no folder.
+fn content(dir: &Path) -> Option<Vec<(PathBuf, Vec<u8>)>> {
+    let mut files: Vec<_> = fs::read_dir(dir)
+        .ok()?
+        .map(|entry| entry.unwrap().path())
+        .map(|path| (path.clone(), fs::read(path).unwrap()))
+        .collect();
+    files.sort();
+    Some(files)
+}
+
+/// Copies the files of a record into a new folder.
+fn copy(from: &Path, to: &Path) {
+    fs::create_dir(to).unwrap();
+    for path in evidence::record_files(from).unwrap() {
+        fs::copy(&path, to.join(path.file_name().unwrap())).unwrap();
+    }
+}
+
+/// A new record with lines of these targets.
+fn new_record(dir: &Path, max_bytes: u64, targets: &[&str]) {
+    let mut w = Writer::open(dir, max_bytes).unwrap();
+    for target in targets {
+        w.append(&event(target)).unwrap();
+    }
+}
+
+/// The file sizes of the tests with another record: one keeps one file, and the other starts a new
+/// file for each line.
+const SIZES: [u64; 2] = [1 << 20, 1];
+
+#[test]
+fn another_record_at_the_path_gets_no_line() {
+    for max_bytes in SIZES {
+        for other in ["empty", "older", "whole", "foreign", "missing"] {
+            let tmp = TempDir::new();
+            let dir = tmp.record();
+            let mut w = Writer::open(&dir, max_bytes).unwrap();
+            w.append(&event("host-a")).unwrap();
+            let there = tmp.0.join("other");
+            match other {
+                "empty" => fs::create_dir(&there).unwrap(),
+                "older" => copy(&dir, &there),
+                "foreign" => new_record(&there, max_bytes, &["x", "y"]),
+                _ => {}
+            }
+            w.append(&event("host-b")).unwrap();
+            if other == "whole" {
+                copy(&dir, &there);
+            }
+
+            let aside = tmp.0.join("aside");
+            let right = content(&dir);
+            fs::rename(&dir, &aside).unwrap();
+            if other != "missing" {
+                fs::rename(&there, &dir).unwrap();
+            }
+            let before = content(&dir);
+            for _ in 0..2 {
+                let result = w.append(&event("host-c"));
+                assert!(matches!(result, Err(Error::Io(_))), "{other}: {result:?}");
+                assert_eq!(content(&dir), before, "{other}");
+            }
+
+            if other != "missing" {
+                fs::rename(&dir, &there).unwrap();
+            }
+            fs::rename(&aside, &dir).unwrap();
+            assert_eq!(content(&dir), right, "{other}");
+            let last = w.append(&event("host-c")).unwrap();
+            assert_eq!(verify_chain(&dir).unwrap(), last, "{other}");
+            drop(w);
+            let mut w = Writer::open(&dir, max_bytes).unwrap();
+            let last = w.append(&event("host-d")).unwrap();
+            assert_eq!(verify_chain(&dir).unwrap(), last, "{other}");
+            assert_eq!(read_all(&dir).unwrap().len(), 4, "{other}");
+        }
+    }
+}
+
+#[test]
+fn another_file_in_the_folder_gets_no_line() {
+    for max_bytes in SIZES {
+        for change in ["replaced", "removed", "overwritten", "longer"] {
+            let tmp = TempDir::new();
+            let dir = tmp.record();
+            let mut w = Writer::open(&dir, max_bytes).unwrap();
+            w.append(&event("host-a")).unwrap();
+            let older = tmp.0.join("older");
+            fs::copy(file(&dir, 1), &older).unwrap();
+            w.append(&event("host-b")).unwrap();
+            let last_file = evidence::record_files(&dir).unwrap().pop().unwrap();
+            let right = fs::read(&last_file).unwrap();
+            let aside = tmp.0.join("aside");
+            match change {
+                "replaced" => {
+                    fs::rename(&last_file, &aside).unwrap();
+                    fs::copy(&aside, &last_file).unwrap();
+                }
+                "removed" => fs::rename(&last_file, &aside).unwrap(),
+                "overwritten" => {
+                    // The files of one line have the same length, so the copy has none.
+                    if max_bytes == 1 {
+                        fs::write(&older, b"").unwrap();
+                    }
+                    fs::copy(&older, &last_file).map(|_| ()).unwrap();
+                }
+                _ => OpenOptions::new()
+                    .append(true)
+                    .open(&last_file)
+                    .unwrap()
+                    .write_all(br#"{"v":4,"insta"#)
+                    .unwrap(),
+            }
+            let before = content(&dir);
+            assert!(w.append(&event("host-c")).is_err(), "{change}");
+            assert_eq!(content(&dir), before, "{change}");
+
+            // A new writer cuts the start of a line. Otherwise the right file comes back.
+            match change {
+                "longer" => {
+                    w = Writer::open(&dir, max_bytes).unwrap();
+                    assert_eq!(fs::read(&last_file).unwrap(), right);
+                }
+                "overwritten" => fs::write(&last_file, &right).unwrap(),
+                _ => fs::rename(&aside, &last_file).unwrap(),
+            }
+            let last = w.append(&event("host-c")).unwrap();
+            assert_eq!(verify_chain(&dir).unwrap(), last, "{change}");
+        }
+    }
+}
+
+#[test]
+fn a_record_with_no_line_takes_no_other_record() {
+    let tmp = TempDir::new();
+    let dir = tmp.record();
+    let mut w = Writer::open(&dir, 1 << 20).unwrap();
+    let aside = tmp.0.join("aside");
+    fs::rename(&dir, &aside).unwrap();
+    new_record(&dir, 1 << 20, &["x"]);
+    let before = content(&dir);
+    assert!(w.append(&event("host-a")).is_err());
+    assert_eq!(content(&dir), before);
+
+    // The same with the foreign file in the folder of the writer.
+    let there = tmp.0.join("other");
+    fs::rename(&dir, &there).unwrap();
+    fs::rename(&aside, &dir).unwrap();
+    fs::copy(file(&there, 1), file(&dir, 1)).unwrap();
+    let before = content(&dir);
+    assert!(w.append(&event("host-a")).is_err());
+    assert_eq!(content(&dir), before);
+
+    fs::remove_file(file(&dir, 1)).unwrap();
+    let last = w.append(&event("host-a")).unwrap();
+    assert_eq!(verify_chain(&dir).unwrap(), last);
+}
+
+#[test]
+fn a_next_file_that_the_writer_did_not_make_is_refused() {
+    for bytes in [&b""[..], b"another program"] {
+        let tmp = TempDir::new();
+        let dir = tmp.record();
+        let mut w = Writer::open(&dir, 1).unwrap();
+        w.append(&event("host-a")).unwrap();
+        fs::write(file(&dir, 2), bytes).unwrap();
+        for _ in 0..2 {
+            assert!(w.append(&event("host-b")).is_err());
+            assert_eq!(fs::read(file(&dir, 2)).unwrap(), bytes);
+        }
+        fs::remove_file(file(&dir, 2)).unwrap();
+        let last = w.append(&event("host-b")).unwrap();
+        assert_eq!(verify_chain(&dir).unwrap(), last);
+    }
+}
+
 #[test]
 fn torn_tail_is_removed_on_open() {
     let tmp = TempDir::new();
