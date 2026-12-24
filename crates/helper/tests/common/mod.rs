@@ -60,13 +60,14 @@ pub fn refused() -> Vec<Refused> {
 
 /// How many of the cases of [`mode_refused`] have each first word. `None` counts the calls with no
 /// word or with an unknown mode.
-const MODE_COUNTS: [(Option<&str>, usize); 6] = [
+const MODE_COUNTS: [(Option<&str>, usize); 7] = [
     (None, 17),
     (Some("apply"), 222),
     (Some("confirm"), 25),
     (Some("reverse"), 25),
     (Some("inspect"), 13),
     (Some("load-tables"), 1),
+    (Some("load-ruleset"), 22),
 ];
 
 /// Each mode and each fact has the number of cases that this folder states for it, and every fact
@@ -301,6 +302,31 @@ fn mode_refused() -> Vec<Refused> {
 
     // The mode of the boot unit.
     add(&["load-tables", "x"], "load-tables takes no argument");
+
+    // The mode of the drop-in of nftables.service, which names the file in an `include` line.
+    let takes = "load-ruleset takes the path of a file or none";
+    add(&["load-ruleset"], takes);
+    add(&["load-ruleset", "/etc/nftables.conf", "x"], takes);
+    let path = "the path of the ruleset file is not valid";
+    for meta in METAS {
+        add(
+            &["load-ruleset", &with_meta("/etc/nftables.conf", meta)],
+            path,
+        );
+    }
+    for word in [
+        "",
+        "None",
+        "etc/nftables.conf",
+        "/etc/*.nft",
+        "/etc/[a].nft",
+        "/etc/a?.nft",
+        "/etc/a\"b",
+        "/etc/a\nb",
+        &format!("/{}", "a".repeat(255)),
+    ] {
+        add(&["load-ruleset", word], path);
+    }
 
     cases
 }

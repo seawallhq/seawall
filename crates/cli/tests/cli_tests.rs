@@ -4856,7 +4856,7 @@ fn uninstall_tail(owner_root: bool, placed: &[&str], targets: &[&str]) -> Vec<St
             "systemctl disable seawall-firewall.service",
             "userdel -r seawall-read",
             "userdel -r seawall-write",
-            "rm -f /usr/local/sbin/seawall-helper /etc/sudoers.d/seawall /etc/systemd/system/seawall-firewall.service /etc/systemd/system/nftables.service.d/seawall.conf /etc/seawall-target/.lock",
+            "rm -f /usr/local/sbin/seawall-helper /etc/sudoers.d/seawall /etc/systemd/system/seawall-firewall.service /etc/systemd/system/nftables.service.d/00-seawall.conf /etc/systemd/system/nftables.service.d/seawall.conf /etc/systemd/system/nftables.service.d/seawall-path.conf /etc/seawall-target/.lock",
             "systemctl daemon-reload",
             "rm -rf /etc/seawall-target/nftables",
             "rm -rf /var/lib/seawall-target",

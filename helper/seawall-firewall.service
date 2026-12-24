@@ -1,9 +1,10 @@
 # The Seawall firewall boot unit of a target. Install as
-# /etc/systemd/system/seawall-firewall.service, with the drop-in nftables-seawall.conf of
-# nftables.service, then enable it. It loads each table file in /etc/seawall-target/nftables/ whose
-# mark beside it says that the plan is confirmed, so that a confirmed firewall fix is in force again
-# after a restart of the target, before the network services start. A table that does not load does
-# not stop the others, and the unit then ends failed. The journal names the tables.
+# /etc/systemd/system/seawall-firewall.service, with the drop-ins nftables-seawall.conf and
+# nftables-seawall-ruleset.conf of nftables.service, then enable it. It loads each table file in
+# /etc/seawall-target/nftables/ whose mark beside it says that the plan is confirmed, so that a
+# confirmed firewall fix is in force again after a restart of the target, before the network services
+# start. A table that does not load does not stop the others, and the unit then ends failed. The
+# journal names the tables.
 #
 # It waits for no mount, because a mount can need the network, and this unit comes before the
 # network. That is a cycle, and systemd breaks it by dropping a start job. So it needs nothing of
@@ -18,8 +19,10 @@
 # unit adds it.
 #
 # After=nftables.service is only an order. A dependency on that service, such as PartOf=, can keep a
-# unit that conflicts with it from starting at boot, and firewalld.service is one. The drop-in loads
-# the tables again after each start, reload and stop of nftables.service.
+# unit that conflicts with it from starting at boot, and firewalld.service is one. The drop-ins
+# keep the tables through each start, reload and stop of nftables.service. ReloadPropagatedFrom= runs
+# one more load after a reload, which is needed only when the load of the drop-in gave up on the lock.
+# A load leaves a loaded table in place, so one more does no harm.
 [Unit]
 Description=Seawall firewall tables
 Documentation=https://github.com/seawallhq/seawall/blob/main/helper/install.md

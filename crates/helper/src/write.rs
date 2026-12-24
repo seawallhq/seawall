@@ -1,5 +1,5 @@
-//! `apply`, `confirm` and `reverse` of the helper's 3 step types, and `load-tables`. The first
-//! three work as `apply`, `confirm`,
+//! `apply`, `confirm` and `reverse` of the helper's 3 step types, `load-tables` and
+//! `load-ruleset`. The first three work as `apply`, `confirm`,
 //! `reverse` and the functions that they call in `helper/seawall-helper` do them: the same order
 //! of checks and effects, the same saved state, lock, reverse timer, `reverse-failed` marker,
 //! reasons and exit codes. A saved state that the shell helper wrote is read here. An earlier
@@ -7,7 +7,8 @@
 //! reverse the firewall steps with this helper before you install an earlier one.
 //!
 //! The table of `firewall_restrict_port` also has a file in [`TABLES_DIR`], which the boot unit
-//! [`BOOT_UNIT`] and the drop-in of `nftables.service` load through `load-tables`. A mark beside the
+//! [`BOOT_UNIT`] and the drop-in of `nftables.service` load through `load-tables`. A second drop-in
+//! loads it together with the operator's own rules through `load-ruleset`. A mark beside the
 //! file ([`STOPPING`], [`CONFIRMED`]) says that the plan is confirmed, and only then the table loads.
 //! With a guard delay, `confirm` writes the file and the mark, because the guard timer does not
 //! survive a restart: a restart before `confirm` then removes the table. Without a guard delay,
@@ -20,8 +21,8 @@
 //! 1. [`lock_path`] in the state folder, which `apply`, `confirm` and `reverse` of every step type
 //!    hold for their whole run. It keeps these modes apart from each other.
 //! 2. [`tables_lock_path`] in the parent of the table folder. The same three modes take it second,
-//!    for `firewall_restrict_port` only, before their first look at a table file. `load-tables` takes
-//!    only this one. It keeps a load apart from the three modes.
+//!    for `firewall_restrict_port` only, before their first look at a table file. `load-tables` and
+//!    `load-ruleset` take only this one. It keeps a load apart from the three modes.
 //!
 //! No run takes the first lock while it holds the second, so no two runs wait for each other.
 //! `apply cancel` takes neither lock.
@@ -88,6 +89,9 @@ pub const LOCK_WAIT: Duration = Duration::from_secs(60);
 /// ruleset, so it outlasts a slow run of another mode. It has an end, because `nftables.service`
 /// waits for the load. `TimeoutStartSec=` of the boot unit and of the drop-in is longer.
 pub const LOAD_LOCK_WAIT: Duration = Duration::from_secs(300);
+/// The longest wait of `load-ruleset` for its lock. It is short, because the operator's own rules are
+/// missing while a start of `nftables.service` waits. When it ends, the drop-in runs the stock command.
+pub const RULESET_LOCK_WAIT: Duration = Duration::from_secs(10);
 
 /// A write mode that failed: exit [`EXIT_CANNOT`] (the target is as before),
 /// [`EXIT_CHANGED`] (the target can be changed, the saved state stays) or, for `apply` only,
@@ -153,6 +157,8 @@ pub trait Target: SigEnv {
     fn lock_wait(&self) -> Duration;
     /// The longest wait of `load-tables` for its lock, [`LOAD_LOCK_WAIT`].
     fn load_lock_wait(&self) -> Duration;
+    /// The longest wait of `load-ruleset` for its lock, [`RULESET_LOCK_WAIT`].
+    fn ruleset_lock_wait(&self) -> Duration;
 }
 
 /// The machine the helper runs on.
@@ -228,6 +234,10 @@ impl Target for RealTarget {
 
     fn load_lock_wait(&self) -> Duration {
         LOAD_LOCK_WAIT
+    }
+
+    fn ruleset_lock_wait(&self) -> Duration {
+        RULESET_LOCK_WAIT
     }
 }
 
@@ -780,11 +790,31 @@ fn step_rules(plan: &Plan<'_>, step: &Step) -> Result<String, String> {
     Ok(firewall_rules(&plan.table(), port, addresses))
 }
 
+/// The first two lines of a table file, which [`table_file_text`] explains.
+fn table_file_head(table: &str) -> String {
+    format!("table inet {table}\ndelete table inet {table}\n")
+}
+
 /// The text of a table file. `nft` runs it as one transaction: the first two lines remove a table
 /// that is loaded already, and make sure that the removal finds one. So a load never doubles the
-/// rules.
+/// rules. The loads give `nft` the text of [`in_place`] first.
 fn table_file_text(table: &str, rules: &str) -> String {
-    format!("table inet {table}\ndelete table inet {table}\n{rules}")
+    format!("{}{rules}", table_file_head(table))
+}
+
+/// The text of a table file with `flush table` in place of `delete table`. The load then keeps a table
+/// that is loaded, with its chain and the drop policy of the chain. A load that deletes and creates
+/// the table leaves the port open for a moment.
+///
+/// `None` for a text that is not whole: the two lines of this helper, then one table block up to its
+/// last `}`. A text that is cut after the two lines would empty a loaded table, and the chain would
+/// drop all new traffic.
+fn in_place(table: &str, text: &[u8]) -> Option<String> {
+    let rules = std::str::from_utf8(text)
+        .ok()?
+        .strip_prefix(&table_file_head(table))?;
+    let whole = rules.starts_with(&format!("table inet {table} {{\n")) && rules.ends_with("\n}\n");
+    whole.then(|| format!("table inet {table}\nflush table inet {table}\n{rules}"))
 }
 
 /// Whether the boot unit is enabled for every boot. The printed word decides, because
@@ -1636,50 +1666,57 @@ pub fn reverse(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-/// `load-tables`: loads the table file of each confirmed plan in [`Target::tables_dir`], sorted by
-/// name, as [`BOOT_UNIT`] and the drop-in of `nftables.service` run it. A name that is not a table of
-/// Seawall is left out. A table whose mark does not say that it is confirmed is not loaded
-/// ([`Mark`]). Neither such a table nor a file that fails stops the others. The one reason names every
-/// table that is not loaded, by its cause, and the mode then exits 1.
+/// Takes the lock of the table files for a load, waiting for `wait`, which `shown_wait` names.
 ///
-/// A missing folder, or a folder with no table file, is no failure. A folder or a file that someone
-/// else can change is never loaded.
-///
-/// It takes the lock of the table files only ([`tables_lock_path`]), so that it never loads a table
-/// between the removals of a reverse. It waits longer than the other modes, because nothing retries
-/// it. When the wait ends, it loads nothing and exits 1. It writes nothing and never looks at the
-/// state folder: at boot the root file system can be read-only, and `/var` can be missing. Every mode
-/// that writes a table file or a mark makes the lock file first, so without a lock file there is
-/// nothing to load, or somebody removed it. The tables load then too, because an open port is worse.
-pub fn load_tables(target: &dyn Target) -> Result<(), Failure> {
-    enter_write_mode();
+/// A load makes no lock file, because the root file system can be read-only at boot. Every mode that
+/// writes a table file or a mark makes the lock file first, so without a lock file there is nothing
+/// to load, or somebody removed it. The tables load then too, because an open port is worse.
+fn lock_to_load(
+    target: &dyn Target,
+    wait: Duration,
+    shown_wait: &str,
+) -> Result<Option<OwnedFd>, Failure> {
     let path = tables_lock_path(target);
     let shown = path.display();
-    let _lock = match fsops::open_no_follow(&path) {
+    match fsops::open_no_follow(&path) {
         Ok(fd) => {
-            if !matches!(fsops::lock_within(&fd, target.load_lock_wait()), Ok(true)) {
+            if !matches!(fsops::lock_within(&fd, wait), Ok(true)) {
                 return quit(
                     EXIT_CANNOT,
                     format!(
-                        "another run of the helper held {shown} for 5 minutes, so no table is loaded"
+                        "another run of the helper held {shown} for {shown_wait}, so no table is loaded"
                     ),
                 );
             }
-            Some(fd)
+            Ok(Some(fd))
         }
-        Err(e) if e.is_missing() => None,
-        Err(_) => {
-            return quit(
-                EXIT_CANNOT,
-                format!("cannot open {shown}, so no table is loaded"),
-            );
-        }
-    };
+        Err(e) if e.is_missing() => Ok(None),
+        Err(_) => quit(
+            EXIT_CANNOT,
+            format!("cannot open {shown}, so no table is loaded"),
+        ),
+    }
+}
+
+/// The table files in [`Target::tables_dir`], sorted by name.
+#[derive(Default)]
+struct TableFiles {
+    /// Each table whose mark says that it is confirmed, with the text of its file. `None` for a file
+    /// that is too long, that cannot be read or that someone else can change.
+    confirmed: Vec<(String, Option<Vec<u8>>)>,
+    /// The other tables. They never load ([`Mark`]).
+    unconfirmed: Vec<String>,
+}
+
+/// Reads the table files for a load, under the lock of [`lock_to_load`]. A name that is not a table
+/// of Seawall is left out. A missing folder is no failure. A folder that someone else can change is
+/// one, and then no file is read.
+fn table_files(target: &dyn Target) -> Result<TableFiles, Failure> {
     let dir = target.tables_dir();
     let owner = target.file_owner().0;
     let names = match fsops::list_owned_dir(&dir, owner) {
         Ok(names) => names,
-        Err(fsops::OwnedDirError::Missing) => return Ok(()),
+        Err(fsops::OwnedDirError::Missing) => return Ok(TableFiles::default()),
         Err(e) => {
             return quit(
                 EXIT_CANNOT,
@@ -1693,27 +1730,57 @@ pub fn load_tables(target: &dyn Target) -> Result<(), Failure> {
         .filter(|table| valid_seawall_table(table))
         .collect();
     tables.sort_unstable();
-    // nft accepts an empty file, so the table must also be there after the load.
-    let load = |table: &str| {
-        fsops::read_owned_file(&dir.join(format!("{table}.nft")), owner, MAX_TABLE_FILE).is_ok_and(
-            |text| {
-                text.len() <= MAX_TABLE_FILE
-                    && ok(target.status_with_input(Program::Nft, &["-f", "-"], &text))
-                    && ok(target.status(Program::Nft, &["list", "table", "inet", table]))
-            },
-        )
-    };
-    let (mut failed, mut unconfirmed) = (Vec::new(), Vec::new());
+    let mut files = TableFiles::default();
     for table in tables {
         match read_mark(target, table) {
-            Mark::Missing | Mark::Other => unconfirmed.push(table),
-            Mark::Stopping | Mark::Confirmed if load(table) => {}
-            Mark::Stopping | Mark::Confirmed => failed.push(table),
+            Mark::Missing | Mark::Other => files.unconfirmed.push(table.to_string()),
+            Mark::Stopping | Mark::Confirmed => {
+                let path = dir.join(format!("{table}.nft"));
+                let text = fsops::read_owned_file(&path, owner, MAX_TABLE_FILE)
+                    .ok()
+                    .filter(|text| text.len() <= MAX_TABLE_FILE);
+                files.confirmed.push((table.to_string(), text));
+            }
         }
     }
+    Ok(files)
+}
+
+/// `load-tables`: loads the table file of each confirmed plan in [`Target::tables_dir`], sorted by
+/// name, as [`BOOT_UNIT`] and the drop-in of `nftables.service` run it. A name that is not a table of
+/// Seawall is left out. A table whose mark does not say that it is confirmed is not loaded
+/// ([`Mark`]). Neither such a table nor a file that fails stops the others. The one reason names every
+/// table that is not loaded, by its cause, and the mode then exits 1.
+///
+/// A table that is loaded stays in place ([`in_place`]). When `nft` refuses that form, for example
+/// over a chain with another priority, or when the text is not whole, it gets the text as written.
+///
+/// A missing folder, or a folder with no table file, is no failure. A folder or a file that someone
+/// else can change is never loaded.
+///
+/// It takes the lock of the table files only ([`tables_lock_path`]), so that it never loads a table
+/// between the removals of a reverse. It waits longer than the other modes, because nothing retries
+/// it. When the wait ends, it loads nothing and exits 1. It writes nothing and never looks at the
+/// state folder: at boot the root file system can be read-only, and `/var` can be missing.
+pub fn load_tables(target: &dyn Target) -> Result<(), Failure> {
+    enter_write_mode();
+    let _lock = lock_to_load(target, target.load_lock_wait(), "5 minutes")?;
+    let files = table_files(target)?;
+    let nft = |text: &[u8]| ok(target.status_with_input(Program::Nft, &["-f", "-"], text));
+    // nft accepts an empty file, so the table must also be there after the load.
+    let load = |table: &str, text: &[u8]| {
+        (in_place(table, text).is_some_and(|text| nft(text.as_bytes())) || nft(text))
+            && ok(target.status(Program::Nft, &["list", "table", "inet", table]))
+    };
+    let failed: Vec<String> = files
+        .confirmed
+        .into_iter()
+        .filter(|(table, text)| !text.as_ref().is_some_and(|text| load(table, text)))
+        .map(|(table, _)| table)
+        .collect();
     let reasons: Vec<String> = [
         ("cannot load the tables", failed),
-        ("did not load the unconfirmed tables", unconfirmed),
+        ("did not load the unconfirmed tables", files.unconfirmed),
     ]
     .into_iter()
     .filter(|(_, tables)| !tables.is_empty())
@@ -1723,6 +1790,125 @@ pub fn load_tables(target: &dyn Target) -> Result<(), Failure> {
         return Ok(());
     }
     quit(EXIT_CANNOT, reasons.join(", and "))
+}
+
+/// The number of the first line of a ruleset file that has an `include`, or a quote without an end,
+/// behind which no `include` can be read. The words are those of the lexer of `nft`: a comment ends
+/// with its line, and a quoted string can hold any character but a quote. An `include` can stand
+/// wherever a statement can.
+fn include_line(text: &[u8]) -> Option<usize> {
+    let mut at = 0;
+    while let Some(first) = text.get(at) {
+        let rest = &text[at..];
+        let until = |end: fn(&u8) -> bool| rest.iter().position(end).unwrap_or(rest.len());
+        let length = match first {
+            b'#' => until(|c| *c == b'\n'),
+            b'"' => rest[1..]
+                .iter()
+                .position(|c| *c == b'"')
+                .map_or(0, |end| end + 2),
+            b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'.' => {
+                until(|c| !(c.is_ascii_alphanumeric() || b"_./-".contains(c)))
+            }
+            _ => 1,
+        };
+        if length == 0 || &rest[..length] == b"include" {
+            return Some(1 + text[..at].iter().filter(|c| **c == b'\n').count());
+        }
+        at += length;
+    }
+    None
+}
+
+/// Refuses an operator's file that can load other rules through [`load_ruleset`] than through
+/// `nft -f <file>`. `nft` 1.1.3 also looks for a relative `include` in the folder of the file that
+/// `-f` names, and the text on the standard input has no such folder. A pattern that matches no file
+/// is no error, so the rules can be missing after an exit 0. An included file can have such a line
+/// too, so any `include` is refused. Every `nft` looks in `/etc`, so nobody reads a file directly
+/// there.
+///
+/// A path that is no regular file is refused everywhere: `nft -f` fails on a folder, and an `include`
+/// of one loads nothing and exits 0. `nft` itself refuses a missing file.
+fn check_includes(file: &str) -> Result<(), Failure> {
+    let path = Path::new(file);
+    if !matches!(fsops::kind(path), Ok(None | Some(fsops::Kind::File))) {
+        return quit(
+            EXIT_CANNOT,
+            format!("{file} is not a regular file, so nothing is loaded"),
+        );
+    }
+    if path.parent() == Some(Path::new("/etc")) {
+        return Ok(());
+    }
+    let Ok(text) = fsops::read_config(path) else {
+        return quit(
+            EXIT_CANNOT,
+            format!("cannot read {file}, so nothing is loaded"),
+        );
+    };
+    match include_line(text.as_bytes()) {
+        None => Ok(()),
+        Some(line) => quit(
+            EXIT_CANNOT,
+            format!(
+                "line {line} of {file} has an include or a quote without an end, and the file is not directly in /etc, so nothing is loaded"
+            ),
+        ),
+    }
+}
+
+/// `load-ruleset`: loads `file`, the operator's own ruleset, and the table of each confirmed plan as
+/// one `nft` transaction, as the drop-in of `nftables.service` runs it. So the `flush ruleset` of
+/// the file never leaves a moment without the tables. Without a file, the operator's rules go and the
+/// tables stay. The file is never changed here: `nft` includes it, with its own `include` lines.
+/// [`check_includes`] refuses a file whose rules could go missing that way.
+///
+/// Each table ends with a rule that drops the rest. `nft` can apply the drop policy of a new chain a
+/// moment after its rules, and the rule closes that moment. The `load-tables` that follows in the
+/// drop-in writes the table again without it.
+///
+/// It exits 0 only when the transaction is loaded. After any other exit, the ruleset is as before,
+/// and the drop-in runs the stock command. So a table that is left out is no failure here, and
+/// `load-tables` names it: a table that is not confirmed, a file that cannot be read or is not whole
+/// ([`in_place`]), and a table that `nft` refuses by itself. The lock and the folder are as in
+/// [`load_tables`], with the shorter wait [`RULESET_LOCK_WAIT`].
+pub fn load_ruleset(target: &dyn Target, file: Option<&str>) -> Result<(), Failure> {
+    enter_write_mode();
+    if let Some(file) = file {
+        check_includes(file)?;
+    }
+    let _lock = lock_to_load(target, target.ruleset_lock_wait(), "10 seconds")?;
+    let mut tables: Vec<String> = table_files(target)?
+        .confirmed
+        .into_iter()
+        .filter_map(|(table, text)| {
+            let text = in_place(&table, &text?)?;
+            Some(format!("{text}add rule inet {table} input drop\n"))
+        })
+        .collect();
+    // Without the empty line, a file with no newline at its end breaks the line after it.
+    let rules = match file {
+        Some(file) => format!("include \"{file}\"\n\n"),
+        None => "flush ruleset\n".to_string(),
+    };
+    let nft = |args: &[&str], text: &str| {
+        ok(target.status_with_input(Program::Nft, args, text.as_bytes()))
+    };
+    let load = |tables: &[String]| nft(&["-f", "-"], &format!("{rules}{}", tables.concat()));
+    if load(&tables) {
+        return Ok(());
+    }
+    // One bad table must not keep the others out. The flush keeps the loaded tables out of the check:
+    // nft refuses a good table over a loaded chain with another priority.
+    let all = tables.len();
+    tables.retain(|table| nft(&["-c", "-f", "-"], &format!("flush ruleset\n{table}")));
+    if tables.len() < all && load(&tables) {
+        return Ok(());
+    }
+    quit(
+        EXIT_CANNOT,
+        "nft did not load the ruleset, so nothing is changed",
+    )
 }
 
 #[cfg(test)]
@@ -1763,6 +1949,7 @@ mod tests {
         cgroup: Option<String>,
         wait: Duration,
         load_wait: Duration,
+        ruleset_wait: Duration,
         mounts: Option<String>,
         hosts: Vec<Vec<u8>>,
         approvers: Result<Vec<u8>, ApproversError>,
@@ -1805,6 +1992,7 @@ mod tests {
                 cgroup: Some("0::/user.slice/user-1000.slice/session-1.scope\n".to_string()),
                 wait: Duration::from_millis(300),
                 load_wait: Duration::from_millis(300),
+                ruleset_wait: Duration::from_millis(300),
                 mounts: Some(mounts(&["/", "/proc", "/var"])),
                 hosts: vec![testing::host_key_file(testing::HOST)],
                 approvers: Ok(testing::approvers("alice", testing::APPROVER)),
@@ -2062,6 +2250,10 @@ mod tests {
 
         fn load_lock_wait(&self) -> Duration {
             self.load_wait
+        }
+
+        fn ruleset_lock_wait(&self) -> Duration {
+            self.ruleset_wait
         }
     }
 
@@ -3692,6 +3884,16 @@ mod tests {
         )
     }
 
+    /// The file text of a table of its own.
+    fn text_of(table: &str) -> String {
+        table_file_text(table, &firewall_rules(table, 22, "10.0.0.1"))
+    }
+
+    /// The text that a load gives `nft` for a table file that is whole.
+    fn flush_form(text: &str) -> String {
+        text.replacen("\ndelete table ", "\nflush table ", 1)
+    }
+
     fn apply_fw(fake: &Fake, delay: Option<u32>) -> Result<(), Failure> {
         apply_call(
             fake,
@@ -4268,7 +4470,7 @@ mod tests {
         assert_eq!(confirm(&fake, P), Ok(()));
         std::fs::remove_dir_all(fake.saved()).unwrap();
         assert_eq!(load_tables(&fake), Ok(()));
-        assert_eq!(*fake.inputs.borrow(), [file_text()]);
+        assert_eq!(*fake.inputs.borrow(), [flush_form(&file_text())]);
         for mode in [confirm, reverse] {
             assert_eq!(mode(&fake, P), fail(1, "no applied step for p1"));
         }
@@ -5174,6 +5376,316 @@ mod tests {
             assert_eq!(load_tables(&fake), fail(1, &reason));
             assert!(fake.calls().is_empty());
         }
+    }
+
+    /// The file keeps its `delete table` line, and a loaded table stays in place all the same.
+    #[test]
+    fn load_tables_flushes_a_table_and_never_deletes_it_first() {
+        const FLUSHED: &str = "table inet seawall-p1\nflush table inet seawall-p1\n\
+            table inet seawall-p1 {\n\tchain input {\n";
+        let fake = kept("load-flush", Some(CONFIRMED));
+        assert_eq!(load_tables(&fake), Ok(()));
+        assert!(fake.inputs.borrow()[0].starts_with(FLUSHED));
+        assert_eq!(*fake.inputs.borrow(), [flush_form(&file_text())]);
+        assert_eq!(text(&fake.table_file()), file_text());
+
+        // nft refuses the flush form over a chain with another priority. The text of the file loads.
+        let both = [flush_form(&file_text()), file_text()];
+        let fake = kept("load-delete", Some(CONFIRMED)).reply(NFT, &[(1, ""), (0, "")]);
+        assert_eq!(load_tables(&fake), Ok(()));
+        assert_eq!(*fake.inputs.borrow(), both);
+        let fake = kept("load-neither", Some(CONFIRMED)).reply(NFT, &[(1, "")]);
+        assert_eq!(
+            load_tables(&fake),
+            fail(1, "cannot load the tables seawall-p1")
+        );
+        assert_eq!(*fake.inputs.borrow(), both);
+        assert_eq!(text(&fake.table_file()), file_text());
+    }
+
+    /// Texts of a table file that are not whole. With `flush table`, the first ones would leave a
+    /// loaded chain with its drop policy and no rule.
+    fn cut_texts() -> Vec<String> {
+        let whole = file_text();
+        let head = table_file_head("seawall-p1");
+        vec![
+            head.clone(),
+            whole.strip_suffix("}\n").unwrap().to_string(),
+            whole.strip_suffix('\n').unwrap().to_string(),
+            whole.replace("seawall-p1", "seawall-p2"),
+            format!("{head}{}", firewall_rules("seawall-p2", 22, "10.0.0.1")),
+            firewall_rules("seawall-p1", 22, "10.0.0.1"),
+            "junk\n".to_string(),
+            String::new(),
+        ]
+    }
+
+    /// `nft` gets such a text as written. It refuses the text, or it removes the table, and then the
+    /// check after the load names it.
+    #[test]
+    fn load_tables_never_flushes_for_a_text_that_is_not_whole() {
+        for cut in cut_texts() {
+            for (nft, list) in [(1, 0), (0, 1)] {
+                let fake = Fake::new("load-cut")
+                    .with_tables(&[("seawall-p1.nft", &cut)])
+                    .with_marks(&[P])
+                    .reply(NFT, &[(nft, "")])
+                    .reply("nft list table inet seawall-p1", &[(list, "")]);
+                assert_eq!(
+                    load_tables(&fake),
+                    fail(1, "cannot load the tables seawall-p1"),
+                    "{cut:?}"
+                );
+                assert_eq!(*fake.inputs.borrow(), [cut.as_str()], "{cut:?}");
+                assert_eq!(text(&fake.table_file()), cut);
+            }
+        }
+    }
+
+    // --- load-ruleset ---------------------------------------------------------------------------
+
+    const NFT: &str = "nft -f -";
+    const NFT_CHECK: &str = "nft -c -f -";
+    const RULESET: &str = "/etc/nftables.conf";
+    const INCLUDE: &str = "include \"/etc/nftables.conf\"\n\n";
+    const NOT_LOADED: &str = "nft did not load the ruleset, so nothing is changed";
+
+    /// The part of a confirmed table in the text of `load-ruleset`.
+    fn part(table: &str) -> String {
+        format!(
+            "{}add rule inet {table} input drop\n",
+            flush_form(&text_of(table))
+        )
+    }
+
+    /// The table files of these plans, each confirmed.
+    fn with_plans(name: &str, plan_ids: &[&str]) -> Fake {
+        let files: Vec<_> = plan_ids
+            .iter()
+            .map(|id| {
+                (
+                    format!("seawall-{id}.nft"),
+                    text_of(&format!("seawall-{id}")),
+                )
+            })
+            .collect();
+        let files: Vec<_> = files
+            .iter()
+            .map(|(n, t)| (n.as_str(), t.as_str()))
+            .collect();
+        Fake::new(name).with_tables(&files).with_marks(plan_ids)
+    }
+
+    #[test]
+    fn load_ruleset_gives_nft_one_transaction() {
+        let fake = with_plans("ruleset", &["b", "a"]);
+        assert_eq!(load_ruleset(&fake, Some(RULESET)), Ok(()));
+        assert_eq!(load_ruleset(&fake, None), Ok(()));
+        assert_eq!(fake.calls(), [NFT, NFT]);
+        let tables = format!("{}{}", part("seawall-a"), part("seawall-b"));
+        assert_eq!(
+            *fake.inputs.borrow(),
+            [
+                format!("{INCLUDE}{tables}"),
+                format!("flush ruleset\n{tables}")
+            ]
+        );
+        assert_eq!(
+            text(&fake.tables().join("seawall-a.nft")),
+            text_of("seawall-a")
+        );
+        assert!(!fake.state().exists());
+        assert!(!fake.tables_lock().exists());
+        // No folder and no table file: the operator's rules load all the same.
+        for fake in [
+            Fake::new("ruleset-no-folder"),
+            Fake::new("ruleset-empty").with_tables(&[]),
+        ] {
+            assert_eq!(load_ruleset(&fake, Some(RULESET)), Ok(()));
+            assert_eq!(*fake.inputs.borrow(), [INCLUDE]);
+        }
+    }
+
+    /// The exit is 0, because any other one makes the drop-in run the stock command. `load-tables`
+    /// names these tables right after it.
+    #[test]
+    fn load_ruleset_leaves_out_a_table_that_is_not_ready() {
+        let fake = with_plans("ruleset-left-out", &["a", "mode", "open", "long"]).with_tables(&[
+            ("seawall-long.nft", &"#".repeat(MAX_TABLE_FILE + 1)),
+            ("seawall-open.mark", "stop"),
+        ]);
+        chmod(&fake.tables().join("seawall-mode.nft"), 0o664);
+        assert_eq!(load_ruleset(&fake, Some(RULESET)), Ok(()));
+        assert_eq!(
+            *fake.inputs.borrow(),
+            [format!("{INCLUDE}{}", part("seawall-a"))]
+        );
+        for cut in cut_texts() {
+            let fake =
+                with_plans("ruleset-cut", &["a", P]).with_tables(&[("seawall-p1.nft", &cut)]);
+            assert_eq!(load_ruleset(&fake, Some(RULESET)), Ok(()), "{cut:?}");
+            assert_eq!(
+                *fake.inputs.borrow(),
+                [format!("{INCLUDE}{}", part("seawall-a"))],
+                "{cut:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_ruleset_refuses_an_include_outside_etc() {
+        let fake = with_plans("ruleset-include", &["a"]);
+        let path = fake.root.join("main.nft");
+        let file = path.to_str().unwrap();
+        // The text, and the line that is refused.
+        let cases: [(&str, Option<usize>); 16] = [
+            ("flush ruleset\ntable inet a { }\n", None),
+            ("include \"/etc/fw/a.nft\"\n", Some(1)),
+            ("flush ruleset\n\ninclude \"a.nft\"\n", Some(3)),
+            ("include \"rules.d/*.nft\"\n", Some(1)),
+            (
+                "# include \"a.nft\"\nflush ruleset # include \"a.nft\"\n",
+                None,
+            ),
+            ("# \"\ninclude \"a.nft\"\n", Some(2)),
+            ("flush ruleset; include \"/b.nft\"\n", Some(1)),
+            ("flush ruleset; table inet a { }\n", None),
+            ("table inet a {\n\tinclude \"a.nft\"\n}\n", Some(2)),
+            ("table inet a {include\"a.nft\"\n}\n", Some(1)),
+            (
+                "log prefix \"include \"\nadd chain inet a include-b\n",
+                None,
+            ),
+            ("log prefix \"#\"; include \"a.nft\"\n", Some(1)),
+            ("log prefix \"a\nb\"\ninclude \"a.nft\"\n", Some(3)),
+            ("include \\\n \"a.nft\"\n", Some(1)),
+            ("flush ruleset\ninclude", Some(2)),
+            ("flush ruleset\nlog prefix \"a\ninclude \n", Some(2)),
+        ];
+        for (text, refused) in cases {
+            std::fs::write(&path, text).unwrap();
+            fake.inputs.borrow_mut().clear();
+            let want = match refused {
+                None => Ok(()),
+                Some(line) => fail(
+                    1,
+                    &format!(
+                        "line {line} of {file} has an include or a quote without an end, and the file is not directly in /etc, so nothing is loaded"
+                    ),
+                ),
+            };
+            assert_eq!(load_ruleset(&fake, Some(file)), want, "{text:?}");
+            let loads = fake.inputs.borrow().len();
+            assert_eq!(loads, usize::from(refused.is_none()), "{text:?}");
+        }
+
+        // A file that cannot be read is refused, but nobody looks into a file directly in /etc.
+        let missing = fake.root.join("missing.nft");
+        let missing = missing.to_str().unwrap();
+        let reason = format!("cannot read {missing}, so nothing is loaded");
+        assert_eq!(load_ruleset(&fake, Some(missing)), fail(1, &reason));
+        for file in ["/etc/seawall-missing.nft", "/etc//seawall-missing.nft"] {
+            assert_eq!(load_ruleset(&fake, Some(file)), Ok(()));
+        }
+        // A folder loads nothing in an include, with exit 0.
+        let folder = std::fs::read_dir("/etc").unwrap();
+        let folder = folder.map(|e| e.unwrap().path()).find(|p| p.is_dir());
+        fake.inputs.borrow_mut().clear();
+        for folder in [folder.unwrap(), fake.root.clone()] {
+            let folder = folder.to_str().unwrap();
+            let reason = format!("{folder} is not a regular file, so nothing is loaded");
+            assert_eq!(load_ruleset(&fake, Some(folder)), fail(1, &reason));
+        }
+        assert!(fake.inputs.borrow().is_empty());
+    }
+
+    #[test]
+    fn load_ruleset_when_nft_refuses() {
+        let [a, b, c] = ["seawall-a", "seawall-b", "seawall-c"].map(part);
+        let whole = format!("{INCLUDE}{a}{b}{c}");
+        let start = |name: &str| with_plans(name, &["a", "b", "c"]);
+
+        // Every table passes by itself, so the operator's file is the cause: one real load.
+        let fake = start("ruleset-bad-file").reply(NFT, &[(1, "")]);
+        assert_eq!(load_ruleset(&fake, Some(RULESET)), fail(1, NOT_LOADED));
+        assert_eq!(fake.calls(), [NFT, NFT_CHECK, NFT_CHECK, NFT_CHECK]);
+        assert_eq!(
+            *fake.inputs.borrow(),
+            [
+                whole.clone(),
+                format!("flush ruleset\n{a}"),
+                format!("flush ruleset\n{b}"),
+                format!("flush ruleset\n{c}")
+            ]
+        );
+
+        // One bad table: a second load without it.
+        let bad_table = |name: &str| start(name).reply(NFT_CHECK, &[(0, ""), (1, ""), (0, "")]);
+        let fake = bad_table("ruleset-bad-table").reply(NFT, &[(1, ""), (0, "")]);
+        assert_eq!(load_ruleset(&fake, Some(RULESET)), Ok(()));
+        assert_eq!(fake.calls(), [NFT, NFT_CHECK, NFT_CHECK, NFT_CHECK, NFT]);
+        assert_eq!(
+            fake.inputs.borrow().last(),
+            Some(&format!("{INCLUDE}{a}{c}"))
+        );
+        let fake = bad_table("ruleset-bad-both").reply(NFT, &[(1, "")]);
+        assert_eq!(load_ruleset(&fake, Some(RULESET)), fail(1, NOT_LOADED));
+        assert_eq!(fake.calls(), [NFT, NFT_CHECK, NFT_CHECK, NFT_CHECK, NFT]);
+
+        // nft cannot start.
+        let fake = start("ruleset-no-nft").missing(NFT).missing(NFT_CHECK);
+        assert_eq!(load_ruleset(&fake, Some(RULESET)), fail(1, NOT_LOADED));
+        // Without a table, there is nothing to leave out.
+        let fake = Fake::new("ruleset-bad-alone").reply(NFT, &[(1, "")]);
+        assert_eq!(load_ruleset(&fake, None), fail(1, NOT_LOADED));
+        assert_eq!(fake.calls(), [NFT]);
+
+        // A folder that another account can change.
+        let fake = start("ruleset-folder");
+        chmod(&fake.tables(), 0o775);
+        let reason = format!(
+            "{} is writable by its group or by others, so no table is loaded",
+            fake.tables().display()
+        );
+        assert_eq!(load_ruleset(&fake, Some(RULESET)), fail(1, &reason));
+        assert!(fake.calls().is_empty());
+    }
+
+    #[test]
+    fn load_ruleset_waits_for_the_lock_of_the_tables() {
+        // The operator's own rules are missing while a start waits.
+        assert!(RULESET_LOCK_WAIT < LOCK_WAIT);
+        let mut fake = with_plans("ruleset-lock", &["a"]);
+        // Another mode's wait does not count.
+        fake.wait = Duration::from_secs(60);
+        fake.load_wait = Duration::from_secs(60);
+        let held = hold(&fake.tables_lock());
+        let reason = format!(
+            "another run of the helper held {} for 10 seconds, so no table is loaded",
+            fake.tables_lock().display()
+        );
+        assert_eq!(load_ruleset(&fake, Some(RULESET)), fail(1, &reason));
+        assert!(fake.calls().is_empty());
+        // The lock comes free within the wait.
+        fake.ruleset_wait = Duration::from_secs(60);
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            drop(held);
+        });
+        assert_eq!(load_ruleset(&fake, Some(RULESET)), Ok(()));
+        assert_eq!(fake.calls(), [NFT]);
+        holder.join().unwrap();
+        // The lock is free again after the run.
+        assert_eq!(load_tables(&fake), Ok(()));
+
+        let fake = with_plans("ruleset-nolock", &["a"]);
+        std::fs::create_dir(fake.tables_lock()).unwrap();
+        let reason = format!(
+            "cannot open {}, so no table is loaded",
+            fake.tables_lock().display()
+        );
+        assert_eq!(load_ruleset(&fake, Some(RULESET)), fail(1, &reason));
+        assert!(fake.calls().is_empty());
     }
 
     #[test]

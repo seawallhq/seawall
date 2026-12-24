@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
-# Checks the firewall boot unit and the nftables.service drop-in in helper/. They start around the
-# network and the mounts, and no local run starts them with systemd, so this test holds the
-# directives that the loader depends on. It refuses an order that can make a cycle at boot, in the
+# Checks the firewall boot unit and the two nftables.service drop-ins in helper/. They start around
+# the network and the mounts, and no local run starts them with systemd, so this test holds the
+# directives that the loader depends on. It runs the shell lines of the second drop-in with stubs in
+# place of the helper and nft. It refuses an order that can make a cycle at boot, in the
 # files and in altered copies in a temporary folder. It also checks that the test range, the install
 # steps and the uninstall commands name the same paths. It reads only repository files.
 set -uo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 unit="$root/helper/seawall-firewall.service"
 drop_in="$root/helper/nftables-seawall.conf"
+ruleset_drop_in="$root/helper/nftables-seawall-ruleset.conf"
 unit_path=/etc/systemd/system/seawall-firewall.service
 drop_in_path=/etc/systemd/system/nftables.service.d/seawall.conf
+ruleset_drop_in_path=/etc/systemd/system/nftables.service.d/00-seawall.conf
+path_drop_in=/etc/systemd/system/nftables.service.d/seawall-path.conf
 tables_dir=/etc/seawall-target/nftables
 tables_lock=/etc/seawall-target/.lock
 loader="/usr/local/sbin/seawall-helper load-tables"
@@ -21,8 +25,12 @@ lines() { grep -v -e '^#' -e '^\[' -e '^$' "$1"; }
 
 [ -f "$unit" ] || fail "helper/seawall-firewall.service is missing"
 [ -f "$drop_in" ] || fail "helper/nftables-seawall.conf is missing"
+[ -f "$ruleset_drop_in" ] || fail "helper/nftables-seawall-ruleset.conf is missing"
 grep -qF "$unit_path" "$unit" || fail "the unit's header does not name $unit_path"
 grep -qF "$drop_in_path" "$drop_in" || fail "the drop-in's header does not name $drop_in_path"
+for path in "$ruleset_drop_in_path" "$path_drop_in"; do
+  grep -qF "$path" "$ruleset_drop_in" || fail "the second drop-in's header does not name $path"
+done
 
 # The boot unit comes before the network services and waits for no mount. An ExecStart= with no
 # leading - makes a table that does not load show as a failed unit.
@@ -66,12 +74,64 @@ got="$(lines "$unit" | LC_ALL=C sort)"
 
 # The drop-in runs the loader after each start, reload and stop of nftables.service. The leading -
 # keeps a failure of the helper away from that service.
-want="$(printf '%s\n' TimeoutStartSec=420 "ExecStartPost=-$loader" "ExecReload=-$loader" \
+want="$(printf '%s\n' TimeoutStartSec=600 "ExecStartPost=-$loader" "ExecReload=-$loader" \
   "ExecStopPost=-$loader")"
 got="$(lines "$drop_in")"
 [ "$got" = "$want" ] ||
   fail "the directives of the drop-in differ: $(diff <(echo "$want") <(echo "$got"))"
-[ "$(grep '^\[' "$drop_in")" = "[Service]" ] || fail "the drop-in has another section than [Service]"
+
+# The second drop-in replaces the three stock commands. Each new command falls back to the stock one.
+# shellcheck disable=SC2016 # systemd and the shell of the unit read the $ signs.
+load='/bin/sh -c '\''f=$${SEAWALL_RULESET:-/etc/nftables.conf}; /usr/bin/timeout -k 5 120 /usr/local/sbin/seawall-helper load-ruleset "/$${f#/}" || exec /usr/sbin/nft -f "$$f"'\'
+flush='/bin/sh -c '\''/usr/bin/timeout -k 5 30 /usr/local/sbin/seawall-helper load-ruleset none || exec /usr/sbin/nft flush ruleset'\'
+want="$(printf '%s\n' ExecStart= "ExecStart=$load" ExecReload= "ExecReload=$load" \
+  ExecStop= "ExecStop=$flush")"
+got="$(lines "$ruleset_drop_in")"
+[ "$got" = "$want" ] ||
+  fail "the directives of the second drop-in differ: $(diff <(echo "$want") <(echo "$got"))"
+for f in "$drop_in" "$ruleset_drop_in"; do
+  [ "$(grep '^\[' "$f")" = "[Service]" ] || fail "$f has another section than [Service]"
+done
+
+# The drop-in replaces every command of the service with one file. So the header and the install steps
+# name a service with more than one command, which must not get it.
+for f in "$ruleset_drop_in" "$root/helper/install.md"; do
+  grep -qF "more than one command" "$f" || fail "$f does not name a service with more than one command"
+done
+
+# systemd splits the value of Environment= at a space and expands %, so the operator's path never
+# holds one. The helper takes no such character, and the header and the install steps name the case.
+# The install steps list the characters that the helper takes.
+grep -qF 'c.is_ascii_alphanumeric() || b"._/+@:-".contains(&c)' "$root/crates/helper/src/lib.rs" ||
+  fail "the helper takes other characters in the path than the install steps list"
+grep -qF 'A-Z a-z 0-9 . _ / + @ : -.' "$ruleset_drop_in" ||
+  fail "the second drop-in's header does not list the characters of the path"
+# shellcheck disable=SC2016 # The backticks of the page.
+grep -qF 'digits and the characters `.`, `_`, `/`, `+`, `@`, `:` and `-`.' "$root/helper/install.md" ||
+  fail "helper/install.md does not list the characters of the path"
+for f in "$ruleset_drop_in" "$root/helper/install.md"; do
+  grep -qE 'any other path, such as one with a space or a `?%' "$f" ||
+    fail "$f does not name a path with a space or a %"
+done
+
+# nft on some releases looks for a relative include in the folder of the file that -f names. The
+# helper gives nft the file in another way and refuses an include outside /etc, so the header and the
+# install steps name the rule.
+for f in "$ruleset_drop_in" "$root/helper/install.md"; do
+  grep -qE 'not directly in .?/etc.*must have no .?include' "$f" ||
+    fail "$f does not name an include in a file outside /etc"
+done
+
+# systemd reads one $ as a variable of its own, so each $ of a shell line is doubled.
+if grep -qF '$' < <(lines "$ruleset_drop_in" | sed 's/\$\$//g'); then
+  fail "the second drop-in has a \$ that is not doubled"
+fi
+
+# systemd applies drop-ins in the order of their names, so the operator's override.conf wins.
+first="$(printf '%s\n' "$(basename "$ruleset_drop_in_path")" override.conf "$(basename "$drop_in_path")" |
+  LC_ALL=C sort | head -n 1)"
+[ "$first" = "$(basename "$ruleset_drop_in_path")" ] ||
+  fail "$ruleset_drop_in_path does not come before a drop-in of the operator"
 
 # values <file> <directive ...>: the words of these directives, one on each line.
 values() {
@@ -154,6 +214,7 @@ bad_order() {
 
 why="$(bad_order unit "$unit")" && fail "$why"
 why="$(bad_order drop-in "$drop_in")" && fail "$why"
+why="$(bad_order drop-in "$ruleset_drop_in")" && fail "$why"
 
 # Each altered copy can bring a cycle back, so bad_order must refuse it.
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/test_helper_units.XXXXXX")" || fail "no temporary folder"
@@ -212,30 +273,109 @@ for f in "$unit" "$drop_in"; do
     fail "TimeoutStartSec= of $f does not cover the lock wait of $wait seconds"
 done
 
-# The helper has the mode, and names the same unit and folder.
-grep -qF '"load-tables"' "$root/crates/helper/src/lib.rs" || fail "the helper has no mode load-tables"
+# The start timeout is for each command. It also covers a helper of the second drop-in that hangs
+# until timeout kills it, and then 7 minutes for the stock command.
+timeout="$(sed -n 's/^TimeoutStartSec=//p' "$drop_in")"
+[ "$timeout" -ge "$((125 + 420))" ] || fail "TimeoutStartSec= of the drop-in is too short"
+
+# case_of <directive>: the shell line of the second drop-in as systemd gives it to /bin/sh, with the
+# stubs of the folder $scratch/stubs in place of the programs.
+case_of() {
+  local line
+  line="$(sed -n "s|^$1=/bin/sh -c '\(.*\)'$|\1|p" "$ruleset_drop_in")"
+  [ -n "$line" ] || fail "the second drop-in has no shell line in $1="
+  # shellcheck disable=SC2016 # The $$ of the file.
+  printf '%s\n' "$line" | sed -e 's/\$\$/$/g' -e "s|/usr/bin/timeout|$stubs/timeout|g" \
+    -e "s|/usr/local/sbin/seawall-helper|$stubs/helper|g" -e "s|/usr/sbin/nft|$stubs/nft|g"
+}
+
+# stub <name> <body>: a program that notes its words in the log, then does the body.
+stub() {
+  printf '#!/bin/sh\necho "%s $*" >>"%s"\n%s\n' "$1" "$stubs/log" "$2" >"$stubs/$1"
+  chmod +x "$stubs/$1"
+}
+
+stubs="$scratch/stubs"
+mkdir "$stubs" || fail "no folder for the stubs"
+# timeout -k 5 <limit> <program> <words>: runs the program, and gives 127 for a missing one.
+# shellcheck disable=SC2016 # The stub reads the $ signs.
+stub timeout '[ "$1 $2" = "-k 5" ] || exit 99
+shift 3
+"$@"
+exit $?'
+
+# run <directive> <helper words> <stock words> <variable or empty>: runs the shell line with each end
+# of the helper and of the stock command.
+run() {
+  local line helper nft end want got code path="$4"
+  line="$(case_of "$1")"
+  for helper in "exit 0" "exit 1" "exit 64" missing "kill -9 \$\$"; do
+    if [ "$helper" = missing ]; then rm -f "$stubs/helper"; else stub helper "$helper"; fi
+    for nft in 0 1; do
+      stub nft "exit $nft"
+      : >"$stubs/log"
+      (
+        unset SEAWALL_RULESET
+        [ "$path" = unset ] || export SEAWALL_RULESET="$path"
+        exec /bin/sh -c "$line"
+      ) >/dev/null 2>&1
+      code=$?
+      got="$(grep -v '^timeout ' "$stubs/log")"
+      want=""
+      [ "$helper" = missing ] || want="helper $2"
+      end=0
+      if [ "$helper" != "exit 0" ]; then
+        # The stock command runs once, and its exit code is the result.
+        want="${want:+$want
+}nft $3"
+        end=$nft
+      fi
+      [ "$got" = "$want" ] || fail "$1 with the helper '$helper' and the path '$path' ran: $got"
+      [ "$code" = "$end" ] || fail "$1 with the helper '$helper' and nft $nft exited $code"
+    done
+  done
+}
+
+for name in ExecStart ExecReload; do
+  for path in unset ""; do
+    run "$name" "load-ruleset /etc/nftables.conf" "-f /etc/nftables.conf" "$path"
+  done
+  run "$name" "load-ruleset /etc/mine.nft" "-f /etc/mine.nft" /etc/mine.nft
+  # The word that flushes the operator's rules at a stop never comes from the variable.
+  run "$name" "load-ruleset /none" "-f none" none
+done
+run ExecStop "load-ruleset none" "flush ruleset" unset
+
+# The helper has the modes, and names the same unit and folder.
+for mode in load-tables load-ruleset; do
+  grep -qF "\"$mode\"" "$root/crates/helper/src/lib.rs" || fail "the helper has no mode $mode"
+done
 grep -qF "\"$(basename "$unit_path")\"" "$root/crates/helper/src/write.rs" ||
   fail "the helper does not name $(basename "$unit_path")"
 grep -qF "\"$tables_dir\"" "$root/crates/helper/src/inspect/firewall.rs" ||
   fail "the helper does not name $tables_dir"
 
-# The sudo rule does not name the mode.
-if grep -qF load-tables "$root/helper/sudoers.d/seawall"; then
-  fail "the permission rule names load-tables"
+# The sudo rule does not name the modes.
+if grep -qE 'load-(tables|ruleset)' "$root/helper/sudoers.d/seawall"; then
+  fail "the permission rule names a load mode"
 fi
 
 # The test range and the install steps install and enable the same files.
 for f in range/provision.sh helper/install.md; do
-  for text in "$unit_path" "$drop_in_path" "systemctl daemon-reload" \
+  for text in "$unit_path" "$drop_in_path" "$ruleset_drop_in_path" "systemctl daemon-reload" \
     "systemctl enable seawall-firewall.service"; do
     grep -qF "$text" "$root/$f" || fail "$f lacks '$text'"
   done
+  # The operator writes the file with the path, so no upgrade replaces it.
+  if grep -qF seawall-path.conf < <(grep -A 1 -E '^[[:space:]]*install ' "$root/$f"); then
+    fail "$f installs $path_drop_in"
+  fi
 done
 
 # The uninstall commands of the command line and of docs/install.md remove them.
 for f in crates/cli/src/commands/uninstall.rs docs/install.md; do
   for text in "systemctl disable seawall-firewall.service" "$unit_path" "$drop_in_path" \
-    "systemctl daemon-reload" "rm -rf $tables_dir" "$tables_lock"; do
+    "$ruleset_drop_in_path" "$path_drop_in" "systemctl daemon-reload" "rm -rf $tables_dir" "$tables_lock"; do
     grep -qF "$text" "$root/$f" || fail "$f lacks '$text'"
   done
 done

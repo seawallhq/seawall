@@ -326,13 +326,13 @@ systemctl stop 'seawall-reverse-*.timer'
 systemctl disable seawall-firewall.service
 userdel -r seawall-read
 userdel -r seawall-write
-rm -f /usr/local/sbin/seawall-helper /etc/sudoers.d/seawall /etc/systemd/system/seawall-firewall.service /etc/systemd/system/nftables.service.d/seawall.conf /etc/seawall-target/.lock
+rm -f /usr/local/sbin/seawall-helper /etc/sudoers.d/seawall /etc/systemd/system/seawall-firewall.service /etc/systemd/system/nftables.service.d/00-seawall.conf /etc/systemd/system/nftables.service.d/seawall.conf /etc/systemd/system/nftables.service.d/seawall-path.conf /etc/seawall-target/.lock
 systemctl daemon-reload
 rm -rf /etc/seawall-target/nftables
 rm -rf /var/lib/seawall-target
 ```
 
-The first command stops the guard timers, so none fires later and runs a helper that is gone. The second command turns off the unit that loads the firewall tables when the target boots. On a target that never had the unit, it prints an error. The other commands still work there. The `userdel -r` commands remove the two accounts with their home folders and key files. The last two commands remove the table files of the firewall steps and the saved states of the applied steps.
+The first command stops the guard timers, so none fires later and runs a helper that is gone. The second command turns off the unit that loads the firewall tables when the target boots. On a target that never had the unit, it prints an error. The other commands still work there. The `rm -f` command also removes `seawall-path.conf`, which you wrote yourself if `nftables.service` loads another file than `/etc/nftables.conf`. After `daemon-reload`, that service runs its own commands again. The `userdel -r` commands remove the two accounts with their home folders and key files. The last two commands remove the table files of the firewall steps and the saved states of the applied steps.
 
 These commands reverse no step. A step that is still applied stays, with one exception. A `firewall_restrict_port` step stays only until the next reboot of the target, because its unit and its table file are gone. To keep the port closed after that reboot, add a firewall rule of your own.
 

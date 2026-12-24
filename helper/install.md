@@ -4,7 +4,7 @@ The operator installs the Seawall helper on each target server with their own ad
 
 *   Two accounts.
 *   The helper binary.
-*   The firewall boot unit and the drop-in of `nftables.service`.
+*   The firewall boot unit and the two drop-ins of `nftables.service`.
 *   The permission rule.
 *   The tool's two public keys.
 *   The approvers file.
@@ -84,24 +84,71 @@ If it prints anything but `none`, confirm or reverse each plan with the shell he
 
 ### Install the firewall boot unit
 
-The unit `seawall-firewall.service` loads the tables of the confirmed firewall steps again when the target boots, before the network starts. The drop-in `nftables-seawall.conf` loads the tables after each start, reload and stop of `nftables.service`, which flush every table. Install both files and enable the unit:
+The unit `seawall-firewall.service` loads the tables of the confirmed firewall steps again when the target boots, before the network starts. `nftables.service` flushes every table at each start, reload and stop. Two drop-ins of that service keep the tables of Seawall:
+
+*   `nftables-seawall-ruleset.conf` replaces the commands of the service. Your own rules and the tables of Seawall then load as one transaction. So a restricted port is not open between the two.
+*   `nftables-seawall.conf` loads the tables again after each of these actions.
+
+The first drop-in loads `/etc/nftables.conf`, as the stock service does. So look at the commands of your service first, before each install and each upgrade:
+
+```sh
+systemctl cat nftables.service
+```
+
+The output names each file in a line that starts with `# /`. Leave out the parts of `00-seawall.conf` and `seawall.conf`, which are the drop-ins of Seawall. In the other parts, list every command of `ExecStart=`, `ExecReload=` and `ExecStop=`.
+
+systemd runs all of them, and a drop-in can add one. An empty line, such as `ExecStart=`, removes the commands of that name above it. So count only the commands after the last empty line of the same name.
+
+The first two rows are only for a service with exactly one command of each name:
+
+| The commands | What to do |
+| --- | --- |
+| `/usr/sbin/nft -f /etc/nftables.conf` for the start and the reload, and `/usr/sbin/nft flush ruleset` for the stop | These are the stock commands. If `seawall-path.conf` is there, remove it |
+| `nft -f` with one other file for the start and the reload, and the stock command for the stop. The file fits the rules below | Write the path of that file into `seawall-path.conf`, as below |
+| Any other command, a file that does not fit the rules below, or more than one command for the start, the reload or the stop | Do not install `nftables-seawall-ruleset.conf`. If `/etc/systemd/system/nftables.service.d/00-seawall.conf` is there, remove it. A restricted port is then open for a moment at each start, reload and stop |
+
+For another file, such as `/etc/mine.nft`, write `/etc/systemd/system/nftables.service.d/seawall-path.conf` with these lines. No install or upgrade step replaces it:
+
+```ini
+[Service]
+Environment=SEAWALL_RULESET=/etc/mine.nft
+```
+
+The path is absolute and has at most 255 characters. It holds only the letters `A-Z` and `a-z`, digits and the characters `.`, `_`, `/`, `+`, `@`, `:` and `-`.
+
+For any other path, such as one with a space or a `%`, use the last row of the table. systemd splits the value of `Environment=` at a space and replaces codes that start with `%`. With one of these in the path, the service gets the wrong path, fails and does not load your rules.
+
+If your file is not directly in `/etc`, it must have no `include` line. If it has one, use the last row of the table.
+
+The `nft` of Debian 13 also looks for an `include` with a relative path in the folder of your file. With this drop-in, it does not look there, and rules can be missing with no error.
+
+So the helper refuses such a file. The stock command then loads it, and a restricted port is open for a moment.
+
+Then install the files and enable the unit:
 
 ```sh
 install -o root -g root -m 0644 seawall-firewall.service /etc/systemd/system/seawall-firewall.service
 install -d -o root -g root -m 0755 /etc/systemd/system/nftables.service.d
 install -o root -g root -m 0644 nftables-seawall.conf /etc/systemd/system/nftables.service.d/seawall.conf
+install -o root -g root -m 0644 nftables-seawall-ruleset.conf /etc/systemd/system/nftables.service.d/00-seawall.conf
 systemctl daemon-reload
 systemctl enable seawall-firewall.service
 systemctl is-enabled seawall-firewall.service
 systemctl show -p DropInPaths --value nftables.service
+systemctl show -p ExecStart -p ExecReload -p ExecStop nftables.service | grep -c load-ruleset
 ```
 
-The last two commands show whether the install worked:
+The last three commands show whether the install worked. Run them before you restart `nftables.service`:
 
 *   `is-enabled` prints `enabled`. Without the unit, the rule does not last over a reboot.
-*   `show` prints a list that holds `/etc/systemd/system/nftables.service.d/seawall.conf`. Without the drop-in, a start of `nftables.service` removes the rule.
+*   The first `show` prints a list that holds `/etc/systemd/system/nftables.service.d/seawall.conf`. Without this drop-in, a start of `nftables.service` can remove the rule.
+*   The last command prints `3`: the start, the reload and the stop each run `load-ruleset`. If it prints another number, install `nftables-seawall-ruleset.conf` again and run `systemctl daemon-reload`. When you left this drop-in out, the number is `0`. The number is also lower when a drop-in of your own replaces one of these commands. Your drop-in then comes after `00-seawall.conf` and wins. The number `3` does not show whether the service runs more commands, or whether it loads the right file. Only the comparison with the table shows that.
 
-`apply firewall_restrict_port` needs both. Without one of them, it refuses each plan on this target with exit 1. `confirm` of such a plan exits 2. The helper asks systemd for the drop-in and does not look for the file, so this check has two limits:
+When you change the commands of `nftables.service` later, also with `systemctl edit --full`, compare them with the table again. Do the same when you add an `include` line to a file that is not directly in `/etc`. Change `seawall-path.conf` or remove `00-seawall.conf`, as the table says. Then run `systemctl daemon-reload`.
+
+Seawall does not see such a change. Without this step, the service can still load the old file, or not run a command that you added.
+
+`apply firewall_restrict_port` needs the unit and `seawall.conf`, but not `00-seawall.conf`. Without one of them, it refuses each plan on this target with exit 1. `confirm` of such a plan exits 2. The helper asks systemd for the drop-in and does not look for the file, so this check has two limits:
 
 *   On Debian 13, systemd lists no drop-in for a masked `nftables.service`. The helper then refuses the plan. Run `systemctl unmask nftables.service` first.
 *   After somebody deletes the drop-in file, systemd still lists it until the next `systemctl daemon-reload` or reboot. The helper does not see the loss before that.
@@ -115,7 +162,7 @@ findmnt -T /etc/seawall-target
 
 The column `TARGET` must show `/`, `/usr` or `/etc`. If it shows another folder, move that folder to the root file system. If you cannot move it, restrict the port by hand, with your own firewall rules. Every other step type works on such a target.
 
-On a target that has the boot unit of an earlier version, run the same commands again. They replace the unit file and the drop-in. The earlier unit file can upset the start order of a target with a mount on the network. Install the new helper too: an earlier one loads a table that nobody confirmed.
+On a target that has the boot unit of an earlier version, do the same steps again. Look at the commands of `nftables.service` first, because you or a package can have changed them since. The install commands replace the unit file and both drop-ins, and leave `seawall-path.conf` as it is. A target without `00-seawall.conf` works as before: a restricted port is open for a moment at each start, reload and stop. The earlier unit file can upset the start order of a target with a mount on the network. Install the new helper too: an earlier one loads a table that nobody confirmed.
 
 "The firewall boot unit" below describes what the unit does.
 
@@ -123,7 +170,7 @@ On a target that has the boot unit of an earlier version, run the same commands 
 
 An earlier helper wrote no table file when it confirmed a firewall fix, or a table file with no mark. The next reboot removes the rule of such a fix. Do these steps before that reboot, while the table is still loaded. Run them as root:
 
-1.  Install the new helper, the boot unit and the drop-in as above, with `systemctl daemon-reload`.
+1.  Install the new helper, the boot unit and the drop-ins as above, with `systemctl daemon-reload`.
 2.  List the firewall plans of the target:
 
     ```sh
@@ -164,7 +211,7 @@ A wildcard needs a word after the mode, so each mode also has a rule for the mod
 *   No mode at all, such as an empty command over SSH.
 *   An unknown mode.
 *   A mode of the other account, such as `apply` for `seawall-read`.
-*   `load-tables`, the mode of the firewall boot unit. Only root runs it.
+*   `load-tables` and `load-ruleset`, the modes of the firewall units. Only root runs them.
 
 On Ubuntu 22.04, `sudo` also counts each of these refusals as a failed login when the login stack has `pam_faillock.so`. With the rule in place, Seawall sends no such call. Without the rule, each operation of Seawall on the target adds one failed login. When the account reaches the limit, `sudo` refuses with "sudo: 3 incorrect password attempts" and exit 1. Install the rule again to repair this. The lock does not stop the login with the key or a call that the rule allows, because neither needs a password.
 
@@ -388,6 +435,8 @@ A check reads the words `unset`, `absent` and `not-found` as not set. When a val
 
 The firewall part of `listening` reads `nft list ruleset` for the address families that the listener serves. A table with `flags dormant` filters nothing and does not count. It is `blocked` when an input chain with `policy drop` has no accept rule for the port. It is `restricted` when every such accept rule carries a source-address match. Otherwise it is `allowed`. A `ct state` verdict map that accepts only `established` and `related` does not count as an accept rule. A rule limited to one address family by an `ip` or `ip6` header match, such as `ip6 saddr`, counts only for that family. When the helper is unsure, it reports `allowed`.
 
+While another program replaces the ruleset, `nft list ruleset` can show an input chain for a moment without its `policy drop`. So the helper reads the ruleset a second time when the first read gives `allowed`, and prints the result of the second. The other facts have no such second read. During a load, `firewall_input` can give the policy `accept` by mistake.
+
 `firewall_input` describes all the rules for incoming traffic:
 
 *   The policy is `drop` when IPv4 and IPv6 each have an input chain with `policy drop` that no accept rule opens to all traffic. Accept rules count together, so two rules that each accept a different half of the ports open the chain. An accept rule for all traffic of one interface other than `lo`, such as a VPN interface, opens the chain. firewalld gives `accept`, because its chain ends in a reject.
@@ -434,7 +483,7 @@ The helper reads each fact with these commands, the same on each release:
 | --- | --- |
 | `ssh_password_login` | `sshd -T` and its `passwordauthentication` line, then `/etc/ssh/sshd_config` and its `Include` files, read for `Match` blocks |
 | `account_state <name>` | `getent passwd <name>` (exit 2 is `absent`), then `passwd -S <name>` and field 8 of `getent shadow <name>`, the expiry date |
-| `listening <port>` | `ss -Hltn`, field 4, then `nft list ruleset` |
+| `listening <port>` | `ss -Hltn`, field 4, then `nft list ruleset`. When the firewall part is `allowed`, `nft list ruleset` a second time |
 | `package_version <name>` | `dpkg-query -W -f='${db:Status-Status} ${Version}\n' <name>` |
 | `helper_checksum` | The SHA-256 of `/usr/local/sbin/seawall-helper` |
 | `pending` | The folders under `/var/lib/seawall-target/`, then `systemctl list-units --all --plain --no-legend --no-pager --type=timer 'seawall-reverse-*.timer'` |
@@ -465,7 +514,7 @@ The helper reads each fact with these commands, the same on each release:
 
 Debian and Ubuntu use nftables as the firewall tool. On Ubuntu 22.04 and 24.04, and on Debian with `ufw` installed, an enabled `ufw` writes its rules through `iptables-nft`. `nft list ruleset` shows them as the tables `ip filter` and `ip6 filter`, and the helper reads them there.
 
-When another program changes the rules while `nft` lists them, the listing can fail or miss rules. The helper then lists the rules again, at most 10 times in all. The new tries of one call take about 5 seconds together at most, so a slow listing gets fewer tries. When the last try fails too, the fact exits 1 with a line such as this one:
+When another program changes the rules while `nft` lists them, the listing can fail or miss rules. The helper then lists the rules again, at most 10 times for each read. The new tries of one call take about 5 seconds together at most, so a slow listing gets fewer tries. When the last try fails too, the fact exits 1 with a line such as this one:
 
 ```text
 seawall-helper: cannot read listening: nft list ruleset failed: exit 1 (10 tries, the rules may have changed during each of them)
@@ -798,10 +847,10 @@ When the file cannot reach the disk, such as on a full disk, `apply` exits 1 and
 
 Two units run `seawall-helper load-tables` at boot:
 
-*   `nftables.service` runs it through the drop-in, when that service is enabled.
+*   `nftables.service` runs it through the drop-in `seawall.conf`, when that service is enabled.
 *   `seawall-firewall.service` runs it after `nftables.service` and before the network services start. It waits for no mount.
 
-`load-tables` takes no argument. It reads the files `seawall-<plan id>.nft` in `/etc/seawall-target/nftables/`, in the order of the names. It loads the file of each confirmed plan. Each file replaces its own table, so a second load never doubles a rule. With no folder or no table file, it loads nothing and exits 0.
+`load-tables` takes no argument. It reads the files `seawall-<plan id>.nft` in `/etc/seawall-target/nftables/`, in the order of the names. It loads the file of each confirmed plan. Each file replaces the rules of its own table in one transaction, so a second load never doubles a rule. A table that is loaded stays in place, and its port stays restricted during the load. With no folder or no table file, it loads nothing and exits 0.
 
 The mark `seawall-<plan id>.mark` in the same folder shows whether a plan is confirmed. It holds one word with no line feed:
 
@@ -831,7 +880,31 @@ journalctl -u seawall-firewall.service -u nftables.service
 
 A restart of the unit can load a rule that somebody reversed. So read "A table with a file that is not loaded" below first. After you repair the cause, run `systemctl restart seawall-firewall.service`.
 
-`load-tables` waits up to 5 minutes for another run of the helper that changes the table files. A start, reload or stop of `nftables.service` waits with it, and the confirmed tables are not loaded during that time. After a start or a reload, the unit and the drop-in end a load that takes longer than 7 minutes. After a start, that service is then `failed`. After a reload, only the reload job fails and the service stays `active`. systemd ends a load after a stop when the stop timeout is over, by default 90 seconds. `nftables.service` is then `failed`. A restart loads the tables after its stop and again after its start.
+### One transaction with your own rules
+
+The drop-in `00-seawall.conf` runs `seawall-helper load-ruleset <file>` in place of `nft -f <file>`, and `seawall-helper load-ruleset none` in place of `nft flush ruleset`. The helper gives `nft` one text. It names your file in an `include` line, then holds the confirmed tables. With `none`, it holds `flush ruleset` in place of your file.
+
+The helper does not change your file. The `include` lines in a file directly in `/etc` work as before. `nft` loads the whole text or nothing.
+
+One file loads this way and not with `nft -f`: a file that ends with an `include` line and no line feed. The stock command refuses such a file. Add the line feed, so that the file also loads when the stock command runs.
+
+When `load-ruleset` does not exit 0, the drop-in runs the stock command. This happens in these cases:
+
+*   Your file has an error. A reload then fails and the loaded ruleset stays. A start fails, as with the stock service, and the confirmed tables load. The journal has the error text of `nft`.
+*   Your file is not directly in `/etc`, and it has an `include` line. The journal has the number of the line. A quote without an end in such a file counts the same.
+*   The path of your file is a folder, or the helper cannot read the file.
+*   Another run of the helper holds the lock of the table files for longer than 10 seconds. The loaded ruleset stays as it is during the wait. During the wait of a start or a restart, your own rules are not loaded yet.
+*   The helper takes longer than 2 minutes, or longer than 30 seconds for a stop.
+*   The helper is an earlier one without this mode, or it was killed.
+*   The helper is missing. Your rules load, but nothing loads the confirmed tables until the helper is back.
+
+After the stock command, `load-tables` loads the confirmed tables again. The port is open between the two.
+
+`load-ruleset` leaves out a table that is not confirmed or that does not load. It exits 0 all the same and prints nothing, because `load-tables` runs right after it and names the table.
+
+### The waits of a load
+
+`load-tables` waits up to 5 minutes for another run of the helper that changes the table files. A start, reload or stop of `nftables.service` waits with it. When the stock command ran before, the confirmed tables are not loaded during that time. After a reload, the unit ends a load that takes longer than 7 minutes. The drop-in ends each command of a start or a reload after 10 minutes. After a start, that service is then `failed`. After a reload, only the reload job fails and the service stays `active`. systemd ends a load after a stop when the stop timeout is over, by default 90 seconds. `nftables.service` is then `failed`. A restart loads the tables after its stop and again after its start.
 
 If the other run takes longer than 5 minutes, `load-tables` loads nothing. After a reload of `nftables.service`, an active `seawall-firewall.service` then runs its own load. That load also waits up to 5 minutes. After any other load, nothing tries again. For each load that gave up, the journal has a line that starts with `seawall-helper: another run of the helper held`. When the other run has ended, restart the unit with the command above.
 
@@ -839,8 +912,12 @@ The unit works beside `ufw` and `firewalld`. A reload, a restart or a stop of ei
 
 | Action | The tables of the operator | The confirmed tables |
 | --- | --- | --- |
-| Start, restart or reload | Load from `/etc/nftables.conf` | Load again right after them |
-| Stop | Are gone | Load again right after the flush |
+| Start, restart or reload | Load from `/etc/nftables.conf`, or from the file in `seawall-path.conf` | Load in the same transaction |
+| Stop | Are gone | Stay loaded: the flush and their load are one transaction |
+
+This holds with the drop-in `00-seawall.conf`. Without it, or when its stock command ran, the confirmed tables load right after the action. A restricted port is then open for a moment.
+
+A connection that was open before the port was restricted goes on, because each table accepts the packets of established connections. The same holds for a connection that somebody opened during such a moment. To end it, restart the service behind the port.
 
 A `flush ruleset` by hand, such as `nft -f /etc/nftables.conf`, removes the confirmed tables until the next load. Each action in the table, a restart of the unit and a reboot run a load. To remove a confirmed table for good, reverse its plan with `seawall fix reverse <plan id>`. A stop of `nftables.service` does not remove it.
 
@@ -995,8 +1072,8 @@ The limits on Debian 11 and Ubuntu 20.04 are:
 
 *   `apply` saves the prior state in `/var/lib/seawall-target/<plan id>/` before it changes anything. The directory is mode 0700 and owned by root. The whole saved state is on the disk before the first change, so `reverse` still works after a power loss. `reverse` removes it when the restored state is on the disk, and `confirm` keeps it. When a power loss cuts `reverse` off and `pending` still lists the plan id, run `reverse` again. After a signed plan, it also holds the file `signature`, with the lines `nonce <nonce>`, `key <key id>` and `block-sha256 <SHA-256 of the block>`.
 *   The folder `/var/lib/seawall-target/signed/` holds one file for each nonce of a signed plan that `apply` or `apply cancel` used, with the line `not-after <time>`. `apply` removes the files whose `not-after` passed more than a day ago. The plan id `signed` is reserved for this folder: `apply`, `confirm` and `reverse` refuse it with exit 1, and `pending` does not list it.
-*   `apply`, `confirm` and `reverse` take a lock on `/var/lib/seawall-target/.lock`. For `firewall_restrict_port`, they then take a second lock on `/etc/seawall-target/.lock`. `load-tables` takes only the second one, so it needs nothing in `/var`. A reverse that the timer starts waits for each lock with no time limit. `load-tables` waits at most 5 minutes, and every other run at most 60 seconds for both locks together. An `apply` whose wait for the first lock ends, or that cannot open that lock file, claims the nonce of its plan without the lock. It exits 1 then, or 3 when another run claimed the nonce first. An `apply` that waits for the second lock claimed the nonce before that wait, so it exits 1 when the wait ends. `confirm` and `reverse` exit 1. `load-tables` loads nothing and exits 1.
-*   When the second lock file cannot be opened, `apply` exits 1 with the nonce used, `confirm` exits 2 and `load-tables` exits 1. None of them changes anything else. `reverse` goes on without the lock. When the file is missing, `load-tables` loads the tables without the lock, and the other modes make it.
+*   `apply`, `confirm` and `reverse` take a lock on `/var/lib/seawall-target/.lock`. For `firewall_restrict_port`, they then take a second lock on `/etc/seawall-target/.lock`. `load-tables` and `load-ruleset` take only the second one, so they need nothing in `/var`. A reverse that the timer starts waits for each lock with no time limit. `load-tables` waits at most 5 minutes, `load-ruleset` at most 10 seconds, and every other run at most 60 seconds for both locks together. An `apply` whose wait for the first lock ends, or that cannot open that lock file, claims the nonce of its plan without the lock. It exits 1 then, or 3 when another run claimed the nonce first. An `apply` that waits for the second lock claimed the nonce before that wait, so it exits 1 when the wait ends. `confirm` and `reverse` exit 1. `load-tables` and `load-ruleset` load nothing and exit 1. `load-ruleset` holds the lock while `nft` reads your ruleset file, for at most about 2 minutes. If the wait of a `confirm` or a `reverse` ends during that time, send it again.
+*   When the second lock file cannot be opened, `apply` exits 1 with the nonce used, `confirm` exits 2, and `load-tables` and `load-ruleset` exit 1. None of them changes anything else. `reverse` goes on without the lock. When the file is missing, `load-tables` and `load-ruleset` load the tables without the lock, and the other modes make it.
 *   With a guard delay, `apply` starts a transient timer `seawall-reverse-<plan id>.timer` with `systemd-run` before it does the step:
 
     ```text
@@ -1005,7 +1082,7 @@ The limits on Debian 11 and Ubuntu 20.04 are:
 
     When the delay ends, the timer runs `seawall-helper reverse <plan id>`, and the journal of `seawall-reverse-<plan id>.service` keeps its output. `confirm` stops the timer and the service. Both units unload once they ran or stopped.
 *   `confirm` takes its locks first. A `confirm` that gets the lock after a waiting reverse of the timer exits 1, because the reverse ran. A manual `reverse` also stops the timer and the service of its plan id. That ends a waiting reverse of the timer.
-*   For `firewall_restrict_port`, `confirm` writes the table file, then the mark `stopping-timer`, and only then it stops the timer. After the stop, it writes the mark `confirmed`. When it cannot write the table file or the first mark, it exits 2 and leaves the timer running. It does the same when the unit or the drop-in is missing, or when a mount is in the way, as "Install the firewall boot unit" says. The target then reverses the step by itself. When the timer still runs after the stop, `confirm` removes the mark and the table file and exits 2. If a removal fails too, the reason names the file that is left. The reverse of the timer or a manual `reverse` then removes it. You can send `confirm` again after each of these failures.
+*   For `firewall_restrict_port`, `confirm` writes the table file, then the mark `stopping-timer`, and only then it stops the timer. After the stop, it writes the mark `confirmed`. When it cannot write the table file or the first mark, it exits 2 and leaves the timer running. It does the same when the unit or the drop-in `seawall.conf` is missing, or when a mount is in the way, as "Install the firewall boot unit" says. The target then reverses the step by itself. When the timer still runs after the stop, `confirm` removes the mark and the table file and exits 2. If a removal fails too, the reason names the file that is left. The reverse of the timer or a manual `reverse` then removes it. You can send `confirm` again after each of these failures.
 *   When `confirm` stopped the timer and cannot write `confirmed`, it still stops the service and then exits 2. The mark holds `stopping-timer`, so the table loads at a reboot. Send `confirm` again.
 *   When `confirm` of a firewall step stopped the timer but cannot stop the service, it exits 2 and keeps the file. No timer is left to reverse the step, so the step lasts, also after a reboot. If a reverse of the timer already waits for the lock, it still removes the file and the table. To finish the `confirm`, send it again. To undo the step, run `reverse`.
 *   The mark tells `confirm` what to do with a table file when it fails before the timer is stopped. The mark `confirmed` belongs to a confirmed plan, and no failed `confirm` removes its files. So a failed second `confirm` cannot undo a fix that already lasts. A table file with no mark comes from a `confirm` that failed or was cut off. The next `confirm` that fails removes it.

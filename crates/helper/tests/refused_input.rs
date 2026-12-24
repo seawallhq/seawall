@@ -205,6 +205,23 @@ fn load_tables_takes_no_argument() {
     );
 }
 
+#[test]
+fn load_ruleset_takes_a_path_or_none() {
+    let longest = format!("/{}", "a".repeat(254));
+    for path in ["/etc/nftables.conf", "/A-z/0_9.+@:nft", &longest] {
+        assert_eq!(
+            parse_args(&["load-ruleset", path]),
+            Ok(Command::LoadRuleset {
+                file: Some(path.to_string())
+            })
+        );
+    }
+    assert_eq!(
+        parse_args(&["load-ruleset", "none"]),
+        Ok(Command::LoadRuleset { file: None })
+    );
+}
+
 /// The step line of `check_step`: the step type and its words, one blank between them.
 #[test]
 fn check_step_gives_the_step_line() {
