@@ -1,10 +1,14 @@
 //! The build tool of the workspace: builds and tests the static helper `seawall-helper` and
-//! writes `helper/SHA256SUMS`, or compares the build with `helper/SHA256SUMS.release`.
+//! writes `helper/SHA256SUMS`, or compares the build with `helper/SHA256SUMS.release`. It also
+//! starts the test binaries of `scripts/check.sh` and counts the lines of tests and of the product.
 //!
 //! docs/designs/check_library.md, "The Rust helper", and its paragraph "Reproducible builds" give
-//! the commands. crates/xtask/README.md describes them for a reader.
+//! the commands of the helper. crates/xtask/README.md describes every command for a reader.
 
 #![forbid(unsafe_code)]
+
+mod test_lines;
+mod test_run;
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -14,8 +18,12 @@ use std::process::{Command, ExitCode};
 use xtask::inputs::{self, INPUTS_PATH, RELEASE_PATH, SUMS_PATH};
 use xtask::sha256_hex;
 
+use test_run::TestRun;
+
 const USAGE: &str = "usage: xtask helper-build [--target <triple>] [--check-release]
        xtask helper-test --target <triple>
+       xtask test-run <ledger> <refuse|skip> <test binary> [<argument of the test binary>...]
+       xtask test-lines <base>
 <triple> is x86_64-unknown-linux-musl or aarch64-unknown-linux-musl";
 
 /// The lock that one `helper-build` holds for its whole run, relative to the workspace root.
@@ -62,6 +70,10 @@ enum Cmd {
     HelperTest {
         target: Target,
     },
+    TestRun(TestRun),
+    TestLines {
+        base: String,
+    },
 }
 
 /// Parses the arguments after the program name. The error is the reason of a usage error.
@@ -69,6 +81,15 @@ fn parse_args(args: &[String]) -> Result<Cmd, String> {
     let Some((sub, rest)) = args.split_first() else {
         return Err("no subcommand".to_string());
     };
+    if sub == "test-run" {
+        return TestRun::parse(rest).map(Cmd::TestRun);
+    }
+    if sub == "test-lines" {
+        return match rest {
+            [base] => Ok(Cmd::TestLines { base: base.clone() }),
+            _ => Err("test-lines needs one base commit".to_string()),
+        };
+    }
     if sub != "helper-build" && sub != "helper-test" {
         return Err(format!("unknown subcommand: {sub}"));
     }
@@ -721,12 +742,20 @@ fn copy_mode(from: &Path, to: &Path) -> Result<(), Failure> {
 /// The inputs below `crates/xtask`, as this program was compiled from them. The build settings,
 /// such as `SCHEME`, are part of the program, and a run can wait for the lock long after cargo
 /// compiled it.
-const SOURCES: [(&str, &[u8]); 5] = [
+const SOURCES: [(&str, &[u8]); 7] = [
     ("crates/xtask/Cargo.toml", include_bytes!("../Cargo.toml")),
     (NO_COMMENT_LD, include_bytes!("../no-comment.ld")),
     ("crates/xtask/src/inputs.rs", include_bytes!("inputs.rs")),
     ("crates/xtask/src/lib.rs", include_bytes!("lib.rs")),
     ("crates/xtask/src/main.rs", include_bytes!("main.rs")),
+    (
+        "crates/xtask/src/test_lines.rs",
+        include_bytes!("test_lines.rs"),
+    ),
+    (
+        "crates/xtask/src/test_run.rs",
+        include_bytes!("test_run.rs"),
+    ),
 ];
 
 /// Refuses a run whose program is not the one of the tree, because it would build with other
@@ -908,6 +937,14 @@ fn main() -> ExitCode {
             check_release,
         }) => helper_build(target, check_release),
         Ok(Cmd::HelperTest { target }) => helper_test(target),
+        Ok(Cmd::TestRun(run)) => run.run(),
+        Ok(Cmd::TestLines { base }) => match test_lines::table(&base) {
+            Ok(table) => {
+                print!("{table}");
+                Ok(())
+            }
+            Err(reason) => Err(fail(reason)),
+        },
         Err(reason) => Err(Failure { reason, code: 2 }),
     };
     match result {
@@ -979,6 +1016,16 @@ mod tests {
                 target: Target::Aarch64
             })
         );
+        // The arguments of the test binary go through, also one that looks like an option.
+        assert_eq!(
+            parse_args(&args(&["test-run", "ledger", "refuse", "bin", "--quiet"])),
+            Ok(Cmd::TestRun(TestRun {
+                ledger: "ledger".to_string(),
+                mode: test_run::Mode::Refuse,
+                program: "bin".to_string(),
+                args: args(&["--quiet"]),
+            }))
+        );
     }
 
     #[test]
@@ -1019,6 +1066,19 @@ mod tests {
                 &["helper-test", "--target", A, "--target", A],
                 "--target given twice",
             ),
+            (
+                &["test-run", "ledger", "refuse"],
+                "test-run needs a ledger, a mode and a test binary",
+            ),
+            (
+                &["test-run", "ledger", "bin-0123456789abcdef", "refuse"],
+                "unknown mode: bin-0123456789abcdef",
+            ),
+            (
+                &["test-run", "ledger", "skip", "bin", "a_filter"],
+                "test-run skip takes no argument for the test binary",
+            ),
+            (&["test-lines"], "test-lines needs one base commit"),
         ];
         for (words, reason) in cases {
             assert_eq!(

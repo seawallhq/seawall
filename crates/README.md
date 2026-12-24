@@ -36,4 +36,4 @@ Run every test of the twenty-one crates from the repository root:
 cargo test --workspace --locked
 ```
 
-`scripts/check.sh` runs this command, with `cargo fmt` and `cargo clippy` before it. Its step `test-ranges` then runs clippy and the tests of `domain`, `https`, `lookup`, `gateway`, `cli` and `range-stubs` again, with the feature `test-ranges`.
+`scripts/check.sh` runs this command, with `cargo fmt` and `cargo clippy` before it. Its step `test-ranges` then builds `domain`, `https`, `lookup`, `gateway`, `cli` and `range-stubs` with the feature `test-ranges`. It runs clippy on them and the tests that only this build has. [xtask](xtask/README.md#test-run) makes sure that no test runs twice.

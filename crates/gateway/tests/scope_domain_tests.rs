@@ -222,23 +222,31 @@ fn a_range_in_a_reserved_block() {
     }
 }
 
-/// These blocks are the exceptions of the feature `test-ranges`.
+/// Ranges in the blocks that only the feature `test-ranges` accepts.
+const TEST_RANGES: [&str; 7] = [
+    "10.0.0.0/16",
+    "172.16.0.0/16",
+    "192.168.0.0/24",
+    "192.0.2.0/28",
+    "198.51.100.0/24",
+    "203.0.113.0/24",
+    "2001:db8:89::/48",
+];
+
+#[cfg(not(feature = "test-ranges"))]
 #[test]
 fn a_range_in_a_test_block_needs_the_feature() {
-    for range in [
-        "10.0.0.0/16",
-        "172.16.0.0/16",
-        "192.168.0.0/24",
-        "192.0.2.0/28",
-        "198.51.100.0/24",
-        "203.0.113.0/24",
-        "2001:db8:89::/48",
-    ] {
-        if cfg!(feature = "test-ranges") {
-            assert_eq!(domains(&with_ranges(&[range]))[0].ranges.len(), 1);
-        } else {
-            refused(&with_ranges(&[range]), "overlaps a reserved block");
-        }
+    for range in TEST_RANGES {
+        refused(&with_ranges(&[range]), "overlaps a reserved block");
+    }
+}
+
+/// This test has a name of its own, because `scripts/check.sh` runs each name once.
+#[cfg(feature = "test-ranges")]
+#[test]
+fn a_range_in_a_test_block_with_the_feature() {
+    for range in TEST_RANGES {
+        assert_eq!(domains(&with_ranges(&[range]))[0].ranges.len(), 1);
     }
 }
 

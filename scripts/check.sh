@@ -64,7 +64,41 @@ if [ -f Cargo.toml ]; then
   step clippy
   cargo clippy --workspace --all-targets --locked -- -D warnings || fail clippy
   step test
+  # No test runs twice in one run of this script. The function cargo gives each cargo test below a
+  # runner, xtask test-run, which starts every test binary (crates/xtask/README.md). The runner
+  # writes each test into a ledger. For a test that is there already, the mode refuse fails the
+  # step, and the mode skip starts the binary without the test.
+  # The function sees only the calls of this script, so do not write "command cargo test" here, and
+  # do not call cargo test in a script that this one starts.
+  ledger_dir="$(mktemp -d "${TMPDIR:-/tmp}/check-tests.XXXXXX")" || fail test
+  trap 'rm -rf "$ledger_dir"' EXIT
+  ledger="$ledger_dir/ledger"
+  host="$(rustc -vV | sed -n 's/^host: //p')"
+  [ -n "$host" ] || fail test
+  # Cargo names the program that it built, because its output folder depends on the environment and on
+  # the configuration files of cargo.
+  xtask="$(cargo build --locked -p xtask --message-format=json-render-diagnostics |
+    sed -n 's/.*"executable":"\([^"]*\)".*/\1/p')" || fail test
+  [ -x "$xtask" ] || fail test
+  test_mode=refuse
+  cargo() {
+    local word
+    for word in "$@"; do
+      case "$word" in
+        --) break ;;
+        test | t)
+          command cargo --config "target.$host.runner=['$xtask','test-run','$ledger','$test_mode']" "$@"
+          return
+          ;;
+      esac
+    done
+    command cargo "$@"
+  }
   cargo test --workspace --locked || fail test
+  if [ ! -s "$ledger" ]; then
+    echo "test: no test was recorded, so cargo did not use the runner xtask test-run" >&2
+    fail test
+  fi
   if [ -f deny.toml ]; then
     if command -v cargo-deny >/dev/null 2>&1; then
       step deny
@@ -141,13 +175,16 @@ done
 
 # The test hooks of domain assessment sit behind the Cargo feature test-ranges
 # (docs/designs/domain_assessment.md, "Test hooks"). The steps above build without it. This one
-# checks the crates that have the feature with it.
+# checks the crates that have the feature with it. The step test ran the tests that both builds
+# have, so the mode skip leaves them out here. Every later cargo test refuses a known test again.
 if [ -f Cargo.toml ]; then
   step test-ranges
   hook_crates=(-p domain -p https -p lookup -p gateway -p cli -p range-stubs
     --features "domain/test-ranges,https/test-ranges,lookup/test-ranges,gateway/test-ranges,cli/test-ranges,range-stubs/test-ranges")
   cargo clippy --locked --all-targets "${hook_crates[@]}" -- -D warnings || fail test-ranges
+  test_mode=skip
   cargo test --locked "${hook_crates[@]}" || fail test-ranges
+  test_mode=refuse
 else
   skip test-ranges "no Cargo.toml"
 fi

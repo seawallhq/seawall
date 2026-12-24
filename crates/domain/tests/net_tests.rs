@@ -152,9 +152,27 @@ fn ranges_overlap_in_both_directions() {
     }
 }
 
+/// `scripts/check.sh` runs the tests above only in the build without the feature, so this test also
+/// checks the standard policy of the build with it.
 #[cfg(feature = "test-ranges")]
 #[test]
 fn the_loopback_policy_adds_two_addresses() {
+    let standard = Policy::standard();
+    for text in TEST {
+        let block = net(text);
+        assert!(standard.allows(block.network()), "first of {text}");
+        assert!(standard.allows(block.broadcast()), "last of {text}");
+        assert!(!standard.overlaps_reserved(&block), "{text}");
+    }
+    for text in NEVER {
+        let block = net(text);
+        assert!(!standard.allows(block.network()), "first of {text}");
+        assert!(!standard.allows(block.broadcast()), "last of {text}");
+        assert!(standard.overlaps_reserved(&block), "{text}");
+    }
+    for text in ["0.0.0.0/0", "::/0"] {
+        assert!(standard.overlaps_reserved(&net(text)), "{text}");
+    }
     let policy = Policy::loopback_for_tests();
     for text in ["127.0.0.1", "::1", "10.0.0.1", "8.8.8.8"] {
         assert!(policy.allows(ip(text)), "{text}");
