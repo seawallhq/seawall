@@ -162,6 +162,8 @@ const STOP_LINE_TIMEOUT: Duration = Duration::from_secs(5);
 /// The most connections that wait for the accept loop, which takes them in their order. So a short
 /// queue keeps the wait short while other users connect again and again.
 const BACKLOG: i32 = 128;
+/// The most members of one group that the start looks up at the same time.
+const MEMBER_LOOKUPS: usize = 8;
 /// How long the start waits for the roles of the members of the two groups.
 const MEMBERS_WAIT: Duration = Duration::from_secs(5);
 /// The pause after a failed accept, so an error such as EMFILE does not spin the loop.
@@ -352,12 +354,32 @@ fn allows(role: Role, op: &str) -> bool {
     }
 }
 
+/// The role from the two memberships, by the rule of `role_for`. A membership that could not be
+/// looked up is `None` and gives no role. The second value is false when such a membership could
+/// change the role.
+fn role_read(in_operators: Option<bool>, in_approvers: Option<bool>) -> (Option<Role>, bool) {
+    let role = role_for(in_operators == Some(true), in_approvers == Some(true));
+    let certain = match role {
+        Some(Role::Approver) => true,
+        Some(Role::Operator) => in_approvers.is_some(),
+        None => in_operators.is_some() && in_approvers.is_some(),
+    };
+    (role, certain)
+}
+
 /// The caller of one connection, as the record shows it.
 #[derive(Debug, Clone)]
 struct Caller {
     uid: u32,
     user: Option<String>,
     role: Option<Role>,
+}
+
+/// What the lookup of a user gave.
+struct Found {
+    caller: Caller,
+    /// False when an error of the lookup could have changed the role.
+    certain: bool,
 }
 
 /// The user id of the process at the other end of the socket.
@@ -373,86 +395,123 @@ fn peer_uid(stream: &UnixStream) -> nix::Result<u32> {
     Ok(nix::unistd::getpeereid(stream)?.0.as_raw())
 }
 
-/// Whether `user` is in the group `group`. A failed lookup is logged and counts as no.
-fn is_member(user: &User, group: &str) -> bool {
-    role::in_group(user, group).unwrap_or_else(|e| {
+/// Whether `user` is in the group `group`. A failed lookup is logged and gives `None`.
+fn is_member(user: &User, group: &str) -> Option<bool> {
+    let member = role::in_group(user, group);
+    if let Err(e) = &member {
         log::error(format_args!("looking up group {group}: {e}"));
-        false
-    })
+    }
+    member.ok()
 }
 
 /// Looks up the user of `uid` and its role. An unknown user has no role.
-fn identify(uid: u32, config: &Config) -> Caller {
-    let user = match User::from_uid(Uid::from_raw(uid)) {
-        Ok(user) => user,
+fn identify(uid: u32, config: &Config) -> Found {
+    let (user, found) = match User::from_uid(Uid::from_raw(uid)) {
+        Ok(user) => (user, true),
         Err(e) => {
             log::error(format_args!("looking up uid {uid}: {e}"));
-            None
+            (None, false)
         }
     };
-    let role = user.as_ref().and_then(|u| {
-        role_for(
+    let (role, certain) = user.as_ref().map_or((None, found), |u| {
+        role_read(
             is_member(u, &config.operators_group),
             is_member(u, &config.approvers_group),
         )
     });
-    Caller {
-        uid,
-        user: user.map(|u| u.name),
-        role,
+    Found {
+        caller: Caller {
+            uid,
+            user: user.map(|u| u.name),
+            role,
+        },
+        certain,
     }
 }
 
-/// The user ids of the members of these groups, from their member lists. Such a list does not name
-/// a user who has the group only as the primary group. A group or a user that is missing or cannot be
-/// looked up gives no id. Each step does only its own lookups.
-fn member_uids(groups: impl IntoIterator<Item = String>) -> impl Iterator<Item = u32> {
-    let names = groups
-        .into_iter()
-        .flat_map(|group| match Group::from_name(&group) {
-            Ok(found) => found.map_or_else(Vec::new, |g| g.mem),
-            Err(e) => {
-                log::error(format_args!("looking up group {group}: {e}"));
-                Vec::new()
-            }
-        });
-    names.filter_map(|name| match User::from_name(&name) {
-        Ok(user) => user.map(|u| u.uid.as_raw()),
+/// The names in the member list of the group. The list does not name a user who has the group only
+/// as the primary group. A group that is missing or cannot be looked up gives no name.
+fn member_names(group: &str) -> Vec<String> {
+    match Group::from_name(group) {
+        Ok(found) => found.map_or_else(Vec::new, |g| g.mem),
+        Err(e) => {
+            log::error(format_args!("looking up group {group}: {e}"));
+            Vec::new()
+        }
+    }
+}
+
+/// Looks up the user with this name and its role, as `identify` does for a connection of the user.
+fn identify_member(name: &str, config: &Config) -> Option<Found> {
+    match User::from_name(name) {
+        Ok(user) => user.map(|u| identify(u.uid.as_raw(), config)),
         Err(e) => {
             log::error(format_args!("looking up user {name}: {e}"));
             None
         }
-    })
+    }
 }
 
-/// Enters the role of each of these users into the table of the places, so that a flood of other
-/// users right after the start does not keep them out. A thread does it, because a lookup can hang.
-/// The start waits for it for at most `limit`, and the thread then goes on alone.
-fn enter_members(
+/// Enters the role of each member of these groups into the table of the places, so that a flood of
+/// other users right after the start does not keep them out.
+///
+/// Any lookup can hang. So each group has a thread for its member list and `MEMBER_LOOKUPS` threads
+/// for its members, and one lookup that hangs delays only its own member. The start waits for all of
+/// them for at most `limit`, and they then go on alone.
+fn enter_members<G: Send + 'static, M: Send + 'static>(
     places: &Places,
-    members: impl Iterator<Item = u32> + Send + 'static,
-    identify: impl Fn(u32) -> Caller + Send + 'static,
+    groups: impl IntoIterator<Item = G>,
+    members_of: impl Fn(G) -> Vec<M> + Send + Sync + 'static,
+    identify: impl Fn(M) -> Option<Found> + Send + Sync + 'static,
     limit: Duration,
 ) {
-    let places = places.clone();
-    let (done, ended) = mpsc::channel();
-    let spawned = thread::Builder::new().spawn(move || {
-        for uid in members {
-            if let Some(role) = identify(uid).role {
-                places.enter(uid, role);
-            }
+    let (members_of, identify) = (Arc::new(members_of), Arc::new(identify));
+    // Nothing is sent. The channel closes when the last thread ends, also after a panic.
+    let (running, ended) = mpsc::channel::<()>();
+    let start = |work: Box<dyn FnOnce() + Send>| {
+        let running = running.clone();
+        let spawned = thread::Builder::new().spawn(move || {
+            let _running = running;
+            work();
+        });
+        if let Err(e) = spawned {
+            log::error(format_args!("starting a thread of the members: {e}"));
         }
-        // The start no longer listens after its limit.
-        let _ = done.send(());
-    });
-    match spawned {
-        // A panic of the thread ends the wait too.
-        Ok(_) => {
-            if ended.recv_timeout(limit) == Err(mpsc::RecvTimeoutError::Timeout) {
-                log::error("the lookup of the members of the groups goes on after the start");
+    };
+    for group in groups {
+        let (sender, members) = mpsc::channel();
+        let members_of = Arc::clone(&members_of);
+        start(Box::new(move || {
+            for member in members_of(group) {
+                // It fails only when no thread for the members could start.
+                let _ = sender.send(member);
             }
+        }));
+        let members = Arc::new(Mutex::new(members));
+        for _ in 0..MEMBER_LOOKUPS {
+            let (places, identify) = (places.clone(), Arc::clone(&identify));
+            let members = Arc::clone(&members);
+            start(Box::new(move || {
+                loop {
+                    // The lock is free again before the lookup.
+                    let next = members
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .recv();
+                    let Ok(member) = next else { break };
+                    if let Some(found) = identify(member)
+                        && found.certain
+                        && let Some(role) = found.caller.role
+                    {
+                        places.enter(found.caller.uid, role);
+                    }
+                }
+            }));
         }
-        Err(e) => log::error(format_args!("starting the thread of the members: {e}")),
+    }
+    drop(running);
+    if ended.recv_timeout(limit) == Err(mpsc::RecvTimeoutError::Timeout) {
+        log::error("the lookup of the members of the groups goes on after the start");
     }
 }
 
@@ -3909,7 +3968,7 @@ fn accept(
     places: &Places,
     listener: &UnixListener,
     uid_of: impl Fn(&UnixStream) -> nix::Result<u32>,
-    identify: impl Fn(u32) -> Caller + Send + Sync + 'static,
+    identify: impl Fn(u32) -> Found + Send + Sync + 'static,
 ) -> ! {
     let identify = Arc::new(identify);
     loop {
@@ -3941,8 +4000,8 @@ fn accept(
         };
         let (gateway, identify) = (Arc::clone(gateway), Arc::clone(&identify));
         let spawned = thread::Builder::new().spawn(move || {
-            let caller = identify(uid);
-            let Some(place) = place.with_role(caller.role) else {
+            let Found { caller, certain } = identify(uid);
+            let Some(place) = place.with_role(caller.role, certain) else {
                 if caller.role.is_none() {
                     gateway.count_closed();
                 }
@@ -4032,11 +4091,12 @@ fn main() {
     let for_members = Arc::clone(&gateway);
     enter_members(
         &places,
-        member_uids([
+        [
             gateway.config.operators_group.clone(),
             gateway.config.approvers_group.clone(),
-        ]),
-        move |uid| identify(uid, &for_members.config),
+        ],
+        |group| member_names(&group),
+        move |name| identify_member(&name, &for_members.config),
         MEMBERS_WAIT,
     );
     let listener = bind(&gateway.config.socket);
@@ -4297,6 +4357,27 @@ pub(crate) mod tests {
             "current": {"x86_64": CUR_X86, "aarch64": CUR_ARM},
             "previous": {"x86_64": PREV_X86, "aarch64": PREV_ARM},
         })
+    }
+
+    #[test]
+    fn a_failed_lookup_that_could_change_the_role_makes_it_uncertain() {
+        let (operator, approver) = (Some(Role::Operator), Some(Role::Approver));
+        // `None` is a group whose lookup failed.
+        for (in_operators, in_approvers, role, certain) in [
+            (Some(false), Some(false), None, true),
+            (Some(true), Some(false), operator, true),
+            (None, Some(true), approver, true),
+            (Some(true), None, operator, false),
+            (Some(false), None, None, false),
+            (None, Some(false), None, false),
+            (None, None, None, false),
+        ] {
+            assert_eq!(
+                role_read(in_operators, in_approvers),
+                (role, certain),
+                "{in_operators:?} {in_approvers:?}"
+            );
+        }
     }
 
     #[test]
@@ -5959,18 +6040,27 @@ pub(crate) mod tests {
         released: Condvar,
         /// The users who have no role any more.
         lost: Mutex<HashSet<u32>>,
+        /// The users whose lookup fails, with the role that is left.
+        failing: Mutex<HashMap<u32, Option<Role>>>,
     }
 
     impl Lookups {
-        fn identify(&self, uid: u32) -> Caller {
+        fn identify(&self, uid: u32) -> Found {
             let held = self.held.lock().unwrap();
             let held = self.released.wait_while(held, |held| held.contains(&uid));
             drop(held.unwrap());
-            let mut user = test_user(uid);
+            let mut caller = test_user(uid);
             if self.lost.lock().unwrap().contains(&uid) {
-                user.role = None;
+                caller.role = None;
             }
-            user
+            let failed = self.failing.lock().unwrap().get(&uid).copied();
+            if let Some(left) = failed {
+                caller.role = left;
+            }
+            Found {
+                caller,
+                certain: failed.is_none(),
+            }
         }
 
         fn hold(&self, uids: impl IntoIterator<Item = u32>) {
@@ -6519,22 +6609,72 @@ pub(crate) mod tests {
         door.remove();
     }
 
+    /// An error of the lookup does not make the gateway forget a user whom it has seen.
+    #[test]
+    fn a_failed_lookup_keeps_the_last_role() {
+        let door = Door::open("failing");
+        for uid in [OPERATOR, APPROVER] {
+            door.status(uid).unwrap();
+        }
+        // The user lookup of the operator fails, and for the approver only that of the approvers group.
+        let left = [(OPERATOR, None), (APPROVER, Some(Role::Operator))];
+        door.lookups.failing.lock().unwrap().extend(left);
+        let status = json!({ "op": "status" });
+        assert_eq!(door.ask(OPERATOR, &status).unwrap()["error"], "no_role");
+        let resume = door.ask(APPROVER, &json!({ "op": "resume" })).unwrap();
+        assert_eq!(resume["ok"], false, "{resume}");
+        assert_eq!(door.places.last_role(OPERATOR), Some(Role::Operator));
+        assert_eq!(door.places.last_role(APPROVER), Some(Role::Approver));
+
+        door.lookups.failing.lock().unwrap().clear();
+        let others = GUEST..GUEST + 8;
+        door.lookups.hold(others.clone());
+        let held: Vec<Peer> = others
+            .flat_map(|uid| [uid; 5])
+            .map(|uid| door.connect(uid))
+            .collect();
+        door.wait_taken(PlaceKind::Lookup, None, 40);
+        for uid in [OPERATOR, APPROVER] {
+            door.status(uid).unwrap();
+            door.stop(uid);
+        }
+        door.lookups.release();
+        drop(held);
+        door.wait_taken(PlaceKind::Lookup, None, 0);
+        door.remove();
+    }
+
+    /// Enters the members of these groups with the lookups of the test.
+    fn enter_test_members(
+        places: &Places,
+        lookups: &Arc<Lookups>,
+        groups: [Vec<u32>; 2],
+        limit: Duration,
+    ) {
+        let lookups = Arc::clone(lookups);
+        let identify = move |uid| Some(lookups.identify(uid));
+        enter_members(places, groups, |group| group, identify, limit);
+    }
+
     #[test]
     fn the_members_have_their_lookup_places_from_the_start() {
         let door = Door::open("members");
-        let lookups = Arc::clone(&door.lookups);
-        // A member whose lookup fails has no role, as one that lost it.
-        lookups.lost.lock().unwrap().insert(OPERATOR + 1);
-        let members = [GUEST, OPERATOR + 1, OPERATOR, APPROVER];
-        let identify = move |uid| lookups.identify(uid);
-        enter_members(
+        // One member has lost the role, and the lookup of another fails.
+        door.lookups.lost.lock().unwrap().insert(OPERATOR + 1);
+        let failing = (APPROVER + 1, Some(Role::Operator));
+        door.lookups.failing.lock().unwrap().extend([failing]);
+        enter_test_members(
             &door.places,
-            members.into_iter(),
-            identify,
+            &door.lookups,
+            [
+                vec![GUEST, OPERATOR + 1, OPERATOR],
+                vec![APPROVER + 1, APPROVER],
+            ],
             Duration::from_secs(60),
         );
-        assert_eq!(door.places.last_role(GUEST), None);
-        assert_eq!(door.places.last_role(OPERATOR + 1), None);
+        for uid in [GUEST, OPERATOR + 1, APPROVER + 1] {
+            assert_eq!(door.places.last_role(uid), None);
+        }
 
         let others = GUEST + 1..GUEST + 9;
         door.lookups.hold(others.clone());
@@ -6554,34 +6694,81 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_start_does_not_wait_for_a_member_whose_lookup_hangs() {
+    fn a_member_whose_lookup_hangs_delays_only_itself() {
         let places = Places::default();
         let lookups = Arc::new(Lookups::default());
-        lookups.hold([OPERATOR + 1]);
-        let for_members = Arc::clone(&lookups);
+        lookups.hold([OPERATOR]);
         let start = Instant::now();
-        enter_members(
+        enter_test_members(
             &places,
-            [OPERATOR, OPERATOR + 1, APPROVER].into_iter(),
-            move |uid| for_members.identify(uid),
+            &lookups,
+            [vec![OPERATOR, OPERATOR + 1], vec![APPROVER]],
             Duration::from_millis(200),
         );
         let took = start.elapsed();
         assert!(took >= Duration::from_millis(200), "{took:?}");
         assert!(took < Duration::from_secs(10), "{took:?}");
-        assert_eq!(places.last_role(OPERATOR + 1), None);
-        assert_eq!(places.last_role(APPROVER), None);
-        lookups.release();
-        wait_until("the late members are not in the table", || {
+        wait_until("the other members are not in the table", || {
             places.last_role(OPERATOR + 1).is_some() && places.last_role(APPROVER).is_some()
         });
-        assert_eq!(places.last_role(OPERATOR), Some(Role::Operator));
+        assert_eq!(places.last_role(OPERATOR), None);
+        lookups.release();
+        wait_until("the late member is not in the table", || {
+            places.last_role(OPERATOR).is_some()
+        });
+    }
+
+    #[test]
+    fn a_group_whose_lookups_hang_leaves_the_other_group_its_threads() {
+        let places = Places::default();
+        let lookups = Arc::new(Lookups::default());
+        let last = OPERATOR + u32::try_from(MEMBER_LOOKUPS).unwrap();
+        lookups.hold(OPERATOR..last);
+        enter_test_members(
+            &places,
+            &lookups,
+            [(OPERATOR..=last).collect(), vec![APPROVER]],
+            Duration::from_millis(200),
+        );
+        wait_until("the other group is not in the table", || {
+            places.last_role(APPROVER).is_some()
+        });
+        assert_eq!(places.last_role(last), None, "more lookups than the limit");
+        lookups.release();
+        wait_until("the late members are not in the table", || {
+            (OPERATOR..=last).all(|uid| places.last_role(uid).is_some())
+        });
+    }
+
+    #[test]
+    fn a_member_list_that_hangs_leaves_the_other_group() {
+        let places = Places::default();
+        let lookups = Arc::new(Lookups::default());
+        lookups.hold([GUEST]);
+        let (for_lists, for_members) = (Arc::clone(&lookups), Arc::clone(&lookups));
+        enter_members(
+            &places,
+            [(GUEST, OPERATOR), (GUEST + 1, APPROVER)],
+            move |(list, member)| {
+                for_lists.identify(list);
+                vec![member]
+            },
+            move |uid| Some(for_members.identify(uid)),
+            Duration::from_millis(200),
+        );
+        wait_until("the other group is not in the table", || {
+            places.last_role(APPROVER).is_some()
+        });
+        assert_eq!(places.last_role(OPERATOR), None);
+        lookups.release();
+        wait_until("the late group is not in the table", || {
+            places.last_role(OPERATOR).is_some()
+        });
     }
 
     #[test]
     fn a_group_that_does_not_exist_has_no_members() {
-        let group = "seawall-test-no-such-group".to_string();
-        assert_eq!(member_uids([group]).count(), 0);
+        assert!(member_names("seawall-test-no-such-group").is_empty());
     }
 
     /// Writes the counts whose window ends in the next `windows` windows.

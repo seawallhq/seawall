@@ -58,7 +58,7 @@ const fn places_of_user(kind: Kind) -> usize {
 struct Table {
     taken: HashMap<Group, usize>,
     by_user: HashMap<(Kind, u32), usize>,
-    /// The role that the last lookup of a user gave, for the users who had one.
+    /// The role that the last lookup without an error gave, for the users who had one.
     last_roles: HashMap<u32, Role>,
 }
 
@@ -141,14 +141,17 @@ pub struct Place {
 
 impl Place {
     /// Changes the lookup place into an ordinary place of this role, or into a stop place when there
-    /// is none. With neither, the lookup place goes back. The role becomes the last one of the user.
-    pub fn with_role(mut self, role: Option<Role>) -> Option<Place> {
+    /// is none. With neither, the lookup place goes back. A role that is certain becomes the last one
+    /// of the user. After an error of the lookup it is not, and the last role stays as it is.
+    pub fn with_role(mut self, role: Option<Role>, certain: bool) -> Option<Place> {
         let places = self.places.clone();
         let mut table = places.lock();
-        match role {
-            Some(role) => table.last_roles.insert(self.uid, role),
-            None => table.last_roles.remove(&self.uid),
-        };
+        if certain {
+            match role {
+                Some(role) => table.last_roles.insert(self.uid, role),
+                None => table.last_roles.remove(&self.uid),
+            };
+        }
         let found = [Kind::Ordinary, Kind::Stop]
             .into_iter()
             .map(|kind| (kind, role))
@@ -186,7 +189,7 @@ mod tests {
 
     /// A connection of the user after its lookup.
     fn connect(places: &Places, uid: u32, role: Option<Role>) -> Option<Place> {
-        places.arrive(uid).ok()?.with_role(role)
+        places.arrive(uid).ok()?.with_role(role, true)
     }
 
     /// Connects users from `first` on, one connection each, until one gets no ordinary place.
@@ -343,5 +346,20 @@ mod tests {
         assert!(connect(&places, 1, None).is_none());
         assert_eq!(places.last_role(1), None);
         drop(held);
+    }
+
+    #[test]
+    fn a_failed_lookup_leaves_the_last_role() {
+        let places = Places::default();
+        for last in [None, OPERATOR, APPROVER] {
+            if let Some(role) = last {
+                places.enter(1, role);
+            }
+            for role in GROUPS {
+                let place = places.arrive(1).unwrap().with_role(role, false).unwrap();
+                assert_eq!(place.group, (Kind::Ordinary, role));
+                assert_eq!(places.last_role(1), last);
+            }
+        }
     }
 }

@@ -754,9 +754,13 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         Every connection gets a fresh lookup.
         The gateway keeps the last role of each user who had one, in memory only, and it decides only which lookup places the user has.
         A lookup that gives no role removes the entry.
+        A lookup that ends with an error leaves the entry as it is, because the error does not show that the role is lost.
+        The connection then gets only the role of the memberships that the gateway did read.
         So users without a role cannot take the lookup places of an operator or an approver whom the gateway has seen.
-    *   **The start.** Before the socket binds, a thread looks up the role of each user that the member lists of the two groups name, so that a restart does not forget them.
-        The start waits for it for at most 5 seconds, and the thread then goes on.
+    *   **The start.** Before the socket binds, the gateway looks up the role of each user that the member lists of the two groups name, so that a restart does not forget them.
+        Each group has a thread for its member list and 8 threads for its members, so a lookup that hangs delays only its own member.
+        When 8 lookups of one group hang, its later members wait until one ends, and the other group is not affected.
+        The start waits for these threads for at most 5 seconds, and they then go on.
         A failed lookup, a missing group and a user with no role add no entry and do not stop the start.
         A member list does not name a user who has the group only as the primary group.
     *   **Stop places.** With the role, the lookup place becomes a place of the role in one step.
@@ -1612,7 +1616,7 @@ Crate order, each depending only on those before it: `evidence`.
 *   `crates/gateway/README.md` (Create): the arguments of `seawall-gatewayd`, the files of the crate, its test command and its design sections.
 *   `crates/gateway/src/main.rs` (Create): the service, its socket, caller identity, the record writer, the refusals, the thread that writes the counts of `no_role.rs`, the accept loop, the role lookup of the group members at the start, the connections on a stop place, and the stop by SIGTERM or SIGINT.
     Its unit tests cover two users without a role that send 500 requests each, the shared count, an operator who is served meanwhile, a line that is too long, a count line that cannot be written, and the thread.
-    Behind the real accept loop, they also cover 16 users without a role that hold every place they can get while an operator checks and plans, an approver approves and a `stop` gets through, the stop places with their 5 seconds, one role with all its places taken, a flood of connects, the backlog on Linux, the closed connections in the counts, lookups that hang, and the lookup of the members at the start.
+    Behind the real accept loop, they also cover 16 users without a role that hold every place they can get while an operator checks and plans, an approver approves and a `stop` gets through, the stop places with their 5 seconds, one role with all its places taken, a flood of connects, the backlog on Linux, the closed connections in the counts, lookups that hang or fail, and the lookup of the members at the start.
     The accept loop takes the function that reads the user id and the one that looks up the role as arguments, so the tests give it users of their own.
 *   `crates/gateway/src/places.rs` (Create): the places of the connections and the last role of each user ("Messages"), with no socket and no thread.
 *   `crates/gateway/src/log.rs` (Create): the thread that prints the messages about a record that cannot take a line, about connections and role lookups, and the error that ends a start, with its queue ("Messages").

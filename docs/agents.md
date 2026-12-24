@@ -1361,6 +1361,7 @@ A member of both groups is an approver.
 *   A connection has a lookup place while the gateway looks up the role of its user.
     The gateway looks up the role again for each connection.
     The role of the last lookup decides which lookup places the user has.
+    A lookup that fails does not change them.
     A user whom the gateway has not seen with a role uses the 40 places.
     At its start, the gateway looks up the members that the member lists of the two groups name.
 *   The gateway closes a connection that finds no place, with no response.
