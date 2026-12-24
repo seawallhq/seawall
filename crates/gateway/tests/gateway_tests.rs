@@ -8,6 +8,8 @@
 mod backlog;
 #[path = "support/feed.rs"]
 mod feed;
+#[path = "support/full_pipe.rs"]
+mod full_pipe;
 #[path = "support/signing.rs"]
 mod signing;
 #[path = "support/ssh_server.rs"]
@@ -28,6 +30,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 // The accounts of `default-account-unlocked`, in read order: the helper's account list.
 use checks::ReadKey;
 use gateway::read::{self, ReadError};
+use nix::sys::signal::{Signal, kill};
+use nix::unistd::Pid;
 use protocol::facts::Fact;
 use protocol::plan_block::{PlanBlock, format_utc};
 use protocol::steps::StepType;
@@ -229,7 +233,11 @@ fn prepare(scope: Option<&str>, key: Option<&PrivateKey>) -> TempDir {
 
 /// Starts a gateway and waits until its socket answers.
 fn launch(socket: &Path, record: &Path, operators: &str, approvers: &str) -> Child {
-    let mut child = spawn(socket, record, operators, approvers);
+    wait_listening(spawn(socket, record, operators, approvers), socket)
+}
+
+/// Waits until the socket of the started gateway answers.
+fn wait_listening(mut child: Child, socket: &Path) -> Child {
     let start = Instant::now();
     while UnixStream::connect(socket).is_err() {
         if let Some(status) = child.try_wait().unwrap() {
@@ -355,11 +363,112 @@ fn approver_status_is_not_available() {
 #[test]
 fn no_role_is_refused_and_recorded() {
     let gw = Gateway::start(NO_GROUP, NO_GROUP);
-    refused(&gw.connect().send(r#"{"op":"status"}"#), "no_role");
+    let request = r#"{"op":"status"}"#;
+    refused(&gw.connect().send(request), "no_role");
     let lines = gw.records();
     assert_eq!(lines.len(), 1);
-    assert_eq!(lines[0]["inputs"]["caller"]["role"], Value::Null);
-    assert_eq!(lines[0]["outputs"]["reason"], "no_role");
+    assert_eq!(lines[0]["action"], Value::Null);
+    let caller = json!({ "uid": uid(), "user": user_name(), "role": null });
+    assert_eq!(
+        lines[0]["inputs"],
+        json!({ "caller": caller, "request": null, "unread": unread(request.as_bytes()) })
+    );
+    assert_eq!(lines[0]["outputs"], json!({ "reason": "no_role" }));
+}
+
+/// Asserts the answer to a request without a role that the gateway only counts.
+fn only_counted(response: &Value) {
+    assert_eq!(*response, json!({ "ok": false, "error": "no_role" }));
+}
+
+/// A gateway whose callers have no role. It takes SIGINT also when the test process ignores it, as a
+/// background job of a shell does: a child inherits that, so Python sets the default action first.
+fn stoppable_gateway(stderr: Stdio) -> Gateway {
+    const DEFAULT_SIGINT: &str = "import os, signal, sys\n\
+        signal.signal(signal.SIGINT, signal.SIG_DFL)\n\
+        os.execv(sys.argv[1], sys.argv[1:])";
+    let dir = prepare(Some(""), None);
+    let (socket, record) = (dir.path("s.sock"), dir.path("record"));
+    let gateway = command(&socket, &record, NO_GROUP, NO_GROUP);
+    let child = Command::new("python3")
+        .args(["-c", DEFAULT_SIGINT, BIN])
+        .args(gateway.get_args())
+        .stdin(Stdio::null())
+        .stderr(stderr)
+        .spawn()
+        .unwrap();
+    Gateway {
+        child: wait_listening(child, &socket),
+        socket,
+        record,
+        dir,
+    }
+}
+
+/// Sends the signal to the gateway, and asserts that it ends with code 0.
+fn stop_with(gw: &mut Gateway, signal: Signal) {
+    let pid = Pid::from_raw(gw.child.id().try_into().unwrap());
+    kill(pid, signal).unwrap();
+    assert_eq!(wait_exit(&mut gw.child).code(), Some(0), "{signal}");
+}
+
+#[test]
+fn a_stop_writes_the_counts() {
+    for signal in [Signal::SIGTERM, Signal::SIGINT] {
+        let mut gw = stoppable_gateway(Stdio::inherit());
+        let mut client = gw.connect();
+        refused(&client.send("{}"), "no_role");
+        for _ in 1..50 {
+            only_counted(&client.send("{}"));
+        }
+        stop_with(&mut gw, signal);
+        let lines = gw.records();
+        assert_eq!(lines.len(), 2, "{signal}");
+        assert_eq!(
+            lines[1]["outputs"],
+            json!({ "reason": "no_role", "counted": 49 })
+        );
+        evidence::verify_chain(&gw.record).unwrap();
+
+        // The record opens again, and the counts start at none.
+        gw.restart(NO_GROUP, NO_GROUP);
+        refused(&gw.connect().send("{}"), "no_role");
+        assert_eq!(gw.records().len(), 3);
+        evidence::verify_chain(&gw.record).unwrap();
+    }
+}
+
+#[test]
+fn a_stop_with_no_counts_writes_nothing() {
+    let mut gw = stoppable_gateway(Stdio::inherit());
+    refused(&gw.connect().send("{}"), "no_role");
+    stop_with(&mut gw, Signal::SIGTERM);
+    assert_eq!(gw.records().len(), 1);
+}
+
+#[test]
+fn a_stop_ends_with_a_broken_standard_error() {
+    let (reader, stderr) = std::io::pipe().unwrap();
+    drop(reader);
+    a_stop_ends_with(stderr);
+}
+
+/// The reader is open and does not read, so a write to standard error blocks.
+#[test]
+fn a_stop_ends_with_a_full_standard_error() {
+    let (_reader, stderr) = full_pipe::full_pipe();
+    a_stop_ends_with(stderr);
+}
+
+/// Stops a gateway whose count cannot be written, and whose message about it cannot be printed.
+fn a_stop_ends_with(stderr: std::io::PipeWriter) {
+    let mut gw = stoppable_gateway(stderr.into());
+    let mut client = gw.connect();
+    refused(&client.send("{}"), "no_role");
+    only_counted(&client.send("{}"));
+    fs::remove_dir_all(&gw.record).unwrap();
+    fs::write(&gw.record, b"not a folder").unwrap();
+    stop_with(&mut gw, Signal::SIGTERM);
 }
 
 /// What the record keeps of a line that is not a JSON object.
@@ -6635,11 +6744,12 @@ fn both_advisories_requests_need_a_role_and_no_approver() {
     publish(&dir, feed::FIRST, "1.0-1", "1.0-1");
     let gw = Gateway::start_in(dir, NO_GROUP, NO_GROUP);
     let mut client = gw.connect();
-    for request in [IMPORT, ADVISORIES] {
-        let answer = client.send(request);
-        refused(&answer, "no_role");
-        assert!(answer.get("releases").is_none(), "{answer}");
-    }
+    let before = gw.records().len();
+    let answer = client.send(IMPORT);
+    refused(&answer, "no_role");
+    assert!(answer.get("releases").is_none(), "{answer}");
+    only_counted(&client.send(ADVISORIES));
+    assert_eq!(gw.records().len(), before + 1);
 }
 
 #[test]
@@ -7891,13 +8001,16 @@ fn only_an_approver_approves_and_withdraws() {
     drop(client);
     gw.restart(NO_GROUP, NO_GROUP);
     let mut client = gw.connect();
-    for request in [
-        draft_add(&check_file("b", &["curl"])),
-        check_approve(&digest),
-        check_withdraw("a"),
-    ] {
-        refused_file(&gw, &mut client, &request, "no_role", None);
-    }
+    let before = gw.records().len();
+    refused(
+        &client.send(&draft_add(&check_file("b", &["curl"]))),
+        "no_role",
+    );
+    only_counted(&client.send(&check_approve(&digest)));
+    only_counted(&client.send(&check_withdraw("a")));
+    let lines = gw.records();
+    assert_eq!(lines.len(), before + 1);
+    assert_eq!(lines[before]["inputs"]["request"], Value::Null);
     assert_eq!(stored(&gw), [digest]);
 }
 

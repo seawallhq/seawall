@@ -124,6 +124,26 @@ The lines of a request have `caller` and `request` in `inputs`, except the `proo
 
 When the line that the caller sent is over 64 KiB or is not a JSON object, `request` is `null`. `inputs` then has `unread`, `{"bytes":<number>,"sha256":"<hex>"}`: the number of bytes that the gateway read, and their SHA-256. The gateway reads at most 65537 bytes of a line. The refusal reason is `line_too_long`, `malformed_request` or `no_role`. An earlier gateway kept the text of such a line as a string in `request`, and its lines stay valid.
 
+### Requests without a role
+
+Every local user can send requests to the gateway. The gateway refuses every request of a user without a role, and records the refusals in this way:
+
+*   The `refusal` line of such a request has `action` and `request` `null`. It has `unread` with the length and the SHA-256, also when the request is a JSON object. An earlier gateway kept the whole request and its `op`, and its lines stay valid.
+*   A user has at most one line in a minute. The gateway counts the other refused requests of the user, whatever the reason. It writes the count at the end of the minute.
+*   At most 4 users have a count of their own at a time. The requests of all other users without a role go into one shared count.
+
+A count line has the kind `refusal`. Its `action`, `target`, `corr` and `state` are `null`:
+
+```json
+{"inputs":{"caller":{"role":null,"uid":1001,"user":"guest"},"request":null},"outputs":{"counted":499,"reason":"no_role"}}
+```
+
+`counted` is the number of refused requests that have no line of their own. It includes the requests that were too long, although `reason` is always `no_role`. In the line of the shared count, `uid` and `user` are `null` too. A count line has no `unread`.
+
+SIGTERM and SIGINT stop the gateway. It writes the open counts first, also before the minute ends. SIGKILL, a crash or a power loss loses the open counts. They cover at most the last minute, unless writes to the record failed.
+
+When the write of a count line fails, the gateway keeps the count and tries again a minute later.
+
 ### Gate lines
 
 The gate is the gateway's comparison of the helper installed on a target with the helpers that ship with the tool. When the target passes, the gate writes a `check` line with state `clean`. Otherwise it writes a `refusal` line with `helper_checksum_mismatch` or `helper_too_old`. From version 2 on, these lines carry three fields in `outputs`:
@@ -168,7 +188,7 @@ A run writes its `intent` line, one `proof` or `refusal` line for each domain, a
 | `failed` | A record write failed, or the run was not able to start | `null` |
 | `unknown` | The gateway ended first, or it was not able to write the line. Its next start writes the line | `null` |
 
-A `refusal` line has one of these reasons. A request refused before its operation starts can also have a reason that all operations share, such as `no_role`.
+A `refusal` line has one of these reasons. A request refused before its operation starts can also have a reason that all operations share, such as `malformed_request`. The `no_role` line of a user without a role names no operation ([Requests without a role](#requests-without-a-role)).
 
 | Reason | `action` | When |
 | --- | --- | --- |

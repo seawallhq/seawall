@@ -1081,7 +1081,7 @@ The loader checks the form of the whole set first, with the detail `form`. Then 
 
 ### Gateway operations
 
-Messages follow the base design: one JSON object per line, refusals checked first in its order (`line_too_long`, `no_role`, `malformed_request`, `unknown_operation`, `not_allowed`, `not_available`), every request writes at least one record line, and every response after a written line carries `fingerprint`. A refused request gets `{"ok":false,"error":<reason>,"detail":<text or null>,"fingerprint":<fp>}` and one `refusal` line. Each operation adds the reasons below, checked in the order given. "Reasons" says what each reason means. A refusal of the base design's order, before the operation starts, has no `detail`. That includes `not_available` for `proof` `"file"`, which is not built yet.
+Messages follow the base design: one JSON object per line, refusals checked first in its order (`line_too_long`, `no_role`, `malformed_request`, `unknown_operation`, `not_allowed`, `not_available`), every request writes at least one record line, except the counted requests of a user without a role ([seawall.md](seawall.md#processes-on-the-tools-machine), "Messages"), and every response after a written line carries `fingerprint`. A refused request gets `{"ok":false,"error":<reason>,"detail":<text or null>,"fingerprint":<fp>}` and one `refusal` line. Each operation adds the reasons below, checked in the order given. "Reasons" says what each reason means. A refusal of the base design's order, before the operation starts, has no `detail`. That includes `not_available` for `proof` `"file"`, which is not built yet.
 
 | Operation | Request | Response when accepted | Refusals, in order | Role |
 | --- | --- | --- | --- | --- |

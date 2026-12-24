@@ -28,7 +28,7 @@ use gateway::scope;
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 
-use crate::{Caller, Entry, Gateway, current, record_failed};
+use crate::{Caller, Entry, Gateway, current, log, record_failed};
 
 /// Why a proof check has no result.
 pub(crate) enum NoProof {
@@ -250,8 +250,10 @@ impl Gateway {
             let state = domains.get(domain).ok_or(Reason::NoToken)?;
             state.token.clone()
         };
-        self.lock_record().check().map_err(|e| {
-            eprintln!("seawall-gatewayd: no proof check of {domain}: {e}");
+        // The writer lock ends with this statement, before the message.
+        let checked = self.lock_record().check();
+        checked.map_err(|e| {
+            log::error(format_args!("no proof check of {domain}: {e}"));
             NoProof::Record
         })?;
         Ok(token)
@@ -386,7 +388,7 @@ fn state_of(proof: &DnsProof) -> State {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     use std::fs;
@@ -395,10 +397,10 @@ mod tests {
 
     use crate::tests::{poison, test_gateway};
 
-    const A: &str = "a.example";
+    pub(crate) const A: &str = "a.example";
 
     /// Adds the domain [`A`], which this scope file holds.
-    fn add(gateway: &Gateway) -> Value {
+    pub(crate) fn add(gateway: &Gateway) -> Value {
         fs::write(&gateway.config.scope, "[[domain]]\nname = \"a.example\"\n").unwrap();
         let caller = Caller {
             uid: 0,
