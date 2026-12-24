@@ -378,6 +378,298 @@ fn init_with_a_broken_record_still_installs() {
     assert_eq!(json["fingerprint"], Value::Null);
 }
 
+/// Runs of `init` at the same time leave one whole installation, or nothing that stops the next
+/// one: no run writes in a key folder that another run made.
+#[test]
+fn init_runs_at_the_same_time_leave_one_installation_or_none() {
+    for _ in 0..20 {
+        let t = Init::new();
+        let children: Vec<Child> = (0..6).map(|_| spawn(&t.args(&[]))).collect();
+        let done = successes(children);
+        let exist = t.files().iter().filter(|p| p.exists()).count();
+        let next = t.run(&[]);
+        if done == 1 {
+            assert_eq!(exist, 5);
+            assert_eq!(next.status.code(), Some(1));
+            assert!(stderr(&next).contains("already_initialised"));
+        } else {
+            assert_eq!((done, exist), (0, 0));
+            assert!(next.status.success(), "{}", stderr(&next));
+        }
+    }
+}
+
+// ---- probe key ----
+
+/// Starts `seawall` and does not wait for it.
+fn spawn(args: &[String]) -> Child {
+    Command::new(BIN)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+/// Waits for each process and counts those that exit 0.
+fn successes(children: Vec<Child>) -> usize {
+    let ends = children.into_iter().map(|c| c.wait_with_output().unwrap());
+    ends.filter(|out| out.status.success()).count()
+}
+
+const PROBE_FILES: [&str; 2] = ["keys/gw/probe", "keys/probe.pub"];
+
+impl Init {
+    /// An installation that `seawall init` made.
+    fn installed() -> Init {
+        let t = Init::new();
+        let out = t.run(&[]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        t
+    }
+
+    fn probe_args(&self, user: &str, extra: &[&str]) -> Vec<String> {
+        let keys = self.dir.path("keys").display().to_string();
+        let mut args = ["probe", "key", "--keys", &keys, "--gateway-user", user].to_vec();
+        args.extend(extra);
+        args.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn probe(&self, extra: &[&str]) -> Output {
+        let args = self.probe_args(&self.user, extra);
+        Command::new(BIN).args(args).output().unwrap()
+    }
+
+    /// Runs `probe key`, which must refuse with `error`.
+    fn probe_refused(&self, error: &str) {
+        let out = self.probe(&[]);
+        assert_refused(&out, error);
+    }
+
+    /// The bytes of the files that `init` made.
+    fn bytes(&self) -> Vec<Vec<u8>> {
+        self.files().iter().map(|p| fs::read(p).unwrap()).collect()
+    }
+
+    fn set_mode(&self, path: &str, mode: u32) {
+        fs::set_permissions(self.dir.path(path), fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// Neither file of the probe key exists, not even as a link.
+    fn assert_no_probe_key(&self) {
+        for path in PROBE_FILES {
+            assert!(missing(&self.dir.path(path)), "{path}");
+        }
+    }
+}
+
+fn missing(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+}
+
+fn assert_refused(out: &Output, error: &str) {
+    assert_eq!(out.status.code(), Some(1));
+    let start = format!("seawall: {error}: ");
+    assert!(stderr(out).starts_with(&start), "{}", stderr(out));
+    assert_eq!(stdout(out), "fingerprint: unknown\n");
+}
+
+/// The private key at `keys/gw/probe`, which must match `keys/probe.pub`.
+fn probe_pair(t: &Init) -> PrivateKey {
+    let [private, public] = PROBE_FILES.map(|p| t.dir.path(p));
+    let key = PrivateKey::from_openssh(fs::read(private).unwrap()).unwrap();
+    let line = key.public_key().to_openssh().unwrap();
+    assert_eq!(fs::read_to_string(public).unwrap(), format!("{line}\n"));
+    key
+}
+
+#[test]
+fn probe_key_makes_the_pair_on_an_installation() {
+    let t = Init::installed();
+    let before = t.bytes();
+    let out = t.probe(&[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let [private, public] = PROBE_FILES.map(|p| t.dir.path(p));
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "probe_key: {}\npublic_key: {}\nfingerprint: unknown\n",
+            private.display(),
+            public.display()
+        )
+    );
+    assert_eq!(stderr(&out), "");
+    let uid: u32 = id_of("-u").parse().unwrap();
+    let gid: u32 = id_of("-g").parse().unwrap();
+    for (path, bits) in [(&private, 0o600), (&public, 0o644)] {
+        assert_eq!(mode(path), bits, "{}", path.display());
+        let meta = fs::metadata(path).unwrap();
+        assert_eq!(meta.uid(), uid);
+    }
+    assert_eq!(fs::metadata(&private).unwrap().gid(), gid);
+    let key = probe_pair(&t);
+    assert_eq!(key.algorithm(), Algorithm::Ed25519);
+    assert!(!key.is_encrypted());
+    let line = fs::read_to_string(&public).unwrap();
+    assert!(line.ends_with(" seawall-probe\n"), "{line}");
+    let read = PrivateKey::from_openssh(fs::read(t.dir.path("keys/gw/read")).unwrap()).unwrap();
+    assert_ne!(key.public_key().key_data(), read.public_key().key_data());
+    assert_eq!(mode(&t.dir.path("keys/gw")), 0o700);
+    assert_eq!(t.bytes(), before);
+
+    let t = Init::installed();
+    let out = t.probe(&["--json"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let [private, public] = PROBE_FILES.map(|p| t.dir.path(p).display().to_string());
+    assert_eq!(
+        json_of(&out),
+        json!({
+            "ok": true,
+            "error": null,
+            "detail": null,
+            "probe_key": private,
+            "public_key": public,
+            "fingerprint": null,
+        })
+    );
+    assert!(!stdout(&out).contains("PRIVATE KEY"));
+}
+
+#[test]
+fn probe_key_twice_changes_nothing() {
+    let t = Init::installed();
+    assert!(t.probe(&[]).status.success());
+    let read = || PROBE_FILES.map(|p| fs::read(t.dir.path(p)).unwrap());
+    let before = read();
+    t.probe_refused("already_exists");
+    assert_eq!(read(), before);
+    let out = t.probe(&["--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let json = json_of(&out);
+    assert_eq!(json["error"], "already_exists");
+    let detail = json["detail"].as_str().unwrap();
+    assert!(detail.contains("keys/gw/probe exists"), "{detail}");
+    assert_eq!(read(), before);
+}
+
+/// The state after a run that was killed: one file alone. The command keeps it, and works after a
+/// person removed it.
+#[test]
+fn probe_key_refuses_when_one_file_exists() {
+    for (there, other) in [
+        (PROBE_FILES[0], PROBE_FILES[1]),
+        (PROBE_FILES[1], PROBE_FILES[0]),
+    ] {
+        let t = Init::installed();
+        fs::write(t.dir.path(there), "older\n").unwrap();
+        t.probe_refused("already_exists");
+        assert_eq!(fs::read_to_string(t.dir.path(there)).unwrap(), "older\n");
+        assert!(missing(&t.dir.path(other)), "{other}");
+        fs::remove_file(t.dir.path(there)).unwrap();
+        let out = t.probe(&[]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        probe_pair(&t);
+    }
+
+    let t = Init::installed();
+    let link = t.dir.path(PROBE_FILES[1]);
+    symlink(t.dir.path("nowhere"), &link).unwrap();
+    t.probe_refused("already_exists");
+    assert_eq!(fs::read_link(&link).unwrap(), t.dir.path("nowhere"));
+    assert!(missing(&t.dir.path("nowhere")));
+    assert!(missing(&t.dir.path(PROBE_FILES[0])));
+}
+
+#[test]
+fn probe_key_without_an_installation_creates_nothing() {
+    let t = Init::new();
+    t.probe_refused("not_initialised");
+    assert!(missing(&t.dir.path("keys")));
+
+    fs::create_dir(t.dir.path("keys")).unwrap();
+    t.probe_refused("not_initialised");
+    fs::write(t.dir.path("keys/gw"), "a file\n").unwrap();
+    t.probe_refused("not_initialised");
+    assert_eq!(
+        fs::read_to_string(t.dir.path("keys/gw")).unwrap(),
+        "a file\n"
+    );
+    fs::remove_file(t.dir.path("keys/gw")).unwrap();
+    fs::create_dir(t.dir.path("elsewhere")).unwrap();
+    symlink(t.dir.path("elsewhere"), t.dir.path("keys/gw")).unwrap();
+    t.probe_refused("not_initialised");
+    assert_eq!(fs::read_dir(t.dir.path("elsewhere")).unwrap().count(), 0);
+    assert!(missing(&t.dir.path(PROBE_FILES[1])));
+}
+
+#[test]
+fn probe_key_with_an_unknown_user_creates_nothing() {
+    let t = Init::installed();
+    let args = t.probe_args("seawall-test-no-such-user", &[]);
+    let out = Command::new(BIN).args(args).output().unwrap();
+    assert_refused(&out, "unknown_user");
+    t.assert_no_probe_key();
+}
+
+#[test]
+fn probe_key_rolls_back_when_the_second_file_fails() {
+    if id_of("-u") == "0" {
+        // Root writes into a read-only folder, so the failure cannot be made this way.
+        return;
+    }
+    let t = Init::installed();
+    let before = t.bytes();
+    t.set_mode("keys", 0o500);
+    let out = t.probe(&[]);
+    assert_refused(&out, "io_error");
+    // The second file failed, so the first one was there.
+    assert!(stderr(&out).contains("probe.pub"), "{}", stderr(&out));
+    t.assert_no_probe_key();
+    assert_eq!(t.bytes(), before);
+    assert_eq!(mode(&t.dir.path("keys/gw")), 0o700);
+    t.set_mode("keys", 0o755);
+    let out = t.probe(&[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    probe_pair(&t);
+}
+
+#[test]
+fn probe_key_rolls_back_when_the_owner_step_fails() {
+    if id_of("-u") == "0" {
+        // Root can give a file to any user, so the owner step cannot fail this way.
+        return;
+    }
+    let t = Init::installed();
+    let before = t.bytes();
+    let args = t.probe_args("root", &[]);
+    let out = Command::new(BIN).args(args).output().unwrap();
+    assert_refused(&out, "io_error");
+    t.assert_no_probe_key();
+    assert_eq!(t.bytes(), before);
+}
+
+#[test]
+fn probe_key_runs_at_the_same_time_make_one_pair() {
+    let t = Init::installed();
+    let args = t.probe_args(&t.user, &[]);
+    let children: Vec<Child> = (0..4).map(|_| spawn(&args)).collect();
+    assert_eq!(successes(children), 1);
+    probe_pair(&t);
+}
+
+#[test]
+fn probe_key_that_cannot_look_writes_nothing() {
+    if id_of("-u") == "0" {
+        // Root looks into every folder.
+        return;
+    }
+    let t = Init::installed();
+    t.set_mode("keys/gw", 0o000);
+    t.probe_refused("io_error");
+    t.set_mode("keys/gw", 0o700);
+    t.assert_no_probe_key();
+}
+
 // ---- scope check ----
 
 const FP: &str = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -5285,4 +5577,98 @@ fn uninstall_names_a_record_and_a_scope_file_that_cannot_be_read() {
     let json = json_of(&t.run(&["--json"], &[]));
     assert!(json["record_error"].is_string());
     assert_eq!(json["fingerprint"], Value::Null);
+}
+
+const PROBE_KEY: [&str; 2] = [
+    "var/lib/seawall/keys/gw/probe",
+    "var/lib/seawall/keys/probe.pub",
+];
+
+/// The items with `/keys` in the name of an output of `uninstall`.
+fn removed_keys(items: impl IntoIterator<Item = String>) -> Vec<String> {
+    items
+        .into_iter()
+        .filter(|l| l.contains("/var/lib/seawall/keys"))
+        .collect()
+}
+
+#[test]
+fn uninstall_names_the_files_of_the_probe_key() {
+    let keys = "removed <root>/var/lib/seawall/keys";
+    let [private, public] = PROBE_KEY.map(|p| format!("removed <root>/{p}"));
+    for (files, expected) in [
+        (&PROBE_KEY[..], vec![private.as_str(), &public, keys]),
+        (&PROBE_KEY[..1], vec![&private, keys]),
+        (&PROBE_KEY[1..], vec![&public, keys]),
+    ] {
+        let t = Installed::new();
+        for file in files {
+            t.write(file, "x\n");
+        }
+        let out = t.run(&[], &[]);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        let lines = t.lines(&out);
+        let at = lines.iter().position(|l| *l == expected[0]).unwrap();
+        assert_eq!(lines[at..at + expected.len()], expected);
+        assert_eq!(removed_keys(lines), expected);
+        assert!(missing(&t.path("var/lib/seawall/keys")));
+    }
+
+    let t = Installed::new();
+    for file in PROBE_KEY {
+        t.write(file, "x\n");
+    }
+    let json = json_of(&t.run(&["--json"], &[]));
+    let removed = json["removed"].as_array().unwrap().iter();
+    let expected = [PROBE_KEY[0], PROBE_KEY[1], "var/lib/seawall/keys"];
+    assert_eq!(
+        removed_keys(removed.map(|v| v.as_str().unwrap().to_string())),
+        expected.map(|p| t.path(p).display().to_string())
+    );
+}
+
+/// The gateway user can put a folder at the name of the private key. It goes with the key folder.
+#[test]
+fn uninstall_removes_a_folder_at_the_name_of_the_probe_key() {
+    let t = Installed::new();
+    t.write("var/lib/seawall/keys/gw/probe/file", "x\n");
+    let out = t.run(&[], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        removed_keys(t.lines(&out)),
+        ["removed <root>/var/lib/seawall/keys"]
+    );
+    assert!(missing(&t.path("var/lib/seawall/keys")));
+}
+
+#[test]
+fn uninstall_goes_on_after_a_file_of_the_probe_key_could_not_be_removed() {
+    if id_of("-u") == "0" {
+        // Root removes a file from a read-only folder, so the failure cannot be made this way.
+        return;
+    }
+    let t = Installed::new();
+    for file in PROBE_KEY {
+        t.write(file, "x\n");
+    }
+    let keys = t.path("var/lib/seawall/keys");
+    fs::set_permissions(&keys, fs::Permissions::from_mode(0o500)).unwrap();
+    let out = t.run(&[], &[]);
+    assert_eq!(out.status.code(), Some(1));
+    let start = format!(
+        "seawall: uninstall_failed: {}: ",
+        t.path(PROBE_KEY[1]).display()
+    );
+    assert!(stderr(&out).starts_with(&start), "{}", stderr(&out));
+    let [private, public] = PROBE_KEY.map(|p| format!("removed <root>/{p}"));
+    assert_eq!(removed_keys(t.lines(&out)), [private]);
+    assert!(missing(&t.path(PROBE_KEY[0])));
+
+    fs::set_permissions(&keys, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = t.run(&[], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        removed_keys(t.lines(&out)),
+        [public, "removed <root>/var/lib/seawall/keys".to_string()]
+    );
 }

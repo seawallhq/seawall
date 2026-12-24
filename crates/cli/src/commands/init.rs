@@ -1,5 +1,6 @@
 //! `init`: the install of Seawall on the tool's machine, with its directories, its files and the
-//! key pair of the gateway.
+//! key pairs of the gateway and the executor. `probe key` writes its key pair with the same
+//! `write_key_pair` and `roll_back`.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
@@ -56,13 +57,7 @@ pub(crate) fn init(
     let written = match write_install(&mut created, etc, keys, &installation, gw, exec) {
         Ok(written) => written,
         Err(e) => {
-            // Remove what this run created, in reverse order, so a rerun starts clean.
-            for item in created.iter().rev() {
-                let _ = match item {
-                    Created::Dir(path) => fs::remove_dir(path),
-                    Created::File(path) => fs::remove_file(path),
-                };
-            }
+            roll_back(&created);
             return Outcome::failure("io_error", e, None);
         }
     };
@@ -98,6 +93,17 @@ pub(crate) fn init(
     outcome
 }
 
+/// Removes what a failed run created, in reverse order, so a rerun starts clean. The list holds
+/// only what the run itself made with an exclusive create, so nothing older is removed.
+pub(crate) fn roll_back(created: &[Created]) {
+    for item in created.iter().rev() {
+        let _ = match item {
+            Created::Dir(path) => fs::remove_dir(path),
+            Created::File(path) => fs::remove_file(path),
+        };
+    }
+}
+
 /// A service user: its uid and its primary group.
 #[derive(Clone, Copy)]
 pub(crate) struct Owner {
@@ -105,7 +111,7 @@ pub(crate) struct Owner {
     gid: Gid,
 }
 
-fn lookup_user(name: &str) -> Result<Owner, Outcome> {
+pub(crate) fn lookup_user(name: &str) -> Result<Owner, Outcome> {
     match User::from_name(name) {
         Ok(Some(user)) => Ok(Owner {
             uid: user.uid,
@@ -138,46 +144,17 @@ fn write_install(
     create_dirs(created, etc, dir_mode).map_err(at(etc))?;
     create_dirs(created, keys, dir_mode).map_err(at(keys))?;
 
-    let private_mode = Mode::from_bits_truncate(0o600);
-    let public_mode = Mode::from_bits_truncate(0o644);
     let key_dir_mode = Mode::from_bits_truncate(0o700);
     let mut public_lines = Vec::new();
     for (owner, folder, name, comment) in [
         (gw, "gw", "read", "seawall-read"),
         (exec, "exec", "write", "seawall-write"),
     ] {
-        let folder = keys.join(folder);
-        create_dir(created, &folder, key_dir_mode, Some(owner)).map_err(at(&folder))?;
-        let mut key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519)
-            .map_err(|e| format!("cannot make the {name} key: {e}"))?;
-        key.set_comment(comment);
-        let private = key
-            .to_openssh(LineEnding::LF)
-            .map_err(|e| format!("cannot encode the {name} key: {e}"))?;
-        let path = folder.join(name);
-        create_file(
-            created,
-            &path,
-            private_mode,
-            Some(owner),
-            private.as_bytes(),
-        )
-        .map_err(at(&path))?;
-        sync_dir(&folder).map_err(at(&folder))?;
-        let public = key
-            .public_key()
-            .to_openssh()
-            .map_err(|e| format!("cannot encode the {name} public key: {e}"))?;
-        let path = keys.join(format!("{name}.pub"));
-        create_file(
-            created,
-            &path,
-            public_mode,
-            None,
-            format!("{public}\n").as_bytes(),
-        )
-        .map_err(at(&path))?;
-        public_lines.push(public);
+        // A strict create: only the run that made the folder writes in it, so two runs at the same
+        // time never share one.
+        let path = keys.join(folder);
+        create_dir(created, &path, key_dir_mode, Some(owner)).map_err(at(&path))?;
+        public_lines.push(write_key_pair(created, keys, folder, owner, name, comment)?);
     }
     sync_dir(keys).map_err(at(keys))?;
 
@@ -188,7 +165,7 @@ fn write_install(
     create_file(
         created,
         installation,
-        public_mode,
+        Mode::from_bits_truncate(0o644),
         None,
         format!("{id}\n").as_bytes(),
     )
@@ -199,8 +176,53 @@ fn write_install(
     Ok((id, read_pub, write_pub))
 }
 
+/// Writes a new Ed25519 key pair: the private key `<keys>/<folder>/<name>`, mode 0600 and owned by
+/// `owner`, and the public key `<keys>/<name>.pub`, mode 0644 and owned by the user that runs the
+/// command. The folder must exist. An existing file is an error and stays as it is. Returns the
+/// public key line. The caller syncs `keys`.
+pub(crate) fn write_key_pair(
+    created: &mut Vec<Created>,
+    keys: &Path,
+    folder: &str,
+    owner: Owner,
+    name: &str,
+    comment: &str,
+) -> Result<String, String> {
+    let folder = keys.join(folder);
+    let mut key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519)
+        .map_err(|e| format!("cannot make the {name} key: {e}"))?;
+    key.set_comment(comment);
+    let private = key
+        .to_openssh(LineEnding::LF)
+        .map_err(|e| format!("cannot encode the {name} key: {e}"))?;
+    let path = folder.join(name);
+    create_file(
+        created,
+        &path,
+        Mode::from_bits_truncate(0o600),
+        Some(owner),
+        private.as_bytes(),
+    )
+    .map_err(at(&path))?;
+    sync_dir(&folder).map_err(at(&folder))?;
+    let public = key
+        .public_key()
+        .to_openssh()
+        .map_err(|e| format!("cannot encode the {name} public key: {e}"))?;
+    let path = keys.join(format!("{name}.pub"));
+    create_file(
+        created,
+        &path,
+        Mode::from_bits_truncate(0o644),
+        None,
+        format!("{public}\n").as_bytes(),
+    )
+    .map_err(at(&path))?;
+    Ok(public)
+}
+
 /// Maps an I/O error to a text that names the path.
-fn at(path: &Path) -> impl Fn(io::Error) -> String + '_ {
+pub(crate) fn at(path: &Path) -> impl Fn(io::Error) -> String + '_ {
     move |e| format!("{}: {e}", path.display())
 }
 

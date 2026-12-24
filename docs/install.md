@@ -2,7 +2,7 @@
 
 These steps install Seawall on the tool's machine: the `seawall` command line, the gateway service, the executor service, the daily re-test timer and the lookup service. They hold for Debian 13 and Ubuntu 24.04 LTS. Each target server also needs the helper, which [helper/install.md](../helper/install.md) installs. The design is in [docs/designs/seawall.md](designs/seawall.md), "Processes on the tool's machine" and "8. `packaging/`".
 
-Run the steps from the root of a copy of this repository. The steps that write under `/etc`, `/usr/local/bin` and `/var/lib` run with `sudo`. `seawall init` runs with `sudo` too, because it sets the owners of the keys.
+Run the steps from the root of a copy of this repository. The steps that write under `/etc`, `/usr/local/bin` and `/var/lib` run with `sudo`. `seawall init` and `seawall probe key` run with `sudo` too, because they set the owners of the keys.
 
 ## What you need
 
@@ -72,6 +72,28 @@ sudo seawall init
 ```
 
 `seawall init` writes the installation identifier to `/etc/seawall/installation`. It also creates two SSH key pairs: the read key for the gateway and the write key for the executor. It prints the identifier and both public key lines. Keep the public lines for the targets. They are also in `/var/lib/seawall/keys/read.pub` and `/var/lib/seawall/keys/write.pub`.
+
+The probe key is a third SSH key pair, for the gateway's connection to the probe of domain assessment. The probe is not built yet and no program uses the key, so this command can wait. It works on a new installation and on one that exists already. Run it only after `seawall init` has ended without an error:
+
+```sh
+sudo seawall probe key
+```
+
+It writes the private key to `/var/lib/seawall/keys/gw/probe`, owned by `seawall-gw`, and the public key to `/var/lib/seawall/keys/probe.pub`. Then it prints both paths. It never replaces a key: a second run stops with `already_exists` and changes nothing.
+
+A run that fails removes the files that it made. Two cases need a repair by hand:
+
+*   A run was interrupted, for example by a power loss, and printed no `public_key` line. It can leave one or both files, and the next run stops with `already_exists`. Remove both files with this command, then run `sudo seawall probe key` again:
+
+    ```sh
+    sudo rm -f /var/lib/seawall/keys/gw/probe /var/lib/seawall/keys/probe.pub
+    ```
+
+*   `seawall probe key` ran before `seawall init` had ended, and `seawall init` failed. The next `seawall init` then stops with `already_initialised`. If `/etc/seawall/installation` exists, keep the key folder, because it holds the keys of the installation. If that file does not exist, remove the whole key folder with this command, then run `sudo seawall init` and `sudo seawall probe key` again:
+
+    ```sh
+    sudo rm -rf /var/lib/seawall/keys
+    ```
 
 ## 5. Write the scope file
 
@@ -273,10 +295,11 @@ It prints the run's `corr` at once, then one line for each target as the gateway
 | `/etc/seawall/approvers-revoked` | root, 0644 | The fingerprints of the revoked approver keys |
 | `~/.config/seawall/approver_ed25519`, `.pub` | the approver, 0600 and 0644 | An approver's key pair, from `seawall key create`, in the approver's home folder |
 | `/var/lib/seawall/` | root, 0755 | The home folder of the service users, except `seawall-lookup` |
-| `/var/lib/seawall/keys/` | root, 0755 | The keys, from `seawall init` |
-| `/var/lib/seawall/keys/gw/` | `seawall-gw`, 0700 | The read key `read`, mode 0600 |
+| `/var/lib/seawall/keys/` | root, 0755 | The keys, from `seawall init` and `seawall probe key` |
+| `/var/lib/seawall/keys/gw/` | `seawall-gw`, 0700 | The read key `read` and, after `seawall probe key`, the probe key `probe`, each mode 0600 |
 | `/var/lib/seawall/keys/exec/` | `seawall-exec`, 0700 | The write key `write`, mode 0600 |
 | `/var/lib/seawall/keys/read.pub`, `write.pub` | root, 0644 | The public key lines for the targets |
+| `/var/lib/seawall/keys/probe.pub` | root, 0644 | The public key line of the probe key, after `seawall probe key` |
 | `/var/lib/seawall/record/` | `seawall-gw`, group `seawall-operators`, 0750 | The record. Its files are 0640. systemd creates the folder when the gateway starts |
 | `/var/lib/seawall/content/` | `seawall-gw`, group `seawall-operators`, 0750 | The draft check files, each named by its SHA-256. Its files are 0640. systemd creates the folder when the gateway starts |
 | `/run/seawall/` | `seawall-gw`, 0755 | The gateway socket `gateway.sock`, mode 0666. systemd creates the folder when the gateway starts |
@@ -304,7 +327,8 @@ It stops and disables the re-test timer, the gateway, the lookup service and the
 
 *   The five unit files in `/etc/systemd/system/`, then it runs `systemctl daemon-reload`.
 *   `/etc/seawall/`, with the configuration, the installation identifier, the scope file and the approvers files.
-*   `/var/lib/seawall/keys/`, with both key pairs.
+*   `/var/lib/seawall/keys/gw/probe` and `/var/lib/seawall/keys/probe.pub`, the two files of the probe key.
+*   `/var/lib/seawall/keys/`, with the read key and the write key.
 *   `/etc/sysusers.d/seawall.conf`.
 *   The users `seawall-retest`, `seawall-exec`, `seawall-gw` and `seawall-lookup`, their groups and the groups `seawall-operators` and `seawall-approvers`.
 *   The four programs in `/usr/local/bin/`, `seawall` last.

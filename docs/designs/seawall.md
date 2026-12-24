@@ -1594,7 +1594,7 @@ Crate order, each depending only on those before it: `evidence`.
 *   `crates/cli/README.md` (Create): the files of the crate, its test command, its design section and a link to `docs/agents.md`.
 *   `crates/cli/src/` (Create): the command line.
     `main.rs` holds the parser and the dispatch, and each command group has its file in `src/commands/`.
-    Setup and record: `init` (creates the installation identifier and the two SSH key pairs, each readable only by its service user), `key create` and `key show` (the approver's signing key, in `src/commands/key.rs`), `scope check`, `evidence verify`, `evidence export <dir>`, `evidence anchor <file>`.
+    Setup and record: `init` (creates the installation identifier and the two SSH key pairs, each readable only by its service user), `key create` and `key show` (the approver's signing key, in `src/commands/key.rs`), `probe key` (the gateway's SSH key for the probe, [domain_assessment.md](domain_assessment.md), "The probe key writer"), `scope check`, `evidence verify`, `evidence export <dir>`, `evidence anchor <file>`.
     Checks: `check [--target <name>]`, `status`, `report [--target <name>]`.
     Fixes and control: `fix plan <target> <check> [<argument>]`, `fix approve <plan>...`, `fix export <plan>... --out <folder>`, `fix reverse <plan>`, `retest`, `stop`, `resume`, `uninstall`.
     Security data: `advisories import`, `advisories status`.
@@ -1760,7 +1760,8 @@ Crate order, each depending only on those before it: `evidence`.
     It first reads the scope file and the record when they exist: the target names and each `placed` line with no later `removed` line of the same `target` and `corr`.
     A record or a scope file that cannot be read is named in the output and does not stop the run.
     Then `systemctl disable --now` each of `seawall-retest.timer`, `seawall-gatewayd.service`, `seawall-lookupd.service` and `seawall-executord.service` whose unit file exists, and `systemctl stop seawall-retest.service` when its unit file exists, so no process of `seawall-retest` stays for `userdel`.
-    Then it removes, when they exist: the five unit files and `systemctl daemon-reload`, `/etc/seawall/`, `/var/lib/seawall/keys/`, `/etc/sysusers.d/seawall.conf`, the users `seawall-retest`, `seawall-exec`, `seawall-gw` and `seawall-lookup` (`userdel`), the groups of those names that `/etc/group` still lists and the groups `seawall-operators` and `seawall-approvers` (`groupdel`), then `/usr/local/bin/seawall-gatewayd`, `seawall-lookupd`, `seawall-executord` and `seawall` last.
+    Then it removes, when they exist: the five unit files and `systemctl daemon-reload`, `/etc/seawall/`, the files `/var/lib/seawall/keys/gw/probe` and `/var/lib/seawall/keys/probe.pub` of `probe key`, `/var/lib/seawall/keys/`, `/etc/sysusers.d/seawall.conf`, the users `seawall-retest`, `seawall-exec`, `seawall-gw` and `seawall-lookup` (`userdel`), the groups of those names that `/etc/group` still lists and the groups `seawall-operators` and `seawall-approvers` (`groupdel`), then `/usr/local/bin/seawall-gatewayd`, `seawall-lookupd`, `seawall-executord` and `seawall` last.
+    Something other than a file or a link at the name of a probe key file goes with the key folder.
     A user or group exists when `/etc/passwd` or `/etc/group` under the root names it.
     It keeps `/var/lib/seawall/record/` (CUJ 6), and `/var/lib/seawall/content/` when it exists.
     Before the `userdel` and `groupdel` calls, while one of the tool's users or groups still exists, it gives both folders to root with `chown -R 0:0`, so a user or group that later gets a freed id cannot read it.
@@ -1787,6 +1788,7 @@ Crate order, each depending only on those before it: `evidence`.
     `advisories status` and `advisories import` with fresh, stale and missing data, and `advisories import` with unchanged, older and refused data and with a second request that fails, each with a refused request, no gateway and a bad response.
     `uninstall --root <temporary folder>` with every item laid out, a fake `etc/passwd` and `etc/group`, and stubs of `systemctl`, `chown`, `userdel` and `groupdel` first on `PATH` that log their arguments: the removed items and their order, the logged commands, the kept record and content folder given to root, the `placed` lines, the target commands, and a second run that removes nothing and runs no command.
     Also a group that `userdel` left, a stub that fails and a second run that goes on, an installation without the lookup service, a missing scope file and record, and a record and scope file that cannot be read.
+    Also the two files of the probe key, one of them alone, a folder in the place of one, and one that cannot be removed.
 *   `crates/cli/tests/support/script.rs` (Create): writes a script that a test starts.
     A child process writes it, so the test program never has the file open for writing, and Linux never refuses to start the script with "Text file busy".
     The tests of `crates/range-test` use it too.

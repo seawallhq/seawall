@@ -13,9 +13,10 @@
 //!     executor whose unit file exists, then `systemctl stop seawall-retest.service`, so a retest
 //!     that is running keeps no process of `seawall-retest` for `userdel`.
 //! 3.  It removes, when they exist: the five unit files (then `systemctl daemon-reload`),
-//!     `/etc/seawall/`, `/var/lib/seawall/keys/`, `/etc/sysusers.d/seawall.conf`, the four users
-//!     (`userdel`), the groups of their names that `/etc/group` still lists and the two role
-//!     groups (`groupdel`), and the four programs, `seawall` last.
+//!     `/etc/seawall/`, the two files of the probe key, `/var/lib/seawall/keys/`,
+//!     `/etc/sysusers.d/seawall.conf`, the four users (`userdel`), the groups of their names that
+//!     `/etc/group` still lists and the two role groups (`groupdel`), and the four programs,
+//!     `seawall` last.
 //! 4.  It keeps the record folder, because the record must stay checkable without the tool (CUJ
 //!     6), and the content folder, when it exists, because the record names its files. Before
 //!     `userdel` and `groupdel`, while one of the tool's users or groups still exists, it gives
@@ -83,6 +84,11 @@ const RECORD: &str = "/var/lib/seawall/record";
 /// The files that the record names by digest, such as draft check files.
 const CONTENT: &str = "/var/lib/seawall/content";
 const SCOPE: &str = "/etc/seawall/scope.toml";
+/// The files of `seawall probe key`, removed by name before their folder, so the output names them.
+const PROBE_KEY: [&str; 2] = [
+    "/var/lib/seawall/keys/gw/probe",
+    "/var/lib/seawall/keys/probe.pub",
+];
 
 /// The commands that remove the items of "What the tool places on a target", the same on every
 /// target. The guard timers stop first, so none fires later and runs a helper that is gone.
@@ -301,6 +307,13 @@ impl Removal<'_> {
             command("systemctl", &["daemon-reload".as_ref()])?;
         }
         self.remove_dir(&self.path("/etc/seawall"))?;
+        for file in PROBE_KEY {
+            let path = self.path(file);
+            // Anything else at the name goes with the key folder.
+            if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() || m.is_symlink()) {
+                self.remove_file(&path)?;
+            }
+        }
         self.remove_dir(&self.path("/var/lib/seawall/keys"))?;
         self.remove_file(&self.path("/etc/sysusers.d/seawall.conf"))?;
 
