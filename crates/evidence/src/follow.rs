@@ -304,12 +304,27 @@ impl Follower {
         as_read(&self.files)
     }
 
+    /// Whether the record still has as many files as this follower knows. After an I/O error, it
+    /// tells a file that is gone, which a new try cannot read, from an error that can end. When the
+    /// folder cannot be listed, that is an I/O error too.
+    ///
+    /// It looks at no stamp, because the gateway may have written since the last look.
+    pub fn has_every_file(&self) -> Result<bool, Error> {
+        match record_files(&self.dir) {
+            Ok(paths) => Ok(paths.len() >= self.files.len()),
+            Err(Error::Io(e)) => Err(Error::Io(e)),
+            // A number is missing between two files.
+            Err(_) => Ok(false),
+        }
+    }
+
     /// Looks for new lines, calls `f` with each and returns what it keeps. It reads the complete
     /// new lines of the last file and of new files. A last line without its line feed is not a line
     /// yet.
     ///
     /// When the last file changed and has no new line, it is read again, and its end must be the
     /// end that was checked. That is a write that the gateway took back before its line was whole.
+    /// It is read again also when half a line is new, so half a line does not hide a change.
     /// When a new file appears, the file before it is read once more as a whole, so an edit that
     /// hid behind new lines is found then. Anything else that does not fit is looked at once more
     /// after a short pause, and is then [`News::Again`].
@@ -366,7 +381,7 @@ impl Follower {
                     let new = read_part(&mut open, checked.bytes, stamp.len)?;
                     next.take(&file.path, &new, true, f, &mut found.items)?;
                 }
-                if !is_last || (next.lines == checked.lines && stamp.len <= old.len) {
+                if !is_last || next.lines == checked.lines {
                     let all = read_part(&mut open, 0, stamp.len)?;
                     next = read_again(&file.path, &all, checked, is_last, f, &mut found.items)?;
                 }

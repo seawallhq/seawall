@@ -17,7 +17,7 @@ use serde_json::json;
 use support::{
     LOGIN, ROOT, TempDir, append, complete, event, identity, one_pass, plan, planned, result, run,
 };
-use web::{Answer, PlanState, Source, Trouble, Word};
+use web::{Answer, Fold, PlanState, Source, Trouble, Word};
 
 const TIME: &str = "2026-12-20T12:00:00Z";
 /// Each file of these records has a few lines.
@@ -98,6 +98,33 @@ fn last_file(dir: &Path) -> PathBuf {
     files(dir).pop().unwrap()
 }
 
+/// The number of files that one step of a source reads side by side.
+fn at_once() -> usize {
+    thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 8))
+}
+
+/// A record with 40 lines older than 30 days and 20 recent ones, each in a file of its own. So the
+/// first load has several steps before the first view, and several after it.
+fn old_and_recent(dir: &Path) {
+    let mut writer = Writer::open(dir, 1).unwrap();
+    for (time, corr, checks) in [("2026-10-01T12:00:00Z", "r1", 38), (TIME, "r2", 18)] {
+        let ids: Vec<String> = (0..checks).map(|n| format!("c-{n:02}")).collect();
+        let checks: Vec<(&str, &str)> = ids.iter().map(|id| (id.as_str(), "clean")).collect();
+        append(&mut writer, &complete(time, corr, "web-1", &checks));
+    }
+    assert_eq!(files(dir).len(), 60);
+}
+
+/// Everything that a caller sees.
+type Seen = Result<(bool, u64, u64, Option<u64>, Fold), Trouble>;
+
+fn seen(source: &Source) -> Seen {
+    match source.view() {
+        Ok(v) => Ok((v.whole, v.checked, v.total, v.taken_back, v.fold.clone())),
+        Err(trouble) => Err(trouble.clone()),
+    }
+}
+
 /// Changes a line of a file at the same length and puts the mtime back.
 fn edit(path: &Path, line: usize) {
     // Some kernels give two writes in one short tick the same ctime.
@@ -132,39 +159,48 @@ fn seq_of_first_line(path: &Path) -> u64 {
 /// T7a. The fault that only this test finds: a state from a record with an edited line.
 #[test]
 fn a_line_changed_at_the_same_length_hides_every_state() {
-    for older in [false, true] {
-        for by_lines in [false, true] {
-            let Followed {
-                tmp: _tmp,
-                dir,
-                mut writer,
-                mut source,
-            } = Followed::new();
-            // The last file has two lines at least, so its first line is not the newest one.
-            while fs::read_to_string(last_file(&dir)).unwrap().lines().count() < 2 {
-                let line = result(TIME, "check", "none", "web-1", LOGIN, "clean");
-                append(&mut writer, &[line]);
-            }
-            settle(&mut source);
-            let path = if older {
-                files(&dir).swap_remove(0)
-            } else {
-                last_file(&dir)
-            };
-            let seq = seq_of_first_line(&path);
-            assert_eq!(source.lines(seq, seq).unwrap().len(), 1);
-            edit(&path, 0);
-            if by_lines {
-                assert_eq!(source.lines(seq, seq), Err(Trouble::Reading));
-                assert_eq!(trouble(&source), Trouble::Reading);
-            }
-            settle(&mut source);
-            assert!(
-                matches!(trouble(&source), Trouble::Broken { .. }),
-                "older {older}, by lines {by_lines}: {:?}",
-                source.view()
-            );
+    for (older, by_lines, half_a_line) in [
+        (false, false, false),
+        (false, true, false),
+        (true, false, false),
+        (true, true, false),
+        // The file also grows, and has no new line.
+        (false, false, true),
+    ] {
+        let Followed {
+            tmp: _tmp,
+            dir,
+            mut writer,
+            mut source,
+        } = Followed::new();
+        // The last file has two lines at least, so its first line is not the newest one.
+        while fs::read_to_string(last_file(&dir)).unwrap().lines().count() < 2 {
+            let line = result(TIME, "check", "none", "web-1", LOGIN, "clean");
+            append(&mut writer, &[line]);
         }
+        settle(&mut source);
+        let path = if older {
+            files(&dir).swap_remove(0)
+        } else {
+            last_file(&dir)
+        };
+        let seq = seq_of_first_line(&path);
+        assert_eq!(source.lines(seq, seq).unwrap().len(), 1);
+        edit(&path, 0);
+        if half_a_line {
+            let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+            file.write_all(b"{\"v\":4,").unwrap();
+        }
+        if by_lines {
+            assert_eq!(source.lines(seq, seq), Err(Trouble::Reading));
+            assert_eq!(trouble(&source), Trouble::Reading);
+        }
+        settle(&mut source);
+        assert!(
+            matches!(trouble(&source), Trouble::Broken { .. }),
+            "older {older}, by lines {by_lines}, half a line {half_a_line}: {:?}",
+            source.view()
+        );
     }
 }
 
@@ -196,8 +232,9 @@ fn lines_that_were_chained_again_are_lost() {
 /// T7b. The fault that only this test finds: lines are lost and nobody sees it.
 #[test]
 fn lines_cut_at_a_line_end_are_lost() {
-    // Two lines at once, and then the last line twice with no new line between.
-    for at_once in [true, false] {
+    // Two lines at once, and then the last line twice with no new line between. A check between the
+    // two clears the note and not what is settled.
+    for (at_once, check) in [(true, false), (false, false), (false, true)] {
         let tmp = TempDir::new();
         let dir = tmp.record();
         let mut writer = Writer::open(&dir, 1 << 20).unwrap();
@@ -215,6 +252,11 @@ fn lines_cut_at_a_line_end_are_lost() {
             cut(&last_file(&dir), 1);
             settle(&mut source);
             assert_eq!(source.view().unwrap().taken_back, Some(seq));
+            if check {
+                source.check_again();
+                settle(&mut source);
+                assert_eq!(source.view().unwrap().taken_back, None);
+            }
             cut(&last_file(&dir), 1);
             seq - 1
         };
@@ -260,6 +302,14 @@ fn a_replaced_record_is_lost_and_a_copy_is_not() {
     }
     settle(&mut r.source);
     assert!(matches!(trouble(&r.source), Trouble::Lost { .. }));
+
+    // A check does not accept the new record. A new source does.
+    r.source.check_again();
+    settle(&mut r.source);
+    assert!(matches!(trouble(&r.source), Trouble::Lost { .. }));
+    let mut source = Source::open(&r.dir);
+    settle(&mut source);
+    assert_eq!(source.view().unwrap().fold, &one_pass(&r.dir));
 }
 
 /// T7d. The fault that only this test finds: an alarm for a full disk, or a state without its line.
@@ -297,6 +347,20 @@ fn a_newest_line_that_was_taken_back_gives_a_note() {
             assert_eq!(word(&source), Some(Word::Problem), "{case}");
             assert_eq!(source.view().unwrap().taken_back, Some(seq), "{case}");
             assert_eq!(source.view().unwrap().fold, &one_pass(&dir), "{case}");
+
+            // New lines keep the note, and a check ends it.
+            let mut writer = Writer::open(&dir, file_bytes).unwrap();
+            append(
+                &mut writer,
+                &complete(TIME, "r3", "web-1", &[(LOGIN, "clean")]),
+            );
+            settle(&mut source);
+            assert_eq!(word(&source), Some(Word::Clean), "{case}");
+            assert_eq!(source.view().unwrap().taken_back, Some(seq), "{case}");
+            source.check_again();
+            settle(&mut source);
+            assert_eq!(source.view().unwrap().taken_back, None, "{case}");
+            assert_eq!(source.view().unwrap().fold, &one_pass(&dir), "{case}");
         }
     }
     // A record of one line.
@@ -328,7 +392,7 @@ fn a_line_taken_back_during_a_read_of_everything_gives_no_alarm() {
     let dir = tmp.record();
     let line = |state| result(TIME, "check", "r1", "web-1", LOGIN, state);
     // Each line has a file of its own, and one read ends just before the last file.
-    let at_once = thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 8));
+    let at_once = at_once();
     let events = vec![line("clean"); at_once + 1];
     let seq = append(&mut Writer::open(&dir, 1).unwrap(), &events);
     let mut source = Source::open(&dir);
@@ -420,7 +484,14 @@ fn a_line_that_does_not_fit_hides_every_state_until_it_is_checked_again() {
     settle(&mut r.source);
     assert_eq!(word(&r.source), Some(Word::Problem));
 
+    // An error of `lines` changes nothing, so the view stays open and the next call works.
     let aside = r.tmp.0.join("aside");
+    fs::rename(&r.dir, &aside).unwrap();
+    assert!(matches!(r.source.lines(1, 1), Err(Trouble::Unreadable(_))));
+    assert_eq!(word(&r.source), Some(Word::Problem));
+    fs::rename(&aside, &r.dir).unwrap();
+    assert_eq!(r.source.lines(1, 1).unwrap().len(), 1);
+
     fs::rename(&r.dir, &aside).unwrap();
     settle(&mut r.source);
     assert!(matches!(trouble(&r.source), Trouble::Unreadable(_)));
@@ -533,6 +604,114 @@ fn the_first_line_of_a_file_that_was_empty_continues_the_chain() {
             }
         }
     }
+}
+
+/// T7i. The fault that only this test finds: an I/O error during a load throws away what was read, or
+/// a line counts twice after it.
+#[test]
+fn an_error_during_a_load_loses_no_work() {
+    let tmp = TempDir::new();
+    let dir = tmp.record();
+    let aside = tmp.0.join("aside");
+    old_and_recent(&dir);
+    let (mut smooth, mut disturbed) = (Source::open(&dir), Source::open(&dir));
+    // One step of both. Before the one of `disturbed`, the folder is away for one call.
+    let step = |smooth: &mut Source, disturbed: &mut Source| {
+        let more = smooth.advance(now());
+        fs::rename(&dir, &aside).unwrap();
+        assert!(!disturbed.advance(now()));
+        assert!(matches!(trouble(disturbed), Trouble::Unreadable(_)));
+        fs::rename(&aside, &dir).unwrap();
+        assert_eq!(disturbed.advance(now()), more);
+        assert_eq!(seen(disturbed), seen(smooth));
+        more
+    };
+
+    while smooth.view().is_err() {
+        assert!(step(&mut smooth, &mut disturbed));
+    }
+    assert!(!smooth.view().unwrap().whole);
+    // A look between two reads has to find this line, and only once.
+    append(
+        &mut Writer::open(&dir, 1).unwrap(),
+        &[run(TIME, "check", "r3", "started", "strict", &["web-1"])],
+    );
+    while step(&mut smooth, &mut disturbed) {}
+    assert!(smooth.view().unwrap().whole);
+    assert_eq!(disturbed.view().unwrap().fold, &one_pass(&dir));
+
+    // Lines after the last known one in its file, so the search for it has to read the file.
+    append(
+        &mut Writer::open(&dir, 1 << 20).unwrap(),
+        &[
+            result(TIME, "check", "r3", "web-1", LOGIN, "finding"),
+            run(TIME, "check", "r3", "complete", "strict", &["web-1"]),
+        ],
+    );
+    assert_eq!(files(&dir).len(), 61);
+    smooth.check_again();
+    disturbed.check_again();
+    while step(&mut smooth, &mut disturbed) {}
+    assert_eq!(word(&disturbed), Some(Word::Problem));
+    assert_eq!(disturbed.view().unwrap().fold, &one_pass(&dir));
+}
+
+/// T7j. The fault that only this test finds: the source waits for ever for a file that is gone, and
+/// nobody sees that the record is broken or lost.
+#[test]
+fn a_file_that_is_gone_during_a_load_is_no_error_to_wait_for() {
+    // `Unreadable` gives `false`, so `settle` would stop there.
+    let many_calls = |source: &mut Source| {
+        for _ in 0..80 {
+            source.advance(now());
+        }
+    };
+    for replaced in [false, true] {
+        let tmp = TempDir::new();
+        let dir = tmp.record();
+        old_and_recent(&dir);
+        let mut source = Source::open(&dir);
+        while source.view().is_err() {
+            assert!(source.advance(now()));
+        }
+        assert!(!source.view().unwrap().whole);
+        if replaced {
+            // One file, because the next step reads 2 to 8 files, by the number of cores, and must
+            // meet a missing one on each machine.
+            fs::rename(&dir, tmp.0.join("aside")).unwrap();
+            let events = complete(TIME, "o1", "web-1", &[(LOGIN, "clean")]);
+            append(&mut Writer::open(&dir, 1 << 20).unwrap(), &events);
+            assert_eq!(files(&dir).len(), 1);
+        } else {
+            fs::remove_file(&files(&dir)[0]).unwrap();
+        }
+        assert!(!source.advance(now()));
+        assert!(matches!(trouble(&source), Trouble::Unreadable(_)));
+        many_calls(&mut source);
+        let trouble = trouble(&source);
+        if replaced {
+            assert!(matches!(trouble, Trouble::Lost { .. }), "{trouble:?}");
+        } else {
+            assert!(matches!(trouble, Trouble::Broken { .. }), "{trouble:?}");
+        }
+    }
+
+    // The gateway takes back the only line of the last file before a read of everything gets there.
+    let tmp = TempDir::new();
+    let dir = tmp.record();
+    let events = vec![run(TIME, "check", "r1", "started", "strict", &["web-1"]); at_once() + 1];
+    let seq = append(&mut Writer::open(&dir, 1).unwrap(), &events);
+    let mut source = Source::open(&dir);
+    settle(&mut source);
+    source.check_again();
+    assert!(source.advance(now()));
+    take_back(&dir);
+    assert_eq!(files(&dir).len(), at_once());
+    many_calls(&mut source);
+    let view = source.view().unwrap();
+    assert!(view.whole);
+    assert_eq!(view.taken_back, Some(seq));
+    assert_eq!(view.fold, &one_pass(&dir));
 }
 
 /// S1. The fault that only this test finds: an alarm in normal work.

@@ -19,6 +19,10 @@ use crate::plans::{Plan, PlanStep, Plans};
 /// A complete run says something about now for this many seconds.
 const FRESH_SECONDS: u64 = 36 * 60 * 60;
 
+/// The time of a run can be this many seconds after `now`, because two clocks differ a little. The
+/// gateway allows a target the same difference (`EXPIRY_MARGIN` in `crates/gateway/src/recover.rs`).
+const CLOCK_DIFFERENCE: u64 = 5 * 60;
+
 /// The place of a line in the record, and its time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct At {
@@ -81,13 +85,16 @@ pub enum Answer {
 pub struct Server {
     /// The word for the server.
     pub word: Word,
-    /// Whether the last complete run is more than 36 hours old, or its time cannot be read.
+    /// Whether the last complete run says nothing about now: it is more than 36 hours old, its time
+    /// is more than 5 minutes after now, or its time cannot be read.
     pub old: bool,
-    /// The time of the last complete run, or `None` when there is none.
+    /// The time of the last complete run as the record has it, or `None` when there is none.
     pub checked: Option<String>,
     /// For a server that is `NotChecked` only because its last complete run is old: the time of
     /// that run, when the run itself was clean. It is `None` when only a later re-test made the
-    /// server clean, because the record does not say that it was clean at the time of the run.
+    /// server clean, because the record does not say that it was clean at the time of the run. It is
+    /// also `None` when the time is more than 5 minutes after now or cannot be read, because such a
+    /// time names no day on which the server was clean.
     pub clean_until: Option<String>,
     /// The line of each check that gives its state, with its `seq`, and the line that stands for
     /// the whole server.
@@ -559,14 +566,17 @@ impl Fold {
                 }
             }
         }
-        let old =
-            parse_utc(&current.time).map_or(true, |time| now > time.saturating_add(FRESH_SECONDS));
+        // `None` when the time cannot be read or is after now, so it does not say when the run was.
+        let time = parse_utc(&current.time)
+            .ok()
+            .filter(|time| *time <= now.saturating_add(CLOCK_DIFFERENCE));
+        let old = time.is_none_or(|time| now > time.saturating_add(FRESH_SECONDS));
         let mut word = word(&lines, &current.lines);
         let mut clean_until = None;
         if word == Word::Clean && old {
             word = Word::NotChecked;
             // A newer line of a re-test says nothing about the time of the run.
-            clean_until = run_was_clean.then(|| current.time.clone());
+            clean_until = (run_was_clean && time.is_some()).then(|| current.time.clone());
         }
         Answer::Known(Server {
             word,
