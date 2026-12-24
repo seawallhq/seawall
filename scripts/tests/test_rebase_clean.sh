@@ -3,7 +3,7 @@
 # whose origin is a local bare repository, with a stub scripts/check.sh in the fixture's tree and a stand-in
 # gh on PATH (scripts/tests/lib/pr_records.sh answers the comments, gh pr comment and gh pr edit). It needs
 # neither GitHub nor the network, and it runs the script from a copy outside the fixture's worktree, as the
-# runner does.
+# runner does. The cases of the records mode private use the stand-in record store and node of pr_records.sh.
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -31,6 +31,7 @@ cat >"$tmp/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 # shellcheck disable=SC1090,SC1091
 . "$RECORDS_LIB"
+echo "$*" >>"$GH_STATE/calls"
 records_gh "$@"
 status=$?
 [ "$status" = 10 ] || exit "$status"
@@ -46,7 +47,14 @@ case "$1 $2 $4 $5" in
     ;;
 esac
 EOF
-chmod +x "$tmp/bin/gh"
+cat >"$tmp/bin/node" <<'EOF'
+#!/usr/bin/env bash
+# shellcheck disable=SC1090,SC1091
+. "$RECORDS_LIB"
+records_node "$@"
+EOF
+chmod +x "$tmp/bin/gh" "$tmp/bin/node"
+mkdir -p "$tmp/skill/scripts"
 export PATH="$tmp/bin:$PATH"
 
 failures=0
@@ -511,6 +519,138 @@ main_commit "feat: other file" sh -c 'echo b >b.txt'
 echo dirty >>"$work/a.txt"
 run_script t-1
 expect_result 1 "rebase-clean: ERROR dirty tree"
+
+# The records mode private: TASK_RECORDS=private, with the records in the store of the round folder.
+
+# private_case <name>: a task with one commit and private records that pass for it, and a main that moved. main has
+# no commit of the former repository copy of the task skill, so a lookup of the task process fails.
+private_case() {
+  new_case "$1" no-process
+  task_commit "feat: task change" '{ print } NR == 9 { print "B" }'
+  git -C "$work" push -q origin task/t-1
+  save_old
+  echo "$old_head" >"$GH_STATE/head"
+  export RECORDS_RD="$TASK_ROUND_DIR"
+  store="$RECORDS_RD/records"
+  store_pass "$old_head"
+  cp "$GH_RECORDS/body" "$GH_STATE/body.start"
+  cp -R "$store" "$GH_STATE/store.start"
+  main_commit "feat: other file" sh -c 'echo b >b.txt'
+}
+run_private() {
+  TASK_RECORDS="${MODE-private}" TASK_SKILL_DIR="${SKILL_DIR-$tmp/skill}" run_script "$@"
+}
+# expect_no_github: the pull request body did not change, and no call read or wrote a comment.
+expect_no_github() {
+  cmp -s "$GH_RECORDS/body" "$GH_STATE/body.start" || fail "the pull request body was edited"
+  if grep -qE '^(pr comment|pr edit|api )' "$GH_STATE/calls" 2>/dev/null; then
+    fail "a call for comments or an edit: $(cat "$GH_STATE/calls")"
+  fi
+}
+expect_store_unchanged() {
+  diff -r "$GH_STATE/store.start" "$store" >/dev/null || fail "the record store changed"
+}
+# expect_pushed: the rebased head is the head of the worktree and of origin's branch.
+expect_pushed() {
+  new_head="$(git -C "$work" rev-parse HEAD)"
+  [ "$new_head" != "$old_head" ] || fail "HEAD is the old head"
+  [ "$(git -C "$origin" rev-parse task/t-1)" = "$new_head" ] || fail "the new head was not pushed"
+}
+
+# Case: a clean rebase posts one record and sets three lines of the block, and nothing on the pull request.
+private_case "private: clean rebase"
+run_private t-1 --round 2
+expect_pushed
+expect_result 0 "rebase-clean: PASS $new_head"
+expect_no_github
+record="$store/003-rebase-clean-t-1-round-2.md"
+[ "$(wc -l <"$store/index.jsonl" | tr -d ' ')" = 3 ] || fail "not one new record"
+[ "$(head -n 1 "$record")" = '## Diff review round 2 (rebase)' ] || fail "the round heading"
+expect_true "the reviewed head is the new head" grep -qx "Reviewed head: $new_head" "$record"
+expect_true "the checked line" grep -q '^scripts/rebase-clean.sh checked the clean claim.*the last reviewed head of the private block' "$record"
+[ "$(cat "$store/block.md")" = "$(sed "s/$old_head/$new_head/" "$GH_STATE/store.start/block.md")" ] ||
+  fail "the block changed beyond the head: $(cat "$store/block.md")"
+expect_true "the block keeps the skills line" grep -qx "Task process: skills@$(printf 'a%.0s' {1..40})" "$store/block.md"
+expect_true "the Handoff" grep -q '^\*   Step done: .* as the private record "## Diff review round 2 (rebase)"' "$TASK_ROUND_DIR/checklist.md"
+expect_true "the rest of the checklist" grep -qx 'Keep me.' "$TASK_ROUND_DIR/checklist.md"
+
+# Case: --round that is not the next round of the index.
+private_case "private: wrong round"
+run_private t-1 --round 5
+expect_result 1 "rebase-clean: ERROR round: --round 5, but the next diff review round of the record store is 2"
+expect_unchanged
+expect_store_unchanged
+
+# Case: the block names another reviewed head. The body names the old head, which does not count.
+private_case "private: unreviewed code"
+store_block "$(git -C "$work" rev-parse main)"
+rm -r "$GH_STATE/store.start" && cp -R "$store" "$GH_STATE/store.start"
+printf 'Last reviewed head: %s\n' "$old_head" >>"$GH_RECORDS/body" && cp "$GH_RECORDS/body" "$GH_STATE/body.start"
+run_private t-1
+expect_result 2 "rebase-clean: NOT-CLEAN unreviewed"
+expect_unchanged
+expect_store_unchanged
+
+# Cases: a store that cannot be read stops the run before the fetch.
+private_case "private: damaged store"
+printf '%s\n' 2 "records: ERROR the record 001-d1.md is missing" >"$GH_RECORDS/node_show"
+fetched="$(git -C "$work" rev-parse origin/main)"
+run_private t-1
+expect_result 1 "rebase-clean: ERROR store: records: ERROR the record 001-d1.md is missing"
+[ "$(git -C "$work" rev-parse origin/main)" = "$fetched" ] || fail "main was fetched"
+expect_unchanged
+expect_store_unchanged
+private_case "private: no block"
+rm "$store/block.md"
+run_private t-1
+expect_result 1 "rebase-clean: ERROR store: no block.md"
+expect_unchanged
+
+# Cases: the post fails after the push, or answers for another file.
+for answer in "2 records: ERROR busy: another post holds the lock" "0 records: POSTED 3 other.md"; do
+  private_case "private: the post fails (${answer:0:1})"
+  printf '%s\n' "${answer%% *}" "${answer#* }" >"$GH_RECORDS/node_post"
+  run_private t-1
+  expect_result 1 "rebase-clean: ERROR records"
+  expect_pushed
+  expect_store_unchanged
+  expect_no_github
+done
+
+# Case: the block cannot be set after the post.
+private_case "private: the block fails"
+printf '%s\n' 2 "records: ERROR block.md cannot be written" >"$GH_RECORDS/node_block"
+run_private t-1
+expect_result 1 "rebase-clean: ERROR pr-body"
+expect_pushed
+[ -f "$store/003-rebase-clean-t-1-round-2.md" ] || fail "the round was not posted before the block"
+cmp -s "$store/block.md" "$GH_STATE/store.start/block.md" || fail "the block changed"
+
+# Case: the store already holds the round file.
+private_case "private: posted already"
+printf '%s\n' 0 "records: ALREADY 3 rebase-clean-t-1-round-2.md" >"$GH_RECORDS/node_post"
+run_private t-1
+expect_pushed
+expect_result 0 "rebase-clean: PASS $new_head"
+expect_true "the block names the new head" grep -qx "Last reviewed head: $new_head" "$store/block.md"
+
+# Case: the comment check refuses the round.
+private_case "private: round refused"
+COMMENT_MODE=refuse run_private t-1
+expect_result 1 "rebase-clean: ERROR records"
+expect_unchanged
+expect_store_unchanged
+
+# Cases: an unknown mode and a missing variable.
+private_case "private: the variables"
+MODE=secret run_private t-1
+expect_result 1 "rebase-clean: ERROR mode: TASK_RECORDS is 'secret', not private or pull-request"
+SKILL_DIR="" run_private t-1
+expect_result 1 "rebase-clean: ERROR mode: records mode private needs TASK_ROUND_DIR and TASK_SKILL_DIR"
+TASK_ROUND_DIR="" run_private t-1
+expect_result 1 "rebase-clean: ERROR mode: records mode private needs TASK_ROUND_DIR and TASK_SKILL_DIR"
+expect_unchanged
+expect_store_unchanged
 
 if [ "$failures" -gt 0 ]; then
   echo "test_rebase_clean: $failures failure(s)" >&2

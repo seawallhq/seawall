@@ -9,6 +9,17 @@
 #   edit_fail       when it exists, gh pr edit fails
 #   posted          the comments that gh pr comment posted, one body file each, numbered
 # Each new comment gets the next id and a creation time one second after the one before.
+#
+# For the records mode private, it also has a stand-in record store and a stand-in node, because the task skill
+# is not part of this repository. RECORDS_RD names the round folder, whose records/ is the store. The stand-in
+# node calls records_node, which uses these files of GH_RECORDS:
+#   node_calls      the arguments of each call after the script path, one line each
+#   node_<command>  when it exists, the answer to that subcommand: the exit status on its first line, then the
+#                   output. The subcommand then changes nothing.
+
+# A run of scripts/rebase-clean.sh for a private task passes these variables on to scripts/check.sh, and so to
+# the tests. Without this line, a test would read the records of that task.
+unset TASK_RECORDS TASK_ROUND_DIR TASK_SKILL_DIR
 
 LGTM_LINE='[✅ LGTM]'
 
@@ -139,4 +150,81 @@ records_pass() {
   records_block "$1" >"$GH_RECORDS/body"
   records_comment dev "$(diff_round 1 "$1")"
   records_comment dev "$(code_review)"
+}
+
+# store_sha256 <file>: the sha256 of a file.
+store_sha256() {
+  if command -v sha256sum >/dev/null; then sha256sum <"$1"; else shasum -a 256 <"$1"; fi | awk '{ print $1 }'
+}
+
+# store_add <name> <body>: adds a record to the stand-in store, as "records.mjs post" lays it out.
+store_add() {
+  local store="$RECORDS_RD/records" seq file
+  mkdir -p "$store"
+  touch "$store/index.jsonl"
+  seq=$(($(wc -l <"$store/index.jsonl") + 1))
+  file="$store/$(printf '%03d-%s' "$seq" "$1")"
+  printf '%s\n' "$2" >"$file"
+  jq -nc --argjson seq "$seq" --arg name "$1" --arg sha256 "$(store_sha256 "$file")" \
+    --arg heading "$(head -n 1 "$file")" --argjson bytes "$(($(wc -c <"$file")))" \
+    '{seq: $seq, name: $name, sha256: $sha256, heading: $heading, bytes: $bytes}' >>"$store/index.jsonl"
+}
+
+# store_block <args of records_block>: writes the private block, the lines of records_block from its heading on.
+store_block() {
+  mkdir -p "$RECORDS_RD/records"
+  records_block "$@" | sed -n '/^## Records$/,$p' | grep . >"$RECORDS_RD/records/block.md"
+}
+
+# store_pass <head>: a private task whose records pass for the head: the store with the block, one LGTM diff
+# round and the code review, and a pull request with a plain description and no comment.
+store_pass() {
+  mkdir -p "$GH_RECORDS"
+  rm -rf "$RECORDS_RD/records" "$GH_RECORDS/posted" "$GH_RECORDS"/node_* "$GH_RECORDS"/perm-*
+  echo '[]' >"$GH_RECORDS/comments.json"
+  echo write >"$GH_RECORDS/perm-dev"
+  echo admin >"$GH_RECORDS/perm-owner"
+  printf 'What changed: a smaller parser.\n\nTested with scripts/check.sh.\n' >"$GH_RECORDS/body"
+  store_block "$1"
+  store_add diff-round-1.comment.md "$(diff_round 1 "$1")"
+  store_add code-review.comment.md "$(code_review)"
+}
+
+# records_node <node arguments>: answers "<skill folder>/scripts/records.mjs <command> <round folder> ...".
+records_node() {
+  local command="$2" RECORDS_RD="$3" index="$3/records/index.jsonl" block="$3/records/block.md" name line
+  if [ "${1##*/}" != records.mjs ]; then
+    echo "stand-in node: unexpected call: $*" >&2
+    return 1
+  fi
+  shift
+  echo "$*" >>"$GH_RECORDS/node_calls"
+  if [ -f "$GH_RECORDS/node_$command" ]; then
+    sed 1d "$GH_RECORDS/node_$command"
+    return "$(head -n 1 "$GH_RECORDS/node_$command")"
+  fi
+  case "$command" in
+    check) echo "check-records: OK $4" ;;
+    show) echo "records: SHOWN $(($(wc -l <"$index")))" ;;
+    post)
+      name="$(basename "$3")"
+      store_add "$name" "$(cat "$3")"
+      echo "records: POSTED $(($(wc -l <"$index"))) $name"
+      ;;
+    block)
+      shift 2
+      while [ $# -gt 0 ]; do
+        line="$2"
+        awk -v key="${line%%: *}: " -v line="$line" 'index($0, key) == 1 { print line; done = 1; next } { print }
+          END { if (!done) print line }' "$block" >"$block.new" && mv "$block.new" "$block"
+        shift 2
+      done
+      cat "$block"
+      echo "records: BLOCK"
+      ;;
+    *)
+      echo "stand-in node: unexpected command: $command" >&2
+      return 1
+      ;;
+  esac
 }

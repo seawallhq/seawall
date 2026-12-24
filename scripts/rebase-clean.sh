@@ -22,6 +22,19 @@
 # the commit is then the old base of the range-diff. --round <n> refuses unless n is the number of "## Diff review round "
 # comments of a user account plus one.
 #
+# That is the records mode pull-request, for a task that began before this repository had private records. With
+# TASK_RECORDS=private, the records are files of the record store in TASK_ROUND_DIR (AGENTS.md rule 3), and the
+# script of the task skill, TASK_SKILL_DIR/scripts/records.mjs, reads and writes them. Both variables are then
+# absolute paths. The round number comes from the index of the store and "Last reviewed head:" from its block.md.
+# After the push, "records.mjs post" adds the round and "records.mjs block" sets the three lines of the block.
+# Nothing is posted on the pull request and its body is not changed. The "Task process:" line stays as it is.
+# After ERROR records with a pushed head, and after a run that was stopped between the push and the post, two
+# commands repair the store by hand:
+#   node <skill folder>/scripts/records.mjs post <round folder> <round file>
+#   node <skill folder>/scripts/records.mjs block <round folder> --set "Diff verdict: Final verdict: LGTM" \
+#     --set "Last reviewed head: <new head>" --set "check.sh: PASS <new head>"
+# After ERROR pr-body only the second one is missing.
+#
 # The range-diff file, the round comment file and the check log go to TASK_ROUND_DIR when it is set, otherwise
 # to TMPDIR. When TASK_ROUND_DIR holds checklist.md, the script also replaces its "## Handoff" section.
 #
@@ -30,10 +43,11 @@
 #   rebase-clean: UP-TO-DATE <head>      0  origin/main is an ancestor of HEAD: no round, no push
 #   rebase-clean: NOT-CLEAN <reason>     2  unreviewed, conflict or range-diff: HEAD is the old head
 #   rebase-clean: CHECK-FAIL <step>      3  HEAD is the old head, nothing pushed
-#   rebase-clean: ERROR <what>           1  usage, a refused start, no task process commit on the new base
+#   rebase-clean: ERROR <what>           1  usage, a refused start, an unknown records mode or a missing variable
+#                                           (mode), a record store that cannot be read (store), no task process commit on the new base
 #                                           without a skills@ line (task-process, HEAD is the old head,
 #                                           nothing pushed), the push, the
-#                                           round comment (records) or the body update (pr-body). After the
+#                                           round (records) or the update of the block (pr-body). After the
 #                                           push, HEAD stays the new head.
 set -uo pipefail
 
@@ -94,6 +108,34 @@ if [ -n "$round" ] && ! [[ "$round" =~ ^[1-9][0-9]*$ ]]; then
   usage "--round is not a positive integer"
 fi
 
+# The records mode of the task, as "records.mjs mode <round folder>" of the task skill prints it.
+private=0
+case "${TASK_RECORDS:-pull-request}" in
+  pull-request) ;;
+  private)
+    private=1
+    for dir in "${TASK_ROUND_DIR:-}" "${TASK_SKILL_DIR:-}"; do
+      [[ "$dir" == /* ]] && [ -d "$dir" ] ||
+        result 1 "ERROR mode: records mode private needs TASK_ROUND_DIR and TASK_SKILL_DIR"
+    done
+    command -v node >/dev/null || result 1 "ERROR mode: records mode private needs node"
+    ;;
+  *) result 1 "ERROR mode: TASK_RECORDS is '$TASK_RECORDS', not private or pull-request" ;;
+esac
+
+# records_script <subcommand> [argument]...: runs records.mjs of the task skill on the record store. It sets
+# records_last to the last line of its output, the result line. Its error output goes to the output of this script.
+records_last=""
+records_script() {
+  local command="$1" out status
+  shift
+  out="$(node "$TASK_SKILL_DIR/scripts/records.mjs" "$command" "$TASK_ROUND_DIR" "$@" </dev/null)"
+  status=$?
+  records_last="$(tail -n 1 <<<"$out")"
+  [ -n "$records_last" ] || records_last="records.mjs $command printed nothing (exit $status)"
+  return "$status"
+}
+
 top="$(git rev-parse --show-toplevel 2>/dev/null)" || result 1 "ERROR not in a git worktree"
 cd "$top" || result 1 "ERROR worktree"
 
@@ -101,8 +143,8 @@ branch="task/$task_id"
 out_dir="${TASK_ROUND_DIR:-${TMPDIR:-/tmp}}"
 out_dir="${out_dir%/}"
 
-# 1. The start: a clean tree on the task branch, the pull request (its head, its body and its URL) and the
-# round number from its comments.
+# 1. The start: a clean tree on the task branch, the pull request (its head, its body and its URL), the block
+# and the round number from the records.
 [ -z "$(git status --porcelain)" ] || result 1 "ERROR dirty tree"
 [ "$(git symbolic-ref -q --short HEAD)" = "$branch" ] || result 1 "ERROR not on $branch"
 mkdir -p "$out_dir" || result 1 "ERROR no folder $out_dir"
@@ -120,21 +162,37 @@ pr_repo="$(sed -n 's#^https://[^/]*/\([^/]*/[^/]*\)/pull/[0-9]*$#\1#p' <<<"$pr_u
 body_old="$(jq -r '.body // ""' <<<"$pr_json" | tr -d '\r')"
 # A task built by the global task skill names skills@<sha> (AGENTS.md rule 3). The start body decides it, so a
 # body that loses the line before the re-read never gets the repository form.
-skills_process=0
+# A private task is always built by that skill.
+skills_process="$private"
 if grep -qE '^Task process: skills@[0-9a-f]{40}$' <<<"$body_old"; then
   skills_process=1
 fi
 
 # The round number: the "## Diff review round " comments of a user account (user.type "User") plus one, so a
 # bot's comment does not move it. A foreign round comment of a user still does, and --round then refuses.
-# --paginate prints one JSON array a page.
-comments="$(gh api "repos/$pr_repo/issues/$pr_number/comments?per_page=100" --hostname "$pr_host" --paginate)" ||
-  result 1 "ERROR comments: gh api failed"
-done_rounds="$(jq -s '[.[][] | select(.user.type == "User" and ((.body // "") | startswith("## Diff review round ")))] | length' \
-  <<<"$comments" 2>/dev/null)" || result 1 "ERROR comments: unreadable"
+# --paginate prints one JSON array a page. In private mode it is the diff rounds of the index plus one, and
+# "records.mjs show" reads every record first, so a damaged store stops the run before anything changes.
+if [ "$private" = 1 ]; then
+  if ! records_script show || ! [[ "$records_last" =~ ^records:\ SHOWN\ [0-9]+$ ]]; then
+    result 1 "ERROR store: $records_last"
+  fi
+  block_old="$(tr -d '\r' 2>/dev/null <"$TASK_ROUND_DIR/records/block.md")" || result 1 "ERROR store: no block.md"
+  done_rounds="$(jq -rs 'map(select(.heading | startswith("## Diff review round "))) | length' \
+    "$TASK_ROUND_DIR/records/index.jsonl" 2>/dev/null)" || result 1 "ERROR store: unreadable index"
+  rounds_of="the record store"
+  block_of="the private block"
+else
+  block_old="$body_old"
+  comments="$(gh api "repos/$pr_repo/issues/$pr_number/comments?per_page=100" --hostname "$pr_host" --paginate)" ||
+    result 1 "ERROR comments: gh api failed"
+  done_rounds="$(jq -s '[.[][] | select(.user.type == "User" and ((.body // "") | startswith("## Diff review round ")))] | length' \
+    <<<"$comments" 2>/dev/null)" || result 1 "ERROR comments: unreadable"
+  rounds_of="the pull request"
+  block_of="the pull request body"
+fi
 next_round=$((done_rounds + 1))
 if [ -n "$round" ] && [ "$round" != "$next_round" ]; then
-  result 1 "ERROR round: --round $round, but the next diff review round of the pull request is $next_round"
+  result 1 "ERROR round: --round $round, but the next diff review round of $rounds_of is $next_round"
 fi
 
 # The old head and the old base, saved before the fetch.
@@ -149,9 +207,9 @@ else
   old_base="$(git merge-base HEAD origin/main)" || result 1 "ERROR no merge base with origin/main"
 fi
 
-# 2. Reviewed code: the one "Last reviewed head:" line of the pull request body names the old head. Records
+# 2. Reviewed code: the one "Last reviewed head:" line of the block names the old head. Records
 # commits no longer exist, so any commit after the reviewed head is unreviewed code (rule 5).
-reviewed="$(grep -E '^Last reviewed head: ' <<<"$body_old")"
+reviewed="$(grep -E '^Last reviewed head: ' <<<"$block_old")"
 if ! [[ "$reviewed" =~ ^Last\ reviewed\ head:\ ([0-9a-f]{40})$ ]] || [ "${BASH_REMATCH[1]}" != "$old_head" ]; then
   result 2 "NOT-CLEAN unreviewed"
 fi
@@ -186,7 +244,7 @@ new_head="$(git rev-parse HEAD)"
 
 # The task process of the new base, for the "Task process:" line of the repository form (AGENTS.md rule 3):
 # after the rebase, also with --onto, the new base is the merge base of the new head and origin/main. A task
-# with a skills@ line skips the lookup, which reads the paths of the deleted repository copy.
+# with a skills@ line or with private records skips the lookup, which reads the paths of the deleted repository copy.
 process_source="${pr_repo#*/}"
 process_sha=""
 if [ "$skills_process" = 0 ]; then
@@ -233,7 +291,7 @@ if [ "$last" != "check.sh: PASS $new_head" ]; then
   result 3 "CHECK-FAIL $step"
 fi
 
-# 7. The round comment, written to a file and checked before anything is pushed. No local path goes into it:
+# 7. The round, written to a file and checked before anything is pushed. No local path goes into it:
 # the round names the range-diff file by its base name only.
 short_base="$(git rev-parse --short "$new_base")"
 fence="$(printf '\140\140\140')"
@@ -243,7 +301,7 @@ round_file="$out_dir/rebase-clean-$task_id-round-$next_round.md"
   printf '## Diff review round %s (rebase)\n\n' "$next_round"
   printf 'Reviewed head: %s\n\n' "$new_head"
   printf '%s\n\n' "$LGTM"
-  printf 'scripts/rebase-clean.sh checked the clean claim of AGENTS.md rule 6: the rebase stopped on no conflict, the last reviewed head of the pull request body is the old head, and the range-diff pairs all %s task commits with no changed added or removed line and no changed file header line.\n\n' "$old_count"
+  printf 'scripts/rebase-clean.sh checked the clean claim of AGENTS.md rule 6: the rebase stopped on no conflict, the last reviewed head of %s is the old head, and the range-diff pairs all %s task commits with no changed added or removed line and no changed file header line.\n\n' "$block_of" "$old_count"
   printf '*   Old base: %s\n' "$old_base"
   printf '*   Old head: %s\n' "$old_head"
   printf '*   New base: %s\n' "$new_base"
@@ -270,61 +328,82 @@ if ! git push -q --force-with-lease="$branch:$pr_head" origin "HEAD:$branch"; th
   result 1 "ERROR push"
 fi
 
-# 9. The round comment, then the block of the body. The head is pushed, so a failure here leaves HEAD at the
-# new head, and the coordinator posts the round or fixes the body by hand.
-gh pr comment "$branch" --body-file "$round_file" >/dev/null || result 1 "ERROR records"
-body="$(mktemp "${TMPDIR:-/tmp}/rebase-clean-body.XXXXXX")" || result 1 "ERROR pr-body"
-if ! gh pr view "$branch" --json body --jq .body >"$body.old"; then
+# 9. The round, then the block. The head is pushed, so a failure here leaves HEAD at the new head, and the
+# coordinator posts the round and sets the block by hand.
+if [ "$private" = 1 ]; then
+  round_name="$(basename "$round_file")"
+  if ! records_script post "$round_file" ||
+    ! [[ "$records_last" =~ ^records:\ (POSTED|ALREADY)\ [0-9]+\ (.*)$ ]] || [ "${BASH_REMATCH[2]}" != "$round_name" ]; then
+    echo "$records_last"
+    result 1 "ERROR records"
+  fi
+  if ! records_script block --set "Diff verdict: Final verdict: LGTM" --set "Last reviewed head: $new_head" \
+    --set "check.sh: PASS $new_head" || [ "$records_last" != "records: BLOCK" ]; then
+    echo "$records_last"
+    result 1 "ERROR pr-body"
+  fi
+else
+  gh pr comment "$branch" --body-file "$round_file" >/dev/null || result 1 "ERROR records"
+  body="$(mktemp "${TMPDIR:-/tmp}/rebase-clean-body.XXXXXX")" || result 1 "ERROR pr-body"
+  if ! gh pr view "$branch" --json body --jq .body >"$body.old"; then
+    rm -f "$body" "$body.old"
+    result 1 "ERROR pr-body"
+  fi
+  # A "Task process:" line anywhere in the body, also after its "check.sh: PASS" line, means that none is added.
+  # A skills@ task never gets one: the awk keeps every line as it is and adds none.
+  has_process=0
+  if [ "$skills_process" = 1 ] || tr -d '\r' <"$body.old" | grep '^Task process: ' >/dev/null; then
+    has_process=1
+  fi
+  tr -d '\r' <"$body.old" | awk -v head="$new_head" -v process="$process_source@$process_sha" -v source="$process_source" \
+    -v has_process="$has_process" -v has_process_skills="$skills_process" '
+    function put(label, value) {
+      if (!(label in seen)) { print label ": " value; seen[label] = 1 }
+    }
+    /^Diff verdict: / { put("Diff verdict", "Final verdict: LGTM"); next }
+    /^Last reviewed head: / { put("Last reviewed head", head); next }
+    /^Task process: / {
+      if (!has_process_skills && index($0, "Task process: " source "@") == 1) put("Task process", process)
+      else { print; seen["Task process"] = 1 }
+      next
+    }
+    /^check\.sh: PASS / {
+      if (!has_process) put("Task process", process)
+      put("check.sh", "PASS " head)
+      next
+    }
+    { print }
+    END {
+      if (!("Diff verdict" in seen)) print "Diff verdict: Final verdict: LGTM"
+      if (!("Last reviewed head" in seen)) print "Last reviewed head: " head
+      if (!has_process && !("Task process" in seen)) print "Task process: " process
+      if (!("check.sh" in seen)) print "check.sh: PASS " head
+    }
+  ' >"$body"
+  if ! gh pr edit "$branch" --body-file "$body" >/dev/null; then
+    rm -f "$body" "$body.old"
+    result 1 "ERROR pr-body"
+  fi
   rm -f "$body" "$body.old"
-  result 1 "ERROR pr-body"
 fi
-# A "Task process:" line anywhere in the body, also after its "check.sh: PASS" line, means that none is added.
-# A skills@ task never gets one: the awk keeps every line as it is and adds none.
-has_process=0
-if [ "$skills_process" = 1 ] || tr -d '\r' <"$body.old" | grep '^Task process: ' >/dev/null; then
-  has_process=1
-fi
-tr -d '\r' <"$body.old" | awk -v head="$new_head" -v process="$process_source@$process_sha" -v source="$process_source" \
-  -v has_process="$has_process" -v has_process_skills="$skills_process" '
-  function put(label, value) {
-    if (!(label in seen)) { print label ": " value; seen[label] = 1 }
-  }
-  /^Diff verdict: / { put("Diff verdict", "Final verdict: LGTM"); next }
-  /^Last reviewed head: / { put("Last reviewed head", head); next }
-  /^Task process: / {
-    if (!has_process_skills && index($0, "Task process: " source "@") == 1) put("Task process", process)
-    else { print; seen["Task process"] = 1 }
-    next
-  }
-  /^check\.sh: PASS / {
-    if (!has_process) put("Task process", process)
-    put("check.sh", "PASS " head)
-    next
-  }
-  { print }
-  END {
-    if (!("Diff verdict" in seen)) print "Diff verdict: Final verdict: LGTM"
-    if (!("Last reviewed head" in seen)) print "Last reviewed head: " head
-    if (!has_process && !("Task process" in seen)) print "Task process: " process
-    if (!("check.sh" in seen)) print "check.sh: PASS " head
-  }
-' >"$body"
-if ! gh pr edit "$branch" --body-file "$body" >/dev/null; then
-  rm -f "$body" "$body.old"
-  result 1 "ERROR pr-body"
-fi
-rm -f "$body" "$body.old"
 
 # 10. The "## Handoff" section of the checklist in the round folder, when there is one: its body up to the
 # next "## " heading is replaced, or the section is added under the "Spec review:" line.
 checklist="${TASK_ROUND_DIR:-}/checklist.md"
 if [ -n "${TASK_ROUND_DIR:-}" ] && [ -f "$checklist" ]; then
   handoff="$(mktemp "${TMPDIR:-/tmp}/rebase-clean-handoff.XXXXXX")" || result 1 "ERROR records"
+  if [ "$private" = 1 ]; then
+    posted="as the private record \"## Diff review round $next_round (rebase)\", with the private block updated"
+    to_read="the private record $(basename "$round_file")"
+  else
+    posted="as the pull request comment \"## Diff review round $next_round (rebase)\", with the body block updated"
+    to_read="the comment \"## Diff review round $next_round (rebase)\""
+  fi
   cat >"$handoff" <<EOF
-*   Step done: clean rebase onto $short_base, checked by scripts/rebase-clean.sh and posted as the pull request comment "## Diff review round $next_round (rebase)", with the body block updated.
+*   Step done: clean rebase onto $short_base, checked by scripts/rebase-clean.sh and posted $posted.
 *   Head: $new_head on $branch, pushed.
 *   Next: merge with scripts/merge.sh.
-*   Read: the comment "## Diff review round $next_round (rebase)".
+*   Read: $to_read.
 EOF
   has_handoff="$(grep -c '^## Handoff[[:space:]]*$' "$checklist")"
   tmp_checklist="$checklist.rebase-clean.tmp"

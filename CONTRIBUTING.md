@@ -12,7 +12,9 @@ Submit only work that you have the right to license.
 
 Every change follows the process in [AGENTS.md](AGENTS.md). It starts from a task, goes through the reviews, and merges only with `scripts/merge.sh`.
 
-To propose a change from outside, open an issue on [seawallhq/seawall](https://github.com/seawallhq/seawall/issues) that describes the change. Anyone can open one once the repository is public. The owner of the repository then creates the task and merges the result.
+To propose a change from outside, open an issue on [seawallhq/seawall](https://github.com/seawallhq/seawall/issues) that describes the change. Anyone can open one once the repository is public. The owner of the repository then creates the task and merges the result. An issue needs no task tool and no review record.
+
+A pull request has a plain description: what changed, why, how it was tested and its known limits. Its comments are for people. The owner keeps the review records of a task outside the repository, so the pull request does not show them.
 
 Commits use Conventional Commits, such as `feat:`, `fix:` and `docs:`.
 
