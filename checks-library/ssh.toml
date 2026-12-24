@@ -254,8 +254,8 @@ refs = "cis-pending"
 id = "ssh-tcp-forwarding-off"
 title = "SSH does not forward TCP connections"
 problem = "People can pass other connections through this server"
-means = "People who can log in over the network can also pass other connections through this server. Depending on the setting, these go out from this server, come in through it, or both."
-why = "If they can go out, a person can reach services that only this server can reach. If they can come in, a person can open a way through this server to their own network. Each of these can get around a firewall."
+means = "People who can log in over the network can also pass other connections through this server. The setting allows one of two ways, or both: from their own computer through this server to other computers, or from this server back to their own computer and what it can reach."
+why = "The first way, for example: a person at home opens a database that only this server can reach. The second way, for example: a person lets programs on this server reach a computer in their home. Each way can get around a firewall."
 profiles = ["strict"]
 read = [{ fact = "sshd_option", argument = "allowtcpforwarding", finding_when = { not_equals = "no" }, unset_is = "finding" }]
 fix = { step = "sshd_set", setting = "allowtcpforwarding-no" }
