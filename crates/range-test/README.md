@@ -331,9 +331,11 @@ The table must be there after each one.
 With the service stopped, a script on the machine replaces the table with `nft -f` again and again.
 Beside it, the script runs `seawall-helper inspect listening 8080` as root, 500 times in each of 4 runs.
 Each replacement is one transaction, so the rule is always in force.
+A run starts no new read after 45 seconds and prints its counts so far.
 
 Each read must succeed and find the port restricted.
-The case also fails with fewer than 500 replacements, because then the reads and the changes did not overlap enough.
+The case also fails with fewer than 2000 reads on a machine.
+It fails with fewer than 500 replacements too, because then the reads and the changes did not overlap enough.
 The log has the counts of each machine.
 
 The third reboot tests a server with two firewall services that conflict.

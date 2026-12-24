@@ -300,19 +300,23 @@ pub fn came_before_the_network(
     Ok(())
 }
 
-/// The reads of one run of [`READ_SCRIPT`], which must end within the 60 seconds of a `guest-exec`,
-/// and the runs for each machine.
+/// The reads of one run of [`READ_SCRIPT`], and the runs for each machine.
 pub const READS_PER_RUN: u32 = 500;
 pub const READ_RUNS: u32 = 4;
+
+/// The seconds after which a run of [`READ_SCRIPT`] starts no new read. A failed read can take more
+/// than 5 seconds, and the run must end and print its counts within the 60 seconds of a `guest-exec`.
+pub const READ_LIMIT: u32 = 45;
 
 /// The fewest replacements beside all the reads of a machine that show that the two overlapped.
 const FEWEST_REPLACEMENTS: u32 = 500;
 
 /// Reads the port 8080 with the helper, again and again, while a second process replaces a table
-/// with `nft`. Its arguments are the table file, the number of reads, the helper and `nft`. Each
-/// replacement is one transaction, so the rule is in force all the time. The first line has the
-/// counts that [`ReadCounts::add`] reads. The next two have the first error and the first value
-/// that is not restricted, or are empty.
+/// with `nft`. Its arguments are the table file, the number of reads, the helper, `nft` and the
+/// seconds after which it starts no new read. Each replacement is one transaction, so the rule is in
+/// force all the time. The first line has the counts that [`ReadCounts::add`] reads, also of a run
+/// that its time cut short. The next two have the first error and the first value that is not
+/// restricted, or are empty.
 ///
 /// The writer ends with the script, also when the script fails, and after 60 seconds at the latest.
 pub const READ_SCRIPT: &str = r#"set -u
@@ -321,8 +325,11 @@ dir=$(mktemp -d /run/seawall-range-reads.XXXXXX) || exit 1
 timeout 60 sh -c 'while :; do "$1" -f "$2" && printf . >>"$3"; done' sh "$4" "$1" "$dir/replaced" >/dev/null 2>&1 &
 writer=$!
 trap 'kill "$writer" 2>/dev/null; wait "$writer" 2>/dev/null; rm -f "$dir/replaced" "$dir/error"; rmdir "$dir"' EXIT
+uptime() { read -r up rest </proc/uptime; up=${up%.*}; }
+uptime
+end=$((up + $5))
 reads=0 failed=0 wrong=0 error= value=
-while [ "$reads" -lt "$2" ]; do
+while [ "$reads" -lt "$2" ] && [ "$up" -lt "$end" ]; do
   reads=$((reads + 1))
   if got=$("$3" inspect listening 8080 2>"$dir/error"); then
     case $got in
@@ -336,6 +343,7 @@ while [ "$reads" -lt "$2" ]; do
     failed=$((failed + 1))
     [ -n "$error" ] || error=$(head -n 1 "$dir/error")
   fi
+  uptime
 done
 echo "reads=$reads failed=$failed wrong=$wrong replaced=$(($(wc -c <"$dir/replaced")))"
 printf '%s\n' "$error" "$value"
@@ -502,10 +510,11 @@ pub mod linux {
     use russh::keys::PrivateKey;
 
     use super::{
-        NETWORK_SERVICES, READ_RUNS, READ_SCRIPT, READS_PER_RUN, REVERSIBLE, ReadCounts, STAND_IN,
-        STAND_IN_UNIT, apply_words, boot_id, came_before_the_network, diagnose, ended, fact_of,
-        first_start_drop_in, first_start_file, guard_blocks, guard_ids, health_timeout, line_state,
-        lists, persist_block, plan_id_of, restricted, shown, sign_exported,
+        NETWORK_SERVICES, READ_LIMIT, READ_RUNS, READ_SCRIPT, READS_PER_RUN, REVERSIBLE,
+        ReadCounts, STAND_IN, STAND_IN_UNIT, apply_words, boot_id, came_before_the_network,
+        diagnose, ended, fact_of, first_start_drop_in, first_start_file, guard_blocks, guard_ids,
+        health_timeout, line_state, lists, persist_block, plan_id_of, restricted, shown,
+        sign_exported,
     };
     use crate::agent::{Agent, Exec};
     use crate::console::{self, Silence};
@@ -1003,10 +1012,11 @@ pub mod linux {
             self.unit_is(NFTABLES, "inactive").await?;
             let file = format!("{TABLES_DIR}/seawall-{plan_id}.nft");
             let reads = READS_PER_RUN.to_string();
+            let limit = READ_LIMIT.to_string();
             let start = Instant::now();
             let mut counts = ReadCounts::default();
             for _ in 0..READ_RUNS {
-                let args = ["-c", READ_SCRIPT, "sh", &file, &reads, HELPER, NFT];
+                let args = ["-c", READ_SCRIPT, "sh", &file, &reads, HELPER, NFT, &limit];
                 let out = self.root("/bin/sh", &args).await?;
                 counts
                     .add(&out)
@@ -1771,6 +1781,12 @@ mod tests {
                 ],
                 "2000 reads beside 499 replacements of the table, 0 failed and 0 not restricted: under 500 replacements",
             ),
+            // Runs that their time cut short.
+            (
+                vec!["reads=25 failed=25 wrong=0 replaced=2000\nseawall-helper: first\n\n"; 4],
+                "100 reads beside 8000 replacements of the table, 100 failed and 0 not restricted: \
+                 the first error is \"seawall-helper: first\", not 2000 reads",
+            ),
         ] {
             assert_eq!(add(&outputs).unwrap().check().unwrap_err(), want);
         }
@@ -1814,6 +1830,7 @@ mod tests {
         let out = std::process::Command::new("/bin/sh")
             .args(["-c", &script, "sh"])
             .args([path("table"), "12".into(), path("helper"), path("nft")])
+            .arg("50")
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
@@ -1830,6 +1847,40 @@ mod tests {
         assert_eq!(table(), size);
         let left = std::fs::read_dir(&folder.path).unwrap().count();
         assert_eq!(left, 4);
+    }
+
+    /// Reads that take long and fail: the script ends at its time limit, with its counts so far and
+    /// the first error. Linux only, for its `timeout` and `/proc/uptime`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_read_script_stops_at_its_time_limit() {
+        let folder = crate::tools::Scratch::new().unwrap();
+        let path = |name: &str| folder.path.join(name).display().to_string();
+        for (name, body) in [
+            ("helper", "sleep 0.2\necho 'cannot read' >&2\nexit 1\n"),
+            ("nft", "exit 0\n"),
+        ] {
+            std::fs::write(folder.path.join(name), format!("#!/bin/sh\n{body}")).unwrap();
+            crate::tools::set_mode(&folder.path.join(name), 0o755).unwrap();
+        }
+        let script = READ_SCRIPT.replace("/run/", &format!("{}/", folder.path.display()));
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", &script, "sh"])
+            .args([path("table"), "1000".into(), path("helper"), path("nft")])
+            .arg("2")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let mut counts = ReadCounts::default();
+        counts.add(&out.stdout).unwrap();
+        // 1000 reads take 200 seconds.
+        assert!(counts.reads > 0 && counts.reads < 100, "{counts}");
+        assert_eq!((counts.failed, counts.wrong), (counts.reads, 0));
+        assert_eq!(counts.error, "cannot read");
+        assert!(
+            counts.check().unwrap_err().ends_with("not 2000 reads"),
+            "{counts}"
+        );
     }
 
     /// Runs [`diagnose`] with one answer for each command, and gives the printed lines and the
