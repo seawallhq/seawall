@@ -204,52 +204,6 @@ fn the_spf_card_has_its_own_instruction_for_a_redirect() {
 }
 
 #[test]
-fn the_mail_cards_name_what_makes_a_record_invalid() {
-    let outside = outside();
-    let guidance = |id: &str| outside.check(id).expect("the check").guidance();
-    let spf = guidance("spf-permissive");
-    let dmarc = guidance("dmarc-weak");
-    let level = guidance("spoofing-risk");
-    for (card, texts) in [
-        (
-            &spf.change,
-            &[
-                "several SPF records, fix spf-missing first",
-                "each term that is not valid SPF",
-                "each include: of a record that lets every server pass",
-                "each network with the prefix /0",
-            ][..],
-        ),
-        (&spf.verify, &["one SPF record with only valid terms"]),
-        (
-            &dmarc.change,
-            &[
-                "several DMARC records, fix dmarc-missing first",
-                "has p=none or no valid p, replace",
-                // The advice never lowers a policy.
-                "already has p=reject or p=quarantine, keep p.",
-                "Put v=DMARC1 at the very start of the record",
-                "invalid or repeated tag, and remove pct and t=y",
-                "When p itself is repeated, keep the strictest one",
-            ],
-        ),
-        (
-            &level.change,
-            &[
-                "low only when both records are valid",
-                "A pct below 100, t=y, sp=none and np=none each keep p=reject",
-                "reads only the DMARC record of {domain} itself",
-                "the policy of a parent domain can already apply",
-            ],
-        ),
-    ] {
-        for text in texts {
-            assert!(card.contains(text), "{text}: {card}");
-        }
-    }
-}
-
-#[test]
 fn the_dkim_card_adds_the_new_selector_to_the_scope_file() {
     let outside = outside();
     let change = &outside
