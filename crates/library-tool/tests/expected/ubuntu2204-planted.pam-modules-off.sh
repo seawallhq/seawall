@@ -775,6 +775,7 @@ printf '%s' '# Seawall range: no remote log host.
 mkdir -p '/etc/rsyslog.d'
 install -o 'root' -g 'root' -m '0644' /dev/null '/etc/rsyslog.d/zz-seawall-range-filecreatemode.conf'
 printf '%s' '$FileCreateMode 0644
+local7.* /var/log/seawall-range.log
 ' >'/etc/rsyslog.d/zz-seawall-range-filecreatemode.conf'
 
 # logging-journald-compress

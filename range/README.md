@@ -572,7 +572,7 @@ The checks of `logging` have these plants. No plant restarts journald or rsyslog
 | `logging-journald-active` | Not planted: a stopped journal hides the logs of the range | `unit systemd-journald.service`: `static active` | The same |
 | `logging-journald-persistent` | `Storage=volatile` in a drop-in of journald | `config_value journald Storage`: `volatile` | `unset` |
 | `logging-remote-host` | A drop-in that holds only a comment, so no host is set | `config_value rsyslog action_forward` and `config_value journal_upload URL`: `unset` | `URL` of `journal_upload` is `http://192.0.2.10:19532` (Debian), `action_forward` is `present` (Ubuntu) |
-| `logging-rsyslog-file-mode` | `$FileCreateMode 0644` in a drop-in of rsyslog | `config_value rsyslog $FileCreateMode`: `0644` | `unset` (Debian), `0640` (Ubuntu) |
+| `logging-rsyslog-file-mode` | `$FileCreateMode 0644` in a drop-in of rsyslog. On Ubuntu, the drop-in also has a file action, because the packaged file actions come before it | `config_value rsyslog $FileCreateMode`: `0644` | `unset` (Debian), `0640` (Ubuntu) |
 | `logging-journald-compress` | `Compress=no` in a drop-in of journald | `config_value journald Compress`: `no` | `unset` |
 | `logging-logrotate-present` | `logrotate.timer` disabled and stopped. Debian installs the package first | `unit logrotate.timer`: `disabled inactive` | `enabled active`. The clean Debian machines install logrotate too |
 

@@ -509,7 +509,8 @@ The four systemd files can also be in `/run/systemd`, `/usr/local/lib/systemd` o
 Rules for single keys:
 
 *   A value in `/etc/security/pwquality.conf` beats the same key in `/etc/security/pwquality.conf.d/`. The PAM module reads the main file last.
-*   `$FileCreateMode` is the mode of the log files that `rsyslog` creates. The fact reads the `$FileCreateMode` lines and the `fileCreateMode` of each `action(type="omfile")` and of `module(load="builtin:omfile")`. A file that no line covers has the default mode, `0644`. When the files have several modes, the fact combines them, and each permission that one of them gives is in the result. It prints `unset` when there is no `$FileCreateMode` line and no file action that is on.
+*   `$FileCreateMode` is the mode of the log files that `rsyslog` creates. The fact reads the `$FileCreateMode` lines and the `fileCreateMode` of each `action(type="omfile")` and of `module(load="builtin:omfile")`. A file that no line covers has the default mode, `0644`. When the files have several modes, the fact combines them, and each permission that one of them gives is in the result. The fact prints `unset` when `rsyslog` creates no log file, also when there is a `$FileCreateMode` line.
+*   A `$FileCreateMode` line counts only when a file action of the old syntax, such as `*.* /var/log/all.log`, uses it. Each such action uses the last line before it. When an action rotates its file by size, the mode at the end of the configuration counts too.
 *   The `input_` keys say whether `rsyslog` has a network input of the module that the key names. `action_forward` says whether it forwards through the module `omfwd` or `omrelp`. These keys print `present` or `unset`, never a host name.
 *   `Ciphers` and `MACs` can start with `+`, `^` or `-`, which changes the default list of `ssh`. The word `default` stands for that list. `+a` prints as `default,a`, `^a` as `a,default` and `-a` as `default,-a`.
 

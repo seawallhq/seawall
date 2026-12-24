@@ -2838,7 +2838,8 @@ values = [
 
 [[plant]]
 check = "logging-rsyslog-file-mode"
-# The fact prints every mode that the files set, joined, so 0640 of the main file does not hide 0644.
+# A `$FileCreateMode` line counts only when a file action after it uses it. The packaged
+# rsyslog.conf has its file actions after the include, so they use the planted line.
 distributions = ["debian 13", "debian 12"]
 planted = [
   { action = "write_file", path = "/etc/rsyslog.d/zz-seawall-range-filecreatemode.conf", content = "$FileCreateMode 0644\n", mode = "0644", owner = "root", group = "root" },
@@ -2849,9 +2850,10 @@ values = [
 
 [[plant]]
 check = "logging-rsyslog-file-mode"
+# The packaged file actions are in 50-default.conf, before the planted line, so the plant has its own.
 distributions = ["ubuntu 24.04", "ubuntu 22.04"]
 planted = [
-  { action = "write_file", path = "/etc/rsyslog.d/zz-seawall-range-filecreatemode.conf", content = "$FileCreateMode 0644\n", mode = "0644", owner = "root", group = "root" },
+  { action = "write_file", path = "/etc/rsyslog.d/zz-seawall-range-filecreatemode.conf", content = "$FileCreateMode 0644\nlocal7.* /var/log/seawall-range.log\n", mode = "0644", owner = "root", group = "root" },
 ]
 values = [
   { fact = "config_value", argument = "rsyslog $FileCreateMode", planted_value = "0644", clean_value = "0640" },

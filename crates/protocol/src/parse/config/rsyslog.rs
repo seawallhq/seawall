@@ -50,8 +50,9 @@ struct State {
     modes: Option<u32>,
     /// Why the mode of an action is not known. It says nothing about the other keys.
     mode_error: Option<ParseError>,
-    /// Whether a `$FileCreateMode` holds at this place, so that the default does not.
-    mode_holds: bool,
+    /// The mode of the `$FileCreateMode` that holds at this place, or `None` where the default
+    /// holds. It counts only when an action uses it.
+    legacy_mode: Option<u32>,
     /// The mode that `module(load="builtin:omfile")` gives the `action()` lines after it.
     module_mode: Option<Result<u32, ParseError>>,
     /// Whether a `module()` line that gives no mode can be the first one for omfile, because its
@@ -155,11 +156,8 @@ impl State {
         let end = line.find([' ', '\t']).unwrap_or(line.len());
         let (name, value) = line.split_at(end);
         match name.to_ascii_lowercase().as_str() {
-            "$filecreatemode" => {
-                self.add_mode(file_mode(value.trim())?);
-                self.mode_holds = true;
-            }
-            "$resetconfigvariables" => self.mode_holds = false,
+            "$filecreatemode" => self.legacy_mode = Some(file_mode(value.trim())?),
+            "$resetconfigvariables" => self.legacy_mode = None,
             name => self.add_input(|(_, _, directive)| *directive == Some(name)),
         }
         Ok(())
@@ -175,6 +173,11 @@ impl State {
         self.modes = Some(self.modes.unwrap_or(0) | mode);
     }
 
+    /// Adds the mode that the old syntax has at this place.
+    fn add_legacy_mode(&mut self) {
+        self.add_mode(self.legacy_mode.unwrap_or(DEFAULT_MODE));
+    }
+
     /// The value of `$FileCreateMode` after the whole configuration. Each mode holds for some of
     /// the files only, so all of them count.
     fn file_mode(mut self) -> Result<Option<String>, ParseError> {
@@ -183,8 +186,8 @@ impl State {
         }
         // The file after a rotation by size gets the mode that the old syntax has at the end,
         // whatever the action says.
-        if self.rotates && !self.mode_holds {
-            self.add_mode(DEFAULT_MODE);
+        if self.rotates {
+            self.add_legacy_mode();
         }
         Ok(self.modes.map(|modes| format!("{modes:04o}")))
     }
@@ -206,8 +209,8 @@ impl State {
         let file = file.strip_prefix('-').unwrap_or(file);
         // An output channel, `$name`, has a size limit.
         self.rotates |= file.starts_with('$');
-        if file.starts_with(['/', '.', '?', '$']) && !self.mode_holds {
-            self.add_mode(DEFAULT_MODE);
+        if file.starts_with(['/', '.', '?', '$']) {
+            self.add_legacy_mode();
         }
     }
 

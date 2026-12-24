@@ -896,15 +896,16 @@ How `config_value` reads a file:
     A `config.enabled` of `omfwd` or `omrelp` in backticks makes `action_forward` exit 1, unless another action of either module forwards, because its value is not in the files.
     An `include` with `text=` or with a file name in backticks exits 1.
 *   **`$FileCreateMode`.** The fact is the bitwise OR of every mode that `rsyslog` can create a log file with, as four octal digits, or `unset` when there is none.
-    Each `$FileCreateMode` line is part of the OR, because it applies to the legacy file actions after it.
-    The default 0644 is part of the OR when a legacy file action stands where the default holds, also with no such line.
+    A `$FileCreateMode` line holds for the legacy file actions after it, until another such line or a `$ResetConfigVariables` takes its place.
+    Its mode is part of the OR only when a legacy file action uses it, so a line that no action uses, such as on a server with remote actions only, adds nothing.
+    The default 0644 is part of the OR when a legacy file action stands where no line holds.
     An `action(type="omfile")` never takes the directive for its first file.
     Its mode is its own `fileCreateMode`, or else that of the first `module(load="builtin:omfile")` before it, or else 0644.
     `rsyslog` ignores a later line for this module, so only the first one counts, also one that gives no mode.
     A `config.enabled` that is not `on` leaves out the action or the module line, and an action whose `config.enabled` is in backticks counts as on.
     The file that follows a rotation by size gets the mode that the directive has at the end of the configuration, or 0644 when none holds there, whatever the action says.
-    So 0644 is part of the OR when no directive holds at the end and an `omfile` action has `rotation.sizeLimit` or a legacy action writes to an output channel (`:omfile:$name`).
-    A directive that is not `0` and three octal digits exits 1, for every key of `rsyslog`.
+    So the mode at the end is part of the OR, whatever it is, when an `omfile` action has `rotation.sizeLimit` or a legacy action writes to an output channel (`:omfile:$name`).
+    A directive that is not `0` and three octal digits exits 1, for every key of `rsyslog`, also when no action uses it.
     A `fileCreateMode` that applies to an action exits 1 for this key only when it is not `0` and three or four octal digits, or when it is in backticks.
     So does an action that takes its mode from a module line whose `load` or `config.enabled` is in backticks.
     A module line whose `load` is in backticks and that gives no mode can be the first one for `builtin:omfile`, so an action that takes a mode other than 0644 from a later line exits 1 too.
