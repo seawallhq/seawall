@@ -1612,7 +1612,12 @@ fn a_faillock_argument_counts_as_the_module_reads_it() {
             .into_iter()
             .map(|key| {
                 let value = match key.fact {
-                    Fact::PamStack => format!("auth required pam_faillock.so {arguments}"),
+                    // Through the parser of the helper.
+                    Fact::PamStack => {
+                        let words = arguments.replace(",", " ");
+                        let text = format!("auth required pam_faillock.so {words}");
+                        protocol::parse::pam::stack("s", |_, _| Ok(Some(text.clone()))).unwrap()
+                    }
                     _ => on_file.to_string(),
                 };
                 (key, complete(&value))
@@ -1666,6 +1671,34 @@ fn a_faillock_argument_counts_as_the_module_reads_it() {
         (deny, "5", "deny=00", finding("deny=00")),
         (deny, "9", "deny=05", clean()),
         (unlock, "60", "unlock_time=00", clean()),
+        // The module reads the number at the start of the value.
+        (
+            interval,
+            "900",
+            "fail_interval=60s",
+            finding("fail_interval=60"),
+        ),
+        (
+            interval,
+            "900",
+            "fail_interval=+60",
+            finding("fail_interval=60"),
+        ),
+        (interval, "60", "fail_interval=1000s", clean()),
+        (interval, "900", "fail_interval=-1s", unexpected()),
+        (deny, "5", "[deny= 100]", finding("deny=100")),
+        (deny, "5", "deny=-5", unexpected()),
+        (deny, "5", "deny=70000", unexpected()),
+        (deny, "5", "deny=-1x", unexpected()),
+        (deny, "5", "deny=70000x", unexpected()),
+        (unlock, "60", "unlock_time=never", clean()),
+        (unlock, "900", "unlock_time=2592000s", clean()),
+        (unlock, "60", "unlock_time=2592000s", finding("60")),
+        // A value with no number leaves the earlier one.
+        (deny, "5", "deny=abc", clean()),
+        (deny, "9", "deny=abc", finding("9")),
+        (deny, "5", "deny=100,deny=abc", finding("deny=100")),
+        (deny, "5", "[deny=- 5]", clean()),
     ] {
         assert_eq!(
             run(id, on_file, arguments),
@@ -1744,13 +1777,18 @@ fn items_of_the_built_in_checks() {
         ("sudo-installed", Some("sudo"), Some("openssl")),
         ("su-restricted", Some("su"), Some("auth required")),
         // The item of `no_line` is the read, and `sudo_defaults` takes no argument.
-        ("sudo-use-pty", None, Some("use_pty")),
+        // A line that turns the setting off has the setting as its key, never the whole line.
+        ("sudo-use-pty", None, Some("!use_pty - user")),
+        ("sudo-logfile", None, Some("!logfile - user")),
     ] {
         let check = get(&library, id);
         assert!(check.can_have_item(fits), "{id}");
         assert!(!check.can_have_item(refused), "{id}");
         assert_eq!(check.can_have_item(None), fits.is_none(), "{id}");
         assert!(!check.can_have_item(Some("")), "{id}");
+    }
+    for (id, key) in [("sudo-use-pty", "!use_pty"), ("sudo-logfile", "!logfile")] {
+        assert!(get(&library, id).can_have_item(Some(key)), "{id}");
     }
 }
 

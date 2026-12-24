@@ -1134,6 +1134,7 @@ mod tests {
             "pending",
             "os_release",
             "approver_keys",
+            "sshd_host_keys",
             "sshd_match_keywords",
             "active_units",
             "accounts",

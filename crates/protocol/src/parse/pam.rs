@@ -5,7 +5,7 @@
 //! then: the helper never prints a stack that PAM would not run. The arguments of a module are free
 //! text and can hold a password, so only those of [`PAM_ARGUMENTS`] are printed.
 
-use super::ParseError;
+use super::{ParseError, config};
 use crate::facts::PAM_TYPES;
 use crate::tables::{PAM_ARGUMENTS, PamArgument};
 
@@ -33,6 +33,27 @@ pub enum Lookup {
 
 const MISSING: ParseError = ParseError("an included PAM file is missing");
 const NOT_A_RULE: ParseError = ParseError("a PAM file has a rule that PAM cannot use");
+
+/// The words that `pam_unix.so` knows by their start: the word that lets an empty password in, and
+/// the hashes. The module compares no more than these letters, so `nullok_secure` is `nullok` to it
+/// and `desX` is `des`.
+const UNIX_WORDS: [&str; 9] = [
+    "nullok",
+    "md5",
+    "bigcrypt",
+    "sha256",
+    "sha512",
+    "blowfish",
+    "des",
+    "gost_yescrypt",
+    "yescrypt",
+];
+
+/// The arguments of `pam_unix.so` that are a number.
+const UNIX_NUMBERS: [&str; 3] = ["remember", "minlen", "rounds"];
+
+/// The arguments of `pam_faillock.so` that are a number.
+const FAILLOCK_NUMBERS: [&str; 3] = ["deny", "unlock_time", "fail_interval"];
 
 /// The control words of a rule.
 const CONTROLS: [&str; 4] = ["required", "requisite", "sufficient", "optional"];
@@ -311,14 +332,31 @@ fn control_pairs(control: &str) -> Option<Vec<String>> {
 
 /// The printed form of an argument, or `None` for one that [`PAM_ARGUMENTS`] does not let through.
 fn print_argument(module: &str, argument: &str) -> Option<String> {
-    // pam_unix compares only the start of the word, so `nullok_secure` is `nullok` to it.
-    if module.rsplit('/').next() == Some("pam_unix.so") && argument.starts_with("nullok") {
-        return Some("nullok".to_string());
+    let module = module.rsplit('/').next().unwrap_or(module);
+    if module == "pam_unix.so"
+        && let Some(word) = UNIX_WORDS.iter().find(|word| argument.starts_with(**word))
+    {
+        return Some(word.to_string());
     }
     let (name, value) = match argument.split_once('=') {
         Some((name, value)) => (name, Some(value)),
         None => (argument, None),
     };
+    // The number that the module takes, so that a check compares what is in force. The parser does not
+    // know the version of the module. Version 1.7.0 of pam_unix refuses `remember=5x`, and earlier ones
+    // take the 5, so the 5 is printed.
+    if module == "pam_unix.so"
+        && UNIX_NUMBERS.contains(&name)
+        && let Some(value) = value
+    {
+        return Some(format!("{name}={}", config::unix_number(value)));
+    }
+    if module == "pam_faillock.so"
+        && FAILLOCK_NUMBERS.contains(&name)
+        && let Some(value) = value
+    {
+        return config::faillock_number(name, value).map(|number| format!("{name}={number}"));
+    }
     PAM_ARGUMENTS
         .iter()
         .any(|(listed, form)| *listed == name && fits(*form, value))

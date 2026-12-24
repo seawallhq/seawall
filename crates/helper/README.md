@@ -23,9 +23,13 @@ The same command writes the SHA-256 of each to `helper/SHA256SUMS`, which Git ig
 
 The facts, the forms of their arguments and values, and the parsers come from [crates/protocol](../protocol/README.md).
 This crate runs the programs, reads the files and passes their text to `protocol::parse`.
+The output of `cvtsudoers` goes to the parser as bytes, and so does that of `sshd -T` for `sshd_host_keys`.
+A name or a path there can hold bytes that are not UTF-8.
 
 *   Programs run with `std::process::Command`, by the absolute path of the program table `protocol::tables::Program`.
     The environment is cleared, except `PATH=/usr/sbin:/usr/bin:/sbin:/bin` and `LC_ALL=C`.
+    Each program runs in the folder `/`, as the SSH service does.
+    So `sshd -T` gives the path that the server uses for a relative `HostKey`.
     No shell runs.
 *   Files are opened and `stat`ed through `rustix`.
     An open file is read with `std::fs::File`, and folders are listed with `std::fs::read_dir`.
@@ -51,6 +55,8 @@ The line `hardware-keys-only` comes before the keys when the file has it.
 With that line, an `ssh-ed25519` key makes the file invalid with `file_key`, here and for `apply`.
 
 `sshd_option` runs `sshd -T` once for each read and prints the value of one keyword.
+`sshd_host_keys` runs `sshd -T` too.
+It prints the metadata of each listed host key file that exists, as `glob_meta` does.
 `sshd_match_keywords` runs no program and reads `/etc/ssh/sshd_config` and its `Include` files with the scan that `ssh_password_login` uses.
 In a `Match` block, `ssh_password_login` also reads the old name `SKeyAuthentication`, which the shell helper did not read.
 

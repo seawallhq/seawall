@@ -60,12 +60,19 @@ fn the_sudo_checks_on_values() {
             &[
                 "logfile /var/log/sudo.log all",
                 "logfile /x all\nuse_pty - all",
+                "logfile /x all\nlogfile /y user",
             ],
             &[
                 ("none", GLOBAL),
                 ("use_pty - all", GLOBAL),
                 ("!logfile - all", GLOBAL),
                 ("logfile /x user", GLOBAL),
+                ("logfile set all", GLOBAL),
+                ("logfile - all", GLOBAL),
+                ("!logfile - all\nlogfile set all", GLOBAL),
+                ("!logfile - all\nlogfile /x user", GLOBAL),
+                ("!logfile - user\nlogfile /x all", "!logfile"),
+                ("!logfile - command\nlogfile /x all", "!logfile"),
             ],
         ),
         (
@@ -115,12 +122,17 @@ fn the_sudo_checks_on_values() {
         ),
         (
             "sudo-use-pty",
-            &["use_pty - all", "!use_pty - user\nuse_pty - all"],
+            &["use_pty - all", "use_pty - all\nuse_pty - user"],
             &[
                 ("none", GLOBAL),
                 ("env_reset - all", GLOBAL),
                 ("!use_pty - all", GLOBAL),
                 ("use_pty - user", GLOBAL),
+                ("!use_pty - all\nuse_pty set all", GLOBAL),
+                ("!use_pty - user\nuse_pty - all", "!use_pty"),
+                ("!use_pty - host\nuse_pty - all", "!use_pty"),
+                ("!use_pty - runas\nuse_pty - all", "!use_pty"),
+                ("!use_pty - command\nuse_pty - all", "!use_pty"),
             ],
         ),
         (
@@ -298,6 +310,97 @@ fn the_sudo_checks_give_no_plan() {
             Err(want),
             "{id}"
         );
+    }
+}
+
+/// A setting that is off for two narrower scopes gives two items with one key, each with the fields of
+/// its line. The two reads never give an item for the same line.
+#[test]
+fn a_setting_that_is_off_for_a_narrower_scope_is_an_item() {
+    for (id, on, off) in [
+        ("sudo-use-pty", "use_pty - all", "!use_pty"),
+        ("sudo-logfile", "logfile /x all", "!logfile"),
+    ] {
+        let items = |value: &str| {
+            let e = evaluate(
+                &get(&built_in(), id),
+                Some("debian 13"),
+                &[(sudo_read(id), complete(value))],
+                &[],
+            );
+            assert_eq!(e.state, State::Finding, "{id} {value}");
+            e.items
+        };
+        let (host, user) = (
+            item(off, &[off, "-", "host"]),
+            item(off, &[off, "-", "user"]),
+        );
+        let value = format!("{off} - host\n{off} - user\n{on}");
+        assert_eq!(items(&value), [host.clone(), user.clone()], "{id}");
+        // Off for everyone and for one user: the item of the read, and the item of the line.
+        let value = format!("{off} - all\n{off} - user");
+        let both = items(&value);
+        assert_eq!(both.len(), 2, "{id}");
+        assert_eq!(both[0].key, "sudo_defaults", "{id}");
+        assert_eq!(both[1], user, "{id}");
+    }
+}
+
+/// The lines as they stand in the files, through the parser of the helper: a later line for the same
+/// user decides, in both directions, and a line for a list that overlaps in part does not.
+#[test]
+fn the_last_line_for_a_user_decides() {
+    for (id, on, off) in [
+        ("sudo-use-pty", "use_pty", "!use_pty"),
+        ("sudo-logfile", "logfile=/x", "!logfile"),
+    ] {
+        for (lines, want) in [
+            (vec![("", on), (":guest", off)], State::Finding),
+            (
+                vec![("", on), (":guest", off), (":guest", on)],
+                State::Clean,
+            ),
+            (
+                vec![("", on), (":guest", on), (":guest", off)],
+                State::Finding,
+            ),
+            (vec![(":guest", off), ("", on)], State::Clean),
+            (vec![(":guest", on), ("", off)], State::Finding),
+            (vec![("!/bin/a", off), ("", on)], State::Finding),
+            (
+                vec![("", on), (":guest, bob", off), (":guest", on)],
+                State::Finding,
+            ),
+        ] {
+            let text: String = lines
+                .iter()
+                .map(|(list, setting)| format!("Defaults{list} {setting}\n"))
+                .collect();
+            let value = protocol::parse::sudoers::defaults(&text).unwrap();
+            let (state, reason, _) = sudo_state(id, &[(sudo_read(id), complete(&value))]);
+            assert_eq!((state, reason), (want, None), "{id} {text}");
+        }
+    }
+    // sudo skips the second line, so the first one is in force and stays a finding.
+    for (id, first, refused) in [
+        ("sudo-use-pty", "!use_pty", "use_pty=1"),
+        ("sudo-logfile", "!logfile", "logfile=rel"),
+        ("sudo-no-authenticate", "!authenticate", "authenticate=foo"),
+        ("sudo-no-authenticate", "exempt_group=g", "exempt_group"),
+        (
+            "sudo-timestamp-timeout",
+            "timestamp_timeout=60",
+            "timestamp_timeout=abc",
+        ),
+    ] {
+        for (list, later) in [(":guest", ":guest"), (":guest", ""), ("", "")] {
+            let text = format!(
+                "Defaults use_pty, logfile=/x\nDefaults{list} {first}\nDefaults{later} {refused}\n"
+            );
+            let value = protocol::parse::sudoers::defaults(&text).unwrap();
+            let (state, reason, _) = sudo_state(id, &[(sudo_read(id), complete(&value))]);
+            assert_eq!((state, reason), (State::Finding, None), "{id} {text}");
+        }
     }
 }
 

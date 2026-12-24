@@ -102,7 +102,7 @@ Three things make the data hard:
 
 ### Facts
 
-Two facts of the 46 of the core document, with their forms in `crates/protocol`:
+Two facts of the 47 of the core document, with their forms in `crates/protocol`:
 
 | Fact | Argument | Prints | Status |
 | --- | --- | --- | --- |

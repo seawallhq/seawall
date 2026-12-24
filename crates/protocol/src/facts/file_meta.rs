@@ -46,21 +46,24 @@ pub(super) const GLOB_META: FactRecord = FactRecord {
         refusal: "the glob id is not valid",
         fit: None,
     },
-    value: ValueForm::lines(
-        |value| value == "absent" || valid_glob_meta(value),
-        &[
-            PATH,
-            FieldForm::OneOf(&FILE_TYPES),
-            FieldForm::ModeOr(&[]),
-            FieldForm::NameOrNone,
-            FieldForm::NameOrNone,
-        ],
-        &[],
-    ),
+    value: PATHS_META,
     max_output: MAX_LONG_OUTPUT,
 };
 
-/// The file types that `file_meta` and `glob_meta` print.
+/// The value of `glob_meta` and `sshd_host_keys`.
+pub(super) const PATHS_META: ValueForm = ValueForm::lines(
+    |value| value == "absent" || valid_paths_meta(value),
+    &[
+        PATH,
+        FieldForm::OneOf(&FILE_TYPES),
+        FieldForm::ModeOr(&[]),
+        FieldForm::NameOrNone,
+        FieldForm::NameOrNone,
+    ],
+    &[],
+);
+
+/// The file types that `file_meta`, `glob_meta` and `sshd_host_keys` print.
 pub const FILE_TYPES: [&str; 8] = [
     "file",
     "directory",
@@ -81,8 +84,8 @@ fn valid_meta(text: &str) -> bool {
     FILE_TYPES.contains(&kind) && valid_mode(mode) && valid_escaped(owner) && valid_escaped(group)
 }
 
-/// The lines of a value of `glob_meta`.
-fn valid_glob_meta(value: &str) -> bool {
+/// The lines of a value of [`PATHS_META`].
+fn valid_paths_meta(value: &str) -> bool {
     let mut last = "";
     for line in value.split('\n') {
         let Some((path, meta)) = line.split_once(' ') else {

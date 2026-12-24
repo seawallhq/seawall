@@ -48,10 +48,11 @@ The helper runs the programs of the program table, reads the files and passes th
 *   [src/sums.rs](src/sums.rs): `HelperSums`, which parses `helper/SHA256SUMS` and `helper/SHA256SUMS.previous` and matches a checksum against them, and `sha256_hex`.
 *   [src/debver.rs](src/debver.rs): Debian version form and order.
 *   [src/parse/mod.rs](src/parse/mod.rs): `ParseError` and the input model of a command's output.
-    Each parser is a pure function over text: it runs no program, reads no file and asks no clock.
+    Each parser is a pure function over text or bytes: it runs no program, reads no file and asks no clock.
 *   [src/parse/os_release.rs](src/parse/os_release.rs): `os_release` from `/etc/os-release`.
 *   [src/parse/sshd.rs](src/parse/sshd.rs): the facts of the SSH server, from `sshd -T` and from the `Match` blocks of `sshd_config` and the files that its `Include` lines reach.
     For a keyword of `SECRET_KEYWORDS`, it gives `set` in place of the value.
+    `host_keys` gives the paths of the host keys, whose metadata the helper then reads for `sshd_host_keys`.
 *   [src/parse/passwd_shadow.rs](src/parse/passwd_shadow.rs): `account_state` from `passwd -S` and field 8 of `getent shadow`.
     Also `accounts` and `groups` from `/etc/passwd`, `/etc/shadow` and `/etc/group`, and the names of the owners in `root_path`.
     No parsed type and no error holds a password hash.
@@ -76,8 +77,10 @@ The helper runs the programs of the program table, reads the files and passes th
     The syntaxes with include lines have their own files in [src/parse/config/](src/parse/config/): `chrony`, `rsyslog`, `ssh_client` and `aide`.
     The caller gives the texts of the included files.
 *   [src/parse/pam.rs](src/parse/pam.rs): `pam_stack`, the rules of a service with its includes expanded and its unknown arguments blanked.
+    A hash word of `pam_unix.so` prints as the module reads it, and so does a number of `pam_unix.so` or `pam_faillock.so`.
 *   [src/parse/limits.rs](src/parse/limits.rs): `limits` from `limits.conf` and `limits.d`.
 *   [src/parse/sudoers.rs](src/parse/sudoers.rs): `sudo_defaults` and `sudo_rules` from the output of `cvtsudoers`, and the form of each field of their lines.
+    It reads bytes, and prints a byte that is not UTF-8 as its own escape.
     The parser refuses the whole output when a line has a form that it does not know.
 *   [tests/args_tests.rs](tests/args_tests.rs), [tests/sums_tests.rs](tests/sums_tests.rs) and [tests/debver_tests.rs](tests/debver_tests.rs): each form at its edges, each refused sums file and the Debian version order of `deb-version(7)`.
 *   [tests/tables_tests.rs](tests/tables_tests.rs): the tables against the Fix column of [docs/designs/check_library_catalogue.md](../../docs/designs/check_library_catalogue.md), both ways.

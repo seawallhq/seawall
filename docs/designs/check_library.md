@@ -88,7 +88,7 @@ The library must also stay true.
 A check that was right for one OpenSSH version can be wrong for the next, a distribution can change a default in a point release, and a benchmark renumbers its recommendations between versions.
 
 Two more problems come with the size.
-First, the helper: the shell helper that Seawall first shipped had 1609 lines for 7 facts and 3 step types, and the check library needs 46 facts, more than six times as many, with configuration parsing that is unsafe in root shell.
+First, the helper: the shell helper that Seawall first shipped had 1609 lines for 7 facts and 3 step types, and the check library needs 47 facts, more than six times as many, with configuration parsing that is unsafe in root shell.
 The owner decided that the helper becomes a Rust binary.
 Second, the reach of a compromised tool machine: with 18 step types, an attacker who holds the executor can apply many more changes than with the base design's 3.
 The owner decided (2026-12-18) that every change must carry an approver's signature, checked on the target.
@@ -97,7 +97,7 @@ The owner decided (2026-12-18) that every change must carry an approver's signat
 
 | Goal | Claim | Mechanism | Limit |
 | --- | --- | --- | --- |
-| CG1 Breadth | Seawall checks 17 areas of a Debian or Ubuntu server: `ssh`, `sudo`, `accounts`, `pam`, `sysctl`, `kmod`, `files`, `scans`, `services`, `time`, `logging`, `audit`, `cron`, `mounts`, `firewall`, `boot` and `packages`. 342 checks in the catalogue, against the owner's target of about 280. | 46 facts and 18 step types in the helper. Each check is an entry in an area file. | The count is the catalogue's. |
+| CG1 Breadth | Seawall checks 17 areas of a Debian or Ubuntu server: `ssh`, `sudo`, `accounts`, `pam`, `sysctl`, `kmod`, `files`, `scans`, `services`, `time`, `logging`, `audit`, `cron`, `mounts`, `firewall`, `boot` and `packages`. 342 checks in the catalogue, against the owner's target of about 280. | 47 facts and 18 step types in the helper. Each check is an entry in an area file. | The count is the catalogue's. |
 | CG2 Reversible where safe | Each check whose fix has a safe reverse gets one. Every other check is human-only, and the areas table states why. | Step types that change one object and save it. Property-gated steps. The lock-out guard on every step. An optional watch period. | A health check sees only what it tests. A failure later than the watch period is named on the fix card. |
 | CG3 Containment | A compromise of the tool's machine cannot run an arbitrary command on a target, and without an approver's private key it cannot change a target at all. | A Rust helper with closed tables, gated free arguments and no-follow file changes. Approver-signed plans checked by the helper. | An approver's key signs what its holder approves. A stolen key and an approver deceived about a plan are limits ("Approver-signed plans"). |
 | CG4 Defaults tracked | A change of default in a new pinned image or snapshot fails the `integration` job of the pull request that brings the new pin in. A weekly job reports a change in the newest image and notifies the maintainers. | Per-distribution expectations, default-machine expectations, the drift job. | A server can take an update that changes a default between two weekly runs. |
@@ -327,7 +327,7 @@ The changes against the base design:
 
 | Part | Base design | Check library |
 | --- | --- | --- |
-| Helper | Shell script, 7 facts, 3 step types | Rust binary per architecture, 46 facts, 18 step types |
+| Helper | Shell script, 7 facts, 3 step types | Rust binary per architecture, 47 facts, 18 step types |
 | Helper checksum | SHA-256 of `helper/seawall-helper`, embedded by `include_bytes!` | `helper/SHA256SUMS` (current, generated) and `helper/SHA256SUMS.previous`, embedded by `include_str!` |
 | `apply` | Words on the command line | The same words, and the signed plan block on standard input |
 | Approval | The approver's group membership | Group membership and a signature with the approver's enrolled key |
@@ -373,6 +373,7 @@ The binary is installed at `/usr/local/sbin/seawall-helper`, so the `authorized_
     In `inspect`, the gateway records it as `helper_failed`.
     In `apply`, a panic after the saved state and the reverse timer exist leaves them, so the timer reverses the step, and the executor records `no_result`, as the base design does for a lost result.
 *   External programs run with `std::process::Command`, by absolute path, with the environment cleared except `PATH=/usr/sbin:/usr/bin:/sbin:/bin` and `LC_ALL=C`.
+    Each runs in the folder `/`, as the SSH service does, so `sshd -T` gives the path that the server uses for a relative `HostKey`.
     No shell runs.
     The programs are `sshd`, `systemctl`, `systemd-run`, `nft`, `ss`, `usermod`, `chage`, `passwd`, `sysctl`, `modprobe`, `auditctl`, `augenrules`, `visudo`, `cvtsudoers`, `findmnt`, `mount`, `timedatectl`, `apt-config`, `aa-status`, `dpkg`, `dpkg-query` and `getent`.
     Each is a table entry of `crates/protocol` with its path.
@@ -797,6 +798,7 @@ The facts `package_versions` and `apt_sources` are in [check_library_advisories.
 | Fact | Argument | Prints |
 | --- | --- | --- |
 | `sshd_option` | Free: `^[a-z][a-z0-9]{1,40}$` | The keyword's value in `sshd -T`, one value per line in its order when it prints several lines, or `unset` when it prints none. For the five keywords of rule 3 of "Rules of the helper": `set`, `unset` or `none`. An output of `sshd -T` with no `port` line, a line of the keyword with no value, and, for every keyword but these five, a value that is the word `unset`, `absent` or `not-found` cannot be read. The word `none` cannot be read for `allowusers`, `allowgroups`, `denyusers` and `denygroups`, where it is a name |
+| `sshd_host_keys` | None | `absent`, or one line `<path> <type> <mode> <owner> <group>` for each file that a `hostkey` line of `sshd -T` names, sorted by the path, no path twice ("File metadata"). `sshd -T` lists the default keys also when they do not exist, so a missing file is left out, and so is the `(null)` of `HostKey none`. An output with no `port` line, or with another value that does not start with `/`, cannot be read |
 | `sshd_match_keywords` | None | The keywords that a `Match` block of `sshd_config` or its `Include` files sets, in lower case, one per line, sorted, each once, or `none`. An old name gives the name of newer OpenSSH releases, on every release: `challengeresponseauthentication` and `skeyauthentication` give `kbdinteractiveauthentication`, `pubkeyacceptedkeytypes` gives `pubkeyacceptedalgorithms`, and `hostbasedacceptedkeytypes` gives `hostbasedacceptedalgorithms`. `sshd -T` of Ubuntu 20.04 and Debian 11 still prints the old names of the last two, so `sshd_option` gives `unset` for their new names there. An `Include` inside a `Match` block cannot be read |
 | `sysctl` | Free: `^[a-z0-9_]+(\.[a-z0-9_-]+){1,6}$` | The running value, blanks collapsed, or `absent` |
 | `sysctl_persisted` | Same | The value that `systemd-sysctl` sets at boot, from `/etc/sysctl.conf` and the `sysctl.d` folders in its order with globs, where an exact key wins over a glob in either file order, or `unset` |
@@ -834,7 +836,7 @@ The facts `package_versions` and `apt_sources` are in [check_library_advisories.
 | `approver_keys` | None | `<key id> <SHA256 fingerprint>` per key of `/etc/seawall-target/approvers`, `none`, or `invalid <reason>` ("Approver-signed plans") |
 | `nonce` | The nonce of a plan block: 32 lower-case hex digits | `unused`, `held` or `used` ("Approver-signed plans") |
 
-That is 37 new facts here and 2 in the advisories document: 46 with the base design's 7.
+That is 38 new facts here and 2 in the advisories document: 47 with the base design's 7.
 [check_library_catalogue.md](check_library_catalogue.md) names the facts that each check reads.
 
 **Declared facts.** The closed list also has the facts that the helper does not read yet, each marked in its own file.
@@ -931,13 +933,24 @@ A missing include, a target with a `/`, a chain of more than 16 files, more than
 The arguments of a PAM module are free text and can hold a password.
 So the fourth field holds only the arguments of the table `PAM_ARGUMENTS`, in their order, with a comma between them: flags such as `nullok`, numbers such as `remember=5`, and `group=`.
 Any other argument prints as `<blanked>`, with its name.
-An argument that holds a comma or a blank is blanked too, so `word_present`, `word_missing`, `list_has_any` and `word_int_above` find an argument at any place in the field.
-For `pam_unix.so`, a word that starts with `nullok`, such as `nullok_secure`, prints `nullok`, because the module compares only those letters.
+An argument that holds a comma or a blank is blanked too, except a word or a number that prints as the module reads it, so `word_present`, `word_missing`, `list_has_any` and `word_int_above` find an argument at any place in the field.
+For `pam_unix.so`, a word that starts with `nullok` or with a hash word prints as that word, because the module compares only those letters: `nullok_secure` prints `nullok`, and `desX` prints `des`.
+The hash words are `md5`, `bigcrypt`, `sha256`, `sha512`, `blowfish`, `des`, `gost_yescrypt` and `yescrypt`.
+For `deny`, `unlock_time` and `fail_interval` of `pam_faillock.so`, the number that the module reads prints: the one at the start of the value, after white space, whatever follows it.
+So `fail_interval=60s` prints `fail_interval=60`.
+`unlock_time=never` prints `unlock_time=0`, as in `faillock.conf`.
+A value with no number prints as `<blanked>`, because the module then keeps the earlier value.
+For `remember`, `minlen` and `rounds` of `pam_unix.so`, the number at the start of the value prints too, so `remember=5x` prints `remember=5`.
+The module of linux-pam 1.4.0, 1.5.2 and 1.5.3 reads a value with no number as 0 and keeps the low 32 bits of a longer number.
+So `remember=x` prints `remember=0`, and `remember=4294967298` prints `remember=2`.
+Version 1.7.0, which Debian 13 has, refuses these three values.
+They print the same there, because the parser does not know the version.
+So a check can find a value that this version does not use, and it never misses one that it uses.
 
 `limits` reads `/etc/security/limits.conf`, then the `*.conf` files of `/etc/security/limits.d` by name, and the last line for `*` wins.
 A line for a user or a group does not count.
 
-**File metadata.** The values of `file_meta` and `glob_meta` have these rules:
+**File metadata.** The values of `file_meta`, `glob_meta` and `sshd_host_keys` have these rules:
 
 *   **Type.** `file`, `directory`, `link`, `fifo`, `socket`, `char-device`, `block-device` or `unknown`.
     The last name of a path is never followed, so a link prints as `link` with mode `0777`.
@@ -957,9 +970,9 @@ A line for a user or a group does not count.
     A match that is gone before its `lstat` is left out.
 *   **Patterns.** `*` does not match a name that starts with `.`.
 
-The comparisons `equals`, `not_equals`, `in`, `not_in`, `any_line` and `no_line` fit both facts, and `has_line` and `lacks_line` fit `glob_meta`.
+The comparisons `equals`, `not_equals`, `in`, `not_in`, `any_line` and `no_line` fit all three facts, and `has_line` and `lacks_line` fit `glob_meta` and `sshd_host_keys`.
 The fields of `file_meta` are the type, the mode, the owner and the group.
-`glob_meta` has the path as field 1 before them.
+`glob_meta` and `sshd_host_keys` have the path as field 1 before them.
 The value `absent` has no fields.
 All field comparisons of one `any_line` must match one line, so a check reads the mode, the owner and the group in reads of their own.
 A link always has the mode `0777`, so a check that covers `/bin`, `/sbin`, `/lib` or `/lib64` leaves out the mode of these paths while they are links.
@@ -968,17 +981,39 @@ A link always has the mode `0777`, so a check that covers `/bin`, `/sbin`, `/lib
 A word has the escapes of "File metadata": each byte outside `!` to `~`, and the backslash, prints as a backslash and three octal digits.
 In a list, a comma inside a member prints as `\054`.
 So a name or a path never splits a field or a list.
+A byte that is not valid UTF-8 prints as its own escape, such as `\377`, so two rules that differ only in such a byte are two lines.
 
 A line of `sudo_defaults` has three fields, and the lines are sorted:
 
 1.  The name of the setting, with `!` in front when it is negated (`!use_pty`).
 2.  `-` for a flag or a negated setting, `set` for a setting with a value.
     The value itself only for the names of the table `SUDO_DEFAULT_VALUES`, `logfile` and `timestamp_timeout`, because `env_keep`, `passprompt` and others are free text that can hold a secret.
+    A `logfile` that is no absolute path, or that has 4096 bytes or more, is `set` too, because sudo refuses it.
     `timestamp_timeout` is a whole number, rounded away from zero (`15.5` is `16`, `-0.5` is `-1`), and any text that is not a decimal number is `set`.
 3.  The scope: `all`, `user`, `host`, `runas` or `command`, from `Defaults`, `Defaults:`, `Defaults@`, `Defaults>` and `Defaults!`.
     A check for a setting that must hold for everyone also asks for `all`.
-    For the scope `all`, the last entry of a name wins, as in sudo.
-    Entries of the other scopes are all printed, without the names that they bind.
+    The names that an entry binds are not printed.
+
+sudo applies the entries of `all`, `host`, `user` and `runas` in the order of the files, and the last one that matches wins.
+After them it applies those of `command`.
+sudo skips an entry whose form it does not take, and the earlier one stays in force.
+`cvtsudoers` prints such an entry like any other.
+So `sudo_defaults` leaves out an entry only when a later one of the same setting replaces it for sure.
+The later entry has the same scope and the same list, or it has the scope `all` and the earlier one `host`, `user` or `runas`.
+Two lists are the same when `cvtsudoers` prints the same text for them.
+The later entry also has a form that every supported sudo takes:
+
+| Setting | Forms that replace an earlier entry |
+| --- | --- |
+| `authenticate`, `use_pty` | Bare or negated, with no value |
+| `exempt_group` | Negated, or `=` with a value |
+| `logfile` | Negated, or `=` with an absolute path of less than 4096 bytes |
+| `timestamp_timeout` | Negated, or `=` with a decimal number whose seconds fit in 64 bits |
+
+These are the settings that a check reads.
+Every other entry is printed: one of another setting, one with `+=` or `-=`, and one whose list has another text, because two lists can overlap in part.
+So `Defaults:guest,bob !use_pty` before `Defaults:guest use_pty` still shows, and it holds for `bob`.
+`Defaults:guest !authenticate` before `Defaults:guest authenticate=foo` still shows too, and it is in force.
 
 A line of `sudo_rules` has five fields, and the lines are in the order that sudo reads them.
 Of identical lines only the last stays, because the last match wins:
@@ -1008,6 +1043,7 @@ Each new fact has a parser module in `crates/protocol/src/parse/` with fixtures 
 | `approver_keys` | `/etc/seawall-target/approvers` | `approvers` | built |
 | `nonce` | The folder `/var/lib/seawall-target/signed/` and the lock file `.lock` beside it | None: the helper parses no text | built |
 | `sshd_option`, `sshd_match_keywords` | `sshd -T`, `sshd_config` and its `Include` files | `sshd` | built |
+| `sshd_host_keys` | `sshd -T`, then as `file_meta` for each path | `sshd` | built |
 | `sysctl`, `sysctl_persisted` | `/proc/sys`, `/etc/sysctl.conf`, `/etc/sysctl.d`, `/run/sysctl.d`, `/usr/lib/sysctl.d` | `sysctl_d` | not built yet |
 | `config_value`, `limits` | The files of `config_files` | `config`, `limits` | built |
 | `pam_stack` | `/etc/pam.d`, `/usr/lib/pam.d` | `pam` | built |
@@ -1523,8 +1559,10 @@ The keys:
     A read of `config_value` for `faillock` or `pwquality` can have `module_line`, a service of `pam_stack` such as `"common-auth"`.
     An argument on the line of a PAM module beats the file of the module, so the check then reads the stack too and gives each line of `pam_faillock.so` or `pam_pwquality.so` its own value.
     That value is the last argument of the key on that line that the helper prints and the module takes, or without one the value of the file.
-    For an argument with a number, the helper prints only a plain number, and prints any other value, such as `unlock_time=never`, as `<blanked>`.
-    So the check does not see such a value, and an earlier argument of the same key on that line counts, or the value of the file.
+    For `pam_faillock.so`, the helper prints the number that the module reads, so `fail_interval=60s` counts as 60 and `unlock_time=never` as 0.
+    For `pam_pwquality.so`, it prints only a plain number.
+    It prints any other value as `<blanked>`.
+    The check does not see such a value, and an earlier argument of the same key on that line counts, or the value of the file.
     `pam_faillock.so` ignores a time above 604800 seconds, so such an argument is skipped.
     A negative number, a `deny` above 65535 and a time above 4294967295 turn into another number in that module, so they give `unexpected_value`.
     The read is a finding when one line is, and its item has the argument, such as `deny=100`, as its field.
@@ -1630,7 +1668,7 @@ A finding of `any_line` has one item per matching line, with the fields of the l
 The item's key is field 1 of the line, such as the service of `active_units`.
 For `unit`, whose field 1 is the unit file state, the key is the argument of the read, the unit.
 For `file_meta`, whose field 1 is the file type, it is the argument of the read too, such as `passwd`.
-For `glob_meta`, field 1 is the path of the file.
+For `glob_meta` and `sshd_host_keys`, field 1 is the path of the file.
 For `package_versions`, the key is `<name>:<architecture>`, such as `libc6:amd64`, because a package can be installed for several architectures.
 For `sudo_rules` and `apt_sources`, the key is the whole line, because many rules share the file in field 1, and many sources the type.
 Equal lines of `apt_sources` are one item.
@@ -1662,7 +1700,7 @@ For each area: the number of checks, the facts, the reversible steps, the human-
 
 | Area | Checks | Facts | Reversible steps | Human-only, and why |
 | --- | --- | --- | --- | --- |
-| `ssh` | 34 | `sshd_option`, `sshd_match_keywords`, `file_meta`, `glob_meta`, `config_value`, `ssh_password_login` | `sshd_set`, `ssh_disable_password_login`, `file_restrict`, `glob_restrict` | `AllowUsers` and `AllowGroups`: the people are the site's, and a wrong list locks out its administrators. A setting that a `Match` block overrides: the steps write global drop-ins only |
+| `ssh` | 34 | `sshd_option`, `sshd_host_keys`, `sshd_match_keywords`, `file_meta`, `glob_meta`, `config_value`, `ssh_password_login` | `sshd_set`, `ssh_disable_password_login`, `file_restrict`, `glob_restrict` | `AllowUsers` and `AllowGroups`: the people are the site's, and a wrong list locks out its administrators. A setting that a `Match` block overrides: the steps write global drop-ins only |
 | `sudo` | 10 | `sudo_defaults`, `sudo_rules`, `file_meta`, `glob_meta`, `pam_stack`, `groups`, `package_version` | `sudo_default_set` (`use_pty`, `logfile`, `timestamp_timeout`) | `NOPASSWD` rules, `!authenticate` and `exempt_group` settings: removing one can break automation the tool cannot see. Who can use `su`: the site's choice |
 | `accounts` | 32 | `accounts`, `groups`, `shells`, `root_path`, `shell_settings`, `config_value`, `account_state` | `config_set` (`PASS_MAX_DAYS`, `PASS_MIN_DAYS`, `PASS_WARN_AGE`, `ENCRYPT_METHOD`, `UMASK`, `INACTIVE`), `account_lock`, `account_lock_empty`, `account_nologin` | Aging of existing accounts: a maximum age on an old password expires it at once. UID 0 other than root, duplicate UIDs, GIDs and names, members of `shadow`: a person decides which account is wrong. The root password |
 | `pam` | 21 | `pam_stack`, `config_value` | `config_set` of `pwquality` (drop-in) and `faillock` (line) | Adding or removing a PAM module, or removing `nullok`: PAM governs every login path, the console included, and `ssh_reconnect` tests only the tool's key login. Debian's `pam-auth-update` also rewrites the files. The `config_set` checks require the module check |
@@ -2055,7 +2093,7 @@ Ubuntu 26.04 LTS adds three machines.
 
 ### Keeping the library's size manageable
 
-*   **Most checks are data.** 46 facts, 18 step types and 22 comparisons serve the 342 checks of [check_library_catalogue.md](check_library_catalogue.md).
+*   **Most checks are data.** 47 facts, 18 step types and 22 comparisons serve the 342 checks of [check_library_catalogue.md](check_library_catalogue.md).
     A new check in an existing fact and table is a few lines of TOML.
 *   **Root code changes are reviewed as root code.** A new fact, step type or table entry changes `crates/protocol` or `crates/helper`.
     AGENTS.md rule 3 gets a new condition: a change to either crate always needs the spec review.

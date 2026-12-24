@@ -1,7 +1,11 @@
 # The sudo area: who can become root, and what sudo records. The format is in "Check format" of
 # docs/designs/check_library.md, and the fields of sudo_defaults, sudo_rules, pam_stack, groups,
 # file_meta and glob_meta are in "Facts" there. A table of a line comparison joins its fields with
-# "and", so two conditions that are each a finding are two reads of one fact.
+# "and", so two conditions that are each a finding are two reads of one fact. A setting that must be
+# on has a second read, which finds a line that turns it off for one user, host, run-as user or
+# command. The first read finds the setting that is off for everyone. sudo_defaults leaves out a line
+# that a later one replaces. sudo skips a line whose form it does not take, such as use_pty=1 or a log
+# file with no absolute path. Field 2 shows such a line, so it never counts as on.
 #
 # sudo_rules leaves out the rules that helper/sudoers.d/seawall installs, so Seawall's own NOPASSWD
 # rules are no finding. The helper does not perform the fix steps of this area yet, so a finding
@@ -64,10 +68,13 @@ refs = "cis-pending"
 id = "sudo-timestamp-timeout"
 title = "sudo asks for the password again after 15 minutes at most"
 class = "reversible"
-# A negative timeout never ends.
+# A negative timeout never ends. The first two reads step over a line with no number, so the line in
+# force is a finding beside one that sudo skips. The last read is check_failed for a line with no
+# number, so such a line alone is never clean.
 read = [
+  { fact = "sudo_defaults", finding_when = { any_line = { 1 = { equals = "timestamp_timeout" }, 2 = [{ not_in = ["-", "set"] }, { int_above = 15 }] } }, unset_is = "clean" },
+  { fact = "sudo_defaults", finding_when = { any_line = { 1 = { equals = "timestamp_timeout" }, 2 = [{ not_in = ["-", "set"] }, { int_below = 0 }] } }, unset_is = "clean" },
   { fact = "sudo_defaults", finding_when = { any_line = { 1 = { equals = "timestamp_timeout" }, 2 = { int_above = 15 } } }, unset_is = "clean" },
-  { fact = "sudo_defaults", finding_when = { any_line = { 1 = { equals = "timestamp_timeout" }, 2 = { int_below = 0 } } }, unset_is = "clean" },
 ]
 fix = { step = "sudo_default_set", setting = "timestamp_timeout-15" }
 advice = "sudo remembers a password for more than 15 minutes, or without a limit when the value is negative. Whoever reaches an open session in that time becomes root without the password. To fix it, find the timestamp_timeout line in /etc/sudoers or /etc/sudoers.d and set it to 15 with visudo -f <file>. A long script that runs sudo again after 15 minutes then waits for a password."
@@ -77,9 +84,12 @@ refs = "cis-pending"
 id = "sudo-use-pty"
 title = "sudo runs commands in their own terminal"
 class = "reversible"
-read = [{ fact = "sudo_defaults", finding_when = { no_line = { 1 = { equals = "use_pty" }, 3 = { equals = "all" } } }, unset_is = "finding" }]
+read = [
+  { fact = "sudo_defaults", finding_when = { no_line = { 1 = { equals = "use_pty" }, 2 = { equals = "-" }, 3 = { equals = "all" } } }, unset_is = "finding" },
+  { fact = "sudo_defaults", finding_when = { any_line = { 1 = { equals = "!use_pty" }, 3 = { not_equals = "all" } } }, unset_is = "clean" },
+]
 fix = { step = "sudo_default_set", setting = "use_pty" }
-advice = "sudo runs commands in the terminal of the user, so a hostile program that it starts can stay behind and type into that terminal later. To fix it, write Defaults use_pty in /etc/sudoers with visudo, and remove each Defaults line with !use_pty. A program that a script starts through sudo in the background can end when sudo ends."
+advice = "sudo runs commands in the terminal of the user, so a hostile program that it starts can stay behind and type into that terminal later. To fix it, write Defaults use_pty in /etc/sudoers with visudo, and remove !use_pty from every Defaults line, also from one for a single user, host or command, such as Defaults:guest. A program that a script starts through sudo in the background can end when sudo ends."
 refs = "cis-pending"
 
 [[check]]
@@ -114,7 +124,10 @@ id = "sudo-logfile"
 title = "sudo writes its own log file"
 class = "reversible"
 exposure = "detection"
-read = [{ fact = "sudo_defaults", finding_when = { no_line = { 1 = { equals = "logfile" }, 3 = { equals = "all" } } }, unset_is = "finding" }]
+read = [
+  { fact = "sudo_defaults", finding_when = { no_line = { 1 = { equals = "logfile" }, 2 = { not_in = ["-", "set"] }, 3 = { equals = "all" } } }, unset_is = "finding" },
+  { fact = "sudo_defaults", finding_when = { any_line = { 1 = { equals = "!logfile" }, 3 = { not_equals = "all" } } }, unset_is = "clean" },
+]
 fix = { step = "sudo_default_set", setting = "logfile" }
-advice = "sudo writes no log file of its own, so its commands are only in the system journal, where other messages surround them. To fix it, write Defaults logfile=/var/log/sudo.log in a file of /etc/sudoers.d with visudo -f <file>. The log grows with each command, so also add a logrotate rule for it."
+advice = "sudo writes no log file of its own, or a Defaults line turns it off for some commands, so they are only in the system journal, where other messages surround them. To fix it, write Defaults logfile=/var/log/sudo.log in a file of /etc/sudoers.d with visudo -f <file>, and remove !logfile from every Defaults line, also from one for a single user, host or command. The log grows with each command, so also add a logrotate rule for it."
 refs = "cis-pending"

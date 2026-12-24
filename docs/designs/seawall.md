@@ -204,7 +204,7 @@ It has six modes:
 
 *   `inspect <fact> [<argument>...]`: prints one fact from a fixed list on one line, except the facts with several lines.
     `pending`, `approver_keys`, `sshd_match_keywords`, `listening_ports` and `seawall_tables` print one plan id, key, keyword, socket or table per line, or `none`.
-    `sshd_option` prints one line for each value of the keyword, `active_units` one service per line, and `glob_meta` one file per line, or `absent`.
+    `sshd_option` prints one line for each value of the keyword, `active_units` one service per line, and `glob_meta` and `sshd_host_keys` one file per line, or `absent`.
     `pam_stack` prints one rule per line, `absent` or `none`.
     `accounts`, `groups`, `shells`, `root_path` and `shell_settings` print one account, group, shell, folder or setting per line, and only `shells` can be `none`.
     `sudo_defaults` and `sudo_rules` print one setting or one command of a rule per line, or `none`.
@@ -416,6 +416,7 @@ They live in `crates/protocol`, and [check_library.md](check_library.md) extends
     `approver_keys` (`<key id> <SHA256 fingerprint>` for each key of `/etc/seawall-target/approvers`, one per line, `none`, or `invalid <reason>`, with the line `hardware-keys-only` first on a target that takes hardware keys only, [check_library.md](check_library.md), "Approver-signed plans").
     `sshd_option <keyword>` (the keyword's value in `sshd -T`, one value per line in its order, or `unset` when `sshd -T` prints no line of it.
     The value of `setenv`, `forcecommand`, `authorizedkeyscommand`, `authorizedprincipalscommand` and `subsystem` can hold a credential, so the helper prints `set` in its place, or `none` when `sshd -T` says so).
+    `sshd_host_keys` (`absent`, or one line `<path> <type> <mode> <owner> <group>` for each existing file that a `hostkey` line of `sshd -T` names, sorted by the path).
     `sshd_match_keywords` (the keywords that the `Match` blocks of `/etc/ssh/sshd_config` and its `Include` files set, one per line and sorted, or `none`).
     `listening_ports` (`<tcp or udp> <port> <local or non-local> <unit or -> <yes or no>` for each listening socket, one per line and sorted, or `none`).
     `firewall_input` (`<manager> <policy> <loopback guard> <SSH limit>`: `none`, `ufw`, `firewalld`, `nftables` or `mixed`, then `drop` or `accept`, then `yes` or `no` twice).

@@ -372,7 +372,7 @@ After the install, step 7 prints the installed checksum, and `seawall scope chec
 
 ## The facts
 
-`seawall-helper inspect <fact> [<argument>...]` prints one fact and changes nothing on the target. Each fact is one line, except `pending`, `approver_keys`, `sshd_option`, `sshd_match_keywords`, `listening_ports`, `seawall_tables`, `active_units`, `glob_meta`, `pam_stack`, `accounts`, `groups`, `shells`, `root_path`, `shell_settings`, `sudo_defaults`, `sudo_rules`, `package_versions` and `apt_sources`. These print one plan id, key, value, keyword, socket, table, service, file, rule, account, group, shell, folder, setting, command of a rule, package or package source per line. `config_value` takes two arguments. Every other fact takes at most one.
+`seawall-helper inspect <fact> [<argument>...]` prints one fact and changes nothing on the target. Each fact is one line, except `pending`, `approver_keys`, `sshd_option`, `sshd_host_keys`, `sshd_match_keywords`, `listening_ports`, `seawall_tables`, `active_units`, `glob_meta`, `pam_stack`, `accounts`, `groups`, `shells`, `root_path`, `shell_settings`, `sudo_defaults`, `sudo_rules`, `package_versions` and `apt_sources`. These print one plan id, key, value, keyword, socket, table, service, file, rule, account, group, shell, folder, setting, command of a rule, package or package source per line. `config_value` takes two arguments. Every other fact takes at most one.
 
 | Fact | Argument | Values |
 | --- | --- | --- |
@@ -386,6 +386,7 @@ After the install, step 7 prints the installed checksum, and `seawall scope chec
 | `nonce` | The nonce of a signed plan: 32 lower-case hex digits | `unused` when no `apply` and no `apply cancel` claimed the nonce. `held` when it is claimed and a run of the helper holds the lock `/var/lib/seawall-target/.lock`, also a run of another plan. `used` when it is claimed and that lock is free, so the plan can change nothing any more |
 | `os_release` | None | The distribution as `<id> <version>`: the values of `ID` and `VERSION_ID` in `/etc/os-release`, such as `debian 13` or `ubuntu 24.04`. The helper reads only `/etc/os-release` and never falls back to `/usr/lib/os-release`. On Debian and Ubuntu the first is a link to the second. A missing file, a missing or repeated `ID` or `VERSION_ID`, or a value outside `^[a-z0-9._-]+$` exits 1. Debian testing and unstable have no `VERSION_ID`, so they exit 1 |
 | `sshd_option` | A keyword of the SSH server in lower case that matches `^[a-z][a-z0-9]{1,40}$`, such as `permitrootlogin` | The keyword's value in `sshd -T`. A keyword that `sshd -T` prints on several lines, such as `port` or `allowgroups`, gives one value per line in the same order. `unset` when `sshd -T` prints no line of the keyword. `setenv`, `forcecommand`, `authorizedkeyscommand`, `authorizedprincipalscommand` and `subsystem` give `set`, `none` or `unset`, never the value |
+| `sshd_host_keys` | None | `<path> <type> <mode> <owner> <group>` for each file that a `hostkey` line of `sshd -T` names, one per line and sorted by the path, or `absent` when none of the files exists |
 | `sshd_match_keywords` | None | The keywords that the `Match` blocks of `/etc/ssh/sshd_config` and its `Include` files set, in lower case, one per line and sorted, or `none` |
 | `listening_ports` | None | `<tcp or udp> <port> <local or non-local> <unit> <yes or no>` for each listening socket, or `none`. The lines are sorted, and none appears twice. The unit is the systemd unit that owns the socket, such as `ssh.service`, or `-` when the helper cannot tell. The last word is `yes` when accept rules name the port for every address family of the socket |
 | `firewall_input` | None | `<manager> <policy> <loopback guard> <SSH limit>`, such as `ufw drop no yes`. The manager is `none`, `ufw`, `firewalld`, `nftables` or `mixed`. The policy is `drop` or `accept`. The last two are `yes` or `no` |
@@ -407,14 +408,14 @@ After the install, step 7 prints the installed checksum, and `seawall scope chec
 | `package_versions` | None | `<name> <architecture> <version> <source> <source version> <state>` for each installed or partly installed package, one per line, sorted by name and then architecture. "The package facts" gives the fields |
 | `apt_sources` | None | `<type> <URI> <suite> <components>` for each enabled package source, one per line in the order in which apt reads them, or `none` |
 
-`file_meta` and `glob_meta` print the metadata of files, never their content:
+`file_meta`, `glob_meta` and `sshd_host_keys` print the metadata of files, never their content:
 
 *   The type is `file`, `directory`, `link`, `fifo`, `socket`, `char-device`, `block-device` or `unknown`. The helper does not follow a link at the end of a path. It prints the link itself, as for `/bin`.
 *   The mode has four octal digits, such as `0640` or `4755`.
 *   The owner and the group are names. An id with no name prints as its number.
 *   Some bytes of a path or a name print as a backslash and three octal digits. These are the space (`\040`), the backslash (`\134`) and each byte that is not printable ASCII.
 *   In the name of an owner or a group, bytes that are not valid UTF-8 print as `\357\277\275`. Two names that differ only in such bytes print alike. Two paths never do.
-*   A path that does not exist is `absent`. When the helper cannot read a path or a folder, the fact exits 1.
+*   A path that does not exist is `absent`. `sshd_host_keys` leaves out a missing key, because `sshd -T` also lists default keys that do not exist. When the helper cannot read a path or a folder, the fact exits 1.
 *   The output of `glob_meta` is at most 256 KiB, which is about 1,600 journal files. A longer value exits 1.
 
 The path of a journal file holds the machine id of the target, as in `/var/log/journal/<machine id>/system.journal`. So the output of `glob_meta journal_dirs` and `glob_meta journal_files` holds it too. The machine id is no credential.
@@ -447,13 +448,13 @@ When the helper is unsure, it reports `accept` or `no`. Rules that ufw loads thr
 
 The two sudo facts read `/etc/sudoers` and every file that it includes.
 
-Some bytes of a name or a path print as a backslash and three octal digits. These are the space (`\040`), the backslash (`\134`) and each byte that is not printable ASCII. In `<users>` and `<run-as>`, a comma inside a name prints as `\054`. In `<run-as>`, a parenthesis or a colon inside a name prints as `\050`, `\051` or `\072`.
+Some bytes of a name or a path print as a backslash and three octal digits. These are the space (`\040`), the backslash (`\134`) and each byte that is not printable ASCII. A byte that is not valid UTF-8 prints as its own escape, such as `\377`. In `<users>` and `<run-as>`, a comma inside a name prints as `\054`. In `<run-as>`, a parenthesis or a colon inside a name prints as `\050`, `\051` or `\072`.
 
 The fields of `sudo_defaults`:
 
 *   `<name>`: the setting, with `!` in front when it is negated, such as `!use_pty`.
-*   `<value>`: `-` for a flag or a negated setting, and `set` for a setting with a value, because a value can hold a secret. The helper prints the value of two settings only. `logfile` gives its path. `timestamp_timeout` gives a whole number of minutes, rounded away from zero.
-*   `<scope>`: `all`, or `user`, `host`, `runas` or `command` for a setting that holds only for some of them. For the scope `all`, only the last entry of a name shows, the one that sudo uses.
+*   `<value>`: `-` for a flag or a negated setting, and `set` for a setting with a value, because a value can hold a secret. The helper prints the value of two settings only. `logfile` gives its path, or `set` when it is no absolute path. `timestamp_timeout` gives a whole number of minutes, rounded away from zero.
+*   `<scope>`: `all`, or `user`, `host`, `runas` or `command` for a setting that holds only for some of them. An entry of `authenticate`, `exempt_group`, `logfile`, `timestamp_timeout` or `use_pty` does not show when a later one replaces it. That is a later entry with the same scope and list, or a later entry for `all` after one for `user`, `host` or `runas`. When sudo does not take the form of the later entry, such as `use_pty=1`, both show.
 
 The fields of `sudo_rules`:
 
@@ -491,6 +492,7 @@ The helper reads each fact with these commands, the same on each release:
 | `approver_keys` | `/etc/seawall-target/approvers`, opened with no link on its path |
 | `nonce <nonce>` | The entry of that name in `/var/lib/seawall-target/signed/`, then the lock on `/var/lib/seawall-target/.lock`. It tries the lock once and never waits. It runs no command |
 | `sshd_option <keyword>` | `sshd -T` |
+| `sshd_host_keys` | `sshd -T`, then the same as for `file_meta` for each path of its `hostkey` lines |
 | `sshd_match_keywords` | `/etc/ssh/sshd_config` and its `Include` files. It runs no command |
 | `listening_ports` | `ss -Hlntup`, then `/proc/<pid>/cgroup` of each process that `ss` names, then `nft list ruleset` |
 | `firewall_input` | `nft list ruleset` |
@@ -529,7 +531,7 @@ Two other texts can stand in place of the exit code:
 
 When `nft` is missing, the helper tries only once, and the line ends with the system's error.
 
-`ssh_password_login` and `sshd_option` run `sshd -T`, which needs the folder `/run/sshd` that the `ssh` service creates. When `ssh` is not running, both facts exit 1. `sshd_match_keywords` does not need the folder. A read over SSH always finds `ssh` running, also on Ubuntu 24.04, where the first connection starts it.
+`ssh_password_login`, `sshd_option` and `sshd_host_keys` run `sshd -T`, which needs the folder `/run/sshd` that the `ssh` service creates. When `ssh` is not running, the three facts exit 1. `sshd_match_keywords` does not need the folder. A read over SSH always finds `ssh` running, also on Ubuntu 24.04, where the first connection starts it.
 
 ### Configuration files
 
@@ -565,7 +567,7 @@ Rules for single keys:
 
 A configuration file can hold a password or a token, and the helper never prints one. Of `URL`, only the scheme, the host and the port print. The user, the password, the path and the query print as `<blanked>`. With a `/`, `?` or `#` between the scheme and the last `@`, the helper cannot tell where the host is. It then prints only the scheme and `<blanked>`.
 
-In `pam_stack`, only known arguments print, such as `nullok` or `remember=5`. Any other argument prints as `<blanked>`. The arguments are one field, with commas between them. A `-` stands for no argument:
+In `pam_stack`, only known arguments print, such as `nullok` or `remember=5`. Any other argument prints as `<blanked>`. A hash word of `pam_unix.so` prints as the module reads it, and so does a number of `pam_unix.so` or `pam_faillock.so`. So `desX` prints as `des`, `remember=5x` as `remember=5`, `fail_interval=60s` as `fail_interval=60`, and `unlock_time=never` as `unlock_time=0`. The arguments are one field, with commas between them. A `-` stands for no argument:
 
 ```text
 auth [success=1,default=ignore] pam_unix.so nullok

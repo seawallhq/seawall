@@ -90,7 +90,7 @@ fn sudoers_edge_machines() {
         let defaults = sudo_defaults(&part("plain")).unwrap();
         assert_eq!(
             defaults,
-            "!authenticate - command\n!authenticate - user\n!logfile - user\n!requiretty - user\n!use_pty - all\nbadpass_message set all\nenv_check set user\nenv_keep set runas\nenv_reset - all\nlog_output - command\nlogfile /var/log/a\\040b.log host\nlogfile /x\\040y user\nmail_badpass - all\npasswd_tries set command\nsecure_path set all\ntimestamp_timeout -1 all\ntimestamp_timeout 60 user\numask set user"
+            "!authenticate - command\n!authenticate - user\n!requiretty - user\n!use_pty - all\nbadpass_message set all\nenv_check set user\nenv_keep set runas\nenv_reset - all\nlog_output - command\nlogfile /var/log/a\\040b.log host\nlogfile /x\\040y user\nmail_badpass - all\npasswd_tries set command\nsecure_path set all\ntimestamp_timeout -1 all\numask set user"
         );
         let files = sudo_drop_ins(&[("10-a", &part("10-a")), ("seawall", &part("seawall"))]);
         let rules = sudoers::rules(&part("plain"), &part("expanded"), &files).unwrap();
@@ -179,7 +179,7 @@ fn sudoers_the_last_global_setting_wins() {
         ),
         // Scoped entries bind different lists, so each stays, once.
         (
-            "Defaults:guest use_pty\nDefaults:bob !use_pty\nDefaults:carol use_pty\nDefaults !use_pty",
+            "Defaults !use_pty\nDefaults:guest use_pty\nDefaults:bob !use_pty\nDefaults:carol use_pty",
             "!use_pty - all\n!use_pty - user\nuse_pty - user",
         ),
         (
@@ -194,6 +194,250 @@ fn sudoers_the_last_global_setting_wins() {
     ];
     for (text, want) in cases {
         assert_eq!(sudo_defaults(text).as_deref(), Ok(want), "{text:?}");
+    }
+}
+
+/// What is left of the entries of a narrower scope, as the sudo of each supported release applies
+/// them: those for everyone, a host, a user and a run-as user in the order of the files, then those for
+/// a command.
+#[test]
+fn sudoers_the_last_entry_of_a_scope_and_list_wins() {
+    const ALL: &str = "Defaults";
+    for list in [":guest", ":guest, !bob", "@h1", ">root", "!SH, /bin/a\\ b"] {
+        let scoped = &format!("Defaults{list}");
+        let scope = match list.as_bytes()[0] {
+            b':' => "user",
+            b'@' => "host",
+            b'>' => "runas",
+            _ => "command",
+        };
+        let check = |entries: &[(&str, bool)], want: &[(bool, &str)]| {
+            for (on, off, on_line) in [
+                ("use_pty", "!use_pty", "use_pty -"),
+                ("logfile=/x", "!logfile", "logfile /x"),
+            ] {
+                let text: Vec<String> = entries
+                    .iter()
+                    .map(|(line, is_on)| format!("{line} {}", if *is_on { on } else { off }))
+                    .collect();
+                let mut want: Vec<String> = want
+                    .iter()
+                    .map(|(is_on, scope)| {
+                        let line = if *is_on {
+                            on_line.to_string()
+                        } else {
+                            format!("{off} -")
+                        };
+                        format!("{line} {scope}")
+                    })
+                    .collect();
+                want.sort();
+                assert_eq!(
+                    sudo_defaults(&text.join("\n")).unwrap(),
+                    want.join("\n"),
+                    "{text:?}"
+                );
+            }
+        };
+        // Off, then on again for the same list, and the other way round.
+        check(
+            &[(ALL, true), (scoped, false), (scoped, true)],
+            &[(true, "all"), (true, scope)],
+        );
+        check(
+            &[(ALL, true), (scoped, true), (scoped, false)],
+            &[(true, "all"), (false, scope)],
+        );
+        // An entry between them for another list changes nothing and stays.
+        let other = &format!("Defaults{}x", &list[..1]);
+        let other = if scope == "command" {
+            "Defaults!/x"
+        } else {
+            other
+        };
+        check(
+            &[(ALL, true), (scoped, false), (other, false), (scoped, true)],
+            &[(true, "all"), (true, scope), (false, scope)],
+        );
+        // A later entry for everyone replaces it, unless it is for a command.
+        if scope == "command" {
+            check(
+                &[(scoped, false), (ALL, true)],
+                &[(true, "all"), (false, scope)],
+            );
+            check(
+                &[(scoped, true), (ALL, false)],
+                &[(false, "all"), (true, scope)],
+            );
+        } else {
+            check(&[(scoped, false), (ALL, true)], &[(true, "all")]);
+            check(&[(scoped, true), (ALL, false)], &[(false, "all")]);
+        }
+    }
+    for (text, want) in [
+        // Lists that overlap in part, or that have the same members in another order.
+        (
+            "Defaults:guest, bob !use_pty\nDefaults:guest use_pty",
+            "!use_pty - user\nuse_pty - user",
+        ),
+        (
+            "Defaults:guest !use_pty\nDefaults:guest, bob use_pty",
+            "!use_pty - user\nuse_pty - user",
+        ),
+        (
+            "Defaults:guest, bob !use_pty\nDefaults:bob, guest use_pty",
+            "!use_pty - user\nuse_pty - user",
+        ),
+        // Another scope, and one text in two scopes.
+        (
+            "Defaults:guest !use_pty\nDefaults@h1 use_pty",
+            "!use_pty - user\nuse_pty - host",
+        ),
+        (
+            "Defaults:root !use_pty\nDefaults>root use_pty",
+            "!use_pty - user\nuse_pty - runas",
+        ),
+        // One line.
+        ("Defaults:guest !logfile, logfile=/x", "logfile /x user"),
+        // A change of a list for everyone leaves the entry of a user in force.
+        (
+            "Defaults:guest env_keep=A\nDefaults env_keep+=B",
+            "env_keep set all\nenv_keep set user",
+        ),
+        (
+            "Defaults:guest !env_keep\nDefaults env_keep-=B",
+            "!env_keep - user\nenv_keep set all",
+        ),
+    ] {
+        assert_eq!(sudo_defaults(text).as_deref(), Ok(want), "{text:?}");
+    }
+}
+
+/// An entry replaces an earlier one only in a form that sudo takes. The sudo of each supported release
+/// gives the same result for each row: it skips the other forms and keeps the earlier value.
+#[test]
+fn sudoers_an_entry_that_sudo_refuses_replaces_nothing() {
+    let long = &format!("logfile=/{}", "x".repeat(4095));
+    for (first, first_line, later, later_line, replaces) in [
+        ("!use_pty", "!use_pty -", "use_pty", "use_pty -", true),
+        ("use_pty", "use_pty -", "!use_pty", "!use_pty -", true),
+        ("!use_pty", "!use_pty -", "use_pty=1", "use_pty set", false),
+        ("!use_pty", "!use_pty -", "use_pty+=1", "use_pty set", false),
+        (
+            "!authenticate",
+            "!authenticate -",
+            "authenticate",
+            "authenticate -",
+            true,
+        ),
+        (
+            "!authenticate",
+            "!authenticate -",
+            "authenticate=foo",
+            "authenticate set",
+            false,
+        ),
+        (
+            "!authenticate",
+            "!authenticate -",
+            "authenticate-=foo",
+            "authenticate set",
+            false,
+        ),
+        ("!logfile", "!logfile -", "logfile=/x", "logfile /x", true),
+        ("logfile=/x", "logfile /x", "!logfile", "!logfile -", true),
+        (
+            "!logfile",
+            "!logfile -",
+            "logfile=rel",
+            "logfile set",
+            false,
+        ),
+        ("!logfile", "!logfile -", "logfile", "logfile -", false),
+        (
+            "!logfile",
+            "!logfile -",
+            "logfile+=/x",
+            "logfile set",
+            false,
+        ),
+        ("!logfile", "!logfile -", long, "logfile set", false),
+        (
+            "timestamp_timeout=60",
+            "timestamp_timeout 60",
+            "timestamp_timeout=4.5",
+            "timestamp_timeout 5",
+            true,
+        ),
+        (
+            "timestamp_timeout=60",
+            "timestamp_timeout 60",
+            "!timestamp_timeout",
+            "!timestamp_timeout -",
+            true,
+        ),
+        (
+            "timestamp_timeout=60",
+            "timestamp_timeout 60",
+            "timestamp_timeout=abc",
+            "timestamp_timeout set",
+            false,
+        ),
+        (
+            "timestamp_timeout=60",
+            "timestamp_timeout 60",
+            "timestamp_timeout",
+            "timestamp_timeout -",
+            false,
+        ),
+        (
+            "timestamp_timeout=60",
+            "timestamp_timeout 60",
+            "timestamp_timeout=153722867280912931",
+            "timestamp_timeout 153722867280912931",
+            false,
+        ),
+        (
+            "exempt_group=g",
+            "exempt_group set",
+            "!exempt_group",
+            "!exempt_group -",
+            true,
+        ),
+        (
+            "!exempt_group",
+            "!exempt_group -",
+            "exempt_group=h",
+            "exempt_group set",
+            true,
+        ),
+        (
+            "exempt_group=g",
+            "exempt_group set",
+            "exempt_group",
+            "exempt_group -",
+            false,
+        ),
+        // No check reads this one, so the parser does not know which forms sudo takes.
+        (
+            "!env_keep",
+            "!env_keep -",
+            "env_keep=B",
+            "env_keep set",
+            false,
+        ),
+    ] {
+        // The same list, everyone after a user, and everyone twice.
+        for (list, later_list) in [(":guest", ":guest"), (":guest", ""), ("", "")] {
+            let scope = |list: &str| if list.is_empty() { "all" } else { "user" };
+            let mut want = vec![format!("{later_line} {}", scope(later_list))];
+            if !replaces {
+                want.push(format!("{first_line} {}", scope(list)));
+            }
+            want.sort();
+            let text = format!("Defaults{list} {first}\nDefaults{later_list} {later}");
+            assert_eq!(sudo_defaults(&text).unwrap(), want.join("\n"), "{text}");
+        }
     }
 }
 
@@ -563,6 +807,34 @@ fn sudoers_the_file_of_a_rule() {
         sudoers::rules(x, x, &sudo_drop_ins(&[("bad", "guest\n")])),
         Err(SUDO_FORM)
     );
+}
+
+/// A byte that is no UTF-8 keeps its own escape, so two rules that differ only in it are two lines.
+#[test]
+fn sudoers_bytes_that_are_no_utf8() {
+    let ff = b"a\xff ALL = ALL\n".to_vec();
+    let fe = b"a\xfe ALL = ALL\n".to_vec();
+    let merged = [ff.as_slice(), b"\n", &fe].concat();
+    let value = sudoers::rules(&merged, &merged, &[]).unwrap();
+    assert_eq!(
+        value,
+        "/etc/sudoers a\\377 - - ALL\n/etc/sudoers a\\376 - - ALL"
+    );
+    assert!(Fact::SudoRules.can_print(&value));
+    // The rule of a drop-in is matched by its bytes.
+    let value = sudoers::rules(&merged, &merged, &[("x".to_string(), fe)]).unwrap();
+    assert_eq!(
+        value,
+        "/etc/sudoers a\\377 - - ALL\n/etc/sudoers.d/x a\\376 - - ALL"
+    );
+    // A free text in Latin-1 does not hide the settings, and a path keeps its byte.
+    let value =
+        sudoers::defaults(b"Defaults passprompt=\"caf\xe9\", use_pty, logfile=/l\xe9").unwrap();
+    assert_eq!(
+        value,
+        "logfile /l\\351 all\npassprompt set all\nuse_pty - all"
+    );
+    assert!(Fact::SudoDefaults.can_print(&value));
 }
 
 /// The rules of `helper/sudoers.d/seawall`, each on a line in the form that `cvtsudoers` prints.

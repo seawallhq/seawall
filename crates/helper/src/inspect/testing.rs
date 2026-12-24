@@ -21,7 +21,7 @@ use super::{
 };
 use crate::BatchEntry;
 use crate::fsops::{FsError, Kind, Meta};
-use crate::run::{self, Output, RunError};
+use crate::run::{Output, RunError};
 
 pub(crate) const MACHINES: [&str; 4] = [
     "debian-clean",
@@ -79,7 +79,7 @@ pub(crate) fn dpkg(name: &str) -> String {
 /// How a fake program ends.
 #[derive(Clone)]
 pub(crate) enum Exit {
-    Code(i32, String),
+    Code(i32, Vec<u8>),
     Signal,
 }
 
@@ -94,7 +94,7 @@ impl Answer {
     /// An exit code with an output and no error text.
     pub(crate) fn exit(code: i32, stdout: &str) -> Self {
         Self {
-            exit: Exit::Code(code, stdout.to_string()),
+            exit: Exit::Code(code, stdout.as_bytes().to_vec()),
             stderr: Vec::new(),
         }
     }
@@ -109,7 +109,7 @@ impl Answer {
     /// An exit code with an error text and no output.
     pub(crate) fn failed(code: i32, stderr: &[u8]) -> Self {
         Self {
-            exit: Exit::Code(code, String::new()),
+            exit: Exit::Code(code, Vec::new()),
             stderr: stderr.to_vec(),
         }
     }
@@ -211,9 +211,14 @@ impl Fake {
         }
     }
 
-    pub(crate) fn program(mut self, command: &str, code: i32, out: &str) -> Self {
+    pub(crate) fn program(self, command: &str, code: i32, out: &str) -> Self {
+        self.program_bytes(command, code, out.as_bytes())
+    }
+
+    /// A program whose output can hold bytes that are no UTF-8.
+    pub(crate) fn program_bytes(mut self, command: &str, code: i32, out: &[u8]) -> Self {
         self.programs
-            .insert(command.to_string(), Exit::Code(code, out.to_string()));
+            .insert(command.to_string(), Exit::Code(code, out.to_vec()));
         self
     }
 
@@ -353,14 +358,8 @@ fn command_key(program: Program, args: &[&str]) -> String {
 
 fn output(exit: &Exit) -> Output {
     match exit {
-        Exit::Code(code, out) => Output {
-            code: Some(*code),
-            stdout: run::text(out.as_bytes()),
-        },
-        Exit::Signal => Output {
-            code: None,
-            stdout: String::new(),
-        },
+        Exit::Code(code, out) => Output::new(Some(*code), out.clone()),
+        Exit::Signal => Output::new(None, Vec::new()),
     }
 }
 

@@ -3,7 +3,7 @@
 use protocol::parse::sudoers;
 use protocol::tables::Program;
 
-use super::{Cannot, Host, run_ok};
+use super::{Cannot, Host, run_ok_bytes};
 
 /// The main sudoers file.
 const SUDOERS: &str = "/etc/sudoers";
@@ -11,15 +11,16 @@ const SUDOERS: &str = "/etc/sudoers";
 /// The drop-ins of the sudoers file.
 const SUDOERS_DROP_INS: &str = "/etc/sudoers.d/*";
 
-/// The output of `cvtsudoers` for the file and the files that it includes. `-c ''` ignores
+/// The output of `cvtsudoers` for the file and the files that it includes, as bytes: it prints a byte
+/// of the file that is no UTF-8 as it is. `-c ''` ignores
 /// `/etc/cvtsudoers.conf`, which can leave rules out. With `expand`, the aliases are expanded.
-fn cvtsudoers(host: &dyn Host, file: &str, expand: bool) -> Result<String, Cannot> {
+fn cvtsudoers(host: &dyn Host, file: &str, expand: bool) -> Result<Vec<u8>, Cannot> {
     let args: &[&str] = if expand {
         &["-c", "", "-e", "-f", "sudoers", file]
     } else {
         &["-c", "", "-f", "sudoers", file]
     };
-    run_ok(host, Program::Cvtsudoers, args, "cvtsudoers failed")
+    run_ok_bytes(host, Program::Cvtsudoers, args, "cvtsudoers failed")
 }
 
 pub(super) fn sudo_defaults(host: &dyn Host) -> Result<String, Cannot> {
@@ -147,6 +148,30 @@ mod tests {
             differ.read(Fact::SudoRules, None).unwrap_err(),
             "the plain and the expanded output of cvtsudoers differ in their statements"
         );
+    }
+
+    /// The raw bytes reach the parser: two rules that differ only in bytes that are no UTF-8 are two
+    /// lines, and a rule of a drop-in finds its file. A second read gives the same value.
+    #[test]
+    fn sudo_facts_keep_the_bytes_of_the_rules() {
+        let merged =
+            b"Defaults passprompt=caf\xe9, use_pty\n\na\xff ALL = ALL\n\na\xfe ALL = ALL\n";
+        let fake = Fake::new()
+            .program_bytes(PLAIN, 0, merged)
+            .program_bytes(EXPANDED, 0, merged)
+            .program_bytes(&drop_in_call("x"), 0, b"a\xfe ALL = ALL\n")
+            .file("/etc/sudoers.d/x", "")
+            .glob_to(SUDOERS_DROP_INS, &["/etc/sudoers.d/x"]);
+        for _ in 0..2 {
+            assert_eq!(
+                fake.read(Fact::SudoRules, None).unwrap(),
+                "/etc/sudoers a\\377 - - ALL\n/etc/sudoers.d/x a\\376 - - ALL"
+            );
+            assert_eq!(
+                fake.read(Fact::SudoDefaults, None).unwrap(),
+                "passprompt set all\nuse_pty - all"
+            );
+        }
     }
 
     #[test]

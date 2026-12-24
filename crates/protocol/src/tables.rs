@@ -997,8 +997,10 @@ pub enum PamArgument {
 }
 
 /// The arguments of PAM modules that `pam_stack` prints. An argument is free text and can hold a
-/// password, so any other argument, and a listed one in another form, is blanked with its name.
-pub const PAM_ARGUMENTS: [(&str, PamArgument); 38] = [
+/// password, so any other argument, and a listed one in another form, is blanked with its name. The
+/// parser prints a hash word of `pam_unix.so`, and a number of `pam_unix.so` and `pam_faillock.so`, as
+/// the module reads it.
+pub const PAM_ARGUMENTS: [(&str, PamArgument); 39] = [
     ("nullok", PamArgument::Flag),
     ("yescrypt", PamArgument::Flag),
     ("gost_yescrypt", PamArgument::Flag),
@@ -1007,6 +1009,7 @@ pub const PAM_ARGUMENTS: [(&str, PamArgument); 38] = [
     ("sha256", PamArgument::Flag),
     ("md5", PamArgument::Flag),
     ("bigcrypt", PamArgument::Flag),
+    ("des", PamArgument::Flag),
     ("obscure", PamArgument::Flag),
     ("shadow", PamArgument::Flag),
     ("use_authtok", PamArgument::Flag),

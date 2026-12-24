@@ -118,6 +118,7 @@ facts! {
     ShellSettings = login_files::SHELL_SETTINGS,
     Shells = login_files::SHELLS,
     SshPasswordLogin = sshd::SSH_PASSWORD_LOGIN,
+    SshdHostKeys = sshd::SSHD_HOST_KEYS,
     SshdMatchKeywords = sshd::SSHD_MATCH_KEYWORDS,
     SshdOption = sshd::SSHD_OPTION,
     SudoDefaults = sudo::SUDO_DEFAULTS,

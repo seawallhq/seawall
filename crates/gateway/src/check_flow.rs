@@ -1214,6 +1214,7 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
                 "glob_meta sshd_dropins",
                 "sshd_option permitemptypasswords",
                 "glob_meta ssh_host_private_keys",
+                "sshd_host_keys",
                 "glob_meta ssh_host_public_keys",
                 "sshd_option hostbasedauthentication",
                 "sshd_option ignorerhosts",
@@ -2397,6 +2398,11 @@ read = [
         let bytes = bytes(&"\"".repeat(255));
         let bound = fact.max_output() as u64 * gateway::limits::result_factor(Fact::ListeningPorts);
         assert!(bytes > bound, "{bytes} <= {bound}");
+        // The lines of `sshd_host_keys` have the same form.
+        assert_eq!(
+            gateway::limits::result_factor(Fact::SshdHostKeys),
+            gateway::limits::result_factor(fact)
+        );
     }
 
     /// One result of `active_units` takes at most its factor times its value. With the longest names

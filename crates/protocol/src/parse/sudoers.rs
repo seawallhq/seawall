@@ -5,6 +5,9 @@
 //! does not name the file of a rule, so [`rules`] also reads the output for each drop-in alone and
 //! matches the texts of the rules.
 //!
+//! The output is bytes, because a sudoers file can hold bytes that are no UTF-8. Such a byte prints as
+//! its own escape, so two rules that differ only in it stay two lines.
+//!
 //! A form that the parser does not know is a [`ParseError`], never a skipped line: a rule that the
 //! helper cannot read must not look like a rule that is not there.
 
@@ -75,25 +78,43 @@ const LIST_EXTRA: &[u8] = b",";
 const RUN_AS_EXTRA: &[u8] = b",():";
 
 /// The value of `sudo_defaults` from the plain output for `/etc/sudoers`: `none`, or one line
-/// `<name> <value> <scope>` per setting, sorted. For the scope `all` the last entry of a name wins,
-/// as in sudo.
-pub fn defaults(plain: &str) -> Result<String, ParseError> {
-    let mut global = BTreeMap::new();
-    let mut lines = BTreeSet::new();
-    for statement in statements(plain, false)? {
-        let Statement::Defaults { scope, settings } = statement else {
+/// `<name> <value> <scope>` per setting, sorted. An entry that a later one replaces for sure is left
+/// out. sudo applies the entries for everyone, a host, a user and a run-as user in the order of the
+/// files, and the last one that matches wins. After them it applies those for a command. So an entry
+/// that sudo takes for sure ([`sudo_takes`]) replaces an earlier one of the same scope and list, and
+/// one for everyone replaces an earlier one of each scope but `command`. sudo skips an entry that it
+/// does not take, and the earlier one stays in force. Lists that differ in their text can overlap in
+/// part, so both entries stay.
+pub fn defaults(plain: impl AsRef<[u8]>) -> Result<String, ParseError> {
+    /// The scope, the list and the line of an entry.
+    type Entry = (&'static str, Vec<u8>, String);
+    // The entries of each name that no later one replaces.
+    let mut names: BTreeMap<String, Vec<Entry>> = BTreeMap::new();
+    for statement in statements(plain.as_ref(), false)? {
+        let Statement::Defaults {
+            scope,
+            list,
+            settings,
+        } = statement
+        else {
             continue;
         };
-        for Setting { name, line } in settings {
-            let line = format!("{line} {scope}");
-            if scope == "all" {
-                global.insert(name, line);
-            } else {
-                lines.insert(line);
+        for setting in settings {
+            let entries = names.entry(setting.name).or_default();
+            if setting.taken {
+                entries.retain(|(earlier, members, _)| {
+                    let same = *earlier == scope && *members == list;
+                    !same && (scope != "all" || *earlier == "command")
+                });
             }
+            entries.push((scope, list.clone(), format!("{} {scope}", setting.line)));
         }
     }
-    lines.extend(global.into_values());
+    let lines: BTreeSet<String> = names
+        .into_values()
+        .flatten()
+        .map(|(_, _, line)| line)
+        .collect();
     Ok(or_none(lines.into_iter().collect()))
 }
 
@@ -107,28 +128,31 @@ pub fn defaults(plain: &str) -> Result<String, ParseError> {
 /// `/etc/sudoers`. The output of a drop-in also holds the rules of the files that it includes, so
 /// they get the name of the drop-in. A rule of Seawall's own drop-in is left out only when its text
 /// is one of the [`OWN_RULES`]. Of identical lines only the last stays, because the last match wins.
-pub fn rules(
-    plain: &str,
-    expanded: &str,
-    drop_ins: &[(String, String)],
-) -> Result<String, ParseError> {
-    let plain = statements(plain, false)?;
-    let expanded = statements(expanded, true)?;
+pub fn rules<T>(
+    plain: &T,
+    expanded: &T,
+    drop_ins: &[(String, T::Owned)],
+) -> Result<String, ParseError>
+where
+    T: AsRef<[u8]> + ToOwned<Owned: AsRef<[u8]>> + ?Sized,
+{
+    let plain = statements(plain.as_ref(), false)?;
+    let expanded = statements(expanded.as_ref(), true)?;
     let total = (plain.len(), expanded.len());
     let (plain, expanded) = (rules_of(plain), rules_of(expanded));
     // The total too, so that a rule that looks like a `Defaults` line cannot hide another one.
     if total.0 != total.1 || plain.len() != expanded.len() {
         return Err(COUNT);
     }
-    let mut unclaimed: HashMap<&str, VecDeque<usize>> = HashMap::new();
+    let mut unclaimed: HashMap<&[u8], VecDeque<usize>> = HashMap::new();
     for (i, rule) in plain.iter().enumerate() {
         unclaimed.entry(&rule.text).or_default().push_back(i);
     }
     let mut files: Vec<Option<&str>> = vec![None; plain.len()];
     for (name, output) in drop_ins {
-        for rule in rules_of(statements(output, false)?) {
+        for rule in rules_of(statements(output.as_ref(), false)?) {
             if let Some(i) = unclaimed
-                .get_mut(rule.text.as_str())
+                .get_mut(rule.text.as_slice())
                 .and_then(VecDeque::pop_front)
             {
                 files[i] = Some(name);
@@ -142,7 +166,7 @@ pub fn rules(
         .zip(files)
     {
         let file = match file {
-            Some(OWN_DROP_IN) if OWN_RULES.contains(&text.as_str()) => continue,
+            Some(OWN_DROP_IN) if OWN_RULES.iter().any(|own| own.as_bytes() == text) => continue,
             Some(name) => format!("{DROP_IN_DIR}{}", escape(name.as_bytes())),
             None => MAIN_FILE.to_string(),
         };
@@ -266,6 +290,8 @@ fn valid_alias(name: &str) -> bool {
 enum Statement {
     Defaults {
         scope: &'static str,
+        /// The text of the list that the scope binds, empty for `all`.
+        list: Vec<u8>,
         settings: Vec<Setting>,
     },
     Rule(Rule),
@@ -276,11 +302,13 @@ struct Setting {
     name: String,
     /// Fields 1 and 2 of its line.
     line: String,
+    /// Whether sudo takes it for sure, so that it replaces the earlier value.
+    taken: bool,
 }
 
 struct Rule {
     /// The rule as `cvtsudoers` prints it, unfolded.
-    text: String,
+    text: Vec<u8>,
     /// Fields 2 to 5 of each of its commands.
     commands: Vec<String>,
 }
@@ -299,30 +327,32 @@ fn rules_of(statements: Vec<Statement>) -> Vec<Rule> {
 /// definition, so a line that looks like one is the rule of a user with that name. Its `Defaults`
 /// lines are not read further, because the commands of a `Defaults!` line can have arguments there,
 /// with nothing between them and the settings. The plain output has the same lines.
-fn statements(output: &str, expanded: bool) -> Result<Vec<Statement>, ParseError> {
+fn statements(output: &[u8], expanded: bool) -> Result<Vec<Statement>, ParseError> {
     let mut statements = Vec::new();
     for line in unfold(output) {
         if line.is_empty() || (!expanded && is_alias_definition(&line)) {
             continue;
         }
-        let scope = line.strip_prefix("Defaults").and_then(|rest| {
-            let first = rest.bytes().next()?;
-            SCOPES.iter().find(|(_, c)| *c == first)
+        let scope = line.strip_prefix(b"Defaults").and_then(|rest| {
+            let first = rest.first()?;
+            SCOPES.iter().find(|(_, c)| c == first)
         });
         let mut cursor = Cursor {
-            bytes: line.as_bytes(),
+            bytes: &line,
             at: 0,
         };
         statements.push(match scope {
             Some(&(scope, _)) => {
                 cursor.at = "Defaults".len() + 1;
+                let (list, settings) = if expanded {
+                    Default::default()
+                } else {
+                    (cursor.binding(scope)?, cursor.settings()?)
+                };
                 Statement::Defaults {
                     scope,
-                    settings: if expanded {
-                        Vec::new()
-                    } else {
-                        cursor.defaults(scope)?
-                    },
+                    list,
+                    settings,
                 }
             }
             None => {
@@ -337,28 +367,29 @@ fn statements(output: &str, expanded: bool) -> Result<Vec<Statement>, ParseError
     Ok(statements)
 }
 
-fn is_alias_definition(line: &str) -> bool {
-    ALIASES
-        .iter()
-        .find_map(|kind| line.strip_prefix(kind))
-        .and_then(|rest| rest.split_once(" = "))
-        .is_some_and(|(name, _)| valid_alias(name))
+fn is_alias_definition(line: &[u8]) -> bool {
+    let name = ALIASES.iter().find_map(|kind| {
+        let rest = line.strip_prefix(kind.as_bytes())?;
+        let end = rest.windows(3).position(|text| text == b" = ")?;
+        std::str::from_utf8(&rest[..end]).ok()
+    });
+    name.is_some_and(valid_alias)
 }
 
 /// The lines of the output, each folded line joined. `cvtsudoers` folds a long line at a blank,
 /// also inside quotes: a backslash, a line feed and four blanks. A value can end in a backslash at
 /// the end of a line, so the four blanks of the next line decide.
-fn unfold(output: &str) -> Vec<String> {
-    let mut lines: Vec<String> = Vec::new();
-    for line in output.split('\n') {
-        if let (Some(rest), Some(last)) = (line.strip_prefix("    "), lines.last_mut())
-            && last.ends_with('\\')
+fn unfold(output: &[u8]) -> Vec<Vec<u8>> {
+    let mut lines: Vec<Vec<u8>> = Vec::new();
+    for line in output.split(|&byte| byte == b'\n') {
+        if let (Some(rest), Some(last)) = (line.strip_prefix(b"    "), lines.last_mut())
+            && last.ends_with(b"\\")
         {
             last.pop();
-            last.push(' ');
-            last.push_str(rest);
+            last.push(b' ');
+            last.extend_from_slice(rest);
         } else {
-            lines.push(line.to_string());
+            lines.push(line.to_vec());
         }
     }
     lines
@@ -471,8 +502,9 @@ impl Cursor<'_> {
         }
     }
 
-    /// The settings of a `Defaults` line, after its scope character.
-    fn defaults(&mut self, scope: &str) -> Result<Vec<Setting>, ParseError> {
+    /// The text of the list of a `Defaults` line, after its scope character.
+    fn binding(&mut self, scope: &str) -> Result<Vec<u8>, ParseError> {
+        let start = self.at;
         match scope {
             "all" => {}
             "command" => self.command_binding()?,
@@ -480,6 +512,11 @@ impl Cursor<'_> {
                 self.members()?;
             }
         }
+        Ok(self.bytes[start..self.at].to_vec())
+    }
+
+    /// The settings of a `Defaults` line, after its list.
+    fn settings(&mut self) -> Result<Vec<Setting>, ParseError> {
         let mut settings = Vec::new();
         loop {
             settings.push(self.setting()?);
@@ -511,18 +548,22 @@ impl Cursor<'_> {
         if !valid_setting_name(&name) {
             return Err(FORM);
         }
-        let line = if negated {
-            format!("!{name} -")
+        let (line, taken) = if negated {
+            (format!("!{name} -"), sudo_takes(&name, true, None))
         } else if self.eat("=") {
             let value = self.word(WordKind::Value)?;
-            format!("{name} {}", setting_value(&name, &value))
+            (
+                format!("{name} {}", setting_value(&name, &value)),
+                sudo_takes(&name, false, Some(&value)),
+            )
         } else if self.eat("+=") || self.eat("-=") {
+            // Only a list takes these, and they change its earlier value.
             self.word(WordKind::Value)?;
-            format!("{name} set")
+            (format!("{name} set"), false)
         } else {
-            format!("{name} -")
+            (format!("{name} -"), sudo_takes(&name, false, None))
         };
-        Ok(Setting { name, line })
+        Ok(Setting { name, line, taken })
     }
 
     /// A rule: a user list, then one or more parts `<hosts> = <commands>` with ` : ` between them.
@@ -776,14 +817,39 @@ fn tag_list(tags: &[Option<&str>]) -> String {
     }
 }
 
+/// Whether every supported sudo takes a setting in this form for sure, as `defaults.c` of sudo 1.9.9 to
+/// 1.9.16 does. It knows the settings that a check reads. For any other name it is false, so no entry
+/// of that name is left out.
+fn sudo_takes(name: &str, negated: bool, value: Option<&[u8]>) -> bool {
+    match (name, value) {
+        ("authenticate" | "use_pty", value) => value.is_none(),
+        ("exempt_group" | "logfile" | "timestamp_timeout", None) => negated,
+        ("exempt_group", Some(_)) => true,
+        ("logfile", Some(path)) => is_log_path(path),
+        // sudo keeps the minutes as seconds.
+        ("timestamp_timeout", Some(text)) => {
+            minutes(text).is_some_and(|n| n.checked_mul(60).is_some())
+        }
+        _ => false,
+    }
+}
+
+/// Whether sudo takes the text as the path of its log file: absolute and shorter than `PATH_MAX`.
+fn is_log_path(text: &[u8]) -> bool {
+    text.starts_with(b"/") && text.len() < 4096
+}
+
 /// Field 2 of a setting with `=`: the value only for a name of [`SUDO_DEFAULT_VALUES`], because the
-/// others are free text that can hold a secret.
+/// others are free text that can hold a secret. A value that sudo does not take is `set` too.
 fn setting_value(name: &str, value: &[u8]) -> String {
     if !SUDO_DEFAULT_VALUES.contains(&name) {
         return "set".to_string();
     }
     if name == "timestamp_timeout" {
         return minutes(value).map_or("set".to_string(), |n| n.to_string());
+    }
+    if name == "logfile" && !is_log_path(value) {
+        return "set".to_string();
     }
     escape(value)
 }

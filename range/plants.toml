@@ -500,7 +500,10 @@ check = "ssh-host-private-keys"
 # machine.
 planted = [{ action = "write_file", path = "/etc/ssh/ssh_host_seawall_range_key", content = "# Seawall range: not a key.\n", mode = "0644", owner = "root", group = "root" }]
 clean = [{ action = "write_file", path = "/etc/ssh/ssh_host_seawall_range_key", content = "# Seawall range: not a key.\n", mode = "0600", owner = "root", group = "root" }]
-values = [{ fact = "glob_meta", argument = "ssh_host_private_keys", planted_value = "/etc/ssh/ssh_host_ed25519_key file 0600 root root\n/etc/ssh/ssh_host_seawall_range_key file 0644 root root", clean_value = "/etc/ssh/ssh_host_ed25519_key file 0600 root root\n/etc/ssh/ssh_host_seawall_range_key file 0600 root root" }]
+values = [
+  { fact = "glob_meta", argument = "ssh_host_private_keys", planted_value = "/etc/ssh/ssh_host_ed25519_key file 0600 root root\n/etc/ssh/ssh_host_seawall_range_key file 0644 root root", clean_value = "/etc/ssh/ssh_host_ed25519_key file 0600 root root\n/etc/ssh/ssh_host_seawall_range_key file 0600 root root" },
+  { fact = "sshd_host_keys", planted_value = "/etc/ssh/ssh_host_ed25519_key file 0600 root root", clean_value = "/etc/ssh/ssh_host_ed25519_key file 0600 root root" },
+]
 
 [[plant]]
 check = "ssh-host-public-keys"

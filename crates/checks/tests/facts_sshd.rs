@@ -7,17 +7,26 @@ use std::fs;
 
 use checks::{Class, Fact, Library, NoPlan, PlanInputs, ReadKey, State};
 
-use common::{RELEASES, built_in, get, item, key, repo, sshd::SSHD_CHECKS, state_of};
+use common::{
+    RELEASES, built_in, complete, evaluate, failed, get, item, key, repo, sshd::SSHD_CHECKS,
+    state_of,
+};
 
-/// The state and the item keys of a built-in check that reads the files of one id.
+/// The state and the item keys of a built-in check that reads the files of one id. The check of the
+/// host keys also reads the keys that the server uses, which are `in_use` here.
 fn state_of_files(id: &str, fact: Fact, argument: &str, value: &str) -> (State, Vec<String>) {
     let check = get(&built_in(), id);
-    let read = key(fact, &[argument]);
+    let in_use = "/etc/ssh/ssh_host_ed25519_key file 0600 root root";
+    let mut reads = vec![(key(fact, &[argument]), value)];
+    if id == "ssh-host-private-keys" {
+        reads.push((key(Fact::SshdHostKeys, &[]), in_use));
+    }
     // The comparisons of the mode and the owner share one read.
-    assert_eq!(check.needed_reads(), std::slice::from_ref(&read), "{id}");
+    let needed: Vec<ReadKey> = reads.iter().map(|(read, _)| read.clone()).collect();
+    assert_eq!(check.needed_reads(), needed, "{id}");
     // The helper does not perform the steps of these checks yet.
     assert_eq!(check.no_plan(), Some(NoPlan::NotYetAvailable), "{id}");
-    let (state, reason, items) = state_of(&check, "debian 13", &[(read, value)]);
+    let (state, reason, items) = state_of(&check, "debian 13", &reads);
     assert_eq!(reason, None, "{id} {value:?}");
     (state, items)
 }
@@ -94,6 +103,70 @@ fn the_other_files_of_the_ssh_server() {
     }
 }
 
+/// The check of the host keys sees a weak key that the server uses at any path.
+#[test]
+fn a_weak_host_key_at_another_path_is_a_finding() {
+    let check = get(&built_in(), "ssh-host-private-keys");
+    let glob = key(Fact::GlobMeta, &["ssh_host_private_keys"]);
+    let in_use = key(Fact::SshdHostKeys, &[]);
+    let good = "/etc/ssh/ssh_host_ed25519_key file 0600 root root";
+    let state = |on_glob: &str, on_server: &str| {
+        let reads = [(glob.clone(), on_glob), (in_use.clone(), on_server)];
+        let (state, reason, items) = state_of(&check, "debian 13", &reads);
+        assert_eq!(reason, None, "{on_glob} {on_server}");
+        (state, items)
+    };
+    let finding = |item: &str| (State::Finding, vec![item.to_string()]);
+    assert_eq!(state(good, good), (State::Clean, vec![]));
+    assert_eq!(
+        state(good, "/srv/key file 0400 root ssl-cert"),
+        (State::Clean, vec![])
+    );
+    for weak in [
+        "file 0644 root root",
+        "file 0640 root root",
+        "file 0600 nobody root",
+        "link 0777 root root",
+        "file 0644 nobody root",
+    ] {
+        let in_use = format!("{good}\n/srv/key {weak}");
+        assert_eq!(state(good, &in_use), finding("/srv/key"), "{weak}");
+    }
+    // A public key behind a HostKeyAgent looks like a private key that everyone can read.
+    assert_eq!(
+        state(good, "/srv/key.pub file 0644 root root"),
+        finding("/srv/key.pub")
+    );
+    // A weak key at a standard path that the server uses is one item.
+    let weak = good.replace("0600", "0644");
+    assert_eq!(
+        state(&weak, &weak),
+        finding("/etc/ssh/ssh_host_ed25519_key")
+    );
+    // No file of the server's keys exists. The read takes no argument, so its item has no key.
+    assert_eq!(state(good, "absent"), finding("sshd_host_keys"));
+    // No key at a standard path stays a finding, also with a good key elsewhere.
+    assert_eq!(
+        state("absent", "/srv/key file 0600 root root"),
+        finding("ssh_host_private_keys")
+    );
+    // An earlier helper does not know the keys of the server: never clean, and a finding when the
+    // keys at the standard paths have one.
+    for (on_glob, reason, want) in [
+        (good, "helper_too_old", State::NotChecked),
+        (&weak, "helper_too_old", State::Finding),
+        (good, "read_failed", State::CheckFailed),
+        (&weak, "read_failed", State::Finding),
+    ] {
+        let reads = [
+            (glob.clone(), complete(on_glob)),
+            (in_use.clone(), failed(reason)),
+        ];
+        let got = evaluate(&check, Some("debian 13"), &reads, &[]).state;
+        assert_eq!(got, want, "{on_glob} {reason}");
+    }
+}
+
 /// The items that a person can name for a check of files or of the client: the path id of
 /// `file_meta`, a path of `glob_meta`, and the file id with its key of `config_value`.
 #[test]
@@ -114,6 +187,11 @@ fn the_items_of_the_file_and_client_checks() {
         (&keys, Some("/etc/ssh/ssh_host_ed25519_key"), true),
         // The item of a server with no key at the default path.
         (&keys, Some("ssh_host_private_keys"), true),
+        // A key at another path, and the item of a server with no file for its keys.
+        (&keys, Some("/srv/key"), true),
+        (&keys, None, true),
+        (&keys, Some("srv/key"), false),
+        (&keys, Some("sshd_host_keys"), false),
         (&ciphers, Some("ssh_client Ciphers"), true),
         (&ciphers, Some("ssh_client"), false),
         (&ciphers, Some("Ciphers"), false),

@@ -249,7 +249,7 @@ fn ok(result: Result<Option<i32>, RunError>) -> bool {
 /// The standard output of a program that exited 0, else `None`: the shell's `x=$(...) || ...`.
 fn output_of(target: &dyn Target, program: Program, args: &[&str]) -> Option<String> {
     match target.capture(program, args) {
-        Ok(out) if out.success() => Some(out.stdout),
+        Ok(out) if out.success() => Some(out.text()),
         _ => None,
     }
 }
@@ -2172,10 +2172,7 @@ mod tests {
     impl Target for Fake {
         fn capture(&self, program: Program, args: &[&str]) -> Result<Output, RunError> {
             match self.call(program, args) {
-                Reply::Exit(code, out) => Ok(Output {
-                    code: Some(code),
-                    stdout: run::text(out.as_bytes()),
-                }),
+                Reply::Exit(code, out) => Ok(Output::new(Some(code), out.into_bytes())),
                 Reply::Missing => Err(RunError(io::Error::from(io::ErrorKind::NotFound))),
             }
         }
