@@ -85,7 +85,7 @@ struct Fail {
 
 /// The session config of every SSH client of the range test. A session with no bytes for
 /// `inactivity` ends. `nodelay` sets TCP_NODELAY, as `session_config` of
-/// `crates/gateway/src/read.rs` does, so that no small message waits for the one before.
+/// `crates/gateway/src/ssh.rs` does, so that no small message waits for the one before.
 fn session_config(inactivity: Duration) -> Arc<client::Config> {
     Arc::new(client::Config {
         preferred: Preferred {

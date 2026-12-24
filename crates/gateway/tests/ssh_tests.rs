@@ -1,0 +1,582 @@
+//! The SSH client of `src/ssh.rs` against the test SSH server, which plays a server that streams
+//! its output to another user than `seawall-read`.
+//!
+//! A test that measures time has a wide upper bound, because the machine can be busy.
+
+#[path = "support/ssh_server.rs"]
+mod ssh_server;
+
+use std::ops::ControlFlow;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gateway::scope;
+use gateway::ssh::{self, LineLimits, SshConfig, SshConnection, SshError};
+use russh::keys::PrivateKey;
+use ssh_server::{Reply, SshServer, Step, random_key};
+
+const USER: &str = "seawall-probe";
+const COMMAND: &str = "serve";
+/// A time that no test reaches unless something hangs.
+const LONG: Duration = Duration::from_secs(30);
+const LIMITS: LineLimits = LineLimits {
+    max_line: 1024,
+    max_total: 1024 * 1024,
+    idle: LONG,
+    total: LONG,
+};
+const INPUT_4_MIB: usize = 4 * 1024 * 1024;
+
+/// Runs a test to its end, or fails it when it hangs.
+fn run<F: Future>(test: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(async { tokio::time::timeout(LONG * 3, test).await })
+        .expect("the test hangs")
+}
+
+/// A server that accepts `USER` and runs these steps for `COMMAND`, and the key of the user.
+fn server(steps: Vec<Step>) -> (SshServer, Arc<PrivateKey>) {
+    let key = random_key();
+    let server = SshServer::start(&key, Reply::value("done"));
+    server.accept_user(USER);
+    server.script_command(COMMAND, steps);
+    (server, Arc::new(key))
+}
+
+fn config(server: &SshServer, key: &Arc<PrivateKey>) -> SshConfig {
+    SshConfig {
+        host: "127.0.0.1".into(),
+        port: server.port,
+        user: USER.into(),
+        key: Arc::clone(key),
+        pinned: server.host_key.clone(),
+        connect_timeout: LONG,
+        inactivity: LONG,
+        keepalive: None,
+    }
+}
+
+async fn connect(server: &SshServer, key: &Arc<PrivateKey>) -> SshConnection {
+    ssh::connect(&config(server, key)).await.unwrap()
+}
+
+/// Runs `COMMAND` with no input and gives its result and its lines.
+async fn lines_of(
+    connection: &mut SshConnection,
+    limits: LineLimits,
+) -> (Result<Option<u32>, SshError>, Vec<String>) {
+    let mut lines = Vec::new();
+    let result = connection
+        .exec_lines(COMMAND, b"", limits, |line| {
+            lines.push(String::from_utf8(line.to_vec()).unwrap());
+            ControlFlow::Continue(())
+        })
+        .await;
+    (result, lines)
+}
+
+/// Runs these steps on a new server, as `lines_of` does, and gives the server too.
+fn run_steps(
+    steps: Vec<Step>,
+    limits: LineLimits,
+) -> (Result<Option<u32>, SshError>, Vec<String>, SshServer) {
+    let (server, key) = server(steps);
+    let (result, lines) = run(async {
+        let mut connection = connect(&server, &key).await;
+        let ended = lines_of(&mut connection, limits).await;
+        // The session goes on after each end of a run, so the server still sees a close.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        connection.close().await;
+        ended
+    });
+    (result, lines, server)
+}
+
+async fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < LONG, "{what}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+fn out(text: &str) -> Step {
+    Step::Out(text.into())
+}
+
+/// Whether the reader's second command runs on the same connection.
+async fn runs_another_command(connection: &mut SshConnection) {
+    let mut lines = Vec::new();
+    let result = connection
+        .exec_lines("another", b"", LIMITS, |line| {
+            lines.push(line.to_vec());
+            ControlFlow::Continue(())
+        })
+        .await;
+    assert_eq!(result, Ok(Some(0)));
+    assert_eq!(lines, [b"done"]);
+}
+
+#[test]
+fn each_line_is_handed_over_as_it_arrives() {
+    let (server, key) = server(vec![
+        Step::WaitLine,
+        out("one\n"),
+        Step::WaitRelease,
+        out("two\n"),
+        Step::Exit(0),
+        Step::Close,
+    ]);
+    server.hold_command(COMMAND);
+    let mut lines = Vec::new();
+    let result = run(async {
+        let mut connection = connect(&server, &key).await;
+        let on_line = |line: &[u8]| {
+            // The server sends the second line only after the first one was handed over.
+            server.release_command(COMMAND);
+            lines.push(line.to_vec());
+            ControlFlow::Continue(())
+        };
+        connection
+            .exec_lines(COMMAND, b"{\"op\":\"hello\"}\n", LIMITS, on_line)
+            .await
+    });
+    assert_eq!(result, Ok(Some(0)));
+    assert_eq!(lines, [b"one", b"two"]);
+    assert_eq!(server.inputs(), ["{\"op\":\"hello\"}\n"]);
+    assert_eq!(server.eofs(), 0);
+    assert_eq!(server.commands(), [COMMAND]);
+}
+
+#[test]
+fn lines_do_not_depend_on_packets() {
+    let steps = vec![
+        out("o"),
+        out("n"),
+        out("e\n"),
+        out("two\n\nthree\nfo"),
+        out("ur\n"),
+        Step::Exit(0),
+        Step::Close,
+    ];
+    let (result, lines, _) = run_steps(steps, LIMITS);
+    assert_eq!(result, Ok(Some(0)));
+    assert_eq!(lines, ["one", "two", "", "three", "four"]);
+}
+
+#[test]
+fn a_line_over_its_limit() {
+    let limits = LineLimits {
+        max_line: 8,
+        ..LIMITS
+    };
+    let steps = vec![out("12345678\n"), Step::Exit(0), Step::Close];
+    let (result, lines, _) = run_steps(steps, limits);
+    assert_eq!(result, Ok(Some(0)));
+    assert_eq!(lines, ["12345678"]);
+    for long in [
+        vec![out("ok\n123456789\n")],
+        vec![out("ok\n123456789")],
+        vec![out("ok\n12345678"), out("9")],
+    ] {
+        let (result, lines, server) = run_steps(long, limits);
+        assert_eq!(result, Err(SshError::LineTooLong));
+        assert_eq!(lines, ["ok"]);
+        assert_eq!(server.client_closes(), 1);
+    }
+}
+
+#[test]
+fn output_over_the_total() {
+    let limits = |max_total| LineLimits {
+        max_total,
+        ..LIMITS
+    };
+    // Seven bytes on stdout and four on stderr.
+    let steps = || {
+        vec![
+            out("abc\n"),
+            Step::Err("xyz\n".into()),
+            out("de\n"),
+            Step::Exit(0),
+            Step::Close,
+        ]
+    };
+    let (result, lines, _) = run_steps(steps(), limits(11));
+    assert_eq!(result, Ok(Some(0)));
+    assert_eq!(lines, ["abc", "de"]);
+    // One byte more than the total, on stdout and on stderr.
+    for total in [10, 7] {
+        let (result, lines, _) = run_steps(steps(), limits(total));
+        assert_eq!(result, Err(SshError::OutputTooLarge), "{total}");
+        assert_eq!(lines, ["abc"], "{total}");
+    }
+    // The lines before the limit are handed over, also from the packet that goes over it.
+    let (result, lines, server) = run_steps(vec![out("abc\nde\nf")], limits(7));
+    assert_eq!(result, Err(SshError::OutputTooLarge));
+    assert_eq!(lines, ["abc", "de"]);
+    assert_eq!(server.client_closes(), 1);
+}
+
+#[test]
+fn a_silent_command_ends_at_the_idle_time() {
+    let limits = LineLimits {
+        idle: Duration::from_millis(300),
+        ..LIMITS
+    };
+    let start = Instant::now();
+    let (result, lines, server) = run_steps(vec![out("one\n")], limits);
+    let took = start.elapsed();
+    assert_eq!(result, Err(SshError::Timeout));
+    assert_eq!(lines, ["one"]);
+    assert_eq!(server.client_closes(), 1);
+    assert!(took >= limits.idle && took < LONG / 2, "{took:?}");
+}
+
+#[test]
+fn the_total_time_ends_a_command_that_keeps_sending() {
+    let limits = LineLimits {
+        max_total: usize::MAX,
+        total: Duration::from_millis(500),
+        ..LIMITS
+    };
+    let slow = [out("x\n"), Step::Pause(Duration::from_millis(50))];
+    let slow: Vec<Step> = slow.iter().cycle().take(2000).cloned().collect();
+    for steps in [slow, vec![Step::Flood(b"x\n".to_vec())]] {
+        let start = Instant::now();
+        let (result, lines, server) = run_steps(steps, limits);
+        let took = start.elapsed();
+        assert_eq!(result, Err(SshError::Timeout));
+        assert!(!lines.is_empty());
+        assert_eq!(server.client_closes(), 1);
+        assert!(took >= limits.total && took < LONG / 2, "{took:?}");
+    }
+}
+
+#[test]
+fn another_host_key() {
+    let (server, key) = server(vec![]);
+    let config = SshConfig {
+        pinned: random_key().public_key().clone(),
+        ..config(&server, &key)
+    };
+    let error = run(ssh::connect(&config)).err().unwrap();
+    let offered = scope::fingerprint(&server.host_key);
+    assert_eq!(error, SshError::HostKeyMismatch { offered });
+    assert!(server.commands().is_empty());
+}
+
+#[test]
+fn a_refused_sign_in() {
+    let (server, key) = server(vec![]);
+    let other_key = SshConfig {
+        key: Arc::new(random_key()),
+        ..config(&server, &key)
+    };
+    let other_user = SshConfig {
+        user: "seawall-read".into(),
+        ..config(&server, &key)
+    };
+    for config in [other_key, other_user] {
+        let error = run(ssh::connect(&config)).err().unwrap();
+        assert_eq!(error, SshError::AuthRefused, "{}", config.user);
+    }
+    assert!(server.commands().is_empty());
+}
+
+#[test]
+fn a_lost_connection_is_found_by_the_keepalive() {
+    let (server, key) = server(vec![]);
+    server.freeze_command(COMMAND);
+    let config = SshConfig {
+        keepalive: Some((Duration::from_millis(200), 2)),
+        ..config(&server, &key)
+    };
+    run(async {
+        let mut connection = ssh::connect(&config).await.unwrap();
+        let start = Instant::now();
+        let (result, _) = lines_of(&mut connection, LIMITS).await;
+        let took = start.elapsed();
+        assert_eq!(result, Err(SshError::Closed));
+        // Two unanswered keepalives are allowed, so the third interval ends the session.
+        assert!(
+            took >= Duration::from_millis(600) && took < LONG / 2,
+            "{took:?}"
+        );
+        // The session is gone before this run starts.
+        let (result, _) = lines_of(&mut connection, LIMITS).await;
+        assert_eq!(result, Err(SshError::Closed));
+    });
+    assert_eq!(server.commands(), [COMMAND]);
+}
+
+#[test]
+fn a_silent_live_server_keeps_its_session() {
+    let (server, key) = server(vec![
+        Step::Pause(Duration::from_secs(2)),
+        out("late\n"),
+        Step::Exit(0),
+        Step::Close,
+    ]);
+    let config = SshConfig {
+        inactivity: Duration::from_secs(1),
+        keepalive: Some((Duration::from_millis(200), 2)),
+        ..config(&server, &key)
+    };
+    let (result, lines) = run(async {
+        let mut connection = ssh::connect(&config).await.unwrap();
+        lines_of(&mut connection, LIMITS).await
+    });
+    assert_eq!(result, Ok(Some(0)));
+    assert_eq!(lines, ["late"]);
+}
+
+#[test]
+fn the_reader_ends_the_run() {
+    let (server, key) = server(vec![out("1\n2\n3\n"), out("4\n")]);
+    run(async {
+        let mut connection = connect(&server, &key).await;
+        let mut lines = Vec::new();
+        let result = connection
+            .exec_lines(COMMAND, b"", LIMITS, |line| {
+                lines.push(line.to_vec());
+                if line == b"2" {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .await;
+        assert_eq!(result, Ok(None));
+        assert_eq!(lines, [b"1", b"2"]);
+        wait_until("the close", || server.client_closes() == 1).await;
+        runs_another_command(&mut connection).await;
+    });
+}
+
+/// The unread output fills the buffer of the channel, and the session of the client then waits for
+/// a reader before it takes a message, the close included. The session has a thread of its own
+/// here, so it fills the buffer while `on_line` is slow. Whether the queue of the input is full
+/// too when the run ends depends on the order of the tasks, so the test ends several runs.
+#[test]
+fn the_reader_ends_the_run_during_a_flood() {
+    const RUNS: usize = 20;
+    let (server, key) = server(vec![Step::Flood(b"x\n".to_vec())]);
+    let input = vec![b'i'; INPUT_4_MIB];
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .unwrap();
+    let test = async {
+        let mut connection = connect(&server, &key).await;
+        for ended in 1..=RUNS {
+            let mut lines = 0;
+            let result = connection
+                .exec_lines(COMMAND, &input, LIMITS, |_| {
+                    std::thread::sleep(Duration::from_millis(5));
+                    lines += 1;
+                    if lines == 8 {
+                        ControlFlow::Break(())
+                    } else {
+                        ControlFlow::Continue(())
+                    }
+                })
+                .await;
+            assert_eq!(result, Ok(None));
+            assert_eq!(lines, 8);
+            wait_until("the close", || server.client_closes() == ended).await;
+            assert!(server.inputs()[ended - 1].len() < INPUT_4_MIB);
+        }
+        runs_another_command(&mut connection).await;
+    };
+    let handle = runtime.handle().clone();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    std::thread::scope(|threads| {
+        threads.spawn(move || runtime.block_on(stopped));
+        handle
+            .block_on(async { tokio::time::timeout(LONG * 3, test).await })
+            .expect("the test hangs");
+        drop(stop);
+    });
+}
+
+#[test]
+fn an_end_without_a_result() {
+    let protocol = |text: &str| Err(SshError::Protocol(text.into()));
+    // No exit status, after a whole line and inside one.
+    for text in ["whole\n", "whole\npart"] {
+        let (result, lines, _) = run_steps(vec![out(text), Step::Close], LIMITS);
+        assert_eq!(result, Err(SshError::Closed), "{text:?}");
+        assert_eq!(lines, ["whole"], "{text:?}");
+    }
+    // An exit status after a line that was cut.
+    let cut = vec![out("whole\npart"), Step::Exit(0), Step::Close];
+    let (result, lines, _) = run_steps(cut, LIMITS);
+    assert_eq!(result, protocol("the output ended inside a line"));
+    assert_eq!(lines, ["whole"]);
+    // The server ends the session during the run, and the next run finds it ended.
+    let (ending, key) = server(vec![Step::Disconnect]);
+    run(async {
+        let mut connection = connect(&ending, &key).await;
+        for _ in 0..2 {
+            let (result, _) = lines_of(&mut connection, LIMITS).await;
+            assert_eq!(result, Err(SshError::Closed));
+        }
+    });
+    assert_eq!(ending.commands(), [COMMAND]);
+}
+
+#[test]
+fn a_refused_command_and_a_refused_channel() {
+    let (server, key) = server(vec![]);
+    server.refuse_command(COMMAND);
+    run(async {
+        let mut connection = connect(&server, &key).await;
+        let (result, _) = lines_of(&mut connection, LIMITS).await;
+        let refused = SshError::Protocol("the server refused the command".into());
+        assert_eq!(result, Err(refused));
+        wait_until("the close", || server.client_closes() == 1).await;
+        runs_another_command(&mut connection).await;
+        server.refuse_channel_opens();
+        let (result, _) = lines_of(&mut connection, LIMITS).await;
+        let error = result.unwrap_err();
+        assert_eq!(error.reason(), "protocol", "{error:?}");
+    });
+    assert_eq!(server.commands(), [COMMAND, "another"]);
+}
+
+#[test]
+fn a_channel_open_with_no_answer_ends_at_the_total_time() {
+    let (server, key) = server(vec![]);
+    server.hold_channel_opens();
+    let limits = LineLimits {
+        total: Duration::from_millis(300),
+        ..LIMITS
+    };
+    let result = run(async {
+        let mut connection = connect(&server, &key).await;
+        lines_of(&mut connection, limits).await.0
+    });
+    assert_eq!(result, Err(SshError::Timeout));
+    assert!(server.commands().is_empty());
+}
+
+#[test]
+fn an_exit_status_before_the_limit_is_the_result() {
+    let limits = LineLimits {
+        idle: Duration::from_millis(300),
+        ..LIMITS
+    };
+    let (result, _, server) = run_steps(vec![out("one\n"), Step::Exit(3)], limits);
+    assert_eq!(result, Ok(Some(3)));
+    assert_eq!(server.client_closes(), 1);
+    let (result, _, _) = run_steps(vec![out("one"), Step::Exit(3)], limits);
+    assert_eq!(result.unwrap_err().reason(), "protocol");
+}
+
+#[test]
+fn a_long_input_beside_a_long_output() {
+    const LINES: usize = 4000;
+    let line = format!("{}\n", "o".repeat(1000));
+    let mut steps = vec![out(&line); LINES];
+    steps.extend([Step::WaitInput(INPUT_4_MIB), Step::Exit(0), Step::Close]);
+    let (server, key) = server(steps);
+    let limits = LineLimits {
+        max_total: LINES * line.len(),
+        ..LIMITS
+    };
+    let input = vec![b'i'; INPUT_4_MIB];
+    let mut lines = 0;
+    let result = run(async {
+        let mut connection = connect(&server, &key).await;
+        let on_line = |_: &[u8]| {
+            lines += 1;
+            ControlFlow::Continue(())
+        };
+        connection
+            .exec_lines(COMMAND, &input, limits, on_line)
+            .await
+    });
+    assert_eq!(result, Ok(Some(0)));
+    assert_eq!(lines, LINES);
+    assert!(server.inputs()[0].as_bytes() == input);
+}
+
+#[test]
+fn a_server_that_cannot_be_reached() {
+    let (server, key) = server(vec![]);
+    let closed_early = |config: &SshConfig| match run(ssh::connect(config)).err().unwrap() {
+        SshError::Unreachable { closed_early, .. } => closed_early,
+        error => panic!("{error:?}"),
+    };
+    server.reset_always();
+    assert!(closed_early(&config(&server, &key)));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let silent = SshConfig {
+        port: listener.local_addr().unwrap().port(),
+        connect_timeout: Duration::from_secs(1),
+        ..config(&server, &key)
+    };
+    let start = Instant::now();
+    assert!(!closed_early(&silent));
+    let took = start.elapsed();
+    assert!(
+        took >= silent.connect_timeout && took < LONG / 2,
+        "{took:?}"
+    );
+    drop(listener);
+    assert!(closed_early(&silent));
+}
+
+#[test]
+fn a_dropped_run_ends_with_its_connection() {
+    let (server, key) = server(vec![]);
+    run(async {
+        let mut connection = connect(&server, &key).await;
+        {
+            let running = lines_of(&mut connection, LIMITS);
+            tokio::pin!(running);
+            let started = wait_until("the command", || server.commands().len() == 1);
+            tokio::select! {
+                (result, _) = &mut running => panic!("the run ended: {result:?}"),
+                () = started => {}
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!((server.client_closes(), server.session_ends()), (0, 0));
+        connection.close().await;
+        wait_until("the end of the session", || server.session_ends() == 1).await;
+    });
+}
+
+#[test]
+fn exec_as_another_user() {
+    let (server, key) = server(vec![]);
+    server.answer_after_eof();
+    let reply = Reply {
+        exit: 4,
+        stdout: "out\n".into(),
+        stderr: "err\n".into(),
+    };
+    server.set_reply("inspect", reply);
+    let ran = run(async {
+        let mut connection = connect(&server, &key).await;
+        let end = tokio::time::Instant::now() + LONG;
+        let ran = connection.exec("inspect", Some(b"in"), 100, 100, end).await;
+        ran.ok().unwrap()
+    });
+    assert!(ran.opened && !ran.timed_out);
+    let expected = ssh::Output {
+        exit: Some(4),
+        stdout: b"out\n".to_vec(),
+        stderr: b"err\n".to_vec(),
+    };
+    assert_eq!(ran.output, expected);
+    assert_eq!(server.inputs(), ["in"]);
+    assert_eq!(server.eofs(), 1);
+}

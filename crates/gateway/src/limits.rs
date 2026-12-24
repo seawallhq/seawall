@@ -21,7 +21,8 @@
 
 use protocol::facts::Fact;
 
-use crate::read::{BATCH_CLOSE_GRACE, CLOSE_TIMEOUT};
+use crate::read::BATCH_CLOSE_GRACE;
+use crate::ssh::CLOSE_TIMEOUT;
 
 /// The seconds that one helper call takes at most.
 pub const CALL_SECONDS: u64 = 30;
