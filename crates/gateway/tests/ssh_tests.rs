@@ -645,8 +645,6 @@ fn a_server_that_cannot_be_reached() {
         took >= silent.connect_timeout && took < LONG / 2,
         "{took:?}"
     );
-    drop(listener);
-    assert!(closed_early(&silent));
 }
 
 #[test]

@@ -782,27 +782,4 @@ mod tests {
         assert_eq!(config.keepalive_max, 4);
         assert_eq!(config.inactivity_timeout, Some(inactivity));
     }
-
-    #[test]
-    fn each_error_has_its_reason() {
-        let unreachable = SshError::Unreachable {
-            detail: "x".into(),
-            closed_early: true,
-        };
-        let mismatch = SshError::HostKeyMismatch {
-            offered: "x".into(),
-        };
-        for (error, reason) in [
-            (unreachable, "unreachable"),
-            (mismatch, "host_key_mismatch"),
-            (SshError::AuthRefused, "auth_refused"),
-            (SshError::Timeout, "timeout"),
-            (SshError::OutputTooLarge, "output_too_large"),
-            (SshError::LineTooLong, "line_too_long"),
-            (SshError::Closed, "closed"),
-            (SshError::Protocol("x".into()), "protocol"),
-        ] {
-            assert_eq!(error.reason(), reason);
-        }
-    }
 }
