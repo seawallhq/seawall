@@ -371,6 +371,22 @@ class Case:
         write(RULESET_DROP_IN, text)
         must("systemctl", "daemon-reload")
 
+    def second_command(self):
+        """A drop-in of the operator that adds a command. The install steps leave 00-seawall.conf out
+        then, because it replaces every command with one file."""
+        text = read(RULESET_DROP_IN)
+        remove(RULESET_DROP_IN)
+        write(INCLUDED, "table inet included { }\n")
+        write(
+            OPERATOR_DROP_IN,
+            f"[Service]\nExecStart=/usr/sbin/nft -f {INCLUDED}\nExecReload=/usr/sbin/nft -f {INCLUDED}\n",
+        )
+        must("systemctl", "daemon-reload")
+        self.both("second command", "operator", "included")
+        remove(OPERATOR_DROP_IN)
+        write(RULESET_DROP_IN, text)
+        must("systemctl", "daemon-reload")
+
     def operator_path(self):
         """A full unit file of the operator that loads another file, before and after an upgrade."""
         stock = must("systemctl", "show", "-p", "FragmentPath", "--value", SERVICE).strip()
@@ -402,6 +418,7 @@ class Case:
             self.held_lock,
             self.operator_drop_in,
             self.old_drop_in_alone,
+            self.second_command,
             self.operator_path,
         ):
             name = case.__name__.replace("_", " ")

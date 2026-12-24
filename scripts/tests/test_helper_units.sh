@@ -93,6 +93,12 @@ for f in "$drop_in" "$ruleset_drop_in"; do
   [ "$(grep '^\[' "$f")" = "[Service]" ] || fail "$f has another section than [Service]"
 done
 
+# The drop-in replaces every command of the service with one file. So the header and the install steps
+# name a service with more than one command, which must not get it.
+for f in "$ruleset_drop_in" "$root/helper/install.md"; do
+  grep -qF "more than one command" "$f" || fail "$f does not name a service with more than one command"
+done
+
 # systemd reads one $ as a variable of its own, so each $ of a shell line is doubled.
 if grep -qF '$' < <(lines "$ruleset_drop_in" | sed 's/\$\$//g'); then
   fail "the second drop-in has a \$ that is not doubled"

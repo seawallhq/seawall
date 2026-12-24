@@ -405,6 +405,8 @@ The faults are:
 *   A lock of the table files that is held for 13 seconds.
 *   An `override.conf` with another ruleset file.
 *   No `00-seawall.conf`.
+*   No `00-seawall.conf`, and an `override.conf` that adds a command with a second ruleset file.
+    Both files must load.
 *   A unit file of the operator with another ruleset file, which `seawall-path.conf` names.
     The script tests it before and after a second install of both drop-ins.
 

@@ -95,13 +95,17 @@ The first drop-in loads `/etc/nftables.conf`, as the stock service does. So look
 systemctl cat nftables.service
 ```
 
-The output names each file in a line that starts with `# /`. Leave out the parts of `00-seawall.conf` and `seawall.conf`, which are the drop-ins of Seawall. In the other parts, read the last `ExecStart=`, `ExecReload=` and `ExecStop=` that has a command:
+The output names each file in a line that starts with `# /`. Leave out the parts of `00-seawall.conf` and `seawall.conf`, which are the drop-ins of Seawall. In the other parts, list every command of `ExecStart=`, `ExecReload=` and `ExecStop=`.
+
+systemd runs all of them, and a drop-in can add one. An empty line, such as `ExecStart=`, removes the commands of that name above it. So count only the commands after the last empty line of the same name.
+
+The first two rows are only for a service with exactly one command of each name:
 
 | The commands | What to do |
 | --- | --- |
-| `/usr/sbin/nft -f /etc/nftables.conf` for the start and the reload, and `/usr/sbin/nft flush ruleset` for the stop | Nothing. These are the stock commands |
+| `/usr/sbin/nft -f /etc/nftables.conf` for the start and the reload, and `/usr/sbin/nft flush ruleset` for the stop | These are the stock commands. If `seawall-path.conf` is there, remove it |
 | `nft -f` with one other file for the start and the reload, and the stock command for the stop | Write the path of that file into `seawall-path.conf`, as below |
-| Any other command | Do not install `nftables-seawall-ruleset.conf`. If `/etc/systemd/system/nftables.service.d/00-seawall.conf` is there, remove it. A restricted port is then open for a moment at each start, reload and stop |
+| Any other command, or more than one command for the start, the reload or the stop | Do not install `nftables-seawall-ruleset.conf`. If `/etc/systemd/system/nftables.service.d/00-seawall.conf` is there, remove it. A restricted port is then open for a moment at each start, reload and stop |
 
 For another file, such as `/etc/mine.nft`, write `/etc/systemd/system/nftables.service.d/seawall-path.conf` with these lines. No install or upgrade step replaces it:
 
@@ -130,9 +134,9 @@ The last three commands show whether the install worked. Run them before you res
 
 *   `is-enabled` prints `enabled`. Without the unit, the rule does not last over a reboot.
 *   The first `show` prints a list that holds `/etc/systemd/system/nftables.service.d/seawall.conf`. Without this drop-in, a start of `nftables.service` can remove the rule.
-*   The last command prints `3`: the start, the reload and the stop each run `load-ruleset`. If it prints another number, install `nftables-seawall-ruleset.conf` again and run `systemctl daemon-reload`. When you left this drop-in out, the number is `0`. The number is also lower when a drop-in of your own sets one of these commands. Your drop-in then comes after `00-seawall.conf` and wins.
+*   The last command prints `3`: the start, the reload and the stop each run `load-ruleset`. If it prints another number, install `nftables-seawall-ruleset.conf` again and run `systemctl daemon-reload`. When you left this drop-in out, the number is `0`. The number is also lower when a drop-in of your own replaces one of these commands. Your drop-in then comes after `00-seawall.conf` and wins. The number `3` does not show whether the service runs more commands, or whether it loads the right file. Only the comparison with the table shows that.
 
-When you change the file that `nftables.service` loads later, also with `systemctl edit --full`, make the same change in `seawall-path.conf`, or remove `00-seawall.conf`. Then run `systemctl daemon-reload`. Seawall does not see such a change. Without this step, the service still loads the old file.
+When you change the commands of `nftables.service` later, also with `systemctl edit --full`, compare them with the table again. Change `seawall-path.conf` or remove `00-seawall.conf`, as the table says. Then run `systemctl daemon-reload`. Seawall does not see such a change. Without this step, the service can still load the old file, or not run a command that you added.
 
 `apply firewall_restrict_port` needs the unit and `seawall.conf`, but not `00-seawall.conf`. Without one of them, it refuses each plan on this target with exit 1. `confirm` of such a plan exits 2. The helper asks systemd for the drop-in and does not look for the file, so this check has two limits:
 
