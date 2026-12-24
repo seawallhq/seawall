@@ -1031,6 +1031,7 @@ A hardware key there stops only the theft of the key.
         A look for new lines reads only the complete new lines of the last file and of new files.
         A last line without its line feed is not a line yet.
         In a file before the last one, it is an error.
+        The first line of the last file is compared with the end of the file before it also when it came after the last look, because the gateway makes a new file before it writes the line.
     *   Changed files.
         Each file has a stamp from its last read: device, inode, length and ctime.
         ctime counts and mtime does not, because an edit can put mtime back.
@@ -1749,6 +1750,7 @@ It has no thread, socket or timer of its own that outlives a call: its caller ca
         A gate line, a target line, or a complete run of `check` without a line of the check ends its span.
         A gate line or a target line is also listed as a try.
         The lines are put in the order of `seq`, also when a re-test went beside a run of `check`.
+        The first complete run of a profile makes the lanes of a server, and they begin with the earlier lines of re-tests of the same machine.
     *   Runs.
         The phase "started" says only that the record holds no end line.
         A gateway that was killed, or whose record write failed, leaves such a run until a later run of the same action starts.

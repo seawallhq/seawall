@@ -285,9 +285,7 @@ struct OpenTarget {
     machine: Option<String>,
     /// The lines of a run of `check` so far. They count when the run is complete.
     lines: Vec<(At, TargetLine)>,
-    /// The changes by a re-test since the start of this run of `check`.
-    retests: Vec<Change>,
-    /// The lanes from before the first of `retests`.
+    /// The lanes from before the first line of a re-test beside this run of `check`.
     before: Option<Lanes>,
 }
 
@@ -303,6 +301,8 @@ pub struct Fold {
     scanner: Scanner,
     /// The newest re-test line by server name, machine and check, with its `seq`.
     retests: BTreeMap<(String, String, String), (u64, CheckLine)>,
+    /// The changes by all re-tests, by server name and machine, in the order of `seq`.
+    retest_changes: BTreeMap<(String, String), Vec<Change>>,
     /// By server name, machine and profile.
     lanes: BTreeMap<(String, String, String), Lanes>,
     runs: Vec<Run>,
@@ -318,6 +318,7 @@ impl Default for Fold {
             whole: true,
             scanner: Scanner::default(),
             retests: BTreeMap::new(),
+            retest_changes: BTreeMap::new(),
             lanes: BTreeMap::new(),
             runs: Vec::new(),
             open_check: None,
@@ -446,12 +447,10 @@ impl Fold {
             && let Some(target) = open.targets.get_mut(name)
             && target.machine.as_ref() == Some(&machine)
             && let Some(profile) = &target.profile
+            && target.before.is_none()
         {
-            if target.before.is_none() {
-                let key = (name.to_string(), machine.clone(), profile.clone());
-                target.before = self.lanes.get(&key).cloned();
-            }
-            target.retests.push(change.clone());
+            let key = (name.to_string(), machine.clone(), profile.clone());
+            target.before = self.lanes.get(&key).cloned();
         }
         let first = (name.to_string(), machine.clone(), String::new());
         for (key, lanes) in self.lanes.range_mut(first..) {
@@ -460,10 +459,13 @@ impl Fold {
             }
             lanes.take(&change);
         }
+        let key = (name.to_string(), machine);
+        self.retest_changes.entry(key).or_default().push(change);
     }
 
     /// Puts the lines of a complete run of `check` into the lanes of its servers. Lines of a re-test
-    /// that came beside the run are put between them, in the order of `seq`.
+    /// that came beside the run are put between them, in the order of `seq`. New lanes begin with
+    /// all earlier lines of re-tests of the machine.
     fn completed(&mut self, open: OpenRun, at: &At) {
         for (name, target) in open.targets {
             let (Some(profile), Some(machine)) = (target.profile, target.machine) else {
@@ -491,9 +493,17 @@ impl Fold {
                     body: ChangeBody::Complete { others },
                 });
             }
-            changes.extend(target.retests);
+            let key = (name.clone(), machine.clone(), profile);
+            if let Some(retests) = self.retest_changes.get(&(name, machine)) {
+                let from = if self.lanes.contains_key(&key) {
+                    retests.partition_point(|change| change.at.seq <= open.started)
+                } else {
+                    0
+                };
+                changes.extend_from_slice(&retests[from..]);
+            }
             changes.sort_by_key(|change| change.at.seq);
-            let lanes = self.lanes.entry((name, machine, profile)).or_default();
+            let lanes = self.lanes.entry(key).or_default();
             if let Some(before) = target.before {
                 *lanes = before;
             }

@@ -337,6 +337,10 @@ impl Follower {
         }
         let mut before = Some(Link::start());
         if let Some((file, older)) = self.files.split_last() {
+            // The end of the file before the last one, or `None` while that file is not read.
+            if let Some(i) = older.len().checked_sub(1) {
+                before = self.link(i, |chain| chain.last.as_ref()).cloned();
+            }
             for file in older {
                 if let Some((stamp, _)) = &file.read
                     && look_at(&file.path)? != *stamp
@@ -348,7 +352,6 @@ impl Follower {
                 return Ok(Some(found));
             };
             let is_last = paths.len() == known;
-            before = checked.chain.last.clone();
             if !is_last || look_at(&file.path)? != *old {
                 let (mut open, stamp) = open(&file.path)?;
                 if (stamp.dev, stamp.ino) != (old.dev, old.ino) || stamp.len < checked.bytes {
@@ -363,7 +366,10 @@ impl Follower {
                     let all = read_part(&mut open, 0, stamp.len)?;
                     next = read_again(&file.path, &all, checked, is_last, f, &mut found.items)?;
                 }
-                before = next.chain.last.clone();
+                // The file can have had no line at the last look, so its first line can be new. When
+                // the file before is not read, its `check` compares them.
+                join(before.as_ref(), &file.path, &next)?;
+                before = next.chain.last.clone().or(before);
                 let file = RecordFile {
                     path: file.path.clone(),
                     len: stamp.len,

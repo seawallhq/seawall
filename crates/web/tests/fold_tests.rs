@@ -334,6 +334,31 @@ fn the_lanes_fill_no_unknown_time() {
             vec![(2, 2, Clean), (4, 4, Finding)],
             vec![],
         ),
+        (
+            "a re-test and its failed try before the first run",
+            [
+                retest("t1", &[(LOGIN, "finding")]),
+                vec![gate("retest", "t1", "check_failed")],
+                ok("r1"),
+            ]
+            .concat(),
+            vec![(2, 2, Finding), (5, 5, Clean)],
+            vec![3],
+        ),
+        (
+            "a re-test before the first run of a new profile",
+            [
+                vec![
+                    run(TIME, "check", "r0", "started", "baseline", &["web-1"]),
+                    run(TIME, "check", "r0", "complete", "baseline", &["web-1"]),
+                ],
+                retest("t1", &[(LOGIN, "finding")]),
+                ok("r1"),
+            ]
+            .concat(),
+            vec![(4, 4, Finding), (6, 6, Clean)],
+            vec![],
+        ),
     ];
     for (name, events, spans, tries) in cases {
         assert_eq!(lane(&events), (spans, tries), "{name}");

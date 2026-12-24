@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use evidence::{Event, Kind, State, Writer, record_files};
+use evidence::{
+    Event, Kind, State, Writer, ZERO_FINGERPRINT, fingerprint, record_files, verify_chain,
+};
 use protocol::plan_block::parse_utc;
 use serde_json::json;
 use support::{
@@ -424,6 +426,82 @@ fn an_edit_that_came_with_new_lines_is_found_at_the_next_file() {
     );
     settle(&mut source);
     assert!(matches!(trouble(&source), Trouble::Broken { line: 2, .. }));
+}
+
+/// T7h. The fault that only this test finds: the first line of a file that had no line at the last
+/// look passes with nothing before it.
+#[test]
+fn the_first_line_of_a_file_that_was_empty_continues_the_chain() {
+    let line = |version, seq, prev: &str| {
+        let mut event = result(TIME, "check", "x", "web-1", LOGIN, "clean");
+        event.version = version;
+        event.to_line(seq, prev)
+    };
+    let current = evidence::VERSION;
+    let stray = "a".repeat(64);
+    for first_file in [false, true] {
+        for (how, fault) in [
+            ("alone", "none"),
+            ("alone", "seq"),
+            ("alone", "prev"),
+            ("alone", "version"),
+            ("after half of it", "none"),
+            ("after half of it", "seq"),
+            ("with a next file", "none"),
+            ("with a next file", "seq"),
+        ] {
+            if first_file && fault == "version" {
+                // No version is lower than the start of the record.
+                continue;
+            }
+            let tmp = TempDir::new();
+            let dir = tmp.record();
+            let mut writer = Writer::open(&dir, 1 << 20).unwrap();
+            let (mut before, mut end) = (0, ZERO_FINGERPRINT.to_string());
+            if !first_file {
+                before = append(
+                    &mut writer,
+                    &complete(TIME, "r1", "web-1", &[(LOGIN, "clean")]),
+                );
+                end = verify_chain(&dir).unwrap();
+            }
+            let number = files(&dir).len() + 1;
+            let path = dir.join(format!("evidence-{number:06}.jsonl"));
+            let (seq, text) = match fault {
+                "seq" => (before + 76, line(current, before + 76, &end)),
+                "prev" => (before + 1, line(current, before + 1, &stray)),
+                "version" => (before + 1, line(current - 1, before + 1, &end)),
+                _ => (before + 1, line(current, before + 1, &end)),
+            };
+            let half = if how == "after half of it" { 40 } else { 0 };
+            fs::write(&path, &text[..half]).unwrap();
+            let mut source = Source::open(&dir);
+            settle(&mut source);
+            assert!(source.view().unwrap().whole);
+
+            let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+            writeln!(file, "{}", &text[half..]).unwrap();
+            if how == "with a next file" {
+                let next = line(current, seq + 1, &fingerprint(&text));
+                let name = format!("evidence-{:06}.jsonl", number + 1);
+                fs::write(dir.join(name), next + "\n").unwrap();
+            }
+            settle(&mut source);
+            let case = format!("first file {first_file}, {how}, {fault}");
+            if fault == "none" {
+                assert_eq!(source.lines(seq, seq).unwrap().len(), 1, "{case}");
+            } else {
+                assert!(
+                    matches!(
+                        source.view(),
+                        Err(Trouble::Broken { file, line: 1, .. }) if *file == path
+                    ),
+                    "{case}: {:?}",
+                    source.view()
+                );
+            }
+        }
+    }
 }
 
 /// S1. The fault that only this test finds: an alarm in normal work.
