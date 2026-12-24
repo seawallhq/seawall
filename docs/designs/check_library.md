@@ -1047,7 +1047,8 @@ A ruleset or `ss` output of another structure exits 1.
 Another program can change the rules while `nft` lists them.
 `nft` 1.0.2 of Ubuntu 22.04 then sometimes exits 1 with no text, and `nft` 1.1.3 of Debian 13 sometimes exits 0 with a listing that has a table twice and lacks rules.
 So the helper drops a listing that failed or that has the same table twice, and lists the rules again, at most 10 times with 200 ms between two tries.
-After the last try, the four facts exit 1, and the reason has the exit code, the first line of `nft`'s standard error and the number of tries.
+After the last try, the four facts exit 1.
+The reason has the number of tries and what the last one gave: the exit code with the first line of `nft`'s standard error, `ended by a signal` or `a table is listed twice`.
 When `nft` cannot start, there is no second try.
 
 The text differs between nftables versions.
@@ -1864,7 +1865,8 @@ Ubuntu 26.04 LTS adds three machines.
 *   **The QMP socket.** QEMU answers on `<run folder>/<machine>.qmp` of the range host, and `crates/range-test/src/qmp.rs` speaks its protocol.
     `firewall-persist` resets a machine through it at most once for each reboot, with a line in the log.
     It does so only when the console ends with the kernel's line `reboot: Restarting system`, alone or followed by `reboot: machine restart`, and has been silent for 60 seconds.
-    Linux has ended then, and nothing of the next start has run, so the reset hides no fault of Seawall.
+    Linux has ended then, and nothing of the next start has written to the console.
+    Seawall's code runs only inside Linux, so the reset hides no fault of Seawall in the new start.
     Any other machine that does not come back fails the case.
 *   **`range/plants.toml`.** One `[[plant]]` per check id, with optional `distributions` and `variant`, `planted` and `clean` (lists of actions) and `values` (per read, `planted_value` and `clean_value`, which `plant_tests.rs` evaluates), or `not_on_range` with its reason and `values` only.
     The actions are a closed list: `write_file` (path, content, mode, owner, group), `append_line` (path, line), `chmod` (path, mode), `set_field` (path, name, field, value), `chown`, `remove` (path), `sysctl` (key, value), `systemctl` (verb `enable-now`, `disable`, `disable-now`, `try-reload-or-restart`, `mask-now` or `unmask`, unit), `useradd` (name, uid, shell, password `empty` or `locked`), `groupadd` (name), `install_package` (name, snapshot version), `remove_package` (name), which purges a package that the image has, `modprobe`, `second_disk` (mount point, file system, options), `boot_kernel` (version), `create_files` (folder, count), `move_aside` (path), `crash_unit` (name, seconds).
@@ -1907,6 +1909,7 @@ Ubuntu 26.04 LTS adds three machines.
     `range/up.sh` copies them to the seed as the folder `lists`.
     In the machine, `apt-get update` reads the seed first and the snapshot archive second, and the packages come from the normal archive first and the snapshot archive second.
     No update runs while a normal archive is a source, because it has newer lists.
+    `apt` tries a download again up to 8 times, with pauses of about 2 minutes together, when the server is down or answers with an error such as 503.
     `apt` checks the signature and every hash, and after a failed call `provision.sh` uses the snapshot archive alone.
     A failed download of the plant packages does not end the script, and neither does one that lasts longer than 300 seconds: the plant script then downloads each package.
     On Ubuntu, all suites share one mirror list, because `apt` 2.4 of Ubuntu 22.04 sometimes mixes up the downloads of two.

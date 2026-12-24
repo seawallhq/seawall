@@ -471,7 +471,14 @@ When another program changes the rules while `nft` lists them, the listing can f
 seawall-helper: cannot read listening: nft list ruleset failed: exit 1 (10 tries, the rules may have changed during each of them)
 ```
 
-After the exit code comes the error text of `nft`, when it printed one. With an error text, solve that error first. Without one, look for a program that changes the rules all the time, and read the fact again. When `nft` is missing, the helper tries only once, and the line ends with the system's error.
+After the exit code comes the error text of `nft`, when it printed one. With an error text, solve that error first. Without one, look for a program that changes the rules all the time, and read the fact again.
+
+Two other texts can stand in place of the exit code:
+
+*   `a table is listed twice`: the last listing was wrong. Look for a program that changes the rules all the time.
+*   `ended by a signal`: something stopped `nft`. Look in the system journal for the reason, such as a lack of memory.
+
+When `nft` is missing, the helper tries only once, and the line ends with the system's error.
 
 `ssh_password_login` and `sshd_option` run `sshd -T`, which needs the folder `/run/sshd` that the `ssh` service creates. When `ssh` is not running, both facts exit 1. `sshd_match_keywords` does not need the folder. A read over SSH always finds `ssh` running, also on Ubuntu 24.04, where the first connection starts it.
 

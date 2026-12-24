@@ -69,11 +69,14 @@ The helper drops the listing in each of these cases:
 
 It then runs `nft` again after 200 ms, at most 10 times in all.
 When the last try fails too, the fact exits 1.
-The reason has the exit code, the first line that `nft` wrote to standard error, and the number of tries:
+The reason has the number of tries and what the last one gave.
+When `nft` exited with a code other than 0, that is the code and the first line that `nft` wrote to standard error:
 
 ```text
 seawall-helper: cannot read listening: nft list ruleset failed: exit 1 (10 tries, the rules may have changed during each of them)
 ```
+
+In the other two cases, the text `ended by a signal` or `a table is listed twice` stands in place of the exit code.
 
 The helper cuts the line of `nft` to 200 bytes and replaces each control character with a space.
 When `nft` cannot start, the helper does not try again, and the reason has the system's error.
