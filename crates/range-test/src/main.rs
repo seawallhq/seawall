@@ -7,8 +7,9 @@
 //! keys of the run folder. The fix cases and `refused-forced` read each fact and `pending` as
 //! `seawall-read` over SSH, and `guard-reverse`, `firewall-persist`, `firewall-reload` and
 //! `state-kinds` apply their steps as `seawall-write`. Only `signed-plans`, `hardware-keys-only`,
-//! `one-sudo`, `time`, `firewall-persist`, `firewall-reload` and `state-kinds` use the admin channel,
-//! the QEMU guest agent of [`agent`]. The first four and `state-kinds` read machine state through it,
+//! `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds` and the three cases of
+//! [`way_in`] use the admin channel, the QEMU guest agent of [`agent`]. The first four and
+//! `state-kinds` read machine state through it,
 //! and `hardware-keys-only` also changes the approvers file through it. `firewall-persist` restarts its machines through it and changes an
 //! nftables table while the helper reads the rules. After a failure, it also reads the state of its
 //! machine through it, and then the state of the processors from QEMU ([`qmp`]) and the last console
@@ -18,10 +19,12 @@
 //!
 //! *   `build`, then the check cases `full-check`, `clean-target`, `host-key`, `helper-checksum`,
 //!     `helper-fails` and `detect` ([`inspect`]).
-//! *   `default-expected` and `one-sudo` on the default machines, and `time` on the planted Debian
+//! *   `default-expected` and `one-call` on the default machines, and `time` on the planted Debian
 //!     machine ([`expected`]).
 //! *   The fix cases `check`, `fix-closes`, `reverse`, `health-fails`, `guard-reverse`,
 //!     `firewall-persist`, `firewall-reload` and `state-kinds` ([`fixes`]).
+//! *   `way-in`, `way-in-cut` and `way-in-old`: the sockets of the way in, a connection that breaks,
+//!     and the way in of an earlier version ([`way_in`]).
 //! *   `refused-forced`: every refused case of the helper's tests, sent through the forced
 //!     commands of `seawall-read` and `seawall-write` on each machine, must be refused.
 //! *   `signed-plans`: on the planted machine, a plan of `account_lock guest` signed with the
@@ -78,6 +81,7 @@ mod inspect;
 #[cfg(unix)]
 mod qmp;
 mod tools;
+mod way_in;
 
 use tools::Distribution;
 
@@ -88,7 +92,7 @@ use tools::Distribution;
 mod cases;
 
 /// The cases of the program, in the order that a run without `--case` runs them.
-const CASES: [&str; 22] = [
+const CASES: [&str; 25] = [
     "build",
     "full-check",
     "clean-target",
@@ -97,7 +101,7 @@ const CASES: [&str; 22] = [
     "helper-fails",
     "detect",
     "default-expected",
-    "one-sudo",
+    "one-call",
     "time",
     "check",
     "fix-closes",
@@ -107,6 +111,9 @@ const CASES: [&str; 22] = [
     "firewall-persist",
     "firewall-reload",
     "state-kinds",
+    "way-in",
+    "way-in-cut",
+    "way-in-old",
     "refused-forced",
     "signed-plans",
     "hardware-keys-only",
@@ -122,7 +129,7 @@ const GATEWAY_CASES: [&str; 13] = [
     "helper-fails",
     "detect",
     "default-expected",
-    "one-sudo",
+    "one-call",
     "time",
     "check",
     "fix-closes",
@@ -307,7 +314,7 @@ fn check_run_folder(run: &Path) -> Result<(), String> {
 }
 
 /// The words of a case as the forced command passes them on, or `None` when it cannot. The
-/// forced command `set -f; exec sudo -n /usr/local/sbin/seawall-helper $SSH_ORIGINAL_COMMAND`
+/// forced command `set -f; exec /usr/local/sbin/seawall-helper ask $SSH_ORIGINAL_COMMAND`
 /// splits the command on blanks, so a case with no words, an empty word or a word that holds
 /// whitespace would reach the helper as other words. `set -f` keeps glob characters as they are.
 fn sendable(words: &[String]) -> Option<String> {
@@ -347,40 +354,18 @@ impl Account {
     }
 }
 
-/// Who refuses a call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Refuser {
-    /// The account's sudoers rule covers the words, so the helper runs and refuses them.
-    Helper,
-    /// The rule does not cover the words, so `sudo -n` refuses them.
-    Sudo,
-}
-
-/// Who refuses the words for the account, from the rules of `helper/sudoers.d/seawall`:
-/// `seawall-read` may run `inspect` with any words, and `seawall-write` may run `apply`,
-/// `confirm` and `reverse` with any words, and `inspect helper_checksum` exactly.
-fn expected(account: Account, words: &[String]) -> Refuser {
-    let mode = words.first().map(String::as_str).unwrap_or("");
-    let covered = match account {
-        Account::Read => mode == "inspect",
-        Account::Write => {
-            matches!(mode, "apply" | "confirm" | "reverse")
-                || words == ["inspect", "helper_checksum"]
-        }
-    };
-    if covered {
-        Refuser::Helper
-    } else {
-        Refuser::Sudo
+/// The reason that the front gives for refused words. It is the reason of the helper's tests, but the
+/// front does not know the modes of the firewall units, which only root runs.
+fn front_reason(words: &[String], reason: &str) -> String {
+    match words.first().map(String::as_str) {
+        Some("load-tables" | "load-ruleset") => "unknown mode".to_string(),
+        _ => reason.to_string(),
     }
 }
 
-/// Checks the result of one refused call. `Helper` passes on exit 64, no standard output and a
-/// standard error of exactly `seawall-helper: <reason>` and a newline. `Sudo` passes on exit 1,
-/// no standard output and a standard error that starts with `sudo: `. An error says what
-/// differed.
+/// Checks the result of one refused call: exit 64, no standard output and a standard error of
+/// exactly `seawall-helper: <reason>` and a newline. An error says what differed.
 fn check_refusal(
-    refuser: Refuser,
     reason: &str,
     exit: Option<u32>,
     stdout: &[u8],
@@ -389,16 +374,10 @@ fn check_refusal(
     let Some(exit) = exit else {
         return Err("no exit status".to_string());
     };
-    let (want_exit, stderr_ok) = match refuser {
-        Refuser::Helper => (
-            64,
-            stderr == format!("seawall-helper: {reason}\n").as_bytes(),
-        ),
-        Refuser::Sudo => (1, stderr.starts_with(b"sudo: ")),
-    };
-    if exit != want_exit || !stdout.is_empty() || !stderr_ok {
+    let want = format!("seawall-helper: {reason}\n");
+    if exit != 64 || !stdout.is_empty() || stderr != want.as_bytes() {
         return Err(format!(
-            "want the {refuser:?} refusal (exit {want_exit}), got exit {exit}, stdout {:?}, stderr {:?}",
+            "want the refusal {reason:?} (exit 64), got exit {exit}, stdout {:?}, stderr {:?}",
             String::from_utf8_lossy(&stdout[..stdout.len().min(300)]),
             String::from_utf8_lossy(&stderr[..stderr.len().min(300)]),
         ));
@@ -457,11 +436,9 @@ fn load_scope(text: &str) -> Result<Vec<Target>, String> {
         .collect()
 }
 
-/// A refused case that the forced command can carry: the command to send, the words and the
-/// helper's reason.
+/// A refused case that the forced command can carry: the command to send and the front's reason.
 struct Sent {
     command: String,
-    words: Vec<String>,
     reason: String,
 }
 
@@ -473,8 +450,7 @@ fn sent_cases() -> (Vec<Sent>, usize) {
         match sendable(&case.words) {
             Some(command) => sent.push(Sent {
                 command,
-                words: case.words,
-                reason: case.reason,
+                reason: front_reason(&case.words, &case.reason),
             }),
             None => not_sent += 1,
         }
@@ -1123,11 +1099,11 @@ mod linux {
     use super::connect::{self, Pin};
     use super::tools::{Ctx, Outcome, Role};
     use super::{
-        APT_UNITS, Account, Args, CallRecord, LOCKED, OBJECT, ObjectState, PlanBlock, Refuser,
-        Snapshot, Target, VALID_FOR, account_lock_block, apply_command, apt_jobs_line, call_line,
-        cancel_command, check_done, check_refusal, compare, expected, hardware_approvers,
-        hardware_fact, hardware_signature, host_key_fingerprint, load_scope, new_plan_id,
-        refused_plans, sent_cases, signed_input, signed_input_with, with_put_back,
+        APT_UNITS, Account, Args, CallRecord, LOCKED, OBJECT, ObjectState, PlanBlock, Snapshot,
+        Target, VALID_FOR, account_lock_block, apply_command, apt_jobs_line, call_line,
+        cancel_command, check_done, check_refusal, compare, hardware_approvers, hardware_fact,
+        hardware_signature, host_key_fingerprint, load_scope, new_plan_id, refused_plans,
+        sent_cases, signed_input, signed_input_with, with_put_back,
     };
     use protocol::parse::approvers::HARDWARE_KEYS_ONLY;
 
@@ -1273,8 +1249,7 @@ mod linux {
     }
 
     /// The case `refused-forced`: each sendable refused case, through the forced command of
-    /// each account on each machine of the chosen distributions, is refused by the helper or by
-    /// sudo as `expected` says, and `inspect pending` reads the same on each machine before and
+    /// each account on each machine of the chosen distributions, is refused by the front, and `inspect pending` reads the same on each machine before and
     /// after. On each clean machine, it reads `none`.
     pub async fn refused_forced(ctx: &Ctx) -> Result<Outcome, String> {
         let run = ctx.run.as_path();
@@ -1322,12 +1297,9 @@ mod linux {
                 let mut session = Session::connect(target, account, key).await?;
                 let mut result = Ok(());
                 for case in &sent {
-                    let refuser = expected(account, &case.words);
                     result = match session.call(&case.command, None).await {
-                        Ok(out) => {
-                            check_refusal(refuser, &case.reason, out.exit, &out.stdout, &out.stderr)
-                                .map_err(|e| format!("{}: {:?}: {e}", session.what, case.command))
-                        }
+                        Ok(out) => check_refusal(&case.reason, out.exit, &out.stdout, &out.stderr)
+                            .map_err(|e| format!("{}: {:?}: {e}", session.what, case.command)),
                         Err(e) => Err(e),
                     };
                     if result.is_err() {
@@ -1429,7 +1401,7 @@ mod linux {
     }
 
     /// The socket of the admin channel of a machine.
-    fn admin_socket(run: &Path, machine: &str) -> Result<PathBuf, String> {
+    pub(crate) fn admin_socket(run: &Path, machine: &str) -> Result<PathBuf, String> {
         let socket = run.join(format!("{machine}.qga"));
         if !std::fs::metadata(&socket).is_ok_and(|m| m.file_type().is_socket()) {
             return Err(format!(
@@ -1541,7 +1513,6 @@ mod linux {
             put_approvers(agent, machine, read_key, file, fact.as_bytes()).await?;
             let out = session.call(&apply, Some(&input)).await?;
             check_refusal(
-                Refuser::Helper,
                 &format!("refused: {reason}"),
                 out.exit,
                 &out.stdout,
@@ -1729,13 +1700,7 @@ mod linux {
             if call == "cancel" {
                 check_done(out.exit, &out.stdout, &out.stderr)
             } else {
-                check_refusal(
-                    Refuser::Helper,
-                    "refused: plan_replayed",
-                    out.exit,
-                    &out.stdout,
-                    &out.stderr,
-                )
+                check_refusal("refused: plan_replayed", out.exit, &out.stdout, &out.stderr)
             }
             .map_err(|e| format!("{}: {command:?}: {e}", session.what))?;
             compare(&machine.name, &format!("{command:?}"), &first, &now?, true)?;
@@ -1795,7 +1760,7 @@ mod linux {
 
     /// Runs one case of the run.
     pub async fn run_case(ctx: &mut Ctx, case: &str, args: &Args) -> Result<Outcome, String> {
-        use super::{expected as exp, fixes, inspect};
+        use super::{expected as exp, fixes, inspect, way_in};
         match case {
             "build" => {
                 let bins = super::tools::build(&ctx.places, &ctx.scratch.path)?;
@@ -1809,7 +1774,7 @@ mod linux {
             "helper-fails" => inspect::linux::helper_fails(ctx),
             "detect" => inspect::linux::detect(ctx),
             "default-expected" => exp::linux::default_expected(ctx),
-            "one-sudo" => exp::linux::one_sudo(ctx).await,
+            "one-call" => exp::linux::one_call(ctx).await,
             "time" => exp::linux::time(ctx).await,
             "check" => fixes::linux::check(ctx),
             "fix-closes" => fixes::linux::fix_closes(ctx).await,
@@ -1819,6 +1784,9 @@ mod linux {
             "firewall-persist" => fixes::linux::firewall_persist(ctx).await,
             "firewall-reload" => fixes::linux::firewall_reload(ctx).await,
             "state-kinds" => fixes::linux::state_kinds(ctx).await,
+            "way-in" => way_in::linux::way_in(ctx).await,
+            "way-in-cut" => way_in::linux::way_in_cut(ctx).await,
+            "way-in-old" => way_in::linux::way_in_old(ctx).await,
             "refused-forced" => refused_forced(ctx).await,
             "signed-plans" => signed_plans(ctx, args.out.as_deref()).await,
             "hardware-keys-only" => hardware_keys_only(ctx).await,
@@ -1905,7 +1873,6 @@ mod linux {
                 changed,
             ))?;
             check_refusal(
-                Refuser::Helper,
                 &format!("refused: {}", plan.reason),
                 out.exit,
                 &out.stdout,
@@ -2027,14 +1994,8 @@ mod linux {
             &out.stderr,
             changed,
         ))?;
-        check_refusal(
-            Refuser::Helper,
-            "refused: plan_replayed",
-            out.exit,
-            &out.stdout,
-            &out.stderr,
-        )
-        .map_err(|e| format!("{}: {apply:?} again: {e}", session.what))?;
+        check_refusal("refused: plan_replayed", out.exit, &out.stdout, &out.stderr)
+            .map_err(|e| format!("{}: {apply:?} again: {e}", session.what))?;
         let again = again?;
         compare(
             &machine.name,
@@ -2210,7 +2171,7 @@ mod tests {
                 "helper-fails",
                 "detect",
                 "default-expected",
-                "one-sudo",
+                "one-call",
                 "time",
                 "check",
                 "fix-closes",
@@ -2220,6 +2181,9 @@ mod tests {
                 "firewall-persist",
                 "firewall-reload",
                 "state-kinds",
+                "way-in",
+                "way-in-cut",
+                "way-in-old",
                 "refused-forced",
                 "signed-plans",
                 "hardware-keys-only",
@@ -2248,6 +2212,9 @@ mod tests {
             "firewall-persist",
             "firewall-reload",
             "state-kinds",
+            "way-in",
+            "way-in-cut",
+            "way-in-old",
             "refused-forced",
             "signed-plans",
             "hardware-keys-only",
@@ -2379,62 +2346,24 @@ mod tests {
     }
 
     #[test]
-    fn who_refuses() {
-        use Account::{Read, Write};
-        use Refuser::{Helper, Sudo};
-        for (account, words, want) in [
-            (Read, &["inspect", "unknown"][..], Helper),
-            (Read, &["inspect"][..], Helper),
-            (Read, &["inspect", "helper_checksum", "x"][..], Helper),
-            (Read, &["apply", "x"][..], Sudo),
-            (Read, &["confirm", "p1"][..], Sudo),
-            (Read, &["reverse", "p1"][..], Sudo),
-            (Read, &["unknown"][..], Sudo),
-            (Read, &["Inspect", "pending"][..], Sudo),
-            (Write, &["apply"][..], Helper),
-            (Write, &["apply", "x"][..], Helper),
-            (Write, &["confirm", "p1", "x"][..], Helper),
-            (Write, &["reverse", "x"][..], Helper),
-            (Write, &["inspect", "helper_checksum"][..], Helper),
-            (Write, &["inspect", "helper_checksum", "x"][..], Sudo),
-            (Write, &["inspect", "pending"][..], Sudo),
-            (Write, &["inspect"][..], Sudo),
-            (Write, &["unknown"][..], Sudo),
-            (Write, &["APPLY", "p1"][..], Sudo),
-        ] {
-            assert_eq!(
-                expected(account, &strings(words)),
-                want,
-                "{account:?} {words:?}"
-            );
-        }
+    fn the_reason_of_the_front() {
+        let reason = |words: &[&str]| front_reason(&strings(words), "the reason of the tests");
+        assert_eq!(reason(&["load-tables", "x"]), "unknown mode");
+        assert_eq!(reason(&["load-ruleset"]), "unknown mode");
+        assert_eq!(reason(&["apply", "load-tables"]), "the reason of the tests");
+        assert_eq!(reason(&[]), "the reason of the tests");
     }
 
     #[test]
     fn the_refusal_checks() {
         let r = "unknown mode";
-        let helper_err = b"seawall-helper: unknown mode\n";
-        assert!(check_refusal(Refuser::Helper, r, Some(64), b"", helper_err).is_ok());
-        assert!(check_refusal(Refuser::Helper, r, Some(1), b"", helper_err).is_err());
-        assert!(check_refusal(Refuser::Helper, r, None, b"", helper_err).is_err());
-        assert!(check_refusal(Refuser::Helper, r, Some(64), b"x", helper_err).is_err());
-        assert!(check_refusal(Refuser::Helper, "no mode", Some(64), b"", helper_err).is_err());
-        assert!(
-            check_refusal(
-                Refuser::Helper,
-                r,
-                Some(64),
-                b"",
-                b"seawall-helper: unknown mode"
-            )
-            .is_err()
-        );
-        let sudo_err = b"sudo: a password is required\n";
-        assert!(check_refusal(Refuser::Sudo, r, Some(1), b"", sudo_err).is_ok());
-        assert!(check_refusal(Refuser::Sudo, r, Some(64), b"", helper_err).is_err());
-        assert!(check_refusal(Refuser::Sudo, r, Some(1), b"", b"other\n").is_err());
-        assert!(check_refusal(Refuser::Sudo, r, Some(1), b"x", sudo_err).is_err());
-        assert!(check_refusal(Refuser::Sudo, r, None, b"", sudo_err).is_err());
+        let err = b"seawall-helper: unknown mode\n";
+        assert!(check_refusal(r, Some(64), b"", err).is_ok());
+        assert!(check_refusal(r, Some(1), b"", err).is_err());
+        assert!(check_refusal(r, None, b"", err).is_err());
+        assert!(check_refusal(r, Some(64), b"x", err).is_err());
+        assert!(check_refusal("no mode", Some(64), b"", err).is_err());
+        assert!(check_refusal(r, Some(64), b"", b"seawall-helper: unknown mode").is_err());
     }
 
     #[test]
@@ -2692,11 +2621,9 @@ mod tests {
     #[test]
     fn a_signed_refusal_is_the_helpers_line() {
         let ok = b"seawall-helper: refused: plan_expired\n";
-        assert!(check_refusal(Refuser::Helper, "refused: plan_expired", Some(64), b"", ok).is_ok());
-        assert!(
-            check_refusal(Refuser::Helper, "refused: plan_replayed", Some(64), b"", ok).is_err()
-        );
-        assert!(check_refusal(Refuser::Helper, "refused: plan_expired", Some(1), b"", ok).is_err());
+        assert!(check_refusal("refused: plan_expired", Some(64), b"", ok).is_ok());
+        assert!(check_refusal("refused: plan_replayed", Some(64), b"", ok).is_err());
+        assert!(check_refusal("refused: plan_expired", Some(1), b"", ok).is_err());
         assert!(check_done(Some(0), b"", b"").is_ok());
         assert!(check_done(Some(0), b"x", b"").is_err());
         assert!(check_done(Some(0), b"", b"warning\n").is_err());

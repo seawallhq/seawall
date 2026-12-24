@@ -6,7 +6,8 @@
 //! [`sshsig`] checks the approver's `SSHSIG` signature over it or over a domain state. [`SIGNED_PLANS_REQUIRED`] says
 //! that the helper's `apply` refuses a plan that comes with no signature. [`recipe`] describes each
 //! fix as a list of actions, which the helper carries out. [`batch`] holds the input
-//! rules and the output framing of the helper's `inspect batch`.
+//! rules and the output framing of the helper's `inspect batch`. [`frames`] holds the frames between
+//! the front part that an SSH key starts and the services behind the sockets.
 //!
 //! The values are the helper's, from "Closed lists" and "The helper" of docs/designs/seawall.md.
 //! docs/designs/check_library.md, "The Rust helper", says why one crate holds them: the tool and
@@ -20,6 +21,7 @@ pub mod args;
 pub mod batch;
 pub mod debver;
 pub mod facts;
+pub mod frames;
 pub mod parse;
 pub mod plan_block;
 pub mod recipe;
@@ -59,6 +61,11 @@ pub const EXIT_CHANGED: i32 = 2;
 /// claimed the nonce of the plan's signed block. This run changed nothing, but the other run can
 /// change the target. One line on stderr gives the reason.
 pub const EXIT_IN_USE: i32 = 3;
+
+/// Exit 4: for `ask` only, the answer of the service was cut or malformed after the request went out.
+/// Nothing says how the run ended, so it is never a success and never "nothing changed". One line on
+/// stderr names the socket.
+pub const EXIT_UNKNOWN: i32 = 4;
 
 /// Exit 64: the helper refused the input, and no command ran. One line on stderr gives the reason.
 pub const EXIT_REFUSED: i32 = 64;

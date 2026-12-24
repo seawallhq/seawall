@@ -1001,7 +1001,7 @@ pub struct GatewaySpec {
 /// The two records of a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Record {
-    /// The check cases, `default-expected`, `one-sudo` and `time`: installation `test-inspect`.
+    /// The check cases, `default-expected`, `one-call` and `time`: installation `test-inspect`.
     Inspect,
     /// The fix cases: installation `test-fixes`.
     Fixes,

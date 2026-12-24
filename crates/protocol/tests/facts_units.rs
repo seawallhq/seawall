@@ -140,6 +140,9 @@ fn service_show(name: &str, kind: &str, active: &str, sub: &str, restarts: &str)
 
 #[test]
 fn systemd_active_units() {
+    let own = |name: &str, active| {
+        service_show(&format!("{name}.service"), "simple", active, "running", "0")
+    };
     let text = [
         service_show("loop.service", "simple", "activating", "auto-restart", "2"),
         service_show("broken.service", "oneshot", "failed", "failed", "0"),
@@ -163,6 +166,14 @@ fn systemd_active_units() {
         // This service ended between the list and its properties.
         service_show("ended.service", "oneshot", "inactive", "dead", "0"),
         service_show("ending.service", "simple", "deactivating", "stop", "0"),
+        // Seawall's own connections, of which one is this read. systemd 257 has the longer form.
+        own("seawall-check@7-162-997", "active"),
+        own("seawall-fix-ssh@0-163_4711-996", "activating"),
+        // One that failed, and services that only look like one.
+        own("seawall-check@8-164-997", "failed"),
+        own("seawall-check@", "active"),
+        own("seawall-check@x", "active"),
+        own("seawall-other@1-2-3", "active"),
     ]
     .join("\n");
     let value = active_units(&text).unwrap();
@@ -172,7 +183,11 @@ fn systemd_active_units() {
          broken.service oneshot failed failed 0\n\
          loop.service simple activating auto-restart 2\n\
          refresh.service simple refreshing refresh-extensions 0\n\
-         reload.service notify-reload reloading reload 9"
+         reload.service notify-reload reloading reload 9\n\
+         seawall-check@.service simple active running 0\n\
+         seawall-check@8-164-997.service simple failed running 0\n\
+         seawall-check@x.service simple active running 0\n\
+         seawall-other@1-2-3.service simple active running 0"
     );
     assert!(Fact::ActiveUnits.can_print(&value));
 

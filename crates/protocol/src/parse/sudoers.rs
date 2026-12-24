@@ -25,14 +25,6 @@ const COUNT: ParseError =
 const MAIN_FILE: &str = "/etc/sudoers";
 /// The folder of the drop-ins, with its final slash.
 const DROP_IN_DIR: &str = "/etc/sudoers.d/";
-/// The name of Seawall's own drop-in. Only its [`OWN_RULES`] are left out.
-const OWN_DROP_IN: &str = "seawall";
-/// The rules of `helper/sudoers.d/seawall`, as `cvtsudoers` prints them, unfolded. A test compares
-/// them with that file.
-const OWN_RULES: [&str; 2] = [
-    "seawall-read ALL = (root) NOPASSWD: /usr/local/sbin/seawall-helper inspect, /usr/local/sbin/seawall-helper inspect *",
-    "seawall-write ALL = (root) NOPASSWD: /usr/local/sbin/seawall-helper apply, /usr/local/sbin/seawall-helper apply *, /usr/local/sbin/seawall-helper confirm, /usr/local/sbin/seawall-helper confirm *, /usr/local/sbin/seawall-helper reverse, /usr/local/sbin/seawall-helper reverse *, /usr/local/sbin/seawall-helper inspect helper_checksum",
-];
 
 /// The scopes of a setting, with the character after `Defaults` that gives each.
 const SCOPES: [(&str, u8); 5] = [
@@ -126,8 +118,9 @@ pub fn defaults(plain: impl AsRef<[u8]>) -> Result<String, ParseError> {
 /// Rule `i` of the plain output is rule `i` of the expanded one. Each rule of a drop-in claims one
 /// unclaimed rule of the same text, which gives the file. A rule without a claim gets
 /// `/etc/sudoers`. The output of a drop-in also holds the rules of the files that it includes, so
-/// they get the name of the drop-in. A rule of Seawall's own drop-in is left out only when its text
-/// is one of the [`OWN_RULES`]. Of identical lines only the last stays, because the last match wins.
+/// they get the name of the drop-in. Of identical lines only the last stays, because the last match
+/// wins. No rule is left out, also not the one that an earlier version of Seawall installed: nothing
+/// uses it any more, so a target that still has it gets a finding.
 pub fn rules<T>(
     plain: &T,
     expanded: &T,
@@ -160,13 +153,8 @@ where
         }
     }
     let mut lines = Vec::new();
-    for ((rule, text), file) in expanded
-        .iter()
-        .zip(plain.iter().map(|r| &r.text))
-        .zip(files)
-    {
+    for (rule, file) in expanded.iter().zip(files) {
         let file = match file {
-            Some(OWN_DROP_IN) if OWN_RULES.iter().any(|own| own.as_bytes() == text) => continue,
             Some(name) => format!("{DROP_IN_DIR}{}", escape(name.as_bytes())),
             None => MAIN_FILE.to_string(),
         };

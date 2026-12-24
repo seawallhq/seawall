@@ -571,7 +571,7 @@ const DIAGNOSTICS: [(&str, &[&str]); 10] = [
         &[
             "-c",
             "%a %U:%G %s %n",
-            "/var/lib/seawall-read/.ssh/authorized_keys",
+            "/etc/seawall-target/login/seawall-read/.ssh/authorized_keys",
         ],
     ),
     (
@@ -714,21 +714,20 @@ pub mod linux {
     use crate::qmp;
     use crate::tools::{Ctx, GatewaySpec, Outcome, Record, Role};
     use crate::{
-        Account, Refuser, Target, check_done, check_refusal, host_key_fingerprint, plan_id,
-        signed_input,
+        Account, Target, check_done, check_refusal, host_key_fingerprint, plan_id, signed_input,
     };
 
     /// How long the targets have to reverse the guarded plans by themselves.
-    const GUARD_DEADLINE: Duration = Duration::from_secs(120);
+    pub(crate) const GUARD_DEADLINE: Duration = Duration::from_secs(120);
 
     /// The pause between two reads of `pending` while the guard runs.
     const GUARD_POLL: Duration = Duration::from_secs(5);
 
     /// How long a guarded block stays valid.
-    const VALID_FOR: u64 = 3600;
+    pub(crate) const VALID_FOR: u64 = 3600;
 
     /// The planted machines of the chosen distributions, each with its address.
-    fn planted(ctx: &Ctx) -> Vec<(String, String)> {
+    pub(crate) fn planted(ctx: &Ctx) -> Vec<(String, String)> {
         ctx.of(&[Role::Planted])
             .iter()
             .map(|m| (m.name.clone(), m.address.clone().unwrap_or_default()))
@@ -752,20 +751,20 @@ pub mod linux {
     }
 
     /// The targets of the run's scope file, through the forwards on 127.0.0.1, and the read key.
-    struct Reader {
+    pub(crate) struct Reader {
         targets: Vec<Target>,
-        key: Arc<PrivateKey>,
+        pub(crate) key: Arc<PrivateKey>,
     }
 
     impl Reader {
-        fn new(ctx: &Ctx) -> Result<Reader, String> {
+        pub(crate) fn new(ctx: &Ctx) -> Result<Reader, String> {
             Ok(Reader {
                 targets: read_scope(&ctx.run)?,
                 key: load_key(&ctx.run, Account::Read)?,
             })
         }
 
-        fn target(&self, name: &str) -> Result<&Target, String> {
+        pub(crate) fn target(&self, name: &str) -> Result<&Target, String> {
             self.targets
                 .iter()
                 .find(|t| t.name == name)
@@ -773,11 +772,11 @@ pub mod linux {
         }
 
         /// The fact of the check on the machine, read as `seawall-read`.
-        async fn fact(&self, machine: &str, check: &str) -> Result<Vec<u8>, String> {
+        pub(crate) async fn fact(&self, machine: &str, check: &str) -> Result<Vec<u8>, String> {
             inspect(self.target(machine)?, Arc::clone(&self.key), fact_of(check)).await
         }
 
-        async fn pending(&self, machine: &str) -> Result<Vec<u8>, String> {
+        pub(crate) async fn pending(&self, machine: &str) -> Result<Vec<u8>, String> {
             inspect(
                 self.target(machine)?,
                 Arc::clone(&self.key),
@@ -787,7 +786,7 @@ pub mod linux {
         }
 
         /// Fails when `pending` on the machine lists the plan id.
-        async fn not_pending(&self, machine: &str, plan_id: &str) -> Result<(), String> {
+        pub(crate) async fn not_pending(&self, machine: &str, plan_id: &str) -> Result<(), String> {
             if lists(&self.pending(machine).await?, plan_id) {
                 return Err(format!("pending on {machine} still lists {plan_id}"));
             }
@@ -935,7 +934,7 @@ pub mod linux {
         Ok(Outcome::Done)
     }
 
-    fn now() -> Result<u64, String> {
+    pub(crate) fn now() -> Result<u64, String> {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -1588,7 +1587,7 @@ pub mod linux {
 
             self.at("load-tables as seawall-write");
             let out = self.call("load-tables", None).await?;
-            check_refusal(Refuser::Sudo, "", out.exit, &out.stdout, &out.stderr)
+            check_refusal("unknown mode", out.exit, &out.stdout, &out.stderr)
                 .map_err(|e| format!("{}: load-tables as seawall-write: {e}", self.machine))?;
 
             self.at("the reverse");
@@ -1695,7 +1694,7 @@ pub mod linux {
                 for command in [cancel_of(&apply), apply] {
                     let out = self.call(&command, Some(&input)).await?;
                     let reason = "refused: plan_mismatch";
-                    check_refusal(Refuser::Helper, reason, out.exit, &out.stdout, &out.stderr)
+                    check_refusal(reason, out.exit, &out.stdout, &out.stderr)
                         .map_err(|e| format!("{}: {command:?}: {e}", self.machine))?;
                 }
                 self.nonce_is(&block.nonce, "unused").await?;

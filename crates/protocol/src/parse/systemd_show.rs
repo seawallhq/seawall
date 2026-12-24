@@ -64,13 +64,32 @@ pub fn unit(systemctl_show: &str) -> Result<String, ParseError> {
     Ok(format!("{} {active}", or_dash(file)))
 }
 
+/// Whether the service is one connection of a socket of Seawall: an instance of one of the four services
+/// of `helper/`, with the name that systemd gives it. For an `AF_UNIX` socket, that is the number of the
+/// connection, the PID and the uid of the client, and since systemd 257 the inode of a pidfd too.
+///
+/// Such an instance runs while the fact is read, because the read itself comes through one. A
+/// comparison of two reads would count the first one as a service that the fix stopped.
+fn own_instance(name: &str) -> bool {
+    let service = name.strip_prefix("seawall-");
+    let parts = service.and_then(|s| s.strip_suffix(".service")?.split_once('@'));
+    parts.is_some_and(|(template, instance)| {
+        ["check", "fix-ssh", "fix-account", "fix-firewall"].contains(&template)
+            && instance.contains('-')
+            && instance
+                .bytes()
+                .all(|c| c.is_ascii_digit() || matches!(c, b'-' | b'_'))
+    })
+}
+
 /// The value of `active_units` from the properties `Id`, `Type`, `ActiveState`, `SubState` and
 /// `NRestarts` of the services in the states of `LISTED_STATES`: one line
 /// `<name> <type> <active state> <sub-state> <restarts>` per service, sorted by the name.
 ///
 /// A service in another active state changed between systemctl's list and its properties, and is
-/// left out. An empty list is refused: `systemd-journald.service` runs on both target
-/// distributions, so a list with no service is an output that cannot be used.
+/// left out. So is a running instance of Seawall's own services ([`own_instance`]). An empty list is
+/// refused: `systemd-journald.service` runs on both target distributions, so a list with no service is
+/// an output that cannot be used.
 pub fn active_units(systemctl_show: &str) -> Result<String, ParseError> {
     let mut units = Vec::new();
     for block in blocks(systemctl_show) {
@@ -78,7 +97,7 @@ pub fn active_units(systemctl_show: &str) -> Result<String, ParseError> {
             &block,
             ["Id", "Type", "ActiveState", "SubState", "NRestarts"],
         )?;
-        if LISTED_STATES.contains(&active) {
+        if LISTED_STATES.contains(&active) && !(active != "failed" && own_instance(name)) {
             let line = format!("{name} {} {active} {sub} {restarts}", or_dash(kind));
             units.push((name, line));
         }

@@ -25,6 +25,10 @@
 //! ("Approver-signed plans" of docs/designs/check_library.md). A `cancel` request carries the same
 //! fields and runs `seawall-helper apply cancel`, which uses up the block and changes nothing else.
 //! `confirm` and `reverse` send no input.
+//!
+//! On the target, the forced command of the key passes the words to a service behind a socket. When its
+//! answer was cut, the helper exits 4 (`protocol::EXIT_UNKNOWN`), and the result is `no_result`, as
+//! for a lost connection: the change can be there or not.
 
 use std::fs;
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
@@ -1095,7 +1099,12 @@ mod tests {
             mode_outcome(output(Some(3))),
             Err(("plan_in_use", "seawall-helper: why".to_string()))
         );
-        assert_eq!(reason(output(Some(4))), "no_result");
+        // The front of the helper got no whole answer, so the change can be there or not.
+        let cut = output(Some(protocol::EXIT_UNKNOWN as u32));
+        assert_eq!(
+            mode_outcome(cut),
+            Err(("no_result", "the helper exited 4".to_string()))
+        );
         assert_eq!(reason(output(None)), "no_result");
         assert_eq!(reason(Err(RunError::OutputTooLong)), "no_result");
         assert_eq!(reason(Err(RunError::TimedOut(MODE_TIMEOUT))), "no_result");

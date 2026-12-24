@@ -236,7 +236,7 @@ const ALLOWED: &[(&str, &[&str], &[&str])] = &[
         "helper/src/main.rs",
         &["inspect"],
         &[
-            "Refusal , inspect , parse_args",
+            "use helper :: inspect :: { self , PENDING_DIR } ;",
             "inspect :: run (",
             "inspect :: batch (",
             "inspect :: Cannot (",

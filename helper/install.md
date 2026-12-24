@@ -2,10 +2,10 @@
 
 The operator installs the Seawall helper on each target server with their own administrator access. The tool never installs or updates the helper. These steps put six things on the target:
 
-*   Two accounts.
+*   Two accounts, with login folders that root owns.
 *   The helper binary.
 *   The firewall boot unit and the two drop-ins of `nftables.service`.
-*   The permission rule.
+*   The way in: four sockets, each with a service.
 *   The tool's two public keys.
 *   The approvers file.
 
@@ -18,7 +18,7 @@ The steps hold for Debian 13, Debian 12, Ubuntu 24.04 LTS and Ubuntu 22.04 LTS, 
 *   The tool's two public keys: the read key `/var/lib/seawall/keys/read.pub` for `seawall-read` and the write key `/var/lib/seawall/keys/write.pub` for `seawall-write`. `seawall init` writes both files on the tool's machine and prints both lines.
 *   The helper binary of the target's architecture, `seawall-helper-x86_64` or `seawall-helper-aarch64`, from the Seawall version of the tool. `uname -m` on the target names the architecture. Build the binaries with `cargo run --locked -p xtask -- helper-build` in the tool's source tree, which writes them to `target/helper/`, or take them from a release. "Rebuild and compare" below checks a release's binaries. Copy the binary into the `helper/` folder on the target.
 *   The file `SHA256SUMS` with the checksums of these binaries, in the same folder. `helper-build` writes it to `helper/SHA256SUMS`. A release has it next to its binaries. It is not in the repository.
-*   These packages: `openssh-server`, `iproute2`, `nftables`, `passwd`, `dpkg`, `sudo`, `systemd`, `util-linux` (for `flock`), `coreutils` and `libc-bin`. Step 1 installs the ones that a minimal install leaves out.
+*   These packages: `openssh-server`, `iproute2`, `nftables`, `passwd`, `dpkg`, `sudo` (for `cvtsudoers`, which the sudo facts run), `systemd`, `util-linux` (for `flock`), `coreutils` and `libc-bin`. Step 1 installs the ones that a minimal install leaves out.
 
 A Debian 13 install with a root password has no `sudo` until you install it. Run step 1 as root, with `su -`.
 
@@ -35,23 +35,19 @@ The other packages are part of every install of Debian 13, Debian 12, Ubuntu 24.
 
 ## 2. Create the two accounts
 
-Each account is a system account with a home folder and `/bin/sh` as its login shell. The login shell runs the forced command of step 5.
+Each account is a system account with `/bin/sh` as its login shell. The login shell runs the forced command of step 5. Root owns the login folder of the account, so the account can read its key file and cannot change it.
 
 ```sh
+install -d -o root -g root -m 0755 /etc/seawall-target /etc/seawall-target/login
 for account in seawall-read seawall-write; do
-  useradd --system --user-group --create-home --home-dir "/var/lib/$account" --shell /bin/sh --password '*' --key HOME_MODE=0700 "$account"
+  useradd --system --user-group --no-create-home --home-dir "/etc/seawall-target/login/$account" --shell /bin/sh --password '*' "$account"
+  install -d -o root -g "$account" -m 0750 "/etc/seawall-target/login/$account" "/etc/seawall-target/login/$account/.ssh"
 done
 ```
 
 The accounts get no password. `--password '*'` puts `*` in the password field, and no password matches `*`. A key still logs in to such an account, also on a server with `UsePAM no` in its SSH configuration. Without the option, `useradd` writes `!`, and a server with `UsePAM no` then refuses the key login too.
 
-`--key HOME_MODE=0700` closes the home folder to other accounts. Without the option, `useradd` on some releases, such as Debian 12, makes the folder with mode 0755. The check `accounts-home-owner-mode` then reports a finding. If the accounts come from an earlier version of these steps, close the folders once:
-
-```sh
-chmod 0700 /var/lib/seawall-read /var/lib/seawall-write
-```
-
-An account from an earlier version of these steps can also have `!`. It works as before on a server with `UsePAM yes`, which Debian and Ubuntu set in `/etc/ssh/sshd_config`. Only on a server with `UsePAM no`, change it once for each account:
+If the accounts come from an earlier version of these steps, leave them as they are. "Replace an earlier helper" below moves their login folders. Such an account can also have `!`. It works as before on a server with `UsePAM yes`, which Debian and Ubuntu set in `/etc/ssh/sshd_config`. Only on a server with `UsePAM no`, change it once for each account:
 
 ```sh
 usermod -p '*' seawall-read
@@ -74,6 +70,10 @@ grep "  seawall-helper-$arch\$" SHA256SUMS | sha256sum -c - &&
 
 ### Replace an earlier helper
 
+Do the whole of this section. It replaces the helper, the state of an earlier version and the way in of an earlier version. That way in used `sudo`, and the accounts owned their own key files.
+
+If you replace only the helper, it refuses each call of the old way in with exit 64. The reason is `this way in is from an earlier version: do "Replace an earlier helper" in helper/install.md`. The old helper no longer matches the tool, so Seawall does not act on that target either.
+
 This version keeps the state of each kind of fix in a folder of its own: `ssh`, `account` and `firewall`. Earlier versions kept all of it in one folder. The new helper does not read the old saved states or the old nonces, and it does not move them.
 
 Before you replace a helper, finish every plan for its target with the old gateway and the old helper. Do this also when the target has the three folders already. In [docs/install.md](../docs/install.md), step 1 of the upgrade in "9. Start the lookup service" says how. The new helper refuses the signed text of an earlier version with `plan_malformed`. If you leave a plan open, its target can stay busy until 5 minutes after the plan expires. The gateway then needs a restart.
@@ -84,7 +84,7 @@ To look for old state on the target, run as root:
 ls -A /var/lib/seawall-target
 ```
 
-If the folder does not exist, or if it holds only `.lock`, `ssh`, `account` and `firewall`, there is no old state. When every plan is finished, install the binary as above. In every other case, finish each plan with the old helper first. Run these steps as root:
+If the folder does not exist, or if it holds only `.lock`, `ssh`, `account` and `firewall`, there is no old state. When every plan is finished, start at step 6. In every other case, finish each plan with the old helper first. Run these steps as root:
 
 1.  On the tool's machine, approve no fix for this target until the new helper is installed.
 2.  List the plans:
@@ -108,7 +108,30 @@ If the folder does not exist, or if it holds only `.lock`, `ssh`, `account` and 
     rm -rf /var/lib/seawall-target
     ```
 
-6.  Install the binary as above.
+6.  Install the binary as above, then do "Install the firewall boot unit" again.
+7.  Do step 4 of this guide, which installs the four sockets and their services.
+8.  Give the two accounts login folders that root owns:
+
+    ```sh
+    install -d -o root -g root -m 0755 /etc/seawall-target /etc/seawall-target/login
+    for account in seawall-read seawall-write; do
+      install -d -o root -g "$account" -m 0750 "/etc/seawall-target/login/$account" "/etc/seawall-target/login/$account/.ssh"
+      usermod -d "/etc/seawall-target/login/$account" "$account"
+    done
+    ```
+
+    `usermod` refuses an account that has a running process, and names the process. Wait until the process ends, then run the commands again.
+9.  Do step 5, which writes the new key files.
+10. Remove the old permission rule and the old home folders:
+
+    ```sh
+    rm -f /etc/sudoers.d/seawall
+    rm -rf /var/lib/seawall-read /var/lib/seawall-write
+    ```
+
+11. Do step 7, "Check the install".
+
+You can run each of steps 6 to 11 again after a failure. Until `usermod -d` has run, `sshd` still reads the old key file, which the account can change. A key that somebody added there gets a shell of the account, without root.
 
 If you install the new helper first, each old plan stays as it is on the target. An old timer then finds no saved state, so it reverses nothing. `confirm` and `reverse` exit 1 with `no applied step for <plan id>`. To repair this, do "Go back to an earlier helper" below, then start again at step 2.
 
@@ -129,7 +152,28 @@ An earlier helper cannot read the state of this one. Finish each plan of this he
     rm -rf /var/lib/seawall-target/ssh /var/lib/seawall-target/account /var/lib/seawall-target/firewall /var/lib/seawall-pending
     ```
 
-5.  Install the earlier binary, with the `SHA256SUMS` of its version.
+5.  Close the way in and remove it. An earlier helper does not know it and refuses each of its calls:
+
+    ```sh
+    systemctl disable --now seawall-check.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
+    rm -f /etc/systemd/system/seawall-check.socket /etc/systemd/system/seawall-check@.service
+    rm -f /etc/systemd/system/seawall-fix-*.socket /etc/systemd/system/seawall-fix-*@.service
+    systemctl daemon-reload
+    ```
+
+6.  Give the accounts home folders again, as the earlier version needs them:
+
+    ```sh
+    for account in seawall-read seawall-write; do
+      install -d -o "$account" -g "$account" -m 0700 "/var/lib/$account"
+      usermod -d "/var/lib/$account" "$account"
+    done
+    rm -rf /etc/seawall-target/login
+    ```
+
+7.  Do the whole install guide of the earlier version, without the step that creates the accounts. It installs the binary with the `SHA256SUMS` of its version, the permission rule and the key files.
+
+After step 7, the accounts own their key files again. Somebody who gets into one of the accounts can then add a key of their own and come back later. Do "Replace an earlier helper" as soon as you can.
 
 Step 4 also removes the nonces of this helper. A copy of a signed plan that this helper used can run once more until its `not-after` time. If you do not trust the executor or the write key, wait until that time before step 4.
 
@@ -217,40 +261,17 @@ On a target that has the boot unit of an earlier version, do the same steps agai
 
 "The firewall boot unit" below describes what the unit does.
 
-## 4. Install the permission rule
-
-Check the rule first, then install it:
+## 4. Install the way in
 
 ```sh
-visudo -cf sudoers.d/seawall
-install -o root -g root -m 0440 sudoers.d/seawall /etc/sudoers.d/seawall
-visudo -c
+for unit in seawall-check seawall-fix-ssh seawall-fix-account seawall-fix-firewall; do
+  install -o root -g root -m 0644 "$unit.socket" "$unit@.service" /etc/systemd/system/
+done
+systemctl daemon-reload
+systemctl enable --now seawall-check.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
 ```
 
-The rule lets `seawall-read` run `seawall-helper inspect` and `seawall-write` run `seawall-helper apply`, `confirm` and `reverse`, as root, with no password. The helper checks every argument, so the wildcards in the rule give no more than the helper allows. `inspect batch`, which reads a list of facts on standard input, is an `inspect` call, so the same rule allows it.
-
-The rule also lets `seawall-write` run `seawall-helper inspect helper_checksum`, with exactly these words. The executor reads this fact before each mode, as its gate. A target with the earlier rule refuses that read with exit 1, and the executor then acts on nothing there. Install this rule on such a target before the executor acts on it.
-
-A wildcard needs a word after the mode, so each mode also has a rule for the mode word alone. With it, `inspect` alone reaches the helper, which refuses it with exit 64. Some inputs match no rule. `sudo` refuses them with "sudo: a password is required" and exit 1:
-
-*   No mode at all, such as an empty command over SSH.
-*   An unknown mode.
-*   A mode of the other account, such as `apply` for `seawall-read`.
-*   `load-tables` and `load-ruleset`, the modes of the firewall units. Only root runs them.
-
-On Ubuntu 22.04, `sudo` also counts each of these refusals as a failed login when the login stack has `pam_faillock.so`. With the rule in place, Seawall sends no such call. Without the rule, each operation of Seawall on the target adds one failed login. When the account reaches the limit, `sudo` refuses with "sudo: 3 incorrect password attempts" and exit 1. Install the rule again to repair this. The lock does not stop the login with the key or a call that the rule allows, because neither needs a password.
-
-We made these attempts with the rule and the `authorized_keys` line of step 5. Each was refused, or reached the helper as literal words:
-
-| Attempt | Result |
-| --- | --- |
-| `apply`, `confirm` or `reverse` and `id` as `seawall-read` over SSH | `sudo: a password is required`, exit 1 |
-| `inspect pending` as `seawall-write` over SSH | `sudo: a password is required`, exit 1 |
-| `inspect pending; id` as `seawall-read` over SSH | `seawall-helper: unknown fact`, exit 64: the forced command splits it into the words `pending;` and `id` |
-| `$(id)` and `*` as `seawall-read` over SSH | They reach the helper as literal words, because of `set -f` |
-| An unknown fact, a missing or extra argument, the ports `0`, `65536`, `022` and `1a`, names with `;`, `$(id)`, a space, a leading `-` or 33 characters | Refused by the helper, exit 64 |
-
-`sudo -l` as `seawall-read` lists only its rule.
+The mode and the group of each socket file decide which account can connect. "The way in" below says what each socket takes. The accounts need no rule of `sudo`.
 
 ## 5. Install the public keys
 
@@ -258,11 +279,9 @@ Put the read key in the `authorized_keys` file of `seawall-read`, and the write 
 
 ```sh
 install_key() {
-  install -d -o "$1" -g "$1" -m 0700 "/var/lib/$1/.ssh"
-  printf '%s\n' "restrict,command=\"set -f; exec sudo -n /usr/local/sbin/seawall-helper \$SSH_ORIGINAL_COMMAND\" $2" \
-    >"/var/lib/$1/.ssh/authorized_keys"
-  chown "$1:$1" "/var/lib/$1/.ssh/authorized_keys"
-  chmod 0600 "/var/lib/$1/.ssh/authorized_keys"
+  file=/etc/seawall-target/login/$1/.ssh/authorized_keys
+  install -o root -g "$1" -m 0640 /dev/null "$file"
+  printf '%s\n' "restrict,command=\"set -f; exec /usr/local/sbin/seawall-helper ask \$SSH_ORIGINAL_COMMAND\" $2" >"$file"
 }
 install_key seawall-read '<read key>'
 install_key seawall-write '<write key>'
@@ -271,19 +290,14 @@ install_key seawall-write '<write key>'
 Each line in `authorized_keys` then reads:
 
 ```text
-restrict,command="set -f; exec sudo -n /usr/local/sbin/seawall-helper $SSH_ORIGINAL_COMMAND" ssh-ed25519 AAAA... seawall-read
+restrict,command="set -f; exec /usr/local/sbin/seawall-helper ask $SSH_ORIGINAL_COMMAND" ssh-ed25519 AAAA... seawall-read
 ```
 
 *   `restrict` turns off forwarding, the terminal and the other extras of the key.
 *   `command=` runs the helper whatever command the client sends. The words of the client's command become the helper's arguments. They are split on blanks, with globbing off. The shell never reads them as commands. As a result, `inspect pending; id` reaches the helper as three words, and the helper refuses it.
-*   `sudo -n` never asks for a password. It refuses any mode that the rule does not give the account.
+*   `ask` runs as the plain account. It sends the words to a socket and has no right of its own.
 
-`sshd` reads the file only when its owners and modes pass `StrictModes`. `StrictModes` requires these:
-
-*   `.ssh` has mode 0700 and `authorized_keys` mode 0600, both owned by the account.
-*   The home folder is not group-writable or world-writable.
-
-The steps above set them.
+`sshd` reads the file only when its owners and modes pass `StrictModes`. Root or the account must own the login folder, `.ssh` and `authorized_keys`, and nobody else can write to them. The steps above set root as the owner, with mode 0750 for the folders and 0640 for the file. So the account cannot add a key.
 
 ## 6. Enroll the approvers
 
@@ -360,7 +374,7 @@ Enroll each key on the tool's machine too, in `/etc/seawall/approvers`, as [docs
 To see the keys that a target has enrolled:
 
 ```sh
-sudo -u seawall-read sudo -n /usr/local/sbin/seawall-helper inspect approver_keys
+sudo -u seawall-read /usr/local/sbin/seawall-helper ask inspect approver_keys
 ```
 
 It prints `<key id> <SHA256 fingerprint>` for each key, `none` when the file has no key line, or `invalid <reason>`. On a target that takes hardware keys only, the first line is `hardware-keys-only`. When such a target has no key yet, the value is `none`.
@@ -372,10 +386,35 @@ When an approver's key is lost or stolen, remove its line on every target first.
 ## 7. Check the install
 
 ```sh
-sudo -u seawall-read sudo -n /usr/local/sbin/seawall-helper inspect helper_checksum
+/usr/local/sbin/seawall-helper inspect helper_checksum
 ```
 
 It prints the SHA-256 checksum of the installed helper. It equals the line of the target's architecture in `SHA256SUMS`. `seawall scope check` compares it with the lines that the tool ships and refuses a target whose checksum matches none.
+
+The checksum says nothing about the sockets, because the helper gives it without them. So make one call through a socket too:
+
+```sh
+sudo -u seawall-read /usr/local/sbin/seawall-helper ask inspect approver_keys
+```
+
+It prints the keys of step 6. Then look at the four sockets:
+
+```sh
+systemctl is-enabled seawall-check.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
+systemctl is-active seawall-check.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
+stat -c '%n %U %G %a' /run/seawall-target/*.sock
+```
+
+The first command prints `enabled` four times, and the second `active` four times. The last one prints these lines:
+
+```text
+/run/seawall-target/check.sock root seawall-read 660
+/run/seawall-target/fix-account.sock root seawall-write 660
+/run/seawall-target/fix-firewall.sock root seawall-write 660
+/run/seawall-target/fix-ssh.sock root seawall-write 660
+```
+
+If one of them differs, do step 4 again. If a line of `stat` still differs, run `systemctl restart` for that socket.
 
 ## Rebuild and compare
 
@@ -394,6 +433,74 @@ You can check the binaries of a release without trusting them. The build is repr
 On `main` between releases, `helper/SHA256SUMS.release` holds the lines of the last release, or none before the first one. A build from there has no reviewed value, so you trust your own build. You can compare its lines with the job summary of the check `helper-sums` on the same commit. The summary shows the lines that the Linux and the macOS build gave.
 
 After the install, step 7 prints the installed checksum, and `seawall scope check` shows that the tool accepts it.
+
+## The way in
+
+An SSH key of Seawall reaches the sockets of its account and nothing else. The forced command starts `seawall-helper ask` as the plain account. `ask` checks the words, connects to one socket and prints the answer. systemd starts a service for each connection. The service checks the words and the input again, and runs the call as root.
+
+| Socket in `/run/seawall-target/` | Who can connect | Service | Calls |
+| --- | --- | --- | --- |
+| `check.sock` | `seawall-read` | `seawall-check@.service` | Every `inspect` |
+| `fix-ssh.sock` | `seawall-write` | `seawall-fix-ssh@.service` | `apply` and `apply cancel` of `ssh_disable_password_login` |
+| `fix-account.sock` | `seawall-write` | `seawall-fix-account@.service` | `apply` and `apply cancel` of `account_lock` |
+| `fix-firewall.sock` | `seawall-write` | `seawall-fix-firewall@.service` | `apply` and `apply cancel` of `firewall_restrict_port` |
+
+Each of the three fix sockets also takes `confirm` and `reverse`. `ask` picks the socket of the kind that has the name of the plan in `/var/lib/seawall-pending`, and `fix-ssh.sock` for a plan with no name.
+
+`ask inspect helper_checksum` uses no socket, because every account can read the helper file. So `seawall-write` gets this fact too, which the executor reads before each mode.
+
+A stolen write key still needs a signed plan for each `apply`. The services run as root with every right of root, so the sockets do not limit a fault in the helper itself.
+
+The limits are:
+
+*   `check.sock` takes 16 calls at the same time, and each fix socket 8. systemd closes a connection over the limit.
+*   systemd ends a call after 5 minutes. A timer that guards a fix is not part of the call, so it still reverses the fix.
+*   `ask` waits at most 10 seconds for a service to answer the connection, and 310 seconds for the result.
+*   The service waits at most 10 seconds for the whole request. It takes at most 64 words, 8,192 bytes of words and 65,537 bytes of input.
+
+Two failures belong to the way in:
+
+| Exit code | Reason | Meaning |
+| --- | --- | --- |
+| 1 | `cannot reach <socket>` and the cause | The request was not sent, so nothing ran. The socket is closed, belongs to the other account or has too many calls |
+| 4 | `the answer of <socket> is cut, so the result is unknown` and the cause | The request was sent, and no whole answer came back. The call can have run. Seawall never counts it as done or as clean |
+
+After exit 4 of a check, run the check again. After exit 4 of a fix, "The saved states, the lock and the timers" says what the target holds and how to repair it.
+
+### The journal of the way in
+
+Each call leaves two lines in the journal, one before the run and one after it. To read them, run as root:
+
+```sh
+journalctl -u 'seawall-check@*' -u 'seawall-fix-*@*'
+```
+
+```text
+call fix-ssh uid=997 confirm p1
+exit fix-ssh uid=997 0
+```
+
+The words are the ones of the call, and the last number is the exit code. The uid is the one of the account that connected, or `-` when the helper cannot tell. A control character or a byte that is not ASCII prints as an escape. A `call` line with no `exit` line belongs to a call that is still running or was ended.
+
+The service leaves a single line `refused <service> uid=<uid> <reason>` for a request that it cannot read whole or that is over a limit. It runs nothing then.
+
+### Refused calls
+
+We made these calls over SSH with the key of each account, on Debian 13 in a container:
+
+| Call | Result |
+| --- | --- |
+| `inspect pending` as `seawall-write` | `seawall-helper: cannot reach /run/seawall-target/check.sock: Permission denied (os error 13)`, exit 1 |
+| `confirm` or `reverse` and `id` as `seawall-read` | The same for `fix-ssh.sock`, exit 1 |
+| `apply id` as `seawall-read` | `seawall-helper: unknown step type`, exit 64 |
+| `inspect pending; id` as `seawall-read` | `seawall-helper: unknown fact`, exit 64: the forced command splits it into the words `pending;` and `id` |
+| `$(id)` and `*` as `seawall-read` | `seawall-helper: unknown mode`, exit 64: they arrive as literal words, because of `set -f` |
+| `load-tables` or `serve check` as `seawall-read`, and `ask reverse id` as `seawall-write` | `seawall-helper: unknown mode`, exit 64 |
+| No command at all, as `seawall-read` | `seawall-helper: no mode`, exit 64 |
+| `inspect listening 022` and `inspect account_state $(id)` as `seawall-read` | `seawall-helper:` and the reason, exit 64 |
+| `apply account_lock guest p1` with no input, as `seawall-write` | `seawall-helper: refused: signature_missing`, exit 64 |
+
+A shell of each account cannot write to the key file, rename `.ssh` or make a file in the login folder. Each try gave `Permission denied`.
 
 ## The facts
 
@@ -417,7 +524,7 @@ After the install, step 7 prints the installed checksum, and `seawall scope chec
 | `firewall_input` | None | `<manager> <policy> <loopback guard> <SSH limit>`, such as `ufw drop no yes`. The manager is `none`, `ufw`, `firewalld`, `nftables` or `mixed`. The policy is `drop` or `accept`. The last two are `yes` or `no` |
 | `seawall_tables` | None | `<table> <loaded or missing>` for each file `<table>.nft` in `/etc/seawall-target/nftables/`, sorted, or `none`. The table name is `seawall-<plan id>`. The helper leaves out every other file name |
 | `unit` | A unit name that matches `^[A-Za-z0-9@._:-]{1,128}\.(service\|socket\|timer\|mount\|path\|target)$`, with no `@` right before the suffix. A template such as `getty@.service` needs its instance, as in `getty@tty1.service` | `<unit file state> <active state>`, such as `enabled active` or `masked inactive`, or `not-found` for an inactive unit that systemd does not find. The unit file state is `-` for a unit with no unit file. An alias gives the state of its target |
-| `active_units` | None | One line `<name> <type> <active state> <sub-state> <restarts>` for each service that is `active`, `reloading`, `refreshing`, `activating` or `failed`, sorted by name, such as `ssh.service notify active running 0`. The type is `-` for a unit that has none. A list with no service exits 1. The value has at most 256 KiB |
+| `active_units` | None | One line `<name> <type> <active state> <sub-state> <restarts>` for each service that is `active`, `reloading`, `refreshing`, `activating` or `failed`, sorted by name, such as `ssh.service notify active running 0`. The type is `-` for a unit that has none. The services of the way in are left out while they run, because each call starts one. A failed one shows. A list with no service exits 1. The value has at most 256 KiB |
 | `file_meta` | A path id, such as `passwd` or `sshd_config`: a key of `PATH_FILES` in [crates/protocol/src/tables.rs](../crates/protocol/src/tables.rs) | `<type> <mode> <owner> <group>` of the path behind the id, such as `file 0640 root shadow`, or `absent` |
 | `glob_meta` | A glob id, such as `sudoers_d` or `bin_dirs`: a key of `GLOB_PATTERNS` in the same file | `<path> <type> <mode> <owner> <group>` for each file that matches the patterns behind the id, one per line and sorted by the path, or `absent` when none matches |
 | `config_value` | A file id and one of its keys, from the table in "Configuration files" | The value that the program of the file uses, `present` for a key that has no value of its own, or `unset` |
@@ -429,7 +536,7 @@ After the install, step 7 prints the installed checksum, and `seawall scope chec
 | `root_path` | None | `<folder> <type> <mode> <owner> <group>` for each folder of root's `PATH`. The type is `directory`, or another file type such as `file`. It is `relative` for a folder that does not start with `/`, and the last three fields are then `-`. It is `absent` for a folder that does not exist. The last three fields are those of the first folder on the way that another user can change, or else of the entry or the nearest folder above it |
 | `shell_settings` | None | Three lines: `umask_system <value> -`, `umask_root <value> -` and `tmout <value> <readonly or not-readonly>`. The value is a number, or `unset` when no file sets it. When the helper cannot tell a value, the fact exits 1 and names the file and the line. A helper of the previous release prints `other` for such a value |
 | `sudo_defaults` | None | `<name> <value> <scope>` for each `Defaults` setting of sudo, one per line and sorted, or `none` |
-| `sudo_rules` | None | `<file> <users> <run-as> <tags> <command>` for each command of each sudo rule, one per line in the order that sudo reads them, or `none`. The rules that step 4 installs are left out |
+| `sudo_rules` | None | `<file> <users> <run-as> <tags> <command>` for each command of each sudo rule, one per line in the order that sudo reads them, or `none` |
 | `package_versions` | None | `<name> <architecture> <version> <source> <source version> <state>` for each installed or partly installed package, one per line, sorted by name and then architecture. "The package facts" gives the fields |
 | `apt_sources` | None | `<type> <URI> <suite> <components>` for each enabled package source, one per line in the order in which apt reads them, or `none` |
 
@@ -494,7 +601,7 @@ The fields of `sudo_defaults`:
 
 The fields of `sudo_rules`:
 
-*   `<file>`: `/etc/sudoers.d/<name>` for a rule of a drop-in or of a file that the drop-in includes, and `/etc/sudoers` for every other rule. In `/etc/sudoers.d/seawall`, the helper leaves out only the exact rules that step 4 installs. An added rule, a changed rule and a rule of an earlier Seawall version show.
+*   `<file>`: `/etc/sudoers.d/<name>` for a rule of a drop-in or of a file that the drop-in includes, and `/etc/sudoers` for every other rule. Seawall installs no rule. A rule in `/etc/sudoers.d/seawall` is from an earlier version, and "Replace an earlier helper" removes it.
 *   `<users>`: the user list with its aliases expanded. `%!sudo` means everyone outside the group `sudo`.
 *   `<run-as>`: `<users>`, `<users>:<groups>` or `:<groups>`. It is `-` when the rule names none, which means the default run-as user. That user is root, unless the setting `runas_default` names another one. It is `()` when the rule allows only the users themselves.
 *   `<tags>`: words such as `NOPASSWD` with commas between them, or `-`.
@@ -513,6 +620,7 @@ The exit code tells the result:
 *   0: the helper printed the fact.
 *   1: the helper cannot read the fact, for example because a command failed or printed an unexpected form. It prints one line with the reason on stderr and never guesses a value.
 *   64: the helper refused the input: no mode, an unknown mode, an unknown fact, a wrong number of arguments or an argument that breaks its rule. It prints one line with the reason on stderr and runs no command.
+*   4: only over SSH, when the answer was cut. The fact is unknown ("The way in").
 
 The helper reads each fact with these commands, the same on each release:
 
@@ -933,7 +1041,7 @@ Under the first lock, `apply` starts with two checks. The state folder of the ki
 
 When the file cannot reach the disk, such as on a full disk, `apply` exits 1 and changes nothing. The reason is `cannot write` or `cannot sync` with the path, and the plan is used too. When the helper cannot create the file, the reason is `cannot create` with the path, and the plan is not used. A refusal before the lock leaves no nonce file, and the same signed plan can come again. An `apply` that does not get the first lock creates the nonce file too, so a later copy gets `plan_replayed`.
 
-`apply cancel` uses up a signed plan and changes nothing else on the target. It takes the words and the standard input of the `apply` of that plan, makes the same checks except the comparison of the recipe, and creates the nonce file. So it never gives `recipe_mismatch`. It takes neither lock. The gateway asks for it through the executor after an `apply` that failed or gave no answer. It also asks at its start, for the plans that the record leaves open. It does not ask for a plan whose key is revoked. Exit 0 means that the plan was not used before. A used plan exits 64 with `plan_replayed`, and a plan that fails another check exits 64 with the reason of the table. A nonce file that the helper cannot create or write gives exit 1. The form needs no sudoers rule of its own, because the rule of `seawall-write` allows every form of `apply`.
+`apply cancel` uses up a signed plan and changes nothing else on the target. It takes the words and the standard input of the `apply` of that plan, makes the same checks except the comparison of the recipe, and creates the nonce file. So it never gives `recipe_mismatch`. It takes neither lock. The gateway asks for it through the executor after an `apply` that failed or gave no answer. It also asks at its start, for the plans that the record leaves open. It does not ask for a plan whose key is revoked. Exit 0 means that the plan was not used before. A used plan exits 64 with `plan_replayed`, and a plan that fails another check exits 64 with the reason of the table. A nonce file that the helper cannot create or write gives exit 1. It uses the same socket as the `apply`.
 
 ## The firewall boot unit
 
@@ -1292,6 +1400,7 @@ The test range has virtual machines of Debian 12 and Ubuntu 22.04. On Debian 11 
 
 The limits on Debian 11 and Ubuntu 20.04 are:
 
+*   The way in ran there only in containers, with a small test service in place of the helper. Those runs show the owner and mode of the socket, and a login with the folder that root owns. They also show that 300 connections do not close the socket.
 *   Ubuntu 20.04 has Linux 5.4, which has no `openat2` system call. The helper then opens a path one part at a time, and still refuses a link on it. The runs of this second way used a newer kernel with `openat2` turned off. No run on Linux 5.4 is done yet.
 *   On Ubuntu 20.04, `ufw` loads its rules through `iptables-legacy` by default, and the helper does not see them. `listening` can then give `firewall=allowed` for a port that `ufw` blocks, and `firewall_input` gives `none accept no no`. With these values, two checks can be `clean` by mistake. `firewall-ufw-rate-limit` can miss a `ufw` that does not limit SSH. `firewall-one-manager` can miss a `ufw` beside another firewall manager.
 *   On Ubuntu 20.04 and Debian 11, `sshd_option` gives `unset` for `pubkeyacceptedalgorithms` and `hostbasedacceptedalgorithms`. `sshd -T` prints them there as `pubkeyacceptedkeytypes` and `hostbasedacceptedkeytypes`.
@@ -1314,7 +1423,10 @@ The limits on Debian 11 and Ubuntu 20.04 are:
     ```
 
     When the delay ends, the timer runs `seawall-helper reverse <plan id>`, and the journal of `seawall-reverse-<plan id>.service` keeps its output. `confirm` stops the timer and the service. Both units unload once they ran or stopped.
-*   `confirm` takes its locks first. A `confirm` that gets the lock after a waiting reverse of the timer exits 1, because the reverse ran. A manual `reverse` also stops the timer and the service of its plan id. That ends a waiting reverse of the timer.
+*   `confirm` takes its locks first. A `confirm` that gets the lock after a waiting reverse of the timer exits 1, because the reverse ran. A manual `reverse` also stops the timer and the service of its plan id, after it restored the state. That ends a waiting reverse of the timer. When `reverse` cannot stop one of them, it exits 2, and its reason says that the state is restored. Run `reverse` again then.
+*   A limit of time, a kill or a power loss can cut off a `reverse`. The change is then still there or half undone, and the saved state and the name in `pending` stay. When the plan still had its timer, the timer is still armed, and it restores the state after a cut without a restart. A plan of `account_lock` without a guard delay, a confirmed plan and a plan whose timer ran before have no timer. Then run `seawall fix reverse <plan id>` again, or `/usr/local/sbin/seawall-helper reverse <plan id>` as root on the target. A second `reverse` is safe, because it sets the same saved state.
+*   The same can cut off a `confirm`. Before it stopped the timer, the timer reverses the step. After that, the step stays and nothing guards it. The saved state and the name in `pending` stay. To keep the step, run `/usr/local/sbin/seawall-helper confirm <plan id>` as root on the target. To undo it, run `seawall fix reverse <plan id>`, or `seawall-helper reverse <plan id>` as root on the target.
+*   A broken SSH connection does not stop a run on the target. An `apply` then ends with no `confirm`, and its timer reverses the step. `account_lock` from Seawall has no timer, so the account can stay locked. Look at the account, and run `reverse` when it must not stay locked.
 *   For `firewall_restrict_port`, `confirm` writes the table file, then the mark `stopping-timer`, and only then it stops the timer. After the stop, it writes the mark `confirmed`. When it cannot write the table file or the first mark, it exits 2 and leaves the timer running. It does the same when the unit or the drop-in `seawall.conf` is missing, or when a mount is in the way, as "Install the firewall boot unit" says. The target then reverses the step by itself. When the timer still runs after the stop, `confirm` removes the mark and the table file and exits 2. If a removal fails too, the reason names the file that is left. The reverse of the timer or a manual `reverse` then removes it. You can send `confirm` again after each of these failures.
 *   When `confirm` stopped the timer and cannot write `confirmed`, it still stops the service and then exits 2. The mark holds `stopping-timer`, so the table loads at a reboot. Send `confirm` again.
 *   When `confirm` of a firewall step stopped the timer but cannot stop the service, it exits 2 and keeps the file. No timer is left to reverse the step, so the step lasts, also after a reboot. If a reverse of the timer already waits for the lock, it still removes the file and the table. To finish the `confirm`, send it again. To undo the step, run `reverse`.
@@ -1341,6 +1453,7 @@ The exit code of `apply`, `confirm` and `reverse` tells the result:
 *   1: the mode failed and the target is as before: nothing changed, or the helper restored the saved state. `confirm` and `reverse` also exit 1 for a plan id with no saved state. `confirm` also exits 1 when the table of a `firewall_restrict_port` step is not loaded. It exits 2 for that when it removes a table file that no `confirm` has confirmed.
 *   2: the mode failed and the target can be changed. The saved state stays for a later `reverse`. `reverse` also exits 2 when it reversed the plan in one kind and failed in another. `confirm` also exits 2 after a failed reverse of the plan, or after an `apply` of it that exited 2. It exits 2 too when it cannot make a firewall step last.
 *   3: `apply` only. Another run of the helper holds the plan id or its nonce. The plan id already has a saved state or a scheduled reverse. Or this run did not get the first lock, and another run had claimed the nonce of the plan. This run changed nothing, but the other run can change the target. A copy of the same signed plan that reached the helper first is one such run.
+*   4: only over SSH, when the answer was cut. The mode can have run, or can still run. Run `inspect pending`, and read the points on a `reverse` and a `confirm` that are cut off above.
 *   64: the helper refused the input, as for `inspect`, or `apply` or `apply cancel` refused a signed plan ("A signed plan").
 
 Each exit code but 0 prints one line with the reason on stderr.

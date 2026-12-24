@@ -24,8 +24,10 @@
 //! again, so no command is sent twice. `inspect` and `inspect_batch` make one attempt.
 //!
 //! On a target, the `authorized_keys` line of each account forces
-//! `sudo -n /usr/local/sbin/seawall-helper $SSH_ORIGINAL_COMMAND`, so the command that this
-//! module sends holds only the helper's words, such as `inspect helper_checksum`.
+//! `/usr/local/sbin/seawall-helper ask $SSH_ORIGINAL_COMMAND`, so the command that this module sends
+//! holds only the helper's words, such as `inspect helper_checksum`. `ask` passes them to a socket
+//! that the account may open. It exits 4 (`protocol::EXIT_UNKNOWN`) when the answer was cut, which is
+//! `helper_failed` here: a part of an answer is never a value.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -1217,6 +1219,17 @@ mod tests {
                 .unwrap_err()
                 .reason(),
             "helper_failed"
+        );
+        // A cut answer is never a value, also when a part of it arrived.
+        assert_eq!(
+            outcome(
+                "sshd_option",
+                Some(protocol::EXIT_UNKNOWN as u32),
+                b"yes\n",
+                b""
+            )
+            .unwrap_err(),
+            ReadError::HelperFailed("the helper exited 4".into())
         );
         assert_eq!(
             outcome("helper_checksum", None, b"x\n", b"")

@@ -45,7 +45,7 @@ The `[defaults]` table of each area file but `boot.toml` lists the four releases
 | `accounts-duplicate-name` | Two accounts have the same name | Both |
 | `accounts-duplicate-uid` | Two accounts have the same user id | Both |
 | `accounts-encrypt-method` | `ENCRYPT_METHOD` is not `YESCRYPT` or `SHA512` | Both |
-| `accounts-home-owner-mode` | The home folder of a login account has another owner, is open to more users than mode 0750 allows, or cannot be read | Both |
+| `accounts-home-owner-mode` | The home folder of a login account has another owner, is open to more users than mode 0750 allows, or cannot be read. The owner is not checked for `seawall-read` and `seawall-write`, whose folders belong to root | Both |
 | `accounts-invalid-shell-locked` | An account with no login shell has a password | `strict` |
 | `accounts-root-gid0` | The primary group of `root` is not group 0 | Both |
 | `accounts-root-path` | A folder of root's `PATH` is relative, writable by others or not owned by `root`, or another user can make or replace it | Both |
@@ -191,7 +191,7 @@ Four causes are common:
 | `sudoers-perms` | `/etc/sudoers` has a mode above 0440 or an owner other than root, or is a link | Reversible, the fix is not built yet |
 
 *   The steps of the five reversible checks are `sudo_default_set`, `file_restrict` and `glob_restrict`, which the helper does not perform yet. `seawall fix plan` gives the advice of the check and makes no plan.
-*   The rules that [helper/install.md](../helper/install.md) installs for Seawall are no finding, because the fact `sudo_rules` leaves them out.
+*   Seawall installs no sudo rule. A target that still has `/etc/sudoers.d/seawall` of an earlier version gets the finding `sudo-nopasswd-rules`. "Replace an earlier helper" in [helper/install.md](../helper/install.md) removes the file.
 *   `su-restricted` knows only the group name `sugroup`. A target that limits `su` to another empty group stays a finding. The `sudo` section of [check_library_catalogue.md](../docs/designs/check_library_catalogue.md) lists what the check does not see.
 *   `sudo-all-rules-listed` compares the whole user list of a rule, so a rule for several allowed names, such as `root,%sudo`, is a finding too.
 *   `sudo-installed` knows only the package `sudo`. A target with `sudo-ldap` has the command `sudo` and stays a finding. The two packages conflict, so apt removes `sudo-ldap` when you install `sudo`.
@@ -201,7 +201,7 @@ Four causes are common:
 *   `sudoers-perms` and `sudoers-dropin-perms` compare the mode and the owner of a file, and not its group. A file with mode 0440 and a group other than root gives no finding. The members of that group can read it.
 *   `sudoers-perms` and `sudoers-dropin-perms` do not follow a link, so a link is always a finding, whatever its target is. A folder in `/etc/sudoers.d` gives no finding, because sudo skips it.
 *   A stock cloud image of each of the four releases sets no sudo log file and does not limit `su`. Its default user has a `NOPASSWD` rule for every command. So `su-restricted`, `sudo-all-rules-listed`, `sudo-logfile` and `sudo-nopasswd-rules` are findings on it.
-*   The range plants each of them except `sudo-installed`, because the tool runs the helper with sudo.
+*   The range plants each of them except `sudo-installed`. The facts `sudo_defaults` and `sudo_rules` need the program `cvtsudoers` of that package, so the other checks cannot run without it.
 
 ### The logging checks
 

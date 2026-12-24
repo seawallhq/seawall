@@ -214,7 +214,7 @@ A part that relies on an assumption is built only after a run on the range check
 *   **A10.** `rustix` exposes `ioprio_set`.
     If not, the scan runs at the normal I/O class with the lowest CPU priority.
 *   **A11.** `/usr/bin/getent` resolves names from directory services and `DynamicUser` units on both distributions.
-*   **A12.** `sudo -n` under the forced command passes standard input to the helper, with `use_pty` set or not, also with Ubuntu 26.04's `sudo-rs`.
+*   **A12.** The forced command passes standard input to `seawall-helper ask`, which sends it to the service with the words, before the service runs anything.
 *   **A13.** CIS publishes a CIS Debian Linux 13 Benchmark: v1.0.0 since January 2026 and v1.1.0 since September 2026.
     "The CIS mapping" of [check_library_profiles.md](check_library_profiles.md) names the Debian benchmark it maps.
 *   **A15.** The pinned apt snapshots of both distributions hold `qemu-guest-agent`, and its `guest-exec` and `guest-file-*` commands work on the range machines.
@@ -361,7 +361,8 @@ This replaced the earlier tests that held four copies of the lists equal.
 **Same interface.** The modes, argument words, exit codes (0, 1, 2, 64, and 3 for `apply` only, which [seawall.md](seawall.md), "The helper", gives), the one stderr line, the plan id and guard delay forms, the saved-state folder `/var/lib/seawall-target/` with a folder for each kind of fix, the lock, the transient timers `seawall-reverse-<plan id>.timer` and the `reverse-failed` marker stay as the base design and [helper/install.md](../../helper/install.md) define them.
 The check library adds five things to that interface: `apply` reads a required signed plan block from standard input ("Approver-signed plans"), `inspect batch` reads its list from standard input ("Batched reads"), `load-tables` loads the table files of the confirmed firewall steps ("The firewall boot unit"), `load-ruleset` loads the operator's ruleset and those tables as one transaction (the same section), and `reverse --boot` reverses every unconfirmed saved state.
 It changes one step type: `firewall_restrict_port` needs the enabled boot unit and keeps its table in a file.
-The binary is installed at `/usr/local/sbin/seawall-helper`, so the `authorized_keys` lines and `helper/sudoers.d/seawall` do not change: its rules already allow `inspect *` and `reverse *`.
+The binary is installed at `/usr/local/sbin/seawall-helper`.
+The `authorized_keys` lines run its mode `ask`, and the services behind the sockets run its mode `serve` ([seawall.md](seawall.md), "The helper", "The way in").
 
 **Code rules.**
 
@@ -858,7 +859,7 @@ For a helper from before `inspect batch`, it reads each fact alone, within the s
 The gate of `scope_check` and the plan-time reads of the fix flow use one `inspect` call for each fact.
 A batch for the plan-time reads is not built yet.
 The health checks that compare the target before and after a step send one batch before the step and one after it ("Health types").
-One batch is one `sudo` session, so a run writes one `sudo` entry per target to the target's authentication log instead of about 250.
+One batch is one connection to `seawall-check.socket`, so a run leaves two lines of the way in per target in the target's journal instead of about 500.
 
 **Output limits.** Each fact has `Fact::max_output()` in `crates/protocol`, its line feed included: 4 MiB for `scan` and `package_versions`, 256 KiB for `accounts`, `groups`, `active_units`, `listening_ports`, `pam_stack` and `glob_meta`, and 64 KiB for every other fact.
 A value over the limit of its fact cannot be read: exit 1 alone, status 1 in a batch, with the reason `the value has an unexpected form`.
@@ -886,7 +887,7 @@ The facts `package_versions` and `apt_sources` are in [check_library_advisories.
 | `config_value` | Table `config_keys`: a file id and one of that file's keys, two argument words | The effective value of the key in that file, its drop-ins and the files it includes, on one line of at most 4096 bytes, or `unset` |
 | `pam_stack` | Table `pam_services`: `common-auth`, `common-password`, `login`, `su` | The effective stack after `@include` and `include` and `substack` are expanded: one rule per line, `<type> <control> <module> <arguments>`, always four fields, with `-` for a rule with no argument. `absent` when the service has no file, `none` when it has no rule |
 | `sudo_defaults` | None | The `Defaults` settings, one `<name> <value> <scope>` per line, sorted, with `-` as the value of a flag, or `none` ("Sudo values") |
-| `sudo_rules` | None | One line per command of each rule, without the rules that Seawall installs in `/etc/sudoers.d/seawall`: file, user list, run-as, tags, and the command path without its arguments, or `none` ("Sudo values") |
+| `sudo_rules` | None | One line per command of each rule: file, user list, run-as, tags, and the command path without its arguments, or `none` ("Sudo values") |
 | `accounts` | None | One line per account: 1 name, 2 UID, 3 GID, 4 shell, 5 `empty`, `locked`, `set` or `in-passwd`, 6 to 10 the aging fields minimum, maximum, warning, inactive, expiry (`-1` for an empty field, as `passwd -S` prints it), 11 `last_change_future`, 12 `gid_known`, 13 `home_mode` (four octal digits, `absent`, or `unreadable` when the helper cannot stat the home folder), 14 `system` (UID below `UID_MIN`), 15 `home_owned` (`yes` when the home folder's owner is the account's UID, `no`, or `-` when it is absent or unreadable). Never a hash |
 | `groups` | None | One line per group: name, GID, members separated by commas, or `-` |
 | `shells` | None | The path of each line of `/etc/shells`, comments left out, or `none` |
@@ -898,7 +899,7 @@ The facts `package_versions` and `apt_sources` are in [check_library_advisories.
 | `mount` | Table `mounts` | `not-separate`, or `<fstype> <options>` of the mount at that exact point |
 | `mount_persisted` | Table `mounts` | The options of the next boot, from `findmnt --fstab` and the mount unit with its drop-ins (`systemctl cat`, because `systemctl show -p Options` prints the running options), or `none` |
 | `unit` | Free: `^[A-Za-z0-9@._:-]{1,128}\.(service\|socket\|timer\|mount\|path\|target)$`, with no `@` right before the suffix: `systemctl show` refuses a template with no instance, such as `getty@.service` | `not-found` for an inactive unit that systemd does not find, or `<unit file state> <active state>`, with `-` for a unit with no unit file. A unit whose file was deleted while it runs is `- active`, never `not-found`. An alias gives the state of its target |
-| `active_units` | None | One line per loaded service unit that is `active`, `reloading`, `refreshing`, `activating` or `failed`: name, service type, active state, sub-state, `NRestarts`, sorted by the bytes of the name. The type is `-` for a unit that has none, such as a running service whose file was deleted. A service that reloads or refreshes still runs, so it is listed. A `deactivating` service is stopping and a service in `maintenance` is stopped, so both are left out, as an `inactive` one is. A list with no service cannot be read: the helper takes it as an output that it cannot use, never as a clean value |
+| `active_units` | None | One line per loaded service unit that is `active`, `reloading`, `refreshing`, `activating` or `failed`: name, service type, active state, sub-state, `NRestarts`, sorted by the bytes of the name. The type is `-` for a unit that has none, such as a running service whose file was deleted. A service that reloads or refreshes still runs, so it is listed. A `deactivating` service is stopping and a service in `maintenance` is stopped, so both are left out, as an `inactive` one is. So are the instances of the four services of the way in, whose names hold only numbers, unless one has failed: the call that reads the fact is one of them, and `units_unchanged` does not find it again after the step. A list with no service cannot be read: the helper takes it as an output that it cannot use, never as a clean value |
 | `listening_ports` | None | One line per listening TCP or UDP socket, each line once, sorted field by field, or `none`: protocol, port, `local` or `non-local`, the owning unit, such as `ssh.service`, or `-`, and `ruled` (`yes` when accept rules of the running ruleset name the port for each address family that the socket serves, else `no`). "Firewall values" defines the last two |
 | `firewall_input` | None | `<manager> <policy> <loopback_guard> <ssh_limit>`: manager `none`, `ufw`, `firewalld`, `nftables` or `mixed`. Policy `drop` when every address family has an input base chain with policy drop that no broad accept opens, else `accept`, and `accept` when unsure. `loopback_guard` `yes` when loopback addresses from other interfaces are dropped, else `no`. `ssh_limit` `yes` when ufw rate-limits every new connection to port 22, else `no`. "Firewall values" defines each |
 | `seawall_tables` | None | One line per Seawall firewall file in `/etc/seawall-target/nftables/`: its table name and `loaded` or `missing` in the running ruleset, sorted, or `none` |
@@ -1131,9 +1132,8 @@ Of identical lines only the last stays, because the last match wins:
 5.  The command without its digest and arguments: `ALL`, a path, a `^...$` pattern, `sudoedit`, `list` or the name of an undefined alias, with `!` kept.
 
 Hosts and options such as `NOTAFTER=` are left out, so a rule for another host or an expired rule still shows.
-Of `/etc/sudoers.d/seawall`, the helper leaves out only the rules that `helper/sudoers.d/seawall` installs, compared by their full text.
-Every other rule there shows under the name of that file: an added rule, a changed copy, a rule of an earlier version and a rule of a file that it includes.
-A rule for `seawall-read` in another file shows too.
+Seawall installs no sudo rule, and the helper leaves none out.
+The rules of `/etc/sudoers.d/seawall` that an earlier version installed show like any other rule, until a person removes the file.
 `cvtsudoers` prints nothing when any sudoers file has a syntax error.
 The fact then cannot be read, and neither can it when the output has a form that the parser does not know.
 A rule is never skipped.
@@ -1540,7 +1540,9 @@ So the advice starts with `nft list table inet seawall-<plan id>`, and a table t
 ### Health types
 
 The base design's `ssh_reconnect` runs after every step, first.
-It tests the SSH login of `seawall-read`, PAM's account and session stacks for it, `sudo` and the helper, so it covers the tool's own path through what `sshd_set`, `sudo_default_set` and `config_set` change.
+It tests the SSH login of `seawall-read`, PAM's account and session stacks for it, and the front of the way in, which answers the helper's checksum itself.
+So it covers the tool's own path through what `sshd_set` and `config_set` change.
+It does not test `sudo` or a socket, because no call of the tool uses `sudo` and this one uses no socket.
 Three types compare the target after the step with the target before it:
 
 *   **`ports_unchanged`.** Before the step, the fix flow reads `listening_ports` and opens a TCP connection from the tool's machine to each non-local TCP port.
@@ -1972,7 +1974,7 @@ A read is complete or failed, and partial only when the helper cuts the entry of
     It also runs every check with `retest = "always"` on every target, in the same pass.
     A re-test is a run with the action `retest`: it has a `corr`, one batch per target, a deadline per target and results in pages.
     It can go beside a run of `check`.
-*   **Time and load.** A full `strict` run of one range target without `scan` takes at most 120 seconds and adds one `sudo` entry to the target's authentication log, as the range case `time` checks.
+*   **Time and load.** A full `strict` run of one range target without `scan` takes at most 120 seconds and makes one connection to `seawall-check.socket`, as the range case `time` checks.
 
 ### Exit codes
 
@@ -2150,8 +2152,8 @@ The Rust test `seawall-range-test --run <run folder> [--distribution <d>] [--cas
 [crates/range-test/README.md](../../crates/range-test/README.md) gives each case.
 It talks to the gateway and the command line that it builds from the tree.
 The fix cases and `refused-forced` read each fact and `pending` through the helper's `inspect` as `seawall-read` over SSH, as the tool sees it, and `guard-reverse`, `firewall-persist`, `firewall-reload` and `state-kinds` apply their steps as `seawall-write` over SSH.
-Only `signed-plans`, `hardware-keys-only`, `one-sudo`, `time`, `firewall-persist`, `firewall-reload` and `state-kinds` use the admin channel of "Range formats", which exists only on range machines.
-The first four and `state-kinds` read machine state through it, `hardware-keys-only` also changes the approvers file through it, `firewall-persist` reboots its machines, runs `systemctl` and replaces its table through it, and `firewall-reload` runs its script through it.
+Only `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `way-in`, `way-in-cut` and `way-in-old` use the admin channel of "Range formats", which exists only on range machines.
+The first four and `state-kinds` read machine state through it, `hardware-keys-only` also changes the approvers file through it, `firewall-persist` reboots its machines, runs `systemctl` and replaces its table through it, and `firewall-reload` and the three cases of the way in run their scripts through it.
 After a failure, `firewall-persist` also reads the state of its machine through it.
 After a failed case, the program also reads the state of the apt jobs of the `default` machines through it.
 
@@ -2161,16 +2163,19 @@ After a failed case, the program also reads the state of the apt jobs of the `de
 | `hardware-keys-only` | On the machine of `signed-plans`, with the line `hardware-keys-only` and an emulated hardware key in the approvers file: a plan signed by the range's key file is refused with `key_unknown`, and with `approvers_file_invalid` when the file also lists that key. A plan signed by the emulated hardware key applies and reverses. The case puts the first approvers file back | built |
 | The cases of the former check and fix range tests | As in "Verification Plan" of [docs/designs/seawall.md](seawall.md), with signed approvals: each fix approval and each direct guarded `apply` is signed with the range's approver key. A fix approval goes through `fix export` and `fix approve --signatures`, because the range has no terminal and its key has no passphrase | built |
 | `default-expected` | Every check on each `default` machine has its expected state | built |
-| `one-sudo` | One check of a `default` machine adds exactly one `sudo` entry of the helper to its journal | built |
+| `one-call` | One check of a `default` machine makes exactly one connection to `seawall-check.socket`, and its journal gets the `call` line and the `exit` line of that call | built |
 | `detect` | Every check that does not read `scan` is `finding` on the `planted` machine and `clean` on the `clean` machine of each distribution it lists, with the expected states from `range/plants.toml`. A check that `range/plants.toml` marks `not_on_range` has one line in any state | built |
 | `detect` on the variants | Each check that a variant plants has the expected state of the variant | not built yet |
-| `time` | A full `strict` run of `debian-planted` without `scan` takes at most 120 seconds and adds one `sudo` entry to its authentication log. While no check of the library reads `scan`, the case runs the whole profile | built |
+| `time` | A full `strict` run of `debian-planted` without `scan` takes at most 120 seconds and makes exactly one connection to `seawall-check.socket`. While no check of the library reads `scan`, the case runs the whole profile | built |
 | `scan` | The planted setuid, world-writable, sticky, unowned and `DynamicUser` files give the right classes. 200000 planted files under `/srv` give `complete` within 240 seconds. An excluded path is not walked | not built yet |
 | `fix-<step type>` | For every step type, the base design's three included: the fix closes the finding. The reverse restores the fact and the SHA-256, mode, owner and inode of every object. A forced failure of each health type reverses it | not built yet |
 | `guard-reboot` | A signed `sysctl_set` of a `net.` key and a signed `firewall_default_drop` without the tool's port, each followed by a reboot inside the guard delay: after the boot, the change is reversed and the tool's port answers | not built yet |
 | `firewall-persist` | On each `planted` machine, a signed `firewall_restrict_port`: a reboot before `confirm` removes the rule. After `confirm`, the rule is in force after a reboot, after a start, a reload, a restart and a stop of `nftables.service`, in each of 2000 reads beside replacements of the table, and with a bad file beside its own. After `reverse` and a reboot, neither the table nor the file is left | built |
 | `firewall-reload` | On each `planted` machine, a confirmed `firewall_restrict_port`: no connection from an address outside the list gets through during 300 reloads and 40 restarts of `nftables.service`, first idle and then under load. No read of `listening` gives `allowed` beside them or beside 2,000 runs of `load-tables`. Without `00-seawall.conf`, connections must get through, so the case can see a gap. The operator's rules and the table load after each fault: a file with an error, a missing helper, a held lock, other drop-ins, a path of the operator and an `include` in a file outside `/etc`. With a table file or a table folder that its group can write, the table is missing after a reload, a restart, a stop and a start, the port is `allowed`, `seawall-firewall.service` is `failed` and the journal names the table, the port and the reason, while `nftables.service` does not fail. After the repair and a restart of the unit, the port is `restricted` with no reboot. With the drop-in from before, both services stay `active`, so the case can see the fault. When something deletes the table after a load, once or 5 times, it is loaded at the end and the unit is `active` | built |
 | `state-kinds` | On each `planted` machine: a block that is signed for one kind of fix is refused with `plan_mismatch` for the step of another kind, by `apply` and by `apply cancel`. A cancelled block of each kind is `used`. An applied plan of each kind has its state, its nonce and its name in the folders of its kind, with the owner and mode of each. `seawall-read`, `seawall-write` and `nobody` cannot open the lock. `pending` lists each plan until its reverse | built |
+| `way-in` | On each machine: the sockets have the state, group and mode of helper/install.md. `seawall-read`, `seawall-write` and `nobody` reach only the sockets of their own, and no account can change its key file or login folder. A killed service gives exit 4. A live one has a time limit of 5 minutes. After 300 connections in 2 seconds, `seawall-check.socket` is active and answers | built |
+| `way-in-cut` | On each `planted` machine: the SSH connection of a signed `apply` with a guard delay breaks while the `apply` waits for the lock. The change appears, and the timer reverses it | built |
+| `way-in-old` | On one `planted` machine, with the key lines, the `sudo` rule and the home folders of an earlier version beside the new helper: every call over SSH exits 64 with the reason. The case puts the new way in back | built |
 | `two-keys` | Two `config_set` plans on two keys of `login.defs`: the second gets `busy` until the first is confirmed, and each reverse restores its own bytes | not built yet |
 | `group-run` | Three signed plans with a forced health failure in the second: the first applied, the second reversed, the third `not_started` | not built yet |
 | `allow-file` | With an allow file that lists one setting id, the helper refuses another with `not_allowed_here`. An invalid allow file refuses every `apply` | not built yet |
@@ -2211,13 +2216,13 @@ Ubuntu 26.04 LTS adds three machines.
 *   **`range/scope.toml`** lists every machine of `machines.toml`, the `default` machines included, so the check of `up.sh` that both files name the same machines and ports stays as it is.
     Each target has `profile = "strict"`.
     The copy of a run lists only the machines that `up.sh` started.
-*   **Roles.** `default`: `provision.sh` installs the Seawall accounts, the helper, its sudoers file, the forced-command keys, the approvers file, the guest agent of the admin channel and helper/install.md step 1 (`openssh-server iproute2 nftables sudo`), the same list as [crates/checks/tests/fixtures/range/README.md](../../crates/checks/tests/fixtures/range/README.md).
+*   **Roles.** `default`: `provision.sh` installs the Seawall accounts, the helper, its units, the forced-command keys, the approvers file, the guest agent of the admin channel and helper/install.md step 1 (`openssh-server iproute2 nftables sudo`), the same list as [crates/checks/tests/fixtures/range/README.md](../../crates/checks/tests/fixtures/range/README.md).
     It takes them from the snapshot through apt folders of its own, so `/etc/apt` stays as the image has it.
     Nothing else changes: no timer masking, no package source change, no SSH configuration, and the image's default account stays.
     The header of the expectations file lists these differences from the stock image.
     `clean` and `planted`: the base design's provisioning, then the plant script.
     The half-installed `seawall-range-broken` entry is on `debian-planted`, after its plant script, so a clean machine stays clean for the package checks.
-*   **The admin channel.** The cases `signed-plans`, `hardware-keys-only`, `one-sudo` and `time` of `seawall-range-test` read machine state through the QEMU guest agent, so the SSH and sudo fixes cannot cut them off and the machines carry no extra account or sudo rule.
+*   **The admin channel.** The cases `signed-plans`, `hardware-keys-only`, `one-call` and `time` of `seawall-range-test` read machine state through the QEMU guest agent, so the SSH and sudo fixes cannot cut them off and the machines carry no extra account or sudo rule.
     The other cases read state over SSH.
     After a failed case, `seawall-range-test` also reads the state of `apt-daily-upgrade.service` and `unattended-upgrades.service` on the `default` machines through the agent, and prints it.
     After a failure of `firewall-persist`, it reads and prints the state of the machine of that case too.
@@ -2431,7 +2436,7 @@ Ubuntu 26.04 LTS adds three machines.
 
 *   **Privacy.** The tool sends nothing about targets off its machine.
     No secret leaves a target.
-*   **Load on targets.** One SSH connection and one `sudo` session per target and run, and one file-system walk at the lowest CPU priority and idle I/O class, bounded by 240 seconds.
+*   **Load on targets.** One SSH connection and one call of the helper per target and run, and one file-system walk at the lowest CPU priority and idle I/O class, bounded by 240 seconds.
 *   **Rollback.** Every reversible step has a saved state, a guard and a reverse that the range test checks object by object.
 *   **Uninstall.** `seawall uninstall` lists the files that the record shows as `placed` and not `removed`, now including the drop-ins, the firewall files, the firewall boot unit, the guard boot unit and the folders `/var/lib/seawall-target/` and `/var/lib/seawall-pending/`.
     The approvers file belongs to the person who enrolled the keys, and the list names it for them.

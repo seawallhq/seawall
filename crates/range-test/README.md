@@ -7,12 +7,13 @@ It runs the checks and the fixes of the tool through them.
 It talks to the machines over SSH, with the keys and the pinned host keys of the run folder.
 The fix cases and `refused-forced` read each fact and `pending` as `seawall-read` over SSH.
 `guard-reverse`, `firewall-persist`, `firewall-reload` and `state-kinds` apply their steps as `seawall-write`.
-Only `signed-plans`, `hardware-keys-only`, `one-sudo`, `time`, `firewall-persist`, `firewall-reload` and `state-kinds` use the admin channel, the QEMU guest agent of each machine.
+Only `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `way-in`, `way-in-cut` and `way-in-old` use the admin channel, the QEMU guest agent of each machine.
 The first four and `state-kinds` read machine state through it.
 `hardware-keys-only` also changes the approvers file through it.
 `firewall-persist` reboots its machines, runs `systemctl` and replaces a firewall table through it.
 After a failure, it also reads the state of its machine through it.
 `firewall-reload` starts its script through it.
+The three cases of the way in run their scripts through it, as root or as one account.
 After a failed case, the program also reads the state of the apt jobs of the default machines through it.
 
 With `--suite domain`, the program runs the domain suite instead, on the containers of [range/domain/](../../range/domain/README.md).
@@ -33,7 +34,7 @@ cargo run --locked --release -p range-test -- --run <run folder> [--distribution
 It needs `cargo` and `python3`, and no root.
 The run folder is `<dir>/run/` of `range/up.sh`.
 It must hold `scope.toml`, `read_key`, `write_key`, `approver_ed25519` and `approvers`.
-The cases `one-sudo`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `signed-plans` and `hardware-keys-only` use the admin channel.
+The cases `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `way-in`, `way-in-cut`, `way-in-old`, `signed-plans` and `hardware-keys-only` use the admin channel.
 They also need the socket `<machine>.qga` of their machine, and check it themselves.
 After a failure, `firewall-persist` also reads the socket `<machine>.qmp`, `<machine>.console-file` and the console file that it names.
 When one of them is missing, the log says so.
@@ -43,11 +44,12 @@ Without `--case`, the program runs every case, in this order:
 
 1.  `build`
 2.  The check cases: `full-check`, `clean-target`, `host-key`, `helper-checksum`, `helper-fails` and `detect`
-3.  The cases of the default machines: `default-expected` and `one-sudo`
+3.  The cases of the default machines: `default-expected` and `one-call`
 4.  `time`
 5.  The fix cases: `check`, `fix-closes`, `reverse`, `health-fails`, `guard-reverse`, `firewall-persist`, `firewall-reload` and `state-kinds`
-6.  `refused-forced`, `signed-plans` and `hardware-keys-only`
-7.  `verify-chain`
+6.  The cases of the way in: `way-in`, `way-in-cut` and `way-in-old`
+7.  `refused-forced`, `signed-plans` and `hardware-keys-only`
+8.  `verify-chain`
 
 `scripts/check-integration.sh` runs every case with `--export <dir>/fixes-record --out <dir>/signed-plans-record`, as [AGENTS.md](../../AGENTS.md) "The integration check" says.
 
@@ -145,7 +147,7 @@ The test's own SSH calls go to the forwards on `127.0.0.1` of the run's `scope.t
 
 The cases write two records, each with its own gateways:
 
-*   The check cases, `default-expected`, `one-sudo` and `time` write `record-inspect` with the installation `test-inspect`.
+*   The check cases, `default-expected`, `one-call` and `time` write `record-inspect` with the installation `test-inspect`.
 *   The fix cases write `record-fixes` with the installation `test-fixes`.
 
 Every gateway takes the `config.toml` of the scratch folder with `--config`, so `check` uses the default check deadline of 900 seconds.
@@ -226,17 +228,14 @@ Each line must be for that machine, with a check and a state.
 The set of checks and states must equal the file, both ways.
 A difference names each check id with the state of the file and the state of the run.
 
-### The case one-sudo
+### The case one-call
 
-One check run of a target makes one helper call, with one `sudo`.
-On the default machine of each chosen distribution, the case counts the lines of `journalctl -q -o cat SYSLOG_IDENTIFIER=sudo`, read through the admin channel, that hold `COMMAND=/usr/local/sbin/seawall-helper`.
-It runs `seawall check --target` of the machine, then counts again.
-It reads the journal again, once a second for up to 10 seconds, while the count has not changed.
-Once the count changes, it reads on until the count stays the same for 3 seconds.
-A second entry that lands late still counts.
-When the count keeps changing, the reads stop after 20 seconds.
-Then the count must have grown by exactly 1.
-A failure gives the `COMMAND=` part of the new lines only.
+One check run of a target makes one call of the helper.
+On the default machine of each chosen distribution, the case reads `systemctl show -p NAccepted seawall-check.socket` through the admin channel.
+It runs `seawall check --target` of the machine, then reads the count again.
+The count must have grown by exactly 1.
+The journal of `seawall-check@*` must then have exactly two new lines of the way in: the `call` line with the uid of `seawall-read` and `inspect batch`, and the `exit` line with 0.
+The `exit` line can come after the answer, so the case reads the journal again for up to 10 seconds.
 
 ## The case time
 
@@ -244,7 +243,7 @@ The case runs `seawall check --profile strict --target debian-planted` with `gat
 The command must end within 120 seconds.
 The target must have a line for each `strict` check of its distribution, and no line can be `check_failed`.
 So a run that read nothing cannot pass because it was fast.
-The run must add exactly one `sudo` entry of the helper, counted as in `one-sudo`.
+The run must make exactly one connection to `seawall-check.socket`, counted as in `one-call`.
 The case prints the time that it measured.
 When `--distribution` leaves out Debian 13, the case is skipped.
 
@@ -364,7 +363,7 @@ Without the mark, `load-tables` leaves the file out:
 *   A restart of `seawall-firewall.service` fails, the unit is `failed`, and the port stays restricted.
 *   A reload fails, the unit stays `active`, and the good table is loaded again after the case deleted it.
 
-The case also sends `load-tables` as `seawall-write`, which `sudo` refuses.
+The case also sends `load-tables` as `seawall-write`, which the helper refuses with `unknown mode`.
 
 `firewall-reload` uses the plan id `reload-<16 hexadecimal digits>`, and sets the same plants aside as `firewall-persist`.
 The guest agent ends a program after 60 seconds, so the script runs as the transient unit `seawall-range-reload.service`.
@@ -422,6 +421,38 @@ At its end, the script puts every file back, with its text and its mode, and res
 
 A run that fails in `fix-closes` can leave a fix applied on a planted machine.
 End every run with `range/down.sh`.
+
+## The cases of the way in
+
+[helper/install.md](../../helper/install.md), "The way in", describes the sockets that these cases test.
+Each step below runs through the admin channel, unless it names SSH.
+
+`way-in` runs on every machine of the chosen distributions:
+
+1.  The four sockets are enabled and active, and each socket file has its owner, group and mode, as in step 7 of `helper/install.md`.
+    `ask inspect approver_keys` gives a value.
+2.  `seawall-read`, `seawall-write` and `nobody` each send one call to each of the four sockets.
+    The account of a socket gets the answer of the service.
+    Any other account gets `Permission denied` and exit 1.
+3.  Each account tries to overwrite, remove and rename its key file and its folders.
+    Every try must fail, and the file must stay the same.
+4.  A script holds the lock of the helper and starts a `reverse` as `seawall-write`, which then waits.
+    Its service must have a time limit of 5 minutes.
+    The script kills the service, and the call must exit 4.
+5.  A Perl script opens and closes 300 connections to `check.sock` within 2 seconds.
+    The next call must get an answer within 30 seconds, and the socket must be active.
+
+`way-in-cut` runs on each planted machine:
+
+1.  A transient unit holds the lock of the helper.
+2.  The case sends a signed `apply ssh_disable_password_login` with a guard delay of 30 seconds over SSH, and waits for its `call` line in the journal.
+3.  It closes the SSH connection, then frees the lock.
+4.  The fact must change within 30 seconds, and the timer must reverse it within 120 seconds.
+
+`way-in-old` runs on the planted machine of the first chosen distribution.
+It gives the accounts the home folders, the key lines and the `sudo` rule of an earlier version, beside the new helper.
+Each of six calls over SSH must exit 64 with the reason that names "Replace an earlier helper", also `inspect helper_checksum`.
+The case then puts the new way in back and checks it as in step 1 of `way-in`, also after a failure.
 
 ## The domain suite
 
@@ -519,21 +550,16 @@ It sends each case as `seawall-read` and as `seawall-write`, to every machine of
 
 ### Which cases it sends
 
-The forced command, `set -f; exec sudo -n /usr/local/sbin/seawall-helper $SSH_ORIGINAL_COMMAND`, splits the command on blanks.
+The forced command, `set -f; exec /usr/local/sbin/seawall-helper ask $SSH_ORIGINAL_COMMAND`, splits the command on blanks.
 A case with no words, with an empty word, or with whitespace inside a word reaches the helper as other words.
 The case sends only the other cases, each as its words joined by one space.
 It prints how many cases it sends and how many it does not send, and fails when it sends none.
 
 ### What passes
 
-The sudoers rule of each account, `helper/sudoers.d/seawall`, decides who refuses.
-The rule of `seawall-read` covers `inspect` with any words.
-The rule of `seawall-write` covers `apply`, `confirm` and `reverse` with any words, and `inspect helper_checksum` exactly.
-
-When the rule covers the words, the helper refuses them.
+The helper refuses each call before it connects to a socket.
 The call passes on exit 64, no standard output, and a standard error of exactly `seawall-helper: <reason>`, the reason of the case.
-When the rule does not cover the words, `sudo` refuses them.
-The call passes on exit 1, no standard output, and a standard error that starts with `sudo: `.
+For words that start with `load-tables` or `load-ruleset`, the reason is `unknown mode`, because only root runs these two modes.
 
 ### The pending state
 
@@ -714,8 +740,10 @@ The case writes no line to `signed-plans.jsonl`.
 *   [src/tools.rs](src/tools.rs): the machines file, the scratch folder, the builds, the gateway and executor processes, the calls of the command line and the scratch scope files.
 *   [src/inspect.rs](src/inspect.rs): the check cases, with the checks of their JSON and of the text form as functions that the unit tests call.
     The states that `detect` expects come from `range/plants.toml`, through the loader of `crates/checks`.
-*   [src/expected.rs](src/expected.rs): the expected files, `default-expected`, `one-sudo`, `time` and `--bless-expected`.
+*   [src/expected.rs](src/expected.rs): the expected files, `default-expected`, `one-call`, `time` and `--bless-expected`.
 *   [src/fixes.rs](src/fixes.rs): the fix cases, with the checks of their JSON, the plan blocks of the direct steps and the check of a boot id.
+*   [src/way_in.rs](src/way_in.rs): `way-in`, `way-in-cut` and `way-in-old`, with the checks of what their scripts print.
+    [src/way_in/](src/way_in/) holds the scripts that run on a machine.
 *   [src/agent.rs](src/agent.rs): the client of the admin channel.
     Its socket part is Linux only.
 *   [src/qmp.rs](src/qmp.rs): the client of QEMU's own socket, which gives the state of a machine and of its processors.

@@ -897,8 +897,9 @@ It gives the text of this table, by the `reason` and the `cancel_error` of the r
 | `read_key_invalid` | Any | repair the read key on the tool's machine | Restart |
 | `unreachable`, `deadline` | Any | repair the connection to the target | Restart |
 | `host_key_mismatch` | Any | find out why the target has another host key before you change the pin | Restart |
-| `helper_checksum_mismatch`, `helper_too_old` | Any | do "Replace an earlier helper" in helper/install.md first, then install the current helper on the target | Restart |
-| `cannot_read`, `helper_refused`, `helper_failed`, `unexpected_value` | Any | repair the helper or its sudo rule on the target | Restart |
+| `helper_checksum_mismatch`, `helper_too_old` | Any | do the whole of "Replace an earlier helper" in helper/install.md on the target, with the steps of the way in | Restart |
+| `helper_refused` | Any | repair the helper on the target. When the detail names an earlier version, do "Replace an earlier helper" in helper/install.md | Restart |
+| `cannot_read`, `helper_failed`, `unexpected_value` | Any | repair the helper or its four sockets on the target | Restart |
 | `write_lock_held` | Any | wait until the run of the helper on the target ends, and look at that process when it does not end | Restart |
 | `recovery_timeout` | Any | the target or the executor answers too slowly: repair the connection or the executor | Restart |
 | Any other | Any | the gateway did not settle the plan: `<reason>`. "The scope_check operation" of docs/agents.md gives the cause: repair it | Restart |
@@ -908,9 +909,9 @@ It gives the text of this table, by the `reason` and the `cancel_error` of the r
 | `block_not_used` | `write_key_invalid` | repair the write key of the executor | Restart, or wait |
 | `block_not_used` | `scope_file_invalid`, `not_in_scope` | repair the scope file that the executor reads | Restart, or wait |
 | `block_not_used` | `unreachable`, `host_key_mismatch` | repair the executor's connection to the target, or find out why the host key differs | Restart, or wait |
-| `block_not_used` | `helper_checksum_mismatch`, `helper_too_old` | do "Replace an earlier helper" in helper/install.md first, then install the current helper on the target | Restart, or wait |
-| `block_not_used` | `cannot_read`, `helper_failed` | repair the helper or its sudo rule for the write account on the target | Restart, or wait |
-| `block_not_used` | `helper_refused` | the target refused the signed plan: outputs.cancel.detail of the record line says why. With plan_expired and a correct clock, only the wait helps. For any other reason, repair the target's approvers file, clock or host key | Restart, or wait |
+| `block_not_used` | `helper_checksum_mismatch`, `helper_too_old` | do the whole of "Replace an earlier helper" in helper/install.md on the target, with the steps of the way in | Restart, or wait |
+| `block_not_used` | `cannot_read`, `helper_failed` | repair the helper or the sockets of the write account on the target | Restart, or wait |
+| `block_not_used` | `helper_refused` | the target refused the signed plan: outputs.cancel.detail of the record line says why. With plan_expired and a correct clock, only the wait helps. When it names an earlier version, do "Replace an earlier helper" in helper/install.md. For any other reason, repair the target's approvers file, clock or host key | Restart, or wait |
 | `block_not_used` | `mode_failed`, `no_result` | the helper failed to mark the plan as used: look at the target's disk and the helper | Restart, or wait |
 | `block_not_used` | `executor_unreachable`, `executor_no_response`, `busy` | start or repair the executor service | Restart, or wait |
 | `block_not_used` | None | the executor said that it used the plan up, but the target does not show it: look at the executor | Restart, or wait |
@@ -1386,7 +1387,8 @@ Then it prints:
     Neither stops the run.
 *   `placed <target> <corr> <outputs>` for each `placed` line of the record with no later `removed` line of the same `target` and `corr`.
 *   `target: <name>` for each target of the scope file.
-*   `on each target: <command>` for each command that removes what the tool placed on a target, with the guard timers stopped first.
+*   `on each target: <command>` for each command that removes what the tool placed on a target.
+    The person runs them in this order: they close the sockets first, and stop the guard timers only after the fixes that run have ended.
 
 The last line is the fingerprint of the record, or `fingerprint: unknown` when the record is missing or cannot be read.
 With `--json`:
@@ -1590,9 +1592,9 @@ A scope file with no target gives `"targets":[]` and a fingerprint.
 | `refused` | `helper_checksum_mismatch` | The installed helper is none that the tool ships. The helper printed one line that is no line of either file, even a line that is not a checksum at all. |
 | `check_failed` | `read_key_invalid` | The read key is missing, unreadable or invalid. No connection was made. |
 | `check_failed` | `unreachable` | A timeout, a refused connection or a failed sign-in |
-| `check_failed` | `cannot_read` | The helper exited 1, also when the helper or its `sudo` rule is missing. |
-| `check_failed` | `helper_refused` | The helper exited 64 for a reason other than an unknown fact or id. |
-| `check_failed` | `helper_failed` | Any other exit, no exit status, output over the fact's limit, output that is not UTF-8, no value, or more than one line for a fact of one line. The limit is 256 KiB for `listening_ports`, `active_units`, `glob_meta`, `pam_stack`, `accounts` and `groups`, 4 MiB for `package_versions`, and 64 KiB for every other fact. |
+| `check_failed` | `cannot_read` | The helper exited 1. When it cannot reach its socket, the detail names the socket. |
+| `check_failed` | `helper_refused` | The helper exited 64 for a reason other than an unknown fact or id. A target that still has the key lines of an earlier version gives this for every call. |
+| `check_failed` | `helper_failed` | Any other exit, no exit status, output over the fact's limit, output that is not UTF-8, no value, or more than one line for a fact of one line. Exit 4 means that the answer was cut, and 127 that the helper is missing. The limit is 256 KiB for `listening_ports`, `active_units`, `glob_meta`, `pam_stack`, `accounts` and `groups`, 4 MiB for `package_versions`, and 64 KiB for every other fact. |
 
 The record line of a `helper_checksum_mismatch` refusal has kind `refusal` and `outputs` `{"reason":"helper_checksum_mismatch","expected":{"current":{"x86_64":"<hex>","aarch64":"<hex>"},"previous":{...}},"helper_arch":"none","helper_version":"none","installed":"<hex>"}`.
 `expected` holds the lines of `helper/SHA256SUMS` and `helper/SHA256SUMS.previous` by architecture, and `previous` is `{}` while that file has no line.
@@ -2792,7 +2794,7 @@ Tell the person what to repair or wait for:
 
 | Reason | What to repair or wait for |
 | --- | --- |
-| `block_not_used` | `outputs.cancel` says why the block is not used. Start or repair the executor service, or repair the write key, the scope file, the approvers files, the helper or its sudo rule. If this cannot be repaired, wait until 5 minutes after the block's `not-after` time. With `key_revoked` or `signature_invalid` in `outputs.cancel.error`, the gateway sends no `cancel`, so wait until that time. With `plan_malformed` there, the block usually comes from an earlier version. The gateway sends no `cancel` for it either, so wait until that time. With `key_unknown` there, the key is not in the approvers file. If somebody removed its line by mistake, put it back. Otherwise, wait until that time. With `approvers_file_invalid` there, repair the file that `outputs.cancel.detail` names. |
+| `block_not_used` | `outputs.cancel` says why the block is not used. Start or repair the executor service, or repair the write key, the scope file, the approvers files, the helper or its sockets. If this cannot be repaired, wait until 5 minutes after the block's `not-after` time. With `key_revoked` or `signature_invalid` in `outputs.cancel.error`, the gateway sends no `cancel`, so wait until that time. With `plan_malformed` there, the block usually comes from an earlier version. The gateway sends no `cancel` for it either, so wait until that time. With `key_unknown` there, the key is not in the approvers file. If somebody removed its line by mistake, put it back. Otherwise, wait until that time. With `approvers_file_invalid` there, repair the file that `outputs.cancel.detail` names. |
 | `write_lock_held` | Wait until the run of the helper on the target ends, and look at that process when it does not end. |
 | `recovery_timeout` | The target or the executor answers too slowly. Repair the connection or the executor. |
 | `helper_too_old` | Finish each open plan with the old helper, as "Replace an earlier helper" in [helper/install.md](../helper/install.md) says. Then install the current helper on the target. |

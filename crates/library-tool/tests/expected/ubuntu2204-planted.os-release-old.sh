@@ -426,17 +426,6 @@ auth requisite pam_deny.so
 auth required pam_permit.so
 auth required pam_faillock.so authsucc
 ' >'/etc/pam.d/common-auth'
-mkdir -p '/etc/pam.d'
-install -o 'root' -g 'root' -m '0644' /dev/null '/etc/pam.d/sudo'
-printf '%s' 'session required pam_limits.so
-session required pam_env.so readenv=1 user_readenv=0
-session required pam_env.so readenv=1 envfile=/etc/default/locale user_readenv=0
-auth [success=1 default=ignore] pam_unix.so
-auth requisite pam_deny.so
-auth required pam_permit.so
-@include common-account
-@include common-session-noninteractive
-' >'/etc/pam.d/sudo'
 
 # pam-pwhistory-present
 mkdir -p '/etc/pam.d'

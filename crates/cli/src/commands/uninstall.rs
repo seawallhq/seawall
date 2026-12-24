@@ -91,16 +91,33 @@ const PROBE_KEY: [&str; 2] = [
 ];
 
 /// The commands that remove the items of "What the tool places on a target", the same on every
-/// target. The guard timers stop first, so none fires later and runs a helper that is gone.
-/// The boot unit is disabled while its file still exists. The table files go, so a firewall fix
-/// that is still applied lasts until the next restart of the target.
-pub(crate) const TARGET_COMMANDS: [&str; 9] = [
+/// target. The order keeps the undo of a fix that runs when they start:
+///
+/// 1.  The sockets close, so no new call starts.
+/// 2.  The loop waits for the fixes that run. `RuntimeMaxSec=300` of their units ends the wait.
+/// 3.  Each fix has its name in `pending` by now, and a person undoes what must not stay. The line
+///     that says so is a comment of the shell.
+/// 4.  The guard timers stop, so none fires later and runs a helper that is gone. The next loop
+///     waits for a reverse that has started.
+/// 5.  The rest goes, the state folders last. The boot unit is disabled while its file still
+///     exists. The table files go, so a firewall fix that is still applied lasts until the next
+///     restart of the target. `userdel` has no `-r`, because it refuses a home folder that root
+///     owns. `/etc/sudoers.d/seawall` and the two folders in `/var/lib` are from an earlier
+///     version.
+pub(crate) const TARGET_COMMANDS: [&str; 16] = [
+    "systemctl disable --now seawall-check.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket",
+    "while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-fix-*@*.service' | grep -q .; do sleep 1; done",
+    "/usr/local/sbin/seawall-helper inspect pending",
+    "# Undo each listed plan that must not stay: /usr/local/sbin/seawall-helper reverse <plan id>",
     "systemctl stop 'seawall-reverse-*.timer'",
+    "while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-reverse-*.service' | grep -q .; do sleep 1; done",
+    "systemctl stop 'seawall-check@*.service'",
     "systemctl disable seawall-firewall.service",
-    "userdel -r seawall-read",
-    "userdel -r seawall-write",
-    "rm -f /usr/local/sbin/seawall-helper /etc/sudoers.d/seawall /etc/systemd/system/seawall-firewall.service /etc/systemd/system/nftables.service.d/00-seawall.conf /etc/systemd/system/nftables.service.d/seawall.conf /etc/systemd/system/nftables.service.d/seawall-path.conf /etc/seawall-target/.lock",
+    "userdel seawall-read",
+    "userdel seawall-write",
+    "rm -f /usr/local/sbin/seawall-helper /etc/sudoers.d/seawall /etc/systemd/system/seawall-check.socket /etc/systemd/system/seawall-check@.service /etc/systemd/system/seawall-fix-ssh.socket /etc/systemd/system/seawall-fix-ssh@.service /etc/systemd/system/seawall-fix-account.socket /etc/systemd/system/seawall-fix-account@.service /etc/systemd/system/seawall-fix-firewall.socket /etc/systemd/system/seawall-fix-firewall@.service /etc/systemd/system/seawall-firewall.service /etc/systemd/system/nftables.service.d/00-seawall.conf /etc/systemd/system/nftables.service.d/seawall.conf /etc/systemd/system/nftables.service.d/seawall-path.conf /etc/seawall-target/.lock",
     "systemctl daemon-reload",
+    "rm -rf /run/seawall-target /etc/seawall-target/login /var/lib/seawall-read /var/lib/seawall-write",
     "rm -rf /etc/seawall-target/nftables",
     "rm -rf /var/lib/seawall-target",
     "rm -rf /var/lib/seawall-pending",

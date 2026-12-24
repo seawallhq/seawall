@@ -679,9 +679,10 @@ fn write_mode_plan<'a>(
     let service = Guard::Service.unit(&id);
     let mut timer_run = false;
     // The reverse that the timer starts runs in the control group of its transient service. A
-    // reverse over SSH runs in the session scope of seawall-write, under /user.slice/, and that
-    // account cannot move a process into a system service. A host with the legacy or hybrid
-    // hierarchy lists one line per hierarchy, so any line that ends in the service counts.
+    // reverse over SSH runs in an instance of a fix service, whose name starts with seawall-fix-, and
+    // the account that asked for it chooses no part of that name but its own uid. A host with the
+    // legacy or hybrid hierarchy lists one line per hierarchy, so any line that ends in the service
+    // counts.
     if reverse {
         let cgroup = target.self_cgroup().unwrap_or_default();
         if format!("\n{cgroup}\n").contains(&format!(":/system.slice/{service}\n")) {
@@ -901,9 +902,11 @@ fn keep_and_stop_timer(plan: &Plan<'_>, step: &Step) -> Result<(), Failure> {
         .or_else(|why| quit(EXIT_CHANGED, why))
 }
 
-/// `reverse <plan id>`: restores the prior state from the saved state, then removes it. A reverse
-/// does not use the guard. When the timer runs it, the reason goes to the journal of
-/// `seawall-reverse-<plan id>.service`.
+/// `reverse <plan id>`: restores the prior state from the saved state, stops the timer and its service,
+/// then removes the saved state. So a run that is cut off, by the time limit of its service or a kill,
+/// leaves the timer that the plan still had, or the restored state. A plan with no timer keeps its
+/// saved state, and a second `reverse` restores it. When the timer runs this, the reason goes to the
+/// journal of `seawall-reverse-<plan id>.service`.
 ///
 /// When a plan id has a saved state in two kinds, each one is reversed, and a failure of one does not
 /// stop the other. The run then gives every reason and the highest exit code, and [`EXIT_CHANGED`]
@@ -948,19 +951,34 @@ fn reverse_kind(plan: &Plan<'_>, timer_run: bool, wait: LockWait) -> Result<(), 
     } else {
         None
     };
-    // Also when the timer started this reverse.
-    if let Err(why) = plan.stop(Guard::Timer) {
-        return fail_reverse(saved, why);
-    }
-    // A manual reverse also stops the reverse service, which ends a reverse of the timer that
-    // waits for the lock, so that it never acts on a later apply of the same plan id. The timer's
-    // own run, told by its control group or its PID, never stops its service, which would end
-    // the run itself.
-    if !timer_run && let Err(why) = plan.stop(Guard::Service) {
-        return fail_reverse(saved, why);
-    }
+    // The restore comes before the stop of the timer. A run that is killed in the restore, or a
+    // restore that fails, then still has its guard: the timer fires, waits for the lock and restores
+    // again from the saved state. Every restore can run again.
     if let Err(why) = restore(plan, &step) {
         return fail_reverse(saved, format!("{why}. The saved state stays"));
+    }
+    // Also when the timer started this reverse.
+    if plan.stop(Guard::Timer).is_err() {
+        return fail_reverse(
+            saved,
+            format!(
+                "the state is restored, but the reverse timer of {} cannot be stopped",
+                plan.id
+            ),
+        );
+    }
+    // A manual reverse also stops the reverse service, which ends a reverse of the timer that
+    // waits for the lock, so that it never acts on a later apply of the same plan id. This run still
+    // holds the lock. The timer's own run, told by its control group or its PID, never stops its
+    // service, which would end the run itself.
+    if !timer_run && plan.stop(Guard::Service).is_err() {
+        return fail_reverse(
+            saved,
+            format!(
+                "the state is restored, but the reverse service of {} cannot be stopped",
+                plan.id
+            ),
+        );
     }
     if saved.remove(true).is_err() {
         return fail_reverse(
@@ -2852,8 +2870,8 @@ mod tests {
                         assert_eq!(fake.saved().join("reverse-failed").exists(), !done, "{why}");
                         if at < undo.len() - 2 {
                             assert!(failure.reason.contains("sync"), "{}", failure.reason);
-                            // The guard of the apply runs its reverse again.
-                            assert!(mode != "apply" || !fake.called(STOP_TIMER), "{why}");
+                            // The guard runs its reverse again.
+                            assert!(!fake.called(STOP_TIMER), "{why}");
                         }
                         let fake = fake.on(RELOAD, sshd_reloads);
                         let again = if done {
@@ -3215,10 +3233,10 @@ mod tests {
             fake.calls(),
             [
                 MAIN_PID,
-                "systemctl stop seawall-reverse-p1.timer",
-                "systemctl stop seawall-reverse-p1.service",
                 "sshd -t",
                 "systemctl try-reload-or-restart ssh.service",
+                "systemctl stop seawall-reverse-p1.timer",
+                "systemctl stop seawall-reverse-p1.service",
             ]
         );
     }
@@ -3449,7 +3467,10 @@ mod tests {
             .reply(LOAD_TIMER, &[(0, "loaded")]);
         assert_eq!(
             reverse(&fake, P),
-            fail(2, "cannot stop the reverse timer of p1")
+            fail(
+                2,
+                "the state is restored, but the reverse timer of p1 cannot be stopped"
+            )
         );
         let fake = Fake::new("rev-service")
             .with_saved(&[("step", "ssh_disable_password_login\n")])
@@ -3457,7 +3478,10 @@ mod tests {
             .reply(LOAD_SERVICE, &[(0, "loaded")]);
         assert_eq!(
             reverse(&fake, P),
-            fail(2, "cannot stop the reverse service of p1")
+            fail(
+                2,
+                "the state is restored, but the reverse service of p1 cannot be stopped"
+            )
         );
         let fake = Fake::new("rev-restore")
             .with_saved(&[("step", "ssh_disable_password_login\n")])
@@ -3587,8 +3611,8 @@ mod tests {
         assert_eq!(reverse(&fake, P), Ok(()));
         let calls = fake.calls();
         assert_eq!(
-            calls[calls.len() - 2..],
-            ["nft delete table inet seawall-p1", "nft list tables"]
+            calls[calls.len() - 4..],
+            [DELETE, LIST, STOP_TIMER, STOP_SERVICE]
         );
         assert!(!fake.saved().exists());
     }
@@ -4138,6 +4162,93 @@ mod tests {
                 assert_eq!(entries(&fake.tables()), 0, "{name}");
             }
             assert!(!fake.saved().exists(), "{name}");
+        }
+    }
+
+    /// Ends the run at the call of `command`, as a kill does.
+    fn killed(
+        fake: Fake,
+        command: &str,
+        run: fn(&dyn Target, &str) -> Result<(), Failure>,
+    ) -> Fake {
+        let fake = fake.on(command, |_| std::panic::resume_unwind(Box::new(())));
+        let run = std::panic::AssertUnwindSafe(|| run(&fake, P));
+        assert!(std::panic::catch_unwind(run).is_err(), "{command}");
+        fake
+    }
+
+    /// The run is the one that the timer started.
+    fn by_the_timer(mut fake: Fake) -> Fake {
+        fake.cgroup = Some("0::/system.slice/seawall-reverse-p1.service\n".to_string());
+        fake
+    }
+
+    /// The fault: a `reverse` that is killed leaves a change with no guard and no way back. Until the
+    /// state is restored, the timer is armed. The timer, or a person, then does the whole undo.
+    #[test]
+    fn a_reverse_that_is_killed_keeps_its_guard() {
+        let restores: [(&str, &[&str]); 3] = [
+            ("ssh-copy", &["sshd -t", RELOAD]),
+            (
+                "account",
+                &[
+                    "usermod -U admin",
+                    "chage -E -1 admin",
+                    "passwd -S admin",
+                    "getent shadow admin",
+                ],
+            ),
+            ("firewall", &[DELETE, LIST]),
+        ];
+        for (kind, restore) in restores {
+            // The kill at the stop of the timer comes right after the restore, before the stop acts.
+            for command in restore.iter().chain(&[STOP_TIMER]) {
+                for again in [by_the_timer, |fake| fake] {
+                    let why = format!("{kind} {command}");
+                    let fake = killed(undo_machine(kind, true), command, reverse);
+                    assert_eq!(fake.calls().last().unwrap(), command, "{why}");
+                    assert_eq!(fake.called(STOP_TIMER), *command == STOP_TIMER, "{why}");
+                    assert!(!fake.called(STOP_SERVICE), "{why}");
+                    assert!(fake.saved().join("step").exists(), "{why}");
+                    assert_eq!(fake.listed().len(), 1, "{why}");
+                    let fake = again(fake.on(RELOAD, sshd_reloads));
+                    assert_eq!(reverse(&fake, P), Ok(()), "{why}");
+                    assert_undone(&fake, kind, &why);
+                    assert!(!fake.saved().exists(), "{why}");
+                    assert_eq!(fake.listed(), [], "{why}");
+                }
+            }
+        }
+    }
+
+    /// The fault: a `confirm` that is killed leaves a step that nobody can keep or undo. At the stop of
+    /// the timer, the timer can still fire. At the stop of the service, a reverse that waited for the
+    /// lock gets it.
+    #[test]
+    fn a_confirm_that_is_killed_can_be_ended_both_ways() {
+        for kind in ["ssh-copy", "account", "firewall"] {
+            for command in [STOP_TIMER, STOP_SERVICE] {
+                let why = format!("{kind} {command}");
+                let cut = || {
+                    let fake = if kind == "firewall" {
+                        guarded("kill-confirm")
+                    } else {
+                        undo_machine(kind, true)
+                    };
+                    let fake = killed(fake, command, confirm);
+                    assert!(fake.saved().join("step").exists(), "{why}");
+                    assert_eq!(fake.listed().len(), 1, "{why}");
+                    fake
+                };
+                assert_eq!(confirm(&cut(), P), Ok(()), "{why}");
+                for fake in [cut(), by_the_timer(cut())] {
+                    let fake = fake.reply(LIST, &[(0, "")]);
+                    assert_eq!(reverse(&fake, P), Ok(()), "{why}");
+                    assert_undone(&fake, kind, &why);
+                    assert!(!fake.saved().exists(), "{why}");
+                    assert_eq!(fake.listed(), [], "{why}");
+                }
+            }
         }
     }
 
@@ -7421,12 +7532,14 @@ mod tests {
     // --- the calls and files of each fix ----------------------------------------------------------
 
     /// The text of [`calls_and_files_are_those_of_the_old_list`], which the code before the recipes
-    /// gave.
+    /// gave. The runs of `reverse` have the later order, with the restore before the stop of the
+    /// timer.
     const OLD_LIST: &str = include_str!("../tests/fixtures/fix-calls.txt");
 
     /// The first lines of [`OLD_LIST`].
     const OLD_LIST_HEAD: &str = "\
 # The calls and files of the three fixes, written by the code of the helper before the recipes.\n\
+# The runs of reverse have a later order: the restore comes before the stop of the timer.\n\
 # The test calls_and_files_are_those_of_the_old_list of src/write.rs compares the helper with it.\n\
 # A sync shows as \"sync <path>\", the temporary folder as <root>. A fault shows what comes after it.\n";
 
