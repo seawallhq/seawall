@@ -60,7 +60,8 @@ A process that has gone gives the unit `-`, and the fact is still printed.
 When another program changes the rules during the listing, `nft` can fail.
 `nft` 1.0.2 of Ubuntu 22.04 then sometimes exits 1 with no text.
 `nft` 1.1.3 of Debian 13 sometimes exits 0, but prints a table twice and leaves out rules.
-So the helper drops the listing in each of these cases:
+
+The helper drops the listing in each of these cases:
 
 *   `nft` exits with a code other than 0.
 *   A signal ends `nft`.

@@ -77,7 +77,8 @@ Without `--out` and `--export`, the program writes no file outside its scratch f
 
 Each case that passes prints `ok <case>`, and a skipped case `skip <case>: <reason>`.
 The first failure prints `FAIL <case>: <what differed>` and stops the run.
-For a wrong check line, the message has the items, the reason and the details of the results, such as the port of a finding.
+For a wrong check line, the message has the items, the reason and the details of the results.
+The details name the port of a finding, for example.
 After it come the last 20 lines of the output of the gateway and of the executor, when they wrote any.
 Then comes one line for each default machine of the chosen distributions, with the state of its apt jobs ("The apt jobs after a failure" below).
 The last line is `range-test: PASS` or `range-test: FAIL <case>`.
@@ -300,6 +301,7 @@ There, the change under test can be the cause.
 
 When the case fails, its message ends with the machine and the step.
 Before it come the last 20 lines of the machine's console.
+
 After a start, a reload, a restart or a stop of `nftables.service`, the case checks the port.
 When that check fails, the case also prints the last 40 journal lines of that service and of `seawall-firewall.service`, and the output of `nft list ruleset`.
 
@@ -322,6 +324,7 @@ The table must be there after each one.
 With the service stopped, a script on the machine replaces the table with `nft -f` again and again.
 Beside it, the script runs `seawall-helper inspect listening 8080` as root, 500 times in each of 4 runs.
 Each replacement is one transaction, so the rule is always in force.
+
 Each read must succeed and find the port restricted.
 The case also fails with fewer than 500 replacements, because then the reads and the changes did not overlap enough.
 The log has the counts of each machine.
@@ -631,7 +634,7 @@ The case writes no line to `signed-plans.jsonl`.
 *   [src/agent.rs](src/agent.rs): the client of the admin channel.
     Its socket part is Linux only.
 *   [src/qmp.rs](src/qmp.rs): the client of QEMU's own socket, which gives the state of a machine and resets it.
-*   [src/console.rs](src/console.rs): the console file of a machine: its last lines, and the rule for a reset.
+*   [src/console.rs](src/console.rs): the last lines of a machine's console file, and the rule for a reset.
 
 `src/main.rs` reads the refused cases from `crates/helper/tests/common/mod.rs` and the folder `facts/` next to it, with `#[path]`.
 The helper's tests `refused_input.rs` and `binary.rs` read the same files, so the three runs use one list.
