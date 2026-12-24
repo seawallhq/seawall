@@ -1871,7 +1871,7 @@ Crate order, each depending only on those before it: `evidence`.
     `uninstall --root <temporary folder>` with every item laid out, a fake `etc/passwd` and `etc/group`, and stubs of `systemctl`, `chown`, `userdel` and `groupdel` first on `PATH` that log their arguments: the removed items and their order, the logged commands, the kept record and content folder given to root, the `placed` lines, the target commands, and a second run that removes nothing and runs no command.
     Also a group that `userdel` left, a stub that fails and a second run that goes on, an installation without the lookup service, a missing scope file and record, and a record and scope file that cannot be read.
     Also the two files of the probe key, one of them alone, a folder in the place of one, and one that cannot be removed.
-    `model statement` with a stub `systemctl` first on `PATH`: each stored statement, a missing, an invalid and an off settings file, a `systemctl` that is missing, fails or is killed, and the arguments that it gets.
+    `model statement` with a stub `systemctl` first on `PATH`: each stored statement, a missing, an invalid and an off settings file, a mistyped `--config`, a `systemctl` that is missing, fails or is killed, and the arguments that it gets.
 *   `crates/cli/tests/support/script.rs` (Create): writes a script that a test starts.
     A child process writes it, so the test program never has the file open for writing, and Linux never refuses to start the script with "Text file busy".
     The tests of `crates/range-test` use it too.

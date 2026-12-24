@@ -23,13 +23,13 @@ const SHOW_LIMIT: Duration = Duration::from_secs(10);
 /// The time between two looks at a program that has closed its output and still runs.
 const EXIT_POLL: Duration = Duration::from_millis(10);
 
-/// Prints the statement for the settings file at `config`. An invalid file gives no statement.
-pub(crate) fn statement(config: &Path) -> Outcome {
-    let config = match config::load(config) {
+/// Prints the statement for the settings file at `path`. An invalid file gives no statement.
+pub(crate) fn statement(path: &Path) -> Outcome {
+    let config = match config::load(path) {
         Ok(config) => config,
         Err(error) => return Outcome::failure("config_invalid", error.to_string(), None),
     };
-    let statement = Statement::new(config, read_unit("systemctl", UNIT, SHOW_LIMIT));
+    let statement = Statement::new(path, config, read_unit("systemctl", UNIT, SHOW_LIMIT));
     Outcome::success(statement.fields(), statement.lines(), None)
 }
 

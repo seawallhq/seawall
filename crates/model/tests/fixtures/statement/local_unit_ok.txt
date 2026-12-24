@@ -1,3 +1,4 @@
+settings file: found at "/etc/seawall/model.toml"
 mode: local
 default route: local
 local route: http://127.0.0.1:8080/v1

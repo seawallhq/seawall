@@ -14,14 +14,17 @@ Any user can run the command. It reads the settings file, then asks systemd for 
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--config` | `/etc/seawall/model.toml` | The settings file. When the file is missing, models are off |
+| `--config` | `/etc/seawall/model.toml` | The settings file. Give the file that the model service reads. When the file is missing, models are off |
 | `--json` | Off | One JSON object in place of the text. [docs/agents.md](agents.md), "seawall model statement", gives its fields |
 
 The command exits with 0 when the settings file is missing or valid. The same holds when systemd does not answer. An invalid file gives `config_invalid`, exit 1 and no statement. The error names the key at fault and never repeats its value.
 
+If you mistype the path, the command finds no file and prints the statement for mode `off`. The first line then says `not found at` and gives the path. Read this line before you rely on the claims.
+
 This is the statement for a model on the same machine, with a unit that allows loopback addresses only:
 
 ```text
+settings file: found at "/etc/seawall/model.toml"
 mode: local
 default route: local
 local route: http://127.0.0.1:8080/v1
@@ -51,6 +54,7 @@ fingerprint: unknown
 
 | Line | Meaning |
 | --- | --- |
+| `settings file` | The path of the settings file, in quotation marks, and whether the command found a file there |
 | `mode` | `off` or `local` |
 | `default route` | The route of a call that names none, or `none` in mode `off` |
 | `local route` | The address of the runtime, the program that serves the model |

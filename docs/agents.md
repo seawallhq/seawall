@@ -1293,11 +1293,13 @@ The last line is `fingerprint: unknown`, because the command reads no record.
 With `--json`:
 
 ```json
-{"ok":true,"error":null,"detail":null,"mode":"local","default_route":"local","local":{"url":"<url>","model":"<name>","model_sha256":"<64 hex>","model_path":<path or null>,"api_key_file":<path or null>,"timeout_seconds":600,"max_output_tokens":4096},"hosted":null,"service":{"unit":"seawall-modeld.service","load_state":"loaded","active_state":"active","user":<name or null>,"ip_address_deny":["0.0.0.0/0","::/0"],"ip_address_allow":["127.0.0.0/8","::1/128"]},"prompt_holds":["<item>"],"prompt_never_takes":["<item>"],"prompt_limit":"<text>","connections":["<text>"],"claims":["<text>"],"config_sha256":"<64 hex or null>","fingerprint":null}
+{"ok":true,"error":null,"detail":null,"config_path":"<path>","config_found":true,"mode":"local","default_route":"local","local":{"url":"<url>","model":"<name>","model_sha256":"<64 hex>","model_path":<path or null>,"api_key_file":<path or null>,"timeout_seconds":600,"max_output_tokens":4096},"hosted":null,"service":{"unit":"seawall-modeld.service","load_state":"loaded","active_state":"active","user":<name or null>,"ip_address_deny":["0.0.0.0/0","::/0"],"ip_address_allow":["127.0.0.0/8","::1/128"]},"prompt_holds":["<item>"],"prompt_never_takes":["<item>"],"prompt_limit":"<text>","connections":["<text>"],"claims":["<text>"],"config_sha256":"<64 hex or null>","fingerprint":null}
 ```
 
 | Field | Value |
 | --- | --- |
+| `config_path` | The path of the settings file that the command looked for |
+| `config_found` | False when there is no file at that path. `mode` is then `off` |
 | `mode` | `off` or `local` |
 | `default_route`, `local` | Null in mode `off` |
 | `hosted` | Always null. The hosted route is not built yet |
@@ -1312,6 +1314,10 @@ With `--json`:
 | --- | --- | --- |
 | None | 0 | The settings file is missing, which means that models are off, or it is valid. A `service` of null does not change the exit code. |
 | `config_invalid` | 1 | The settings file cannot be read or breaks a rule. `detail` names the key and never repeats its value. The command prints no statement. |
+
+When `config_found` is false, the first claim holds only if the model service reads the file at `config_path`.
+Make sure that the path has no typing error.
+When you report the claim to the person, also give the path.
 
 When `service` is null in mode `local`, the first claim is the weaker one of [docs/model.md](model.md), "The claims".
 Report this to the person.

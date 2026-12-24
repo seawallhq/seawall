@@ -56,6 +56,11 @@ fn local(name: &str) -> Config {
     )
 }
 
+/// The statement for a settings file at the default path.
+fn statement(config: Config, unit: Option<Unit>) -> Statement {
+    Statement::new(Path::new("/etc/seawall/model.toml"), config, unit)
+}
+
 fn missing() -> Config {
     config::load(Path::new("/nonexistent/model.toml")).unwrap()
 }
@@ -80,7 +85,7 @@ fn claim(load_state: &str, deny: &str, allow: &str) -> String {
          IPAddressAllow={allow}\n"
     ));
     let config = local(&format!("claim-{:?}", std::thread::current().id()));
-    let claims = field(&Statement::new(config, Some(unit)), "claims");
+    let claims = field(&statement(config, Some(unit)), "claims");
     claims[0].as_str().unwrap().to_string()
 }
 
@@ -93,15 +98,15 @@ fn the_whole_text_for_each_claim() {
         Some(unit(&text))
     };
     let expected = |name: &str| fixture(&format!("statement/{name}.txt"));
-    let off = Statement::new(missing(), Some(unit(&shown("debian-13_not_found"))));
+    let off = statement(missing(), Some(unit(&shown("debian-13_not_found"))));
     assert_eq!(text(&off), expected("off"));
     for name in PLANNED {
-        let ok = Statement::new(local("ok"), active(name));
+        let ok = statement(local("ok"), active(name));
         assert_eq!(text(&ok), expected("local_unit_ok"), "{name}");
     }
-    let wider = Statement::new(local("wider"), active("debian-13_wider"));
+    let wider = statement(local("wider"), active("debian-13_wider"));
     assert_eq!(text(&wider), expected("local_unit_wider"));
-    let unread = Statement::new(local("unread"), None);
+    let unread = statement(local("unread"), None);
     assert_eq!(text(&unread), expected("local_unit_unread"));
 }
 
@@ -115,10 +120,13 @@ fn mode_off_names_no_route_also_with_a_local_table() {
         ),
     );
     let sha256 = config.sha256.clone().unwrap();
-    let statement = Statement::new(config, None);
+    let statement = statement(config, None);
     let text = text(&statement);
     assert!(
-        text.starts_with("mode: off\ndefault route: none\nunit: "),
+        text.starts_with(
+            "settings file: found at \"/etc/seawall/model.toml\"\nmode: off\n\
+             default route: none\nunit: "
+        ),
         "{text}"
     );
     assert!(text.contains("claim: Seawall makes no model call.\n"));
@@ -165,7 +173,7 @@ fn an_empty_value_and_a_missing_unit_are_read() {
     assert!(missing.ip_address_deny.is_empty() && missing.ip_address_allow.is_empty());
 
     let emptied = unit(&shown("debian-13_deny_emptied"));
-    let text = text(&Statement::new(local("emptied"), Some(emptied)));
+    let text = text(&statement(local("emptied"), Some(emptied)));
     assert!(text.contains("unit: seawall-modeld.service state=inactive user=root\n"));
     assert!(text.contains("unit denies: none\nunit allows: 127.0.0.0/8 ::1/128\n"));
     assert!(text.contains(WEAK));

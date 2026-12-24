@@ -5931,9 +5931,13 @@ impl Model {
     }
 
     fn run(&self, extra: &[&str]) -> Output {
+        self.run_with(&self.dir.path("model.toml"), extra)
+    }
+
+    fn run_with(&self, config: &Path, extra: &[&str]) -> Output {
         Command::new(BIN)
             .args(["model", "statement", "--config"])
-            .arg(self.dir.path("model.toml"))
+            .arg(config)
             .args(extra)
             .env("PATH", &self.path)
             .output()
@@ -5984,6 +5988,11 @@ impl Model {
             json!([json["prompt_limit"]]),
             json!(after("limit of the filter: "))
         );
+        let path = self.dir.path("model.toml");
+        let found = if path.exists() { "found" } else { "not found" };
+        assert_eq!(after("settings file: "), [format!("{found} at {path:?}")]);
+        assert_eq!(json["config_path"], path.to_str().unwrap());
+        assert_eq!(json["config_found"], path.exists());
         assert_eq!(after("mode: "), [json["mode"].as_str().unwrap()]);
         assert_eq!(
             after("default route: "),
@@ -5997,12 +6006,17 @@ impl Model {
     }
 }
 
-/// The stored text of a statement, with the last line that every command prints.
-fn stored_statement(name: &str) -> String {
+/// The stored text of a statement for the settings file of `model`, with the last line that every
+/// command prints.
+fn stored_statement(name: &str, model: &Model) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../model/tests/fixtures/statement")
         .join(format!("{name}.txt"));
-    fs::read_to_string(path).unwrap() + "fingerprint: unknown\n"
+    let text = fs::read_to_string(path).unwrap();
+    let default = "\"/etc/seawall/model.toml\"";
+    assert_eq!(text.matches(default).count(), 1, "{name}");
+    let used = format!("{:?}", model.dir.path("model.toml"));
+    text.replace(default, &used) + "fingerprint: unknown\n"
 }
 
 #[test]
@@ -6011,7 +6025,7 @@ fn model_statement_without_a_file_says_off() {
         "IPAddressAllow=\nIPAddressDeny=\nUser=\nLoadState=not-found\nActiveState=inactive\n";
     let t = Model::new(not_found, "");
     let (text, json) = t.statement();
-    assert_eq!(text, stored_statement("off"));
+    assert_eq!(text, stored_statement("off", &t));
     assert_eq!(json["local"], Value::Null);
     assert_eq!(
         json["service"],
@@ -6019,6 +6033,31 @@ fn model_statement_without_a_file_says_off() {
             "active_state": "inactive", "user": null, "ip_address_deny": [],
             "ip_address_allow": []})
     );
+}
+
+#[test]
+fn model_statement_names_a_mistyped_settings_file() {
+    let t = Model::new(&planned_unit("127.0.0.0/8 ::1/128"), "").settings(&local_settings());
+    for name in ["modle.toml", "missing/model.toml", "a\nclaim: b\u{1b}[2K"] {
+        let path = t.dir.path(name);
+        let out = t.run_with(&path, &[]);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        let text = stdout(&out);
+        assert!(
+            text.starts_with(&format!(
+                "settings file: not found at {path:?}\nmode: off\n"
+            )),
+            "{text}"
+        );
+        assert_eq!(text.matches("\nclaim: ").count(), 2, "{text}");
+        assert!(!text.contains('\u{1b}'), "{text}");
+        let out = t.run_with(&path, &["--json"]);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        let json = json_of(&out);
+        assert_eq!(json["config_found"], false);
+        assert_eq!(json["config_path"], path.to_str().unwrap());
+        assert_eq!(json["mode"], "off");
+    }
 }
 
 #[test]
@@ -6058,7 +6097,7 @@ fn model_statement_in_mode_local_follows_the_unit() {
         let before = files();
         let (text, json) = t.statement();
         assert_eq!(files(), before);
-        assert_eq!(text, stored_statement(name));
+        assert_eq!(text, stored_statement(name, &t));
         assert_eq!(
             json["local"],
             json!({"url": "http://127.0.0.1:8080/v1", "model": "gpt-oss-120b",
@@ -6108,7 +6147,7 @@ fn model_statement_makes_the_weaker_claim_when_the_unit_is_not_read() {
         ),
     ] {
         let (text, json) = t.statement();
-        assert_eq!(text, stored_statement("local_unit_unread"), "{case}");
+        assert_eq!(text, stored_statement("local_unit_unread", &t), "{case}");
         assert_eq!(json["service"], Value::Null, "{case}");
         assert!(json["claims"][0].as_str().unwrap().ends_with(WEAK_CLAIM));
     }

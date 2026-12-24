@@ -63,7 +63,7 @@ In two cases, the packages are an `AnswerError`, and the counts and the model na
 
 ## Statement
 
-`statement::Statement` says what the programs of Seawall can send. It takes the settings and the unit of the model service. It gives the lines of `seawall model statement` and the fields of its JSON. [docs/model.md](../../docs/model.md) explains each line.
+`statement::Statement` says what the programs of Seawall can send. It takes the path of the settings file, the settings and the unit of the model service. It gives the lines of `seawall model statement` and the fields of its JSON. [docs/model.md](../../docs/model.md) explains each line.
 
 `statement::Unit::parse` reads the output of `systemctl show`. The caller runs that program, with the properties of `statement::PROPERTIES`. When the output is not whole, `parse` gives nothing, and the statement makes the weaker claim about the unit.
 

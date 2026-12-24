@@ -7,7 +7,7 @@
 //! rules.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
@@ -154,14 +154,25 @@ fn inside_loopback((address, prefix): (IpAddr, u8)) -> bool {
 /// The statement for one settings file and one state of the unit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Statement {
+    path: PathBuf,
     config: Config,
     unit: Option<Unit>,
 }
 
 impl Statement {
-    /// `unit` is `None` when the unit was not read.
-    pub fn new(config: Config, unit: Option<Unit>) -> Statement {
-        Statement { config, unit }
+    /// `path` is the settings file that gave `config`. `unit` is `None` when the unit was not read.
+    pub fn new(path: &Path, config: Config, unit: Option<Unit>) -> Statement {
+        Statement {
+            path: path.to_path_buf(),
+            config,
+            unit,
+        }
+    }
+
+    /// Whether there was a settings file. A missing one means mode off, so a mistyped path shows
+    /// only here.
+    fn found(&self) -> bool {
+        self.config.sha256.is_some()
     }
 
     /// The route that the model service can use. In mode off, a `[local]` table can stay in the
@@ -194,7 +205,12 @@ impl Statement {
 
     /// The statement as lines of text.
     pub fn lines(&self) -> Vec<String> {
-        let mut lines = vec![format!("mode: {}", self.mode())];
+        let found = if self.found() { "found" } else { "not found" };
+        let mut lines = vec![
+            // The path can hold any character. The quoted form keeps it on one line.
+            format!("settings file: {found} at {:?}", self.path),
+            format!("mode: {}", self.mode()),
+        ];
         match self.local() {
             None => lines.push("default route: none".into()),
             Some(local) => {
@@ -222,6 +238,8 @@ impl Statement {
     pub fn fields(&self) -> Vec<(&'static str, Value)> {
         let local = self.local();
         vec![
+            ("config_path", json!(self.path.to_string_lossy())),
+            ("config_found", json!(self.found())),
             ("mode", json!(self.mode())),
             ("default_route", json!(local.map(|_| "local"))),
             (
