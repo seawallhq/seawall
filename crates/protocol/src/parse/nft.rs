@@ -4,7 +4,6 @@
 //! Only accept rules in base chains with `hook input` and `policy drop`, and in the chains they
 //! reach by `jump` or `goto`, count. A rule that cannot be fully classified counts as matching
 //! the port, so that the answer errs toward `allowed`.
-
 //!
 //! A server can send any text, also one made to be slow. So each call has one [`Work`], and every
 //! loop that can take more steps than the text is long charges it. At its limit, the call gives its

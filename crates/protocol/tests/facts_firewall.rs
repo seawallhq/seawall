@@ -460,6 +460,7 @@ fn firewall_input_narrowing_matches() {
         "xt match \"recent\" accept",
         "ip daddr 10.0.0.1 accept",
         "ip daddr 224.0.0.0/3 accept",
+        "ip daddr { 224.0.0.1, 250.0.0.1, 255.255.255.255 } accept",
         "fib daddr type local accept",
         "ip saddr 0.0.0.0/0 accept",
         "ip saddr { 0.0.0.0/1, 128.0.0.0/1 } accept",
@@ -492,6 +493,9 @@ fn firewall_input_narrowing_matches() {
 fn firewall_input_policy_and_manager() {
     let drop = input("iif \"lo\" accept\ntcp dport 22 accept");
     assert_eq!(fi(&drop), "nftables drop no no");
+    let set = |ports: &str| {
+        format!("\tset s {{\n\t\ttype inet_service\n\t\telements = {{ {ports} }}\n\t}}\n")
+    };
     for (text, want) in [
         // One family only.
         (drop.replace("table inet", "table ip"), "nftables accept"),
@@ -528,6 +532,16 @@ fn firewall_input_policy_and_manager() {
             "none accept",
         ),
         (input(""), "nftables drop"),
+        // Sets of the same name in other tables, before and after the one of the rule.
+        (
+            format!(
+                "table inet before {{\n{0}}}\n{1}table inet after {{\n{0}}}\n",
+                set("0-65535"),
+                input("tcp dport @s accept")
+                    .replace("filter {\n", &format!("filter {{\n{}", set("22"))),
+            ),
+            "nftables drop",
+        ),
         // One chain that drops is enough, whatever another chain accepts.
         (
             format!(

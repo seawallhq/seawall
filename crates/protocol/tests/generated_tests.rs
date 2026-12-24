@@ -601,18 +601,18 @@ fn read_input(text: &str) -> String {
     firewall_input(text).unwrap_or_else(|e| e.to_string())
 }
 
-/// Whether TCP port 22 is ruled.
+/// Whether TCP port 22 is ruled for IPv4, and for IPv6.
 fn read_ruled(text: &str) -> String {
-    let socket = Socket {
+    let socket = |v6: bool| Socket {
         protocol: "tcp",
         port: 22,
         local: false,
-        v4: true,
-        v6: true,
+        v4: !v6,
+        v6,
         pids: Vec::new(),
     };
-    let has = RuledPorts::read(text).map(|ports| ports.has(&socket));
-    has.map_or_else(|e| e.to_string(), |has| has.to_string())
+    let has = |ports: RuledPorts| [false, true].map(|v6| ports.has(&socket(v6)).to_string());
+    RuledPorts::read(text).map_or_else(|e| e.to_string(), |ports| has(ports).join(" "))
 }
 
 /// The states of the table `t` and of 3,000 tables that are not there, each state once.
@@ -656,10 +656,9 @@ fn nft_a_slow_text_has_a_limit() {
     let shared: String = (0..1000)
         .map(|i| chain(&format!("i{i}"), BASE, &rule("jump c0")))
         .collect();
-    let empty_chains: String = (0..100_000)
-        .map(|i| format!("chain c{i} {{\n}}\n"))
-        .collect();
-    let rows: [Slow; 17] = [
+    let empty_chains =
+        |n: usize| -> String { (0..n).map(|i| format!("chain c{i} {{\n}}\n")).collect() };
+    let rows: [Slow; 20] = [
         // Each walk of `firewall` counts its rules.
         (
             "jumps",
@@ -756,7 +755,7 @@ fn nft_a_slow_text_has_a_limit() {
         // The name of a table is looked up, not searched in every chain.
         (
             "many-tables",
-            format!("table inet x {{\n{empty_chains}}}\n"),
+            format!("table inet x {{\n{}}}\n", empty_chains(100_000)),
             read_tables,
             "missing",
         ),
@@ -788,7 +787,32 @@ fn nft_a_slow_text_has_a_limit() {
                 &repeated("accept", 2000),
             ),
             read_ruled,
-            "true",
+            "true true",
+        ),
+        // The ports that an accept names count before they are kept, and at the limit none of them is
+        // ruled.
+        (
+            "kept-ports",
+            input_table(
+                &vec!["tcp dport @s accept".to_string(); 400],
+                &named_set(&listed(16_000, |i| (2 * i).to_string())),
+            ),
+            read_ruled,
+            "false false",
+        ),
+        // At the limit, a table that was found before it is not loaded.
+        (
+            "found-table",
+            input_table(&rule("drop"), &empty_chains(420_000)),
+            read_tables,
+            "missing",
+        ),
+        // At the limit, an input chain that was read before it does not block.
+        (
+            "found-block",
+            input_table(&[], &empty_chains(420_000)),
+            read_listening,
+            "allowed",
         ),
         // A list that does not end counts each time that it is read.
         (
