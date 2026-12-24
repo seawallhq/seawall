@@ -20,7 +20,7 @@ If the command says `page_missing`, your `seawall` was built without the page. B
 *   **A new address.** Press Enter in the terminal. The old address and the open page stop working. After Ctrl-D, Enter does nothing, and the program says so. Then press Ctrl-C and run `seawall web` again.
 *   **An end by itself.** The page stops working 8 hours after you last loaded it. It stops after 12 hours in any case.
 *   **The end.** Select "End this session" on the page, or press Ctrl-C in the terminal. Then close the tab.
-*   **No answer.** If Seawall does not answer for 30 seconds, the page says so. The session can still be open. Press Ctrl-C in the terminal, then close the tab.
+*   **No answer.** If Seawall does not answer for 30 seconds, the page says so. The session can still be open. Press Ctrl-C in the terminal, then close the tab. If `seawall web` runs in the background, run `fg` first.
 
 There is one open page at a time. If somebody uses the same address again, the page stops working and the terminal says:
 
