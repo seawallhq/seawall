@@ -97,11 +97,17 @@ A run that fails removes the files that it made. Two cases need a repair by hand
 
     If the file `installation` exists, remove nothing, because the key folder holds the keys of the installation. Run `sudo seawall probe key` again with the same `--etc`, `--keys` and `--gateway-user` as `seawall init`.
 
-    If the file does not exist, remove the whole key folder with this command. If you gave `--keys`, put your folder in the command. Then run `sudo seawall init` and `sudo seawall probe key` again, with your options:
+    If the file does not exist, remove the key files and the folders `gw` and `exec` with these commands. If you gave `--keys`, put your folder in the first line:
 
     ```sh
-    sudo rm -rf /var/lib/seawall/keys
+    keys=/var/lib/seawall/keys
+    sudo rm -f "$keys/gw/read" "$keys/gw/probe" "$keys/exec/write" "$keys/read.pub" "$keys/write.pub" "$keys/probe.pub"
+    sudo rmdir "$keys/gw" "$keys/exec"
     ```
+
+    The commands keep every other file in the key folder. If `rmdir` prints that a folder does not exist, go on. If it prints that a folder is not empty, look at the files in it before you remove them.
+
+    Then run `sudo seawall init` and `sudo seawall probe key` again, with your options.
 
 ## 5. Write the scope file
 
