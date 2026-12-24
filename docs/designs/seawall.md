@@ -173,6 +173,7 @@ It does not mean the target is secure.
 | Lock-out guard | Scheduled reverse on the target, inside the helper | Review |
 | License | Apache-2.0 | Author |
 | Test range | Virtual machines, used for testing only | Author (virtual machines). Review (testing only) |
+| Page | The source of a page for the browser is in `web/`: SolidJS 2, bundled by esbuild, with no other package in the browser. The same source gives the same bytes in each folder and on each system. The built page is not in Git. No program serves it yet | Owner |
 | Approval | An approver signs each plan's block with their own key, and the helper on the target applies only a plan that a key enrolled there signed ([check_library.md](check_library.md), "Approver-signed plans") | Owner |
 
 ### What the tool places on a target
@@ -1342,6 +1343,10 @@ The versions were checked on 2026-12-18.
 | Random keys and the installation identifier | `rand` | Yes | 0.10.5. `rand::rng()` is a cryptographic generator seeded from the operating system |
 | Caller's user and groups, record lock, record files in the open folder, stop signals of the gateway, owners and modes of `init` | `nix` | Yes | 0.32.0 with the feature `fs` in `evidence`, `fs`, `signal`, `socket` and `user` in the gateway, `socket` and `user` in the executor, and `fs` and `user` in the command line |
 
+The page of `web/` uses npm packages, which its lock file pins: `solid-js`, `@solidjs/web` and `@solidjs/signals` 2.0.6 in the browser, and `@solidjs/compiler` 2.0.5, `esbuild` 0.28.2 and `typescript` 7.1.2 for the build only.
+The versions were checked on 2026-12-24, and [docs/dependencies.md](../dependencies.md) lists them with the fonts and Node.js.
+No Rust program needs them to build.
+
 The `ring`, `russh` and `curve25519-dalek` crates pull older versions that the workspace cannot remove: `getrandom` 0.2.17 (from `ring`), `nix` 0.31.4 (from `russh-cryptovec`) and `syn` 2.0.119 (from the proc macros of `curve25519-dalek`, `delegate` and `enum_dispatch`).
 `deny.toml` skips these three in its duplicate check, and checks only the Linux and macOS targets, since the tool runs on Linux.
 
@@ -1393,6 +1398,10 @@ Crate order, each depending only on those before it: `evidence`.
     The job runs from `main` with `actions: write`, `contents: read` and `pull-requests: read`, never checks out the pull request and never reads the comment body.
 *   `specs/` (Create): TLA+ models of the fix flow, the approver-signed plans and the order of the record lines, with their TLC `.cfg` files, a seeded config for each invariant, `suite.json` and a README.
     `scripts/check.sh` checks them with everystate ([docs/dependencies.md](../dependencies.md)), a build-time tool that never ships.
+*   `web/` (Create): the source of the page, its lock file, its fonts, its build script `build.mjs` and its tests.
+    `cargo run --locked -p xtask -- web-build` builds it into `web/dist/`, which Git ignores.
+    [web/README.md](../../web/README.md) describes the output, the forbidden words and the size limits.
+    No program serves the page yet.
 *   `crates/record-trace/` (Create): `seawall-record-trace`, a build-time program that converts the record of a run, and the helper calls of the `signed-plans` range case, into traces for `everystate conform`.
     It does not ship.
 *   `.github/workflows/release.yml` (Create): on a pushed version tag `vX.Y.Z`, rebuilds both helpers, checks them against `helper/SHA256SUMS.release` and publishes a GitHub release.
@@ -1923,6 +1932,11 @@ When a quiet machine with 8 cores misses the limit, a saved point to start from 
     That includes the cases that SSH cannot carry: no words, an empty word and a blank inside a word.
     The `helper-build` step of `scripts/check.sh` builds both binaries and writes `helper/SHA256SUMS`.
     The job `helper-sums` of `ci.yml` compares the Linux and the macOS build.
+*   **Page**: the step `web` of `scripts/check.sh` runs `cargo run --locked -p xtask -- web-build --check`.
+    It refuses a forbidden word, a type mistake and a file above its size limit, and compares two builds in two folders.
+    The tests in `web/test/` plant each of these faults.
+    The step prints the SHA-256 of each file, so a person can compare a CI run on Linux with a build on macOS.
+    Without Node.js, the step is a tool skip, which fails in CI.
 *   **Range tests**: scripted runs against `range/`, which need a machine with hardware virtualisation: in CI a GitHub-hosted Linux runner, and otherwise the SSH range on the owner's first node, as "Test range" says.
     On the range, the helper's six modes work on each distribution.
     *   The check cases of the range test `seawall-range-test` (`crates/range-test`) check that each check that the base machines plant reports `finding` for its planted weakness and `clean` on a machine without it.

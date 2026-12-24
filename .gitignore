@@ -6,3 +6,7 @@
 /helper/SHA256SUMS.inputs
 /helper/SHA256SUMS.new
 /helper/SHA256SUMS.inputs.new
+/web/node_modules/
+/web/dist/
+/web/dist.new/
+/web/dist.old/

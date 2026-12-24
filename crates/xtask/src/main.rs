@@ -1,6 +1,7 @@
 //! The build tool of the workspace: builds and tests the static helper `seawall-helper` and
 //! writes `helper/SHA256SUMS`, or compares the build with `helper/SHA256SUMS.release`. It also
-//! starts the test binaries of `scripts/check.sh` and counts the lines of tests and of the product.
+//! starts the test binaries of `scripts/check.sh`, counts the lines of tests and of the product,
+//! and builds the page of `web/`.
 //!
 //! docs/designs/check_library.md, "The Rust helper", and its paragraph "Reproducible builds" give
 //! the commands of the helper. crates/xtask/README.md describes every command for a reader.
@@ -9,6 +10,7 @@
 
 mod test_lines;
 mod test_run;
+mod web;
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -22,6 +24,7 @@ use test_run::TestRun;
 
 const USAGE: &str = "usage: xtask helper-build [--target <triple>] [--check-release]
        xtask helper-test --target <triple>
+       xtask web-build [--check]
        xtask test-run <ledger> <refuse|skip> <test binary> [<argument of the test binary>...]
        xtask test-lines <base>
 <triple> is x86_64-unknown-linux-musl or aarch64-unknown-linux-musl";
@@ -74,6 +77,9 @@ enum Cmd {
     TestLines {
         base: String,
     },
+    WebBuild {
+        check: bool,
+    },
 }
 
 /// Parses the arguments after the program name. The error is the reason of a usage error.
@@ -88,6 +94,13 @@ fn parse_args(args: &[String]) -> Result<Cmd, String> {
         return match rest {
             [base] => Ok(Cmd::TestLines { base: base.clone() }),
             _ => Err("test-lines needs one base commit".to_string()),
+        };
+    }
+    if sub == "web-build" {
+        return match rest {
+            [] => Ok(Cmd::WebBuild { check: false }),
+            [word] if word == "--check" => Ok(Cmd::WebBuild { check: true }),
+            _ => Err("web-build takes no argument but --check".to_string()),
         };
     }
     if sub != "helper-build" && sub != "helper-test" {
@@ -742,7 +755,7 @@ fn copy_mode(from: &Path, to: &Path) -> Result<(), Failure> {
 /// The inputs below `crates/xtask`, as this program was compiled from them. The build settings,
 /// such as `SCHEME`, are part of the program, and a run can wait for the lock long after cargo
 /// compiled it.
-const SOURCES: [(&str, &[u8]); 7] = [
+const SOURCES: [(&str, &[u8]); 8] = [
     ("crates/xtask/Cargo.toml", include_bytes!("../Cargo.toml")),
     (NO_COMMENT_LD, include_bytes!("../no-comment.ld")),
     ("crates/xtask/src/inputs.rs", include_bytes!("inputs.rs")),
@@ -756,6 +769,7 @@ const SOURCES: [(&str, &[u8]); 7] = [
         "crates/xtask/src/test_run.rs",
         include_bytes!("test_run.rs"),
     ),
+    ("crates/xtask/src/web.rs", include_bytes!("web.rs")),
 ];
 
 /// Refuses a run whose program is not the one of the tree, because it would build with other
@@ -911,6 +925,12 @@ fn helper_test(target: Target) -> Result<(), Failure> {
     ctx.cargo(&test_args(target, &ctx.workspace), test_runner(target))
 }
 
+fn web_build(check: bool) -> Result<(), Failure> {
+    let workspace =
+        workspace_root(std::env::var_os("CARGO_MANIFEST_DIR").as_deref()).map_err(fail)?;
+    web::web_build(&workspace, check).map_err(fail)
+}
+
 fn main() -> ExitCode {
     if let Some(inner) = std::env::var_os(WRAPPER_VAR) {
         let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -945,6 +965,7 @@ fn main() -> ExitCode {
             }
             Err(reason) => Err(fail(reason)),
         },
+        Ok(Cmd::WebBuild { check }) => web_build(check),
         Err(reason) => Err(Failure { reason, code: 2 }),
     };
     match result {
@@ -1029,6 +1050,18 @@ mod tests {
     }
 
     #[test]
+    fn parses_web_build() {
+        assert_eq!(
+            parse_args(&args(&["web-build"])),
+            Ok(Cmd::WebBuild { check: false })
+        );
+        assert_eq!(
+            parse_args(&args(&["web-build", "--check"])),
+            Ok(Cmd::WebBuild { check: true })
+        );
+    }
+
+    #[test]
     fn refuses_usage_errors_with_their_reason() {
         let cases: &[(&[&str], &str)] = &[
             (&[], "no subcommand"),
@@ -1052,6 +1085,14 @@ mod tests {
             (
                 &["helper-build", "--target", "x86_64-unknown-linux-gnu"],
                 "unknown target: x86_64-unknown-linux-gnu",
+            ),
+            (
+                &["web-build", "--check", "--check"],
+                "web-build takes no argument but --check",
+            ),
+            (
+                &["web-build", "--fast"],
+                "web-build takes no argument but --check",
             ),
             (&["helper-test"], "helper-test needs --target <triple>"),
             (

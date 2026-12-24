@@ -1,6 +1,6 @@
 # Dependencies
 
-This page lists every library that the Rust workspace uses directly, and the older versions that those libraries pull. It also lists the tools outside Cargo that the tool uses on a target and on the range host. Last, it lists the build-time tools that check the repository. The design's section [Dependencies](designs/seawall.md#dependencies) gives the reason for each library of the tool. The section [Dependencies](designs/domain_assessment.md#dependencies) of the domain assessment design gives the reason for the libraries of `domain`, `https`, `data-tool` and `range-stubs`. The section [Dependencies](designs/models_local_operation.md#dependencies) of the models design gives the reason for the libraries of `model` and `modeld`. The crates `gateway`, `lookup`, `cli`, `https`, `data-tool`, `range-stubs` and `range-test` use `domain`. Two sections of [check_library.md](designs/check_library.md) give the reason for the libraries of the Rust helper. They are "Helper dependencies" in [Decisions](designs/check_library.md#decisions) and "Code rules" in [The Rust helper](designs/check_library.md#the-rust-helper). The section [The index and the evaluators](designs/check_library_advisories.md#the-index-and-the-evaluators) of the advisories design gives the reason for `tar` and `lzma-rust2`. The section [Fetch and conversion](designs/check_library_advisories.md#fetch-and-conversion) of the same design gives the reason for `ureq`, `rustls-native-certs` and `rcgen`.
+This page lists every library that the Rust workspace uses directly, and the older versions that those libraries pull. It also lists the tools outside Cargo that the tool uses on a target and on the range host. It lists the npm packages and the fonts of the page in [web/](../web/README.md). It also lists the build-time tools that check the repository. The design's section [Dependencies](designs/seawall.md#dependencies) gives the reason for each library of the tool. The section [Dependencies](designs/domain_assessment.md#dependencies) of the domain assessment design gives the reason for the libraries of `domain`, `https`, `data-tool` and `range-stubs`. The section [Dependencies](designs/models_local_operation.md#dependencies) of the models design gives the reason for the libraries of `model` and `modeld`. The crates `gateway`, `lookup`, `cli`, `https`, `data-tool`, `range-stubs` and `range-test` use `domain`. Two sections of [check_library.md](designs/check_library.md) give the reason for the libraries of the Rust helper. They are "Helper dependencies" in [Decisions](designs/check_library.md#decisions) and "Code rules" in [The Rust helper](designs/check_library.md#the-rust-helper). The section [The index and the evaluators](designs/check_library_advisories.md#the-index-and-the-evaluators) of the advisories design gives the reason for `tar` and `lzma-rust2`. The section [Fetch and conversion](designs/check_library_advisories.md#fetch-and-conversion) of the same design gives the reason for `ureq`, `rustls-native-certs` and `rcgen`.
 
 ## Libraries
 
@@ -46,6 +46,50 @@ Three updates are open: `russh` 0.67.1, `ssh-key` 0.7.1 and `rustix` 1.1.7. Ever
 | `nix` | 0.31.4 | `russh-cryptovec` 0.66.2 | 0.32.0, from the workspace | MIT |
 | `syn` | 2.0.119 | The proc macros of `curve25519-dalek`, `delegate` and `enum_dispatch` | 3.0.10 | MIT OR Apache-2.0 |
 
+## Packages of the page
+
+The page in [web/](../web/README.md) uses these npm packages. No Rust crate needs them, and no program ships the page yet. `web/package.json` pins the exact version of each direct package. `web/package-lock.json` pins the SHA-512 of every package. `npm ci --ignore-scripts` installs them, so no package runs code at the install. The `ci` workflow also runs `npm audit signatures`, which checks the signature of the registry on each package.
+
+Checked on 2026-12-24 in the npm registry. Each version is the newest stable release on that day. The license is the one in the package's metadata.
+
+| Need | Package | Version | In the browser | License |
+| --- | --- | --- | --- | --- |
+| The page | `solid-js` | 2.0.6 | Yes | MIT |
+| The page: elements of the browser | `@solidjs/web` | 2.0.6 | Yes | MIT |
+| The page: values that change | `@solidjs/signals` | 2.0.6 | Yes | MIT |
+| Compiler from TSX to JavaScript | `@solidjs/compiler` | 2.0.5 | No | MIT |
+| Bundler | `esbuild` | 0.28.2 | No | MIT |
+| Type check | `typescript` | 7.1.2 | No | Apache-2.0 |
+
+These packages bring the following ones. None of them has a byte in the built page.
+
+| Package | Version | Pulled by | License |
+| --- | --- | --- | --- |
+| `seroval` | 1.9.5 | `solid-js` and `@solidjs/web` | MIT |
+| `seroval-plugins` | 1.9.1 | `solid-js` and `@solidjs/web` | MIT |
+| `csstype` | 3.2.4 | `@solidjs/web` | MIT |
+| `@solidjs/compiler-<system>` | 2.0.5 | `@solidjs/compiler`, one program for each system | MIT |
+| `@solidjs/compiler-wasm32-wasi` | 2.0.5 | `@solidjs/compiler`, for a system without such a program | MIT |
+| `@napi-rs/wasm-runtime` | 1.3.1 | `@solidjs/compiler-wasm32-wasi` | MIT |
+| `@emnapi/core`, `@emnapi/runtime` | 1.11.3 | `@solidjs/compiler-wasm32-wasi` | MIT |
+| `@emnapi/wasi-threads` | 1.2.3 | `@emnapi/core` | MIT |
+| `@tybys/wasm-util` | 0.11.3 | `@napi-rs/wasm-runtime` | MIT |
+| `tslib` | 2.9.1 | `@emnapi/core`, `@emnapi/runtime` and `@emnapi/wasi-threads` | 0BSD |
+| `@esbuild/<system>` | 0.28.2 | `esbuild`, one program for each system | MIT |
+| `@typescript/typescript-<system>` | 7.1.2 | `typescript`, one program for each system | Apache-2.0 |
+
+A package that a change adds or updates is at least 7 days old, unless its release closes a weakness ([AGENTS.md](../AGENTS.md), rule 20). The first pins, in the table of the direct packages, are outside that rule: they were the newest releases on 2026-12-24. [web/README.md](../web/README.md), "Update a package", gives the steps of an update.
+
+## Fonts of the page
+
+The two fonts come from release v1.10.0 of [Geist](https://github.com/vercel/geist-font), the newest release on 2026-12-24. Their license is OFL-1.1, and [web/fonts/OFL.txt](../web/fonts/OFL.txt) holds its text. The archive `geist-font-v1.10.0.zip` has the SHA-256 `d1d0044f445342e257e83689207d38c0ebb027906b37f353d31ffb773af13232`, the digest that GitHub publishes for it.
+
+| File in `web/fonts/` | File in the archive | SHA-256 |
+| --- | --- | --- |
+| `Geist.woff2` | `Geist[wght].woff2` | `67bf41ef6cef0fc7d3e1e5abe1e04e1e1d4ba0792ae2da13658b72c1b6b7c2ef` |
+| `GeistMono.woff2` | `GeistMono[wght].woff2` | `a3046bc79f8898944237f1a313717eb814d269de934e00f8ab9501d473f84c6e` |
+| `OFL.txt` | `OFL.txt` | `021caa749f89fecd7c2e40a50499de29e84d2bc19251659b47d499c2fbfffc17` |
+
 ## Build-time tools outside Cargo
 
 These tools check the repository. They never ship with Seawall: no crate of the workspace depends on them, and nothing in `packaging/` installs them.
@@ -53,10 +97,13 @@ These tools check the repository. They never ship with Seawall: no crate of the 
 | Tool | Version | Used by | License | Newest release |
 | --- | --- | --- | --- | --- |
 | [everystate](https://github.com/mattzcarey/everystate), a TLA+ model checker with the command line of TLC | 0.4.14 | The step `specs` of `scripts/check.sh` (`everystate test specs/suite.json`), `scripts/tests/test_record_conform.sh`, and the step `conform` of `scripts/check-integration.sh` (`everystate conform`). [specs/README.md](../specs/README.md) says what they check | MIT | 0.4.14, released on 2026-12-22, checked on 2026-12-23 |
+| [Node.js](https://nodejs.org/) with its `npm` | 26.15.1 in CI. On a laptop, 22.12.0 or later | The step `web` of `scripts/check.sh` (`xtask web-build --check`), which builds the page of [web/](../web/README.md), and the step of the `ci` workflow that runs `npm audit signatures` | MIT | 26.15.1, the newest long-term support release, released on 2026-12-17, checked on 2026-12-24 |
 
-Install it on a laptop with `cargo install --locked everystate --version 0.4.14`, as [AGENTS.md](../AGENTS.md), "Before you begin", says. The workflows `ci` and `integration` download the release asset `everystate-linux-x64.tar.gz` of the GitHub release `v0.4.14`. They check its SHA-256 against `ea859928a337615de7eb28498c0788bdbe705238134728af9c25c62d435dcb6e`, the digest that GitHub publishes for the asset.
+Install everystate on a laptop with `cargo install --locked everystate --version 0.4.14`, as [AGENTS.md](../AGENTS.md), "Before you begin", says. The workflows `ci` and `integration` download the release asset `everystate-linux-x64.tar.gz` of the GitHub release `v0.4.14`. They check its SHA-256 against `ea859928a337615de7eb28498c0788bdbe705238134728af9c25c62d435dcb6e`, the digest that GitHub publishes for the asset.
 
 `scripts/check.sh` and `scripts/check-integration.sh` refuse another version of everystate: `everystate --version` must print `everystate 0.4.14`. A version update changes the two workflows, the two scripts, the stub everystate in `scripts/tests/test_check_integration.sh`, AGENTS.md and this table.
+
+The `ci` workflow downloads `node-v26.15.1-linux-x64.tar.gz` from nodejs.org. It checks its SHA-256 against `1866b4e5a0116e006cdffd40c32980429760613406df18fa5e8900efd0a662cd`, the line of the file in `SHASUMS256.txt` of the release. A version update changes the workflow, AGENTS.md and this table. The lowest version stands in `engines` of `web/package.json`, and `npm ci` refuses an older Node.js.
 
 ## Pinned files of nuclei
 

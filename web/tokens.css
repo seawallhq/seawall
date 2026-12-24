@@ -1,0 +1,98 @@
+/* The colors, sizes and spaces of the page. This file holds CSS variables only, so that another page can
+   take a copy of it. A color stands in both modes, or in none. */
+
+:root {
+  --curve: cubic-bezier(0.25, 0.46, 0.45, 0.94);
+
+  --side-width: 220px;
+  --side-width-narrow: 56px;
+  --header-height: 52px;
+  --radius: 6px;
+  --row: 32px;
+  --row-sub: 28px;
+  --row-phone: 64px;
+  --group-head: 30px;
+  --axis: 34px;
+  --legend: 40px;
+  --lane-width: 44%;
+  --stage-height: 280px;
+  --details-width: 280px;
+  --peek-width: 460px;
+  --column-top: 20px;
+  --column-side: 24px;
+  --section-above: 24px;
+  --section-below: 6px;
+}
+
+:root,
+[data-theme="dark"] {
+  --side: #111314;
+  --bg: #171a1b;
+  --lane: #1b1e1f;
+  --stage: #1b1e1f;
+  --float: #1b1e1f;
+  --line: #2a2e2f;
+  --line2: #3a3f40;
+  --ink: #f3efe9;
+  --q: #a7a8a3;
+  --hover: #1e2223;
+  --side-hover: #1e2223;
+  --sel: #282d2e;
+  --press: #333939;
+  --field: #111314;
+  --code: #111314;
+  --problem: #f37420;
+  --failed: #eea78c;
+  --unchecked: transparent;
+  --clean: #009465;
+  --on: #111314;
+  --edge: transparent;
+  --dash: #a7a8a3;
+  --btn: #009465;
+  --btnh: #0aa273;
+  --btnink: #111314;
+  --gok: #009465;
+  --gno: #f37420;
+  --giok: #1b1e1f;
+  --gino: #1b1e1f;
+  --hatch: #f3efe9;
+  --grid: #262a2b;
+  --scroll: #3a3f40;
+  --selq: #b9bab4;
+}
+
+[data-theme="light"] {
+  --side: #f5ecc2;
+  --bg: #ffffff;
+  --lane: #f5ecc2;
+  --stage: #f5ecc2;
+  --float: #ffffff;
+  --line: #e3dab0;
+  --line2: #b9b186;
+  --ink: #15180f;
+  --q: #55583f;
+  --hover: #fbf7e4;
+  --side-hover: #ece2b2;
+  --sel: #a5c8d1;
+  --press: #93bac4;
+  --field: #fffdf3;
+  --code: #f9f4dc;
+  --problem: #f58e84;
+  --failed: #f5ecc2;
+  --unchecked: #a5c8d1;
+  --clean: #819238;
+  --on: #15180f;
+  --edge: #15180f;
+  --dash: #15180f;
+  --btn: #819238;
+  --btnh: #8c9e3f;
+  --btnink: #15180f;
+  --gok: #15180f;
+  --gno: #15180f;
+  --giok: #f5ecc2;
+  --gino: #f5ecc2;
+  --hatch: #15180f;
+  --grid: #e6dcae;
+  --scroll: #cfc697;
+  --selq: #2c3a3e;
+}
