@@ -266,7 +266,7 @@ refs = "cis-pending"
 id = "ssh-use-pam"
 title = "SSH uses PAM for account and session checks"
 problem = "Some login rules do not cover logins over the network"
-means = "This server does not use PAM for logins over the network. PAM is the login rules of this server. Such a rule can say which accounts can log in, or how much each can use."
+means = "This server does not use PAM for logins over the network. PAM is the login rules of this server. For example, a rule can refuse an account at night, or limit how many programs a person can run after the login."
 why = "If an administrator limits an account with such a rule, a login over the network ignores the limit. This check does not look whether there is such a rule."
 read = [{ fact = "sshd_option", argument = "usepam", finding_when = { not_equals = "yes" }, unset_is = "finding" }]
 fix = { step = "sshd_set", setting = "usepam-yes" }
