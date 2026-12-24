@@ -235,16 +235,14 @@ mod tests {
             read(Fake::new().program("ss -Hlntup", 0, "LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n")),
             "ss printed a socket of an unexpected form"
         );
-        for fake in [
-            Fake::new(),
-            Fake::new().program(RULESET, 1, ""),
-            Fake::new().signal(RULESET),
-        ] {
-            assert_eq!(
-                read(fake.program("ss -Hlntup", 0, ss)),
-                "nft list ruleset failed"
-            );
-        }
+        assert_eq!(
+            read(
+                Fake::new()
+                    .program("ss -Hlntup", 0, ss)
+                    .program(RULESET, 1, "")
+            ),
+            "nft list ruleset failed: exit 1"
+        );
         assert_eq!(
             read(
                 Fake::new()

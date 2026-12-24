@@ -58,13 +58,10 @@ mod tests {
                 "ufw drop yes yes"
             );
         }
-        for fake in [
-            Fake::new(),
-            Fake::new().program(RULESET, 1, ""),
-            Fake::new().signal(RULESET),
-        ] {
-            assert_eq!(read(fake).unwrap_err(), "nft list ruleset failed");
-        }
+        assert_eq!(
+            read(Fake::new().program(RULESET, 1, "")).unwrap_err(),
+            "nft list ruleset failed: exit 1"
+        );
         assert_eq!(
             read(Fake::new().program(RULESET, 0, "table inet f {\n")).unwrap_err(),
             "nft printed a ruleset of an unexpected form"
@@ -102,14 +99,9 @@ mod tests {
                 "seawall-p1 loaded\nseawall-p2 missing"
             );
         }
-        for mut fake in [
-            Fake::new(),
-            Fake::new().program(RULESET, 1, ""),
-            Fake::new().signal(RULESET),
-        ] {
-            fake.tables = names(&["seawall-p1.nft"]);
-            assert_eq!(read(&fake).unwrap_err(), "nft list ruleset failed");
-        }
+        let mut fake = Fake::new().program(RULESET, 1, "");
+        fake.tables = names(&["seawall-p1.nft"]);
+        assert_eq!(read(&fake).unwrap_err(), "nft list ruleset failed: exit 1");
         // A link, a file or a folder that cannot be opened.
         for kind in [
             (|| FsError::NotDirectory) as fn() -> FsError,

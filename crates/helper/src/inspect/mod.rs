@@ -89,6 +89,12 @@ impl From<ParseError> for Cannot {
 pub trait Host {
     /// Runs a program: [`run::run`].
     fn run(&self, program: Program, args: &[&str]) -> Result<Output, RunError>;
+    /// Runs a program and keeps its standard error too: [`run::run_with_stderr`].
+    fn run_with_stderr(
+        &self,
+        program: Program,
+        args: &[&str],
+    ) -> Result<(Output, Vec<u8>), RunError>;
     /// The text of a configuration file: [`fsops::read_config`].
     fn read_config(&self, path: &Path) -> Result<String, FsError>;
     /// The first bytes of a configuration file, `max` and one more: [`fsops::read_config_max`].
@@ -136,6 +142,14 @@ pub struct RealHost;
 impl Host for RealHost {
     fn run(&self, program: Program, args: &[&str]) -> Result<Output, RunError> {
         run::run(program, args)
+    }
+
+    fn run_with_stderr(
+        &self,
+        program: Program,
+        args: &[&str],
+    ) -> Result<(Output, Vec<u8>), RunError> {
+        run::run_with_stderr(program, args)
     }
 
     fn read_config(&self, path: &Path) -> Result<String, FsError> {
@@ -363,14 +377,46 @@ fn exit_code(host: &dyn Host, program: Program, args: &[&str]) -> (Option<i32>, 
     }
 }
 
-/// The output of `nft list ruleset`.
+/// The output of `nft list ruleset`. The reason of a failure has the exit code and the first line
+/// that `nft` wrote to its standard error, or the system's error when `nft` does not start.
 fn ruleset(host: &dyn Host) -> Result<String, Cannot> {
-    run_ok(
-        host,
-        Program::Nft,
-        &["list", "ruleset"],
-        "nft list ruleset failed",
-    )
+    let failed = |why: &str| Cannot(format!("nft list ruleset failed: {why}"));
+    let (out, stderr) = host
+        .run_with_stderr(Program::Nft, &["list", "ruleset"])
+        .map_err(|e| failed(&e.to_string()))?;
+    if out.success() {
+        return Ok(out.stdout);
+    }
+    Err(failed(&program_failure(out.code, &stderr)))
+}
+
+/// How a program failed: `exit <code>` with its [`error_line`], if any, or `ended by a signal`.
+fn program_failure(code: Option<i32>, stderr: &[u8]) -> String {
+    let Some(code) = code else {
+        return "ended by a signal".to_string();
+    };
+    match error_line(stderr).as_str() {
+        "" => format!("exit {code}"),
+        line => format!("exit {code}: {line}"),
+    }
+}
+
+/// The most bytes of a program's error text in a reason.
+const MAX_ERROR_LINE: usize = 200;
+
+/// The first line of a program's error text that is not blank, at most [`MAX_ERROR_LINE`] bytes of
+/// it. Each control character is a space, so the reason stays one line of printable text.
+fn error_line(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let line = text
+        .lines()
+        .map(|line| line.replace(char::is_control, " "))
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or_default();
+    let line = line.trim();
+    line[..line.floor_char_boundary(MAX_ERROR_LINE)]
+        .trim_end()
+        .to_string()
 }
 
 /// The bytes that the files of one fact may still have.
@@ -455,6 +501,43 @@ mod tests {
                 Fake::new().read(*fact, None) == Err("the fact is not implemented".to_string());
             assert_eq!(unread, !fact.is_implemented(), "{fact:?}");
         }
+    }
+
+    /// The reason keeps what `nft` gave. An exit 1 with no text is what `nft` 1.0.2 gives when the
+    /// rules change during its listing.
+    #[test]
+    fn a_failed_ruleset_names_its_error() {
+        let long = "é".repeat(150);
+        for (stderr, want) in [
+            (&b""[..], "exit 1"),
+            (b"\n \t\r\n", "exit 1"),
+            (
+                b"\nnetlink: Error: cache initialization failed: Operation not permitted\nmore\n",
+                "exit 1: netlink: Error: cache initialization failed: Operation not permitted",
+            ),
+            (b"a\tb\x1b[31mc\x7f\r\n", "exit 1: a b [31mc"),
+            (b"bad \xff byte", "exit 1: bad \u{FFFD} byte"),
+            (
+                format!("x{long}").as_bytes(),
+                &format!("exit 1: x{}", "é".repeat(99)),
+            ),
+        ] {
+            let fake = Fake::new().answers(RULESET, vec![Answer::failed(1, stderr)]);
+            assert_eq!(
+                ruleset(&fake),
+                Err(Cannot(format!("nft list ruleset failed: {want}"))),
+                "{stderr:?}"
+            );
+        }
+        let fake = Fake::new().signal(RULESET);
+        assert_eq!(
+            ruleset(&fake),
+            Err(Cannot::new("nft list ruleset failed: ended by a signal"))
+        );
+        assert_eq!(
+            ruleset(&Fake::new()),
+            Err(Cannot::new("nft list ruleset failed: entity not found"))
+        );
     }
 
     #[test]

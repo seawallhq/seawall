@@ -66,7 +66,7 @@ mod tests {
         );
         assert_eq!(
             read(Fake::new().program("ss -Hltn", 0, ss)).unwrap_err(),
-            "nft list ruleset failed"
+            "nft list ruleset failed: entity not found"
         );
         assert_eq!(
             read(
@@ -75,7 +75,7 @@ mod tests {
                     .program("nft list ruleset", 1, "")
             )
             .unwrap_err(),
-            "nft list ruleset failed"
+            "nft list ruleset failed: exit 1"
         );
         assert_eq!(
             read(Fake::new().program("ss -Hltn", 0, ss).program(

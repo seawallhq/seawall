@@ -1,9 +1,9 @@
 //! Runs the programs of both sides: by absolute path, with the environment cleared except `PATH`
 //! and `LC_ALL`, and no shell (docs/designs/check_library.md, "The Rust helper", "Code rules").
-//! Standard error always goes to `/dev/null`. [`run`] captures standard output, as the shell's
-//! `$(...)` does. The write modes send the standard output of every other program to `/dev/null`,
-//! as the shell's `exec >/dev/null 2>/dev/null` of `enter_write_mode` does: [`status`] and
-//! [`run_with_input`].
+//! Standard error goes to `/dev/null`, except in [`run_with_stderr`], which the read of the ruleset
+//! uses to say why `nft` failed. [`run`] captures standard output, as the shell's `$(...)` does. The
+//! write modes send the standard output of every other program to `/dev/null`, as the shell's
+//! `exec >/dev/null 2>/dev/null` of `enter_write_mode` does: [`status`] and [`run_with_input`].
 
 use std::fmt;
 use std::io::{self, Write};
@@ -57,6 +57,24 @@ pub fn run(program: Program, args: &[&str]) -> Result<Output, RunError> {
         code: output.status.code(),
         stdout: text(&output.stdout),
     })
+}
+
+/// [`run`], with the bytes of standard error beside the output. Both are read at once, so a
+/// program that fills one of them does not block.
+pub fn run_with_stderr(program: Program, args: &[&str]) -> Result<(Output, Vec<u8>), RunError> {
+    let output = command(program, args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
+        .stdout(Stdio::piped())
+        .output()
+        .map_err(RunError)?;
+    Ok((
+        Output {
+            code: output.status.code(),
+            stdout: text(&output.stdout),
+        },
+        output.stderr,
+    ))
 }
 
 /// Runs `program` with `args`, standard input from `/dev/null` and standard output and error to
@@ -138,6 +156,27 @@ mod tests {
         let absent = run(Program::Getent, &["passwd", "seawall-no-such-account"]).unwrap();
         assert_eq!(absent.code, Some(2));
         assert_eq!(absent.stdout, "");
+    }
+
+    /// `dpkg-query` writes one line for each name that it does not know. Together they are more than
+    /// a pipe holds, so a read of one stream alone would block.
+    #[test]
+    fn run_with_stderr_gives_the_exit_code_and_both_outputs() {
+        let names: Vec<String> = (0..4000).map(|i| format!("seawall-no-such-{i}")).collect();
+        let mut args = vec!["-W", "libc-bin"];
+        args.extend(names.iter().map(String::as_str));
+        let (out, stderr) = run_with_stderr(Program::DpkgQuery, &args).unwrap();
+        assert_eq!(out.code, Some(1));
+        assert!(out.stdout.starts_with("libc-bin"), "{out:?}");
+        assert!(stderr.len() > 1 << 16, "{} bytes", stderr.len());
+        let lines = String::from_utf8(stderr).unwrap();
+        let first = lines.lines().next().unwrap();
+        assert!(first.ends_with("seawall-no-such-0"), "{first:?}");
+        assert_eq!(lines.lines().count(), names.len());
+
+        let (out, stderr) = run_with_stderr(Program::Getent, &["passwd", "root"]).unwrap();
+        assert!(out.success() && out.stdout.starts_with("root:"), "{out:?}");
+        assert_eq!(stderr, b"");
     }
 
     #[test]
