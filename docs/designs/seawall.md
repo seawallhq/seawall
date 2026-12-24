@@ -845,14 +845,17 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     *   State map of an executor response: `ok` gives `applied` or `reversed`.
         No connection to the executor socket, a refusal before the mode (`busy` included), `mode_failed` and `helper_refused` give `failed`: the target is as before the request.
         `mode_failed_changed`, `plan_in_use`, `no_result`, another reason, a lost connection or a timeout after the request was sent, and a response of another form give `unknown`.
-        The gateway makes one attempt to connect for each request, writes one line and reads one line of at most 64 KiB.
+        The gateway writes one line for each request and reads one line of at most 64 KiB.
+        For `apply`, it makes one attempt to connect ("Stop").
+        For `confirm` and `reverse`, it tries again every 250 milliseconds while the backlog of the socket is full, until the deadline, because they end a change that is already on the target.
+        Any other connect error, such as a missing socket, ends each of the three at once.
         One deadline of 180 seconds covers the connect, the write and the read together, so an executor that hangs or sends its answer one byte at a time cannot hold a plan in state running.
         The executor needs at most 122 seconds for a request: 30 for the gate with its connects, 90 for the mode, and 1 each for the close of the channel and of the session.
         The rest is margin for a busy machine.
         `EXECUTOR_SECONDS` in `crates/gateway/src/limits.rs` holds the deadline, and tests of the executor and of the command line hold their own times to it.
         A request that has a connection and no whole answer at the deadline gives `unknown`, never `failed`, because the executor can still finish it.
         `fix_reverse` or a later start then settles the plan.
-        A connect that fails, also at a full backlog, sent nothing and ends at once.
+        A request that gets no connection sent nothing, also when the backlog stays full until the deadline.
         An `outcome` line's `outputs` hold `plan_id`, the executor responses and the health outputs.
         The apply outcome of `plan_in_use` also holds `reason` `plan_in_use`: the plan ends `unknown` and keeps the target busy until `fix_reverse` or a later start settles it.
         The `fix_approve` response holds `reason` `plan_in_use` too.
@@ -904,6 +907,8 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         So no change reaches the target from a later attempt, after a stop.
         An `apply` that the executor already has when the stop comes can still run when its one attempt opens.
         `confirm` and `reverse` connect again: they end a change that is already on the target.
+        For the same reason, the gateway tries a `confirm` or a `reverse` again at a full backlog of the executor's socket, and never an `apply`.
+        A `confirm` that already waits there when the stop comes is still sent.
         A gateway that starts stopped still sends the `cancel` of its recovery, which only takes a permission away.
     *   The stop lasts over a restart, because the packaged unit restarts on failure: at start, the last `control` line of the record decides whether the gateway starts stopped.
         No other file holds the state.

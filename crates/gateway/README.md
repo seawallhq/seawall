@@ -113,6 +113,8 @@ The gateway never waits for it.
     It also holds the limit of one request to the executor, with its reason.
 *   [src/fix_flow.rs](src/fix_flow.rs): the plan table, the stop flag, the plan block with its nonce, the executor client, and the run of `fix_approve` and `fix_reverse`.
     `call` sends every request to the executor, with one deadline for the connect, the write and the read together.
+    A `confirm` or `reverse` waits inside that deadline while the backlog of the executor's socket is full.
+    An `apply` does not wait.
 *   [src/startup.rs](src/startup.rs): the one read of the record at start, for the recovery, the check files, the state of the domains and the imports of security data.
 *   [src/drafts.rs](src/drafts.rs): the drafts, the approved check files and the taken ids, built from the record lines.
     It holds the validation of a draft and the rules of `check_approve` and `check_withdraw`.

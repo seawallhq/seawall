@@ -303,10 +303,12 @@ An `outcome` line of a fix holds the executor's answer in `outputs.apply`, `outp
 
 | `error` | When | What it says of the target |
 | --- | --- | --- |
-| `executor_unreachable` | The gateway got no connection to the executor | Nothing was sent, so this request changed nothing |
+| `executor_unreachable` | The gateway got no connection to the executor. For a `confirm` or a `reverse`, it waits up to 180 seconds while the executor's queue of waiting connections is full | Nothing was sent, so this request changed nothing |
 | `executor_no_response` | The gateway had a connection, and no whole answer came within 180 seconds, the connection was lost, or the answer had another form | The executor can still finish the request, so the `state` is `unknown` |
 
 After `executor_unreachable`, the `state` is `failed` for an apply and `unknown` for a confirm. For a reverse it is `failed`, or `unknown` when the guard timer is still armed or the plan was `unknown` before.
+
+`outputs.cancel` of a recovered line can hold the same two errors. A `cancel` has a limit of at most 60 seconds, and its answer does not decide the `state`. "Recovered outcome lines" gives the rule for that `state`.
 
 ### Control lines
 

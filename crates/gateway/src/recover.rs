@@ -1494,7 +1494,8 @@ mod tests {
 
         fn cancel(&mut self, request: &Value, limit: Duration) -> Reply {
             self.reads.calls.push("cancel".into());
-            crate::fix_flow::call(&self.socket, request, limit, &mut self.wait)
+            let retry = crate::fix_flow::Retry::Start(&mut self.wait);
+            crate::fix_flow::call(&self.socket, request, limit, retry)
         }
 
         fn nonce(

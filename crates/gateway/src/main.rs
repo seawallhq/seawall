@@ -3594,7 +3594,7 @@ impl recover::Live for LiveRecovery<'_> {
             &self.config.executor_socket,
             request,
             limit,
-            &mut self.executor_wait,
+            fix_flow::Retry::Start(&mut self.executor_wait),
         );
         if fix_flow::effect(&reply) != fix_flow::Effect::Done {
             let outputs = reply.outputs();
