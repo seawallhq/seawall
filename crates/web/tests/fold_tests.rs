@@ -171,6 +171,12 @@ fn a_server_has_the_word_of_its_worst_line() {
         // An older re-test says nothing.
         let before = [test.clone(), run.clone()].concat();
         assert_eq!(server(&fold(&before), 0).word, own, "{retest_state}");
+        // An old server names no clean day when the run had a finding, or when it has one now.
+        let old = server(&fold(&both), HOURS_36 + 1);
+        let clean = word == Word::Clean;
+        let old_word = if clean { Word::NotChecked } else { word };
+        assert_eq!(old.word, old_word, "{retest_state}");
+        assert_eq!(old.clean_until, None, "{retest_state}");
         let mut other = test;
         other[0].outputs["hosts"]["web-1"]["host_key"] = json!("SHA256:b");
         let both = [run, other].concat();

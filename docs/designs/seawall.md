@@ -1741,7 +1741,8 @@ It has no thread, socket or timer of its own that outlives a call: its caller ca
         `Fold::server` puts newer lines of `retest` over it: the line of a re-test of the same machine gives the state of its own check when its `seq` is higher than that of the check's line in the current run.
     *   The word for a server.
         It is that of the worst line that does not count as accepted: Problem, Check failed, Not checked, Clean, in this order.
-        A clean server whose last complete run is more than 36 hours old is Not checked, with the time of that run.
+        A clean server whose last complete run is more than 36 hours old is Not checked.
+        The time of that run comes with it only when the run itself was clean, and not when only a later re-test made the server clean.
         An old problem keeps its word and is marked as old, because hiding a known problem is worse than an old date.
         While the older files are not read, a server with no complete run so far has the answer "not read yet" and no word.
     *   Lanes.

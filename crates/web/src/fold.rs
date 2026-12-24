@@ -85,8 +85,9 @@ pub struct Server {
     pub old: bool,
     /// The time of the last complete run, or `None` when there is none.
     pub checked: Option<String>,
-    /// For a server that was clean and is `NotChecked` only because its last complete run is old:
-    /// the time of that run.
+    /// For a server that is `NotChecked` only because its last complete run is old: the time of
+    /// that run, when the run itself was clean. It is `None` when only a later re-test made the
+    /// server clean, because the record does not say that it was clean at the time of the run.
     pub clean_until: Option<String>,
     /// The line of each check that gives its state, with its `seq`, and the line that stands for
     /// the whole server.
@@ -542,6 +543,7 @@ impl Fold {
                 lines: Lines::default(),
             });
         };
+        let run_was_clean = word(&current.lines) == Word::Clean;
         let mut lines = current.lines.clone();
         if let Some(machine) = machine(identity) {
             for (check, line) in &mut lines.checks {
@@ -561,7 +563,8 @@ impl Fold {
         let mut clean_until = None;
         if word == Word::Clean && old {
             word = Word::NotChecked;
-            clean_until = Some(current.time.clone());
+            // A newer line of a re-test says nothing about the time of the run.
+            clean_until = run_was_clean.then(|| current.time.clone());
         }
         Answer::Known(Server {
             word,
