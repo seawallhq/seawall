@@ -1,5 +1,6 @@
 //! What the property tests of every reader of server text share: the number of inputs and their
-//! seed, the texts of the fixtures, edits of a text, and the limits of one call of a reader.
+//! seed, the texts of the fixtures, edits of a text, the limits of one call of a reader, and a test
+//! that runs as a program of its own.
 //!
 //! It knows no reader, and it is only ever a dev-dependency.
 
@@ -14,7 +15,10 @@ mod memory;
 use std::env;
 use std::fs;
 use std::path::Path;
+use std::process::{Command, Output, Stdio};
 use std::str::FromStr;
+use std::thread;
+use std::time::{Duration, Instant};
 
 pub use edits::{Edit, edited, edits};
 pub use limits::{Limits, read, read_within};
@@ -67,4 +71,31 @@ pub fn seeds(folder: &Path) -> Vec<(String, String)> {
     assert!(!files.is_empty(), "{at}: no fixture");
     files.sort();
     files
+}
+
+/// Runs one ignored test of the test program that calls this as a child, and gives its output. Only
+/// `variables` are in its environment. A child that does not end in `time` is killed, and fails the
+/// test.
+pub fn child(test: &str, variables: &[(&str, &str)], time: Duration) -> Output {
+    let program = env::current_exe().unwrap_or_else(|e| panic!("{test}: {e}"));
+    let run = || {
+        let mut child = Command::new(program)
+            .args(["--exact", test, "--ignored", "--nocapture"])
+            .env_clear()
+            .envs(variables.iter().copied())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let end = Instant::now() + time;
+        while child.try_wait()?.is_none() {
+            if Instant::now() > end {
+                child.kill()?;
+                child.wait()?;
+                panic!("{test}: the child did not end");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        child.wait_with_output()
+    };
+    run().unwrap_or_else(|e| panic!("{test}: {e}"))
 }

@@ -5,9 +5,16 @@
 //! reach by `jump` or `goto`, count. A rule that cannot be fully classified counts as matching
 //! the port, so that the answer errs toward `allowed`.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+//!
+//! A server can send any text, also one made to be slow. So each call has one [`Work`], and every
+//! loop that can take more steps than the text is long charges it. At its limit, the call gives its
+//! unsure answer. The amount of work comes from the text alone, so one text always has one answer.
 
-use super::{ParseError, all_digits, decimal, fields, lines};
+use std::borrow::Cow;
+use std::cell::Cell;
+use std::collections::HashMap;
+
+use super::{ParseError, all_digits, decimal, lines};
 
 /// How the firewall treats a new connection to the port.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +42,50 @@ pub(super) const FORM: ParseError = ParseError("nft printed a ruleset of an unex
 
 /// The deepest `jump` and `goto` walk. A deeper walk counts as an open accept.
 pub(super) const MAX_JUMP_DEPTH: usize = 16;
+
+/// The work of one call. "Firewall values" in docs/designs/check_library.md says what counts.
+const LIMIT: usize = 16_000_000;
+
+/// The price of a byte of the text. It covers every pass over the text and over its rules.
+const BYTE: usize = 2;
+
+/// The price of a token of a rule.
+const TOKEN: usize = 4;
+
+/// The price of an item that the call keeps, such as a chain, a rule, a match or a range. It is
+/// above the price of a step, so the limit is one on the memory too.
+pub(super) const KEPT: usize = 16;
+
+/// The work that is left for one call of a reader. A step costs 1.
+#[derive(Debug)]
+pub(super) struct Work {
+    left: Cell<usize>,
+    spent: Cell<bool>,
+}
+
+impl Work {
+    pub(super) fn new() -> Self {
+        Self {
+            left: Cell::new(LIMIT),
+            spent: Cell::new(false),
+        }
+    }
+
+    /// Takes the price of a piece of work, before it is done. `false` when it is more than what is
+    /// left, and from then on: the caller stops, and the call gives its unsure answer.
+    pub(super) fn spend(&self, price: usize) -> bool {
+        match self.left.get().checked_sub(price) {
+            Some(left) if !self.spent.get() => self.left.set(left),
+            _ => self.spent.set(true),
+        }
+        !self.spent.get()
+    }
+
+    /// Whether the call reached its limit.
+    pub(super) fn spent(&self) -> bool {
+        self.spent.get()
+    }
+}
 
 /// Removes one pair of double quotes around the whole token.
 pub(super) fn unq(s: &str) -> &str {
@@ -120,6 +171,32 @@ pub(super) fn drop_comments(s: &str) -> String {
     out
 }
 
+/// The words of a line or a rule.
+fn words(s: &str) -> impl Iterator<Item = &str> {
+    s.split([' ', '\t']).filter(|w| !w.is_empty())
+}
+
+/// The tokens of a rule text that [`drop_comments`] and [`quoted`] gave. A brace and a comma are tokens of their own.
+/// Empty when the work does not allow them.
+pub(super) fn tokens<'a>(rule: &'a str, work: &Work) -> Vec<&'a str> {
+    let split = || {
+        rule.split_inclusive([' ', '\t', '{', '}', ','])
+            .flat_map(|piece| {
+                let mark = usize::from(piece.ends_with(['{', '}', ',']));
+                let (word, mark) = piece.split_at(piece.len() - mark);
+                [word.trim_end_matches([' ', '\t']), mark]
+            })
+            .filter(|token| !token.is_empty())
+    };
+    let n = split().count();
+    if !work.spend(n * TOKEN) {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(n);
+    out.extend(split());
+    comment_matches(out)
+}
+
 /// Whether nftables 1.0.2 printed a match or a target of iptables in the line as a comment. A `#` is
 /// a word of its own there. Nothing else in a rule is, outside quoted strings.
 fn has_comment_match(line: &str) -> bool {
@@ -135,12 +212,13 @@ fn has_comment_match(line: &str) -> bool {
 /// is left out with it, up to the counter that iptables writes before the target. A rule with fewer
 /// matches lets more in, so this reading does not hide an open port. A comment after the counter is a
 /// target that gives no verdict, such as `# add-set x src`, and is left out.
-pub(super) fn comment_matches(tokens: Vec<&str>) -> Vec<&str> {
+fn comment_matches(tokens: Vec<&str>) -> Vec<&str> {
     if !tokens.contains(&"#") {
         return tokens;
     }
     let end = matches_end(&tokens);
-    let mut out = Vec::new();
+    // Only a comment that is one word, at the end, takes more tokens in the new form.
+    let mut out = Vec::with_capacity(tokens.len() + 2);
     let mut i = 0;
     while i < tokens.len() {
         if tokens[i] != "#" {
@@ -307,13 +385,17 @@ impl<'a> Tokens<'a> {
     }
 
     /// The elements of the value at `j`: a literal set `{ a, b }`, a list `a,b` or one value.
-    /// Empty for a named set, a map or a form it cannot read.
-    fn elems(&self, mut j: usize) -> Vec<&'a str> {
+    /// Empty for a named set, a map or a form it cannot read. Each token is charged, because a list
+    /// that does not end is read to the end of the rule, and the rule can start many of them.
+    fn elems(&self, mut j: usize, work: &Work) -> Vec<&'a str> {
         let n = self.n();
         let mut e = Vec::new();
         if self.at(j) == "{" {
             j += 1;
             while j <= n && self.at(j) != "}" {
+                if !work.spend(1) {
+                    return Vec::new();
+                }
                 if self.at(j) != "," {
                     e.push(unq(self.at(j)));
                 }
@@ -328,7 +410,7 @@ impl<'a> Tokens<'a> {
             return e;
         }
         e.push(unq(self.at(j)));
-        while j + 2 <= n && self.at(j + 1) == "," {
+        while j + 2 <= n && self.at(j + 1) == "," && work.spend(1) {
             j += 2;
             e.push(unq(self.at(j)));
         }
@@ -339,13 +421,13 @@ impl<'a> Tokens<'a> {
     /// new connection. A literal map whose keys that map to accept are only `established` and
     /// `related`, with no other verdict than accept, drop, continue or return, cannot. Any other
     /// form, such as a named map, a jump or goto value or a key form it cannot read, can.
-    fn ctvmap(&self, mut j: usize) -> bool {
+    fn ctvmap(&self, mut j: usize, work: &Work) -> bool {
         let n = self.n();
         if j + 1 > n || self.at(j + 1) != "{" {
             return true;
         }
         j += 2;
-        while j + 2 <= n {
+        while j + 2 <= n && work.spend(1) {
             let (k, v) = (self.at(j), self.at(j + 2));
             if self.at(j + 1) != ":" || k.is_empty() || !k.bytes().all(|c| c.is_ascii_lowercase()) {
                 return true;
@@ -428,17 +510,17 @@ pub(super) fn hfield(f: &str) -> bool {
 }
 
 /// What a rule does when it matches.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 enum Kind {
     /// No verdict that counts.
     Other,
     /// `accept`, `queue`, or a verdict map that can accept.
     Accept,
-    /// `jump` or `goto` to the chain of that name in the same table.
-    Jump(String),
+    /// `jump` or `goto` to the chain of that number, or to one that does not exist.
+    Jump(Option<usize>),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct Rule {
     /// The rule does not match the port.
     no_match: bool,
@@ -450,29 +532,15 @@ struct Rule {
     kind: Kind,
 }
 
-/// A chain: family, table and name.
-pub(super) type ChainKey = (String, String, String);
-
-#[derive(Debug, Default)]
-struct Chain {
-    rules: Vec<Rule>,
-    input: bool,
-    drop: bool,
-}
-
-fn classify(r: &str, port: u64) -> Rule {
-    let s = quoted(&drop_comments(r))
-        .replace('{', " { ")
-        .replace('}', " } ")
-        .replace(',', " , ");
-    let t = Tokens(comment_matches(
-        s.split([' ', '\t']).filter(|x| !x.is_empty()).collect(),
-    ));
+/// Reads a rule. `chain` gives the number of the chain with a name.
+fn classify(r: &str, port: u64, chain: impl Fn(&str) -> Option<usize>, work: &Work) -> Rule {
+    let s = quoted(&drop_comments(r));
+    let t = Tokens(tokens(&s, work));
     let n = t.n();
     let mut d: i64 = 0;
     let (mut acc, mut nm, mut sa, mut vm, mut f4, mut f6) =
         (false, false, false, false, false, false);
-    let mut tgt = String::new();
+    let mut tgt = "";
     for i in 1..=n {
         let k = t.at(i);
         let next = t.at(i + 1);
@@ -487,7 +555,12 @@ fn classify(r: &str, port: u64) -> Rule {
         if k == "vmap" {
             // A ct state verdict map that accepts only established and related packets matches
             // no new connection, as "ct state established,related accept" does not.
-            if !(d == 0 && i > 2 && t.at(i - 2) == "ct" && t.at(i - 1) == "state" && !t.ctvmap(i)) {
+            if !(d == 0
+                && i > 2
+                && t.at(i - 2) == "ct"
+                && t.at(i - 1) == "state"
+                && !t.ctvmap(i, work))
+            {
                 vm = true;
             }
             continue;
@@ -509,11 +582,11 @@ fn classify(r: &str, port: u64) -> Rule {
         if k == "accept" {
             acc = true;
         } else if (k == "jump" || k == "goto") && i < n {
-            tgt = unq(next).to_string();
+            tgt = unq(next);
         } else if k == "tcp" && next == "dport" {
             let j = t.vat(i + 2);
             if j > 0 {
-                let e = t.elems(j);
+                let e = t.elems(j, work);
                 if !e.is_empty() && !port_in(&e, port) {
                     nm = true;
                 }
@@ -521,7 +594,7 @@ fn classify(r: &str, port: u64) -> Rule {
         } else if k == "iif" || k == "iifname" {
             let j = t.vat(i + 1);
             if j > 0 {
-                let e = t.elems(j);
+                let e = t.elems(j, work);
                 if !e.is_empty() && e.iter().all(|x| *x == "lo") {
                     nm = true;
                 }
@@ -529,7 +602,7 @@ fn classify(r: &str, port: u64) -> Rule {
         } else if k == "ct" && next == "state" {
             let j = t.vat(i + 2);
             if j > 0 {
-                let e = t.elems(j);
+                let e = t.elems(j, work);
                 if !e.is_empty() && e.iter().all(|x| *x == "established" || *x == "related") {
                     nm = true;
                 }
@@ -562,7 +635,7 @@ fn classify(r: &str, port: u64) -> Rule {
         {
             let j = t.vat(i + 2);
             if j > 0 {
-                let e = t.elems(j);
+                let e = t.elems(j, work);
                 if !e.is_empty() && !tcp_in(&e) {
                     nm = true;
                 }
@@ -583,7 +656,7 @@ fn classify(r: &str, port: u64) -> Rule {
     let kind = if vm || acc {
         Kind::Accept
     } else if !tgt.is_empty() {
-        Kind::Jump(tgt)
+        Kind::Jump(chain(tgt))
     } else {
         Kind::Other
     };
@@ -595,56 +668,62 @@ fn classify(r: &str, port: u64) -> Rule {
     }
 }
 
-/// The parsed ruleset.
-#[derive(Default)]
-struct Ruleset {
-    chains: HashMap<ChainKey, Chain>,
-    dormant: HashSet<(String, String)>,
+/// A chain with its rules read for one port.
+struct Chain<'a> {
+    /// The family of its table.
+    family: &'a str,
+    /// A base chain with `hook input` and `policy drop` of a table that is not dormant.
+    counts: bool,
+    rules: Vec<Rule>,
+}
+
+/// The chains of a ruleset, by their number.
+struct Ruleset<'a> {
+    chains: Vec<Chain<'a>>,
+    work: &'a Work,
 }
 
 /// What a walk found: a counted rule matches (`any`), and one with no source-address match does
-/// (`open`).
+/// (`open`). The walk ends at the first one that is open.
 #[derive(Default)]
 struct Found {
     any: bool,
     open: bool,
 }
 
-impl Ruleset {
-    /// Walks chain `c` for family `fam` (4 or 6) with the source-address match of the jump path.
+impl Found {
+    fn accept(&mut self, open: bool) {
+        self.any = true;
+        self.open |= open;
+    }
+}
+
+impl Ruleset<'_> {
+    /// Walks a chain for family `fam` (4 or 6) with the source-address match of the jump path.
     /// A rule limited to the other family, or to both, does not match, and nor does a jump path
     /// through it.
-    fn walk(&self, c: &ChainKey, fam: u8, sa: bool, depth: usize, found: &mut Found) {
+    fn walk(&self, chain: usize, fam: u8, sa: bool, depth: usize, found: &mut Found) {
         if depth > MAX_JUMP_DEPTH {
-            found.any = true;
-            found.open = true;
+            found.accept(true);
             return;
         }
-        let Some(chain) = self.chains.get(c) else {
-            return;
-        };
-        for rule in &chain.rules {
+        for rule in &self.chains[chain].rules {
+            if found.open {
+                return;
+            }
+            if !self.work.spend(1) {
+                found.accept(true);
+                return;
+            }
             if rule.no_match || (rule.family != 0 && rule.family != fam) {
                 continue;
             }
             let s = sa || rule.saddr;
-            match &rule.kind {
-                Kind::Accept => {
-                    found.any = true;
-                    if !s {
-                        found.open = true;
-                    }
-                }
-                Kind::Jump(target) => {
-                    let key = (c.0.clone(), c.1.clone(), target.clone());
-                    if self.chains.contains_key(&key) {
-                        self.walk(&key, fam, s, depth + 1, found);
-                    } else {
-                        // A jump to a chain that does not exist counts as an open accept.
-                        found.any = true;
-                        found.open = true;
-                    }
-                }
+            match rule.kind {
+                Kind::Accept => found.accept(!s),
+                Kind::Jump(Some(target)) => self.walk(target, fam, s, depth + 1, found),
+                // A jump to a chain that does not exist counts as an open accept.
+                Kind::Jump(None) => found.accept(true),
                 Kind::Other => {}
             }
         }
@@ -653,23 +732,16 @@ impl Ruleset {
     /// The state of family `fam` (4 or 6).
     fn family_state(&self, fam: u8) -> Firewall {
         let mut st = Firewall::Allowed;
-        for (key, chain) in &self.chains {
-            if !chain.input || !chain.drop {
-                continue;
-            }
-            if self.dormant.contains(&(key.0.clone(), key.1.clone())) {
-                continue;
-            }
-            let f = key.0.as_str();
+        for (number, chain) in self.chains.iter().enumerate() {
             let applies = match fam {
-                4 => f == "ip" || f == "inet",
-                _ => f == "ip6" || f == "inet",
+                4 => chain.family == "ip" || chain.family == "inet",
+                _ => chain.family == "ip6" || chain.family == "inet",
             };
-            if !applies {
+            if !chain.counts || !applies {
                 continue;
             }
             let mut found = Found::default();
-            self.walk(key, fam, false, 0, &mut found);
+            self.walk(number, fam, false, 0, &mut found);
             if !found.any {
                 return Firewall::Blocked;
             }
@@ -681,38 +753,56 @@ impl Ruleset {
     }
 }
 
+/// A table.
+#[derive(Debug)]
+pub(super) struct Table<'a> {
+    pub(super) family: &'a str,
+    pub(super) name: &'a str,
+    /// It has `flags dormant`, so it filters no packet.
+    pub(super) dormant: bool,
+}
+
 /// A chain as the ruleset writes it.
-#[derive(Debug, Default)]
-pub(super) struct ChainText {
+#[derive(Debug)]
+pub(super) struct ChainText<'a> {
+    /// The number of its table.
+    pub(super) table: usize,
+    pub(super) name: &'a str,
     /// The chain is a base chain with `hook input`.
     pub(super) input: bool,
     /// The base chain has `policy drop`.
     pub(super) drop: bool,
     /// The text of each rule, in order. A rule that spans lines is one text.
-    pub(super) rules: Vec<String>,
+    pub(super) rules: Vec<Cow<'a, str>>,
 }
 
-/// The structure of a ruleset.
+/// The number of each chain or set, by the number of its table and its name.
+pub(super) type Numbers<'a> = HashMap<(usize, &'a str), usize>;
+
+/// The structure of a ruleset. Each table, chain and set has a number, its place in the order of
+/// the text. So no step of a walk copies or compares a name, which can be long.
 #[derive(Debug, Default)]
-pub(super) struct Structure {
-    pub(super) chains: BTreeMap<ChainKey, ChainText>,
-    /// The tables with `flags dormant`, by family and name. They filter no packet.
-    pub(super) dormant: HashSet<(String, String)>,
-    /// The elements of each named set, without their options, by family, table and name.
-    pub(super) sets: HashMap<ChainKey, Vec<String>>,
+pub(super) struct Structure<'a> {
+    pub(super) tables: Vec<Table<'a>>,
+    pub(super) chains: Vec<ChainText<'a>>,
+    pub(super) chain_numbers: Numbers<'a>,
+    /// The text between the braces of `elements = { a, b }` of each named set. Empty for a set with
+    /// no such line. [`elements`] splits it.
+    pub(super) sets: Vec<String>,
+    pub(super) set_numbers: Numbers<'a>,
 }
 
-/// The elements in the text of a set's block: the first word of each part of
-/// `elements = { a, b }`. Empty for a set with no such line.
-fn set_elements(block: &str) -> Vec<String> {
+/// The text of the elements in the text of a set's block.
+fn set_elements(block: &str) -> String {
     let text = quoted(&drop_comments(block));
-    let Some((_, rest)) = text.split_once("elements = {") else {
-        return Vec::new();
-    };
-    let list = rest.split('}').next().unwrap_or(rest);
-    list.split(',')
-        .filter_map(|element| fields(element).first().map(|word| unq(word).to_string()))
-        .collect()
+    let list = text.split_once("elements = {").map_or("", |(_, rest)| rest);
+    list.split('}').next().unwrap_or(list).to_string()
+}
+
+/// The elements of a set, without their options: the first word of each part.
+pub(super) fn elements(set: &str) -> impl Iterator<Item = &str> {
+    set.split(',')
+        .filter_map(|element| words(element).next().map(unq))
 }
 
 /// Reads the structure of `nft list ruleset`: `table <family> <name> {`, then `chain <name> {`
@@ -723,16 +813,23 @@ fn set_elements(block: &str) -> Vec<String> {
 /// with `#` is a rule in a chain and is not read anywhere else. Braces inside
 /// quoted strings do not count, and nor do those of a rule with a comment match, which is one line
 /// and can hold the name of a set. Any other structure is refused.
-pub(super) fn structure(ruleset: &str) -> Result<Structure, ParseError> {
+///
+/// The text and each item that is kept are charged. When the work does not allow the next one, the
+/// structure ends there.
+pub(super) fn structure<'a>(ruleset: &'a str, work: &Work) -> Result<Structure<'a>, ParseError> {
     let mut out = Structure::default();
+    if !work.spend(ruleset.len().saturating_mul(BYTE)) {
+        return Ok(out);
+    }
+    let mut table_numbers: HashMap<(&str, &str), usize> = HashMap::new();
     let mut depth = 0;
-    let (mut fam, mut tab) = (String::new(), String::new());
-    let mut cur: Option<ChainKey> = None;
+    // The numbers of the table and the chain that the line is in.
+    let (mut tab, mut cur) = (0, 0);
     let mut in_rule = false;
     let mut buf = String::new();
     let mut rb: i64 = 0;
     let mut skip: i64 = 0;
-    let mut set: Option<(ChainKey, String)> = None;
+    let mut set: Option<(&str, String)> = None;
     for raw in lines(ruleset) {
         let line = raw
             .trim_start_matches([' ', '\t'])
@@ -750,10 +847,11 @@ pub(super) fn structure(ruleset: &str) -> Result<Structure, ParseError> {
                 continue;
             }
             in_rule = false;
-            if let Some(c) = &cur {
-                let rule = std::mem::take(&mut buf);
-                out.chains.entry(c.clone()).or_default().rules.push(rule);
+            if !work.spend(KEPT) {
+                return Ok(out);
             }
+            let rule = std::mem::take(&mut buf);
+            out.chains[cur].rules.push(Cow::Owned(rule));
             continue;
         }
         if skip > 0 {
@@ -763,21 +861,35 @@ pub(super) fn structure(ruleset: &str) -> Result<Structure, ParseError> {
                 block.push_str(line);
             }
             if skip <= 0
-                && let Some((key, block)) = set.take()
+                && let Some((name, block)) = set.take()
             {
-                out.sets.insert(key, set_elements(&block));
+                if !work.spend(KEPT) {
+                    return Ok(out);
+                }
+                out.set_numbers.insert((tab, name), out.sets.len());
+                out.sets.push(set_elements(&block));
             }
             continue;
         }
         if depth == 0 {
-            let w = fields(line);
+            let w: Vec<&str> = words(line).take(5).collect();
             if w.len() >= 4
                 && w[0] == "table"
                 && w[3] == "{"
                 && w.get(4).is_none_or(|x| x.starts_with('#'))
             {
-                fam = w[1].to_string();
-                tab = unq(w[2]).to_string();
+                if !work.spend(KEPT) {
+                    return Ok(out);
+                }
+                let (family, name) = (w[1], unq(w[2]));
+                tab = *table_numbers.entry((family, name)).or_insert_with(|| {
+                    out.tables.push(Table {
+                        family,
+                        name,
+                        dormant: false,
+                    });
+                    out.tables.len() - 1
+                });
                 depth = 1;
                 continue;
             }
@@ -788,31 +900,38 @@ pub(super) fn structure(ruleset: &str) -> Result<Structure, ParseError> {
                 depth = 0;
                 continue;
             }
-            let w = fields(line);
+            let w: Vec<&str> = words(line).take(4).collect();
             if w[0] == "chain" {
                 if w.len() != 3 || w[2] != "{" {
                     return Err(FORM);
                 }
-                let key = (fam.clone(), tab.clone(), unq(w[1]).to_string());
-                out.chains.entry(key.clone()).or_default();
-                cur = Some(key);
+                if !work.spend(KEPT) {
+                    return Ok(out);
+                }
+                let name = unq(w[1]);
+                cur = *out.chain_numbers.entry((tab, name)).or_insert_with(|| {
+                    out.chains.push(ChainText {
+                        table: tab,
+                        name,
+                        input: false,
+                        drop: false,
+                        rules: Vec::new(),
+                    });
+                    out.chains.len() - 1
+                });
                 depth = 2;
                 continue;
             }
             // A dormant table filters no packet, so its chains do not count.
             if w[0] == "flags" {
-                let t = line.replace([',', ';'], " ");
-                if format!(" {t} ").contains(" dormant ") {
-                    out.dormant.insert((fam.clone(), tab.clone()));
-                }
+                out.tables[tab].dormant |= line.split([' ', ',', ';']).any(|w| w == "dormant");
                 continue;
             }
             let b = bal(line);
             if b > 0 {
                 skip = b;
                 if w[0] == "set" && w.len() == 3 {
-                    let key = (fam.clone(), tab.clone(), unq(w[1]).to_string());
-                    set = Some((key, String::new()));
+                    set = Some((unq(w[1]), String::new()));
                 }
             } else if b < 0 {
                 return Err(FORM);
@@ -824,15 +943,8 @@ pub(super) fn structure(ruleset: &str) -> Result<Structure, ParseError> {
             continue;
         }
         if is_hook_line(line) {
-            if let Some(c) = &cur {
-                let chain = out.chains.entry(c.clone()).or_default();
-                if line.contains(" hook input ") {
-                    chain.input = true;
-                }
-                if line.contains("policy drop;") {
-                    chain.drop = true;
-                }
-            }
+            out.chains[cur].input |= line.contains(" hook input ");
+            out.chains[cur].drop |= line.contains("policy drop;");
             continue;
         }
         if line.starts_with("comment ") || line.starts_with("devices ") {
@@ -852,10 +964,10 @@ pub(super) fn structure(ruleset: &str) -> Result<Structure, ParseError> {
         if b < 0 {
             return Err(FORM);
         }
-        if let Some(c) = &cur {
-            let rules = &mut out.chains.entry(c.clone()).or_default().rules;
-            rules.push(line.to_string());
+        if !work.spend(KEPT) {
+            return Ok(out);
         }
+        out.chains[cur].rules.push(Cow::Borrowed(line));
     }
     if depth != 0 || in_rule || skip > 0 {
         return Err(FORM);
@@ -868,19 +980,33 @@ pub(super) fn structure(ruleset: &str) -> Result<Structure, ParseError> {
 /// input chain has no counted accept, `restricted` when every counted accept carries a
 /// source-address match. Over the families: `blocked` when all are blocked, `restricted` when
 /// each is blocked or restricted, else `allowed`. Both families false is refused, and so is a
-/// ruleset of another structure than that of `nft list ruleset`.
+/// ruleset of another structure than that of `nft list ruleset`. A ruleset that takes too much work
+/// is `allowed`.
 pub fn firewall(ruleset: &str, port: u16, v4: bool, v6: bool) -> Result<Firewall, ParseError> {
+    if !v4 && !v6 {
+        return Err(FORM);
+    }
     let port = u64::from(port);
-    let text = structure(ruleset)?;
-    let chains = text.chains.into_iter().map(|(key, chain)| {
-        let rules = chain.rules.iter().map(|r| classify(r, port)).collect();
-        let (input, drop) = (chain.input, chain.drop);
-        (key, Chain { rules, input, drop })
-    });
-    let rs = Ruleset {
-        chains: chains.collect(),
-        dormant: text.dormant,
-    };
+    let work = &Work::new();
+    let text = structure(ruleset, work)?;
+    let mut chains = Vec::with_capacity(text.chains.len());
+    for chain in text.chains {
+        let number = |name: &str| text.chain_numbers.get(&(chain.table, name)).copied();
+        let mut rules = Vec::with_capacity(chain.rules.len());
+        for rule in &chain.rules {
+            if !work.spend(KEPT) {
+                return Ok(Firewall::Allowed);
+            }
+            rules.push(classify(rule, port, number, work));
+        }
+        let table = &text.tables[chain.table];
+        chains.push(Chain {
+            family: table.family,
+            counts: chain.input && chain.drop && !table.dormant,
+            rules,
+        });
+    }
+    let rs = Ruleset { chains, work };
     let mut states = Vec::new();
     if v4 {
         states.push(rs.family_state(4));
@@ -888,10 +1014,9 @@ pub fn firewall(ruleset: &str, port: u16, v4: bool, v6: bool) -> Result<Firewall
     if v6 {
         states.push(rs.family_state(6));
     }
-    if states.is_empty() {
-        return Err(FORM);
-    }
-    Ok(if states.iter().all(|s| *s == Firewall::Blocked) {
+    Ok(if work.spent() {
+        Firewall::Allowed
+    } else if states.iter().all(|s| *s == Firewall::Blocked) {
         Firewall::Blocked
     } else if states.iter().all(|s| *s != Firewall::Allowed) {
         Firewall::Restricted

@@ -8,11 +8,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
+use std::time::Duration;
 
 use generated_input::proptest::collection::vec;
 use generated_input::proptest::prelude::*;
 use generated_input::proptest::sample::{Index, select};
-use generated_input::{Limits, check, edited, read, read_within, seeds};
+use generated_input::{Limits, check, child, edited, read, read_within, seeds};
 use protocol::facts::Fact;
 use protocol::parse::apt_sources::{Format, apt_sources};
 use protocol::parse::config::{MAX_INCLUDE_DEPTH, Texts, value};
@@ -101,10 +102,7 @@ fn edited_bytes(texts: Vec<String>) -> impl Strategy<Value = Vec<u8>> {
 
 // --- Edited fixtures --------------------------------------------------------------------------
 
-/// Four kinds of rulesets are not among the inputs here and below, because the readers of nft have no
-/// limit on them and can take minutes or gigabytes: chains that jump to each other many times, many
-/// input chains that lead to the same chains, very many matches before a jump or a verdict map, and
-/// many rules that name large sets.
+/// Edits do not make a ruleset that takes much work. [`nft_a_slow_text_has_a_limit`] has those.
 #[test]
 fn edited_nft() {
     let texts = texts("nft", all);
@@ -446,13 +444,15 @@ impl Rules {
             input.push(line);
         }
         input.extend(self.after.iter().cloned());
-        let base = "\t\ttype filter hook input priority filter; policy drop;\n";
         format!(
             "table inet filter {{\n{}{chains}}}\n",
-            chain("input", base, &input)
+            chain("input", BASE, &input)
         )
     }
 }
+
+/// The first line of an input chain.
+const BASE: &str = "\t\ttype filter hook input priority filter; policy drop;\n";
 
 fn chain(name: &str, base: &str, rules: &[String]) -> String {
     let rules: String = rules
@@ -557,6 +557,323 @@ fn firewall_input_an_open_rule_opens_the_policy() {
         prop_assert_eq!(policy, Ok(Some("accept")), "{}", text);
         Ok(())
     });
+}
+
+/// `n` words from their numbers, with commas between them.
+fn listed(n: usize, word: impl Fn(usize) -> String) -> String {
+    (0..n).map(word).collect::<Vec<_>>().join(", ")
+}
+
+/// The table `t` with an input chain of these rules, then the other blocks.
+fn input_table(rules: &[String], others: &str) -> String {
+    format!("table inet t {{\n{}{others}}}\n", chain("i", BASE, rules))
+}
+
+/// The chain `c`, which holds one rule `n` times.
+fn repeated(rule: &str, n: usize) -> String {
+    chain("c", "", &vec![rule.to_string(); n])
+}
+
+/// Chains that each jump 20 times to the next, `levels` of them. The first is `c0`.
+fn jumps(levels: usize) -> String {
+    (0..levels)
+        .map(|level| {
+            let next = match level + 1 {
+                last if last == levels => "drop".to_string(),
+                next => format!("jump c{next}"),
+            };
+            chain(&format!("c{level}"), "", &vec![next; 20])
+        })
+        .collect()
+}
+
+/// A set with these elements.
+fn named_set(elements: &str) -> String {
+    format!("\tset s {{\n\t\ttype x\n\t\telements = {{ {elements} }}\n\t}}\n")
+}
+
+fn read_listening(text: &str) -> String {
+    let state = firewall(text, 22, true, true);
+    state.map_or_else(|e| e.to_string(), |state| state.name().to_string())
+}
+
+fn read_input(text: &str) -> String {
+    firewall_input(text).unwrap_or_else(|e| e.to_string())
+}
+
+/// Whether TCP port 22 is ruled.
+fn read_ruled(text: &str) -> String {
+    let socket = Socket {
+        protocol: "tcp",
+        port: 22,
+        local: false,
+        v4: true,
+        v6: true,
+        pids: Vec::new(),
+    };
+    let has = RuledPorts::read(text).map(|ports| ports.has(&socket));
+    has.map_or_else(|e| e.to_string(), |has| has.to_string())
+}
+
+/// The states of the table `t` and of 3,000 tables that are not there, each state once.
+fn read_tables(text: &str) -> String {
+    let names = (0..3000).map(|i| format!("t{i}"));
+    let names = names.chain(["t".to_string()]).collect();
+    let states = |v: String| -> Vec<String> {
+        let words = v.lines().map(|l| l.split(' ').next_back().unwrap_or(""));
+        let words: BTreeSet<&str> = words.collect();
+        words.into_iter().map(str::to_string).collect()
+    };
+    seawall_tables(text, &names).map_or_else(|e| e.to_string(), |v| states(v).join(" "))
+}
+
+/// A row of the slow texts: its name, the text, a reader and the value that it gives.
+type Slow = (&'static str, String, fn(&str) -> String, &'static str);
+
+/// The answer of `firewall_input` to a ruleset that takes too much work.
+const UNSURE: &str = "mixed accept no no";
+
+/// Texts that are made to be slow or large. Each one finds a loop of the readers that the limit on
+/// their work leaves out, by its value, its time or its memory.
+#[test]
+fn nft_a_slow_text_has_a_limit() {
+    let rule = |r: &str| vec![r.to_string()];
+    let block = |i: usize| {
+        let source = format!("10.{}.{}.{}", i / 65_536, i / 256 % 256, i % 256);
+        format!("ip saddr {source} tcp dport 22 counter packets 0 bytes 0 drop")
+    };
+    let ordinary = ["iif \"lo\" accept", "ct state established,related accept"]
+        .map(str::to_string)
+        .into_iter()
+        .chain((0..20_000).map(block))
+        .chain(rule("tcp dport 22 accept"));
+    let halves = ["0.0.0.0/1", "128.0.0.0/1"].map(|s| format!("ip saddr {s} tcp dport 1 accept"));
+    let sources = halves.into_iter().chain((0..3000).map(|i| {
+        let (a, b) = (i / 256, i % 256);
+        format!("ip saddr 10.0.{a}.{b} tcp dport {} accept", 2 * i + 1)
+    }));
+    let odd_ports = listed(1000, |i| (2 * i + 1).to_string());
+    let shared: String = (0..1000)
+        .map(|i| chain(&format!("i{i}"), BASE, &rule("jump c0")))
+        .collect();
+    let empty_chains: String = (0..100_000)
+        .map(|i| format!("chain c{i} {{\n}}\n"))
+        .collect();
+    let rows: [Slow; 17] = [
+        // Each walk of `firewall` counts its rules.
+        (
+            "jumps",
+            input_table(&rule("jump c0"), &jumps(7)),
+            read_listening,
+            "allowed",
+        ),
+        // The limit of one walk is lower, and gives an answer of its own.
+        (
+            "one-walk",
+            input_table(&rule("jump c0"), &jumps(5)),
+            read_input,
+            "nftables accept no no",
+        ),
+        // A jump neither copies nor compares a name.
+        (
+            "long-name",
+            input_table(&rule("jump c0"), &jumps(5))
+                .replace("inet t ", &format!("inet {} ", "t".repeat(2_000_000))),
+            read_input,
+            "nftables accept no no",
+        ),
+        // The walks of all input chains share the limit.
+        (
+            "shared-chains",
+            input_table(&rule("jump c0"), &(shared + &jumps(3))),
+            read_input,
+            UNSURE,
+        ),
+        // A step of a walk counts the matches on its path.
+        (
+            "long-path",
+            input_table(
+                &[format!("{}jump c", "foo ".repeat(4000))],
+                &repeated("drop", 8000),
+            ),
+            read_input,
+            UNSURE,
+        ),
+        // The entries of a verdict map share the matches of their rule.
+        (
+            "verdict-map",
+            input_table(
+                &[format!(
+                    "{}tcp dport vmap {{ {} }}",
+                    "foo ".repeat(4000),
+                    listed(4000, |i| format!("{} : drop", i + 1))
+                )],
+                "",
+            ),
+            read_input,
+            UNSURE,
+        ),
+        // The rules that name a set share its elements.
+        (
+            "shared-set",
+            input_table(
+                &vec!["ip saddr @s drop".to_string(); 5000],
+                &named_set(&listed(5000, |i| format!("10.0.{}.{}", i / 256, i % 256))),
+            ),
+            read_input,
+            "nftables drop yes no",
+        ),
+        // The words of a set are read once.
+        (
+            "shared-words",
+            input_table(
+                &vec!["ip protocol @s accept".to_string(); 20_000],
+                &named_set(&listed(20_000, |i| format!("x{i}"))),
+            ),
+            read_input,
+            "nftables drop yes no",
+        ),
+        // A question about the states of a match does not read their names.
+        (
+            "state-words",
+            input_table(
+                &[format!(
+                    "ct state {{ {} }} jump c",
+                    listed(20_000, |i| format!("x{i}"))
+                )],
+                &repeated("accept", 20_000),
+            ),
+            read_input,
+            "nftables drop yes no",
+        ),
+        // The tokens of a rule count before they are kept.
+        (
+            "tokens",
+            input_table(&[",".repeat(5_000_000)], ""),
+            read_input,
+            UNSURE,
+        ),
+        // The name of a table is looked up, not searched in every chain.
+        (
+            "many-tables",
+            format!("table inet x {{\n{empty_chains}}}\n"),
+            read_tables,
+            "missing",
+        ),
+        // The join of the port matches of an accept counts.
+        (
+            "port-joins",
+            input_table(
+                &[format!(
+                    "tcp dport {{ {odd_ports} }} {}jump c",
+                    "tcp dport 0-65535 ".repeat(2000)
+                )],
+                &repeated("accept", 1000),
+            ),
+            read_input,
+            UNSURE,
+        ),
+        // Working out which sources reach each port counts.
+        (
+            "source-joins",
+            input_table(&sources.collect::<Vec<_>>(), ""),
+            read_input,
+            UNSURE,
+        ),
+        // The work does not grow with the ports of a range.
+        (
+            "ruled-ranges",
+            input_table(
+                &[format!("{}jump c", "tcp dport 1-32000 ".repeat(20))],
+                &repeated("accept", 2000),
+            ),
+            read_ruled,
+            "true",
+        ),
+        // A list that does not end counts each time that it is read.
+        (
+            "braces",
+            input_table(
+                &[format!(
+                    "{}{}# x",
+                    "} ".repeat(16_000),
+                    "iif { ".repeat(16_000)
+                )],
+                "",
+            ),
+            read_listening,
+            "allowed",
+        ),
+        // The length of the text counts.
+        (
+            "long-text",
+            "\n".repeat(8_000_000) + &input_table(&rule("drop"), ""),
+            read_tables,
+            "missing",
+        ),
+        // A real firewall can be large, and is read to its end.
+        (
+            "large-ordinary",
+            input_table(&ordinary.collect::<Vec<_>>(), ""),
+            read_input,
+            "nftables drop no no",
+        ),
+    ];
+    for (name, text, reader, expected) in rows {
+        let limits = Limits {
+            time: Duration::from_secs(10),
+            memory: 64 << 20,
+        };
+        // A report names the row, because the text is too long for it.
+        let got = read_within(limits, "the reader of a slow text", name, || reader(&text));
+        assert_eq!(got, expected, "{name}");
+    }
+}
+
+/// The length of the comment in the text, for the child.
+const COMMENT: &str = "SEAWALL_NFT_COMMENT";
+
+/// Accepts with lists of sources, of which some are equal, each with a port of its own. Together
+/// they let every source in, so each port is judged for all of them. A comment of `n` characters
+/// uses up a part of the limit in little time.
+fn shared_sources(n: usize) -> String {
+    let accept = |i: usize| {
+        let list = listed(20, |j| format!("10.{}.0.{}", i / 2, 2 * j));
+        let port = 2 * i + 1;
+        format!("ip saddr {{ {list} }} ip saddr 10.0.0.0/8 tcp dport {port} accept")
+    };
+    let halves = ["0.0.0.0/1", "128.0.0.0/1"].map(|s| format!("ip saddr {s} tcp dport 1 accept"));
+    let rules: Vec<String> = halves.into_iter().chain((0..120).map(accept)).collect();
+    format!("#{}\n{}", "x".repeat(n), input_table(&rules, ""))
+}
+
+#[test]
+#[ignore = "a child of nft_a_text_at_the_limit_has_one_value"]
+fn child_reads_a_text_at_the_limit() {
+    // Without the number, a person runs the ignored tests.
+    if let Ok(n) = std::env::var(COMMENT) {
+        println!("value {}", read_input(&shared_sources(n.parse().unwrap())));
+    }
+}
+
+/// A program of its own has other hash keys and other addresses. They must not change how much work
+/// a text takes, so the last text below the limit and the first one at it have the same values there.
+#[test]
+fn nft_a_text_at_the_limit_has_one_value() {
+    let unsure = |n: usize| read_input(&shared_sources(n)) == UNSURE;
+    let (mut below, mut at) = (0, 8_000_000);
+    assert!(!unsure(below) && unsure(at));
+    while at - below > 1 {
+        let middle = usize::midpoint(below, at);
+        *(if unsure(middle) { &mut at } else { &mut below }) = middle;
+    }
+    for n in [below, at] {
+        let (test, n_text) = ("child_reads_a_text_at_the_limit", n.to_string());
+        let out = child(test, &[(COMMENT, &n_text)], Duration::from_secs(20));
+        let printed = String::from_utf8_lossy(&out.stdout);
+        let value = format!("value {}\n", read_input(&shared_sources(n)));
+        assert!(printed.contains(&value), "{n}: {value}{out:?}");
+    }
 }
 
 #[test]

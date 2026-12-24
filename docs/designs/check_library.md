@@ -1162,6 +1162,16 @@ The matches of a jump count for every rule that it leads to.
 When the helper is unsure, each field has the value that gives a finding: policy `accept`, `loopback_guard`, `ssh_limit` and `ruled` `no`, unit `-`, and table `missing`.
 A ruleset or `ss` output of another structure exits 1.
 
+A server can send any text, also one made to keep the helper busy.
+So each read of a ruleset, also that of `listening`, has one limit on its work.
+Every byte of the text counts, every token of a rule, every item that the helper keeps, such as a rule, a match or a range, and every step of a walk or a join.
+The limit covers the memory too, because a kept item costs more than a step.
+A ruleset of 20,000 rules that each block one address needs less than half of the limit, and a text above 8 MB is over it.
+At the limit the helper drops what it has found and gives a fixed answer: `mixed accept no no` for `firewall_input`, `no` in the field `ruled`, `missing` for each table, and `allowed` for `listening`.
+The manager is `mixed` there, because that word gives a finding in each check that reads the manager.
+A structure that the helper refuses before it reaches the limit still exits 1.
+The amount of work comes from the text alone, in the order of the text, so one text always gives one answer.
+
 Another program can change the rules while `nft` lists them.
 `nft` 1.0.2 of Ubuntu 22.04 then sometimes exits 1 with no text, and `nft` 1.1.3 of Debian 13 sometimes exits 0 with a listing that has a table twice and lacks rules.
 So the helper drops a listing that failed or that has the same table twice, and lists the rules again, at most 10 times with 200 ms between two tries.
@@ -2058,6 +2068,7 @@ It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root.
 *   **Generated input.** `tests/generated_tests.rs` of `crates/protocol`, `crates/advisories`, `crates/checks` and `crates/domain` runs every reader of server text on inputs that `crates/generated-input` makes with a fixed seed.
     On an edited fixture, a reader must not panic, must stay within a limit of time and memory, and must give the same result twice.
     On a built text, whose right value is known, each built line must be in the value, or the read is an error.
+    The readers of `nft list ruleset` also get texts that are made to be slow or large, such as chains that jump to each other many times, and each must give its exact value within 10 seconds and 64 MiB.
     [CONTRIBUTING.md](../../CONTRIBUTING.md), "Add a reader", says how to run more inputs.
 *   `crates/helper/tests/refused_input.rs`: every refused case of the base design and of every new fact, step and signature reason, run on the library's argument and plan checks, on every host.
     The cases are in `crates/helper/tests/common/`, with one file for each fact or group of facts and the number of cases of each fact, so a fact with no cases fails.

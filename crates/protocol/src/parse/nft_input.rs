@@ -6,15 +6,22 @@
 //! drops and jumps in rule order, each with the matches of the jumps that lead to it. A match
 //! that this module does not know is [`Test::Other`]. Each answer errs toward a finding: `Other`
 //! never makes an accept narrow, never lets a drop count and never names a port.
+//!
+//! Each call has one [`Work`], which every loop here charges, so that no text keeps the helper busy
+//! for long. When it is spent, the answer is a fixed one, whatever the call had found so far. A
+//! step of a walk charges the matches on its path. So each question about a match has to be a fixed
+//! number of steps, or a binary search: the elements of a set are read once, into [`Facts`].
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::ControlFlow;
+use std::rc::Rc;
 
 use super::nft::{
-    ChainKey, MAX_JUMP_DEPTH, Structure, comment_matches, drop_comments, hfield, quoted, structure,
-    unq,
+    KEPT, MAX_JUMP_DEPTH, Numbers, Structure, Table, Work, drop_comments, elements, hfield, quoted,
+    structure, tokens, unq,
 };
 use super::ss::Socket;
-use super::{ParseError, all_digits, decimal, fields};
+use super::{ParseError, all_digits, decimal};
 
 /// The most rules that one walk visits. A longer walk ends as unsure.
 const MAX_VISITS: usize = 200_000;
@@ -33,44 +40,54 @@ const V6_ALL: Range = (0, u128::MAX);
 const V6_LOOPBACK: Range = (1, 1);
 const V6_MULTICAST: Range = (0xff << 120, u128::MAX);
 
+// A list of ranges is always as [`joined`] gives it, so a question on it is a binary search.
+
 /// The ranges sorted, with those that touch joined.
-fn joined(ranges: &[Range]) -> Vec<Range> {
-    let mut sorted = ranges.to_vec();
-    sorted.sort_unstable();
-    let mut out: Vec<Range> = Vec::new();
-    for (lo, hi) in sorted {
-        match out.last_mut() {
-            Some(last) if lo <= last.1.saturating_add(1) => last.1 = last.1.max(hi),
-            _ => out.push((lo, hi)),
+fn joined(mut ranges: Vec<Range>) -> Vec<Range> {
+    ranges.sort_unstable();
+    ranges.dedup_by(|next, last| {
+        let touch = next.0 <= last.1.saturating_add(1);
+        if touch {
+            last.1 = last.1.max(next.1);
         }
-    }
-    out
+        touch
+    });
+    ranges
+}
+
+/// The first of the ranges that ends at the number or after it.
+fn first_to(ranges: &[Range], number: u128) -> Option<&Range> {
+    ranges.get(ranges.partition_point(|(_, hi)| *hi < number))
 }
 
 /// Whether the ranges together hold the whole of `all`.
 fn cover(ranges: &[Range], all: Range) -> bool {
-    joined(ranges)
-        .iter()
-        .any(|(lo, hi)| *lo <= all.0 && all.1 <= *hi)
+    first_to(ranges, all.0).is_some_and(|(lo, hi)| *lo <= all.0 && all.1 <= *hi)
 }
 
 /// Whether `all` holds each of the ranges.
 fn inside(ranges: &[Range], all: Range) -> bool {
-    ranges.iter().all(|(lo, hi)| all.0 <= *lo && *hi <= all.1)
+    ranges.first().is_none_or(|(lo, _)| all.0 <= *lo)
+        && ranges.last().is_none_or(|(_, hi)| *hi <= all.1)
 }
 
 /// Whether one of the ranges holds a number of `other`.
 fn meet(ranges: &[Range], other: Range) -> bool {
-    ranges
-        .iter()
-        .any(|(lo, hi)| *lo <= other.1 && other.0 <= *hi)
+    first_to(ranges, other.0).is_some_and(|(lo, _)| *lo <= other.1)
+}
+
+/// How many numbers the ranges of ports hold.
+fn count(ports: &[Range]) -> u128 {
+    ports.iter().map(|(lo, hi)| hi - lo + 1).sum()
 }
 
 /// The numbers that both lists of ranges hold.
-fn common(a: &[Range], b: &[Range]) -> Vec<Range> {
-    let (a, b) = (joined(a), joined(b));
+fn common(a: &[Range], b: &[Range], work: &Work) -> Vec<Range> {
     let (mut i, mut j) = (0, 0);
     let mut out = Vec::new();
+    if !work.spend(a.len() + b.len()) {
+        return out;
+    }
     while let (Some(x), Some(y)) = (a.get(i), b.get(j)) {
         let both = (x.0.max(y.0), x.1.min(y.1));
         if both.0 <= both.1 {
@@ -81,6 +98,25 @@ fn common(a: &[Range], b: &[Range]) -> Vec<Range> {
         } else {
             j += 1;
         }
+    }
+    out
+}
+
+/// The ports that the ranges do not hold.
+fn other_ports(ranges: &[Range], work: &Work) -> Vec<Range> {
+    let mut out = Vec::new();
+    if !work.spend(ranges.len()) {
+        return out;
+    }
+    let mut next = 0;
+    for (lo, hi) in ranges {
+        if next < *lo {
+            out.push((next, lo - 1));
+        }
+        next = hi + 1;
+    }
+    if next < PORTS {
+        out.push((next, PORTS - 1));
     }
     out
 }
@@ -124,8 +160,32 @@ fn address_range(e: &str, v6: bool) -> Option<Range> {
     Some((base, base | host))
 }
 
+/// The addresses of a match. Equal lists of one ruleset are one value.
+#[derive(Debug)]
+struct Addresses {
+    /// The place of the list among the different ones, in the order of their first use.
+    number: usize,
+    ranges: Rc<[Range]>,
+    /// Each range is in the multicast range of IPv4 or is its broadcast address.
+    group: bool,
+}
+
+/// The ports of a match.
+#[derive(Debug)]
+struct Ports {
+    ranges: Box<[Range]>,
+    count: u128,
+}
+
+impl Ports {
+    /// Whether they are at most half of all ports.
+    fn few(&self) -> bool {
+        self.count <= PORTS / 2
+    }
+}
+
 /// One match of a rule.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 enum Test {
     /// The interface is `lo`.
     Lo,
@@ -135,33 +195,37 @@ enum Test {
     Source {
         neg: bool,
         v6: bool,
-        ranges: Option<Vec<Range>>,
+        list: Option<Rc<Addresses>>,
     },
     /// A destination address.
     Dest {
         neg: bool,
         v6: bool,
-        ranges: Vec<Range>,
+        list: Rc<Addresses>,
     },
     /// `fib daddr type` of multicast and broadcast only.
     DestGroup,
     /// A protocol: whether the match lets TCP and UDP through, after its negation.
     Protocol { neg: bool, tcp: bool, udp: bool },
     /// A source port.
-    SourcePort { neg: bool, ranges: Vec<Range> },
+    SourcePort { neg: bool, ports: Rc<Ports> },
     /// A destination port.
-    DestPort { neg: bool, ranges: Vec<Range> },
-    /// `ct state`.
-    State { neg: bool, names: Vec<String> },
-    /// The iptables match `recent`: `xt match "recent"`, without its parameters.
-    /// [`comment_matches`] gives the older form of nftables 1.0.2 the same words.
+    DestPort { neg: bool, ports: Rc<Ports> },
+    /// `ct state`: whether it names `new`, and `untracked`.
+    State {
+        neg: bool,
+        new: bool,
+        untracked: bool,
+    },
+    /// The iptables match `recent`: `xt match "recent"`, without its parameters. [`tokens`] gives
+    /// the older form of nftables 1.0.2 the same words.
     Recent,
     /// Any other match, and any statement that is not known.
     Other,
 }
 
 /// What a match looks at.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Selector {
     Interface,
     Source { v6: bool },
@@ -176,71 +240,208 @@ enum Selector {
 }
 
 impl Selector {
-    /// The match of this selector on the elements of its value. `None` when they cannot be read.
-    fn test(self, neg: bool, elements: Option<&[String]>) -> Test {
-        let ports = || -> Option<Vec<Range>> { elements?.iter().map(|e| port_range(e)).collect() };
-        let addresses =
-            |v6| -> Option<Vec<Range>> { elements?.iter().map(|e| address_range(e, v6)).collect() };
-        let all_in = |words: &[&str]| {
-            elements.is_some_and(|e| !e.is_empty() && e.iter().all(|x| words.contains(&x.as_str())))
-        };
+    /// The selector that reads the elements of a set in the same way.
+    fn kind(self) -> Self {
         match self {
-            Self::Interface if all_in(&["lo"]) => {
-                if neg {
-                    Test::NotLo
-                } else {
-                    Test::Lo
-                }
-            }
-            Self::Source { v6 } => Test::Source {
+            Self::Dest { v6 } => Self::Source { v6 },
+            Self::SourcePort => Self::DestPort,
+            _ => self,
+        }
+    }
+
+    /// The match of this selector on the elements of its value. `None` when they cannot be read.
+    fn test(self, neg: bool, facts: Option<Facts>) -> Test {
+        match (self, facts) {
+            (Self::Interface, Some(Facts::Only(true))) if neg => Test::NotLo,
+            (Self::Interface, Some(Facts::Only(true))) => Test::Lo,
+            (Self::DestType, Some(Facts::Only(true))) if !neg => Test::DestGroup,
+            (Self::Source { v6 }, Some(Facts::Addresses(list))) => Test::Source {
                 neg,
                 v6,
-                ranges: addresses(v6),
+                list: Some(list),
             },
-            Self::Dest { v6 } => {
-                addresses(v6).map_or(Test::Other, |ranges| Test::Dest { neg, v6, ranges })
-            }
-            Self::DestType if !neg && all_in(&["multicast", "broadcast"]) => Test::DestGroup,
-            Self::Protocol => protocol(neg, elements),
-            Self::SourcePort => {
-                ports().map_or(Test::Other, |ranges| Test::SourcePort { neg, ranges })
-            }
-            Self::DestPort => ports().map_or(Test::Other, |ranges| Test::DestPort { neg, ranges }),
-            Self::State => elements.map_or(Test::Other, |names| Test::State {
+            (Self::Source { v6 }, _) => Test::Source {
                 neg,
-                names: names.to_vec(),
-            }),
-            Self::Interface | Self::DestType | Self::Family | Self::Other => Test::Other,
+                v6,
+                list: None,
+            },
+            (Self::Dest { v6 }, Some(Facts::Addresses(list))) => Test::Dest { neg, v6, list },
+            (Self::Protocol, Some(Facts::Protocol { tcp, udp })) => Test::Protocol {
+                neg,
+                tcp: tcp.is_none_or(|tcp| tcp != neg),
+                udp: udp.is_none_or(|udp| udp != neg),
+            },
+            (Self::Protocol, _) => Test::Protocol {
+                neg,
+                tcp: true,
+                udp: true,
+            },
+            (Self::SourcePort, Some(Facts::Ports(ports))) => Test::SourcePort { neg, ports },
+            (Self::DestPort, Some(Facts::Ports(ports))) => Test::DestPort { neg, ports },
+            (Self::State, Some(Facts::State { new, untracked })) => Test::State {
+                neg,
+                new,
+                untracked,
+            },
+            _ => Test::Other,
         }
     }
 }
 
-/// The match on a protocol, by name or number. An element that cannot be read can be both TCP
-/// and UDP.
-fn protocol(neg: bool, elements: Option<&[String]>) -> Test {
-    let (mut tcp, mut udp, mut unread) = (false, false, elements.is_none());
-    for e in elements.unwrap_or_default() {
-        if let Some(range) = port_range(e) {
-            tcp |= meet(&[range], (6, 6));
-            udp |= meet(&[range], (17, 17));
-        } else {
-            match e.as_str() {
-                "tcp" => tcp = true,
-                "udp" => udp = true,
-                name => {
-                    unread |= !name.starts_with(|c: char| c.is_ascii_lowercase())
-                        || !name
-                            .bytes()
-                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-');
-                }
+/// What the elements of a value or of a named set say to one kind of selector.
+#[derive(Debug, Clone)]
+enum Facts {
+    Addresses(Rc<Addresses>),
+    Ports(Rc<Ports>),
+    /// Whether they hold TCP, and UDP. `None` when one cannot be read, which can be both.
+    Protocol {
+        tcp: Option<bool>,
+        udp: Option<bool>,
+    },
+    /// The only element is this family.
+    Family(Family),
+    /// There are elements, and only those that the selector knows: `lo` for an interface,
+    /// `multicast` and `broadcast` for a type of address.
+    Only(bool),
+    State {
+        new: bool,
+        untracked: bool,
+    },
+}
+
+/// The values of the rules of a ruleset. Each set is read once for each kind of selector, and the
+/// rules that name it share the result.
+struct Values<'a> {
+    work: &'a Work,
+    sets: &'a [String],
+    set_numbers: &'a Numbers<'a>,
+    /// By the number of the set and the [`Selector::kind`]. `None` when it cannot be read.
+    read: HashMap<(usize, Selector), Option<Facts>>,
+    addresses: HashMap<Rc<[Range]>, Rc<Addresses>>,
+}
+
+impl<'a> Values<'a> {
+    /// Reads the elements for a selector. `None` when they cannot be read.
+    fn facts<'e>(
+        &mut self,
+        selector: Selector,
+        elements: impl Iterator<Item = &'e str>,
+    ) -> Option<Facts> {
+        let work = self.work;
+        let mut elements = elements.take_while(|_| work.spend(1));
+        Some(match selector.kind() {
+            Selector::Source { v6 } => {
+                let ranges = ranges(elements, |e| address_range(e, v6), work)?;
+                Facts::Addresses(self.shared(ranges))
             }
+            Selector::DestPort => {
+                let ranges = ranges(elements, port_range, work)?;
+                Facts::Ports(Rc::new(Ports {
+                    count: count(&ranges),
+                    ranges: ranges.into(),
+                }))
+            }
+            Selector::Protocol => protocol(elements),
+            Selector::Family => {
+                let family = match elements.next()? {
+                    "ipv4" => Family::V4,
+                    "ipv6" => Family::V6,
+                    _ => return None,
+                };
+                if elements.next().is_some() {
+                    return None;
+                }
+                Facts::Family(family)
+            }
+            Selector::Interface => Facts::Only(only(elements, &["lo"])),
+            Selector::DestType => Facts::Only(only(elements, &["multicast", "broadcast"])),
+            Selector::State => {
+                let (mut new, mut untracked) = (false, false);
+                for name in elements {
+                    new |= name == "new";
+                    untracked |= name == "untracked";
+                }
+                Facts::State { new, untracked }
+            }
+            _ => return None,
+        })
+    }
+
+    /// The elements of a named set of the table for a selector. `None` when there is no such set,
+    /// or when it cannot be read.
+    fn named(&mut self, selector: Selector, table: usize, name: &str) -> Option<Facts> {
+        let set = *self.set_numbers.get(&(table, name))?;
+        let key = (set, selector.kind());
+        if let Some(facts) = self.read.get(&key) {
+            return facts.clone();
+        }
+        let sets = self.sets;
+        let facts = self.facts(selector, elements(&sets[set]));
+        self.read.insert(key, facts.clone());
+        facts
+    }
+
+    /// The one value for equal lists of addresses.
+    fn shared(&mut self, ranges: Vec<Range>) -> Rc<Addresses> {
+        if let Some(list) = self.addresses.get(ranges.as_slice()) {
+            return list.clone();
+        }
+        let ranges: Rc<[Range]> = ranges.into();
+        let list = Rc::new(Addresses {
+            number: self.addresses.len(),
+            group: ranges
+                .iter()
+                .all(|r| inside(&[*r], V4_MULTICAST) || *r == V4_BROADCAST),
+            ranges: ranges.clone(),
+        });
+        self.addresses.insert(ranges, list.clone());
+        list
+    }
+}
+
+/// The ranges of the elements. `None` when one cannot be read.
+fn ranges<'e>(
+    elements: impl Iterator<Item = &'e str>,
+    read: impl Fn(&str) -> Option<Range>,
+    work: &Work,
+) -> Option<Vec<Range>> {
+    let mut out = Vec::new();
+    for e in elements {
+        let range = read(e)?;
+        if !work.spend(KEPT) {
+            return None;
+        }
+        out.push(range);
+    }
+    Some(joined(out))
+}
+
+/// Whether there are elements, and each is one of the words.
+fn only<'e>(elements: impl Iterator<Item = &'e str>, words: &[&str]) -> bool {
+    let mut elements = elements.peekable();
+    elements.peek().is_some() && elements.all(|e| words.contains(&e))
+}
+
+/// The protocols, by name or number.
+fn protocol<'e>(elements: impl Iterator<Item = &'e str>) -> Facts {
+    let (mut tcp, mut udp) = (Some(false), Some(false));
+    for e in elements {
+        if let Some(range) = port_range(e) {
+            tcp = tcp.map(|tcp| tcp || meet(&[range], (6, 6)));
+            udp = udp.map(|udp| udp || meet(&[range], (17, 17)));
+        } else if e == "tcp" {
+            tcp = tcp.map(|_| true);
+        } else if e == "udp" {
+            udp = udp.map(|_| true);
+        } else if !e.starts_with(|c: char| c.is_ascii_lowercase())
+            || !e
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+        {
+            (tcp, udp) = (None, None);
         }
     }
-    Test::Protocol {
-        neg,
-        tcp: unread || tcp != neg,
-        udp: unread || udp != neg,
-    }
+    Facts::Protocol { tcp, udp }
 }
 
 /// The protocol that a match on a field of its header implies.
@@ -252,42 +453,78 @@ const fn implied(tcp: bool, udp: bool) -> Test {
     }
 }
 
+/// The chain that a jump or a goto leads to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Target {
+    /// `None` when there is no such chain.
+    chain: Option<usize>,
+    name: Name,
+}
+
+/// The names of chains that mean something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Name {
+    /// `ufw-before-input` or `ufw6-before-input`.
+    UfwInput,
+    /// `ufw-user-limit` or `ufw6-user-limit`.
+    UfwLimit,
+    Other,
+}
+
 /// The verdict of a rule.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Verdict {
     Accept,
     Drop,
     Return,
-    Jump(String),
-    Goto(String),
+    Jump(Target),
+    Goto(Target),
 }
 
-/// A rule with a verdict. A verdict map gives one rule for each of its entries.
-#[derive(Debug, Clone)]
+/// A rule with a verdict.
+#[derive(Debug)]
 struct Rule {
-    tests: Vec<Test>,
+    /// The matches of every entry.
+    tests: Box<[Test]>,
+    /// The verdicts in order: those of the verdict maps, each with the match on its key, then the
+    /// verdict of the rule itself. Each of them counts as a rule of its own.
+    entries: Box<[(Option<Test>, Verdict)]>,
     /// The rule can match IPv4 packets.
     v4: bool,
     /// The rule can match IPv6 packets.
     v6: bool,
-    verdict: Verdict,
 }
 
 /// The reader of one rule.
-struct Reader<'a> {
-    tokens: Vec<&'a str>,
-    sets: &'a HashMap<ChainKey, Vec<String>>,
-    /// The chain of the rule, whose table holds its named sets.
-    chain: &'a ChainKey,
+struct Reader<'a, 'v> {
+    tokens: &'a [&'a str],
+    values: &'a mut Values<'v>,
+    chains: &'a Numbers<'v>,
+    /// The table of the rule, which holds its chains and named sets.
+    table: usize,
     tests: Vec<Test>,
     v4: bool,
     v6: bool,
     verdict: Option<Verdict>,
     /// The entries of a verdict map.
-    entries: Vec<(Test, Verdict)>,
+    entries: Vec<(Option<Test>, Verdict)>,
 }
 
-impl<'a> Reader<'a> {
+impl<'a> Reader<'a, '_> {
+    /// Keeps a match of the rule.
+    fn test(&mut self, test: Test) {
+        if self.values.work.spend(KEPT) {
+            self.tests.push(test);
+        }
+    }
+
+    /// Keeps an entry of a verdict map.
+    fn entry(&mut self, test: Test, verdict: Verdict) {
+        if self.values.work.spend(KEPT) {
+            self.entries.push((Some(test), verdict));
+        }
+    }
+
     /// The token at `i`, or `""` past the end.
     fn at(&self, i: usize) -> &'a str {
         self.tokens.get(i).copied().unwrap_or("")
@@ -313,7 +550,17 @@ impl<'a> Reader<'a> {
 
     /// The verdict at `i`: `accept`, `drop`, `return`, `jump <chain>` or `goto <chain>`.
     fn verdict_at(&self, i: usize) -> Option<Verdict> {
-        let target = || unq(self.at(i + 1)).to_string();
+        let target = || {
+            let name = unq(self.at(i + 1));
+            Target {
+                chain: self.chains.get(&(self.table, name)).copied(),
+                name: match name {
+                    "ufw-before-input" | "ufw6-before-input" => Name::UfwInput,
+                    "ufw-user-limit" | "ufw6-user-limit" => Name::UfwLimit,
+                    _ => Name::Other,
+                },
+            }
+        };
         Some(match self.at(i) {
             "accept" => Verdict::Accept,
             "drop" => Verdict::Drop,
@@ -350,18 +597,18 @@ impl<'a> Reader<'a> {
                 "reject" => return,
                 // A program outside the kernel decides, so the packet can be let in.
                 "queue" => {
-                    self.tests.push(Test::Other);
+                    self.test(Test::Other);
                     self.verdict = Some(Verdict::Accept);
                     return;
                 }
                 // The same as a target of iptables, without the extension files of iptables.
                 "xt" if self.at(i + 1) == "target" && unq(self.at(i + 2)) == "NFQUEUE" => {
-                    self.tests.push(Test::Other);
+                    self.test(Test::Other);
                     self.verdict = Some(Verdict::Accept);
                     return;
                 }
                 "xt" if self.at(i + 1) == "match" => {
-                    self.tests.push(if unq(self.at(i + 2)) == "recent" {
+                    self.test(if unq(self.at(i + 2)) == "recent" {
                         Test::Recent
                     } else {
                         Test::Other
@@ -379,13 +626,13 @@ impl<'a> Reader<'a> {
                 }
                 "vmap" => self.verdict_map(Selector::Other, i),
                 "{" => {
-                    self.tests.push(Test::Other);
+                    self.test(Test::Other);
                     self.after_braces(i)
                 }
                 _ => match self.selector(i) {
                     Some((selector, next)) => self.value(selector, next),
                     None => {
-                        self.tests.push(Test::Other);
+                        self.test(Test::Other);
                         i + 1
                     }
                 },
@@ -422,7 +669,7 @@ impl<'a> Reader<'a> {
             ("meta", "l4proto") => (Selector::Protocol, i + 2),
             ("meta", "nfproto") => (Selector::Family, i + 2),
             ("tcp" | "udp", _) => {
-                self.tests.push(implied(word == "tcp", word == "udp"));
+                self.test(implied(word == "tcp", word == "udp"));
                 (port(field), i + 2)
             }
             ("th", _) => (port(field), i + 2),
@@ -430,7 +677,7 @@ impl<'a> Reader<'a> {
                 "icmp" | "icmpv6" | "igmp" | "esp" | "ah" | "comp" | "udplite" | "sctp" | "dccp",
                 _,
             ) => {
-                self.tests.push(implied(false, false));
+                self.test(implied(false, false));
                 (Selector::Other, i + 2)
             }
             ("ct", "state") => (Selector::State, i + 2),
@@ -452,48 +699,38 @@ impl<'a> Reader<'a> {
                 i += 1;
             }
             "<" | ">" | "<=" | ">=" | "lt" | "gt" | "le" | "ge" => {
-                self.tests.push(Test::Other);
+                self.test(Test::Other);
                 return i + 2;
             }
             // A mask, such as `ip saddr & 255.0.0.0 == 10.0.0.0`.
             "&" | "|" | "^" | "<<" | ">>" | "map" | "" => {
-                self.tests.push(Test::Other);
+                self.test(Test::Other);
                 return i + 1;
             }
             _ => {}
         }
-        let (elements, next) = if self.at(i) == "{" {
+        let (facts, next) = if self.at(i) == "{" {
             let next = self.after_braces(i);
             let inner = &self.tokens[i + 1..next.saturating_sub(1).max(i + 1)];
             let elements = inner
                 .split(|t| *t == ",")
-                .filter_map(|e| e.first().map(|w| unq(w).to_string()))
-                .collect();
-            (Some(elements), next)
+                .filter_map(|e| e.first().map(|w| unq(w)));
+            (self.values.facts(selector, elements), next)
         } else if let Some(name) = self.at(i).strip_prefix('@') {
-            let (family, table, _) = self.chain;
-            let key = (family.clone(), table.clone(), unq(name).to_string());
-            (self.sets.get(&key).cloned(), i + 1)
+            (self.values.named(selector, self.table, unq(name)), i + 1)
         } else {
-            let mut elements = vec![unq(self.at(i)).to_string()];
-            let mut next = i + 1;
-            while self.at(next) == "," {
-                elements.push(unq(self.at(next + 1)).to_string());
-                next += 2;
-            }
-            (Some(elements), next)
+            let more = self.tokens[(i + 1).min(self.tokens.len())..].chunks(2);
+            let more = more.take_while(|c| c[0] == ",");
+            let next = i + 1 + 2 * more.clone().count();
+            let first = std::iter::once(self.at(i));
+            let elements = first.chain(more.map(|c| c.get(1).copied().unwrap_or("")));
+            (self.values.facts(selector, elements.map(unq)), next)
         };
-        if let (Selector::Family, Some([family])) = (selector, elements.as_deref()) {
-            match family.as_str() {
-                "ipv4" if neg => self.v4 = false,
-                "ipv4" => self.v6 = false,
-                "ipv6" if neg => self.v6 = false,
-                "ipv6" => self.v4 = false,
-                _ => self.tests.push(Test::Other),
-            }
-            return next;
+        match facts {
+            Some(Facts::Family(family)) if (family == Family::V4) == neg => self.v4 = false,
+            Some(Facts::Family(_)) => self.v6 = false,
+            facts => self.test(selector.test(neg, facts)),
         }
-        self.tests.push(selector.test(neg, elements.as_deref()));
         next
     }
 
@@ -501,7 +738,7 @@ impl<'a> Reader<'a> {
     /// and an entry that cannot be read can accept.
     fn verdict_map(&mut self, selector: Selector, i: usize) -> usize {
         if self.at(i + 1) != "{" {
-            self.entries.push((Test::Other, Verdict::Accept));
+            self.entry(Test::Other, Verdict::Accept);
             return i + 2;
         }
         let next = self.after_braces(i + 1);
@@ -514,16 +751,19 @@ impl<'a> Reader<'a> {
             let colon = (start..end).find(|j| self.at(*j) == ":");
             let verdict = colon.and_then(|c| self.verdict_at(c + 1));
             let continues = colon.is_some_and(|c| self.at(c + 1) == "continue");
-            let key = unq(self.at(start)).to_string();
-            let test = if key == "*" {
-                Test::Other
-            } else {
-                selector.test(false, Some(&[key]))
-            };
             match verdict {
-                Some(verdict) => self.entries.push((test, verdict)),
+                Some(verdict) => {
+                    let test = match unq(self.at(start)) {
+                        "*" => Test::Other,
+                        key => {
+                            let facts = self.values.facts(selector, std::iter::once(key));
+                            selector.test(false, facts)
+                        }
+                    };
+                    self.entry(test, verdict);
+                }
                 None if continues => {}
-                None => self.entries.push((Test::Other, Verdict::Accept)),
+                None => self.entry(Test::Other, Verdict::Accept),
             }
             start = end + 1;
         }
@@ -531,16 +771,21 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// The rules of a rule text of the chain. Empty for a rule with no verdict, or with `reject`.
-fn rules(text: &str, chain: &ChainKey, sets: &HashMap<ChainKey, Vec<String>>) -> Vec<Rule> {
-    let text = quoted(&drop_comments(text))
-        .replace('{', " { ")
-        .replace('}', " } ")
-        .replace(',', " , ");
+/// The rule of a rule text of a chain of the table. `None` for a rule with no verdict, or with
+/// `reject`.
+fn rule<'v>(
+    text: &str,
+    table: usize,
+    chains: &Numbers<'v>,
+    values: &mut Values<'v>,
+) -> Option<Rule> {
+    let work = values.work;
+    let text = quoted(&drop_comments(text));
     let mut reader = Reader {
-        tokens: comment_matches(fields(&text)),
-        sets,
-        chain,
+        tokens: &tokens(&text, work),
+        values,
+        chains,
+        table,
         tests: Vec::new(),
         v4: true,
         v6: true,
@@ -554,36 +799,31 @@ fn rules(text: &str, chain: &ChainKey, sets: &HashMap<ChainKey, Vec<String>>) ->
         (reader.v4, reader.v6) = (true, true);
         reader.tests = vec![Test::Other];
         for (test, _) in &mut reader.entries {
-            *test = Test::Other;
+            *test = Some(Test::Other);
         }
     }
-    let (v4, v6) = (reader.v4, reader.v6);
-    let mut out: Vec<Rule> = reader
-        .entries
-        .into_iter()
-        .map(|(test, verdict)| Rule {
-            tests: reader.tests.iter().cloned().chain([test]).collect(),
-            v4,
-            v6,
-            verdict,
-        })
-        .collect();
-    if let Some(verdict) = reader.verdict {
-        out.push(Rule {
-            tests: reader.tests,
-            v4,
-            v6,
-            verdict,
-        });
+    let own = reader.verdict.map(|verdict| (None, verdict));
+    reader.entries.extend(own);
+    if reader.entries.is_empty() || !work.spend(KEPT) {
+        return None;
     }
-    out
+    Some(Rule {
+        tests: reader.tests.into(),
+        entries: reader.entries.into(),
+        v4: reader.v4,
+        v6: reader.v6,
+    })
 }
 
 /// Whether the matches let a new packet in from another interface than `lo`.
 fn takes_new(tests: &[&Test]) -> bool {
     !tests.iter().any(|t| match t {
         Test::Lo => true,
-        Test::State { neg: false, names } => !names.iter().any(|n| n == "new" || n == "untracked"),
+        Test::State {
+            neg: false,
+            new,
+            untracked,
+        } => !new && !untracked,
         _ => false,
     })
 }
@@ -599,7 +839,7 @@ fn protocols(tests: &[&Test]) -> (bool, bool) {
 /// Whether every destination port match lets the port through.
 fn takes_port(tests: &[&Test], port: u128) -> bool {
     tests.iter().all(|t| match t {
-        Test::DestPort { neg, ranges } => meet(ranges, (port, port)) != *neg,
+        Test::DestPort { neg, ports } => meet(&ports.ranges, (port, port)) != *neg,
         _ => true,
     })
 }
@@ -614,13 +854,13 @@ fn takes_ssh(tests: &[&Test]) -> bool {
 /// to 68, do not: ufw has such accepts before the rules that a person adds.
 fn takes_loopback(tests: &[&Test]) -> bool {
     let (tcp, udp) = protocols(tests);
-    let one = |ranges: &[Range], port| joined(ranges) == [(port, port)];
+    let one = |ports: &Ports, port| *ports.ranges == [(port, port)];
     let from_67 = tests
         .iter()
-        .any(|t| matches!(t, Test::SourcePort { neg: false, ranges } if one(ranges, 67)));
+        .any(|t| matches!(t, Test::SourcePort { neg: false, ports } if one(ports, 67)));
     let to_68 = tests
         .iter()
-        .any(|t| matches!(t, Test::DestPort { neg: false, ranges } if one(ranges, 68)));
+        .any(|t| matches!(t, Test::DestPort { neg: false, ports } if one(ports, 68)));
     if !takes_new(tests) || !(tcp || udp) || (!tcp && from_67 && to_68) {
         return false;
     }
@@ -628,8 +868,9 @@ fn takes_loopback(tests: &[&Test]) -> bool {
         Test::Source {
             neg,
             v6,
-            ranges: Some(ranges),
+            list: Some(list),
         } => {
+            let ranges = &list.ranges;
             let loopback = if *v6 { V6_LOOPBACK } else { V4_LOOPBACK };
             if *neg {
                 cover(ranges, loopback)
@@ -640,8 +881,8 @@ fn takes_loopback(tests: &[&Test]) -> bool {
         Test::Dest {
             neg: false,
             v6,
-            ranges,
-        } => inside(ranges, if *v6 { V6_MULTICAST } else { V4_MULTICAST }),
+            list,
+        } => inside(&list.ranges, if *v6 { V6_MULTICAST } else { V4_MULTICAST }),
         _ => false,
     })
 }
@@ -650,10 +891,10 @@ fn takes_loopback(tests: &[&Test]) -> bool {
 /// other than `lo`.
 fn is_loopback_source(tests: &[&Test]) -> bool {
     let whole = |t: &Test| {
-        matches!(t, Test::Source { neg: false, v6, ranges: Some(ranges) }
-            if cover(ranges, if *v6 { V6_LOOPBACK } else { V4_LOOPBACK }))
+        matches!(t, Test::Source { neg: false, v6, list: Some(list) }
+            if cover(&list.ranges, if *v6 { V6_LOOPBACK } else { V4_LOOPBACK }))
     };
-    tests.iter().any(|t| whole(t)) && tests.iter().all(|t| whole(t) || **t == Test::NotLo)
+    tests.iter().any(|t| whole(t)) && tests.iter().all(|t| whole(t) || matches!(t, Test::NotLo))
 }
 
 /// Whether the match is on a source address, and not on every address.
@@ -662,18 +903,12 @@ fn is_source(test: &Test) -> bool {
         Test::Source {
             neg: false,
             v6,
-            ranges,
-        } => ranges
+            list,
+        } => list
             .as_ref()
-            .is_none_or(|r| !cover(r, if *v6 { V6_ALL } else { V4_ALL })),
+            .is_none_or(|l| !cover(&l.ranges, if *v6 { V6_ALL } else { V4_ALL })),
         _ => false,
     }
-}
-
-/// Whether a set of ports holds at most half of all ports.
-fn few_ports(ranges: &[Range]) -> bool {
-    let count: u128 = joined(ranges).iter().map(|(lo, hi)| hi - lo + 1).sum();
-    count <= PORTS / 2
 }
 
 /// Whether the match makes an accept narrow: the closed list of "Firewall values" in
@@ -685,121 +920,185 @@ fn narrows(test: &Test) -> bool {
         Test::Dest {
             neg: false,
             v6: false,
-            ranges,
-        } => ranges
-            .iter()
-            .all(|r| inside(&[*r], V4_MULTICAST) || *r == V4_BROADCAST),
+            list,
+        } => list.group,
         Test::Dest {
             neg: false,
             v6: true,
-            ranges,
-        } => inside(ranges, V6_MULTICAST),
+            list,
+        } => inside(&list.ranges, V6_MULTICAST),
         Test::Protocol {
             neg: false,
             tcp,
             udp,
         } => !tcp && !udp,
-        Test::DestPort { neg: false, ranges } => few_ports(ranges),
+        Test::DestPort { neg: false, ports } => ports.few(),
         Test::State { neg: false, .. } => !takes_new(&[test]),
         _ => false,
     }
 }
 
-/// What an accept that is not broad on its own lets in: the ranges of each source match that is not
-/// on every address, and the ports. `None` when another match narrows it too, or when its sources
-/// cannot be read: no other accept can then make up for the rest.
-fn part<'a>(tests: &[&'a Test]) -> Option<(Vec<&'a [Range]>, Vec<Range>)> {
+/// What an accept that is not broad on its own lets in.
+struct Part<'a> {
+    /// The list of each source match that is not on every address.
+    sources: Vec<&'a Addresses>,
+    ports: Vec<Range>,
+    tcp: bool,
+    udp: bool,
+}
+
+/// The part of an accept with these matches. `None` when another match narrows it too, or when its
+/// sources cannot be read: no other accept can then make up for the rest.
+fn part<'a>(tests: &[&'a Test], work: &Work) -> Option<Part<'a>> {
+    let whole = |t: &&Test| match t {
+        Test::Source { list, .. } => !is_source(t) || list.is_some(),
+        Test::DestPort { neg: false, .. } => true,
+        _ => !narrows(t),
+    };
+    if !tests.iter().all(whole) {
+        return None;
+    }
     let mut sources = Vec::new();
     let mut ports = vec![(0, PORTS - 1)];
     for test in tests {
         match test {
-            Test::Source { ranges, .. } if is_source(test) => sources.push(ranges.as_deref()?),
-            Test::DestPort { neg: false, ranges } => ports = common(&ports, ranges),
-            _ if narrows(test) => return None,
+            Test::Source {
+                list: Some(list), ..
+            } if is_source(test) => sources.push(&**list),
+            Test::DestPort {
+                neg: false,
+                ports: more,
+            } => ports = common(&ports, &more.ranges, work),
             _ => {}
         }
     }
-    Some((sources, ports))
+    let (tcp, udp) = protocols(tests);
+    let kept = work.spend(KEPT * (1 + sources.len() + ports.len()));
+    kept.then_some(Part {
+        sources,
+        ports,
+        tcp,
+        udp,
+    })
 }
 
-/// Whether the accepts together let every source of the family reach more than half of the ports.
-/// The accepts are the parts that [`part`] gives, all of one protocol.
-fn open_together(accepts: Vec<(Vec<&[Range]>, Vec<Range>)>, family: Family) -> bool {
+/// Whether the sorted ranges together hold the whole of `all`.
+fn together(ranges: impl Iterator<Item = Range>, all: Range) -> bool {
+    let mut next = all.0;
+    for (lo, hi) in ranges {
+        if lo > next {
+            return false;
+        }
+        if hi >= all.1 {
+            return true;
+        }
+        next = next.max(hi + 1);
+    }
+    false
+}
+
+/// Whether the accepts, all of one protocol, together let every source of the family reach more
+/// than half of the ports.
+fn open_together<'a>(
+    parts: impl Iterator<Item = &'a Part<'a>>,
+    family: Family,
+    work: &Work,
+) -> bool {
     let all = match family {
         Family::V4 => V4_ALL,
         Family::V6 => V6_ALL,
     };
-    // One entry for each list of source matches, so a long set is worked out once.
-    let mut by_source: BTreeMap<Vec<&[Range]>, Vec<Range>> = BTreeMap::new();
-    for (sources, ports) in accepts {
-        by_source.entry(sources).or_default().extend(ports);
+    let mut open = Vec::new();
+    // One group for each list of source matches, so a long set is worked out once. A list of
+    // addresses stands for itself by its number.
+    let mut groups: Vec<(&[&Addresses], Vec<Range>)> = Vec::new();
+    let mut numbers: HashMap<Vec<usize>, usize> = HashMap::new();
+    for part in parts {
+        if !work.spend(KEPT * (1 + part.sources.len() + part.ports.len())) {
+            return false;
+        }
+        if part.sources.is_empty() {
+            open.extend(&part.ports);
+            continue;
+        }
+        let key = part.sources.iter().map(|list| list.number).collect();
+        let group = *numbers.entry(key).or_insert_with(|| {
+            groups.push((&part.sources, Vec::new()));
+            groups.len() - 1
+        });
+        groups[group].1.extend(&part.ports);
     }
-    let mut open = by_source.remove(&Vec::new()).unwrap_or_default();
-    let partial: Vec<(Vec<Range>, Vec<Range>)> = by_source
-        .into_iter()
-        .map(|(sources, ports)| {
-            let sources = sources.iter().fold(vec![all], |s, r| common(&s, r));
-            (sources, joined(&ports))
-        })
-        .collect();
-    let sources_at = |port: Option<u128>| -> Vec<Range> {
-        partial
-            .iter()
-            .filter(|(_, ports)| port.is_none_or(|p| meet(ports, (p, p))))
-            .flat_map(|(sources, _)| sources.iter().copied())
-            .collect()
-    };
-    if cover(&sources_at(None), all) {
-        // The same accepts take every port from one edge up to the next.
-        let edges: BTreeSet<u128> = partial
-            .iter()
-            .flat_map(|(_, ports)| ports.iter().flat_map(|(lo, hi)| [*lo, hi + 1]))
-            .collect();
-        for (lo, next) in edges.iter().zip(edges.iter().skip(1)) {
-            if cover(&sources_at(Some(*lo)), all) {
-                open.push((*lo, next - 1));
+    // The sources of every group, each range with the place of its group.
+    let mut sources: Vec<(Range, usize)> = Vec::new();
+    // The same accepts take every port from one edge up to the next.
+    let mut edges = Vec::new();
+    for (i, (lists, ports)) in groups.iter_mut().enumerate() {
+        let both = |s: Vec<Range>, list: &&Addresses| common(&s, &list.ranges, work);
+        let ranges = lists.iter().fold(vec![all], both);
+        *ports = joined(std::mem::take(ports));
+        if !work.spend(KEPT * (ranges.len() + 2 * ports.len())) {
+            return false;
+        }
+        sources.extend(ranges.into_iter().map(|range| (range, i)));
+        edges.extend(ports.iter().flat_map(|(lo, hi)| [*lo, hi + 1]));
+    }
+    sources.sort_unstable();
+    if together(sources.iter().map(|(range, _)| *range), all) {
+        edges.sort_unstable();
+        edges.dedup();
+        for edge in edges.windows(2) {
+            if !work.spend(groups.len() + sources.len()) {
+                return false;
+            }
+            let (lo, hi) = (edge[0], edge[1] - 1);
+            let take = |(_, ports): &(_, Vec<Range>)| meet(ports, (lo, lo));
+            let taken: Vec<bool> = groups.iter().map(take).collect();
+            let at = sources.iter().filter(|(_, group)| taken[*group]);
+            if together(at.map(|(range, _)| *range), all) {
+                open.push((lo, hi));
             }
         }
     }
-    !few_ports(&open)
+    count(&joined(open)) > PORTS / 2
 }
 
 /// Whether the matches are those of a rule of `ufw limit 22/tcp` for every connection: TCP, a
 /// destination port match that holds 22, `ct state new` and `recent`, and no other.
 fn is_ssh_limit(tests: &[&Test]) -> bool {
-    let port =
-        |t: &Test| matches!(t, Test::DestPort { neg: false, ranges } if meet(ranges, (22, 22)));
+    let port = |t: &Test| matches!(t, Test::DestPort { neg: false, ports } if meet(&ports.ranges, (22, 22)));
     tests.iter().any(|t| port(t))
         && protocols(tests) == (true, false)
         && tests.iter().all(|t| match t {
             Test::Protocol { tcp, .. } => *tcp,
-            Test::State { neg: false, names } => names.iter().any(|n| n == "new"),
+            Test::State {
+                neg: false, new, ..
+            } => *new,
             Test::Recent => true,
             _ => port(t),
         })
 }
 
-/// What a walk met.
+/// What a walk meets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind<'a> {
+enum Kind {
     Accept,
     Drop,
-    /// A jump or goto to the chain of this name, before the events of that chain.
-    Jump(&'a str),
+    /// A jump or goto, before the events of its chain.
+    Jump(Target),
     /// A chain that does not exist, a loop, or a walk that is too deep or too long.
     Unsure,
 }
 
 #[derive(Debug)]
-struct Event<'a> {
-    kind: Kind<'a>,
+struct Event<'a, 'p> {
+    kind: Kind,
     /// The matches of the rule and of the jumps that lead to it.
-    tests: Vec<&'a Test>,
+    tests: &'p [&'a Test],
     /// A `return` or `goto` before it can have taken the packet past this point.
     passed: bool,
 }
 
-impl Event<'_> {
+impl Event<'_, '_> {
     /// Whether it lets a packet in, or can.
     fn accepts(&self) -> bool {
         matches!(self.kind, Kind::Accept | Kind::Unsure)
@@ -807,8 +1106,11 @@ impl Event<'_> {
 }
 
 #[derive(Debug)]
-struct Chain {
-    /// A base chain with `hook input` of a table that is not dormant.
+struct Chain<'a> {
+    /// The number of its table.
+    table: usize,
+    name: &'a str,
+    /// A base chain with `hook input` of a table that filters IP packets and is not dormant.
     input: bool,
     drop: bool,
     /// The number of rule texts.
@@ -824,112 +1126,140 @@ enum Family {
 
 const FAMILIES: [Family; 2] = [Family::V4, Family::V6];
 
-/// The chains of the tables that filter IP packets.
+/// The tables and the chains of a ruleset, by their number.
 #[derive(Debug)]
-struct Ruleset {
-    chains: BTreeMap<ChainKey, Chain>,
+struct Ruleset<'a> {
+    tables: Vec<Table<'a>>,
+    /// Those of a table that filters no IP packets have no rules here.
+    chains: Vec<Chain<'a>>,
+    work: &'a Work,
 }
 
-/// One walk of a base chain.
-struct Walk<'a> {
-    rs: &'a Ruleset,
+/// One walk of a base chain. It hands each event to `judge`, which ends the walk when it has its
+/// answer.
+struct Walk<'a, F> {
+    rs: &'a Ruleset<'a>,
     family: Family,
     /// Whether the matches take the packet that the walk is about, for `return` and `goto`.
     takes: fn(&[&Test]) -> bool,
+    judge: F,
     visits: usize,
     path: Vec<&'a Test>,
     /// The chains that the walk is in.
-    stack: Vec<&'a ChainKey>,
-    events: Vec<Event<'a>>,
+    stack: Vec<usize>,
 }
 
-impl<'a> Walk<'a> {
-    fn event(&mut self, kind: Kind<'a>, passed: bool) {
-        self.events.push(Event {
+impl<'a, F: FnMut(&Event<'a, '_>) -> ControlFlow<()>> Walk<'a, F> {
+    fn event(&mut self, kind: Kind, passed: bool) -> ControlFlow<()> {
+        (self.judge)(&Event {
             kind,
-            tests: self.path.clone(),
+            tests: &self.path,
             passed,
-        });
+        })
     }
 
-    fn chain(&mut self, key: &'a ChainKey, chain: &'a Chain, mut passed: bool) {
-        self.stack.push(key);
-        for rule in &chain.rules {
-            if self.visits == MAX_VISITS {
-                break;
-            }
-            self.visits += 1;
-            if self.visits == MAX_VISITS {
-                self.path.clear();
-                self.event(Kind::Unsure, passed);
-                break;
-            }
-            let applies = match self.family {
-                Family::V4 => rule.v4,
-                Family::V6 => rule.v6,
-            };
-            if !applies {
-                continue;
-            }
-            let depth = self.path.len();
-            self.path.extend(&rule.tests);
-            match &rule.verdict {
-                Verdict::Accept => self.event(Kind::Accept, passed),
-                Verdict::Drop => self.event(Kind::Drop, passed),
-                Verdict::Return => passed |= (self.takes)(&self.path),
-                Verdict::Jump(name) | Verdict::Goto(name) => {
-                    self.event(Kind::Jump(name), passed);
-                    let target = (key.0.clone(), key.1.clone(), name.clone());
-                    match self.rs.chains.get_key_value(&target) {
-                        Some((k, c))
-                            if self.stack.len() <= MAX_JUMP_DEPTH && !self.stack.contains(&k) =>
-                        {
-                            self.chain(k, c, passed);
+    fn chain(&mut self, chain: usize, mut passed: bool) -> ControlFlow<()> {
+        self.stack.push(chain);
+        for rule in &self.rs.chains[chain].rules {
+            for (test, verdict) in &rule.entries {
+                self.visits += 1;
+                if self.visits == MAX_VISITS {
+                    self.path.clear();
+                    self.event(Kind::Unsure, passed)?;
+                    return ControlFlow::Break(());
+                }
+                let depth = self.path.len();
+                let applies = match self.family {
+                    Family::V4 => rule.v4,
+                    Family::V6 => rule.v6,
+                };
+                // The judge looks at each match on the path, so they count at each event.
+                let price = if applies { depth + rule.tests.len() } else { 0 };
+                if !self.rs.work.spend(1 + price) {
+                    return ControlFlow::Break(());
+                }
+                if !applies {
+                    continue;
+                }
+                self.path.extend(rule.tests.iter().chain(test));
+                match verdict {
+                    Verdict::Accept => self.event(Kind::Accept, passed)?,
+                    Verdict::Drop => self.event(Kind::Drop, passed)?,
+                    Verdict::Return => passed |= (self.takes)(&self.path),
+                    Verdict::Jump(target) | Verdict::Goto(target) => {
+                        self.event(Kind::Jump(*target), passed)?;
+                        match target.chain {
+                            Some(next)
+                                if self.stack.len() <= MAX_JUMP_DEPTH
+                                    && !self.stack.contains(&next) =>
+                            {
+                                self.chain(next, passed)?;
+                            }
+                            _ => self.event(Kind::Unsure, passed)?,
                         }
-                        _ => self.event(Kind::Unsure, passed),
-                    }
-                    // After a goto, a packet does not come back to this chain.
-                    if matches!(rule.verdict, Verdict::Goto(_)) {
-                        passed |= (self.takes)(&self.path);
+                        // After a goto, a packet does not come back to this chain.
+                        if matches!(verdict, Verdict::Goto(_)) {
+                            passed |= (self.takes)(&self.path);
+                        }
                     }
                 }
+                self.path.truncate(depth);
             }
-            self.path.truncate(depth);
         }
         self.stack.pop();
+        ControlFlow::Continue(())
     }
 }
 
-impl Ruleset {
-    fn new(text: &Structure) -> Self {
-        let mut chains = BTreeMap::new();
-        for (key, chain) in &text.chains {
-            if !matches!(key.0.as_str(), "ip" | "ip6" | "inet") {
-                continue;
+impl<'a> Ruleset<'a> {
+    fn new(text: Structure<'a>, work: &'a Work) -> Self {
+        let Structure {
+            tables,
+            chains: texts,
+            chain_numbers,
+            sets,
+            set_numbers,
+        } = text;
+        let mut values = Values {
+            work,
+            sets: &sets,
+            set_numbers: &set_numbers,
+            read: HashMap::new(),
+            addresses: HashMap::new(),
+        };
+        let mut chains = Vec::with_capacity(texts.len());
+        for chain in texts {
+            let table = &tables[chain.table];
+            let filters = matches!(table.family, "ip" | "ip6" | "inet");
+            let mut rules = Vec::new();
+            for text in &chain.rules {
+                if !filters || work.spent() {
+                    break;
+                }
+                rules.extend(rule(text, chain.table, &chain_numbers, &mut values));
             }
-            let dormant = text.dormant.contains(&(key.0.clone(), key.1.clone()));
-            chains.insert(
-                key.clone(),
-                Chain {
-                    input: chain.input && !dormant,
-                    drop: chain.drop,
-                    texts: chain.rules.len(),
-                    rules: chain
-                        .rules
-                        .iter()
-                        .flat_map(|r| rules(r, key, &text.sets))
-                        .collect(),
-                },
-            );
+            chains.push(Chain {
+                table: chain.table,
+                name: chain.name,
+                input: chain.input && filters && !table.dormant,
+                drop: chain.drop,
+                texts: chain.rules.len(),
+                rules,
+            });
         }
-        Self { chains }
+        Self {
+            tables,
+            chains,
+            work,
+        }
     }
 
-    /// The input base chains that see packets of the family.
-    fn bases(&self, family: Family) -> impl Iterator<Item = (&ChainKey, &Chain)> {
-        self.chains.iter().filter(move |(key, chain)| {
+    /// The numbers of the input base chains that see packets of the family.
+    fn bases(&self, family: Family) -> impl Iterator<Item = usize> {
+        (0..self.chains.len()).filter(move |base| {
+            let chain = &self.chains[*base];
             chain.input
-                && match key.0.as_str() {
+                && match self.tables[chain.table].family {
                     "ip" => family == Family::V4,
                     "ip6" => family == Family::V6,
                     _ => true,
@@ -937,47 +1267,67 @@ impl Ruleset {
         })
     }
 
-    /// The events of a base chain, in rule order.
-    fn events<'a>(
-        &'a self,
-        (key, chain): (&'a ChainKey, &'a Chain),
+    /// Hands the events of a base chain, in rule order, to `judge` until it breaks.
+    fn walk<'r>(
+        &'r self,
+        base: usize,
         family: Family,
         takes: fn(&[&Test]) -> bool,
-    ) -> Vec<Event<'a>> {
+        judge: impl FnMut(&Event<'r, '_>) -> ControlFlow<()>,
+    ) {
         let mut walk = Walk {
             rs: self,
             family,
             takes,
+            judge,
             visits: 0,
             path: Vec::new(),
             stack: Vec::new(),
-            events: Vec::new(),
         };
-        walk.chain(key, chain, false);
-        walk.events
+        // The judge keeps its own answer.
+        let _ = walk.chain(base, false);
+    }
+
+    /// Whether one of the events of a base chain is as `wanted`.
+    fn any(
+        &self,
+        base: usize,
+        family: Family,
+        takes: fn(&[&Test]) -> bool,
+        wanted: impl Fn(&Event) -> bool,
+    ) -> bool {
+        let mut found = false;
+        self.walk(base, family, takes, |e| {
+            found = wanted(e);
+            if found {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        found
     }
 
     /// Whether the base chain leads to ufw's own input chain and that chain has a rule. A
     /// disabled ufw leaves its chains, empty.
-    fn leads_to_ufw(&self, base: (&ChainKey, &Chain), family: Family) -> bool {
-        let (table_family, table, _) = base.0;
-        self.events(base, family, takes_new).iter().any(|e| {
-            let Kind::Jump(name @ ("ufw-before-input" | "ufw6-before-input")) = e.kind else {
-                return false;
-            };
-            let key = (table_family.clone(), table.clone(), name.to_string());
-            self.chains.get(&key).is_some_and(|c| c.texts > 0)
+    fn leads_to_ufw(&self, base: usize, family: Family) -> bool {
+        self.any(base, family, takes_new, |e| match e.kind {
+            Kind::Jump(target) => {
+                target.name == Name::UfwInput
+                    && target.chain.is_some_and(|c| self.chains[c].texts > 0)
+            }
+            _ => false,
         })
     }
 
     /// The input base chains of ufw. With `IPV6=no`, ufw writes the chain `INPUT` of the other
     /// family with `policy drop` and an accept from `lo` only, so that chain is ufw's too.
-    fn ufw(&self) -> BTreeSet<&ChainKey> {
+    fn ufw(&self) -> BTreeSet<usize> {
         let mut out = BTreeSet::new();
         for family in FAMILIES {
             for base in self.bases(family) {
                 if self.leads_to_ufw(base, family) {
-                    out.insert(base.0);
+                    out.insert(base);
                 }
             }
         }
@@ -986,17 +1336,17 @@ impl Ruleset {
         }
         for family in FAMILIES {
             for base in self.bases(family) {
-                let (table_family, table, name) = base.0;
-                if table_family != "inet"
-                    && table == "filter"
-                    && name == "INPUT"
-                    && base.1.drop
-                    && self
-                        .events(base, family, takes_new)
-                        .iter()
-                        .all(|e| !e.accepts() || e.tests.contains(&&Test::Lo))
+                let chain = &self.chains[base];
+                let table = &self.tables[chain.table];
+                if table.family != "inet"
+                    && table.name == "filter"
+                    && chain.name == "INPUT"
+                    && chain.drop
+                    && !self.any(base, family, takes_new, |e| {
+                        e.accepts() && !e.tests.iter().any(|t| matches!(t, Test::Lo))
+                    })
                 {
-                    out.insert(base.0);
+                    out.insert(base);
                 }
             }
         }
@@ -1005,21 +1355,17 @@ impl Ruleset {
 
     /// The manager: `none`, `ufw`, `firewalld`, `nftables` or `mixed`. A chain that only rejects or
     /// drops some sources, as that of fail2ban does, is no manager.
-    fn manager(&self, ufw: &BTreeSet<&ChainKey>) -> &'static str {
+    fn manager(&self, ufw: &BTreeSet<usize>) -> &'static str {
         let mut managers = BTreeSet::new();
         for family in FAMILIES {
             for base in self.bases(family) {
-                let (table_family, table, _) = base.0;
-                if ufw.contains(base.0) {
+                let chain = &self.chains[base];
+                let table = &self.tables[chain.table];
+                if ufw.contains(&base) {
                     managers.insert("ufw");
-                } else if table_family == "inet" && table == "firewalld" {
+                } else if table.family == "inet" && table.name == "firewalld" {
                     managers.insert("firewalld");
-                } else if base.1.drop
-                    || self
-                        .events(base, family, takes_new)
-                        .iter()
-                        .any(Event::accepts)
-                {
+                } else if chain.drop || self.any(base, family, takes_new, |e| e.accepts()) {
                     managers.insert("nftables");
                 }
             }
@@ -1035,29 +1381,24 @@ impl Ruleset {
     /// are each narrow can be broad together.
     fn drops_by_default(&self, family: Family) -> bool {
         self.bases(family).any(|base| {
-            if !base.1.drop {
+            if !self.chains[base].drop {
                 return false;
             }
-            let (mut tcp, mut udp) = (Vec::new(), Vec::new());
-            for e in self.events(base, family, takes_new) {
-                if !e.accepts() {
-                    continue;
+            let mut broad = false;
+            let mut parts = Vec::new();
+            self.walk(base, family, takes_new, |e| {
+                if e.accepts() {
+                    if !e.tests.iter().any(|t| narrows(t)) {
+                        broad = true;
+                        return ControlFlow::Break(());
+                    }
+                    parts.extend(part(e.tests, self.work));
                 }
-                if !e.tests.iter().any(|t| narrows(t)) {
-                    return false;
-                }
-                let Some(part) = part(&e.tests) else {
-                    continue;
-                };
-                let (takes_tcp, takes_udp) = protocols(&e.tests);
-                if takes_tcp {
-                    tcp.push(part.clone());
-                }
-                if takes_udp {
-                    udp.push(part);
-                }
-            }
-            !open_together(tcp, family) && !open_together(udp, family)
+                ControlFlow::Continue(())
+            });
+            !broad
+                && !open_together(parts.iter().filter(|p| p.tcp), family, self.work)
+                && !open_together(parts.iter().filter(|p| p.udp), family, self.work)
         })
     }
 
@@ -1065,47 +1406,52 @@ impl Ruleset {
     /// accept lets one in.
     fn guards_loopback(&self, family: Family) -> bool {
         self.bases(family).any(|base| {
-            for e in self.events(base, family, takes_loopback) {
-                if e.accepts() && takes_loopback(&e.tests) {
-                    return false;
+            let mut guards = self.chains[base].drop;
+            self.walk(base, family, takes_loopback, |e| {
+                if e.accepts() && takes_loopback(e.tests) {
+                    guards = false;
+                } else if e.kind == Kind::Drop && !e.passed && is_loopback_source(e.tests) {
+                    guards = true;
+                } else {
+                    return ControlFlow::Continue(());
                 }
-                if e.kind == Kind::Drop && !e.passed && is_loopback_source(&e.tests) {
-                    return true;
-                }
-            }
-            base.1.drop
+                ControlFlow::Break(())
+            });
+            guards
         })
     }
 
     /// Whether ufw limits every new connection to TCP port 22 of the family, before an accept
     /// with no source match lets one in.
-    fn limits_ssh(&self, ufw: &BTreeSet<&ChainKey>, family: Family) -> bool {
+    fn limits_ssh(&self, ufw: &BTreeSet<usize>, family: Family) -> bool {
         self.bases(family)
-            .filter(|(key, _)| ufw.contains(key))
+            .filter(|base| ufw.contains(base))
             .any(|base| {
-                for e in self.events(base, family, takes_ssh) {
-                    if e.accepts() && takes_ssh(&e.tests) && !e.tests.iter().any(|t| is_source(t)) {
-                        return false;
+                let mut limits = false;
+                self.walk(base, family, takes_ssh, |e| {
+                    let open = e.accepts() && takes_ssh(e.tests);
+                    if open && !e.tests.iter().any(|t| is_source(t)) {
+                        return ControlFlow::Break(());
                     }
-                    if matches!(e.kind, Kind::Jump("ufw-user-limit" | "ufw6-user-limit"))
+                    limits = matches!(e.kind, Kind::Jump(target) if target.name == Name::UfwLimit)
                         && !e.passed
-                        && is_ssh_limit(&e.tests)
-                    {
-                        return true;
+                        && is_ssh_limit(e.tests);
+                    if limits {
+                        return ControlFlow::Break(());
                     }
-                }
-                false
+                    ControlFlow::Continue(())
+                });
+                limits
             })
     }
 
     /// Whether an input chain with `policy drop` lets in no new connection to TCP port 22.
     fn closes_ssh(&self, family: Family) -> bool {
         self.bases(family).any(|base| {
-            base.1.drop
-                && !self
-                    .events(base, family, takes_ssh)
-                    .iter()
-                    .any(|e| e.accepts() && takes_ssh(&e.tests))
+            self.chains[base].drop
+                && !self.any(base, family, takes_ssh, |e| {
+                    e.accepts() && takes_ssh(e.tests)
+                })
         })
     }
 }
@@ -1116,9 +1462,11 @@ fn yes_no(yes: bool) -> &'static str {
 
 /// The value of `firewall_input` from the output of `nft list ruleset`:
 /// `<manager> <policy> <loopback_guard> <ssh_limit>`. "Firewall values" in
-/// docs/designs/check_library.md defines each field.
+/// docs/designs/check_library.md defines each field, and the value for a ruleset that takes too
+/// much work.
 pub fn firewall_input(ruleset: &str) -> Result<String, ParseError> {
-    let rs = Ruleset::new(&structure(ruleset)?);
+    let work = &Work::new();
+    let rs = Ruleset::new(structure(ruleset, work)?, work);
     let ufw = rs.ufw();
     let policy = if FAMILIES.iter().all(|f| rs.drops_by_default(*f)) {
         "drop"
@@ -1132,9 +1480,12 @@ pub fn firewall_input(ruleset: &str) -> Result<String, ParseError> {
             .iter()
             .zip(limited)
             .all(|(f, limited)| limited || rs.closes_ssh(*f));
+    let manager = rs.manager(&ufw);
+    if work.spent() {
+        return Ok("mixed accept no no".to_string());
+    }
     Ok(format!(
-        "{} {policy} {} {}",
-        rs.manager(&ufw),
+        "{manager} {policy} {} {}",
         yes_no(guard),
         yes_no(limit)
     ))
@@ -1148,23 +1499,25 @@ pub struct RuledPorts {
 }
 
 /// The ports that the accept rules name for one address family.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct NamedPorts {
-    tcp: Vec<bool>,
-    udp: Vec<bool>,
+    tcp: Vec<Range>,
+    udp: Vec<Range>,
 }
 
 impl RuledPorts {
     /// Reads the output of `nft list ruleset`. A port is ruled for a protocol and a family when an accept that
     /// an input base chain reaches names it, and can let in a new packet from another interface
     /// than `lo`. A match that covers more than half of the ports names none, and nor does a
-    /// negated one.
+    /// negated one. No port is ruled in a ruleset that takes too much work.
     pub fn read(ruleset: &str) -> Result<Self, ParseError> {
-        let rs = Ruleset::new(&structure(ruleset)?);
-        Ok(Self {
-            v4: NamedPorts::of(&rs, Family::V4),
-            v6: NamedPorts::of(&rs, Family::V6),
-        })
+        let work = &Work::new();
+        let rs = Ruleset::new(structure(ruleset, work)?, work);
+        let [mut v4, mut v6] = FAMILIES.map(|family| NamedPorts::of(&rs, family));
+        if work.spent() {
+            (v4, v6) = Default::default();
+        }
+        Ok(Self { v4, v6 })
     }
 
     /// Whether accept rules name the port for each family that the socket serves.
@@ -1178,39 +1531,41 @@ impl RuledPorts {
 
 impl NamedPorts {
     fn of(rs: &Ruleset, family: Family) -> Self {
-        let mut out = Self {
-            tcp: vec![false; 65_536],
-            udp: vec![false; 65_536],
-        };
+        let mut out = Self::default();
         for base in rs.bases(family) {
-            for e in rs.events(base, family, takes_new) {
-                if e.kind == Kind::Accept && takes_new(&e.tests) {
-                    out.add(&e.tests);
+            rs.walk(base, family, takes_new, |e| {
+                if e.kind == Kind::Accept && takes_new(e.tests) {
+                    out.add(e.tests, rs.work);
                 }
-            }
+                ControlFlow::Continue(())
+            });
         }
-        out
+        Self {
+            tcp: joined(out.tcp),
+            udp: joined(out.udp),
+        }
     }
 
     /// Adds the ports that one accept names.
-    fn add(&mut self, tests: &[&Test]) {
-        let (tcp, udp) = protocols(tests);
-        let named = tests.iter().find_map(|t| match t {
-            Test::DestPort { neg: false, ranges } if few_ports(ranges) => Some(ranges),
-            _ => None,
-        });
-        let Some(named) = named else {
+    fn add(&mut self, tests: &[&Test], work: &Work) {
+        let names = |t: &&Test| matches!(t, Test::DestPort { neg: false, ports } if ports.few());
+        if !tests.iter().any(names) {
             return;
-        };
-        for (lo, hi) in named {
-            for port in *lo..=(*hi).min(PORTS - 1) {
-                if !takes_port(tests, port) {
-                    continue;
-                }
-                if let Ok(i) = usize::try_from(port) {
-                    self.tcp[i] |= tcp;
-                    self.udp[i] |= udp;
-                }
+        }
+        let mut named = vec![(0, PORTS - 1)];
+        for test in tests {
+            if let Test::DestPort { neg, ports } = test {
+                named = if *neg {
+                    common(&named, &other_ports(&ports.ranges, work), work)
+                } else {
+                    common(&named, &ports.ranges, work)
+                };
+            }
+        }
+        let (tcp, udp) = protocols(tests);
+        for (ports, takes) in [(&mut self.tcp, tcp), (&mut self.udp, udp)] {
+            if takes && work.spend(KEPT * named.len()) {
+                ports.extend(&named);
             }
         }
     }
@@ -1222,25 +1577,35 @@ impl NamedPorts {
         } else {
             &self.tcp
         };
-        ports[usize::from(port)]
+        meet(ports, (port.into(), port.into()))
     }
 }
 
 /// The value of `seawall_tables` for the names of the table files, from the output of
 /// `nft list ruleset`: one line `<table> <loaded|missing>` for each, sorted, or `none`. A table is
 /// loaded when `table inet <name>` is not dormant and has an input base chain with a rule. A
-/// flush removes the rules and keeps the chain.
+/// flush removes the rules and keeps the chain. Each table is missing in a ruleset that takes too
+/// much work.
 pub fn seawall_tables(ruleset: &str, tables: &BTreeSet<String>) -> Result<String, ParseError> {
-    let rs = Ruleset::new(&structure(ruleset)?);
+    let work = &Work::new();
+    let text = structure(ruleset, work)?;
+    let mut loaded = HashSet::new();
+    for chain in &text.chains {
+        let table = &text.tables[chain.table];
+        if table.family == "inet" && !table.dormant && chain.input && !chain.rules.is_empty() {
+            loaded.insert(table.name);
+        }
+    }
+    if !work.spend(tables.len()) {
+        loaded.clear();
+    }
+    let state = |table: &str| match loaded.contains(table) {
+        true => "loaded",
+        false => "missing",
+    };
     let lines: Vec<String> = tables
         .iter()
-        .map(|table| {
-            let loaded = rs
-                .chains
-                .iter()
-                .any(|((f, t, _), c)| f == "inet" && t == table && c.input && c.texts > 0);
-            format!("{table} {}", if loaded { "loaded" } else { "missing" })
-        })
+        .map(|table| format!("{table} {}", state(table)))
         .collect();
     Ok(if lines.is_empty() {
         "none".to_string()

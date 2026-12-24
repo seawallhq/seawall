@@ -457,7 +457,7 @@ A check reads the words `unset`, `absent` and `not-found` as not set. When a val
 
 `ssh_password_login` and `sshd_match_keywords` exit 1 when the helper cannot read a folder that an `Include` pattern goes through.
 
-The firewall part of `listening` reads `nft list ruleset` for the address families that the listener serves. A table with `flags dormant` filters nothing and does not count. It is `blocked` when an input chain with `policy drop` has no accept rule for the port. It is `restricted` when every such accept rule carries a source-address match. Otherwise it is `allowed`. A rule that hands the packet to a program, such as `queue`, counts as an accept rule. The program can let the packet in. A `ct state` verdict map that accepts only `established` and `related` does not count as an accept rule. A rule limited to one address family by an `ip` or `ip6` header match, such as `ip6 saddr`, counts only for that family. When the helper is unsure, it reports `allowed`.
+The firewall part of `listening` reads `nft list ruleset` for the address families that the listener serves. A table with `flags dormant` filters nothing and does not count. It is `blocked` when an input chain with `policy drop` has no accept rule for the port. It is `restricted` when every such accept rule carries a source-address match. Otherwise it is `allowed`. A rule that hands the packet to a program, such as `queue`, counts as an accept rule. The program can let the packet in. A `ct state` verdict map that accepts only `established` and `related` does not count as an accept rule. A rule limited to one address family by an `ip` or `ip6` header match, such as `ip6 saddr`, counts only for that family. When the helper is unsure, or when the ruleset takes too much work to read, it reports `allowed`.
 
 While another program replaces the ruleset, `nft list ruleset` can show an input chain for a moment without its `policy drop`. So the helper reads the ruleset a second time when the first read gives `allowed`, and prints the result of the second. The other facts have no such second read. During a load, `firewall_input` can give the policy `accept` by mistake.
 
@@ -468,6 +468,13 @@ While another program replaces the ruleset, `nft list ruleset` can show an input
 *   The SSH limit is `yes` when ufw limits every new connection to TCP port 22, as `ufw limit 22/tcp` does. A limit for one source or one interface gives `no`.
 
 When the helper is unsure, it reports `accept` or `no`. Rules that ufw loads through `iptables-legacy` are not in `nft list ruleset`, so the helper does not see them. On Debian 12 and Ubuntu 22.04, the extension files of iptables can be missing. `nft` then prints a rule with the iptables target `NFQUEUE` without that target. The helper reads it as a rule that only counts packets. "Firewall values" in [docs/designs/check_library.md](../docs/designs/check_library.md) defines each value.
+
+The work of reading one ruleset has a limit, so that no ruleset keeps the helper busy for long. A ruleset of more than 8 MB is always over the limit. For a ruleset over the limit, the helper reports these values:
+
+*   `listening`: `allowed`
+*   `firewall_input`: `mixed accept no no`
+*   `seawall_tables`: `missing` for every table
+*   `listening_ports`: `no` as the last word of each line
 
 The two sudo facts read `/etc/sudoers` and every file that it includes.
 
