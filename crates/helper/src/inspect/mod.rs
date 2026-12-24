@@ -60,10 +60,9 @@ pub(crate) mod testing;
 mod time_sync;
 mod units;
 
-pub use firewall::TABLES_DIR;
-pub use helper_checksum::HELPER_PATH;
 pub use nonce::LOCK_FILE;
 pub use pending::{PENDING_DIR, STATE_DIR};
+pub use protocol::recipe::{HELPER_PATH, TABLES_DIR};
 
 /// `UID_MIN` and `ENV_SUPATH`.
 const LOGIN_DEFS: &str = "/etc/login.defs";

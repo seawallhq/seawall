@@ -7,11 +7,8 @@ use std::path::Path;
 use protocol::args::valid_seawall_table;
 use protocol::parse::nft_input;
 
-use super::{Cannot, Host, ruleset};
+use super::{Cannot, Host, TABLES_DIR, ruleset};
 use crate::fsops::FsError;
-
-/// The folder of the Seawall firewall files, one `<table>.nft` for each table.
-pub const TABLES_DIR: &str = "/etc/seawall-target/nftables";
 
 pub(super) fn firewall_input(host: &dyn Host) -> Result<String, Cannot> {
     Ok(nft_input::firewall_input(&ruleset(host)?)?)

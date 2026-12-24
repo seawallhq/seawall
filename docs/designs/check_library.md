@@ -447,10 +447,41 @@ Only `config_value`, `pam_stack` and `limits` share one file for their reads, `c
 `crates/protocol/src/tables.rs` holds `ACCOUNTS`, `NEVER_LOCKED`, `NEVER_NOLOGIN` (the accounts that `account_nologin` never changes), `LISTENING_VALUES` and the 11 tables of "Step types".
 The executor and `crates/checks` use the same functions and tables and keep no copy.
 
+**One recipe for each fix.** `crates/protocol/src/recipe.rs` describes each step type that the helper performs as a `Recipe`: typed actions, with no program run and no file opened.
+`Recipe::new(step, words, plan_id)` gives the reason for the fix, its worst effect, the rights that it needs, and these lists:
+
+*   `before`: what must hold before anything changes.
+*   `save`: what the helper keeps for the undo.
+*   `change`: the change, with the checks that it took effect.
+*   `keep`: what makes the change last over a restart.
+*   `take_back`: how to remove what `keep` wrote.
+
+`undo` gives the actions of the undo.
+For `account_lock`, they depend on the saved status letter and expiry date.
+Every program call of the write side is a variant of the closed enum `Call`, reads included, and no variant takes a free word.
+`sentence()` says in one sentence what an action does.
+`Rights` describes the folders and the capabilities that a fix needs.
+Nothing grants or limits rights with it yet, and the helper runs as full root.
+The fixes for SSH and for accounts are as strong as root, and their `rights` say so.
+
+The write side of the helper has three parts:
+
+*   `crates/helper/src/runner.rs` carries out the actions.
+    It is the only file of the write side that starts a program or changes a file outside the state folder.
+*   `crates/helper/src/saved.rs` holds the saved state of a plan.
+*   `crates/helper/src/write.rs` holds what every step type shares: the order of the modes, the locks, the nonce, the marks and the exit codes.
+
+`crates/helper/tests/runner_only.rs` reads the source of both crates and fails when another file can start a program or change a file.
+It holds each file to a table of the names that it can use.
+A file that is not in the table can use none of the guarded names, so a new file is refused until the table lists it.
+The test reads text and knows no types.
+It catches a mistake, and it does not catch an author who hides a call on purpose, for example behind a function pointer that `runner.rs` gives out.
+Clippy's `disallowed-methods` does not replace it, because clippy on macOS does not see the Linux-only files.
+
 **Linux-only code.** `crates/helper/src/lib.rs` holds the argument and plan parsing, which is portable.
-`inspect/`, `files.rs`, `write.rs`, `fsops.rs` and `run.rs` are `#[cfg(target_os = "linux")]`.
+`inspect/`, `files.rs`, `write.rs`, `runner.rs`, `saved.rs`, `fsops.rs` and `run.rs` are `#[cfg(target_os = "linux")]`.
 Off Linux, `main.rs` prints `seawall-helper: Linux only` to standard error and exits 64.
-`tests/refused_input.rs` runs everywhere.
+`tests/refused_input.rs` and `tests/runner_only.rs` run everywhere.
 `tests/binary.rs` and `tests/dependencies.rs` start with `#![cfg(target_os = "linux")]`.
 `crates/range-test/src/main.rs` is the same: off Linux it prints `seawall-range-test: Linux only` and exits 64.
 
@@ -1226,7 +1257,7 @@ Until a step type is in that list, `StepType::implemented` does not give it, so 
 The area-file loader refuses it too, except `sshd_set`, `config_set` and `sudo_default_set` with their `setting`, `service_disable` and `service_enable` with their `unit`, `file_restrict` with its `path`, `glob_restrict` with its `glob`, `account_lock_empty`, `account_nologin` and `firewall_default_drop`.
 `Check::plan` returns no plan for such a check: `fix_plan` writes the check line of the finding, then refuses with `fix_not_yet_available`, with the check line in `lines` and the advice of the finding in `detail`.
 `retest` selects such a finding while it is open, as a human-only one, so a fix by hand closes at the next re-test.
-A step type joins the list in the same change that implements it.
+A step type joins the list in the same change that implements it, with its recipe in `crates/protocol/src/recipe.rs` ("The Rust helper").
 
 **Tables.** `crates/protocol/src/tables.rs` holds the name of each table entry, with its worst effect as a doc comment.
 An entry of `config_settings` and of `mounts` is a pair of words, so a pair that is not in the table, such as `var noexec`, is refused.
@@ -1981,6 +2012,11 @@ It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root.
     The unit tests of `crates/helper/src/inspect/packages.rs` compare the package list with that of `dpkg-query`, both on one copy of the status file.
 *   `crates/helper/tests/linux_only.rs`, on every system but Linux: says how many tests of the helper run on Linux only.
 *   `crates/helper/tests/dependencies.rs`: the direct dependencies.
+*   `crates/protocol/tests/recipe_tests.rs`, on every host: the programs, words, texts, files and modes of each recipe and its undo, compared with literal values.
+*   `crates/helper/tests/runner_only.rs`, on every host: only the runner starts a program or changes a file for a step ("The Rust helper").
+    Planted faults in the same file prove that it refuses each side door that it knows.
+*   `crates/helper/tests/fixtures/fix-calls.txt`: the calls, syncs, reasons and files of the three fixes, from the code before the recipes.
+    The unit test `calls_and_files_are_those_of_the_old_list` of `write.rs`, Linux only, compares the helper with this list, also with each call and each sync failing in turn.
 *   `cargo run --locked -p xtask -- helper-build`: the helper and its checksums.
     The job `helper-sums` of `ci.yml` checks that the build is reproducible, as "Why the bytes match on every host" of [crates/xtask/README.md](../../crates/xtask/README.md) explains.
 *   `cargo run --locked -p xtask -- release-check`: builds the gateway as packaging builds it and fails when the binary contains any test-only name (`SEAWALL_TEST_NOW`, `SEAWALL_TEST_FAULT`, `SEAWALL_TEST_WATCH_INTERVAL_SECONDS`, and every later name with the `SEAWALL_TEST_` prefix), so the `test-faults` feature never reaches a release.

@@ -9,10 +9,10 @@
 (*                                                                         *)
 (* It follows docs/designs/seawall.md, "The helper", "Processes on the     *)
 (* tool's machine" (fix_approve, fix_reverse) and "Non-Functional          *)
-(* Requirements" (Uninstall), and the code of crates/helper/src/write.rs   *)
-(* and of crates/gateway/src/fix_flow.rs and recover.rs. specs/README.md   *)
-(* says what each part stands for and where the model is coarser than the   *)
-(* code.                                                                   *)
+(* Requirements" (Uninstall), and the code of crates/helper/src/write.rs,  *)
+(* runner.rs and saved.rs, of crates/protocol/src/recipe.rs and of         *)
+(* crates/gateway/src/fix_flow.rs and recover.rs. specs/README.md says     *)
+(* what each part stands for and where the model is coarser than the code. *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 

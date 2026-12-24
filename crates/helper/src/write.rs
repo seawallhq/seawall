@@ -12,23 +12,23 @@
 //! run that is cut off can leave a name with no saved state, and never the other way round.
 //!
 //! The folder of the names of a kind also comes before the folder of its state. So one of the two
-//! alone is a fault, such as a file system that is not mounted, and no run hides it: `pending` fails
-//! when the names are gone ([`crate::inspect`]), `reverse` keeps a name whose state folder is gone
-//! ([`clear_stale_name`]), and `apply` makes neither folder again ([`kind_folder`],
-//! [`names_are_there`]).
+//! alone is a fault, such as a file system that is not mounted, and no run hides it: `pending`
+//! fails when the names are gone ([`crate::inspect`]), `reverse` keeps a name whose state folder is
+//! gone ([`Saved::clear_stale_name`]), and `apply` makes neither folder again
+//! ([`Folders::kind_folder`], [`Folders::names_are_there`]).
 //!
 //! Nothing here reads or moves the state of a helper from before this layout, and such a helper does
 //! not read this one. Every plan is reversed before a helper of the other layout is installed.
 //!
-//! The table of `firewall_restrict_port` also has a file in [`TABLES_DIR`], which the boot unit
-//! [`BOOT_UNIT`] and the drop-in of `nftables.service` load through `load-tables`. A second drop-in
-//! loads it together with the operator's own rules through `load-ruleset`. A mark beside the
-//! file ([`STOPPING`], [`CONFIRMED`]) says that the plan is confirmed, and only then the table loads.
+//! The table of `firewall_restrict_port` also has a file in `TABLES_DIR`, which the boot unit
+//! `BOOT_UNIT` and the drop-in of `nftables.service` load through `load-tables`. A second drop-in
+//! loads it together with the operator's own rules through `load-ruleset`. A mark beside the file
+//! ([`STOPPING`], [`CONFIRMED`]) says that the plan is confirmed, and only then the table loads.
 //! With a guard delay, `confirm` writes the file and the mark, because the guard timer does not
 //! survive a restart: a restart before `confirm` then removes the table. Without a guard delay,
-//! `apply` writes both. The mark always comes last and goes first. `reverse` removes both before the
-//! table, and the table also when they cannot be removed. Nothing in the state folder decides what
-//! loads, because `/var` can be mounted late or not at all.
+//! `apply` writes both. The mark always comes last and goes first. `reverse` removes both before
+//! the table, and the table also when they cannot be removed. Nothing in the state folder decides
+//! what loads, because `/var` can be mounted late or not at all.
 //!
 //! The two locks, always in this order:
 //!
@@ -46,57 +46,35 @@
 //! ([`crate::signature`]), and claims the block's nonce as its first change under the first lock,
 //! before it waits for the second. Only two checks under that lock come before the claim and leave
 //! the block unused: the folder of the kind is not read-only ([`writable`]), and no folder of the
-//! names is lost ([`names_are_there`]). A check that fails later leaves a used block. `apply cancel`
-//! makes the same checks of the block and claims the nonce, and does nothing else.
+//! names is lost ([`Folders::names_are_there`]). A check that fails later leaves a used block.
+//! `apply cancel` makes the same checks of the block and claims the nonce, and does nothing else.
 //!
-//! The effects go through the [`Target`] trait: [`RealTarget`] for the binary, and a fake target
-//! with a temporary folder, a fake program runner and a fixed clock in the unit tests. Every file
-//! change goes through [`crate::fsops`], and every program through [`crate::run`].
+//! What a step changes, and how it is taken back, is a [`Recipe`] of `protocol`. This file holds
+//! the order that every step type shares: the locks, the signed plan, the marks and the exit codes.
+//! It starts no program and changes no file itself. [`crate::runner`] carries out the actions of
+//! the recipe on the [`Target`], and [`crate::saved`] keeps the saved state and its name.
 
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use protocol::args::{valid_plan_id, valid_seawall_table};
-use protocol::facts::Fact;
-use protocol::parse::approvers::ApproversError;
-use protocol::parse::passwd_shadow;
+use protocol::recipe::{
+    Action, CONFIRMED, Folder, Guard, Place, PlanId, Recipe, Ruleset, STOPPING, TABLES_FAILED,
+    Table,
+};
 use protocol::steps::StepType;
-use protocol::tables::Program;
 use protocol::{EXIT_CANNOT, EXIT_CHANGED, EXIT_IN_USE, EXIT_REFUSED};
 
 use crate::fsops;
-use crate::inspect::{self, HELPER_PATH, LOCK_FILE, PENDING_DIR, STATE_DIR, TABLES_DIR};
+use crate::inspect::LOCK_FILE;
 use crate::kind::Kind;
-use crate::run::{self, Output, RunError};
-use crate::signature::{self, Call, ClaimError, RealSigEnv, Reason, SIGNED_DIR, SigEnv};
+use crate::runner;
+use crate::saved::{Folders, Saved};
+use crate::signature::{self, Call, ClaimError, Reason, SIGNED_DIR};
 use crate::{Refusal, check_step};
 
-/// The folder of the sshd drop-ins.
-pub const DROP_IN_DIR: &str = "/etc/ssh/sshd_config.d";
-/// The folder of `/etc/shadow`, which `usermod`, `chage` and `passwd` replace by a rename.
-const ACCOUNT_DIR: &str = "/etc";
-/// The name of the drop-in of `ssh_disable_password_login` in [`DROP_IN_DIR`].
-pub const DROP_IN_NAME: &str = "00-seawall.conf";
-/// The text of the drop-in. On OpenSSH 8.2 and 8.4, `ChallengeResponseAuthentication` is a keyword
-/// of its own that is on by default, and it turns keyboard-interactive login on whatever
-/// `KbdInteractiveAuthentication` says. Newer releases read it as another name of
-/// `KbdInteractiveAuthentication`.
-const DROP_IN_TEXT: &str = "PasswordAuthentication no\nKbdInteractiveAuthentication no\n\
-    ChallengeResponseAuthentication no\n";
-/// The unit that loads the table files after a restart, before the network services start:
-/// `helper/seawall-firewall.service`. It waits for no mount.
-pub const BOOT_UNIT: &str = "seawall-firewall.service";
-/// The unit whose start and stop remove every table, and so the tables of Seawall too.
-const NFTABLES_UNIT: &str = "nftables.service";
-/// The drop-in of [`NFTABLES_UNIT`] that loads the table files again after it starts, reloads or
-/// stops, `helper/nftables-seawall.conf`.
-const NFTABLES_DROP_IN: &str = "/etc/systemd/system/nftables.service.d/seawall.conf";
-/// The mark of a table file from right before the stop of the timer. Every check of `confirm` has
-/// passed by then, and the timer can be gone from then on. The table loads.
-const STOPPING: &str = "stopping-timer";
-/// The mark of a table file whose timer is stopped, or whose `apply` had no guard. The table loads.
-const CONFIRMED: &str = "confirmed";
+pub use crate::runner::{RealTarget, Target};
+
 /// The most bytes that [`load_tables`] reads of a table file. A file of this helper has under
 /// 2 KiB: one port and at most 16 addresses.
 const MAX_TABLE_FILE: usize = 64 * 1024;
@@ -136,7 +114,7 @@ pub struct Failure {
 }
 
 /// The shell's `quit <code> <reason>`.
-fn quit<T>(code: i32, reason: impl Into<String>) -> Result<T, Failure> {
+pub(crate) fn quit<T>(code: i32, reason: impl Into<String>) -> Result<T, Failure> {
     Err(Failure {
         code,
         reason: reason.into(),
@@ -151,161 +129,6 @@ fn refused<T>(reason: Reason) -> Result<T, Failure> {
 /// The plan id [`SIGNED_DIR`] names the folder of the nonce files, so no write mode takes it.
 fn reserved_plan_id<T>() -> Result<T, Failure> {
     quit(EXIT_CANNOT, format!("plan {SIGNED_DIR} is a reserved name"))
-}
-
-/// What the write modes need from the machine, the checks of a signed plan included.
-pub trait Target: SigEnv {
-    /// Runs a program and captures its standard output: [`run::run`].
-    fn capture(&self, program: Program, args: &[&str]) -> Result<Output, RunError>;
-    /// Runs a program with its standard output to `/dev/null`: [`run::status`].
-    fn status(&self, program: Program, args: &[&str]) -> Result<Option<i32>, RunError>;
-    /// Runs a program with `input` on its standard input: [`run::run_with_input`].
-    fn status_with_input(
-        &self,
-        program: Program,
-        args: &[&str],
-        input: &[u8],
-    ) -> Result<Option<i32>, RunError>;
-    /// The folder of the lock and of the folders of the kinds, [`STATE_DIR`].
-    fn state_dir(&self) -> PathBuf;
-    /// The folder of the names of the waiting plans, [`PENDING_DIR`].
-    fn pending_dir(&self) -> PathBuf;
-    /// The folder of the sshd drop-ins, [`DROP_IN_DIR`].
-    fn drop_in_dir(&self) -> PathBuf;
-    /// The folder of the account files that the shadow tools change, [`ACCOUNT_DIR`].
-    fn account_dir(&self) -> PathBuf;
-    /// The folder of the table files, [`TABLES_DIR`].
-    fn tables_dir(&self) -> PathBuf;
-    /// The owner and group of the drop-in, of the table files, of their folder and of the folders of
-    /// the names of the waiting plans: root:root.
-    fn file_owner(&self) -> (u32, u32);
-    /// The value of an `inspect` fact, or an empty value when it cannot be read: the shell's
-    /// `read_fact`, which drops the reason.
-    fn read_fact(&self, fact: Fact, argument: Option<&str>) -> String;
-    /// The text of `/proc/self/cgroup`, or `None` when it cannot be read.
-    fn self_cgroup(&self) -> Option<String>;
-    /// The text of `/proc/self/mountinfo`, or `None` when it cannot be read.
-    fn mounts(&self) -> Option<String>;
-    /// The longest wait for the locks of [`LockWait::Mode`], [`LOCK_WAIT`].
-    fn lock_wait(&self) -> Duration;
-    /// The longest wait of `load-tables` for its lock, [`LOAD_LOCK_WAIT`].
-    fn load_lock_wait(&self) -> Duration;
-    /// The longest wait of `load-ruleset` for its lock, [`RULESET_LOCK_WAIT`].
-    fn ruleset_lock_wait(&self) -> Duration;
-    /// Waits before a new round of `load-tables`, [`LOAD_PAUSE`].
-    fn pause(&self, time: Duration);
-    /// The clock that [`LOAD_TIME`] is measured with.
-    fn instant(&self) -> Instant;
-}
-
-/// The machine the helper runs on.
-pub struct RealTarget;
-
-impl SigEnv for RealTarget {
-    fn host_key_files(&self) -> Vec<Vec<u8>> {
-        RealSigEnv.host_key_files()
-    }
-
-    fn approvers_file(&self) -> Result<Vec<u8>, ApproversError> {
-        RealSigEnv.approvers_file()
-    }
-
-    fn now(&self) -> u64 {
-        RealSigEnv.now()
-    }
-}
-
-impl Target for RealTarget {
-    fn capture(&self, program: Program, args: &[&str]) -> Result<Output, RunError> {
-        run::run(program, args)
-    }
-
-    fn status(&self, program: Program, args: &[&str]) -> Result<Option<i32>, RunError> {
-        run::status(program, args)
-    }
-
-    fn status_with_input(
-        &self,
-        program: Program,
-        args: &[&str],
-        input: &[u8],
-    ) -> Result<Option<i32>, RunError> {
-        run::run_with_input(program, args, input)
-    }
-
-    fn state_dir(&self) -> PathBuf {
-        PathBuf::from(STATE_DIR)
-    }
-
-    fn pending_dir(&self) -> PathBuf {
-        PathBuf::from(PENDING_DIR)
-    }
-
-    fn drop_in_dir(&self) -> PathBuf {
-        PathBuf::from(DROP_IN_DIR)
-    }
-
-    fn account_dir(&self) -> PathBuf {
-        PathBuf::from(ACCOUNT_DIR)
-    }
-
-    fn tables_dir(&self) -> PathBuf {
-        PathBuf::from(TABLES_DIR)
-    }
-
-    fn file_owner(&self) -> (u32, u32) {
-        (0, 0)
-    }
-
-    fn read_fact(&self, fact: Fact, argument: Option<&str>) -> String {
-        inspect::run(fact, argument.as_slice()).unwrap_or_default()
-    }
-
-    fn self_cgroup(&self) -> Option<String> {
-        fsops::read_self_cgroup().ok()
-    }
-
-    fn mounts(&self) -> Option<String> {
-        fsops::read_self_mounts().ok()
-    }
-
-    fn lock_wait(&self) -> Duration {
-        LOCK_WAIT
-    }
-
-    fn load_lock_wait(&self) -> Duration {
-        LOAD_LOCK_WAIT
-    }
-
-    fn ruleset_lock_wait(&self) -> Duration {
-        RULESET_LOCK_WAIT
-    }
-
-    fn pause(&self, time: Duration) {
-        std::thread::sleep(time);
-    }
-
-    fn instant(&self) -> Instant {
-        Instant::now()
-    }
-}
-
-/// Whether a program started and exited 0.
-fn ok(result: Result<Option<i32>, RunError>) -> bool {
-    matches!(result, Ok(Some(0)))
-}
-
-/// The standard output of a program that exited 0, else `None`: the shell's `x=$(...) || ...`.
-fn output_of(target: &dyn Target, program: Program, args: &[&str]) -> Option<String> {
-    match target.capture(program, args) {
-        Ok(out) if out.success() => Some(out.text()),
-        _ => None,
-    }
-}
-
-/// A saved state file's text, or `None`: the shell's `$(cat <file>)`.
-fn read(path: &Path) -> Option<String> {
-    fsops::read_text(path).ok()
 }
 
 /// The shell's `enter_write_mode`. Standard output and the standard error of the programs go to
@@ -463,591 +286,100 @@ fn checked(
     Ok(signed)
 }
 
-/// Creates the folder `dir` with mode 0700 when it is absent.
-fn private_folder(dir: &Path) -> Result<(), Failure> {
-    if fsops::is_directory(dir) {
-        return Ok(());
+/// The folders of the saved states and of their names on this machine.
+fn folders(target: &dyn Target) -> Folders {
+    Folders {
+        state: target.state_dir(),
+        pending: target.pending_dir(),
+        owner: target.file_owner(),
     }
-    // Another first-time run can create it at any moment, so what is there counts only now.
-    if fsops::make_private_dir(dir).is_ok() || fsops::is_directory(dir) {
-        return Ok(());
-    }
-    let shown = dir.display();
-    if fsops::exists_or_link(dir) {
-        return quit(EXIT_CANNOT, format!("{shown} is not a directory"));
-    }
-    quit(EXIT_CANNOT, format!("cannot create {shown}"))
-}
-
-/// The folder of the kind in the state folder.
-fn kind_dir(target: &dyn Target, kind: Kind) -> PathBuf {
-    target.state_dir().join(kind.folder())
-}
-
-/// The folder of the names of the kind.
-fn names_dir(target: &dyn Target, kind: Kind) -> PathBuf {
-    target.pending_dir().join(kind.folder())
-}
-
-/// The state folder and the folder of the kind in it, each created with mode 0700 when it is absent.
-/// Gives the folder of the kind.
-///
-/// The folder of the names comes first and is on the disk before the folder of the kind exists, so
-/// that `pending` can take a kind with no names folder as a fault. When a kind has names and no
-/// folder, its saved states are gone or on a file system that is not mounted. Nothing is made then: a
-/// new folder would be hidden once the file system is back, or would let `reverse` clear the names.
-/// Nor is anything made when a kind has saved states and no names folder ([`names_are_there`]).
-fn kind_folder(target: &dyn Target, kind: Kind) -> Result<PathBuf, Failure> {
-    let dir = kind_dir(target, kind);
-    if !fsops::is_directory(&dir) {
-        let names = names_dir(target, kind);
-        names_are_there(target)
-            .and_then(|()| ensure_names_dir(target, &names))
-            .and_then(|()| {
-                (names.ancestors().take(3).try_for_each(fsops::sync_dir))
-                    .map_err(|_| format!("cannot sync {}", names.display()))
-            })
-            .and_then(|()| no_lost_state(target))
-            .or_else(|why| quit(EXIT_CANNOT, why))?;
-        private_folder(&target.state_dir())?;
-        private_folder(&dir)?;
-    }
-    Ok(dir)
-}
-
-/// Gives the reason when a kind has names and no folder of its state. It takes no lock: the names are
-/// read first, and a name comes after the folder, so a first run at the same time is no fault.
-fn no_lost_state(target: &dyn Target) -> Result<(), String> {
-    for kind in Kind::ALL {
-        let names = names_dir(target, kind);
-        let waiting = match fsops::list_names(&names) {
-            Ok(list) => !list.is_empty(),
-            Err(e) if e.is_missing() => false,
-            Err(_) => return Err(format!("{} cannot be read", names.display())),
-        };
-        let dir = kind_dir(target, kind);
-        if waiting && !fsops::is_directory(&dir) {
-            return Err(format!(
-                "{}, but {} has names",
-                missing(&dir),
-                names.display()
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// The reason of a folder that a waiting plan needs and that is not there.
-fn missing(dir: &Path) -> String {
-    format!(
-        "{} is missing, and a file system that is not mounted can be the reason",
-        dir.display()
-    )
 }
 
 /// The shell's `fail_reverse`: leaves the marker `reverse-failed` in the saved state, then
-/// exits 2. A failure to write it is ignored, because the exit 2 already says that the target can
-/// be changed.
-fn fail_reverse<T>(saved: &Path, reason: impl Into<String>) -> Result<T, Failure> {
-    let _ = fsops::touch(&saved.join("reverse-failed"));
+/// exits 2.
+fn fail_reverse<T>(saved: &Saved, reason: impl Into<String>) -> Result<T, Failure> {
+    saved.mark_reverse_failed();
     quit(EXIT_CHANGED, reason)
 }
 
-/// The shell's `account_letter`: the status letter of `passwd -S` (`L`, `P` or `NP`), or an
-/// empty one.
-fn account_letter(target: &dyn Target, name: &str) -> &'static str {
-    let Some(out) = output_of(target, Program::Passwd, &["-S", name]) else {
-        return "";
-    };
-    match passwd_shadow::status_letter(&out, name) {
-        Ok(passwd_shadow::Letter::L) => "L",
-        Ok(passwd_shadow::Letter::P) => "P",
-        Ok(passwd_shadow::Letter::Np) => "NP",
-        Err(_) => "",
-    }
+/// The plan id of a call that [`crate::parse_args`] accepted, so another form does not happen.
+fn plan_of(plan_id: &str) -> Result<PlanId, Failure> {
+    PlanId::new(plan_id).map_or_else(|| quit(EXIT_REFUSED, "the plan id is not valid"), Ok)
 }
 
-/// The shell's `account_expiry`: field 8 of `getent shadow` as it is written there, empty for
-/// never, or `None` when `getent` fails or the line does not have the form of
-/// [`passwd_shadow::expiry`].
-fn account_expiry(target: &dyn Target, name: &str) -> Option<String> {
-    let out = output_of(target, Program::Getent, &["shadow", name])?;
-    passwd_shadow::expiry(&out, name).ok()?;
-    // The parser checked one line of 9 fields, so its field 8 is there.
-    out.split('\n')
-        .next()
-        .and_then(|line| line.split(':').nth(7))
-        .map(str::to_string)
-}
+/// The reason for a step type outside `IMPLEMENTED_STEPS`. [`check_step`] refuses it first, so the
+/// places that give it only keep a step type without its code from doing anything.
+const NOT_PERFORMED: &str = "the helper does not perform this step type";
 
-/// The shell's `timer_loaded`: whether the reverse timer of the plan is loaded.
-fn timer_loaded(target: &dyn Target, plan_id: &str) -> Result<bool, Failure> {
-    let unit = format!("seawall-reverse-{plan_id}.timer");
-    match output_of(
-        target,
-        Program::Systemctl,
-        &["show", "-p", "LoadState", "--value", &unit],
-    ) {
-        Some(state) => Ok(state == "loaded"),
-        None => quit(EXIT_CANNOT, "systemctl show failed"),
-    }
-}
-
-/// The shell's `stop_unit`: stops the unit. A unit that is not loaded counts as stopped.
-fn stop_unit(target: &dyn Target, unit: &str) -> bool {
-    if ok(target.status(Program::Systemctl, &["stop", unit])) {
-        return true;
-    }
-    output_of(
-        target,
-        Program::Systemctl,
-        &["show", "-p", "LoadState", "--value", unit],
-    )
-    .is_some_and(|state| state == "not-found")
-}
-
-/// What `nft list tables` says of a table: the shell's `table_present` and its exit codes 0, 1
-/// and 2.
-#[derive(Debug, PartialEq, Eq)]
-enum Table {
-    Present,
-    Absent,
-    Failed,
-}
-
-fn table_present(target: &dyn Target, table: &str) -> Table {
-    let Some(tables) = output_of(target, Program::Nft, &["list", "tables"]) else {
-        return Table::Failed;
-    };
-    if format!("\n{tables}\n").contains(&format!("\ntable inet {table}\n")) {
-        Table::Present
-    } else {
-        Table::Absent
-    }
-}
-
-/// A step that passed [`check_step`]: its type, its words and its step line.
+/// A step that passed [`check_step`]: its type, its kind, its step line and its recipe.
 struct Step {
     step: StepType,
     kind: Kind,
-    words: Vec<String>,
     line: String,
+    recipe: Recipe,
 }
 
 impl Step {
-    fn new(step: StepType, words: &[&str]) -> Result<Self, Refusal> {
+    fn new(step: StepType, words: &[&str], plan: &PlanId) -> Result<Self, Refusal> {
+        let line = check_step(step, words)?;
+        // check_step refuses every step type and word that has no kind or no recipe.
+        let not_performed = || Refusal::new(NOT_PERFORMED);
         Ok(Self {
             step,
-            line: check_step(step, words)?,
-            // check_step refuses every step type without a kind.
-            kind: Kind::of(step).ok_or_else(|| Refusal(NOT_PERFORMED.to_string()))?,
-            words: words.iter().map(|w| w.to_string()).collect(),
+            kind: Kind::of(step).ok_or_else(not_performed)?,
+            line,
+            recipe: Recipe::new(step, words, plan.as_str()).ok_or_else(not_performed)?,
         })
     }
 
-    /// The account of `account_lock`.
-    fn account(&self) -> &str {
-        self.words.first().map_or("", String::as_str)
+    /// Whether the step has a table file, with its mark and its lock.
+    fn is_firewall(&self) -> bool {
+        self.step == StepType::FirewallRestrictPort
     }
 }
 
-/// The paths of one plan of one kind: its saved state, its name for `pending`, the drop-in and the
-/// table file.
+/// One plan of one kind on the target, with its saved state.
 struct Plan<'a> {
     target: &'a dyn Target,
-    kind: Kind,
-    plan_id: &'a str,
-    saved: PathBuf,
+    id: PlanId,
+    table: Table,
+    saved: Saved,
 }
 
 impl<'a> Plan<'a> {
-    fn new(target: &'a dyn Target, kind: Kind, plan_id: &'a str) -> Self {
+    fn new(target: &'a dyn Target, kind: Kind, id: &PlanId) -> Self {
         Self {
             target,
-            kind,
-            plan_id,
-            saved: kind_dir(target, kind).join(plan_id),
+            id: id.clone(),
+            table: Table::of_plan(id),
+            saved: Saved::new(folders(target), kind, id.clone()),
         }
     }
 
     /// The plan id in each kind.
-    fn of_each_kind(target: &'a dyn Target, plan_id: &'a str) -> [Self; 3] {
-        Kind::ALL.map(|kind| Self::new(target, kind, plan_id))
+    fn of_each_kind(target: &'a dyn Target, id: &PlanId) -> [Self; 3] {
+        Kind::ALL.map(|kind| Self::new(target, kind, id))
     }
 
-    /// The folder of the saved state.
-    fn kind_dir(&self) -> PathBuf {
-        kind_dir(self.target, self.kind)
-    }
-
-    /// The saved state while it is written or removed. The name starts with ".", which
-    /// `valid_plan_id` refuses.
-    fn temporary(&self) -> PathBuf {
-        self.kind_dir().join(format!(".{}.new", self.plan_id))
-    }
-
-    /// The folder of [`Plan::name_file`].
-    fn names_dir(&self) -> PathBuf {
-        names_dir(self.target, self.kind)
-    }
-
-    /// The empty file whose name tells `pending` of the saved state.
-    fn name_file(&self) -> PathBuf {
-        self.names_dir().join(self.plan_id)
-    }
-
-    fn drop_in(&self) -> PathBuf {
-        self.target.drop_in_dir().join(DROP_IN_NAME)
-    }
-
-    fn table(&self) -> String {
-        format!("seawall-{}", self.plan_id)
-    }
-
-    /// The name of the table file, which the fact `seawall_tables` and [`load_tables`] read.
-    fn table_file_name(&self) -> String {
-        format!("{}.nft", self.table())
-    }
-
-    fn table_file(&self) -> PathBuf {
-        self.target.tables_dir().join(self.table_file_name())
-    }
-
-    /// The mark of the table file. A plan id has no dot, so it is never the name of a table file.
-    fn mark_file(&self) -> PathBuf {
-        self.target.tables_dir().join(mark_name(&self.table()))
+    /// Does the actions of a list of the recipe, up to the first one that fails.
+    fn perform(&self, actions: &[Action]) -> Result<(), String> {
+        runner::perform_all(self.target, &self.saved, actions)
     }
 
     fn mark(&self) -> Mark {
-        read_mark(self.target, &self.table())
+        read_mark(self.target, &self.table)
     }
 
-    fn timer(&self) -> String {
-        format!("seawall-reverse-{}.timer", self.plan_id)
+    /// Writes the mark of the plan's table file, on the disk when it returns.
+    fn write_mark(&self, word: &str) -> Result<(), String> {
+        let mark = Place::TableMark(self.table.clone());
+        self.perform(&[Action::Write(mark, word.to_string())])
     }
 
-    fn service(&self) -> String {
-        format!("seawall-reverse-{}.service", self.plan_id)
+    /// Stops a unit of the undo timer.
+    fn stop(&self, guard: Guard) -> Result<(), String> {
+        self.perform(&[Action::Stop(self.id.clone(), guard)])
     }
-}
-
-// --- The prior state, the step and its restore, for each step type -------------------------
-// The perform_ and restore_ functions give the reason of a failure, or None on success.
-
-fn save_ssh(plan: &Plan<'_>, dir: &Path) -> Result<(), String> {
-    let drop_in = plan.drop_in();
-    if fsops::exists_or_link(&drop_in) {
-        if fsops::is_link(&drop_in) || !fsops::is_file(&drop_in) {
-            return Err(format!("{} is not a regular file", drop_in.display()));
-        }
-        if fsops::copy_new(&drop_in, &dir.join("sshd_conf")).is_err() {
-            return Err(format!("cp of {} failed", drop_in.display()));
-        }
-    }
-    Ok(())
-}
-
-fn perform_ssh(plan: &Plan<'_>) -> Option<String> {
-    let target = plan.target;
-    let drop_in = plan.drop_in();
-    if fsops::write_replace(
-        &target.drop_in_dir(),
-        DROP_IN_NAME,
-        DROP_IN_TEXT.as_bytes(),
-        target.file_owner(),
-        0o600,
-    )
-    .is_err()
-    {
-        return Some(format!("cannot write {}", drop_in.display()));
-    }
-    if !ok(target.status(Program::Sshd, &["-t"])) {
-        return Some("sshd -t refused the configuration".to_string());
-    }
-    let value = target.read_fact(Fact::SshPasswordLogin, None);
-    if value != "disabled" {
-        let value = if value.is_empty() {
-            "unreadable"
-        } else {
-            &value
-        };
-        return Some(format!(
-            "ssh_password_login is {value} after the step, not disabled"
-        ));
-    }
-    reload_ssh(target)
-}
-
-fn reload_ssh(target: &dyn Target) -> Option<String> {
-    if ok(target.status(
-        Program::Systemctl,
-        &["try-reload-or-restart", "ssh.service"],
-    )) {
-        None
-    } else {
-        Some("systemctl try-reload-or-restart ssh.service failed".to_string())
-    }
-}
-
-/// Puts the prior drop-in back, or removes the one of the step, and reloads sshd. A failed sync does
-/// not stop it: the timer runs its reverse once, and a person whom the step locks out needs the
-/// password login now. The reason then names the sync, and a later reverse does it again.
-fn restore_ssh(plan: &Plan<'_>) -> Option<String> {
-    let target = plan.target;
-    let drop_in = plan.drop_in();
-    let copy = plan.saved.join("sshd_conf");
-    let synced = if fsops::is_file(&copy) {
-        match fsops::restore_copy(&copy, &target.drop_in_dir(), DROP_IN_NAME) {
-            Ok(synced) => synced,
-            Err(_) => return Some(format!("cannot put back {}", drop_in.display())),
-        }
-    } else {
-        if fsops::remove_file(&drop_in).is_err() || fsops::exists(&drop_in) {
-            return Some(format!("cannot remove {}", drop_in.display()));
-        }
-        fsops::sync_dir(&target.drop_in_dir()).is_ok()
-    };
-    if !ok(target.status(Program::Sshd, &["-t"])) {
-        return Some("sshd -t refused the restored configuration".to_string());
-    }
-    reload_ssh(target).or_else(|| {
-        (!synced).then(|| {
-            format!(
-                "cannot sync {}, so a power loss can undo the restore",
-                drop_in.display()
-            )
-        })
-    })
-}
-
-fn save_account(plan: &Plan<'_>, step: &Step, dir: &Path) -> Result<(), String> {
-    let name = step.account();
-    let letter = account_letter(plan.target, name);
-    if letter.is_empty() {
-        return Err("passwd -S failed or printed an unexpected form".to_string());
-    }
-    let Some(expiry) = account_expiry(plan.target, name) else {
-        return Err("cannot read the expiry date".to_string());
-    };
-    // One line each: the letter, and the prior field 8, empty for never.
-    if fsops::write_new(&dir.join("status"), format!("{letter}\n").as_bytes()).is_err()
-        || fsops::write_new(&dir.join("expire"), format!("{expiry}\n").as_bytes()).is_err()
-    {
-        return Err("cannot write the saved state".to_string());
-    }
-    Ok(())
-}
-
-/// The step locks the password and expires the account in one shadow write. sshd checks the
-/// expiry date through PAM also for a key login, so the account takes no new login.
-fn perform_account(plan: &Plan<'_>, step: &Step) -> Option<String> {
-    let target = plan.target;
-    let name = step.account();
-    if !ok(target.status(Program::Usermod, &["-L", "-e", "1", name])) {
-        return Some("usermod -L -e 1 failed".to_string());
-    }
-    if account_letter(target, name) != "L" {
-        return Some("passwd -S does not give L after usermod -L -e 1".to_string());
-    }
-    if account_expiry(target, name).as_deref() != Some("1") {
-        return Some("the expiry date is not 1 after usermod -L -e 1".to_string());
-    }
-    None
-}
-
-/// The letter of `status` says how to restore the password lock. `L` changes nothing. Then
-/// `chage -E` puts back the expiry date of `expire`, `-1` for an empty one (never). The check
-/// compares both with the saved values exactly. A saved state with no `expire` file comes from a
-/// helper before the expiry date, which never changed it, so the expiry date stays as it is.
-fn restore_account(plan: &Plan<'_>, step: &Step) -> Option<String> {
-    let target = plan.target;
-    let name = step.account();
-    let letter = read(&plan.saved.join("status")).unwrap_or_default();
-    match letter.as_str() {
-        "L" => {}
-        "P" => {
-            if !ok(target.status(Program::Usermod, &["-U", name])) {
-                return Some("usermod -U failed".to_string());
-            }
-        }
-        "NP" => {
-            if !ok(target.status(Program::Passwd, &["-d", name])) {
-                return Some("passwd -d failed".to_string());
-            }
-        }
-        _ => return Some("the saved status letter is not L, P or NP".to_string()),
-    }
-    let expire_path = plan.saved.join("expire");
-    if !fsops::exists_or_link(&expire_path) {
-        if account_letter(target, name) != letter {
-            return Some(format!(
-                "passwd -S does not give {letter} after the restore"
-            ));
-        }
-        return None;
-    }
-    let expire = read(&expire_path).unwrap_or_else(|| "x".to_string());
-    if !expire.bytes().all(|c| c.is_ascii_digit()) {
-        return Some("the saved expiry date is not empty or a number of days".to_string());
-    }
-    let days = if expire.is_empty() { "-1" } else { &expire };
-    if !ok(target.status(Program::Chage, &["-E", days, name])) {
-        return Some("chage -E failed".to_string());
-    }
-    if account_letter(target, name) != letter {
-        return Some(format!(
-            "passwd -S does not give {letter} after the restore"
-        ));
-    }
-    if account_expiry(target, name).as_deref() != Some(expire.as_str()) {
-        let shown = if expire.is_empty() { "never" } else { &expire };
-        return Some(format!("the expiry date is not {shown} after the restore"));
-    }
-    None
-}
-
-fn save_firewall(plan: &Plan<'_>, dir: &Path) -> Result<(), String> {
-    if fsops::write_new(&dir.join("table"), format!("{}\n", plan.table()).as_bytes()).is_err() {
-        return Err("cannot write the saved state".to_string());
-    }
-    Ok(())
-}
-
-/// The rules of the table of `firewall_restrict_port`, as the shell's `perform_firewall` writes
-/// them for `nft -f -`, with the newline of its `printf '%s\n'`.
-fn firewall_rules(table: &str, port: u16, addresses: &str) -> String {
-    let other = match port {
-        1 => "0, 2-65535".to_string(),
-        65535 => "0-65534".to_string(),
-        _ => format!("0-{}, {}-65535", port - 1, port + 1),
-    };
-    let (v6, v4): (Vec<&str>, Vec<&str>) = addresses.split(',').partition(|a| a.contains(':'));
-    let mut rules = format!(
-        "table inet {table} {{\n\
-         \tchain input {{\n\
-         \t\ttype filter hook input priority -10; policy drop;\n\
-         \t\tiif \"lo\" accept\n\
-         \t\tct state established,related accept\n\
-         \t\tmeta l4proto {{ 0-5, 7-255 }} accept\n\
-         \t\ttcp dport {{ {other} }} accept"
-    );
-    if !v4.is_empty() {
-        rules.push_str(&format!(
-            "\n\t\ttcp dport {port} ip saddr {{ {} }} accept",
-            v4.join(", ")
-        ));
-    }
-    if !v6.is_empty() {
-        rules.push_str(&format!(
-            "\n\t\ttcp dport {port} ip6 saddr {{ {} }} accept",
-            v6.join(", ")
-        ));
-    }
-    rules.push_str("\n\t}\n}\n");
-    rules
-}
-
-/// The rules of the step's table, from the words that [`check_step`] checked.
-fn step_rules(plan: &Plan<'_>, step: &Step) -> Result<String, String> {
-    let [port, addresses] = step.words.as_slice() else {
-        return Err("the step has no port and addresses".to_string());
-    };
-    let port = port
-        .parse::<u16>()
-        .map_err(|_| "the port is not valid".to_string())?;
-    Ok(firewall_rules(&plan.table(), port, addresses))
-}
-
-/// The first two lines of a table file, which [`table_file_text`] explains.
-fn table_file_head(table: &str) -> String {
-    format!("table inet {table}\ndelete table inet {table}\n")
-}
-
-/// The text of a table file. `nft` runs it as one transaction: the first two lines remove a table
-/// that is loaded already, and make sure that the removal finds one. So a load never doubles the
-/// rules. The loads give `nft` the text of [`in_place`] first.
-fn table_file_text(table: &str, rules: &str) -> String {
-    format!("{}{rules}", table_file_head(table))
-}
-
-/// The text of a table file with `flush table` in place of `delete table`. The load then keeps a table
-/// that is loaded, with its chain and the drop policy of the chain. A load that deletes and creates
-/// the table leaves the port open for a moment.
-///
-/// `None` for a text that is not whole: the two lines of this helper, then one table block up to its
-/// last `}`. A text that is cut after the two lines would empty a loaded table, and the chain would
-/// drop all new traffic.
-fn in_place(table: &str, text: &[u8]) -> Option<String> {
-    let rules = std::str::from_utf8(text)
-        .ok()?
-        .strip_prefix(&table_file_head(table))?;
-    let whole = rules.starts_with(&format!("table inet {table} {{\n")) && rules.ends_with("\n}\n");
-    whole.then(|| format!("table inet {table}\nflush table inet {table}\n{rules}"))
-}
-
-/// Whether the boot unit is enabled for every boot. The printed word decides, because
-/// `systemctl is-enabled` also exits 0 for a unit that is enabled until the next restart only.
-fn boot_unit_enabled(target: &dyn Target) -> bool {
-    output_of(target, Program::Systemctl, &["is-enabled", BOOT_UNIT])
-        .is_some_and(|state| state == "enabled")
-}
-
-/// The reason of a target whose boot unit is not enabled.
-fn boot_unit_reason() -> String {
-    format!("{BOOT_UNIT} is not enabled, so the table would not survive a restart")
-}
-
-/// Whether systemd has loaded the drop-in of `nftables.service`. systemd is asked, not the file
-/// system, because a file that systemd has not loaded protects nothing. A failed call counts as
-/// not loaded.
-fn drop_in_loaded(target: &dyn Target) -> bool {
-    output_of(
-        target,
-        Program::Systemctl,
-        &["show", "-p", "DropInPaths", "--value", NFTABLES_UNIT],
-    )
-    .is_some_and(|paths| paths.split_whitespace().any(|p| p == NFTABLES_DROP_IN))
-}
-
-/// The mount of its own that holds `dir`, from the text of `/proc/self/mountinfo`. The mounts at
-/// `/`, `/usr` and `/etc` do not count: the system has them before it starts any unit.
-fn own_mount<'a>(mounts: &'a str, dir: &str) -> Option<&'a str> {
-    mounts
-        .lines()
-        .filter_map(|line| line.split(' ').nth(4))
-        .filter(|at| !matches!(*at, "/" | "/usr" | "/etc") && Path::new(dir).starts_with(at))
-        .max_by_key(|at| at.len())
-}
-
-/// The reason of a target whose boot unit would start before the helper or the table files are there.
-/// The unit waits for no mount, because a mount can need the network, and the unit comes before it.
-fn mount_reason(target: &dyn Target) -> Option<String> {
-    let Some(mounts) = target.mounts() else {
-        return Some("cannot read /proc/self/mountinfo".to_string());
-    };
-    [HELPER_PATH, TABLES_DIR].into_iter().find_map(|path| {
-        own_mount(&mounts, path).map(|at| {
-            format!(
-                "{at} is a mount of its own and {BOOT_UNIT} waits for no mount, so the table would \
-                 not survive a restart. Move {at} to the root file system, or restrict the port by \
-                 hand"
-            )
-        })
-    })
-}
-
-/// The reason of a target on which the table would not last, or `None`.
-fn would_not_last(target: &dyn Target) -> Option<String> {
-    if !boot_unit_enabled(target) {
-        return Some(boot_unit_reason());
-    }
-    if !drop_in_loaded(target) {
-        return Some(format!(
-            "the drop-in {NFTABLES_DROP_IN} is not loaded, so a start or reload of {NFTABLES_UNIT} \
-             would remove the table"
-        ));
-    }
-    mount_reason(target)
 }
 
 /// What the mark of a table file says.
@@ -1067,14 +399,9 @@ enum Mark {
     Other,
 }
 
-/// The name of the mark of a table.
-fn mark_name(table: &str) -> String {
-    format!("{table}.mark")
-}
-
 /// Reads the mark of a table, with no link on its path. Only the exact words count.
-fn read_mark(target: &dyn Target, table: &str) -> Mark {
-    let path = target.tables_dir().join(mark_name(table));
+fn read_mark(target: &dyn Target, table: &Table) -> Mark {
+    let path = runner::path_of(target, &Place::TableMark(table.clone()));
     match fsops::read_owned_file(&path, target.file_owner().0, STOPPING.len()) {
         Ok(text) if text == CONFIRMED.as_bytes() => Mark::Confirmed,
         Ok(text) if text == STOPPING.as_bytes() => Mark::Stopping,
@@ -1083,64 +410,27 @@ fn read_mark(target: &dyn Target, table: &str) -> Mark {
     }
 }
 
-/// Writes the mark of the plan's table file, on the disk when it returns.
-fn write_mark(plan: &Plan<'_>, word: &str) -> Result<(), String> {
-    let target = plan.target;
-    let name = mark_name(&plan.table());
-    fsops::write_replace_keep(
-        &target.tables_dir(),
-        &name,
-        word.as_bytes(),
-        target.file_owner(),
-        0o644,
-    )
-    .map_err(|_| format!("cannot write {}", plan.mark_file().display()))
-}
-
-/// Removes a file of the table folder and syncs the folder, and before that a temporary file that a
-/// killed run left. Only the first can fail the removal, because nothing reads the temporary name.
-fn remove_from_tables(path: &Path) -> Result<(), String> {
-    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-        let _ = fsops::remove_file(&path.with_file_name(fsops::temporary_name(name)));
-    }
-    fsops::remove_synced(path)
-        .map_err(|_| format!("cannot remove {} or sync its folder", path.display()))
-}
-
-/// What [`remove_table_files`] left behind.
-enum Left {
-    Nothing,
-    /// One of the two, with its reason. No restart loads the table.
-    One(String),
-    /// Both, with their reasons. A restart can load the table.
-    Both(String),
-}
-
-/// Removes the mark, then the table file. The table does not load any more once one of the two
-/// removals is on the disk, so a failure of the first does not stop the second.
-fn remove_table_files(plan: &Plan<'_>) -> Left {
-    let mark = remove_from_tables(&plan.mark_file()).err();
-    let file = remove_from_tables(&plan.table_file()).err();
-    match (mark, file) {
-        (None, None) => Left::Nothing,
-        (Some(why), None) | (None, Some(why)) => Left::One(why),
-        (Some(mark), Some(file)) => Left::Both(format!("{mark}, and {file}")),
-    }
-}
-
 /// Takes back a table file that no `confirm` has confirmed, with its mark, and gives the failure with
 /// `reason`. What is left behind is named in the reason. [`fsops::remove_synced`] removes nothing and
 /// succeeds when the table folder is missing or is not a real folder, and the files can come back
 /// with the folder, so the reason says that too.
-fn take_back_table(plan: &Plan<'_>, reason: String) -> Failure {
-    let dir = plan.target.tables_dir();
-    let reason = match remove_table_files(plan) {
-        Left::One(why) | Left::Both(why) => format!("{reason}, and {why}"),
-        Left::Nothing if fsops::sync_dir(&dir).is_err() => format!(
+fn take_back_table(plan: &Plan<'_>, step: &Step, reason: String) -> Failure {
+    let failed: Vec<String> = step
+        .recipe
+        .take_back
+        .iter()
+        .filter_map(|action| plan.perform(std::slice::from_ref(action)).err())
+        .collect();
+    let folder = [Action::SyncFolder(Folder::Tables)];
+    let reason = if !failed.is_empty() {
+        format!("{reason}, and {}", failed.join(", and "))
+    } else if plan.perform(&folder).is_err() {
+        format!(
             "{reason}, and {} is missing or is not a real folder, so an unconfirmed table file can be left",
-            dir.display()
-        ),
-        Left::Nothing => reason,
+            plan.target.tables_dir().display()
+        )
+    } else {
+        reason
     };
     Failure {
         code: EXIT_CHANGED,
@@ -1148,114 +438,10 @@ fn take_back_table(plan: &Plan<'_>, reason: String) -> Failure {
     }
 }
 
-/// Makes the step's table file: the boot unit is enabled, the drop-in of `nftables.service` is
-/// loaded, and the file holds the rules that `apply` loaded. A file that already holds them stays as
-/// it is, and one with another text is replaced. The table lasts only with a mark, which the caller
-/// writes after this ([`write_mark`]).
-///
-/// A failure never removes a table file. The caller does, when the file is not confirmed.
-fn keep_table(plan: &Plan<'_>, step: &Step) -> Result<(), String> {
-    let target = plan.target;
-    let owner = target.file_owner();
-    if let Some(why) = would_not_last(target) {
-        return Err(why);
-    }
-    let text = table_file_text(&plan.table(), &step_rules(plan, step)?);
-    let dir = target.tables_dir();
-    // This syncs the folder and its parent in every run. An earlier run can have failed or been
-    // killed before its own sync, also after the rename of a file below.
-    fsops::ensure_owned_dir(&dir, owner, 0o755).map_err(|e| format!("{} {e}", dir.display()))?;
-    let file = plan.table_file();
-    if fsops::read_owned_file(&file, owner.0, text.len()).is_ok_and(|b| b == text.as_bytes()) {
-        return Ok(());
-    }
-    fsops::write_replace_keep(&dir, &plan.table_file_name(), text.as_bytes(), owner, 0o644)
-        .map_err(|_| format!("cannot write {}", file.display()))
-}
-
-/// The table drops new TCP connections to the port from addresses outside the list, and accepts
-/// every other packet. nftables drops a packet that any base chain drops, so the other tables
-/// keep their own rules.
-fn perform_firewall(plan: &Plan<'_>, step: &Step) -> Option<String> {
-    let target = plan.target;
-    let table = plan.table();
-    let port_word = step.words[0].as_str();
-    let rules = match step_rules(plan, step) {
-        Ok(rules) => rules,
-        Err(why) => return Some(why),
-    };
-    if !ok(target.status_with_input(Program::Nft, &["-f", "-"], rules.as_bytes())) {
-        return Some("nft -f refused the table".to_string());
-    }
-    if !ok(target.status(Program::Nft, &["list", "table", "inet", &table])) {
-        return Some(format!(
-            "nft list table found no table {table} after the step"
-        ));
-    }
-    let value = target.read_fact(Fact::Listening, Some(port_word));
-    match value.as_str() {
-        "" => Some(format!(
-            "listening {port_word} cannot be read after the step"
-        )),
-        // blocked: the list holds no entry of any family that the listener serves, so no served
-        // family has a counted accept under the table's policy drop chain.
-        "non-local firewall=restricted" | "non-local firewall=blocked" => None,
-        v if v.starts_with("non-local") => Some(format!(
-            "listening {port_word} is {v} after the step, not non-local firewall=restricted or blocked"
-        )),
-        _ => None,
-    }
-}
-
-/// Removes the mark and the table file, then the table, so that a run killed half way never leaves
-/// files that bring a removed table back at a restart. A file that cannot be removed does not keep
-/// the table: the timer runs its reverse once, and a client that the rule locks out needs the port
-/// open now. The reason then names the file, and a later reverse removes it. A file or a table that is
-/// already gone counts as restored.
-fn restore_firewall(plan: &Plan<'_>) -> Option<String> {
-    let target = plan.target;
-    let left = remove_table_files(plan);
-    let table = plan.table();
-    let _ = target.status(Program::Nft, &["delete", "table", "inet", &table]);
-    let table_left = match table_present(target, &table) {
-        Table::Present => Some("nft delete table failed"),
-        Table::Failed => Some("nft list tables failed"),
-        Table::Absent => None,
-    };
-    match (left, table_left) {
-        (Left::Nothing, table) => table.map(str::to_string),
-        (Left::One(why) | Left::Both(why), Some(table)) => Some(format!("{why}, and {table}")),
-        (Left::One(why), None) => Some(format!(
-            "{why}. The table is removed, and no restart loads it"
-        )),
-        (Left::Both(why), None) => Some(format!(
-            "{why}, so a restart can load the table again. The table is removed"
-        )),
-    }
-}
-
-/// The reason for a step type outside `IMPLEMENTED_STEPS`. [`check_step`] refuses it first, so the
-/// arms below that give it only keep a step type without its code from doing anything.
-const NOT_PERFORMED: &str = "the helper does not perform this step type";
-
-/// Writes the renames of the shadow tools to the disk. They sync the new `/etc/shadow`, but not
-/// its folder, so without this a power loss can bring the old file back.
-fn sync_accounts(target: &dyn Target) -> Option<String> {
-    let dir = target.account_dir();
-    fsops::sync_dir(&dir)
-        .is_err()
-        .then(|| format!("cannot sync {}", dir.display()))
-}
-
-/// Restores the prior state of the step type. A failed sync never stops it: each restore does all
-/// of its work first and then gives the sync as its reason.
-fn restore(plan: &Plan<'_>, step: &Step) -> Option<String> {
-    match step.step {
-        StepType::SshDisablePasswordLogin => restore_ssh(plan),
-        StepType::AccountLock => restore_account(plan, step).or_else(|| sync_accounts(plan.target)),
-        StepType::FirewallRestrictPort => restore_firewall(plan),
-        _ => Some(NOT_PERFORMED.to_string()),
-    }
+/// Restores the prior state of the step. A failed sync never stops it.
+fn restore(plan: &Plan<'_>, step: &Step) -> Result<(), String> {
+    let undo = step.recipe.undo(&plan.saved.prior());
+    runner::undo(plan.target, &plan.saved, &undo)
 }
 
 /// `apply cancel <step type> <parameter>... <plan id> [<guard delay>]`: uses up the signed block of
@@ -1284,120 +470,7 @@ pub fn cancel(
         return quit(EXIT_REFUSED, NOT_PERFORMED);
     };
     enter_write_mode();
-    claim(&kind_folder(target, kind)?, &signed)
-}
-
-/// Makes sure that the folder `names` of a kind and its parent exist. They get mode 0755 on their
-/// descriptors, because the mask of the write modes is 0077. They hold no secret: the timers show the
-/// plan ids to every account already.
-fn ensure_names_dir(target: &dyn Target, names: &Path) -> Result<(), String> {
-    for dir in [&target.pending_dir(), names] {
-        fsops::ensure_dir_with_mode(dir, target.file_owner(), 0o755).map_err(|e| match e {
-            fsops::OwnedDirError::NotDirectory | fsops::OwnedDirError::BadOwner => {
-                format!("{} {e}", dir.display())
-            }
-            _ => format!("cannot create {}", dir.display()),
-        })?;
-    }
-    Ok(())
-}
-
-/// Gives the reason when a kind has saved states and its folder of the names is gone. A new folder of
-/// that kind would let `pending` leave those out. One of another kind would be hidden once a file
-/// system that is not mounted is back, with the name of the new plan in it. With no saved state there
-/// is nothing to leave out, and [`write_name`] makes the folder again.
-///
-/// [`kind_folder`] calls it without the lock. The saved states are read first, and a saved state comes
-/// after its folder of the names, so a first run at the same time is no fault.
-fn names_are_there(target: &dyn Target) -> Result<(), String> {
-    for kind in Kind::ALL {
-        let (names, dir) = (names_dir(target, kind), kind_dir(target, kind));
-        // A path that is no folder holds no saved state.
-        if !fsops::is_directory(&dir) {
-            continue;
-        }
-        let states = fsops::list_names(&dir);
-        // A path of the names that is no folder gets its reason from write_name.
-        if fsops::has_entry(&names).unwrap_or(true) {
-            continue;
-        }
-        let Ok(states) = states else {
-            return Err(format!("{} cannot be read", dir.display()));
-        };
-        if states.iter().any(|n| valid_plan_id(n) && n != SIGNED_DIR) {
-            return Err(format!(
-                "{}, but {} has saved states",
-                missing(&names),
-                dir.display()
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// Puts the name of the plan where `pending` reads it, on the disk when it returns: the file, the
-/// folder of the kind, the folder of the names and its parent. A name that is there already is
-/// accepted, because a run that was cut off can have left it. The mode of a folder that such a run
-/// left is set again ([`ensure_names_dir`]).
-fn write_name(plan: &Plan<'_>) -> Result<(), String> {
-    let names = plan.names_dir();
-    ensure_names_dir(plan.target, &names)?;
-    let file = plan.name_file();
-    let cannot = |what: &str| format!("cannot {what} {}", file.display());
-    match fsops::create_new(&file) {
-        Ok(_) => {}
-        Err(fsops::FsError::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(_) => return Err(cannot("create")),
-    }
-    fsops::sync_file(&file)
-        .and_then(|()| names.ancestors().take(3).try_for_each(fsops::sync_dir))
-        .map_err(|_| cannot("sync"))
-}
-
-/// Removes the name of the plan. A name that is absent counts as removed. The sync after the removal
-/// can fail with no effect on the result: a power loss can then bring back a name with no saved
-/// state, which only keeps the plan open until a `reverse` clears it.
-fn remove_name(plan: &Plan<'_>) -> Result<(), fsops::FsError> {
-    let file = plan.name_file();
-    if !fsops::has_entry(&file)? {
-        return Ok(());
-    }
-    fsops::remove_file(&file)?;
-    let _ = fsops::sync_dir(&plan.names_dir());
-    Ok(())
-}
-
-/// Removes the name of a plan that has no saved state in this kind, under the first lock. Gives the
-/// reason when the name stays.
-///
-/// Only the folder of the kind, with no entry of the plan in it, shows that the saved state is gone. A
-/// missing folder can come back with the saved state, when its file system is mounted again. The kind
-/// folder is synced first: an earlier run can have removed the saved state and failed at that sync, and
-/// the saved state must not come back without its name.
-fn clear_stale_name(plan: &Plan<'_>) -> Result<(), String> {
-    let cannot = |_| format!("cannot remove {}", plan.name_file().display());
-    if !fsops::has_entry(&plan.name_file()).map_err(cannot)? {
-        return Ok(());
-    }
-    let dir = plan.kind_dir();
-    if !fsops::has_entry(&dir).map_err(cannot)? {
-        return Err(name_stays(plan));
-    }
-    // An entry that is no saved state, or a folder that cannot be read, proves nothing.
-    if fsops::has_entry(&plan.saved).map_err(cannot)? {
-        return Err(format!("{} is not a directory", plan.saved.display()));
-    }
-    fsops::sync_dir(&dir).map_err(cannot)?;
-    remove_name(plan).map_err(cannot)
-}
-
-/// The reason of a name that `reverse` keeps, because the folder of the kind is missing.
-fn name_stays(plan: &Plan<'_>) -> String {
-    format!(
-        "{}, so the name {} stays",
-        missing(&plan.kind_dir()),
-        plan.name_file().display()
-    )
+    claim(&folders(target).kind_folder(kind)?, &signed)
 }
 
 /// `apply <step type> <parameter>... <plan id> [<guard delay>]`, after [`crate::parse_args`]
@@ -1422,14 +495,16 @@ pub fn apply(
         delay,
     };
     let signed = checked(target, &call, input)?;
+    let id = plan_of(plan_id)?;
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    let step = match Step::new(step, &words) {
+    let step = match Step::new(step, &words, &id) {
         Ok(step) => step,
         // parse_args checked the words, so this does not happen.
         Err(Refusal(reason)) => return quit(EXIT_REFUSED, reason),
     };
     enter_write_mode();
-    let kind_dir = kind_folder(target, step.kind)?;
+    let folders = folders(target);
+    let kind_dir = folders.kind_folder(step.kind)?;
     // From here on, a plan id that another run holds exits 3: that run, such as a copy of the same
     // signed block, can change the target.
     // The first lock stays held to the end of this run, also during the wait for the second one. So
@@ -1445,9 +520,13 @@ pub fn apply(
     // the lock can outlast the block's `not-after`, so the clock is read again here, and an expired
     // block is not claimed. The result counts only after the checks of the plan id, whose exit 3
     // says more: another run can have changed the target.
-    let plan = Plan::new(target, step.kind, plan_id);
+    let plan = Plan::new(target, step.kind, &id);
     let claimed = writable(&kind_dir, EXIT_CANNOT)
-        .and_then(|()| names_are_there(target).or_else(|why| quit(EXIT_CANNOT, why)))
+        .and_then(|()| {
+            folders
+                .names_are_there()
+                .or_else(|why| quit(EXIT_CANNOT, why))
+        })
         .and_then(|()| match &signed {
             None => Ok(()),
             Some(signed) => {
@@ -1460,24 +539,28 @@ pub fn apply(
             }
         });
     // In any kind: the timer has one name for each plan id, so two kinds cannot share one.
-    if Plan::of_each_kind(target, plan_id)
+    if Plan::of_each_kind(target, &id)
         .iter()
-        .any(|plan| fsops::exists_or_link(&plan.saved))
+        .any(|plan| plan.saved.is_in_use())
     {
         return quit(
             EXIT_IN_USE,
             format!("plan {plan_id} already has a saved state"),
         );
     }
-    if timer_loaded(target, plan_id)? {
-        return quit(
-            EXIT_IN_USE,
-            format!("plan {plan_id} already has a scheduled reverse"),
-        );
+    match runner::timer_loaded(target, &plan.id) {
+        Some(false) => {}
+        Some(true) => {
+            return quit(
+                EXIT_IN_USE,
+                format!("plan {plan_id} already has a scheduled reverse"),
+            );
+        }
+        None => return quit(EXIT_CANNOT, "systemctl show failed"),
     }
     claimed?;
 
-    let _tables_lock = if step.step == StepType::FirewallRestrictPort {
+    let _tables_lock = if step.is_firewall() {
         let lock = take_tables_lock(target, wait, EXIT_CANNOT)?;
         // This wait can outlast the block's `not-after` too. The nonce stays used.
         if let Some(signed) = &signed
@@ -1490,145 +573,54 @@ pub fn apply(
         None
     };
 
-    // The precondition of the step type.
-    match step.step {
-        StepType::SshDisablePasswordLogin => {
-            // The drop-in and its restore open the folder with no link on its path, so a folder
-            // that only a link reaches is refused here, before the saved state exists.
-            let dir = target.drop_in_dir();
-            if !fsops::is_dir_no_follow(&dir) {
-                return quit(EXIT_CANNOT, format!("{} is not a directory", dir.display()));
-            }
-        }
-        StepType::AccountLock => {
-            let name = step.account();
-            match target.status(Program::Getent, &["passwd", name]) {
-                Ok(Some(0)) => {}
-                Ok(Some(2)) => {
-                    return quit(EXIT_CANNOT, format!("the account {name} does not exist"));
-                }
-                _ => return quit(EXIT_CANNOT, "getent failed"),
-            }
-        }
-        StepType::FirewallRestrictPort => match table_present(target, &plan.table()) {
-            Table::Absent => {
-                // A table that a restart removes is no fix. An old mark of the same name would
-                // confirm the new file, and an old file would load with the new mark.
-                if let Some(why) = would_not_last(target) {
-                    return quit(EXIT_CANNOT, why);
-                }
-                let dir = target.tables_dir();
-                if let Err(e) = fsops::check_owned_dir(&dir, target.file_owner().0) {
-                    return quit(EXIT_CANNOT, format!("{} {e}", dir.display()));
-                }
-                for file in [plan.table_file(), plan.mark_file()] {
-                    if fsops::exists_or_link(&file) {
-                        return quit(EXIT_CANNOT, format!("{} already exists", file.display()));
-                    }
-                }
-            }
-            Table::Present => {
-                return quit(
-                    EXIT_CANNOT,
-                    format!("the table inet {} already exists", plan.table()),
-                );
-            }
-            Table::Failed => return quit(EXIT_CANNOT, "nft list tables failed"),
-        },
-        _ => return quit(EXIT_REFUSED, NOT_PERFORMED),
+    let recipe = &step.recipe;
+    if let Err(why) = plan.perform(&recipe.before) {
+        return quit(EXIT_CANNOT, why);
     }
 
-    // The prior state goes into a temporary folder, renamed when complete.
-    let tmp = plan.temporary();
-    if fsops::remove_tree(&tmp).is_err() {
-        return quit(EXIT_CANNOT, format!("cannot remove {}", tmp.display()));
-    }
-    if fsops::make_private_dir(&tmp).is_err() {
-        return quit(EXIT_CANNOT, format!("cannot create {}", tmp.display()));
-    }
-    let saved_ok = (|| {
-        const CANNOT: &str = "cannot write the saved state";
-        fsops::write_new(&tmp.join("step"), format!("{}\n", step.line).as_bytes())
-            .map_err(|_| CANNOT.to_string())?;
+    // The prior state goes into a temporary folder, renamed when complete. The whole saved state is
+    // on the disk before the change starts.
+    plan.saved.begin()?;
+    let saved = (|| {
+        plan.saved.add("step", &format!("{}\n", step.line))?;
         if let Some(signed) = &signed {
-            fsops::write_new(&tmp.join("signature"), signed.record().as_bytes())
-                .map_err(|_| CANNOT.to_string())?;
+            plan.saved.add("signature", &signed.record())?;
         }
-        match step.step {
-            StepType::SshDisablePasswordLogin => save_ssh(&plan, &tmp)?,
-            StepType::AccountLock => save_account(&plan, &step, &tmp)?,
-            StepType::FirewallRestrictPort => save_firewall(&plan, &tmp)?,
-            _ => return Err(NOT_PERFORMED.to_string()),
-        }
-        // The whole saved state is on the disk before the change starts, so that a reverse finds it
-        // after a power loss. The names of the kind folder and of the state folder too: this run can
-        // have created them, or an earlier one that was cut off before its sync. The name for
-        // `pending` is on the disk before the saved state has its place.
-        fsops::sync_files(&tmp).map_err(|_| CANNOT.to_string())?;
-        write_name(&plan)?;
-        fsops::rename(&tmp, &plan.saved)
-            .and_then(|()| kind_dir.ancestors().take(3).try_for_each(fsops::sync_dir))
-            .map_err(|_| CANNOT.to_string())
+        plan.perform(&recipe.save)?;
+        plan.saved.finish()
     })();
-    if let Err(why) = saved_ok {
+    if let Err(why) = saved {
         // Nothing is changed yet. The plan had no saved state before this run.
-        let _ = fsops::remove_tree(&tmp);
-        let _ = remove_saved(&plan, false);
+        plan.saved.discard();
         return quit(EXIT_CANNOT, why);
     }
 
     // The guard: the reverse is scheduled before the step, so a step never runs without it.
-    if let Some(delay) = delay {
-        let unit = format!("--unit=seawall-reverse-{plan_id}");
-        let on_active = format!("--on-active={delay}s");
-        let started = ok(target.status(
-            Program::SystemdRun,
-            &[
-                &unit,
-                &on_active,
-                "--timer-property=AccuracySec=1s",
-                "--timer-property=RemainAfterElapse=no",
-                "--collect",
-                HELPER_PATH,
-                "reverse",
-                plan_id,
-            ],
-        ));
-        if !started {
-            // systemd-run can fail after it created the units, which would block a retry.
-            stop_unit(target, &plan.timer());
-            stop_unit(target, &plan.service());
-            let _ = remove_saved(&plan, false);
-            return quit(EXIT_CANNOT, "systemd-run failed, so the step did not run");
-        }
+    if let Some(delay) = delay
+        && let Err(why) = plan.perform(&[Action::StartTimer(plan.id.clone(), delay)])
+    {
+        plan.saved.discard();
+        return quit(EXIT_CANNOT, why);
     }
 
-    let step_why = match step.step {
-        StepType::SshDisablePasswordLogin => perform_ssh(&plan),
-        StepType::AccountLock => {
-            perform_account(&plan, &step).or_else(|| sync_accounts(plan.target))
-        }
+    let done = plan.perform(&recipe.change).and_then(|()| {
         // With a guard delay, confirm writes the table file and its mark.
-        StepType::FirewallRestrictPort => perform_firewall(&plan, &step).or_else(|| {
-            if delay.is_some() {
-                return None;
-            }
-            keep_table(&plan, &step)
-                .and_then(|()| write_mark(&plan, CONFIRMED))
-                .err()
-        }),
-        _ => Some(NOT_PERFORMED.to_string()),
-    };
-    let Some(step_why) = step_why else {
+        if delay.is_some() || !step.is_firewall() {
+            return Ok(());
+        }
+        plan.perform(&recipe.keep)?;
+        plan.write_mark(CONFIRMED)
+    });
+    let Err(step_why) = done else {
         return Ok(());
     };
-    if let Some(why) = restore(&plan, &step) {
+    if let Err(why) = restore(&plan, &step) {
         return fail_reverse(
             &plan.saved,
             format!("{step_why}, and the restore failed: {why}. The saved state stays"),
         );
     }
-    if delay.is_some() && !stop_unit(target, &plan.timer()) {
+    if delay.is_some() && plan.stop(Guard::Timer).is_err() {
         return quit(
             EXIT_CANNOT,
             format!(
@@ -1636,7 +628,7 @@ pub fn apply(
             ),
         );
     }
-    let _ = remove_saved(&plan, false);
+    plan.saved.discard();
     quit(EXIT_CANNOT, format!("{step_why}. The state is restored"))
 }
 
@@ -1661,9 +653,10 @@ fn no_applied_step(plan_id: &str) -> String {
 /// The shell's `write_mode_plan` after the argument checks: tells the timer's own reverse, enters
 /// the write mode, takes the first lock and looks for the saved state in each kind.
 ///
-/// A plan with no saved state exits 1. A `reverse` then also clears the name that a run which was cut
-/// off left for `pending`, or says why the name stays ([`clear_stale_name`]). With no state folder
-/// there is no lock, so nothing is created and every name stays. `confirm` clears nothing.
+/// A plan with no saved state exits 1. A `reverse` then also clears the name that a run which was
+/// cut off left for `pending`, or says why the name stays ([`Saved::clear_stale_name`]). With no
+/// state folder there is no lock, so nothing is created and every name stays. `confirm` clears
+/// nothing.
 fn write_mode_plan<'a>(
     target: &'a dyn Target,
     reverse: bool,
@@ -1672,7 +665,8 @@ fn write_mode_plan<'a>(
     if plan_id == SIGNED_DIR {
         return reserved_plan_id();
     }
-    let service = format!("seawall-reverse-{plan_id}.service");
+    let id = plan_of(plan_id)?;
+    let service = Guard::Service.unit(&id);
     let mut timer_run = false;
     // The reverse that the timer starts runs in the control group of its transient service. A
     // reverse over SSH runs in the session scope of seawall-write, under /user.slice/, and that
@@ -1690,26 +684,18 @@ fn write_mode_plan<'a>(
         if reverse {
             // A name that cannot be looked up counts as one that stays.
             reasons.extend(
-                Plan::of_each_kind(target, plan_id)
+                Plan::of_each_kind(target, &id)
                     .iter()
-                    .filter(|plan| fsops::has_entry(&plan.name_file()).unwrap_or(true))
-                    .map(name_stays),
+                    .filter(|plan| plan.saved.may_have_name())
+                    .map(|plan| plan.saved.name_stays()),
             );
         }
         return quit(EXIT_CANNOT, reasons.join(", and "));
     }
     // The timer runs the helper as the main process of the service, so its PID tells that run
     // also when the control group check above does not.
-    if reverse && !timer_run {
-        let pid = output_of(
-            target,
-            Program::Systemctl,
-            &["show", "-p", "MainPID", "--value", &service],
-        )
-        .unwrap_or_default();
-        if pid == std::process::id().to_string() {
-            timer_run = true;
-        }
+    if reverse && !timer_run && runner::main_pid(target, &id) == std::process::id().to_string() {
+        timer_run = true;
     }
     let wait = if timer_run {
         LockWait::Timer
@@ -1717,13 +703,17 @@ fn write_mode_plan<'a>(
         LockWait::Mode(Instant::now())
     };
     let lock = take_lock(target, wait)?;
-    let (plans, others): (Vec<_>, Vec<_>) = Plan::of_each_kind(target, plan_id)
+    let (plans, others): (Vec<_>, Vec<_>) = Plan::of_each_kind(target, &id)
         .into_iter()
-        .partition(|plan| fsops::is_directory(&plan.saved));
+        .partition(|plan| plan.saved.is_there());
     if plans.is_empty() {
         let mut reasons = vec![no_applied_step(plan_id)];
         if reverse {
-            reasons.extend(others.iter().filter_map(|p| clear_stale_name(p).err()));
+            reasons.extend(
+                others
+                    .iter()
+                    .filter_map(|p| p.saved.clear_stale_name().err()),
+            );
         }
         return quit(EXIT_CANNOT, reasons.join(", and "));
     }
@@ -1735,49 +725,11 @@ fn write_mode_plan<'a>(
     })
 }
 
-/// Removes the saved state of a plan whose prior state is back and on the disk, then its name. The
-/// folder first gets its temporary name, so a run that is cut off leaves the whole saved state or
-/// none: with only a part of it, a later `reverse` would remove a prior drop-in that it no longer
-/// finds a copy of. The next `apply` of the plan id removes a temporary folder that is left.
-///
-/// With `keep`, the whole saved state stays for the next `reverse` when the kind folder cannot be
-/// synced or the name cannot be removed. Without `keep` it goes all the same: an `apply` that failed
-/// left the target as before, so nothing needs it. The name stays in both cases, and after a sync
-/// that failed it must: a power loss can bring the saved state back, and `pending` must list it then.
-fn remove_saved(plan: &Plan<'_>, keep: bool) -> Result<(), fsops::FsError> {
-    let tmp = plan.temporary();
-    fsops::remove_tree(&tmp)?;
-    if !fsops::exists_or_link(&plan.saved) {
-        // An `apply` that failed before the saved state had its place can have written the name.
-        let _ = clear_stale_name(plan);
-        return Ok(());
-    }
-    fsops::rename(&plan.saved, &tmp)?;
-    let removed = fsops::sync_dir(&plan.kind_dir()).and_then(|()| remove_name(plan));
-    if keep && removed.is_err() {
-        let _ = fsops::rename(&tmp, &plan.saved);
-        let _ = fsops::sync_dir(&plan.kind_dir());
-        return removed;
-    }
-    let _ = fsops::remove_tree(&tmp);
-    Ok(())
-}
-
 /// The step of a saved state, read and checked again. The words are checked one by one, the line
 /// must read back the same, and the step must have the kind of the folder that holds it. The shell
 /// splits the line on blanks, tabs and newlines.
 fn saved_step(plan: &Plan<'_>) -> Result<Step, String> {
-    let plan_id = plan.plan_id;
-    let step_file = plan.saved.join("step");
-    if !fsops::is_file(&step_file) || fsops::is_link(&step_file) {
-        return Err(format!("the saved state of {plan_id} has no step file"));
-    }
-    let Some(line) = read(&step_file) else {
-        return Err(format!("cannot read the saved state of {plan_id}"));
-    };
-    if line.contains('\n') {
-        return Err(format!("the step file of {plan_id} has more than one line"));
-    }
+    let line = plan.saved.step_line()?;
     let words: Vec<&str> = line
         .split([' ', '\t', '\n'])
         .filter(|w| !w.is_empty())
@@ -1785,13 +737,16 @@ fn saved_step(plan: &Plan<'_>) -> Result<Step, String> {
     let step = words
         .split_first()
         .filter(|_| words.len() <= 3)
-        .and_then(|(&name, parameters)| Step::new(StepType::implemented(name)?, parameters).ok())
+        .and_then(|(&name, parameters)| {
+            Step::new(StepType::implemented(name)?, parameters, &plan.id).ok()
+        })
         .filter(|s| s.line == line)
-        .ok_or_else(|| format!("the step file of {plan_id} breaks the input rules"))?;
-    if step.kind != plan.kind {
+        .ok_or_else(|| format!("the step file of {} breaks the input rules", plan.id))?;
+    if step.kind != plan.saved.kind() {
         return Err(format!(
-            "the step file of {plan_id} has a step of another kind than {}",
-            plan.kind.folder()
+            "the step file of {} has a step of another kind than {}",
+            plan.id,
+            plan.saved.kind().folder()
         ));
     }
     Ok(step)
@@ -1800,10 +755,10 @@ fn saved_step(plan: &Plan<'_>) -> Result<Step, String> {
 /// `confirm <plan id>`: stops the reverse timer and its service. The saved state stays, so that
 /// a later reverse can restore it.
 ///
-/// For `firewall_restrict_port`, it first writes the table file ([`keep_table`]), then the mark
+/// For `firewall_restrict_port`, it first writes the table file ([`Recipe::keep`]), then the mark
 /// [`STOPPING`], so a failed write leaves the timer armed and the target reverses the step by
-/// itself. Then it stops the timer and writes the mark [`CONFIRMED`]. The mark tells a `confirm` that
-/// fails what it finds:
+/// itself. Then it stops the timer and writes the mark [`CONFIRMED`]. The mark tells a `confirm`
+/// that fails what it finds:
 ///
 /// - [`Mark::Confirmed`]: a confirmed plan. Nothing is removed, so a lasting fix stays lasting.
 /// - [`Mark::Missing`]: no `confirm` came to the stop of the timer. The table file is taken back,
@@ -1827,10 +782,10 @@ pub fn confirm(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
         );
     };
     // Before the timer and the table files, so a confirm that cannot keep its result changes nothing.
-    writable(&plan.kind_dir(), EXIT_CANNOT)?;
+    writable(&plan.saved.kind_dir(), EXIT_CANNOT)?;
     // After a failed reverse, the units stay as they are, so a loaded timer still runs. Here and
     // for a step file that cannot be read, only a reverse helps, so nothing is taken back.
-    if fsops::exists(&plan.saved.join("reverse-failed")) {
+    if plan.saved.reverse_failed() {
         return quit(
             EXIT_CHANGED,
             format!(
@@ -1842,7 +797,7 @@ pub fn confirm(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
         Ok(step) => step,
         Err(why) => return quit(EXIT_CHANGED, why),
     };
-    let firewall = step.step == StepType::FirewallRestrictPort;
+    let firewall = step.is_firewall();
     let _tables_lock = if firewall {
         Some(take_tables_lock(target, mode.wait, EXIT_CHANGED)?)
     } else {
@@ -1857,10 +812,19 @@ pub fn confirm(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
         };
         return Err(match mark {
             Mark::Confirmed => failure,
-            Mark::Missing if !fsops::exists_or_link(&plan.table_file()) => failure,
-            Mark::Missing => take_back_table(plan, failure.reason),
-            Mark::Stopping | Mark::Other if timer_loaded(target, plan_id).unwrap_or(false) => {
-                take_back_table(plan, failure.reason)
+            Mark::Missing
+                if !fsops::exists_or_link(&runner::path_of(
+                    target,
+                    &Place::TableFile(plan.table.clone()),
+                )) =>
+            {
+                failure
+            }
+            Mark::Missing => take_back_table(plan, &step, failure.reason),
+            Mark::Stopping | Mark::Other
+                if runner::timer_loaded(target, &plan.id).unwrap_or(false) =>
+            {
+                take_back_table(plan, &step, failure.reason)
             }
             Mark::Stopping | Mark::Other => Failure {
                 code: failure.code,
@@ -1874,13 +838,12 @@ pub fn confirm(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
     // A mark that cannot be changed does not keep the service: a reverse that waits would undo the
     // step. The table loads with the mark that is there.
     let mark_why = if firewall && plan.mark() != Mark::Confirmed {
-        write_mark(plan, CONFIRMED).err()
+        plan.write_mark(CONFIRMED).err()
     } else {
         None
     };
     // Stopping the service ends a reverse that the timer started and that waits for the lock.
-    if !stop_unit(target, &plan.service()) {
-        let mut why = format!("cannot stop the reverse service of {plan_id}");
+    if let Err(mut why) = plan.stop(Guard::Service) {
         if firewall {
             why.push_str(
                 ". The timer is stopped and the table file stays, so the step lasts, unless a \
@@ -1899,36 +862,33 @@ pub fn confirm(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
 }
 
 /// The part of `confirm` before the guard is gone: for `firewall_restrict_port`, the table is
-/// loaded, its file is there ([`keep_table`]), and the mark says that the stop comes ([`STOPPING`]).
-/// A plan that is confirmed already keeps its mark. Then the timer is stopped.
+/// loaded, its file is there ([`Recipe::keep`]), and the mark says that the stop comes
+/// ([`STOPPING`]). A plan that is confirmed already keeps its mark. Then the timer is stopped.
 fn keep_and_stop_timer(plan: &Plan<'_>, step: &Step) -> Result<(), Failure> {
-    if step.step == StepType::FirewallRestrictPort {
-        let table = plan.table();
-        match table_present(plan.target, &table) {
-            Table::Present => {}
-            Table::Absent => {
+    if step.is_firewall() {
+        let table = &plan.table;
+        match runner::table_loaded(plan.target, table) {
+            Some(true) => {}
+            Some(false) => {
                 return quit(
                     EXIT_CANNOT,
                     format!("the table inet {table} is not loaded, so there is no fix to confirm"),
                 );
             }
-            Table::Failed => return quit(EXIT_CHANGED, "nft list tables failed"),
+            None => return quit(EXIT_CHANGED, TABLES_FAILED),
         }
-        let marked = keep_table(plan, step).and_then(|()| match plan.mark() {
-            Mark::Confirmed | Mark::Stopping => Ok(()),
-            Mark::Missing | Mark::Other => write_mark(plan, STOPPING),
-        });
+        let marked = plan
+            .perform(&step.recipe.keep)
+            .and_then(|()| match plan.mark() {
+                Mark::Confirmed | Mark::Stopping => Ok(()),
+                Mark::Missing | Mark::Other => plan.write_mark(STOPPING),
+            });
         if let Err(why) = marked {
             return quit(EXIT_CHANGED, why);
         }
     }
-    if !stop_unit(plan.target, &plan.timer()) {
-        return quit(
-            EXIT_CHANGED,
-            format!("cannot stop the reverse timer of {}", plan.plan_id),
-        );
-    }
-    Ok(())
+    plan.stop(Guard::Timer)
+        .or_else(|why| quit(EXIT_CHANGED, why))
 }
 
 /// `reverse <plan id>`: restores the prior state from the saved state, then removes it. A reverse
@@ -1957,53 +917,20 @@ pub fn reverse(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
 
 /// The `reverse` of the plan in one kind, under the first lock.
 fn reverse_kind(plan: &Plan<'_>, timer_run: bool, wait: LockWait) -> Result<(), Failure> {
-    let (target, plan_id) = (plan.target, plan.plan_id);
+    let target = plan.target;
     let saved = &plan.saved;
     // Before the marker, the timer and the target, because the saved state could not go after the undo.
-    writable(&plan.kind_dir(), EXIT_CANNOT)?;
+    writable(&plan.saved.kind_dir(), EXIT_CANNOT)?;
     let step = match saved_step(plan) {
         Ok(step) => step,
         Err(why) => return fail_reverse(saved, why),
     };
-    match step.step {
-        StepType::AccountLock => {
-            let status = read(&saved.join("status")).unwrap_or_default();
-            if !matches!(status.as_str(), "L" | "P" | "NP") {
-                return fail_reverse(
-                    saved,
-                    format!("the saved status letter of {plan_id} is not L, P or NP"),
-                );
-            }
-            // A saved state from a helper before the expiry date has no expire file. That
-            // helper never changed the expiry date, so the reverse leaves it as it is.
-            let expire = saved.join("expire");
-            if fsops::exists_or_link(&expire) {
-                let valid = fsops::is_file(&expire)
-                    && !fsops::is_link(&expire)
-                    && read(&expire).is_some_and(|e| e.bytes().all(|c| c.is_ascii_digit()));
-                if !valid {
-                    return fail_reverse(
-                        saved,
-                        format!("the saved expiry date of {plan_id} is not valid"),
-                    );
-                }
-            }
-        }
-        StepType::FirewallRestrictPort => {
-            let table = read(&saved.join("table")).unwrap_or_default();
-            if table != plan.table() {
-                return fail_reverse(
-                    saved,
-                    format!("the saved table name of {plan_id} is not {}", plan.table()),
-                );
-            }
-        }
-        StepType::SshDisablePasswordLogin => {}
-        _ => return fail_reverse(saved, NOT_PERFORMED),
+    if let Err(why) = saved.check(step.step, plan.table.as_str()) {
+        return fail_reverse(saved, why);
     }
     // The undo does not depend on the second lock: without its file, it goes on. Only a wait that
     // ended stops a reverse that can be sent again.
-    let _tables_lock = if step.step == StepType::FirewallRestrictPort {
+    let _tables_lock = if step.is_firewall() {
         match take_tables_lock(target, wait, EXIT_CHANGED) {
             Err(failure) if failure.code == EXIT_CANNOT && !timer_run => return Err(failure),
             lock => lock.ok(),
@@ -2012,23 +939,20 @@ fn reverse_kind(plan: &Plan<'_>, timer_run: bool, wait: LockWait) -> Result<(), 
         None
     };
     // Also when the timer started this reverse.
-    if !stop_unit(target, &plan.timer()) {
-        return fail_reverse(saved, format!("cannot stop the reverse timer of {plan_id}"));
+    if let Err(why) = plan.stop(Guard::Timer) {
+        return fail_reverse(saved, why);
     }
     // A manual reverse also stops the reverse service, which ends a reverse of the timer that
     // waits for the lock, so that it never acts on a later apply of the same plan id. The timer's
     // own run, told by its control group or its PID, never stops its service, which would end
     // the run itself.
-    if !timer_run && !stop_unit(target, &plan.service()) {
-        return fail_reverse(
-            saved,
-            format!("cannot stop the reverse service of {plan_id}"),
-        );
+    if !timer_run && let Err(why) = plan.stop(Guard::Service) {
+        return fail_reverse(saved, why);
     }
-    if let Some(why) = restore(plan, &step) {
+    if let Err(why) = restore(plan, &step) {
         return fail_reverse(saved, format!("{why}. The saved state stays"));
     }
-    if remove_saved(plan, true).is_err() {
+    if saved.remove(true).is_err() {
         return fail_reverse(
             saved,
             "the state is restored, but its saved state cannot be removed",
@@ -2074,19 +998,18 @@ fn lock_to_load(
 struct TableFiles {
     /// Each table whose mark says that it is confirmed, with the text of its file, or the reason why
     /// the file is not used: it is too long, cannot be read, or someone else can change it.
-    confirmed: Vec<(String, Result<Vec<u8>, String>)>,
+    confirmed: Vec<(Table, Result<Vec<u8>, String>)>,
     /// The other tables. They never load ([`Mark`]).
-    unconfirmed: Vec<String>,
+    unconfirmed: Vec<Table>,
 }
 
 /// The tables of Seawall that have a file among these names of the table folder, sorted.
-fn tables_in(names: &[String]) -> Vec<&str> {
-    let mut tables: Vec<&str> = names
+fn tables_in(names: &[String]) -> Vec<Table> {
+    let mut tables: Vec<Table> = names
         .iter()
-        .filter_map(|name| name.strip_suffix(".nft"))
-        .filter(|table| valid_seawall_table(table))
+        .filter_map(|name| Table::named(name.strip_suffix(".nft")?))
         .collect();
-    tables.sort_unstable();
+    tables.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
     tables
 }
 
@@ -2108,24 +1031,24 @@ fn table_files(target: &dyn Target) -> Result<TableFiles, Failure> {
     };
     let mut files = TableFiles::default();
     for table in tables_in(&names) {
-        match read_mark(target, table) {
-            Mark::Missing | Mark::Other => files.unconfirmed.push(table.to_string()),
+        match read_mark(target, &table) {
+            Mark::Missing | Mark::Other => files.unconfirmed.push(table),
             Mark::Stopping | Mark::Confirmed => {
-                let path = dir.join(format!("{table}.nft"));
+                let path = runner::path_of(target, &Place::TableFile(table.clone()));
                 let text = match fsops::read_owned_file(&path, owner, MAX_TABLE_FILE) {
                     Ok(text) if text.len() <= MAX_TABLE_FILE => Ok(text),
                     Ok(_) => Err(format!("the file has more than {MAX_TABLE_FILE} bytes")),
                     Err(e) => Err(format!("the file {e}")),
                 };
-                files.confirmed.push((table.to_string(), text));
+                files.confirmed.push((table, text));
             }
         }
     }
     Ok(files)
 }
 
-/// The port that a table file restricts, from the first rule for it that [`firewall_rules`] writes.
-/// Only a port as that function writes it counts, so one with a sign or a leading zero gives `None`.
+/// The port that a table file restricts, from the first rule for it that the recipe writes.
+/// Only a port as the recipe writes it counts, so one with a sign or a leading zero gives `None`.
 fn port_in(text: &[u8]) -> Option<u16> {
     text.split(|c| *c == b'\n').find_map(|line| {
         let rest = line.trim_ascii_start().strip_prefix(b"tcp dport ")?;
@@ -2141,8 +1064,8 @@ fn port_in(text: &[u8]) -> Option<u16> {
 /// The port of a table for a message: `port <n>`, or `port unknown`. It reads the file also when the
 /// checks of a load refuse it, and nothing is loaded from this read. Another account can have changed
 /// such a file, so the number can be wrong, and only a number gets into the message.
-fn shown_port(target: &dyn Target, table: &str) -> String {
-    let path = target.tables_dir().join(format!("{table}.nft"));
+fn shown_port(target: &dyn Target, table: &Table) -> String {
+    let path = runner::path_of(target, &Place::TableFile(table.clone()));
     match fsops::read_no_follow_max(&path, MAX_TABLE_FILE) {
         Ok(text) => port_in(&text),
         Err(_) => None,
@@ -2181,10 +1104,10 @@ fn name_tables(target: &dyn Target, failure: Failure, lead: &str) -> Failure {
 }
 
 /// `load-tables`: loads the table file of each confirmed plan in [`Target::tables_dir`], sorted by
-/// name, as [`BOOT_UNIT`] and the drop-in of `nftables.service` run it. A name that is not a table of
+/// name, as `BOOT_UNIT` and the drop-in of `nftables.service` run it. A name that is not a table of
 /// Seawall is left out. A table whose mark does not say that it is confirmed is not loaded
-/// ([`Mark`]). Neither such a table nor a file that fails stops the others. The one reason names every
-/// table that is not loaded, with its port and its cause, and the mode then exits 1.
+/// ([`Mark`]). Neither such a table nor a file that fails stops the others. The one reason names
+/// every table that is not loaded, with its port and its cause, and the mode then exits 1.
 ///
 /// Another program can change the rules during the load. So when `nft` did not load a table, a new
 /// round loads every table again, because the same change can have removed one that was loaded. There
@@ -2193,36 +1116,29 @@ fn name_tables(target: &dyn Target, failure: Failure, lead: &str) -> Failure {
 /// short exits 1. A file that cannot be used and an unconfirmed table get no new round: they are the
 /// same a moment later.
 ///
-/// A table that is loaded stays in place ([`in_place`]). When `nft` refuses that form, for example
-/// over a chain with another priority, or when the text is not whole, it gets the text as written.
+/// A table that is loaded stays in place ([`runner::load_table`]).
 ///
 /// A missing folder, or a folder with no table file, is no failure. A folder or a file that someone
 /// else can change is never loaded.
 ///
 /// It takes the lock of the table files only ([`tables_lock_path`]), so that it never loads a table
-/// between the removals of a reverse, and holds it through all rounds. It waits longer than the other
-/// modes ([`LOAD_LOCK_WAIT`]). When the wait ends, it loads nothing and exits 1. It writes nothing and
-/// never looks at the state folder: at boot the root file system can be read-only, and `/var` can be
-/// missing. After an exit other than 0, the drop-in of `nftables.service` restarts [`BOOT_UNIT`],
-/// which runs this mode once more and ends failed when it fails again.
+/// between the removals of a reverse, and holds it through all rounds. It waits longer than the
+/// other modes ([`LOAD_LOCK_WAIT`]). When the wait ends, it loads nothing and exits 1. It writes
+/// nothing and never looks at the state folder: at boot the root file system can be read-only, and
+/// `/var` can be missing. After an exit other than 0, the drop-in of `nftables.service` restarts
+/// `BOOT_UNIT`, which runs this mode once more and ends failed when it fails again.
 pub fn load_tables(target: &dyn Target) -> Result<(), Failure> {
     enter_write_mode();
     let _lock = lock_to_load(target, target.load_lock_wait(), "5 minutes")
         .map_err(|failure| name_tables(target, failure, ". Not loaded by this run: "))?;
     let files = table_files(target).map_err(|failure| name_tables(target, failure, ": "))?;
-    let nft = |text: &[u8]| ok(target.status_with_input(Program::Nft, &["-f", "-"], text));
-    // nft accepts an empty file, so the table must also be there after the load.
-    let load = |table: &str, text: &[u8]| {
-        (in_place(table, text).is_some_and(|text| nft(text.as_bytes())) || nft(text))
-            && ok(target.status(Program::Nft, &["list", "table", "inet", table]))
-    };
     let start = target.instant();
-    let mut refused: Vec<&str> = Vec::new();
+    let mut refused: Vec<&Table> = Vec::new();
     for round in 0..LOAD_TRIES {
         if round > 0 {
             target.pause(LOAD_PAUSE);
         }
-        let mut failed: Vec<&str> = Vec::new();
+        let mut failed: Vec<&Table> = Vec::new();
         let mut cut = false;
         for (table, text) in &files.confirmed {
             let Ok(text) = text else { continue };
@@ -2230,7 +1146,7 @@ pub fn load_tables(target: &dyn Target) -> Result<(), Failure> {
             if cut {
                 break;
             }
-            if !load(table, text) {
+            if !runner::load_table(target, table, text) {
                 failed.push(table);
             }
         }
@@ -2247,7 +1163,7 @@ pub fn load_tables(target: &dyn Target) -> Result<(), Failure> {
     let failed = files.confirmed.iter().filter_map(|(table, text)| {
         let why = match text {
             Err(why) => why,
-            Ok(_) if refused.contains(&table.as_str()) => "nft did not load it",
+            Ok(_) if refused.contains(&table) => "nft did not load it",
             Ok(_) => return None,
         };
         Some(format!("{table} ({}, {why})", shown_port(target, table)))
@@ -2344,45 +1260,33 @@ fn check_includes(file: &str) -> Result<(), Failure> {
 /// tables stay. The file is never changed here: `nft` includes it, with its own `include` lines.
 /// [`check_includes`] refuses a file whose rules could go missing that way.
 ///
-/// Each table ends with a rule that drops the rest. `nft` can apply the drop policy of a new chain a
-/// moment after its rules, and the rule closes that moment. The `load-tables` that follows in the
-/// drop-in writes the table again without it.
+/// Each table ends with a rule that drops the rest ([`Ruleset::closed`]). The `load-tables` that
+/// follows in the drop-in writes the table again without it.
 ///
 /// It exits 0 only when the transaction is loaded. After any other exit, the ruleset is as before,
 /// and the drop-in runs the stock command. So a table that is left out is no failure here, and
-/// `load-tables` names it: a table that is not confirmed, a file that cannot be read or is not whole
-/// ([`in_place`]), and a table that `nft` refuses by itself. The lock and the folder are as in
-/// [`load_tables`], with the shorter wait [`RULESET_LOCK_WAIT`].
+/// `load-tables` names it: a table that is not confirmed, a file that cannot be read or is not
+/// whole ([`Ruleset::in_place`]), and a table that `nft` refuses by itself. The lock and the folder
+/// are as in [`load_tables`], with the shorter wait [`RULESET_LOCK_WAIT`].
 pub fn load_ruleset(target: &dyn Target, file: Option<&str>) -> Result<(), Failure> {
     enter_write_mode();
     if let Some(file) = file {
         check_includes(file)?;
     }
     let _lock = lock_to_load(target, target.ruleset_lock_wait(), "10 seconds")?;
-    let mut tables: Vec<String> = table_files(target)?
+    let mut tables: Vec<Ruleset> = table_files(target)?
         .confirmed
         .into_iter()
-        .filter_map(|(table, text)| {
-            let text = in_place(&table, &text.ok()?)?;
-            Some(format!("{text}add rule inet {table} input drop\n"))
-        })
+        .filter_map(|(table, text)| Ruleset::closed(&table, &text.ok()?))
         .collect();
-    // Without the empty line, a file with no newline at its end breaks the line after it.
-    let rules = match file {
-        Some(file) => format!("include \"{file}\"\n\n"),
-        None => "flush ruleset\n".to_string(),
-    };
-    let nft = |args: &[&str], text: &str| {
-        ok(target.status_with_input(Program::Nft, args, text.as_bytes()))
-    };
-    let load = |tables: &[String]| nft(&["-f", "-"], &format!("{rules}{}", tables.concat()));
+    let load =
+        |tables: &[Ruleset]| runner::load_rules(target, Ruleset::with_operator_file(file, tables));
     if load(&tables) {
         return Ok(());
     }
-    // One bad table must not keep the others out. The flush keeps the loaded tables out of the check:
-    // nft refuses a good table over a loaded chain with another priority.
+    // One bad table must not keep the others out.
     let all = tables.len();
-    tables.retain(|table| nft(&["-c", "-f", "-"], &format!("flush ruleset\n{table}")));
+    tables.retain(|table| runner::test_rules(target, table.alone()));
     if tables.len() < all && load(&tables) {
         return Ok(());
     }
@@ -2402,9 +1306,17 @@ mod tests {
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     use std::sync::atomic::{AtomicU32, Ordering};
 
+    use protocol::facts::Fact;
+    use protocol::parse::approvers::ApproversError;
+    use protocol::recipe::{
+        DROP_IN_NAME, DROP_IN_TEXT, NFTABLES_DROP_IN, firewall_rules, table_file_text,
+    };
+    use protocol::tables::Program;
     use sha2::{Digest, Sha256};
 
-    use crate::signature::testing;
+    use crate::run::{Output, RunError};
+    use crate::saved::private_folder;
+    use crate::signature::{SigEnv, testing};
     use crate::skip::skip;
 
     const P: &str = "p1";
@@ -6408,7 +5320,7 @@ mod tests {
     /// loaded chain with its drop policy and no rule.
     fn cut_texts() -> Vec<String> {
         let whole = file_text();
-        let head = table_file_head("seawall-p1");
+        let head = table_file_text("seawall-p1", "");
         vec![
             head.clone(),
             whole.strip_suffix("}\n").unwrap().to_string(),

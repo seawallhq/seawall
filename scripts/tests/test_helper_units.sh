@@ -389,9 +389,10 @@ done
 for mode in load-tables load-ruleset; do
   grep -qF "\"$mode\"" "$root/crates/helper/src/lib.rs" || fail "the helper has no mode $mode"
 done
-grep -qF "\"$(basename "$unit_path")\"" "$root/crates/helper/src/write.rs" ||
+recipe="$root/crates/protocol/src/recipe.rs"
+grep -qF "\"$(basename "$unit_path")\"" "$recipe" ||
   fail "the helper does not name $(basename "$unit_path")"
-grep -qF "\"$tables_dir\"" "$root/crates/helper/src/inspect/firewall.rs" ||
+grep -qF "\"$tables_dir\"" "$recipe" ||
   fail "the helper does not name $tables_dir"
 
 # The sudo rule does not name the modes.

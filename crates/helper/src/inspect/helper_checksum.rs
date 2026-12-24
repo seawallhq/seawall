@@ -4,10 +4,7 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
-use super::{Cannot, Host};
-
-/// The path of the installed helper, which `helper_checksum` hashes.
-pub const HELPER_PATH: &str = "/usr/local/sbin/seawall-helper";
+use super::{Cannot, HELPER_PATH, Host};
 
 pub(super) fn helper_checksum(host: &dyn Host) -> Result<String, Cannot> {
     const HEX: &[u8; 16] = b"0123456789abcdef";

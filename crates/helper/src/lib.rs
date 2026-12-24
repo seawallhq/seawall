@@ -32,6 +32,10 @@ pub mod inspect;
 pub mod kind;
 #[cfg(target_os = "linux")]
 pub mod run;
+#[cfg(target_os = "linux")]
+pub mod runner;
+#[cfg(target_os = "linux")]
+mod saved;
 pub mod signature;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "../../cli/tests/support/skip.rs"]

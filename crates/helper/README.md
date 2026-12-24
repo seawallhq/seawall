@@ -206,6 +206,7 @@ The plan id `signed` names the nonce folder of each kind, so the write modes ref
 
 ## How it changes a target
 
+What each step type changes and how the helper undoes it is a recipe in [crates/protocol](../protocol/README.md), and `src/runner.rs` carries it out.
 The state of each kind of fix is separate.
 `<kind>` below is `ssh`, `account` or `firewall`, from `Kind` in `src/kind.rs`:
 
@@ -403,8 +404,14 @@ So `nft -f` on the file itself replaces the table in one transaction.
     Its unit tests sign blocks with keys made from a fixed seed.
 *   [src/kind.rs](src/kind.rs): the three kinds of fix, the folder name of each and the kind of each step type.
     It builds on every host.
-*   [src/write.rs](src/write.rs): `apply`, `cancel`, `confirm`, `reverse` and `load_tables`, behind the `Target` trait.
-    The unit tests use it with a temporary folder, fake programs and a fixed clock.
+*   [src/write.rs](src/write.rs): `apply`, `cancel`, `confirm`, `reverse`, `load_tables` and `load_ruleset`.
+    It holds what every step type shares: the order, the locks, the nonce, the marks and the exit codes.
+    It starts no program and writes no file itself.
+    Its unit tests cover the whole write side.
+*   [src/runner.rs](src/runner.rs): carries out the actions of a recipe on the machine, behind the `Target` trait.
+    The recipes are in `src/recipe.rs` of [crates/protocol](../protocol/README.md).
+    The unit tests of `write.rs` give it a temporary folder, fake programs and a fixed clock.
+*   [src/saved.rs](src/saved.rs): the saved state of a plan and its name for `pending`, which it writes, reads and removes.
 *   [src/run.rs](src/run.rs): runs a program and captures its standard output, or sends it to `/dev/null`, or writes to its standard input.
     For the ruleset, it also captures the standard error.
 *   [src/fsops.rs](src/fsops.rs): all file access of both sides, with the owner and mode checks and the lock.
@@ -425,12 +432,17 @@ So `nft -f` on the file itself replaces the table in one transaction.
     An accepted `apply` comes with no input, so it must be refused with exactly `signature_missing`.
     The test refuses to run as root unless `SEAWALL_HELPER_TEST_AS_ROOT=1` is set.
     With the variable, it leaves out the accepted write cases and says so, as "Test" explains.
+*   [tests/runner_only.rs](tests/runner_only.rs): fails when a file other than the runner can start a program or change a file for a step.
+    It reads the source of this crate and of `protocol`, and holds each file to a table of the names that the file can use.
+    When it refuses a new step, describe the step in `src/recipe.rs` of [crates/protocol](../protocol/README.md).
+*   [tests/fixtures/fix-calls.txt](tests/fixtures/fix-calls.txt): the calls, syncs, reasons and files of the fixes, from the code before the recipes.
+    A unit test of `write.rs` compares the helper with this list.
 *   [tests/dependencies.rs](tests/dependencies.rs): fails when `helper` has a direct dependency other than `protocol`, `rustix`, `sha2` and `ed25519-dalek`, or names `ed25519-dalek` as anything but a dev-dependency.
     The helper's code reaches it through `protocol`.
 *   [tests/linux_only.rs](tests/linux_only.rs): on macOS, says how many tests of this crate run on Linux only.
 
-`inspect/`, `files.rs`, `write.rs`, `run.rs` and `fsops.rs` are Linux only (`#[cfg(target_os = "linux")]`), and so are their unit tests, `tests/binary.rs` and `tests/dependencies.rs`.
-`tests/refused_input.rs` and the tests of `lib.rs` and of the checks in `signature.rs` run on every host.
+`inspect/`, `files.rs`, `write.rs`, `runner.rs`, `saved.rs`, `run.rs` and `fsops.rs` are Linux only (`#[cfg(target_os = "linux")]`), and so are their unit tests, `tests/binary.rs` and `tests/dependencies.rs`.
+`tests/refused_input.rs`, `tests/runner_only.rs` and the tests of `lib.rs` and of the checks in `signature.rs` run on every host.
 
 ## Test
 
