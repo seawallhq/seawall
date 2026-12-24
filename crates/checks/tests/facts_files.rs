@@ -9,8 +9,8 @@ use common::{
     state_of,
 };
 
-/// An owner that a check of `files` allows on a distribution. `files-cloud-init-log` also allows
-/// `root` on Ubuntu.
+/// An owner that a check of `files` allows on a distribution. `the_logs_have_a_safe_owner` covers the
+/// logs that allow two owners.
 fn files_owner(id: &str, distribution: &str) -> &'static str {
     match (id, distribution) {
         (
@@ -137,19 +137,19 @@ fn each_host_wide_trust_file_is_a_finding() {
     }
 }
 
-/// The owner of each log is the one that its release sets: rsyslog and cloud-init write as `syslog`
-/// on Ubuntu, and cloud-init as `root` where that account does not exist.
+/// `root` is a safe owner of each log. rsyslog writes the login log as `syslog` on Ubuntu, and
+/// cloud-init gives its log to `syslog` on each release where that account exists.
 #[test]
-fn the_logs_have_the_owner_of_their_release() {
+fn the_logs_have_a_safe_owner() {
     let library = built_in();
     for distribution in RELEASES {
         let ubuntu = distribution.starts_with("ubuntu");
         for (id, argument, owner, finding) in [
-            ("files-auth-log", "auth_log", "root", ubuntu),
+            ("files-auth-log", "auth_log", "root", false),
             ("files-auth-log", "auth_log", "syslog", !ubuntu),
             ("files-auth-log", "auth_log", "1000", true),
             ("files-cloud-init-log", "cloud_init_log", "root", false),
-            ("files-cloud-init-log", "cloud_init_log", "syslog", !ubuntu),
+            ("files-cloud-init-log", "cloud_init_log", "syslog", false),
             ("files-cloud-init-log", "cloud_init_log", "1000", true),
         ] {
             let value = format!("file 0640 {owner} adm");

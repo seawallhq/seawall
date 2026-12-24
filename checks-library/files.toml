@@ -173,32 +173,34 @@ read = [
 fix = { step = "glob_restrict", glob = "ssl_private" }
 advice = "A private key in /etc/ssl/private, or the folder itself, is open to more users than root and one group, or has another owner than root. Whoever reads the key can pose as this server. To fix it, run chown root on the item, chmod 0640 on a key and chmod 00710 on the folder. Type all five digits: four keep a setgid bit. When the folder is a link, Seawall does not read the folder behind it. Check that one yourself, or put a real folder in place of the link. When other users could read a key, make a new key and certificate. A service that reads its key as another user needs the group of the key."
 
+# rsyslog writes the log as syslog on Ubuntu. Another log daemon can write it as root, which is as
+# safe, so Ubuntu accepts both owners.
 [[check]]
 id = "files-auth-log"
 title = "The login log is closed to others"
 exposure = "detection"
 read = [
   { fact = "file_meta", argument = "auth_log", unset_is = "clean", finding_when = { any_line = { 2 = { mode_exceeds = "0640" } } } },
-  { fact = "file_meta", argument = "auth_log", unset_is = "clean", finding_when = { any_line = { 3 = { owner_not = "root" } } }, finding_when_by_distribution = { "ubuntu 24.04" = { any_line = { 3 = { owner_not = "syslog" } } }, "ubuntu 22.04" = { any_line = { 3 = { owner_not = "syslog" } } } } },
+  { fact = "file_meta", argument = "auth_log", unset_is = "clean", finding_when = { any_line = { 3 = { owner_not = "root" } } }, finding_when_by_distribution = { "ubuntu 24.04" = { any_line = { 3 = { not_in = ["root", "syslog"] } } }, "ubuntu 22.04" = { any_line = { 3 = { not_in = ["root", "syslog"] } } } } },
   { fact = "file_meta", argument = "auth_log", unset_is = "clean", finding_when = { any_line = { 4 = { group_not_in = ["adm", "root"] } } } },
 ]
 fix = { step = "file_restrict", path = "auth_log" }
-advice = "Users outside the group adm can read or change /var/log/auth.log, or it has another owner than the one that the distribution sets. It names accounts and addresses, and a changed log hides an attack. To fix it, run chmod 0640 /var/log/auth.log, and chown syslog:adm on Ubuntu or chown root:adm on Debian. Check the create line of logrotate and the file mode of rsyslog too, or the next log file is open again. A program that reads the log as another user needs the group adm."
+advice = "Users outside the group adm can read or change /var/log/auth.log, or its owner is neither root nor, on Ubuntu, syslog. It names accounts and addresses, and a changed log hides an attack. To fix it, run chmod 0640 /var/log/auth.log. When the owner is wrong, run chown syslog:adm if rsyslog writes the log on Ubuntu, and chown root:adm otherwise. Check the create line of logrotate and the file mode of rsyslog too, or the next log file is open again. A program that reads the log as another user needs the group adm."
 refs = "cis-pending"
 
 # The cloud-init of Debian 12 keeps the mode 0644 with which it created the log, so a stock machine
-# has this finding. cloud-init gives the log to syslog, or to root on a server without that account.
-# The Debian images have no account syslog, so only Ubuntu accepts both owners.
+# has this finding. On each release, cloud-init gives the log to syslog, or to root on a server
+# without that account.
 [[check]]
 id = "files-cloud-init-log"
 title = "The cloud-init log is closed to others"
 exposure = "detection"
 read = [
   { fact = "file_meta", argument = "cloud_init_log", unset_is = "clean", finding_when = { any_line = { 2 = { mode_exceeds = "0640" } } } },
-  { fact = "file_meta", argument = "cloud_init_log", unset_is = "clean", finding_when = { any_line = { 3 = { owner_not = "root" } } }, finding_when_by_distribution = { "ubuntu 24.04" = { any_line = { 3 = { not_in = ["root", "syslog"] } } }, "ubuntu 22.04" = { any_line = { 3 = { not_in = ["root", "syslog"] } } } } },
+  { fact = "file_meta", argument = "cloud_init_log", unset_is = "clean", finding_when = { any_line = { 3 = { not_in = ["root", "syslog"] } } } },
 ]
 fix = { step = "file_restrict", path = "cloud_init_log" }
-advice = "Every user can read or change /var/log/cloud-init.log, or its group can change it, or it has another owner than the one that cloud-init sets. The log shows how the server was set up, and it can hold secrets of the setup data. To fix it, run chmod 0640 /var/log/cloud-init.log, and chown syslog on Ubuntu or chown root on Debian. A program that reads the log as another user needs the group of the file."
+advice = "Every user can read or change /var/log/cloud-init.log, or its group can change it, or its owner is neither root nor syslog. The log shows how the server was set up, and it can hold secrets of the setup data. To fix it, run chmod 0640 /var/log/cloud-init.log. When the owner is wrong, run chown syslog, or chown root on a server without that account. A program that reads the log as another user needs the group of the file."
 refs = "cis-pending"
 
 # The service systemd-journal-remote keeps the journals of other servers in
