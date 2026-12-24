@@ -231,7 +231,7 @@ struct Config {
     /// request.
     read_key: PathBuf,
     /// The tool-side approvers file, read at each `fix_approve` and `scope_check` request, and before
-    /// each `cancel`, at a start and after a failed `apply`.
+    /// each `cancel`, at a start, after a failed `apply` and for a `fix_settle`.
     approvers: PathBuf,
     /// The fingerprints of the revoked approver keys, read when `approvers` is.
     approvers_revoked: PathBuf,
@@ -3542,23 +3542,35 @@ impl<'a> Fix<'a> {
     /// The refusals of `Table::start_settle` contact nothing, write no line and have no fingerprint, so
     /// that a repeated request cannot fill the record. The next line of an attempt has their number.
     /// With nothing to settle, the answer has no plan and no line, unless neither the table nor the
-    /// scope file has the target: a mistyped name must not look like a free target.
+    /// scope file has the target: a mistyped name must not look like a free target. For the same reason,
+    /// an accepted answer names the plans of the target whose reverse failed, which keep it busy.
+    ///
+    /// The scope entry can name another machine than the one that got a plan. Such a plan stays
+    /// `unknown` with `target_changed`, because that machine says nothing about it, and the steps run
+    /// for the other plans. A new address with the same host key is the same machine.
     ///
     /// Each plan keeps its target busy until its line is written. A record that cannot be read ends
     /// the attempt with one `refusal` line that has no plan id, because it can speak of several plans.
     fn settle(&self, name: &str, at: Instant) -> Value {
         let gateway = self.gateway;
-        let nothing = || json!({ "ok": true, "target": name, "plans": [] });
+        let accepted = |plans: Vec<Value>| {
+            let mut response = json!({ "ok": true, "target": name, "plans": plans });
+            let failed = gateway.plans.reverse_failed(name);
+            if !failed.is_empty() {
+                response["reverse_failed"] = json!(failed);
+            }
+            response
+        };
         let mut claim = match gateway.plans.start_settle(name, unix_secs(), at) {
             SettleStart::Claimed(claim) => claim,
-            SettleStart::Nothing => return nothing(),
+            SettleStart::Nothing => return accepted(Vec::new()),
             SettleStart::NoPlan => {
                 return match scope::load(&gateway.config.scope) {
                     Err(detail) => self.refuse(None, None, "scope_file_invalid", Some(detail)),
                     Ok(scope) if scope.get(name).is_none() => {
                         self.refuse(Some(name), None, "not_in_scope", None)
                     }
-                    Ok(_) => nothing(),
+                    Ok(_) => accepted(Vec::new()),
                 };
             }
             SettleStart::Refused(reason, wait) => {
@@ -3592,12 +3604,22 @@ impl<'a> Fix<'a> {
             return refused(reason, line);
         }
         let open = recover::claimed(scanner.finish().open, claim.plans());
-        let sealed: Vec<_> = open.iter().map(recover::sealed).collect();
-        let resolution = with_ssh(&gateway.config.read_key, |ssh| {
+        let sealed: HashMap<String, _> = open
+            .iter()
+            .map(|plan| (plan.plan_id.clone(), recover::sealed(plan)))
+            .collect();
+        let scope = scope::load(&gateway.config.scope);
+        let entry = scope.as_ref().ok().and_then(|scope| scope.get(name));
+        let pinned = entry.map(|entry| scope::fingerprint(&entry.host_key));
+        let (changed, open): (Vec<_>, Vec<_>) = open.into_iter().partition(|plan| {
+            let key = sealed.get(&plan.plan_id).and_then(|s| s.1.as_ref());
+            key.is_some() && pinned.is_some() && key != pinned.as_ref()
+        });
+        let mut resolution = with_ssh(&gateway.config.read_key, |ssh| {
             let mut live = LiveRecovery {
                 config: &gateway.config,
-                scope: scope::load(&gateway.config.scope),
-                machine: Machine::HostKeys(sealed.iter().filter_map(|s| s.1.as_deref()).collect()),
+                scope,
+                machine: Machine::Named,
                 ssh,
                 executor_wait: Duration::ZERO,
                 start: Instant::now(),
@@ -3605,15 +3627,13 @@ impl<'a> Fix<'a> {
             };
             recover::resolve(&open, &mut live, RECOVERY_LIMITS)
         });
+        let changed = recover::left_open(&changed, "target_changed");
+        resolution.lines.extend(changed);
         let mut plans = Vec::new();
         let mut last = None;
         let mut failed = false;
         for line in resolution.lines {
-            let expires = open
-                .iter()
-                .zip(&sealed)
-                .find(|(plan, _)| plan.plan_id == line.plan_id)
-                .and_then(|(_, sealed)| sealed.0);
+            let expires = sealed.get(&line.plan_id).and_then(|s| s.0);
             let written = claim.write(line.outputs.clone(), |outputs| {
                 let entry = Entry {
                     kind: Kind::Outcome,
@@ -3633,6 +3653,9 @@ impl<'a> Fix<'a> {
             let mut plan = json!({ "plan_id": line.plan_id, "state": end.name() });
             if end == fix_flow::PlanState::Unknown {
                 fix_flow::add_unknown(&mut plan, &line.outputs, expires);
+                if line.listed() {
+                    plan["listed"] = json!(true);
+                }
             }
             plans.push(plan);
             match written {
@@ -3643,7 +3666,9 @@ impl<'a> Fix<'a> {
         if failed {
             return settle_not_written(name, plans);
         }
-        json!({ "ok": true, "target": name, "plans": plans, "fingerprint": last })
+        let mut response = accepted(plans);
+        response["fingerprint"] = json!(last);
+        response
     }
 
     /// Writes one line of the run of a plan, on the plan's target with `corr` the plan id.
@@ -3870,14 +3895,12 @@ fn bind(socket: &Path) -> UnixListener {
 /// What a target of the scope file must be, so that an answer of it speaks of the plans to settle.
 enum Machine<'a> {
     /// The entry with the name. The recovery at start takes it: the record does not keep the address
-    /// of a plan's target.
+    /// of a plan's target. So does a `fix_settle`, which first leaves out each plan whose signed block
+    /// names another host key.
     Named,
     /// The target that the failed apply was for, as `fix_approve` resolved it: an entry with the same
     /// host, port and host key.
     Applied(&'a scope::Target),
-    /// An entry that pins the host key of each of these fingerprints, from the signed blocks of the
-    /// plans of a `fix_settle`. A new address with the same key is the same machine.
-    HostKeys(Vec<&'a str>),
 }
 
 /// The steps of the recovery at start, of the settlement of a failed apply and of `fix_settle` on the
@@ -3905,10 +3928,6 @@ impl LiveRecovery<'_> {
         let same = match &self.machine {
             Machine::Named => true,
             Machine::Applied(applied) => applied.identity() == entry.identity(),
-            Machine::HostKeys(keys) => {
-                let pinned = scope::fingerprint(&entry.host_key);
-                keys.iter().all(|key| *key == pinned)
-            }
         };
         same.then_some(entry).ok_or("target_changed")
     }
@@ -5930,6 +5949,54 @@ pub(crate) mod tests {
         }
         assert!(lines[1]["outputs"].get("refused_before").is_none());
         assert_eq!(lines[2]["outputs"]["refused_before"], 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The key of the target changed after the apply of `p1`, and `p2` is a plan of the machine that is
+    /// there now. The one plan does not keep the other from its end.
+    #[test]
+    fn a_settlement_compares_the_host_key_of_each_plan() {
+        let (gateway, dir, server) = settling_gateway("settle-keys", RECORD_FILE_BYTES);
+        let earlier = format!("SHA256:{}", "A".repeat(43));
+        let plan = plan_for("p1", "web-1", earlier, PLANNED, Vec::new());
+        gateway.plans.restore(plan, fix_flow::PlanState::Unknown);
+        unknown_plan(&gateway, "p2", &server);
+        let answer = settle_at(&gateway, Instant::now());
+        assert_eq!(answer["ok"], true, "{answer}");
+        let ends: HashMap<&str, (&Value, &Value)> = answer["plans"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| (p["plan_id"].as_str().unwrap(), (&p["state"], &p["reason"])))
+            .collect();
+        assert_eq!(ends.len(), 2, "{answer}");
+        assert_eq!(ends["p1"], (&json!("unknown"), &json!("target_changed")));
+        assert_eq!(ends["p2"], (&json!("reversed"), &Value::Null));
+        assert_eq!(record_lines(&gateway).len(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A plan whose reverse failed keeps the target busy, and a settlement does not take it.
+    #[test]
+    fn a_settlement_names_the_plans_whose_reverse_failed() {
+        let (gateway, dir, server) = settling_gateway("settle-reverse", RECORD_FILE_BYTES);
+        let host_key = scope::fingerprint(&server.host_key);
+        let plan = plan_for("p1", "web-1", host_key, PLANNED, Vec::new());
+        gateway
+            .plans
+            .restore(plan, fix_flow::PlanState::ReverseFailed);
+        let answer = settle_at(&gateway, Instant::now());
+        assert_eq!(
+            answer,
+            json!({ "ok": true, "target": "web-1", "plans": [], "reverse_failed": ["p1"] })
+        );
+        unknown_plan(&gateway, "p2", &server);
+        let answer = settle_at(&gateway, Instant::now());
+        assert_eq!(
+            answer["plans"],
+            json!([{ "plan_id": "p2", "state": "reversed" }])
+        );
+        assert_eq!(answer["reverse_failed"], json!(["p1"]));
         fs::remove_dir_all(dir).unwrap();
     }
 

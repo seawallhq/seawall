@@ -407,7 +407,7 @@ These values of `reason` appear only on a line with these keys:
 | --- | --- |
 | `block_not_used` | `nonce` is `unused`, or null because the plan has no block that the gateway can read, and the block's `not-after` passed less than 5 minutes ago or not yet |
 | `write_lock_held` | `nonce` is `held`: the block is used, and a run of the helper still holds the write lock of the target |
-| `target_changed` | The scope file now gives the target another host, port or host key than at the approval. On a line of `fix_settle`, it gives the target another host key than the signed block has. The gateway read nothing from the target and sent no `cancel`. A line at start never has this reason |
+| `target_changed` | The scope file now gives the target another host, port or host key than at the approval. On a line of `fix_settle`, it gives the target another host key than the signed block has. For this plan, the gateway read nothing from the target and sent no `cancel`. A line at start never has this reason |
 | `recovery_timeout` | The time for the steps, 270 seconds for a target, ended first |
 
 Any other reason is the one of the gate or of the read that failed.

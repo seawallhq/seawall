@@ -127,8 +127,8 @@ A refusal with any other reason is `bad_response`.
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | The command did what it asked. For `scope check`, every target is `clean`, with no approver key line. For `retest`, the run completed and every result is `clean`. For `status`, every result is `clean`, and every target that a run named had a full check. A target that has left the scope file does not count for `status`. For `check` and `status --run`, the run's `exit` is 0. For `report`, the answer's `exit` is 0. For `discover`, the run started, and with `--wait` it also completed with at least one check and every check is `clean`. For `fix plan`, the gateway made a plan. For `key create`, the key pair is written, and for `key show`, the line is printed. For `probe key`, the key pair is written. For `fix approve`, every plan ended `applied`. For `fix export`, every file is written. For `fix manual`, the commands are printed. For `fix reverse`, the plan state is `reversed`. For `fix settle`, no plan of the target is left `unknown`. For `stop` and `resume`, the gateway accepted the request. For `advisories import` and `advisories status`, every release has data that is not stale. For `model statement`, the settings file is missing or valid, also when systemd gave no answer. For `uninstall`, every removal and command succeeded. `web` never ends with 0. |
-| 1 | Any other result. `error` gives the reason. For `fix approve` and `fix reverse`, `state` gives the result when `error` is null. For `fix settle`, `plans` gives it. |
+| 0 | The command did what it asked. For `scope check`, every target is `clean`, with no approver key line. For `retest`, the run completed and every result is `clean`. For `status`, every result is `clean`, and every target that a run named had a full check. A target that has left the scope file does not count for `status`. For `check` and `status --run`, the run's `exit` is 0. For `report`, the answer's `exit` is 0. For `discover`, the run started, and with `--wait` it also completed with at least one check and every check is `clean`. For `fix plan`, the gateway made a plan. For `key create`, the key pair is written, and for `key show`, the line is printed. For `probe key`, the key pair is written. For `fix approve`, every plan ended `applied`. For `fix export`, every file is written. For `fix manual`, the commands are printed. For `fix reverse`, the plan state is `reversed`. For `fix settle`, no plan of the target is left `unknown` or `reverse_failed`. For `stop` and `resume`, the gateway accepted the request. For `advisories import` and `advisories status`, every release has data that is not stale. For `model statement`, the settings file is missing or valid, also when systemd gave no answer. For `uninstall`, every removal and command succeeded. `web` never ends with 0. |
+| 1 | Any other result. `error` gives the reason. For `fix approve` and `fix reverse`, `state` gives the result when `error` is null. For `fix settle`, `plans` and `reverse_failed` give it. |
 | 2 | A usage error, such as an unknown command or a missing argument |
 
 A usage error comes from the argument parser.
@@ -1195,7 +1195,10 @@ The command never applies and never reverses a step.
 The command sends `{"op":"fix_settle","target":"<target>"}` and reads one response line.
 The write has a timeout of 60 seconds.
 The read has a timeout of 390 seconds.
-The read of the record and the steps take at most 330 seconds, so the gateway answers first.
+The steps take at most 270 seconds.
+The command allows 60 more for the read of the record.
+A very large record can take longer.
+The command can then end before the gateway answers.
 A response line over 1 MiB is `bad_response`.
 
 The text output has these lines for each plan:
@@ -1208,20 +1211,26 @@ what to do: <text>
 ```
 
 The state is `failed` when the step is not applied, `reversed` when it is reversed, or still `unknown`.
-Only an `unknown` plan has the line `what to do:`, with the text of the table in "seawall fix approve".
-With no plan to settle, the output is `no plan of <target> has an unknown end`.
+An `unknown` plan has the line `what to do:`, with the text of the table in "seawall fix approve".
+
+The command does not settle a plan with the state `reverse_failed`, but such a plan keeps the target busy.
+The output lists each such plan last, with the line `what to do: run seawall fix reverse <plan id>`.
+When the target has no plan to settle and no plan with a failed reverse, the output is `no plan of <target> has an unknown end`.
+
 The fingerprint line comes last.
 It is `fingerprint: unknown` when the gateway wrote no line.
 With `--json`, the output is the gateway's response, with any missing `error`, `detail` and `fingerprint` set to null.
 
 When a record write fails, the gateway answers `record_failed` with the plans.
 The output then starts with the line `what to do first:` of "seawall fix approve" when a plan is still `unknown`.
-An `unknown` plan with no `reason` in that answer has the line `what to do: run seawall fix settle <target> again`.
+When the attempt found nothing else to repair for an `unknown` plan, its line is `what to do: run seawall fix settle <target> again`.
+A plan that the target still lists needs `seawall fix reverse` first, and its line says so.
 
 | Reason | Exit | When |
 | --- | --- | --- |
-| None | 0 | No plan of the target is left `unknown`, or none was. |
+| None | 0 | No plan of the target is `unknown` or `reverse_failed`. |
 | None | 1 | At least one plan is still `unknown`. Standard error has `seawall: fix settle: still unknown: <plan ids>`. |
+| None | 1 | A plan of the target is `reverse_failed`. Standard error has `seawall: fix settle: <target> is still busy, reverse failed: <plan ids>`. When a plan is `unknown` too, this text follows the one for `unknown`. |
 | `settle_wait` | 1 | The last attempt was too short a time ago. The output has `next try: <UTC time>`. |
 | A refusal reason of the gateway | 1 | The gateway refused the request, such as `target_busy` or `not_in_scope`. "The fix_settle operation" gives the reasons. Standard error has `seawall: fix settle refused: <reason>`. |
 | `gateway_unreachable` | 1 | The connection failed, the gateway closed it before it answered, or no answer came in time. |
@@ -2553,9 +2562,10 @@ When it cannot read the record, it writes one `refusal` line with the target and
 Then it takes the steps and writes one `outcome` line for each plan.
 "Recovery at start" gives the form of the line.
 
-The scope file can now give the target another host key than the signed plan has.
-The gateway then reads nothing from the target and sends no `cancel`.
-The plans stay `unknown` with the reason `target_changed`.
+The scope file can now give the target another host key than a signed plan has.
+For such a plan, the gateway reads nothing from the target and sends no `cancel`.
+The plan stays `unknown` with the reason `target_changed`.
+The gateway still takes the steps for the other `unknown` plans of the target.
 A new address with the same host key is no change.
 
 The response is:
@@ -2565,7 +2575,12 @@ The response is:
 ```
 
 A plan that is still `unknown` can also have `reason`, `cancel_error` and `wait_until`, as in the response of `fix_approve`.
+It has `"listed":true` when the target lists the plan in `pending`.
 When an `outcome` line cannot be written, its plan stays `unknown`, and the answer is `record_failed` with `target` and `plans`.
+A plan with neither `reason` nor `listed` in that answer only needs another `fix_settle`.
+
+When the target has plans in state `reverse_failed`, an `ok` answer has their ids in `reverse_failed`, also when `plans` is empty.
+Those plans keep the target busy.
 
 An attempt that leaves a plan `unknown` starts a wait before the next one.
 The waits are 10, 20, 40, 80, 160 and 300 seconds, and 300 from then on.

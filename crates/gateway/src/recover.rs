@@ -363,6 +363,47 @@ pub struct OutcomeLine {
     pub outputs: Value,
 }
 
+impl OutcomeLine {
+    /// Whether the target lists the plan in `pending`. Such a plan is not settled, and only a reverse
+    /// ends it.
+    pub fn listed(&self) -> bool {
+        let pending = self.outputs.get("pending").and_then(Value::as_array);
+        pending.is_some_and(|ids| ids.iter().any(|id| *id == self.plan_id))
+    }
+}
+
+impl OpenPlan {
+    /// The `outcome` line of the plan, or `None` for a failed reverse that is not settled: the step
+    /// can still be applied, as the last line of the plan says.
+    fn line(&self, end: Settled) -> Option<OutcomeLine> {
+        let action = match self.open {
+            Open::Unsettled(action) => action,
+            Open::ReverseFailed if end.settled => "reverse",
+            Open::ReverseFailed => return None,
+        };
+        let mut outputs = end.outputs;
+        outputs["plan_id"] = json!(self.plan_id);
+        outputs["recovered"] = json!(true);
+        Some(OutcomeLine {
+            plan_id: self.plan_id.clone(),
+            target: self.target.clone(),
+            action,
+            state: outcome_state(action, end.settled),
+            outputs,
+        })
+    }
+}
+
+/// The lines of open plans that get no step, each not settled for this reason.
+pub fn left_open(plans: &[OpenPlan], reason: &'static str) -> Vec<OutcomeLine> {
+    let found = Found {
+        open: Some(reason),
+        ..Found::default()
+    };
+    let line = |plan: &OpenPlan| plan.line(Settled::of(&plan.plan_id, &found, None));
+    plans.iter().filter_map(line).collect()
+}
+
 /// What recovery writes and keeps.
 #[derive(Debug, Default, PartialEq)]
 pub struct Resolution {
@@ -626,27 +667,14 @@ pub fn resolve(open: &[OpenPlan], live: &mut dyn Live, limits: Limits) -> Resolu
             None => Steps::failed(&plans, "no_target"),
         };
         for (plan, found) in plans.into_iter().zip(found) {
-            let Settled {
-                settled,
-                mut outputs,
-            } = Settled::of(&plan.plan_id, &found, pending.as_deref());
-            outputs["plan_id"] = json!(plan.plan_id);
-            outputs["recovered"] = json!(true);
-            let (action, keep) = match plan.open {
-                Open::Unsettled(action) => (Some(action), PlanState::Unknown),
-                // The step can still be applied, as the last line of the plan says.
-                Open::ReverseFailed => (settled.then_some("reverse"), PlanState::ReverseFailed),
-            };
-            if let Some(action) = action {
-                resolution.lines.push(OutcomeLine {
-                    plan_id: plan.plan_id.clone(),
-                    target: plan.target.clone(),
-                    action,
-                    state: outcome_state(action, settled),
-                    outputs,
-                });
-            }
+            let end = Settled::of(&plan.plan_id, &found, pending.as_deref());
+            let settled = end.settled;
+            resolution.lines.extend(plan.line(end));
             if !settled {
+                let keep = match plan.open {
+                    Open::Unsettled(_) => PlanState::Unknown,
+                    Open::ReverseFailed => PlanState::ReverseFailed,
+                };
                 let restored = match (&plan.target, &plan.plan) {
                     (Some(target), Some(outputs)) => {
                         Plan::from_json(target, outputs).filter(|p| p.id == plan.plan_id)

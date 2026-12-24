@@ -1118,7 +1118,9 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         Such a plan is settled as a reverse.
         When the record shows it as closed, there is no signature, so no `cancel` goes out and `nonce` and `pending` decide.
     *   Another machine under the same name.
-        When the scope entry pins another host key than the block of a claimed plan, the gateway connects to nothing and sends no `cancel`, and each claimed plan stays `unknown` with the reason `target_changed`.
+        The gateway compares the host key of each claimed plan's block with the one that the scope entry pins.
+        A plan with another key stays `unknown` with the reason `target_changed`: the gateway reads nothing from the target for it and sends no `cancel`.
+        It takes the steps for the other plans, so a plan of an earlier machine does not hold back a plan of the current one.
         A new address with the same key is the same machine.
         A machine that was installed again with a new host key needs the recovery at a start, once the plan's block expired.
     *   The line.
@@ -1136,9 +1138,11 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         So a line with no `refused_before` does not show that no request was refused.
     *   Nothing to settle.
         The answer has an empty list of plans and writes no line.
+        A plan in state `reverse_failed` still keeps the target busy, so every accepted answer names these plans in `reverse_failed` when there are any.
         When neither the plan table nor the scope file has the target, the answer is the refusal `not_in_scope`, so a mistyped name does not look like a free target.
         `scope_file_invalid` is the refusal when the scope file cannot be read there.
     *   The response is `{"ok":true,"target","plans":[{"plan_id","state"}],"fingerprint"}`, and a plan that stays `unknown` has the three more fields of `fix_approve`.
+        It also has `listed` true when `pending` lists it, because only a `fix_reverse` ends such a plan.
         `record_failed` has `target` and `plans` too, and `settle_wait` has `next_try`, a UTC time.
 *   **Stop.** `seawall stop` makes the gateway refuse new plans and finish no further steps of running ones, and stops a run of `check` and a run of `retest` before their next target.
     `seawall resume`, by an approver, clears it.
@@ -1246,7 +1250,7 @@ A hardware key there stops only the theft of the key.
     An edit that keeps the length is a matter for the chain and the verifier.
     A failed append is taken back at once, or else before the next line or read, so the state in memory agrees with the record.
     The gateway reads the state of the check files and of the domains from the record again only after a panic with the lock of that state held.
-    A read for `status`, `report` or `retest` starts with the same comparison, and it must end at the writer's last line.
+    A read for `status`, `report`, `retest` or `fix_settle` starts with the same comparison, and it must end at the writer's last line.
     When the take-back fails, as on a file system that turned read-only, a read still goes on if the record has no byte after that line.
 *   **Unfinished actions.** At start, the gateway finds each intent with no outcome, uses up the signed block of the plan unless its key is revoked, asks the helper for `nonce` and `pending` on that target, writes an outcome from what it finds or `unknown` if it cannot tell, and refuses new plans for that target while the outcome is `unknown`.
     `crates/gateway/src/recover.rs` does it, and settles one plan with the same steps and the same rule after a failed `apply` of the running gateway (`fix_approve`, "Settlement of a failed apply"), and every `unknown` plan of a target for `fix_settle`:
@@ -2000,7 +2004,9 @@ Crate order, each depending only on those before it: `evidence`.
     *   `fix settle <target>` sends `{"op":"fix_settle","target"}`, for an operator or an approver.
         The read timeout is 390 seconds: 60 for the read of the record, 270 for the steps and a minute.
         It prints `plan:`, `target:` and `state:` for each plan and, for one that is still `unknown`, the line `what to do:` of `fix approve`.
-        Exit 0 when no plan is left `unknown`, also when there was nothing to settle, else 1.
+        After `record_failed`, a plan with neither `reason` nor `listed` has the advice to run the command again.
+        A plan in `reverse_failed` gets the same lines, with the advice to run `seawall fix reverse`.
+        Exit 0 when no plan of the target is `unknown` or `reverse_failed`, also when there was nothing to settle, else 1.
         `settle_wait` prints `next try: <time>`, exit 1.
     *   `stop` sends `{"op":"stop"}` and `resume`, for a person in the approvers group, sends `{"op":"resume"}`, each with a read timeout of 60 seconds for one record write.
         An accepted response has a `fingerprint` and a bool `stopped`.

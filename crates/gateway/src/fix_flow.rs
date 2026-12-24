@@ -676,6 +676,21 @@ impl Table {
         self.lock().set_state(id, state, Instant::now());
     }
 
+    /// The ids of the plans of `target` whose reverse failed, in order. They keep it busy, and a
+    /// `fix_settle` does not take them.
+    pub fn reverse_failed(&self, target: &str) -> Vec<String> {
+        let inner = self.lock();
+        let failed = |p: &&Plan| p.target == target && p.state == PlanState::ReverseFailed;
+        let mut ids: Vec<String> = inner
+            .plans
+            .values()
+            .filter(failed)
+            .map(|p| p.id.clone())
+            .collect();
+        ids.sort();
+        ids
+    }
+
     /// Keeps a plan that recovery found at start, in this state.
     pub fn restore(&self, mut plan: Plan, state: PlanState) {
         plan.state = state;

@@ -5534,6 +5534,8 @@ fn a_settlement_that_finds_the_block_alive_or_the_plan_listed_keeps_it_unknown()
         assert_eq!(plan["plan_id"], id, "{case}");
         assert_eq!(plan["state"], "unknown", "{case}");
         assert_eq!(plan["reason"], json!(reason), "{case}");
+        let listed = (pending == id).then_some(true);
+        assert_eq!(plan["listed"], json!(listed), "{case}");
         assert!(plan["wait_until"].is_string(), "{case}");
         let cancels = if in_scope { 2 } else { 1 };
         assert_eq!(executor.ops().len(), cancels, "{case}");

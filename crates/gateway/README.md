@@ -172,7 +172,7 @@ The step `feature-leak` of [scripts/check.sh](../../scripts/check.sh) fails when
     It reads and writes no file.
 *   [src/content.rs](src/content.rs): the files of the content folder, written and read by digest.
     It also has the sweep of unfinished files at start.
-*   [src/recover.rs](src/recover.rs): the recovery at start, and two settlements in the running gateway: one plan after a failed `apply`, and the plans of a `fix_settle`.
+*   [src/recover.rs](src/recover.rs): the recovery at start, and the settlement of plans in the running gateway, after a failed `apply` and for a `fix_settle`.
     It scans the record for the fix actions with no settled outcome and for the stop state.
     It also finds the runs of `discover` and `domain_daily` with no outcome, and the domains that have their line of the run.
     For each target, it runs the gate and uses up the signed blocks of the open plans with the executor's `cancel`.
