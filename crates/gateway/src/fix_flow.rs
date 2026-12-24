@@ -300,7 +300,8 @@ pub fn health_name(check: &HealthSpec) -> (&'static str, Option<String>) {
 }
 
 /// A health check of a plan as the record and the response show it: its name, its argument and what
-/// it leaves out or accepts. An `expected` of null means the value from before the step.
+/// it leaves out or accepts. An `expected` of null means the value from before the step, or `active`
+/// with the unit file state from before it.
 fn health_json(check: &HealthSpec) -> Value {
     let (name, argument) = health_name(check);
     let mut shown = json!({ "health": name, "argument": argument });

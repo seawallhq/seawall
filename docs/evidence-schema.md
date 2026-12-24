@@ -291,7 +291,7 @@ A line that gives a reason has it in `outputs.reason`. Version 2 brings the reas
 | `allow_file_invalid` | `outcome` | The helper's refusal: the target's allow file is invalid |
 | `busy` | `outcome` | Another plan's saved state holds the same object |
 | `port_lost` | `outcome` | The health check after the step found a port that no longer listens or accepts a connection. `item` names it, such as `tcp/5432` |
-| `unit_lost` | `outcome` | The health check after the step found a service that failed, restarted by itself or is gone. `item` names it |
+| `unit_lost` | `outcome` | The health check after the step found a service that failed, restarted by itself, is still starting or is gone. `item` names it |
 | `value_differs` | `outcome` | The fact read after the step has none of the values that the plan accepts. `item` is the value that was read |
 | `advisory_parse_failed` | `refusal` | An import of advisory data was refused, for one release or for all. `outputs.cause` says why |
 | `unknown_check` | `refusal` | An exception request names a check that the library does not have |

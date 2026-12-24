@@ -110,9 +110,10 @@ The gateway never waits for it.
     The loader of the table `[advisories]` is in [crates/advisories](../advisories/README.md).
 *   [src/advisories.rs](src/advisories.rs): the import of the security data, the data in use, the gateway's own copy, and the answers to `advisories_import` and `advisories_status`.
 *   [src/limits.rs](src/limits.rs): the limits of one page of results, of the line of one check, of a response line and of the calls of a `fix_plan`.
-    The command line takes its limits from them.
-    They follow from the limits of one check, so a new check does not change them.
-    It also holds the limit of one request to the executor, with its reason.
+    These follow from the limits of one check, so a new check does not change them.
+    The file also has the limit of one request to the executor, with its reason.
+    It has the times of the parts of a `fix_approve` and the limits of the connections of `ports_unchanged` too.
+    The command line takes its limits from this file.
 *   [src/fix_flow.rs](src/fix_flow.rs): the plan table, the stop flag, the plan block with its nonce, the executor client, and the run of `fix_approve` and `fix_reverse`.
     `call` sends every request to the executor, with one deadline for the connect, the write and the read together.
     A `confirm` or `reverse` waits inside that deadline while the backlog of the executor's socket is full.

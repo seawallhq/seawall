@@ -594,8 +594,8 @@ fingerprint: <fp>
     | `ssh_reconnect` | A new SSH connection as `seawall-read` with the pinned host key reads the helper checksum. It must be the checksum of the helper that ships with Seawall. | Other accounts, other services or other clients |
     | `tcp_connect <port>` | A TCP connection from the tool's machine to the port opens. | That the service answers, or a client at another address |
     | `ports_unchanged` | Each port that listened before the step still listens, and each TCP port that accepted a connection from the tool's machine still does. The ports that the step closes are left out. | That a service answers |
-    | `units_unchanged` | No service that ran before the step failed, restarted by itself or is gone. The services that the step stops are left out. | That a service works |
-    | `fact_value <fact> <words>` | The target is read again, and the value is the one that the step sets, or the one from before the step when the step sets none. | What uses the value |
+    | `units_unchanged` | No service that ran before the step failed, restarted by itself, is still starting or is gone. The services that the step stops are left out. | That a service works |
+    | `fact_value <fact> <words>` | The target is read again, and the value is the one that the step sets. When the step sets none, the value from before the step passes, and so does `active` with the same unit file state. | What uses the value |
 
     No fix that Seawall applies today has one of the last three.
 
@@ -745,7 +745,8 @@ Last, it sends `{"op":"fix_approve","plan_id":"<plan>","signature":"<armored SSH
 It stops at the first plan that does not end `applied`, and sends no request for the plans after it.
 The write has a timeout of 60 seconds.
 The read has a timeout of 670 seconds.
-The reads before the step, the apply, the health checks and the confirm or reverse take at most 610 seconds, so the gateway answers first.
+The reads before the step, the apply, the health checks and the confirm or reverse take at most 610 seconds.
+So the gateway answers first.
 The gateway waits at most 180 seconds for each executor request.
 When the executor does not answer in that time, the command prints `state: unknown` and exits 1, and the target stays busy.
 The state can also be `reverse_failed` when a reverse got no connection in that time.
@@ -1658,8 +1659,10 @@ When the helper performs the fix of the check and the finding has an item for th
 *   `health` lists the health checks of the step type, in order.
     `tcp_connect` has the port as its argument, and `fact_value` the fact and its words, such as `unit cron.service`.
     `ports_unchanged` also has `expected_closed`, the ports that the step closes, and `units_unchanged` has `expected_stopped`, the services that it stops.
-    `fact_value` has `expected`, the list of the values that pass, or null when the value from before the step counts.
+    `fact_value` has `expected`, the list of the values that pass.
     In such a value, the word `*` stands for any word.
+    `expected` is null when the value from before the step counts.
+    Then a unit that is `active` now with the same unit file state passes too.
 *   The plan expires at `expires`, which is `plan_expiry_seconds` after the plan was made.
 *   `block` is the plan block that an approver signs: nine lines that each end in a line feed.
     The first line is `seawall-plan 1`.
@@ -1853,14 +1856,26 @@ The three checks fail in these ways:
 | Health check | Reason | Item |
 | --- | --- | --- |
 | `ports_unchanged` | `port_lost` | The first port that no longer listens or accepts a connection, such as `tcp/5432` |
-| `units_unchanged` | `unit_lost` | The first service that failed, restarted by itself or is gone |
+| `units_unchanged` | `unit_lost` | The first service that failed, restarted by itself, is still starting or is gone |
 | `fact_value` | `value_differs` | The value that was read |
 | Each of them | `timeout`, or the reason of a failed read, such as `unreachable` | The name of the fact that was not read |
+
+For `port_lost` and `unit_lost`, `detail` holds two lines of the fact: one from before the step and one from after it.
+The second is `none` when the port or service is gone.
 
 A service that a person restarts by hand during the fix does not fail `units_unchanged`.
 A one-time job that ends does not fail it when its unit has `Type=oneshot`.
 When a job of another type ends, such as `simple`, the check fails and the gateway reverses the fix.
 Then make a new plan when no such job runs.
+A service whose start did not end before the read after the step fails it too, also when that start is only slow.
+
+`ports_unchanged` also fails when a port closes that a service opened for a short time:
+
+*   A TCP port for one transfer, such as a passive FTP data port.
+*   A UDP port of a client outside 32768 to 60999, on a target that changed `net.ipv4.ip_local_port_range`.
+
+The gateway then reverses the fix, and `item` names the port.
+Make a new plan when no such transfer or client runs.
 
 `ports_unchanged` does not connect to the port of the scope file or to the ports of `ssh.service`.
 `ssh_reconnect` tests the login there, and a firewall can limit the connections.

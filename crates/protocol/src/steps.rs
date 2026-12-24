@@ -169,7 +169,7 @@ pub struct UnitValue {
     /// The full name of the unit.
     pub unit: &'static str,
     /// The values that the step accepts after it, each in the form that [`accepts`] reads. `None`
-    /// means the value from before the step.
+    /// means the value from before the step, or `active` with the unit file state from before it.
     pub accepted: Option<&'static [&'static str]>,
 }
 

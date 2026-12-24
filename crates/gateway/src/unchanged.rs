@@ -15,7 +15,8 @@ use std::ops::RangeInclusive;
 pub struct Lost {
     /// The port as `tcp/5432`, or the name of the unit.
     pub item: String,
-    /// What was compared.
+    /// What was compared, with the line of the fact from before the step and the one from after it.
+    /// The record keeps only the head of a long value, so the two lines stand here.
     pub detail: String,
 }
 
@@ -31,8 +32,12 @@ pub struct Reachable {
 /// The unit of the SSH server on the target distributions.
 const SSH_UNIT: &str = "ssh.service";
 
-/// The default range of the ports that Linux gives to client sockets.
+/// The default range of the ports that Linux gives to client sockets. A target can have another one
+/// (`net.ipv4.ip_local_port_range`), which no fact gives.
 const CLIENT_PORTS: RangeInclusive<u16> = 32768..=60999;
+
+/// The usual port of WireGuard, the one known port of the kernel in [`CLIENT_PORTS`].
+const WIREGUARD_PORT: u16 = 51820;
 
 /// The types of the services that stay for as long as they run. `oneshot` is a job that ends, and
 /// `idle` is a console login.
@@ -86,28 +91,41 @@ fn is_number(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Whether the service stops by itself when nothing uses it. systemd's three services start on
-/// request and end when they are idle, and PackageKit ends after 5 idle minutes. Only a clean stop is
-/// left out: a failure of one still counts.
+/// Whether the service stops by itself when nothing uses it. systemd's four services start on
+/// request and end when they are idle, and PackageKit and fwupd end after 5 idle minutes. Only a
+/// clean stop is left out: a failure of one still counts.
 fn stops_when_unused(unit: &str) -> bool {
     matches!(
         unit,
         "systemd-hostnamed.service"
             | "systemd-localed.service"
             | "systemd-timedated.service"
+            | "systemd-machined.service"
             | "packagekit.service"
+            | "fwupd.service"
     )
 }
 
 /// Whether a line can be the socket of a client, which ends with its answer: a UDP port of the
-/// client range that a unit owns. A socket of the kernel, such as WireGuard's, has the owner `-`.
+/// client range. The owner `-` does not tell a socket of the kernel from one whose process ended
+/// during the read, so only WireGuard's usual port with that owner is compared.
 fn client_socket(port: &Port<'_>) -> bool {
-    port.protocol == "udp" && port.owner != "-" && CLIENT_PORTS.contains(&port.number)
+    let kernel = port.owner == "-" && port.number == WIREGUARD_PORT;
+    port.protocol == "udp" && CLIENT_PORTS.contains(&port.number) && !kernel
+}
+
+/// The end of the detail of a [`Lost`]: the compared line from before the step and the one from
+/// after it.
+fn lines(before: &str, after: Option<&str>) -> String {
+    let after = after.map_or("none".to_string(), |line| format!("\"{line}\""));
+    format!("line before: \"{before}\", line after: {after}")
 }
 
 /// A line of `listening_ports`.
 #[derive(Debug, Clone, Copy)]
 struct Port<'a> {
+    /// The whole line.
+    line: &'a str,
     protocol: &'a str,
     number: u16,
     non_local: bool,
@@ -120,6 +138,7 @@ fn ports(value: &str) -> impl Iterator<Item = Port<'_>> {
     value.lines().filter_map(|line| {
         let mut fields = line.split(' ');
         Some(Port {
+            line,
             protocol: fields.next()?,
             number: fields.next()?.parse().ok()?,
             non_local: fields.next()? == "non-local",
@@ -177,7 +196,8 @@ pub fn lost_port(
     let now: Vec<Port<'_>> = ports(after).collect();
     compared(before, expected_closed).find_map(|port| {
         let same = |p: &&Port<'_>| p.protocol == port.protocol && p.number == port.number;
-        let detail = match now.iter().filter(same).map(|p| p.non_local).max() {
+        let is = now.iter().filter(same).max_by_key(|p| p.non_local);
+        let detail = match is.map(|p| p.non_local) {
             None => "listened before the step and does not listen now",
             Some(false) if port.non_local => {
                 "listened on a non-local address before the step and only on a local one now"
@@ -189,7 +209,7 @@ pub fn lost_port(
         };
         let item = format!("{}/{}", port.protocol, port.number);
         Some(Lost {
-            detail: format!("{item} {detail}"),
+            detail: format!("{item} {detail}; {}", lines(port.line, is.map(|p| p.line))),
             item,
         })
     })
@@ -198,6 +218,8 @@ pub fn lost_port(
 /// A line of `active_units`.
 #[derive(Debug, Clone, Copy)]
 struct Service<'a> {
+    /// The whole line.
+    line: &'a str,
     kind: &'a str,
     active: &'a str,
     sub: &'a str,
@@ -212,6 +234,7 @@ fn services(value: &str) -> BTreeMap<&str, Service<'_>> {
             let mut fields = line.split(' ');
             let name = fields.next()?;
             let service = Service {
+                line,
                 kind: fields.next()?,
                 active: fields.next()?,
                 sub: fields.next()?,
@@ -222,9 +245,9 @@ fn services(value: &str) -> BTreeMap<&str, Service<'_>> {
         .collect()
 }
 
-/// The first service that ran in `before` and is lost in `after`: it failed, it restarts, or it is a
-/// long-running service that is gone. The units that the step stops, the jobs of type `oneshot` and
-/// the units that end in normal use are left out.
+/// The first service that ran in `before` and is lost in `after`: it failed, it restarts, its start
+/// has not ended, or it is a long-running service that is gone. The units that the step stops, the
+/// jobs of type `oneshot` and the units that end in normal use are left out.
 pub fn lost_unit(before: &str, after: &str, expected_stopped: &[String]) -> Option<Lost> {
     let now = services(after);
     services(before).into_iter().find_map(|(name, was)| {
@@ -235,7 +258,8 @@ pub fn lost_unit(before: &str, after: &str, expected_stopped: &[String]) -> Opti
         {
             return None;
         }
-        let what = match now.get(name) {
+        let is = now.get(name);
+        let what = match is {
             None if LONG_RUNNING.contains(&was.kind) && !stops_when_unused(name) => {
                 "does not run now".to_string()
             }
@@ -245,6 +269,8 @@ pub fn lost_unit(before: &str, after: &str, expected_stopped: &[String]) -> Opti
             Some(is) if is.sub.starts_with("auto-restart") => {
                 format!("waits for a restart now ({})", is.sub)
             }
+            // It ran before the step, so it started again and can hang in that start.
+            Some(is) if is.active == "activating" => format!("still starts now ({})", is.sub),
             // The count goes up at an automatic restart, and a start by hand sets it to 0. So any
             // count but 0 and the old one means automatic restarts since the read before the step.
             Some(is) if is.restarts > 0 && is.restarts != was.restarts => format!(
@@ -255,7 +281,11 @@ pub fn lost_unit(before: &str, after: &str, expected_stopped: &[String]) -> Opti
         };
         Some(Lost {
             item: name.to_string(),
-            detail: format!("{name} was {} before the step and {what}", was.active),
+            detail: format!(
+                "{name} was {} before the step and {what}; {}",
+                was.active,
+                lines(was.line, is.map(|s| s.line))
+            ),
         })
     })
 }
@@ -267,6 +297,24 @@ mod tests {
 
     use super::*;
 
+    /// The detail ends with a line of each value that starts with `start`, or with `none`.
+    fn assert_lines(lost: &Lost, before: &str, after: &str, start: &str) {
+        let of = |value: &str| -> Vec<String> {
+            let lines = value
+                .lines()
+                .filter(|l| l.starts_with(&format!("{start} ")));
+            lines.map(|l| format!("\"{l}\"")).collect()
+        };
+        let (_, shown) = lost.detail.split_once("; line before: ").unwrap();
+        let (was, is) = shown.split_once(", line after: ").unwrap();
+        assert!(of(before).iter().any(|l| l == was), "{lost:?}");
+        let now = of(after);
+        assert!(
+            now.iter().any(|l| l == is) || (now.is_empty() && is == "none"),
+            "{lost:?}"
+        );
+    }
+
     /// The item that `lost_port` gives for these lines.
     fn port(before: &str, after: &str, closed: &[u16], refused: &[u16]) -> Option<String> {
         for value in [before, after] {
@@ -274,6 +322,7 @@ mod tests {
         }
         lost_port(before, after, closed, refused).map(|lost| {
             assert!(lost.detail.starts_with(&format!("{} ", lost.item)));
+            assert_lines(&lost, before, after, &lost.item.replace('/', " "));
             lost.item
         })
     }
@@ -286,6 +335,7 @@ mod tests {
         let stopped: Vec<String> = stopped.iter().map(ToString::to_string).collect();
         lost_unit(before, after, &stopped).map(|lost| {
             assert!(lost.detail.starts_with(&format!("{} was ", lost.item)));
+            assert_lines(&lost, before, after, &lost.item);
             lost.item
         })
     }
@@ -366,12 +416,15 @@ mod tests {
             "tcp 9000 non-local ssh@3-10.0.0.1:22-10.0.0.2:50000.service yes",
             "udp 32768 non-local named.service no",
             "udp 60999 local systemd-timesyncd.service no",
+            // The process ended between `ss` and the read of its unit.
+            "udp 45123 non-local - no",
         ] {
             assert_eq!(port(line, "none", &[], &[]), None, "{line}");
         }
         for (line, item) in [
             // The kernel owns the socket of WireGuard.
             ("udp 51820 non-local - yes", "udp/51820"),
+            ("udp 4789 non-local - no", "udp/4789"),
             ("udp 32767 non-local a.service no", "udp/32767"),
             ("udp 61000 non-local a.service no", "udp/61000"),
             ("tcp 40000 non-local a.service no", "tcp/40000"),
@@ -418,12 +471,11 @@ mod tests {
             let value = active_units(&std::fs::read_to_string(path).unwrap()).unwrap();
             assert_eq!(unit(&value, &value, &[]), None, "{name}");
         }
-        // A service that starts, reloads or refreshes with no restart is not lost.
+        // A service that reloads or refreshes with no restart is not lost.
         let before = "a.service notify active running 0";
         for after in [
             "a.service notify reloading reload 0",
             "a.service notify refreshing refresh 0",
-            "a.service notify activating start 0",
         ] {
             assert_eq!(unit(before, after, &[]), None, "{after}");
         }
@@ -463,6 +515,9 @@ mod tests {
             "a.service simple activating auto-restart 0",
             "a.service simple activating auto-restart-queued 0",
             "a.service simple active running 1",
+            // It started again and hangs in that start.
+            "a.service simple activating start 0",
+            "a.service simple activating start-pre 0",
         ] {
             assert_eq!(unit(before, after, &[]).unwrap(), "a.service", "{after}");
             assert_eq!(unit(before, after, &["a.service"]), None);
@@ -515,7 +570,9 @@ mod tests {
             "systemd-hostnamed.service",
             "systemd-localed.service",
             "systemd-timedated.service",
+            "systemd-machined.service",
             "packagekit.service",
+            "fwupd.service",
         ] {
             let before = format!("{name} dbus active running 0");
             assert_eq!(unit(&before, OTHER, &[]), None, "{name}");

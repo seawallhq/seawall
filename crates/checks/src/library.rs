@@ -438,7 +438,7 @@ pub enum HealthSpec {
         /// The fact and its argument.
         read: ReadKey,
         /// The accepted values, each in the form of `protocol::steps::accepts`. `None` means the
-        /// value from before the step.
+        /// value from before the step, or `active` with the unit file state from before it.
         expected: Option<Vec<String>>,
     },
 }

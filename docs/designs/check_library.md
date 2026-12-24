@@ -1306,6 +1306,11 @@ Three types compare the target after the step with the target before it:
     *   Its `NRestarts` is over 0 now and differs from the value before the step.
         systemd raises the count at each automatic restart, and a start by hand sets it to 0.
         So the check sees an automatic restart also after a start by hand, and a start by hand alone is no loss.
+        After a start by hand, automatic restarts can bring the count back to exactly the old value.
+        The check does not see those.
+    *   It is `activating` now.
+        It ran before the step, so it started again, and that start did not end before the read.
+        A service with a slow start can fail the check this way.
     *   It is gone and has a long-running type: `simple`, `exec`, `forking`, `notify`, `dbus` or `notify-reload`.
 
     Services of type `oneshot` are left out, so `apt-daily`, `man-db`, `logrotate` and `fstrim` cannot fail the check by ending.
@@ -1315,7 +1320,8 @@ Three types compare the target after the step with the target before it:
     It fails with `value_differs` and the value that was read.
     For `service_enable`, the values are the clean values of the check for the entry: `enabled active` for `auditd` and `cron`, and also `static active` for `rsyslog`.
     For `aide-timer`, `logrotate-timer` and `systemd-timesyncd`, the unit is `active` with any unit file state.
-    For each other step type, the value must be the one from before the step.
+    For each other step type, the value must be the one from before the step, or `active` with the same unit file state.
+    So a step whose restart starts a stopped or failed unit passes.
 
 Some ports and services end in normal use, and a fix must not be reversed for them.
 `ports_unchanged` and `units_unchanged` leave out this closed list, in `crates/gateway/src/unchanged.rs`:
@@ -1324,8 +1330,16 @@ Some ports and services end in normal use, and a fix must not be reversed for th
 | --- | --- |
 | The service `user@<uid>.service`, and the ports of such a service or of a `session-<id>.scope` | It ends when the person logs out |
 | A service that a socket with `Accept=yes` started for one IPv4 or IPv6 connection, and its ports. Its instance name is `<n>-<address>:<port>-<address>:<port>`, with the socket's cookie after `<n>` in newer versions of systemd | It ends with its connection, which can be the gateway's own. The name for an `AF_UNIX` socket, `<n>-<pid>-<uid>`, is only numbers, so such a service is compared |
-| `systemd-hostnamed.service`, `systemd-localed.service`, `systemd-timedated.service` and `packagekit.service`, when the service is only gone | They stop by themselves when nothing uses them. A failure or a restart still counts |
-| A UDP port from 32768 to 60999 that a unit owns | It can be the socket of a client, such as a DNS query. A socket of the kernel, such as WireGuard's, has the owner `-` and is compared |
+| `systemd-hostnamed.service`, `systemd-localed.service`, `systemd-timedated.service`, `systemd-machined.service`, `packagekit.service` and `fwupd.service`, when the service is only gone | They stop by themselves when nothing uses them. A failure or a restart still counts |
+| A UDP port from 32768 to 60999, except 51820 with the owner `-` | It can be the socket of a client, such as a DNS query. The owner `-` can be the kernel, and also a process that ended during the read or processes of two units. Port 51820 is the usual port of WireGuard, whose socket the kernel owns |
+
+Three limits follow from this list:
+
+*   A TCP port that a service opens for one transfer, such as a passive FTP data port, is compared.
+    When it closes, the check fails and the step is reversed.
+*   The UDP range is the default of Linux, and no fact gives the range of the target.
+    On a target with another `net.ipv4.ip_local_port_range`, the socket of a client outside the default range can fail the check, and the step is reversed.
+*   A WireGuard port from 32768 to 60999 other than 51820 is not compared, so its loss is not seen.
 
 **When the reads run.** A plan can wait for days, so `fix_plan` reads no state for these checks.
 `fix_approve` reads it after its other refusals, immediately before the plan starts: one batch with every fact of the plan's checks, which ends within 30 seconds, then the connections to the ports.
@@ -1346,7 +1360,9 @@ A service that fails later than these reads is not seen.
 
 The health types of each step type are fixed in `crates/protocol`, also for a step type that the helper does not perform yet.
 A check cannot name, add or remove them.
-The plan stores the state from before the step, and the outcome line the state after it, so the record holds what the health check compared.
+The plan stores the state from before the step, and the outcome line the state after it.
+The record holds a value over 16 KiB as its first 16 KiB, its size and its SHA-256.
+So the `detail` of `port_lost` and `unit_lost` holds the line of the port or service from before the step and the one from after it, or `none`.
 
 | Step type | Health types |
 | --- | --- |

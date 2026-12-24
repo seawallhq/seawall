@@ -491,8 +491,8 @@ impl Comparison {
             }
             HealthSpec::FactValue { expected, .. } => {
                 let accepted = match expected {
-                    Some(values) => values.iter().map(String::as_str).collect(),
-                    None => vec![before],
+                    Some(values) => values.clone(),
+                    None => kept_values(before),
                 };
                 let taken = accepted.iter().any(|a| accepts(a, now));
                 let lost = (!taken).then(|| Lost {
@@ -519,8 +519,21 @@ impl Comparison {
     }
 }
 
+/// The values that `fact_value` takes when the step gives none: the value of the unit from before the
+/// step, or `active` with the same unit file state. The step can start a unit that was stopped or
+/// failed, and that is no harm.
+fn kept_values(before: &str) -> Vec<String> {
+    let mut values = vec![before.to_string()];
+    if let Some((file, state)) = before.split_once(' ')
+        && state != "active"
+    {
+        values.push(format!("{file} active"));
+    }
+    values
+}
+
 /// The values in double quotes, with "or" between them.
-fn quoted(values: &[&str]) -> String {
+fn quoted(values: &[String]) -> String {
     let quoted: Vec<String> = values.iter().map(|v| format!("{v:?}")).collect();
     quoted.join(" or ")
 }
@@ -1156,12 +1169,22 @@ mod tests {
 
     #[test]
     fn a_value_without_a_value_of_the_step_is_compared_with_the_one_before() {
-        for (after, passes) in [("static active", true), ("static failed", false)] {
-            let machine = Machine::new(&[("unit cron.service", "static active")]);
+        for (before, after, passes) in [
+            ("static active", "static active", true),
+            ("static active", "static failed", false),
+            // The step started a unit that did not run.
+            ("enabled inactive", "enabled active", true),
+            ("enabled failed", "enabled active", true),
+            ("enabled inactive", "enabled inactive", true),
+            ("enabled inactive", "enabled failed", false),
+            ("enabled inactive", "disabled active", false),
+            ("not-found", "enabled active", false),
+        ] {
+            let machine = Machine::new(&[("unit cron.service", before)]);
             let step = || machine.set("unit cron.service", after);
             let outcomes = machine.compare(&[same_value_check()], step, QUICK);
             let expected = (!passes).then_some(("value_differs", after));
-            assert_eq!(failure(&outcomes[0]), expected);
+            assert_eq!(failure(&outcomes[0]), expected, "{before} to {after}");
         }
     }
 

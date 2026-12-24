@@ -239,12 +239,14 @@ fn health_text(health: &str) -> Option<&'static str> {
              closes are left out. It does not test that a service answers",
         ),
         "units_unchanged" => Some(
-            "no service that ran before the step failed, restarted by itself or is gone. The \
-             services that the step stops are left out. It does not test that a service works",
+            "no service that ran before the step failed, restarted by itself, is still starting or is \
+             gone. The services that the step stops are left out. It does not test that a service \
+             works",
         ),
         "fact_value" => Some(
-            "the target is read again, and the value is the one that the step sets, or the one from \
-             before the step when the step sets none. It does not test what uses the value",
+            "the target is read again, and the value is the one that the step sets. When the step \
+             sets none, the value from before the step passes, and so does active with the same unit \
+             file state. It does not test what uses the value",
         ),
         _ => None,
     }
