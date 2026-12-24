@@ -1,5 +1,6 @@
 //! The read of `listening`: the sockets of one port and the ruleset.
 
+use protocol::parse::nft::Firewall;
 use protocol::parse::{nft, ss};
 use protocol::tables::Program;
 
@@ -16,7 +17,13 @@ pub(super) fn listening(host: &dyn Host, port: &str) -> Result<String, Cannot> {
         ss::Listening::LocalOnly => return Ok("local-only".to_string()),
         ss::Listening::NonLocal { v4, v6 } => (v4, v6),
     };
-    let firewall = nft::firewall(&ruleset(host)?, port, v4, v6)?;
+    let read = || -> Result<Firewall, Cannot> { Ok(nft::firewall(&ruleset(host)?, port, v4, v6)?) };
+    let mut firewall = read()?;
+    // While a transaction replaces the whole ruleset, `nft` can show a new chain that does not have
+    // its drop policy yet. So one read is no proof that the port is open, and the second one counts.
+    if firewall == Firewall::Allowed {
+        firewall = read()?;
+    }
     Ok(format!("non-local firewall={}", firewall.name()))
 }
 
@@ -45,6 +52,50 @@ mod tests {
                 "not-listening"
             };
             assert_eq!(read("8080"), www, "{machine}");
+        }
+    }
+
+    /// A transaction can show a new chain with its accept policy for a moment, so `allowed` counts
+    /// only when a second read gives it too.
+    #[test]
+    fn allowed_needs_two_reads() {
+        let rules = |policy: &str| {
+            format!(
+                "table inet seawall-p1 {{\n\tchain input {{\n\t\ttype filter hook input priority -10; \
+                 policy {policy};\n\t\ttcp dport 22 ip saddr 10.0.0.1 accept\n\t}}\n}}\n"
+            )
+        };
+        let (open, closed) = (rules("accept"), rules("drop"));
+        let start = || Fake::new().program("ss -Hltn", 0, "LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n");
+        for (first, second, want, reads) in [
+            (&open, (0, closed.as_str()), Ok("restricted"), 2),
+            (&open, (0, open.as_str()), Ok("allowed"), 2),
+            (&closed, (0, open.as_str()), Ok("restricted"), 1),
+            // The second read has its own new tries, and its failure is the result.
+            (
+                &open,
+                (1, ""),
+                Err(
+                    "nft list ruleset failed: exit 1 (10 tries, the rules may have changed during each of them)",
+                ),
+                11,
+            ),
+            (
+                &open,
+                (0, "table inet f {\n"),
+                Err("nft printed a ruleset of an unexpected form"),
+                2,
+            ),
+        ] {
+            let fake = start()
+                .answers(RULESET, vec![Answer::exit(0, first)])
+                .program(RULESET, second.0, second.1);
+            let want = want
+                .map(|word| format!("non-local firewall={word}"))
+                .map_err(str::to_string);
+            assert_eq!(fake.read(Fact::Listening, Some("22")), want);
+            let ran = fake.ran.borrow();
+            assert_eq!(ran.iter().filter(|c| *c == RULESET).count(), reads);
         }
     }
 

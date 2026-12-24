@@ -3,8 +3,9 @@
 //! call as the shell helper does, in its order and with its reasons. [`parse_batch`] checks the
 //! standard input of `inspect batch`, a list of facts. On Linux, [`inspect`] reads the helper's
 //! facts, alone or as a batch, and [`write`] runs `apply`, `confirm` and `reverse` of the 3 step
-//! types, `apply cancel` and `load-tables`. [`signature`] checks the signed plan block that `apply`
-//! and `apply cancel` read on their standard input, and keeps the nonces of the used blocks.
+//! types, `apply cancel`, `load-tables` and `load-ruleset`. [`signature`] checks the signed plan
+//! block that `apply` and `apply cancel` read on their standard input, and keeps the nonces of the
+//! used blocks.
 //!
 //! The argument checks and the checks of a signed plan are portable, so `cargo test --workspace`
 //! runs them on every host. The modules that run programs and read files are Linux only.
@@ -97,6 +98,14 @@ pub enum Command {
     /// `load-tables`: loads the table files, for the boot unit `seawall-firewall.service` and the
     /// drop-in of `nftables.service`. The sudo rule of the two accounts does not name this mode.
     LoadTables,
+    /// `load-ruleset <file>` or `load-ruleset none`: loads the operator's ruleset file and the table
+    /// files as one transaction, for the drop-in of `nftables.service`. The sudo rule of the two
+    /// accounts does not name this mode.
+    LoadRuleset {
+        /// The path of the operator's file, checked by [`valid_ruleset_path`]. `None` is the word
+        /// `none`: an empty ruleset in place of the file.
+        file: Option<String>,
+    },
 }
 
 /// The words of the call after the program name, as text. A word that is not UTF-8 gets U+FFFD in
@@ -129,8 +138,32 @@ pub fn parse_args(words: &[&str]) -> Result<Command, Refusal> {
             }
             Ok(Command::LoadTables)
         }
+        "load-ruleset" => {
+            let [file] = rest else {
+                return Err(Refusal(format!("{mode} takes the path of a file or none")));
+            };
+            if *file == "none" {
+                return Ok(Command::LoadRuleset { file: None });
+            }
+            if !valid_ruleset_path(file) {
+                return Err(Refusal::new("the path of the ruleset file is not valid"));
+            }
+            Ok(Command::LoadRuleset {
+                file: Some(file.to_string()),
+            })
+        }
         _ => Err(Refusal::new("unknown mode")),
     }
+}
+
+/// Whether `load-ruleset` may name the file to `nft` in an `include` line: an absolute path of at most
+/// 255 characters, with no quote, no blank and no character of a glob.
+fn valid_ruleset_path(path: &str) -> bool {
+    path.starts_with('/')
+        && path.len() <= 255
+        && path
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._/+@:-".contains(&c))
 }
 
 /// The checks of `inspect`: a fact, `batch` with no further word, a known fact, then its

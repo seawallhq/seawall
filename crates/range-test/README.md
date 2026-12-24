@@ -6,12 +6,13 @@ It builds the gateway, the executor and the command line of the tree.
 It runs the checks and the fixes of the tool through them.
 It talks to the machines over SSH, with the keys and the pinned host keys of the run folder.
 The fix cases and `refused-forced` read each fact and `pending` as `seawall-read` over SSH.
-`guard-reverse` and `firewall-persist` apply their steps as `seawall-write`.
-Only `signed-plans`, `hardware-keys-only`, `one-sudo`, `time` and `firewall-persist` use the admin channel, the QEMU guest agent of each machine.
+`guard-reverse`, `firewall-persist` and `firewall-reload` apply their steps as `seawall-write`.
+Only `signed-plans`, `hardware-keys-only`, `one-sudo`, `time`, `firewall-persist` and `firewall-reload` use the admin channel, the QEMU guest agent of each machine.
 The first four read machine state through it.
 `hardware-keys-only` also changes the approvers file through it.
 `firewall-persist` reboots its machines, runs `systemctl` and replaces a firewall table through it.
 After a failure, it also reads the state of its machine through it.
+`firewall-reload` starts its script through it.
 After a failed case, the program also reads the state of the apt jobs of the default machines through it.
 
 With `--suite domain`, the program runs the domain suite instead, on the containers of [range/domain/](../../range/domain/README.md).
@@ -32,7 +33,7 @@ cargo run --locked --release -p range-test -- --run <run folder> [--distribution
 It needs `cargo` and `python3`, and no root.
 The run folder is `<dir>/run/` of `range/up.sh`.
 It must hold `scope.toml`, `read_key`, `write_key`, `approver_ed25519` and `approvers`.
-The cases `one-sudo`, `time`, `firewall-persist`, `signed-plans` and `hardware-keys-only` use the admin channel.
+The cases `one-sudo`, `time`, `firewall-persist`, `firewall-reload`, `signed-plans` and `hardware-keys-only` use the admin channel.
 They also need the socket `<machine>.qga` of their machine, and check it themselves.
 `firewall-persist` also needs `<machine>.console-file` and the console file that it names, and `<machine>.qmp` for a reset.
 The test never writes to the run folder.
@@ -43,7 +44,7 @@ Without `--case`, the program runs every case, in this order:
 2.  The check cases: `full-check`, `clean-target`, `host-key`, `helper-checksum`, `helper-fails` and `detect`
 3.  The cases of the default machines: `default-expected` and `one-sudo`
 4.  `time`
-5.  The fix cases: `check`, `fix-closes`, `reverse`, `health-fails`, `guard-reverse` and `firewall-persist`
+5.  The fix cases: `check`, `fix-closes`, `reverse`, `health-fails`, `guard-reverse`, `firewall-persist` and `firewall-reload`
 6.  `refused-forced`, `signed-plans` and `hardware-keys-only`
 7.  `verify-chain`
 
@@ -268,6 +269,7 @@ Each response of the command line must have a fingerprint.
 | `health-fails` | With `gateway-ssh-health`, `fix plan` and `fix approve` for each of those checks on each planted machine | `fix approve` exits 1. The plan state is `reversed`, and the one `ssh_reconnect` line failed with `timeout`. The fact equals its value before the plan, and `pending` does not list the plan id |
 | `guard-reverse` | On each planted machine, `ssh_disable_password_login`, `account_lock guest` and `firewall_restrict_port 8080 10.0.0.0/8`, applied as `seawall-write` with a guard delay of 30 seconds and no `confirm` | Each apply exits 0, and each fact changes. Within 120 seconds of the last apply, `pending` lists none of the plan ids, and each fact equals its value before the apply. The case reads `pending` every 5 seconds |
 | `firewall-persist` | On each planted machine, `firewall_restrict_port 8080 10.0.0.0/8`, applied as `seawall-write` with a guard delay of 600 seconds. First with a reboot before `confirm`, then with `confirm` and a reboot, then with `reverse` and a reboot | The port is open after the first reboot, `confirm` exits 1 and `reverse` exits 0. The port is restricted after the second reboot, after a start, a reload, a restart and a stop of `nftables.service`, and in each of 2000 reads while the table is replaced. After `reverse` and the third reboot, the port is open, and neither the table nor its files are left |
+| `firewall-reload` | On each planted machine, the same step, confirmed. Then [src/reload.py](src/reload.py) runs as root on all planted machines at the same time. It reloads and restarts `nftables.service` while it opens connections to port 8080 from an address outside the list. It then goes through the faults below | The script ends with success and `end` as the last line of its result file. No connection gets through and no read of `listening 8080` gives `allowed`. After `reverse`, the port is open and the table file is gone |
 
 `guard-reverse` stands for a tool that is gone.
 The case sends the steps itself and never confirms them, so the target's own timer reverses them.
@@ -369,6 +371,44 @@ Without the mark, `load-tables` leaves the file out:
 *   A reload fails, the unit stays `active`, and the good table is loaded again after the case deleted it.
 
 The case also sends `load-tables` as `seawall-write`, which `sudo` refuses.
+
+`firewall-reload` uses the plan id `reload-<16 hexadecimal digits>`, and sets the same plants aside as `firewall-persist`.
+The guest agent ends a program after 60 seconds, so the script runs as the transient unit `seawall-range-reload.service`.
+systemd ends that unit after 15 minutes.
+The case looks at each unit every 5 seconds, and fails when one still runs after 17 minutes.
+The script writes its counts to a result file after each phase and every 20 rounds, and the case prints them.
+A failure names the machine, the state of the unit and the lines so far.
+
+The script makes a network namespace with the address `198.51.100.3`, and opens connections from there without a pause.
+It tries no step a second time.
+It fails when a connection gets through, when a read gives `allowed` or when a command fails.
+Its phases are, in this order:
+
+1.  A control: 20 reloads without `00-seawall.conf`.
+    At least one connection must get through, or the script cannot see a gap.
+    These connections come from `198.51.100.2`, because the table accepts packets of a connection that the kernel still knows.
+2.  300 reloads and 40 restarts, with a reader of `listening 8080` beside them.
+3.  The same with more busy loops than processors.
+4.  2,000 runs of `load-tables` with four readers beside them.
+5.  The faults.
+    After each one, the script flushes the ruleset and reloads, then flushes it and restarts.
+    The operator's table and the table of the plan must be there after both.
+
+On Ubuntu 22.04, `nft` sometimes cannot list a ruleset that changes, and `inspect` then exits 1.
+The script counts such a read as `no_value`, and it does not fail the case.
+
+The faults are:
+
+*   A ruleset file with an error: the reload fails and changes nothing, and a restart fails and keeps the table of the plan.
+*   A ruleset file with an `include` line.
+*   A missing helper: the operator's rules load, and the table of the plan loads once the helper is back.
+*   A lock of the table files that is held for 13 seconds.
+*   An `override.conf` with another ruleset file.
+*   No `00-seawall.conf`.
+*   A unit file of the operator with another ruleset file, which `seawall-path.conf` names.
+    The script tests it before and after a second install of both drop-ins.
+
+At its end, the script puts every file back as it was.
 
 A run that fails in `fix-closes` can leave a fix applied on a planted machine.
 End every run with `range/down.sh`.

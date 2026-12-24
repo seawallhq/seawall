@@ -81,7 +81,7 @@ The helper uses these tools on a target. [helper/install.md](../helper/install.m
 | `dpkg-query` | `dpkg` | 1.22.22 | 1.22.6ubuntu6.6 |
 | `passwd`, `usermod`, `chage` | `passwd` | 1:4.17.4-2+deb13u1 | 1:4.13+dfsg1-4ubuntu3.2 |
 | `flock` | `util-linux` | 2.41.5-0+deb13u1 | 2.39.3-9ubuntu6.7 |
-| `sha256sum`, `date` | `coreutils` | 9.7-3 | 9.4-3ubuntu6.3 |
+| `sha256sum`, `date`, `timeout` | `coreutils` | 9.7-3 | 9.4-3ubuntu6.3 |
 | `getent` | `libc-bin` | 2.41-12+deb13u6 | 2.39-0ubuntu8.13 |
 
 ## Tools on the range host

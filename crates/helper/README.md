@@ -6,12 +6,13 @@ It also answers `apply`, `confirm` and `reverse` for the step types that `IMPLEM
 `apply` runs a plan only with an approver's signature over it on its standard input.
 `apply cancel` uses up such a signed plan and changes nothing else on the target.
 `load-tables` loads the tables of the confirmed firewall steps, for the boot unit [helper/seawall-firewall.service](../../helper/seawall-firewall.service) and the drop-in [helper/nftables-seawall.conf](../../helper/nftables-seawall.conf).
+`load-ruleset` loads the operator's ruleset file and these tables as one transaction, for the drop-in [helper/nftables-seawall-ruleset.conf](../../helper/nftables-seawall-ruleset.conf).
 
 It replaced an earlier POSIX shell helper, and it keeps that helper's interface.
 It takes the same argument words and refuses with the same reasons.
 It prints the same values and uses the same exit codes, 0, 1, 2 and 64.
 It adds one exit code: `apply` exits 3 when another run of the helper holds the plan id or its nonce.
-It also adds the form `apply cancel` and the mode `load-tables`.
+It also adds the form `apply cancel` and the modes `load-tables` and `load-ruleset`.
 
 [docs/designs/check_library.md](../../docs/designs/check_library.md), "The Rust helper", gives its interfaces and code rules.
 [crates/xtask](../xtask/README.md) builds the binary for `x86_64` and `aarch64`.
@@ -232,15 +233,15 @@ They also keep the lock `/var/lib/seawall-target/.lock`, the reverse timer `seaw
     When a sync fails, `reverse` exits 2 and the whole saved state stays.
     This holds for each repeated `reverse`, also when the change is undone already.
 *   For `firewall_restrict_port`, the three modes take a second lock after the first one, `/etc/seawall-target/.lock`.
-    `load-tables` takes only the second one, so it needs nothing in `/var`.
+    `load-tables` and `load-ruleset` take only the second one, so they need nothing in `/var`.
     No run takes the first lock while it holds the second, so no two runs wait for each other.
     To see whether a mode holds the write lock, look at the first one: `apply` takes it first.
-*   `load-tables` waits at most 5 minutes for its lock.
+*   `load-tables` waits at most 5 minutes for its lock, and `load-ruleset` at most 10 seconds.
     The timer's own reverse waits with no limit, and every other run at most 60 seconds for both locks together.
     An `apply` that does not get the first lock claims the nonce of its block without it and exits 1.
     That is an `apply` whose wait ended or whose lock file cannot be opened.
     It exits 3 when another run claimed the nonce first.
-    `confirm`, `reverse` and `load-tables` exit 1.
+    `confirm`, `reverse`, `load-tables` and `load-ruleset` exit 1.
 
 A write mode prints nothing on stdout.
 It exits 0 when it succeeded.
@@ -256,7 +257,7 @@ This run changed nothing, but the run that holds the plan id or its nonce can ch
 A table that `apply` loads is gone after a reboot.
 So `firewall_restrict_port` also has the table file `/etc/seawall-target/nftables/seawall-<plan id>.nft`.
 The file starts with `table inet <table>` and `delete table inet <table>`, then holds the rules that `apply` loaded.
-So each load replaces the table in one transaction.
+So `nft -f` on the file itself replaces the table in one transaction.
 
 *   `apply` first runs `systemctl is-enabled seawall-firewall.service`, which must print `enabled`.
     Then `systemctl show -p DropInPaths --value nftables.service` must list the drop-in `/etc/systemd/system/nftables.service.d/seawall.conf`.
@@ -300,9 +301,18 @@ So each load replaces the table in one transaction.
 *   `load-tables` loads each file with a valid table name whose mark is `confirmed` or `stopping-timer`, sorted, with `nft -f -`.
     The mark must be a regular file of root that nobody else can write.
     With `stopping-timer`, every check of a `confirm` had passed, and the timer can be gone.
+    It gives `nft` the line `flush table` in place of `delete table`, so a loaded table stays in place during the load.
+    It gives the text as it is written when `nft` refuses that form, or when the text is not whole.
     It then requires the table in `nft list table`, because `nft` accepts an empty file.
     A table that it does not load does not stop the others.
     It then exits 1 with one line that names each such table by its cause.
+*   `load-ruleset` gives `nft -f -` one text: an `include` line with the operator's file, or `flush ruleset` for `none`, then the same tables.
+    It adds a last rule `drop` to each table.
+    The kernel can use a new chain a moment before its `policy drop` is in force, and the rule covers that moment.
+    When `nft` refuses the text, it checks each table alone with `nft -c` and tries once more without those that fail.
+    It exits 1 when that load fails too, or when no table was at fault.
+    The loaded ruleset is then as before.
+    It exits 0 and prints nothing when it left out a table, because `load-tables` runs after it and names the table.
 *   `load-tables` writes nothing and never looks at `/var`.
     At boot, the root file system can be read-only and `/var` can be missing.
     It opens its lock read-only and never loads a file between the two removals of a reverse.

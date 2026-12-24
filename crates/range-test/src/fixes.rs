@@ -1,5 +1,5 @@
-//! The fix cases: `check`, `fix-closes`, `reverse`, `health-fails`, `guard-reverse` and
-//! `firewall-persist`. They plan, approve and reverse the fixes of the three checks of
+//! The fix cases: `check`, `fix-closes`, `reverse`, `health-fails`, `guard-reverse`,
+//! `firewall-persist` and `firewall-reload`. They plan, approve and reverse the fixes of the three checks of
 //! [`REVERSIBLE`] on the planted machines, through the gateway and the executor of the tree, and
 //! read each fact as `seawall-read` over SSH, as the tool sees it. The assertions on the JSON and
 //! the guard plan blocks are portable, with unit tests. The cases are Linux only, as the range is.
@@ -552,6 +552,44 @@ pub fn apply_words(block: &PlanBlock) -> String {
     words.join(" ")
 }
 
+/// The script of `firewall-reload`, which runs on the machine. Its text says what it does.
+pub const RELOAD_SCRIPT: &str = include_str!("reload.py");
+
+/// What the unit of [`RELOAD_SCRIPT`] came to. `unit` is the output of `systemctl show -p SubState -p
+/// Result`, and `result` the text of the result file, which is empty when there is none. `None` while
+/// the script runs. A script that passed ended with success, and `end` is its last line: its other
+/// lines, one for each phase. Any other end is an error with the lines so far.
+pub fn reload_result(unit: &str, result: &str) -> Result<Option<Vec<String>>, String> {
+    let value = |name: &str| {
+        unit.lines()
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
+            .unwrap_or("")
+    };
+    let state = value("SubState");
+    if state == "running" {
+        return Ok(None);
+    }
+    let mut lines: Vec<String> = result.lines().map(str::to_string).collect();
+    let ended = result.ends_with('\n') && lines.last().is_some_and(|line| line == "end");
+    if state != "exited" || value("Result") != "success" || !ended {
+        return Err(format!(
+            "the script ended with the state {state:?} and the result {:?}: {}",
+            value("Result"),
+            so_far(result)
+        ));
+    }
+    lines.pop();
+    Ok(Some(lines))
+}
+
+/// The lines of the result file on one line, for a message.
+pub fn so_far(result: &str) -> String {
+    if result.trim().is_empty() {
+        return "it wrote no phase".to_string();
+    }
+    result.lines().collect::<Vec<_>>().join("; ")
+}
+
 /// The bytes of a fact without its last line feed, for a message.
 pub fn shown(fact: &[u8]) -> String {
     let text = String::from_utf8_lossy(fact);
@@ -570,11 +608,11 @@ pub mod linux {
     use russh::keys::PrivateKey;
 
     use super::{
-        NETWORK_SERVICES, READ_LIMIT, READ_RUNS, READ_SCRIPT, READS_PER_RUN, REVERSIBLE,
-        ReadCounts, STAND_IN, STAND_IN_UNIT, apply_words, boot_id, came_before_the_network,
-        diagnose, ended, fact_of, first_start_drop_in, first_start_file, guard_blocks, guard_ids,
-        health_timeout, line_state, lists, persist_block, plan_id_of, restricted, shown,
-        sign_exported,
+        NETWORK_SERVICES, READ_LIMIT, READ_RUNS, READ_SCRIPT, READS_PER_RUN, RELOAD_SCRIPT,
+        REVERSIBLE, ReadCounts, STAND_IN, STAND_IN_UNIT, apply_words, boot_id,
+        came_before_the_network, diagnose, ended, fact_of, first_start_drop_in, first_start_file,
+        guard_blocks, guard_ids, health_timeout, line_state, lists, persist_block, plan_id_of,
+        reload_result, restricted, shown, sign_exported, so_far,
     };
     use crate::agent::{Agent, Exec};
     use crate::console;
@@ -915,7 +953,7 @@ pub mod linux {
     /// The pause between two reads while a machine restarts.
     const RESTART_POLL: Duration = Duration::from_secs(2);
 
-    /// The check whose fact `firewall-persist` reads.
+    /// The check whose fact `firewall-persist` and `firewall-reload` read.
     const PORT_CHECK: &str = "management-port-public";
 
     const BOOT_UNIT: &str = "seawall-firewall.service";
@@ -941,7 +979,23 @@ pub mod linux {
         format!("/etc/systemd/system/{service}.d")
     }
 
-    /// One planted machine of `firewall-persist`.
+    /// How long the scripts of `firewall-reload` may take on all machines together. It is longer than
+    /// [`RELOAD_LIMIT`], after which systemd ends a script.
+    const RELOAD_DEADLINE: Duration = Duration::from_secs(17 * 60);
+
+    /// The limit of the unit of one script.
+    const RELOAD_LIMIT: &str = "RuntimeMaxSec=900";
+
+    /// The pause between two looks at the scripts.
+    const RELOAD_POLL: Duration = Duration::from_secs(5);
+
+    /// The transient unit of the script. The guest agent ends a program after 60 seconds, so the
+    /// script does not run through it.
+    const RELOAD_UNIT: &str = "seawall-range-reload.service";
+    const RELOAD_FILE: &str = "/var/lib/seawall-range/reload.py";
+    const RELOAD_RESULT: &str = "/var/lib/seawall-range/reload.result";
+
+    /// One planted machine of `firewall-persist` or `firewall-reload`.
     struct Persist<'a> {
         reader: &'a Reader,
         machine: &'a str,
@@ -957,7 +1011,40 @@ pub mod linux {
         resets: &'a Cell<u32>,
     }
 
-    impl Persist<'_> {
+    impl<'a> Persist<'a> {
+        /// The machine, before the first step.
+        fn new(
+            run: &Path,
+            reader: &'a Reader,
+            machine: &'a str,
+            write_key: &Arc<PrivateKey>,
+            resets: &'a Cell<u32>,
+        ) -> Result<Persist<'a>, String> {
+            Ok(Persist {
+                reader,
+                machine,
+                target: reader.target(machine)?,
+                write_key: Arc::clone(write_key),
+                run: run.to_path_buf(),
+                socket: run.join(format!("{machine}.qga")),
+                open: Vec::new(),
+                step: RefCell::new("before the first step".to_string()),
+                resets,
+            })
+        }
+
+        /// Notes the fact of the port, which must be open before the case.
+        async fn starts_open(&mut self) -> Result<(), String> {
+            self.open = self.port().await?;
+            if restricted(&self.open) {
+                return Err(format!(
+                    "{}: the port is restricted before the case",
+                    self.machine
+                ));
+            }
+            Ok(())
+        }
+
         /// Notes the step that starts now.
         fn at(&self, step: &str) {
             self.step.replace(step.to_string());
@@ -1498,6 +1585,64 @@ pub mod linux {
             self.boot_unit_is("active").await?;
             self.reader.not_pending(self.machine, id).await
         }
+
+        /// A confirmed rule, then the start of [`RELOAD_SCRIPT`] with its table.
+        async fn start_reloads(&self, approver: &PrivateKey, id: &str) -> Result<(), String> {
+            self.apply(approver, id).await?;
+            self.done(&format!("confirm {id}"), None).await?;
+            self.is_restricted(id, "after the confirm").await?;
+            self.write(RELOAD_FILE, RELOAD_SCRIPT.as_bytes()).await?;
+            let unit = format!("--unit={RELOAD_UNIT}");
+            let table = format!("seawall-{id}");
+            self.root(
+                "/usr/bin/systemd-run",
+                &[
+                    &unit,
+                    "-p",
+                    "RemainAfterExit=yes",
+                    "-p",
+                    RELOAD_LIMIT,
+                    "/usr/bin/python3",
+                    RELOAD_FILE,
+                    &table,
+                    RELOAD_RESULT,
+                ],
+            )
+            .await?;
+            Ok(())
+        }
+
+        /// The text of the result file, or an empty text while there is none.
+        async fn reload_lines(&self) -> Result<String, String> {
+            let run = self.exec("/usr/bin/cat", &[RELOAD_RESULT]).await?;
+            Ok(String::from_utf8_lossy(&run.stdout).into_owned())
+        }
+
+        /// Whether the script passed. `false` while it runs.
+        async fn reloads_passed(&self) -> Result<bool, String> {
+            // The state comes first, so the file of a script that ended is complete.
+            let show = ["show", "-p", "SubState", "-p", "Result", RELOAD_UNIT];
+            let unit = self.root("/usr/bin/systemctl", &show).await?;
+            let result = self.reload_lines().await?;
+            let lines = reload_result(&shown(&unit), &result)
+                .map_err(|e| format!("{}: {e}", self.machine))?;
+            for line in lines.iter().flatten() {
+                println!("range-test: firewall-reload: {}: {line}", self.machine);
+            }
+            Ok(lines.is_some())
+        }
+
+        /// The rule is still in force after the script. Then it goes, with the files of the case.
+        async fn end_reloads(&self, id: &str) -> Result<(), String> {
+            self.is_restricted(id, "after the reloads").await?;
+            self.systemctl("stop", RELOAD_UNIT).await?;
+            self.root("/usr/bin/rm", &[RELOAD_FILE, RELOAD_RESULT])
+                .await?;
+            self.done(&format!("reverse {id}"), None).await?;
+            self.is_open("after the reverse").await?;
+            self.no_table_file("after the reverse").await?;
+            self.reader.not_pending(self.machine, id).await
+        }
     }
 
     /// `firewall-persist`: on each planted machine, `firewall_restrict_port 8080 10.0.0.0/8`,
@@ -1544,22 +1689,9 @@ pub mod linux {
         approver: &PrivateKey,
         resets: &Cell<u32>,
     ) -> Result<(), String> {
-        let mut case = Persist {
-            reader,
-            machine,
-            target: reader.target(machine)?,
-            write_key: Arc::clone(write_key),
-            run: run.to_path_buf(),
-            socket: run.join(format!("{machine}.qga")),
-            open: Vec::new(),
-            step: RefCell::new("before the first step".to_string()),
-            resets,
-        };
+        let mut case = Persist::new(run, reader, machine, write_key, resets)?;
         let result = async {
-            case.open = case.port().await?;
-            if restricted(&case.open) {
-                return Err(format!("{machine}: the port is restricted before the case"));
-            }
+            case.starts_open().await?;
             case.steps(approver).await
         }
         .await;
@@ -1567,6 +1699,61 @@ pub mod linux {
             case.diagnose(e).await;
         }
         result.map_err(|e| case.named(&e))
+    }
+
+    /// `firewall-reload`: on each planted machine, `firewall_restrict_port 8080 10.0.0.0/8`, applied
+    /// and confirmed as in `firewall-persist`. Then [`RELOAD_SCRIPT`] runs on all machines at the same
+    /// time. No connection from an address outside the list may get through while `nftables.service`
+    /// reloads and restarts, and no read of `listening 8080` may give `allowed`. The case tries
+    /// nothing a second time. It sets the firewall plants aside and puts them back at its end. The
+    /// record holds no line of this case.
+    pub async fn firewall_reload(ctx: &mut Ctx) -> Result<Outcome, String> {
+        let reader = Reader::new(ctx)?;
+        let write_key = load_key(&ctx.run, Account::Write)?;
+        let path = ctx.path("approver_ed25519");
+        let approver = russh::keys::load_secret_key(&path, None)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let machines = planted(ctx);
+        let plan_id = plan_id("reload");
+        // This case restarts no machine, so it resets none.
+        let resets = Cell::new(0);
+        let mut cases = Vec::new();
+        for (machine, _) in &machines {
+            let mut case = Persist::new(&ctx.run, &reader, machine, &write_key, &resets)?;
+            case.starts_open().await?;
+            let tables = case.set_plants_aside().await?;
+            cases.push((case, tables));
+        }
+        let start = Instant::now();
+        for (case, _) in &cases {
+            case.start_reloads(&approver, &plan_id).await?;
+        }
+        let mut running: Vec<&Persist> = cases.iter().map(|(case, _)| case).collect();
+        while !running.is_empty() {
+            tokio::time::sleep(RELOAD_POLL).await;
+            let mut left = Vec::new();
+            for case in running {
+                if !case.reloads_passed().await? {
+                    left.push(case);
+                }
+            }
+            running = left;
+            if let Some(case) = running.first()
+                && start.elapsed() >= RELOAD_DEADLINE
+            {
+                return Err(format!(
+                    "{}: the script still runs after {} seconds: {}",
+                    case.machine,
+                    RELOAD_DEADLINE.as_secs(),
+                    so_far(&case.reload_lines().await?)
+                ));
+            }
+        }
+        for (case, tables) in &cases {
+            case.end_reloads(&plan_id).await?;
+            case.put_plants_back(tables).await?;
+        }
+        Ok(Outcome::Done)
     }
 }
 
@@ -2040,6 +2227,44 @@ mod tests {
         let (printed, ran) = diagnosed(vec![run(0, "", "")], 1);
         assert_eq!(ran, commands[..1]);
         assert_eq!(printed.last().unwrap(), lost);
+    }
+
+    #[test]
+    fn the_result_of_the_reloads() {
+        const PASSED: &str = "Result=success\nSubState=exited";
+        let phases = "control rounds=20 through=9\nidle reload rounds=300 through=0\n";
+        let finished = format!("{phases}end\n");
+        assert_eq!(
+            reload_result(PASSED, &finished),
+            Ok(Some(phases.lines().map(str::to_string).collect()))
+        );
+        // It still runs, whatever the file holds.
+        for text in ["", phases, &finished] {
+            assert_eq!(
+                reload_result("SubState=running\nResult=success\n", text),
+                Ok(None)
+            );
+        }
+        // A file that is cut or empty, and a script that failed or that systemd ended.
+        let failed = format!("{phases}fail idle restart: the port was open\n");
+        for (unit, text, want) in [
+            (PASSED, phases, "idle reload rounds=300 through=0"),
+            (PASSED, finished.trim_end(), "idle reload rounds=300"),
+            (PASSED, "", "it wrote no phase"),
+            (
+                "Result=exit-code\nSubState=failed",
+                &failed,
+                "port was open",
+            ),
+            ("Result=timeout\nSubState=failed", phases, "\"timeout\""),
+            ("Result=timeout\nSubState=failed", &finished, "\"timeout\""),
+            ("Result=success\nSubState=dead", &finished, "\"dead\""),
+            ("", &finished, "the state \"\""),
+        ] {
+            let error = reload_result(unit, text).unwrap_err();
+            assert!(error.contains(want), "{unit:?} {text:?}: {error}");
+        }
+        assert_eq!(so_far("a\nb\n"), "a; b");
     }
 
     #[test]
