@@ -439,8 +439,8 @@ GwApprove(p) ==
 \* The apply intent is written, and apply goes to the executor, which has the
 \* block from then on. The executor can end it before the helper starts:
 \* without a connection to the target, or with EarlyEnd for another reason,
-\* such as its scope file, its key or its gate. A request of which not one
-\* byte left the gateway ends in unreached, and gives the block to nobody.
+\* such as its scope file, its key or its gate. A request with no connection
+\* to the executor ends in unreached, and gives the block to nobody.
 GwSendApply(p) ==
     /\ Request
     /\ gw[p] = "approved"
@@ -759,11 +759,19 @@ Next ==
 
 Spec == Init /\ [][Next]_vars
 
-\* No action depends on the count of record lines, so the model checker
-\* leaves it out of the state it compares (VIEW in the configs). The
-\* conformance check reads it.
-View == <<fact, saved, marker, timer, pc, lock, gw, guard, revFrom, toolUp,
-          uninstalled, revOk, nonce, faults, replays, rec, expired, restarts, given>>
+\* The state that the model checker compares (VIEW in the configs). It leaves
+\* out a value that no later step and no invariant reads:
+\*  - the count of record lines, which only the conformance check reads,
+\*  - given of a plan that has no replay,
+\*  - guard of a plan that has no replay, while its apply does not run and the
+\*    gateway does not hold it as pending or running,
+\*  - revFrom outside of a reverse, which sets it at its start.
+GuardRead(p) == p \in Replayed \/ gw[p] \in {"pending"} \cup Running \/ pc[p]["apply"] # "idle"
+View == <<fact, saved, marker, timer, pc, lock, gw,
+          [p \in Plans |-> GuardRead(p) /\ guard[p]],
+          [p \in Plans |-> IF gw[p] \in {"rev_wait", "reversing"} THEN revFrom[p] ELSE "person"],
+          toolUp, uninstalled, revOk, nonce, faults, replays, rec, expired, restarts,
+          [p \in Plans |-> p \in Replayed /\ given[p]]>>
 
 -----------------------------------------------------------------------------
 (* Invariants *)

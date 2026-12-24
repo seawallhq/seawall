@@ -805,6 +805,7 @@ It gives the text of this table, by the `reason` and the `cancel_error` of the r
 | --- | --- | --- | --- |
 | None, or `plan_in_use` | Any | run seawall fix reverse `<plan id>` first | When that changes nothing, restart |
 | `scope_file_invalid`, `not_in_scope` | Any | repair the scope file, or put the target back into it | Restart |
+| `target_changed` | Any | the scope file gives the target another address or host key than at the apply: make sure that the entry names the machine that got the plan | Restart |
 | `read_key_invalid` | Any | repair the read key on the tool's machine | Restart |
 | `unreachable`, `deadline` | Any | repair the connection to the target | Restart |
 | `host_key_mismatch` | Any | find out why the target has another host key before you change the pin | Restart |
@@ -1942,7 +1943,7 @@ It takes the steps of "Recovery at start": the gate, the executor's `cancel`, th
 It does so in two cases:
 
 *   The executor answered that the target is not changed.
-*   The gateway wrote at least one byte of the request, and got no answer of the right form.
+*   The gateway connected to the executor, and got no answer of the right form.
 
 The plan ends `failed` when the target shows that the block can never run again and `pending` does not list the plan.
 In every other case it ends `unknown`.
@@ -1951,7 +1952,11 @@ The settlement takes at most 220 seconds: 30 for the gate and for each of the tw
 Until the settlement ends, the plan counts as running and its target is busy.
 The gateway sends each request once.
 
-When the gateway wrote no byte of the request to the executor, the plan ends `failed` with no `cancel` and no read.
+The scope file can change while the `apply` runs.
+When it now gives the target another host, port or host key, the gateway reads nothing from the target and sends no `cancel`.
+The plan ends `unknown` with the reason `target_changed`.
+
+When the gateway has no connection to the executor, the plan ends `failed` with no `cancel` and no read.
 The executor never got the block then.
 
 #### The outcome of a plan
@@ -2007,7 +2012,7 @@ Each is left out when it has no value:
 | --- | --- |
 | `reason` | `plan_in_use`, or the `reason` of the settlement |
 | `cancel_error` | The `error` of the `cancel` that the settlement asked for. An answer without an error of the right form gives `bad_response`. The record line has the whole answer |
-| `wait_until` | 5 minutes after the plan's `not-after`, as `YYYY-MM-DDTHH:MM:SSZ`. After that time, the block can never run |
+| `wait_until` | 5 minutes and 1 second after the plan's `not-after`, as `YYYY-MM-DDTHH:MM:SSZ`. From that time on, a start of the gateway takes the block as expired |
 
 Every response of a plan that ends `unknown` has `wait_until`.
 When the settlement gives no `reason`, `pending` lists the plan, and `outputs.pending` of the record line has the plan id.
@@ -2510,7 +2515,7 @@ Then it writes one `outcome` line for each open action, with `corr` the plan id:
 | `pending` lists the plan id: the step is applied, or the timer can still reverse it | `unknown` |
 | `pending` does not list the plan id, and `nonce` is `used`, or `unused` more than 5 minutes after the `not-after` | `failed` for an apply, `reversed` for a reverse |
 
-The steps for one target take at most 150 seconds.
+The steps for one target take at most 220 seconds.
 After that, its open plans stay `unknown` with the reason `recovery_timeout`, and the next target starts.
 The gateway answers on its socket only after the last target.
 
@@ -2518,7 +2523,7 @@ The line has `inputs` `{"op":"recover"}`, because no caller asked for it, and `o
 `cancel` is the executor's response.
 When the gateway did not accept the signing key, it is `{"ok":false,"error":"<reason>","detail":<text or null>}`, with the reason `key_revoked`, `key_unknown`, `signature_invalid` or `approvers_file_invalid`.
 
-A running gateway takes the same steps after a failed `apply` of `fix_approve`, with its own time limits ("A failed apply").
+A running gateway takes the same steps after a failed `apply` of `fix_approve` ("A failed apply").
 Its line has the caller and the request in `inputs`, and no `recovered`.
 
 A plan that ends `unknown` goes back into the plan table in plan state `unknown`, so its target stays busy.
@@ -2544,6 +2549,9 @@ The table is also for an `outcome` line of `fix_approve` with state `unknown`.
 When the key of an open plan is revoked, tell the person that the server stays busy until the plan expires.
 The gateway refuses every new fix for that server with `target_busy`.
 The `not-after` time is at most 7 days after the plan was made.
+
+The gateway finds the target of a plan by its name in the scope file.
+So before the restart, the entry must name the machine that got the plan.
 
 Then the person restarts the gateway:
 

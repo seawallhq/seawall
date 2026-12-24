@@ -50,7 +50,7 @@ From the operator to the target, each boundary limits what the part behind it ca
 
 ## Which part holds which key
 
-The gateway runs `scope_check` and `check`, which read facts with the read key and change nothing on a target. The executor `seawall-executord` holds the write key. The gateway calls it from `fix_approve` and `fix_reverse`, for the fix flow and its health checks. At its start, the gateway also asks it to use up the signed plans that the record leaves open. No service on the tool's machine uses the write key until the operator installs the executor's unit.
+The gateway runs `scope_check` and `check`, which read facts with the read key and change nothing on a target. The executor `seawall-executord` holds the write key. The gateway calls it from `fix_approve` and `fix_reverse`, for the fix flow and its health checks. The gateway also asks it to use up a signed plan after an `apply` that failed or gave no answer. At its start, it asks the same for the plans that the record leaves open. No service on the tool's machine uses the write key until the operator installs the executor's unit.
 
 No service on the tool's machine holds the approver's key. By default the key is the file `~/.config/seawall/approver_ed25519`, encrypted with a passphrase. `seawall key create` writes it on the machine where the approver runs it, often the tool's machine. Root there can read the file and catch the passphrase. The approver can use a hardware key instead, which root cannot copy. To keep the key off the tool's machine, the approver runs `seawall fix export` and copies the blocks it writes to their own machine. The approver signs them there.
 

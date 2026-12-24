@@ -239,7 +239,7 @@ It has five modes:
 *   `apply cancel <step type> <parameters> <plan id> [<guard delay>]`: uses up a signed plan, so that no `apply` of it can run later.
     It reads the signed plan on standard input and makes the same checks as `apply`, then claims its nonce.
     It takes neither lock, runs no program and changes no setting, saved state or timer.
-    The gateway asks for it at its start ("Record", "Unfinished actions").
+    The gateway asks for it after an `apply` that failed or gave no answer ("Processes on the tool's machine", `fix_approve`), and at its start ("Record", "Unfinished actions").
     It is a form of `apply`, not a mode of its own, so the permission rule of `seawall-write` allows it as it is.
 *   `confirm <plan id>`: cancels the scheduled reverse.
     The saved state stays, so that a later `reverse` can restore it.
@@ -888,7 +888,11 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         No reason of the executor is an exception, because a compromised executor can give any reason.
         A reply is lost when the write of the request began and failed, or when no response of the right form came back.
         The `apply` can then still run on the target, and `held` or `pending` shows it.
-        When not one byte of the request was written (a failed connect, or a stop before the apply), the plan ends `failed` with no `cancel` and no read: the executor does not have the block, and a `cancel` is then the first request to give it.
+        When the gateway had no connection to the executor (a failed connect), or a stop came before the apply, the plan ends `failed` with no `cancel` and no read: the executor does not have the block, and a `cancel` is then the first request to give it.
+        The settlement is about the machine that the `apply` was for.
+        The gateway reads the scope file again, and when the entry of the target has another host, port or host key than at the approval, it connects to neither machine and sends no `cancel`.
+        The plan then ends `unknown` with the reason `target_changed`.
+        The recovery at a start cannot make this comparison, because the record does not keep the address: it takes the entry that has the name then.
         `mode_failed_changed`, `plan_in_use`, `no_result` and a reason that the gateway does not know get no settlement and end `unknown`.
         The settlement has at most 220 seconds: 30 for the gate and for each read, and 130 for the `cancel`.
         The executor works at most 120 seconds on one request, 30 for the gate and 90 for the mode.
@@ -928,7 +932,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         Both have three more fields when the plan ended `unknown`, each left out when it has no value.
         `reason` is `plan_in_use` or the reason of the settlement.
         `cancel_error` is the `error` of the settlement's `cancel`, or `bad_response` when an answer that is not `ok` has no error in the form of a reason.
-        `wait_until` is the plan's `not-after` plus 5 minutes, and every `unknown` end has it.
+        `wait_until` is the plan's `not-after` plus 5 minutes and 1 second, the first second at which a start takes the block as expired, and every `unknown` end has it.
         The command line makes its advice from them.
 *   **`fix_reverse`.** `{"op":"fix_reverse","plan_id":<id>}`, by an approver only.
     Refusals, with `corr` the plan id: `unknown_plan`, `plan_not_applied` (the plan is not `applied`, `reverse_failed` or `unknown`, which includes a running plan), `target_busy` (another plan of the target is pending or running), `scope_file_invalid`, `not_in_scope` and `executor_busy`.
@@ -1089,7 +1093,8 @@ A hardware key there stops only the theft of the key.
         `cancel` is the executor's response, or `{"ok":false,"error":"<reason>","detail":<text or null>}` when the gateway did not accept the signing key.
         The `cancel` has no line of its own.
     *   Time limits.
-        One target has at most 150 seconds: 30 for the gate and for each read, and 60 for a `cancel`, or what is left of the 150.
+        One target has at most 220 seconds: 30 for the gate and for each read, and 130 for a `cancel`, or what is left of the 220.
+        These are the limits of the settlement of a failed apply, so a `cancel` gets the whole time that the executor works on it.
         When the time ends, the plans that are not settled stay open with `recovery_timeout`, and the next target starts.
         One deadline covers the connect, the write and the read of a `cancel`.
         The gateway starts right after the executor, whose socket can be missing for a moment.

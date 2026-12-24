@@ -3729,11 +3729,11 @@ fn failed_apply_line(gw: &Gateway, id: &str) -> Value {
     outcome
 }
 
-/// Five minutes after the `not-after` of the block of a request.
+/// The first second that is more than five minutes after the `not-after` of the block of a request.
 fn wait_until(request: &Value) -> String {
     let block = request["block"].as_str().unwrap();
     let not_after = PlanBlock::parse(block.as_bytes()).unwrap().not_after;
-    format_utc(not_after + 300).unwrap()
+    format_utc(not_after + 301).unwrap()
 }
 
 /// The request ends before the helper starts, so the block is not used. The gateway uses it up,
@@ -3904,7 +3904,63 @@ fn a_key_that_is_revoked_during_the_apply_gets_no_cancel() {
     evidence::verify_chain(&gw.record).unwrap();
 }
 
-/// Not one byte of the block left the gateway, so nobody has to use it up.
+/// The scope entry changes while the `apply` runs. A machine at another address, also a clone with
+/// the same host key, says nothing about the target of the apply: the gateway asks neither.
+#[test]
+fn a_scope_entry_that_changes_during_the_apply_settles_nothing() {
+    for change in ["address", "host key"] {
+        let (gw, server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
+        let target = SignedTarget::new(&server);
+        // It answers as a target on which the block is used and no plan is pending.
+        let other = Arc::new(check_server(
+            &random_key(),
+            Reply::value("enabled"),
+            "absent",
+            "not-listening",
+            "1.1.3-0+deb13u1",
+        ));
+        other.set_reply("inspect pending", Reply::value("none"));
+        let entry = match change {
+            "address" => other.target("web-1", &server.host_key),
+            _ => server.target("web-1", &other.host_key),
+        };
+        let scope = gw.dir.path("scope.toml");
+        let on_other = Arc::clone(&other);
+        let answer: Answer = Box::new(move |request| {
+            target.show(request, "unused");
+            let nonce = format!("inspect nonce {}", nonce_of(request));
+            on_other.set_reply(&nonce, Reply::value("used"));
+            fs::write(&scope, &entry).unwrap();
+            failed_answer("unreachable")
+        });
+        let executor = FakeExecutor::start(&gw, answer);
+        let mut client = gw.connect();
+        let id = plan_id(&mut client);
+        let before = server.commands().len();
+        let response = approve(&mut client, &id);
+        assert_eq!(response["state"], "unknown", "{change}: {response}");
+        assert_eq!(response["reason"], "target_changed", "{change}");
+        assert!(response.get("cancel_error").is_none(), "{response}");
+        assert_eq!(
+            response["wait_until"],
+            wait_until(&executor.requests()[0]),
+            "{change}"
+        );
+        assert_eq!(executor.ops(), ["apply"], "{change}");
+        assert_eq!(server.commands().len(), before, "{change}");
+        assert!(other.commands().is_empty(), "{change}");
+        let outcome = failed_apply_line(&gw, &id);
+        assert_eq!(outcome["state"], "unknown", "{change}");
+        for key in ["nonce", "cancel", "pending"] {
+            assert_eq!(outcome["outputs"][key], Value::Null, "{outcome}");
+        }
+        assert_eq!(outcome["outputs"]["reason"], "target_changed", "{change}");
+        refused(&client.send(PLAN), "target_busy");
+        evidence::verify_chain(&gw.record).unwrap();
+    }
+}
+
+/// The gateway found no connection to the executor, so nobody has to use up the block.
 #[test]
 fn an_apply_without_an_executor_ends_failed_and_reads_nothing() {
     let (gw, server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");

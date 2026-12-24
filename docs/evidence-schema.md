@@ -354,7 +354,7 @@ At start, the gateway writes an `outcome` line for each fix action that the reco
 *   `outputs` `{"plan_id":"<id>","recovered":true,"nonce":<value or null>,"cancel":<response or null>,"pending":[<plan ids>] or null,"reason":<reason or null>}`.
 *   `state` `failed` for an apply and `reversed` for a reverse when the plan is settled, else `unknown`.
 
-A running gateway takes the same steps after an `apply` of `fix_approve` that the executor answered as failed, or whose answer was lost. The `outcome` line of that `apply` then has `nonce`, `cancel`, `pending` and `reason` in `outputs`, beside `plan_id`, `apply` and `health`. It has no `recovered`, and its `inputs` hold the caller and the request. Its `state` is `failed` when the plan is settled, else `unknown`. When the executor got no byte of the `apply`, the line has none of the four keys.
+A running gateway takes the same steps after an `apply` of `fix_approve` that the executor answered as failed, or whose answer was lost. The `outcome` line of that `apply` then has `nonce`, `cancel`, `pending` and `reason` in `outputs`, beside `plan_id`, `apply` and `health`. It has no `recovered`, and its `inputs` hold the caller and the request. Its `state` is `failed` when the plan is settled, else `unknown`. When the gateway had no connection to the executor, the line has none of the four keys.
 
 The four keys of `outputs`:
 
@@ -382,7 +382,8 @@ These values of `reason` appear only on a line with these keys:
 | --- | --- |
 | `block_not_used` | `nonce` is `unused`, and the block's `not-after` passed less than 5 minutes ago or not yet |
 | `write_lock_held` | `nonce` is `held`: the block is used, and a run of the helper still holds the write lock of the target |
-| `recovery_timeout` | The time for the steps ended first: 150 seconds for a target at a start, 220 seconds in `fix_approve` |
+| `target_changed` | The scope file now gives the target another host, port or host key than at the approval. The gateway read nothing from the target and sent no `cancel`. Only a line of `fix_approve` has this reason |
+| `recovery_timeout` | The time for the steps, 220 seconds for a target, ended first |
 
 Any other reason is the one of the gate or of the read that failed.
 

@@ -3085,7 +3085,7 @@ fn fix_approve_unknown() {
     assert_eq!(
         stdout(&out),
         format!(
-            "{}plan: {PLAN_ID}\ntarget: web-1\nstate: unknown\nwhat to do: install the current helper on the target. Then restart the gateway: sudo systemctl restart seawall-gatewayd.service. If this cannot be repaired, wait until 1970-01-12T13:52:40Z and then restart the gateway\nfingerprint: {fingerprint}\n",
+            "{}plan: {PLAN_ID}\ntarget: web-1\nstate: unknown\nwhat to do: install the current helper on the target. Then restart the gateway: sudo systemctl restart seawall-gatewayd.service. If this cannot be repaired, wait until 1970-01-12T13:52:41Z and then restart the gateway\nfingerprint: {fingerprint}\n",
             ssh_card()
         )
     );

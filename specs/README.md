@@ -46,14 +46,16 @@ The invariant holds with a replayed apply too. `Replay` requires `toolUp`, becau
 
 ## The model sizes
 
-The constants stay small, so that the whole suite finishes in about two minutes:
+The constants stay small, so that the whole suite finishes in less than a minute:
 
-*   FixFlow: two plans on one target, the first of which can be replayed, one crash or reboot. About 2,850,000 distinct states.
-*   FixFlow with a restart (`FixFlow.Recovery.cfg`): one plan that can be replayed, one restart of the gateway, one crash or reboot. About 420,000 distinct states. With two plans, a check did not end in 4 minutes.
+*   FixFlow: two plans on one target, the first of which can be replayed, one crash or reboot. About 1,753,000 distinct states.
+*   FixFlow with a restart (`FixFlow.Recovery.cfg`): one plan that can be replayed, one restart of the gateway, one crash or reboot. About 381,000 distinct states. With two plans, a check did not end in 4 minutes.
 *   SignedPlans: two blocks, two enrolled keys and a rogue key, and two helper processes at once. The clock runs from 0 to 4, with a day of 1. About 511,000 distinct states.
 *   Record: one plan, one restart of the gateway, and plan logs of at most 7 lines. Every record write can fail. About 404,000 distinct states.
 
-On a busy laptop with 10 cores, `everystate test specs/suite.json` checks the 24 configs in about 97 seconds. The slowest config, `FixFlow.cfg`, takes all of that time, and the others run beside it. `SignedPlans.cfg` takes about 21 seconds.
+On a busy laptop with 10 cores, `everystate test specs/suite.json` checks the 24 configs in about 44 seconds. The slowest config, `FixFlow.cfg`, takes all of that time, and the others run beside it. `SignedPlans.cfg` takes about 15 seconds.
+
+`View` of FixFlow makes the compared state smaller and removes no behavior. It leaves out of the compared state a value that no later step and no invariant reads, such as the reason of a reverse that has ended. The comment of `View` in [FixFlow.tla](FixFlow.tla) names each value.
 
 ## Run the checks
 

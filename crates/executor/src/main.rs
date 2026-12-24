@@ -16,8 +16,8 @@
 //! The target can refuse, reset or close the connection before it shows its host key, as sshd does
 //! while it reloads. For `confirm` and `reverse`, the executor then connects again, until the gate's
 //! time limit ends. For `apply` it connects once, so a change that the operator stopped does not
-//! reach the target on a later attempt. For `cancel` it connects once too, because the gateway
-//! gives that request a short limit of its own. It sends no command before the connection is open,
+//! reach the target on a later attempt. For `cancel` it connects once too, because that request
+//! has a limit of its own in the gateway. It sends no command before the connection is open,
 //! and it sends each command once.
 //!
 //! An `apply` request carries the plan block and the approver's armored signature over it. The

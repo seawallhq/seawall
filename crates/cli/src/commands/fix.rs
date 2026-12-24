@@ -414,6 +414,10 @@ fn reason_advice(reason: &str) -> String {
         "scope_file_invalid" | "not_in_scope" => {
             "repair the scope file, or put the target back into it"
         }
+        "target_changed" => {
+            "the scope file gives the target another address or host key than at the apply: make \
+             sure that the entry names the machine that got the plan"
+        }
         "read_key_invalid" => "repair the read key on the tool's machine",
         "unreachable" | "deadline" => "repair the connection to the target",
         "host_key_mismatch" => {
@@ -1011,10 +1015,15 @@ mod tests {
     fn approve_unknown_says_what_to_repair_for_each_reason() {
         // A reason that the plan's end does not repair has no time to wait until, whatever the
         // `cancel` said.
-        let rows: [(&[&str], &str); 9] = [
+        let rows: [(&[&str], &str); 10] = [
             (
                 &["scope_file_invalid", "not_in_scope"],
                 "repair the scope file, or put the target back into it",
+            ),
+            (
+                &["target_changed"],
+                "the scope file gives the target another address or host key than at the apply: \
+                 make sure that the entry names the machine that got the plan",
             ),
             (
                 &["read_key_invalid"],

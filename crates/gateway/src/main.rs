@@ -3244,7 +3244,7 @@ impl<'a> Fix<'a> {
             }
         };
         let mut checks = LiveHealth {
-            target,
+            target: target.clone(),
             key,
             runtime: None,
             comparison: None,
@@ -3267,17 +3267,19 @@ impl<'a> Fix<'a> {
             signature: signature.to_string(),
         };
         // The files are read again: the apply can have taken minutes, and a key can be revoked since.
+        // The target stays the one of the apply: a changed entry can name another machine.
         let mut settle = |plan: &fix_flow::Plan, signature: &str| {
             with_ssh(&gateway.config.read_key, |ssh| {
                 let mut live = LiveRecovery {
                     config: &gateway.config,
                     scope: scope::load(&gateway.config.scope),
+                    applied: Some(&target),
                     ssh,
                     executor_wait: Duration::ZERO,
                     start: Instant::now(),
                     during: "fix_approve",
                 };
-                recover::settle(plan, signature, &mut live, SETTLE_LIMITS)
+                recover::settle(plan, signature, &mut live, RECOVERY_LIMITS)
             })
         };
         let mut write = |line: fix_flow::Line| self.write_line(&plan, line);
@@ -3640,6 +3642,9 @@ fn bind(socket: &Path) -> UnixListener {
 struct LiveRecovery<'a> {
     config: &'a Config,
     scope: Result<scope::Scope, String>,
+    /// The target that the failed apply was for, as `fix_approve` resolved it. `None` for the
+    /// recovery at start: the record does not keep the address of a plan's target.
+    applied: Option<&'a scope::Target>,
     ssh: &'a Ssh,
     /// What is left of the time to wait for the executor's socket.
     executor_wait: Duration,
@@ -3649,9 +3654,15 @@ struct LiveRecovery<'a> {
 }
 
 impl LiveRecovery<'_> {
+    /// The target with this name. An entry with another host, port or host key than the target of
+    /// the failed apply gives `target_changed`: another machine says nothing about that apply.
     fn target(&self, name: &str) -> Result<&scope::Target, &'static str> {
         let scope = self.scope.as_ref().map_err(|_| "scope_file_invalid")?;
-        scope.get(name).ok_or("not_in_scope")
+        let entry = scope.get(name).ok_or("not_in_scope")?;
+        match self.applied {
+            Some(applied) if applied.identity() != entry.identity() => Err("target_changed"),
+            _ => Ok(entry),
+        }
     }
 
     /// Reads a fact on a target that passed the gate.
@@ -3799,6 +3810,7 @@ fn recover(config: &Config, scan: recover::Scan, writer: &mut Writer, plans: &fi
         let mut live = LiveRecovery {
             config,
             scope: scope::load(&config.scope),
+            applied: None,
             ssh,
             executor_wait: EXECUTOR_START_WAIT,
             start: Instant::now(),
@@ -3832,19 +3844,15 @@ fn recover(config: &Config, scan: recover::Scan, writer: &mut Writer, plans: &fi
     }
 }
 
-/// The limits of the recovery at start. The start of the gateway waits for it, so a target or an executor
-/// that does not answer holds the start for the time of one target at most, and never the next
-/// target.
+/// The limits of the recovery at start, and of the steps after a failed apply in `fix_approve`. The
+/// start of the gateway waits for the recovery, so a target or an executor that does not answer
+/// holds the start for the time of one target at most, and never the next target.
+///
+/// The time of one target is the sum of the steps of one plan: the gate, the `cancel` and the reads
+/// of `nonce` and `pending`. So a slow gate never cuts the time of the `cancel` below that of the
+/// executor ([`SETTLE_CANCEL_SECONDS`](gateway::limits::SETTLE_CANCEL_SECONDS)). At a start, a
+/// second plan of the same target gets what the first one left.
 const RECOVERY_LIMITS: recover::Limits = recover::Limits {
-    target: Duration::from_secs(150),
-    read: read::CALL_TIMEOUT,
-    cancel: Duration::from_secs(60),
-};
-/// The limits of the steps after a failed apply in `fix_approve`. The time for all of them is the
-/// sum of its parts, the gate, the `cancel` and the reads of `nonce` and `pending`, so a slow gate
-/// never cuts the time of the `cancel` below that of the executor
-/// ([`SETTLE_CANCEL_SECONDS`](gateway::limits::SETTLE_CANCEL_SECONDS)).
-const SETTLE_LIMITS: recover::Limits = recover::Limits {
     target: Duration::from_secs(220),
     read: read::CALL_TIMEOUT,
     cancel: Duration::from_secs(gateway::limits::SETTLE_CANCEL_SECONDS),
@@ -3980,8 +3988,10 @@ pub(crate) mod tests {
 
     /// The gate and both reads can take their whole time, and the `cancel` still has all of its own.
     #[test]
-    fn the_settlement_leaves_the_cancel_its_whole_time() {
-        let limits = SETTLE_LIMITS;
+    fn the_recovery_and_the_settlement_leave_the_cancel_its_whole_time() {
+        let limits = RECOVERY_LIMITS;
+        let executor = Duration::from_secs(gateway::limits::SETTLE_CANCEL_SECONDS);
+        assert!(limits.cancel >= executor);
         assert!(limits.target >= limits.read * 3 + limits.cancel);
     }
 

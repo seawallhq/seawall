@@ -20,7 +20,7 @@
 //! every byte of its value is escaped. The command line then refuses the response and ends.
 //!
 //! [`SETTLE_CANCEL_SECONDS`] is no bound of an answer. It is the limit of the `cancel` that
-//! `fix_approve` sends after a failed apply, and lives here so that the tests of the executor can
+//! the gateway sends after a failed apply and in its recovery at start, and lives here so that the tests of the executor can
 //! compare it with the executor's own times.
 
 use protocol::facts::Fact;
@@ -39,7 +39,7 @@ pub const CALL_SECONDS: u64 = 30;
 /// `unknown`, so a limit below the executor's own time would do that to a fix that still works.
 pub const EXECUTOR_SECONDS: u64 = 180;
 
-/// The seconds that the `cancel` after a failed apply takes at most. The executor works at most 120
+/// The seconds that a `cancel` takes at most, after a failed apply and at a start. The executor works at most 120
 /// seconds on one request, 30 for the connect and the gate and 90 for the mode, and keeps the
 /// connection until its work ends, also when the gateway has gone. With 10 seconds more than that,
 /// the gateway never gives up a `cancel` that still holds a connection. So a plan that runs holds

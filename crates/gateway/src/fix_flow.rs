@@ -966,8 +966,8 @@ pub type SettleFailed<'a> = dyn FnMut(&Plan, &str) -> Settled + 'a;
 
 /// The response of `approve` at the end `end`. For an `unknown` end it also has what a person needs
 /// to go on: the `reason` of the outcome line `outputs`, the `error` of its `cancel` as
-/// `cancel_error`, and `wait_until`, from when the block counts as dead by its expiry. A field
-/// without a value is left out.
+/// `cancel_error`, and `wait_until`, the first second at which the block counts as dead by its
+/// expiry. A field without a value is left out.
 fn approve_response(
     lines: Lines<'_, '_>,
     plan: &Plan,
@@ -985,7 +985,8 @@ fn approve_response(
     if let Some(error) = outputs.get("cancel").and_then(cancel_error) {
         response["cancel_error"] = json!(error);
     }
-    if let Ok(time) = format_utc(plan.expires.saturating_add(EXPIRY_MARGIN)) {
+    // The recovery takes the block as dead only after the margin, not at its last second.
+    if let Ok(time) = format_utc(plan.expires.saturating_add(EXPIRY_MARGIN + 1)) {
         response["wait_until"] = json!(time);
     }
     response
@@ -1012,7 +1013,8 @@ fn cancel_error(cancel: &Value) -> Option<&str> {
 /// When the executor answered that the target is not changed, or its answer was lost, `settle`
 /// uses up the signed block and reads the target. The plan then ends `failed` when no copy of the
 /// block can run any more and the target does not list the plan, and `unknown` otherwise. An apply
-/// of which not one byte was sent ends `failed` with no `settle`: the executor never got the block.
+/// that found no connection to the executor ends `failed` with no `settle`: the executor never got
+/// the block. A write that failed after the connection opened counts as a lost answer.
 ///
 /// It reads the stop flag before the apply, before each health check and before the confirm.
 /// A stop before the apply sends nothing and ends the plan `failed`. A stop does not hold back
@@ -2211,7 +2213,7 @@ mod tests {
     }
 
     /// Five minutes after the expiry of the test plans, `NOW` + 60.
-    const WAIT_UNTIL: &str = "1970-01-12T13:52:40Z";
+    const WAIT_UNTIL: &str = "1970-01-12T13:52:41Z";
 
     #[test]
     fn a_failed_apply_ends_failed_only_when_its_block_is_used_up() {
