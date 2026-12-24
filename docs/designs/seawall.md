@@ -1336,6 +1336,7 @@ QEMU holds the forwarded socket on the host, so the host completes the TCP hands
 The machines boot official cloud images and are provisioned with cloud-init.
 The range host gets the package lists of the dated snapshot once for all machines of a release, and each machine gets the packages that they name from the distribution's normal archive first, so a slow snapshot archive holds up a start less ([check_library.md](check_library.md), "Range formats").
 Each machine also has an admin channel: the QEMU guest agent, on a Unix socket of the range host, through which the cases `signed-plans`, `hardware-keys-only`, `one-sudo` and `time` of the Rust range test read machine state without SSH, so that no SSH or sudo fix cuts them off.
+`firewall-persist` restarts its machines and changes a table through it, and after a failure it reads the state of its machine through it.
 After a failed case, the range test also reads the state of the apt jobs of the `default` machines through it.
 The other cases read state over SSH, as the tool does.
 [range/README.md](../../range/README.md) describes the range host, the scripts and what is planted where.

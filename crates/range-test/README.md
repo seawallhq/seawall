@@ -35,7 +35,8 @@ The run folder is `<dir>/run/` of `range/up.sh`.
 It must hold `scope.toml`, `read_key`, `write_key`, `approver_ed25519` and `approvers`.
 The cases `one-sudo`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `signed-plans` and `hardware-keys-only` use the admin channel.
 They also need the socket `<machine>.qga` of their machine, and check it themselves.
-`firewall-persist` also needs `<machine>.console-file` and the console file that it names, and `<machine>.qmp` for a reset.
+After a failure, `firewall-persist` also reads the socket `<machine>.qmp`, `<machine>.console-file` and the console file that it names.
+When one of them is missing, the log says so.
 The test never writes to the run folder.
 
 Without `--case`, the program runs every case, in this order:
@@ -288,36 +289,11 @@ For each reboot, the case reads `/proc/sys/kernel/random/boot_id` through the ad
 It then waits up to 180 seconds for a new boot id and for the planted listener.
 A machine that does not come back fails the case.
 
-A machine can stop between the end of Linux and its next start, where nothing of Seawall runs.
-The case resets such a machine once for each reboot, and then waits up to 180 seconds again.
-The reset goes through QEMU, on the socket `<run folder>/<machine>.qmp`.
-It does so only when both of these hold:
-
-*   The console ends with the kernel's line `reboot: Restarting system`, alone or followed by `reboot: machine restart`.
-*   Nothing came after that line for 60 seconds, by the time of the last write to the console file.
-
-When that line comes late in the 180 seconds, the case waits until the 60 seconds are over.
-
-The log then has this line, with the state that QEMU gives:
-
-```text
-range-test: firewall-persist: debian-planted wrote nothing after the kernel's restart line for 60 seconds, QEMU says running: reset once
-```
-
-The case ends with the number of resets on all machines, also when it fails:
-
-```text
-range-test: firewall-persist: resets of a machine: 1
-```
-
-A machine that halts, hangs in its shutdown or writes anything after that line gets no reset.
-There, the change under test can be the cause.
-
 When the case fails, its message ends with the machine and the step.
-Before it come the last 20 lines of the machine's console.
-A space stands for each control character of the console.
+Before that message, the case prints three parts about the machine.
+A space stands for each control character of the machine and of QEMU.
 
-Before the console, the case prints what the machine says about itself through the admin channel:
+The first part comes from the machine itself, through the admin channel:
 
 *   The addresses and the listening TCP ports.
 *   The state of the units for the network, SSH and the firewall, and the jobs that systemd still runs.
@@ -327,6 +303,18 @@ Before the console, the case prints what the machine says about itself through t
 *   The output of `nft list ruleset`.
 
 When the agent does not answer, one line says so instead.
+
+The second part comes from the QEMU process of the machine, on the socket `<run folder>/<machine>.qmp`:
+
+*   Whether the machine runs, such as `running`.
+*   The registers of each processor, without the floating-point and vector registers.
+*   The two values that `range/up.sh` clears at each reset ([range/README.md](../../range/README.md), "The range host").
+
+When the console ends with `reboot: Restarting system`, the machine stopped before Linux started again.
+The registers then tell where: `HLT=0` means that the processor still runs code, and `RIP` gives the address of that code.
+When QEMU does not answer, one line gives the reason.
+
+The third part is the last 20 lines of the machine's console.
 
 `state-kinds` builds and signs its blocks the same way, with the guard delay 600 and the plan ids `kind-ssh-`, `kind-account-` and `kind-fw-`, each with 16 hexadecimal digits after it.
 The record holds no line of it.
@@ -730,8 +718,8 @@ The case writes no line to `signed-plans.jsonl`.
 *   [src/fixes.rs](src/fixes.rs): the fix cases, with the checks of their JSON, the plan blocks of the direct steps and the check of a boot id.
 *   [src/agent.rs](src/agent.rs): the client of the admin channel.
     Its socket part is Linux only.
-*   [src/qmp.rs](src/qmp.rs): the client of QEMU's own socket, which gives the state of a machine and resets it.
-*   [src/console.rs](src/console.rs): the last lines of a machine's console file, and the rule for a reset.
+*   [src/qmp.rs](src/qmp.rs): the client of QEMU's own socket, which gives the state of a machine and of its processors.
+*   [src/console.rs](src/console.rs): the last lines of a machine's console file.
 
 `src/main.rs` reads the refused cases from `crates/helper/tests/common/mod.rs` and the folder `facts/` next to it, with `#[path]`.
 The helper's tests `refused_input.rs` and `binary.rs` read the same files, so the three runs use one list.

@@ -2117,11 +2117,16 @@ Ubuntu 26.04 LTS adds three machines.
     `range/up.sh` adds a `virtio-serial` port `org.qemu.guest_agent.0`, and cloud-init installs `qemu-guest-agent` from the apt snapshot [Assumption A15].
     `crates/range-test/src/agent.rs` speaks the agent's JSON (`guest-exec`, `guest-exec-status`, `guest-file-open`, `guest-file-read`, `guest-file-write`, `guest-file-close`), after a `guest-sync` with a random id.
 *   **The QMP socket.** QEMU answers on `<run folder>/<machine>.qmp` of the range host, and `crates/range-test/src/qmp.rs` speaks its protocol.
-    `firewall-persist` resets a machine through it at most once for each reboot, with a line in the log.
-    It does so only when the console ends with the kernel's line `reboot: Restarting system`, alone or followed by `reboot: machine restart`, and has been silent for 60 seconds.
-    Linux has ended then, and nothing of the next start has written to the console.
-    Seawall's code runs only inside Linux, so the reset hides no fault of Seawall in the new start.
-    Any other machine that does not come back fails the case.
+    After a failure, `firewall-persist` reads the state of its machine through it: whether the machine runs, the registers of its processors and the two values of the next point.
+    It prints them and decides nothing from them.
+    No case resets a machine or starts it again, so a machine that does not come back within 180 seconds of its restart fails the case.
+*   **The values that a reset clears.** OVMF of edk2-stable202511, which the CI runner has, reads two values in RAM at its start: the page count of a memory map at `0x812008` and the number of processors at `0x8120c0`.
+    RAM keeps its content over a reset, so the firmware can find data of the Linux before there, and then hangs before its first output ([Ubuntu bug 2175541](https://bugs.launchpad.net/ubuntu/+source/edk2/+bug/2175541)).
+    `range/up.sh` gives each machine two QEMU devices `loader`, which write zero to both values at each reset, as a new QEMU process has them.
+    The devices touch nothing of Linux or Seawall, because they write before the firmware starts.
+    The range starts no silent machine again, because a second start can hide a fault of Seawall.
+    QEMU of RHEL and its rebuilds has no device `loader`, so `up.sh` asks QEMU first, and starts the machines without the devices and with a line on standard error when there is none.
+    The devices can go when no range host has a firmware of that release without the upstream fix, edk2 commit `e4f99a85`, which edk2-stable202602 has.
 *   **`range/plants.toml`.** One `[[plant]]` per check id, with optional `distributions` and `variant`, `planted` and `clean` (lists of actions) and `values` (per read, `planted_value` and `clean_value`, which `plant_tests.rs` evaluates), or `not_on_range` with its reason and `values` only.
     The actions are a closed list: `write_file` (path, content, mode, owner, group), `append_line` (path, line), `chmod` (path, mode), `set_field` (path, name, field, value), `chown`, `remove` (path), `sysctl` (key, value), `systemctl` (verb `enable-now`, `disable`, `disable-now`, `try-reload-or-restart`, `mask-now` or `unmask`, unit), `useradd` (name, uid, shell, password `empty` or `locked`), `groupadd` (name), `install_package` (name, snapshot version), `remove_package` (name), which purges a package that the image has, `modprobe`, `second_disk` (mount point, file system, options), `boot_kernel` (version), `create_files` (folder, count), `move_aside` (path), `crash_unit` (name, seconds).
     Its loader is `crates/checks/src/plants.rs`.

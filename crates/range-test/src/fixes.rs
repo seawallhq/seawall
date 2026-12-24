@@ -663,7 +663,7 @@ pub fn shown(fact: &[u8]) -> String {
 pub mod linux {
     //! The fix cases on the range.
 
-    use std::cell::{Cell, RefCell};
+    use std::cell::RefCell;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -682,7 +682,7 @@ pub mod linux {
     use crate::agent::{Agent, Exec};
     use crate::console;
     use crate::linux::{Output, Session, approver_key, inspect, load_key, read_scope};
-    use crate::qmp::{self, Qmp};
+    use crate::qmp;
     use crate::tools::{Ctx, GatewaySpec, Outcome, Record, Role};
     use crate::{
         Account, Refuser, Target, check_done, check_refusal, host_key_fingerprint, plan_id,
@@ -1006,14 +1006,8 @@ pub mod linux {
         Ok(Outcome::Done)
     }
 
-    /// How long a machine may take to restart and to answer again, and how long it may take once more
-    /// after a reset.
+    /// How long a machine may take to restart and to answer again.
     const RESTART_DEADLINE: Duration = Duration::from_secs(180);
-
-    /// How long a machine whose Linux has ended is watched for [`console::reset_is_due`]. Its last
-    /// line can come shortly before [`RESTART_DEADLINE`], and each look can wait for the agent for
-    /// about 60 seconds.
-    const RESET_DEADLINE: Duration = Duration::from_secs(180 + 60 + 90);
 
     /// The pause between two reads while a machine restarts.
     const RESTART_POLL: Duration = Duration::from_secs(2);
@@ -1066,14 +1060,11 @@ pub mod linux {
         machine: &'a str,
         target: &'a Target,
         write_key: Arc<PrivateKey>,
-        run: PathBuf,
         socket: PathBuf,
         /// The fact of the open port, before any step.
         open: Vec<u8>,
         /// The step that runs, for the message of a failure.
         step: RefCell<String>,
-        /// The resets of the whole case, over all its machines.
-        resets: &'a Cell<u32>,
     }
 
     impl<'a> Persist<'a> {
@@ -1083,18 +1074,15 @@ pub mod linux {
             reader: &'a Reader,
             machine: &'a str,
             write_key: &Arc<PrivateKey>,
-            resets: &'a Cell<u32>,
         ) -> Result<Persist<'a>, String> {
             Ok(Persist {
                 reader,
                 machine,
                 target: reader.target(machine)?,
                 write_key: Arc::clone(write_key),
-                run: run.to_path_buf(),
                 socket: run.join(format!("{machine}.qga")),
                 open: Vec::new(),
                 step: RefCell::new("before the first step".to_string()),
-                resets,
             })
         }
 
@@ -1350,31 +1338,21 @@ pub mod linux {
 
         /// Restarts the machine through the admin channel, and waits until its boot id differs
         /// and the planted listener is back, as `seawall-read` sees it over SSH.
-        ///
-        /// A machine whose Linux has ended and which wrote nothing after that is reset once
-        /// ([`console::reset_is_due`]), and gets the whole time again. A machine that stops at any
-        /// other point can have a fault of the change under test, so it gets no second start.
         async fn restart(&self) -> Result<(), String> {
-            let console = console::console_file(&self.run, self.machine)?;
-            let from = std::fs::metadata(&console)
-                .map_err(|e| format!("cannot read the console {}: {e}", console.display()))?
-                .len();
             let before = self.boot_id().await?;
             let start = Instant::now();
             // The agent can stop before it answers. The new boot id tells whether this worked.
             let _ = self
                 .exec("/usr/bin/systemctl", &["--no-block", "reboot"])
                 .await;
-            let mut reset_at = None;
             loop {
                 let last = match self.boot_id().await {
                     Ok(id) if id != before => match self.port().await {
                         Ok(fact) if shown(&fact).starts_with("non-local") => {
                             println!(
-                                "range-test: firewall-persist: {} restarted in {} seconds{}",
+                                "range-test: firewall-persist: {} restarted in {} seconds",
                                 self.machine,
-                                start.elapsed().as_secs(),
-                                reset_at.map_or("", |_| ", with one reset")
+                                start.elapsed().as_secs()
                             );
                             return Ok(());
                         }
@@ -1384,60 +1362,15 @@ pub mod linux {
                     Ok(_) => "the boot id is the same".to_string(),
                     Err(e) => e,
                 };
-                let written = console::read_from(&console, from);
-                // After the read, so that a byte that came after it counts as a new one.
-                let silent = console::silent_for(&console);
-                let since = written.as_deref().ok();
-                let was_reset = reset_at.is_some();
-                let waited = start.elapsed() - reset_at.unwrap_or_default();
-                if console::reset_is_due(since, silent, was_reset) {
-                    self.reset().await.map_err(|e| {
-                        format!(
-                            "{} stopped after the kernel's restart line, and its reset failed: {e}; {last}",
-                            self.machine
-                        )
-                    })?;
-                    reset_at = Some(start.elapsed());
-                } else if waited >= RESTART_DEADLINE
-                    && !(waited < RESET_DEADLINE && console::reset_can_come(since, was_reset))
-                {
-                    let unread = written
-                        .err()
-                        .map_or(String::new(), |e| format!("; no reset: {e}"));
-                    return Err(format!("{}; {last}{unread}", self.lost(reset_at)));
+                if start.elapsed() >= RESTART_DEADLINE {
+                    return Err(format!(
+                        "{} did not come back within {} seconds of its restart; {last}",
+                        self.machine,
+                        RESTART_DEADLINE.as_secs()
+                    ));
                 }
                 tokio::time::sleep(RESTART_POLL).await;
             }
-        }
-
-        /// How a machine did not come back, with the time of its reset.
-        fn lost(&self, reset_at: Option<Duration>) -> String {
-            let limit = RESTART_DEADLINE.as_secs();
-            match reset_at {
-                None => format!(
-                    "{} did not come back within {limit} seconds of its restart, and was not reset",
-                    self.machine
-                ),
-                Some(at) => format!(
-                    "{} did not come back within {limit} seconds of its reset, {} seconds after its restart",
-                    self.machine,
-                    at.as_secs()
-                ),
-            }
-        }
-
-        /// Resets the machine through QEMU, with a line in the log that gives the reason.
-        async fn reset(&self) -> Result<(), String> {
-            let socket = self.run.join(format!("{}.qmp", self.machine));
-            let mut qemu = Qmp::connect(&socket, qmp::EXCHANGE).await?;
-            let status = qemu.status().await?;
-            println!(
-                "range-test: firewall-persist: {} wrote nothing after the kernel's restart line for {} seconds, QEMU says {status}: reset once",
-                self.machine,
-                console::SILENCE.as_secs()
-            );
-            self.resets.set(self.resets.get() + 1);
-            qemu.system_reset().await
         }
 
         async fn port(&self) -> Result<Vec<u8>, String> {
@@ -1852,10 +1785,8 @@ pub mod linux {
         let path = ctx.path("approver_ed25519");
         let approver = russh::keys::load_secret_key(&path, None)
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        // This case restarts no machine, so it resets none.
-        let resets = Cell::new(0);
         for (machine, _) in planted(ctx) {
-            let case = Persist::new(&ctx.run, &reader, &machine, &write_key, &resets)?;
+            let case = Persist::new(&ctx.run, &reader, &machine, &write_key)?;
             case.refuses_another_kind(&approver).await?;
             case.applies_each_kind(&approver).await?;
         }
@@ -1870,31 +1801,27 @@ pub mod linux {
     /// table is replaced. It also outlasts a restart with `nftables.service` and a firewall that
     /// conflicts with it enabled, and that firewall starts.
     /// After `reverse` and a restart, neither the table nor its file nor its mark is left. The case
-    /// sets the firewall plants of the machine aside and puts them back at its end. Its last line, also
-    /// after a failure, has the number of resets. The record holds no line of this case.
+    /// sets the firewall plants of the machine aside and puts them back at its end. After a failure, it
+    /// prints the state of the machine: what its guest agent says, what QEMU says and its last console
+    /// lines. The record holds no line of this case.
     pub async fn firewall_persist(ctx: &mut Ctx) -> Result<Outcome, String> {
         let reader = Reader::new(ctx)?;
         let write_key = load_key(&ctx.run, Account::Write)?;
         let path = ctx.path("approver_ed25519");
         let approver = russh::keys::load_secret_key(&path, None)
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        let resets = Cell::new(0);
-        let mut result = Ok(Outcome::Done);
         for (machine, _) in planted(ctx) {
-            let run = persists_on(&ctx.run, &reader, &machine, &write_key, &approver, &resets);
+            let run = persists_on(&ctx.run, &reader, &machine, &write_key, &approver);
             if let Err(e) = run.await {
-                for line in console::last_lines(&ctx.run, &machine) {
+                let mut lines = qmp::state_lines(&ctx.run, &machine, qmp::EXCHANGE).await;
+                lines.extend(console::last_lines(&ctx.run, &machine));
+                for line in lines {
                     println!("{line}");
                 }
-                result = Err(e);
-                break;
+                return Err(e);
             }
         }
-        println!(
-            "range-test: firewall-persist: resets of a machine: {}",
-            resets.get()
-        );
-        result
+        Ok(Outcome::Done)
     }
 
     /// The case on one planted machine. An error names the machine and the step.
@@ -1904,9 +1831,8 @@ pub mod linux {
         machine: &str,
         write_key: &Arc<PrivateKey>,
         approver: &PrivateKey,
-        resets: &Cell<u32>,
     ) -> Result<(), String> {
-        let mut case = Persist::new(run, reader, machine, write_key, resets)?;
+        let mut case = Persist::new(run, reader, machine, write_key)?;
         let result = async {
             case.starts_open().await?;
             case.steps(approver).await
@@ -1933,11 +1859,9 @@ pub mod linux {
             .map_err(|e| format!("{}: {e}", path.display()))?;
         let machines = planted(ctx);
         let plan_id = plan_id("reload");
-        // This case restarts no machine, so it resets none.
-        let resets = Cell::new(0);
         let mut cases = Vec::new();
         for (machine, _) in &machines {
-            let mut case = Persist::new(&ctx.run, &reader, machine, &write_key, &resets)?;
+            let mut case = Persist::new(&ctx.run, &reader, machine, &write_key)?;
             case.starts_open().await?;
             let tables = case.set_plants_aside().await?;
             cases.push((case, tables));

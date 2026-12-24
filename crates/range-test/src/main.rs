@@ -11,10 +11,10 @@
 //! the QEMU guest agent of [`agent`]. The first four and `state-kinds` read machine state through it,
 //! and `hardware-keys-only` also changes the approvers file through it. `firewall-persist` restarts its machines through it and changes an
 //! nftables table while the helper reads the rules. After a failure, it also reads the state of its
-//! machine through it. When a machine stops after its Linux has ended ([`console`]),
-//! `firewall-persist` resets it once through QEMU ([`qmp`]). `firewall-reload` runs its script
-//! through the admin channel. After a failed case, the program also reads the state of the apt jobs
-//! of the default machines through that channel. The cases, in the order of [`CASES`]:
+//! machine through it, and then the state of the processors from QEMU ([`qmp`]) and the last console
+//! lines ([`console`]). `firewall-reload` runs its script through the admin channel. After a failed
+//! case, the program also reads the state of the apt jobs of the default machines through that
+//! channel. The cases, in the order of [`CASES`]:
 //!
 //! *   `build`, then the check cases `full-check`, `clean-target`, `host-key`, `helper-checksum`,
 //!     `helper-fails` and `detect` ([`inspect`]).
