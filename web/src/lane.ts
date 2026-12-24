@@ -104,6 +104,11 @@ export function lane(data: LaneData, o: LaneOptions): Shape[] {
   // Nobody looked after the gateway went silent, so the lane ends there.
   const last = lastKnown(data);
   const cut = o.silence ? Math.min(Math.max(o.silence.since ?? 0, last ?? 0), o.now) : o.now;
+  if (cut <= 0) {
+    // Neither the lane nor the program knows a time.
+    box("void", 0, nowX);
+    return out;
+  }
   const end = x(cut);
   const pieces = data.pieces
     .map((piece) => ({ ...piece, from: piece.from ?? o.now, to: Math.min(piece.to ?? cut, cut) }))

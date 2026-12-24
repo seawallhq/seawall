@@ -3,7 +3,7 @@
 //! The program only connects, and asks `status` of a run. `status` changes nothing and writes no
 //! line. Every step has a time limit, because the program must never wait for a gateway that hangs.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
@@ -19,12 +19,18 @@ use crate::list::{Live, Progress, Silence};
 
 /// The pause between two looks at the gateway.
 pub(crate) const PAUSE: Duration = Duration::from_secs(5);
-/// The time for a connect, and the time for a question with its answer.
+/// The time for a connect, and the time that one look waits for an answer.
 const LIMIT: Duration = Duration::from_secs(2);
 /// The longest answer.
 const MOST: usize = 1024 * 1024;
 /// So many failed connects in a row mean that the gateway does not answer.
 const FAILURES: u32 = 2;
+/// After so many looks without its answer, at least 10 minutes, a question is lost.
+const PATIENCE: u32 = 120;
+/// The looks between a lost question and the next one, about a minute. It doubles with each loss.
+const AGAIN: u32 = 12;
+/// The most looks between two questions about one run, about an hour.
+const RARELY: u32 = 720;
 
 /// The gateway behind one socket, and what the program knows about it.
 #[derive(Debug)]
@@ -34,9 +40,31 @@ pub(crate) struct Gateway {
     /// The last time a connect worked, in Unix seconds.
     answered: Option<u64>,
     failures: u32,
-    /// The open runs of the record that the gateway does not call running. The answer to a question
-    /// about an ended run costs the gateway a read of the whole record, so it gets it once.
+    /// The open runs of the record that the gateway does not call running. They are not asked again.
     over: BTreeSet<String>,
+    /// The one question without a whole answer. A question about an ended run costs the gateway a read
+    /// of the whole record, which goes on when nobody waits for it. So a slow question is not asked
+    /// again: a later look reads its answer.
+    question: Option<Question>,
+    /// The runs whose question was lost.
+    lost: BTreeMap<String, Lost>,
+}
+
+/// A question that the gateway has, and what came of the answer.
+#[derive(Debug)]
+struct Question {
+    id: String,
+    stream: UnixStream,
+    line: Vec<u8>,
+    /// The looks that ended without the whole answer.
+    looks: u32,
+}
+
+#[derive(Debug, Default)]
+struct Lost {
+    times: u32,
+    /// The looks until the next question.
+    left: u32,
 }
 
 impl Gateway {
@@ -47,6 +75,8 @@ impl Gateway {
             answered: None,
             failures: 0,
             over: BTreeSet::new(),
+            question: None,
+            lost: BTreeMap::new(),
         }
     }
 
@@ -58,6 +88,10 @@ impl Gateway {
         if self.connect().is_err() {
             self.failures += 1;
             let silent = self.failures >= FAILURES;
+            // What it said before it went silent is old when it is back.
+            if silent && let Some(question) = self.question.take() {
+                self.lose(question.id);
+            }
             return Live {
                 silence: silent.then_some(Silence {
                     since: self.answered,
@@ -68,24 +102,59 @@ impl Gateway {
         self.failures = 0;
         self.answered = Some(now);
         self.over.retain(|id| open.contains(id));
-        let mut run = None;
-        for id in open.iter().filter(|_| may_ask) {
-            if self.over.contains(id) {
-                continue;
-            }
-            match self.status(id) {
-                Ok(Some(progress)) => {
-                    run = Some(progress);
-                    break;
+        self.lost.retain(|id, _| open.contains(id));
+        for lost in self.lost.values_mut() {
+            lost.left = lost.left.saturating_sub(1);
+        }
+        let run = self.run(if may_ask { open } else { &[] });
+        Live { silence: None, run }
+    }
+
+    /// The progress of the first of the open runs that the gateway calls running. It ends when the
+    /// answer to a question is not there yet, so there is never a second one.
+    fn run(&mut self, open: &[String]) -> Option<Progress> {
+        loop {
+            let mut question = match self.question.take() {
+                Some(question) => question,
+                None => {
+                    let id = open.iter().find(|id| {
+                        let waits = self.lost.get(*id).is_some_and(|lost| lost.left > 0);
+                        !waits && !self.over.contains(*id)
+                    })?;
+                    match self.ask(id) {
+                        Ok(question) => question,
+                        Err(_) => {
+                            self.lose(id.clone());
+                            continue;
+                        }
+                    }
                 }
-                Ok(None) => {
-                    self.over.insert(id.clone());
+            };
+            match question.answer(self.limit) {
+                Ok(Some(answer)) => {
+                    self.lost.remove(&question.id);
+                    let progress = progress(&question.id, &answer);
+                    if progress.is_some() {
+                        return progress;
+                    }
+                    self.over.insert(question.id);
                 }
-                // No answer says nothing. The next look asks again.
-                Err(_) => {}
+                Ok(None) if question.looks < PATIENCE => {
+                    question.looks += 1;
+                    self.question = Some(question);
+                    return None;
+                }
+                // No answer says nothing. A later look asks again.
+                Ok(None) | Err(_) => self.lose(question.id),
             }
         }
-        Live { silence: None, run }
+    }
+
+    /// Sets the pause before the next question about a run.
+    fn lose(&mut self, id: String) {
+        let lost = self.lost.entry(id).or_default();
+        lost.left = AGAIN.saturating_mul(1 << lost.times.min(8)).min(RARELY);
+        lost.times += 1;
     }
 
     /// Connects without a wait in the system: on Linux, a blocking connect to a listener with a full
@@ -114,35 +183,48 @@ impl Gateway {
         Ok(stream)
     }
 
-    /// The progress of a run, or `None` when the gateway says that it is not running.
-    fn status(&self, id: &str) -> io::Result<Option<Progress>> {
+    /// Sends the question about a run.
+    fn ask(&self, id: &str) -> io::Result<Question> {
         let stream = self.connect()?;
-        let end = Instant::now() + self.limit;
-        let left = || {
-            let left = end.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(io::Error::from(ErrorKind::TimedOut));
-            }
-            Ok(Some(left))
-        };
-        stream.set_write_timeout(left()?)?;
+        stream.set_write_timeout(Some(self.limit))?;
         let question = json!({"op": "status", "corr": id});
         (&stream).write_all(format!("{question}\n").as_bytes())?;
-        let mut line = Vec::new();
+        Ok(Question {
+            id: id.to_string(),
+            stream,
+            line: Vec::new(),
+            looks: 0,
+        })
+    }
+}
+
+impl Question {
+    /// The whole answer, or `None` when it is not there after `limit`.
+    fn answer(&mut self, limit: Duration) -> io::Result<Option<Value>> {
+        let end = Instant::now() + limit;
         let mut part = [0; 16 * 1024];
         // The end of the line ends the answer. An answer without it was cut.
-        while line.last() != Some(&b'\n') {
-            stream.set_read_timeout(left()?)?;
-            let read = match (&stream).read(&mut part) {
+        while self.line.last() != Some(&b'\n') {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(None);
+            }
+            // macOS refuses this when the gateway has closed its end. The read then waits for nothing, and
+            // the answer can still be there.
+            let _ = self.stream.set_read_timeout(Some(left));
+            let read = match self.stream.read(&mut part) {
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                    return Ok(None);
+                }
                 other => other?,
             };
-            if read == 0 || line.len() + read > MOST {
+            if read == 0 || self.line.len() + read > MOST {
                 return Err(ErrorKind::InvalidData.into());
             }
-            line.extend_from_slice(&part[..read]);
+            self.line.extend_from_slice(&part[..read]);
         }
-        Ok(progress(id, &serde_json::from_slice(&line)?))
+        Ok(Some(serde_json::from_slice(&self.line)?))
     }
 }
 
@@ -200,15 +282,15 @@ mod tests {
         let cases: [(&str, Option<String>, bool, bool); 9] = [
             ("running", Some(running("r-1") + "\n"), true, true),
             ("another run", Some(running("r-2") + "\n"), false, false),
-            ("cut", Some(running("r-1")), false, true),
-            ("no JSON", Some("hello\n".to_string()), false, true),
-            ("closed", Some(String::new()), false, true),
-            ("hangs", None, false, true),
+            ("cut", Some(running("r-1")), false, false),
+            ("no JSON", Some("hello\n".to_string()), false, false),
+            ("closed", Some(String::new()), false, false),
+            ("hangs", None, false, false),
             (
                 "too long",
                 Some(running("r-1") + &" ".repeat(MOST) + "\n"),
                 false,
-                true,
+                false,
             ),
             (
                 "interrupted",
@@ -263,6 +345,69 @@ mod tests {
             assert_eq!(questions.len(), if asks_again { 2 } else { 1 }, "{name}");
             assert_eq!(questions[0], "{\"corr\":\"r-1\",\"op\":\"status\"}\n");
         }
+    }
+
+    /// Each question about an ended run costs the gateway a read of the whole record. A question that
+    /// comes again at each look takes the connections of the person.
+    #[test]
+    fn a_slow_question_is_asked_once_and_a_lost_one_after_a_growing_pause() {
+        let dir = TempDir::new();
+        let socket = dir.0.join("s");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let (asked, questions) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        // It ends with the test program.
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let stream = stream.unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                if line.is_empty() {
+                    continue;
+                }
+                let slow = line.contains("slow");
+                asked.send(line).unwrap();
+                // Any other question gets a closed connection.
+                if slow {
+                    let _ = released.recv();
+                    let answer = running("slow").replace("running", "interrupted") + "\n";
+                    let _ = (&stream).write_all(answer.as_bytes());
+                }
+            }
+        });
+        let mut gateway = gateway(socket.clone());
+        let mut looks = |id: &str, times: u64| {
+            for look in 0..times {
+                let live = gateway.look(&[id.to_string()], true, look);
+                assert_eq!((live.run, live.silence), (None, None), "{id}");
+            }
+        };
+        looks("slow", 3);
+        drop(release);
+        // Longer than the first pause, so an answer that is thrown away shows too.
+        looks("slow", 20);
+        assert_eq!(questions.try_iter().count(), 1, "a slow answer");
+        // The first question, one after 12 looks and one after 24 more.
+        looks("closed", 37);
+        assert_eq!(questions.try_iter().count(), 3, "a lost answer");
+
+        // A gateway that hangs, and one that ends, each lose the open question.
+        let (_other, stream) = UnixStream::pair().unwrap();
+        let hangs = |looks| Question {
+            id: "hangs".to_string(),
+            stream: stream.try_clone().unwrap(),
+            line: Vec::new(),
+            looks,
+        };
+        gateway.question = Some(hangs(PATIENCE));
+        gateway.look(&["hangs".to_string()], true, 1);
+        assert!(gateway.question.is_none(), "it waits for ever");
+        gateway.question = Some(hangs(0));
+        std::fs::remove_file(&socket).unwrap();
+        for look in [2, 3] {
+            gateway.look(&["hangs".to_string()], true, look);
+        }
+        assert!(gateway.question.is_none(), "it outlives the gateway");
     }
 
     /// One lost connect raises an alarm, or a stopped gateway raises none.

@@ -2201,6 +2201,9 @@ The data is a library that reads the record itself, checks every line and folds 
     A gateway that takes connections and never answers is not seen.
     When the record has a run without an end line, and the user has a role, the program asks `status` for that run.
     Only the state `running` shows a check that goes on, and another answer is kept, so an ended run is asked once.
+    An ended run costs the gateway a read of the whole record, which can take longer than the 2 seconds that one look waits.
+    The question then stays open, and a later look reads its answer, so the program never has two questions open.
+    A question that is lost, because the connection closed or no answer came after 120 looks, is asked again after about a minute, and then after twice as long each time, up to an hour.
     Without a role it does not ask, because the gateway writes a line for that refusal.
 *   `crates/web/src/plans.rs` (Create): the plans, with one state from the last line that sets one.
     A plan starts with its `check` line of `fix_plan`, or with its apply intent when that line is missing.

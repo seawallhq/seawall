@@ -280,7 +280,7 @@ function ServerRow(props: { name: string }) {
             class="turn"
             type="button"
             aria-expanded={isOpen() ? "true" : "false"}
-            aria-label={`${count(parts().length, "problem")} of ${props.name}`}
+            aria-label={`Details of ${props.name}`}
             onClick={turn}
           >
             <Icon name="unfold" />

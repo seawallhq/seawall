@@ -106,4 +106,9 @@ test("while Seawall does not answer, no lane goes on", () => {
     const box = shapes.find(({ c, x: a, w }) => c === "void" && a >= from - 1 && a + w >= x(null) - 1);
     assert.ok(box, `${name}: no box`);
   }
+  // A lane that knows no time, as after a clock that was set back, and a program that knows none either.
+  const { now } = saved("silent-from-start");
+  const pieces = [{ kind: "gap", from: 0, to: null }, { kind: "since", word: "problem", from: null, to: null }];
+  const { shapes, x } = draw({ pieces, marks: [] }, now, RANGE["24 h"], { silence: { since: null } });
+  assert.deepEqual(shapes.map(({ c, x: a, w }) => [c, a, Math.round(w)]), [["void", 0, Math.round(x(null))]]);
 });
