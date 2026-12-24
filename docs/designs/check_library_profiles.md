@@ -8,7 +8,7 @@
 
 ## Overview
 
-This document designs how a defender builds a custom profile, how an approver accepts a finding on one target, how each check maps to DISA STIG and CIS Benchmark identifiers, and how Seawall publishes its coverage of each benchmark. It is one of the four documents of the check library of Seawall. The shared decisions are in [check_library.md](check_library.md) ("the core document" below): the check format, the built-in profiles `baseline` and `strict`, the exit codes, the record version and the range. `crates/checks` reads and resolves a custom profile ("Custom profiles"). It also has the form of a mapping file with its tests, and the marks `refs` and `refs_reason` of a check, with the list of the checks that wait for CIS ("Mapping files"). The library has no mapping file yet. The day and the clock of the gateway are built as "The test clock and the test-only switches" says. The rest of this document is not built yet.
+This document designs how a defender builds a custom profile, how an approver accepts a finding on one target, how each check maps to DISA STIG and CIS Benchmark identifiers, and how Seawall publishes its coverage of each benchmark. It is one of the four documents of the check library of Seawall. The shared decisions are in [check_library.md](check_library.md) ("the core document" below): the check format, the built-in profiles `baseline` and `strict`, the exit codes, the record version and the range. `crates/checks` reads and resolves a custom profile ("Custom profiles"). It also has the form of a mapping file with its tests, and the marks `refs` and `refs_reason` of a check, with the list of the checks that wait for CIS ("Mapping files"). The library has no mapping file yet. The day and the clock of the gateway, with the test clock, are built as "The test clock and the test-only switches" says. The rest of this document is not built yet.
 
 ## Vocabulary
 
@@ -155,7 +155,7 @@ The gateway rebuilds the exceptions from the record at start and applies each ne
 
 ### The test clock and the test-only switches
 
-`crates/gateway/src/clock.rs` holds `pub fn now() -> SystemTime`, `pub fn today_utc() -> Date` and `Date`. Every time that the gateway reads goes through `now()`: record times, plan expiry, exception dates, advisory staleness and the watch period. The module is built, with the record times, the plan expiry and the day of the release check `boot-os-supported`. The test switches `SEAWALL_TEST_NOW` and the others below, the feature `test-faults` and `release-check` are not built yet. In a gateway built with the Cargo feature `test-faults` (off by default, never passed by packaging), `now()` returns the value of `SEAWALL_TEST_NOW` when it is set, in the form `YYYY-MM-DDTHH:MM:SSZ`, and refuses to start on another form. Without the feature, the code that reads the variable is not compiled. `cargo run --locked -p xtask -- release-check` builds the gateway as packaging builds it and fails when the binary holds any name that starts with `SEAWALL_TEST_`. `release.yml` runs it. `SEAWALL_TEST_FAULT` and `SEAWALL_TEST_WATCH_INTERVAL_SECONDS` of the core document are under the same feature.
+`crates/gateway/src/clock.rs` holds `pub fn now() -> SystemTime`, `pub fn today_utc() -> Date` and `Date`. Every time that the gateway reads goes through `now()`: record times, plan expiry, exception dates, advisory staleness and the watch period. The module is built, with the record times, the plan expiry and the day of the release check `boot-os-supported`. In a gateway built with the Cargo feature `test-faults` (off by default, never passed by packaging), `now()` returns the value of `SEAWALL_TEST_NOW` when it is set, in the form `YYYY-MM-DDTHH:MM:SSZ`. The gateway reads the variable once at start, so the time stands still until it stops. A value of another form ends the start with code 1, before the gateway makes a file. Timeouts use a monotonic clock and do not follow the set time. Without the feature, the code that reads the variable is not compiled. The step `feature-leak` of `scripts/check.sh` fails when a manifest turns the feature on, and the step `test-faults` checks the gateway with it. `release-check`, `SEAWALL_TEST_FAULT` and `SEAWALL_TEST_WATCH_INTERVAL_SECONDS` are not built yet. `cargo run --locked -p xtask -- release-check` builds the gateway as packaging builds it and fails when the binary holds any name that starts with `SEAWALL_TEST_`. `release.yml` runs it. `SEAWALL_TEST_FAULT` and `SEAWALL_TEST_WATCH_INTERVAL_SECONDS` of the core document are under the same feature.
 
 ### Mapping files
 
@@ -259,7 +259,7 @@ An approver can already approve any fix, so the exception operations add no powe
 *   `crates/checks/tests/format_tests.rs`: `refs` and `refs_reason`, with each refusal.
 *   `crates/checks/tests/profile_tests.rs`: custom profiles with `add` and `remove`, the size limit and the content rows of the profile refusal table. The gateway's tests, not built yet, cover the file rows: a missing file, its kind, its owner and its mode.
 *   `crates/gateway/tests/exceptions_tests.rs`: rebuild, replace, remove, expiry at the end of the date, `check_removed`, items, `covers` for full cover, partial cover, expired, removed, added after the run, and `requirement_not_met` through an excepted requirement.
-*   `crates/gateway/tests/gateway_tests.rs`: the roles of the three operations, every row of the exception refusal table, the `exceptions` and `uncovered_items` keys on check lines, dependents, `profile_invalid` and `profile_unknown`, `report` with a benchmark and `unknown_benchmark`, `SEAWALL_TEST_NOW` only under `test-faults`.
+*   `crates/gateway/tests/gateway_tests.rs`: the roles of the three operations, every row of the exception refusal table, the `exceptions` and `uncovered_items` keys on check lines, dependents, `profile_invalid` and `profile_unknown`, `report` with a benchmark and `unknown_benchmark`, `SEAWALL_TEST_NOW` only under `test-faults` (built).
 *   `crates/cli/tests/cli_tests.rs`: the new commands and their exit codes.
 *   `crates/library-tool/tests/coverage_tests.rs`: `docs/coverage.md` is current. `crates/library-tool/tests/import_stig_tests.rs`: `import-stig` on `crates/library-tool/tests/fixtures/xccdf-small.xml`, a synthetic file of three rules.
 *   `cargo run --locked -p xtask -- release-check`: a gateway built without the feature holds no `SEAWALL_TEST_` name.
@@ -325,7 +325,7 @@ An approver can already approve any fix, so the exception operations add no powe
 
 ### Target Files
 
-Not built yet, except `now`, `today_utc` and `Date` of `clock.rs`, `crates/checks/src/profile.rs`, `crates/checks/src/mapping.rs` and `checks-library/cis-pending.txt`. Paths are relative to the repository root.
+Not built yet, except `clock.rs` with its feature, `crates/checks/src/profile.rs`, `crates/checks/src/mapping.rs` and `checks-library/cis-pending.txt`. Paths are relative to the repository root.
 
 *   `crates/gateway/src/clock.rs`: `now`, `today_utc`, `Date` and `SEAWALL_TEST_NOW` under the Cargo feature `test-faults` of `crates/gateway/Cargo.toml`.
 *   `crates/xtask/src/main.rs`: `release-check`.

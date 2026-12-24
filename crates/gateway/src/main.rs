@@ -3833,6 +3833,11 @@ fn main() {
             process::exit(2);
         }
     };
+    // A wrong value ends the start before the gateway makes a file or reads the time.
+    #[cfg(feature = "test-faults")]
+    if let Err(e) = clock::set_from_env() {
+        fail(e);
+    }
     // The threads that start from here on inherit the mask, so only the thread that waits for the
     // two signals takes them.
     let signals = SigSet::from_iter([Signal::SIGTERM, Signal::SIGINT]);

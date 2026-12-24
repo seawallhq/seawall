@@ -319,7 +319,7 @@ The change that builds a part of this table deletes its row.
 | Lines of the states `not_started`, `watch_passed` and `watch_failed`, and with `placed.files` | "Record" | not built yet |
 | `xtask release-check` | "Testing" | not built yet |
 | The tests of the area files | "Testing" | not built yet |
-| The Cargo feature `test-faults` with its switches | "Testing" | not built yet |
+| The switches `SEAWALL_TEST_FAULT` and `SEAWALL_TEST_WATCH_INTERVAL_SECONDS` of the Cargo feature `test-faults`, and the second gateway of `seawall-range-test` | "Testing" | not built yet |
 | The plant actions that `crates/checks/src/plants.rs` refuses, the password `locked`, and variants other than `dpkg-unreadable`, `ufw-allow-ssh`, `two-managers`, `no-cron-allow`, `os-release-old` and `pam-modules-off` | "Range formats" | not built yet |
 | The drift image, `up.sh --drift` and the weekly drift job | "Keeping checks true to the distribution", "Range formats", "Verification Plan" | not built yet |
 
@@ -2017,6 +2017,7 @@ After a failed case, the program also reads the state of the apt jobs of the `de
 `SEAWALL_TEST_FAULT=<health type>[:<run>]` makes that health type fail once, at the given watch run.
 `SEAWALL_TEST_WATCH_INTERVAL_SECONDS` shortens the watch interval.
 `seawall-range-test` builds a second gateway with the feature.
+These two switches and the second gateway are not built yet.
 
 **CI size.** The `integration` workflow runs the machines in a matrix of two legs with six machines each: `newest` with Debian 13 and Ubuntu 24.04, and `older` with Debian 12 and Ubuntu 22.04.
 Each leg passes its distributions as `--distribution` to `range/up.sh` and `seawall-range-test`.
@@ -2322,7 +2323,7 @@ A part that is not in this list names its files in its section above.
 ### Verification Plan
 
 *   **Build:** `cargo run --locked -p xtask -- helper-build`, then `cargo build --workspace --locked`.
-*   **`scripts/check.sh`**, by step name: `helper-sums-untracked`, `fmt` (`cargo fmt --all --check`), `helper-build`, `clippy` (`cargo clippy --workspace --all-targets --locked -- -D warnings`), `test` (`cargo test --workspace --locked`: the protocol parsers, tables and signatures, refused input, the helper's dependencies, the library, plants, evidence versions, gateway, executor, command line, and the companion documents' tests), `deny`, `gitleaks`, `shellcheck`, `docs` (`scripts/check_docs.py`), `runner`, `shell-tests`, `test-ranges` and `feature-leak` ([domain_assessment.md](domain_assessment.md), "Test hooks"), `web` ([seawall.md](seawall.md), "Verification Plan"), and `release-check`.
+*   **`scripts/check.sh`**, by step name: `helper-sums-untracked`, `fmt` (`cargo fmt --all --check`), `helper-build`, `clippy` (`cargo clippy --workspace --all-targets --locked -- -D warnings`), `test` (`cargo test --workspace --locked`: the protocol parsers, tables and signatures, refused input, the helper's dependencies, the library, plants, evidence versions, gateway, executor, command line, and the companion documents' tests), `deny`, `gitleaks`, `shellcheck`, `docs` (`scripts/check_docs.py`), `runner`, `shell-tests`, `test-faults` ([check_library_profiles.md](check_library_profiles.md), "The test clock and the test-only switches"), `test-ranges` and `feature-leak` ([domain_assessment.md](domain_assessment.md), "Test hooks"), `web` ([seawall.md](seawall.md), "Verification Plan"), and `release-check`.
 *   **`integration` job:** the aarch64 helper tests under `qemu-aarch64`, `range/up.sh`, one call of `seawall-range-test --export <dir>/fixes-record --out <dir>/signed-plans-record`, the step `conform` on the record of the fix cases and the helper calls of `signed-plans`, and `range/down.sh`.
     [docs/runs/signed-plans/](../runs/signed-plans/README.md) holds the record and the refusals of one such run.
 *   **Owner decisions:** CIS's answer (O5), and any lowered coverage target with its reason.

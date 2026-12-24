@@ -1609,6 +1609,7 @@ Crate order, each depending only on those before it: `evidence`.
 *   `crates/gateway/tests/support/closed_port.rs` (Create): a held port that refuses each connection.
     The tests of `crates/fetch` and `crates/modeld` use it too.
 *   `crates/gateway/src/clock.rs` (Create): the time of the tool's machine and its day in UTC, for the record, the plans and the release check.
+    It also holds the test clock ([check_library_profiles.md](check_library_profiles.md), "The test clock and the test-only switches").
 *   `crates/gateway/src/health.rs` (Create): the five health types, each with its time limit and its outcome, and the read of the state before a step.
     Its unit tests cover a pass, a fail and a timeout of each against the test SSH server and a local listener.
     For `ssh_reconnect`, they also cover a server that resets the first connections and then accepts, one that resets every connection, another host key after a reset, a refused sign-in with one attempt, and a closed port.

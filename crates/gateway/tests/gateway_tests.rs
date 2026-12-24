@@ -188,6 +188,24 @@ impl Gateway {
         }
     }
 
+    /// Starts a gateway for an approver in a folder that `prepare` made, with this value of
+    /// `SEAWALL_TEST_NOW`, and waits until its socket answers.
+    fn start_at(dir: TempDir, time: &str) -> Gateway {
+        let socket = dir.path("s.sock");
+        let record = dir.path("record");
+        let child = command(&socket, &record, NO_GROUP, &primary_group())
+            .env("SEAWALL_TEST_NOW", time)
+            .spawn()
+            .unwrap();
+        Gateway {
+            // A start without an executor waits 10 seconds for it before the socket answers.
+            child: wait_listening(child, &socket, Duration::from_secs(40)),
+            socket,
+            record,
+            dir,
+        }
+    }
+
     /// Stops the gateway and starts it again on the same folder and record, with these groups.
     fn restart(&mut self, operators: &str, approvers: &str) {
         let _ = self.child.kill();
@@ -244,17 +262,18 @@ fn prepare(scope: Option<&str>, key: Option<&PrivateKey>) -> TempDir {
 
 /// Starts a gateway and waits until its socket answers.
 fn launch(socket: &Path, record: &Path, operators: &str, approvers: &str) -> Child {
-    wait_listening(spawn(socket, record, operators, approvers), socket)
+    let child = spawn(socket, record, operators, approvers);
+    wait_listening(child, socket, TIMEOUT)
 }
 
-/// Waits until the socket of the started gateway answers.
-fn wait_listening(mut child: Child, socket: &Path) -> Child {
+/// Waits until the socket of the started gateway answers, at most `limit`.
+fn wait_listening(mut child: Child, socket: &Path, limit: Duration) -> Child {
     let start = Instant::now();
     while UnixStream::connect(socket).is_err() {
         if let Some(status) = child.try_wait().unwrap() {
             panic!("the gateway exited at start: {status}");
         }
-        if start.elapsed() > TIMEOUT {
+        if start.elapsed() > limit {
             let _ = child.kill();
             panic!("the gateway did not listen");
         }
@@ -409,7 +428,7 @@ fn stoppable_gateway(stderr: Stdio) -> Gateway {
         .spawn()
         .unwrap();
     Gateway {
-        child: wait_listening(child, &socket),
+        child: wait_listening(child, &socket, TIMEOUT),
         socket,
         record,
         dir,
@@ -9102,4 +9121,183 @@ fn the_record_of_check_files_passes_the_verifier() {
         String::from_utf8(out.stdout).unwrap().trim(),
         format!("verify_chain: OK {last}")
     );
+}
+
+// --- SEAWALL_TEST_NOW ----------------------------------------------------------------------------
+
+/// A build without the feature `test-faults` does not read the variable.
+#[cfg(not(feature = "test-faults"))]
+#[test]
+fn a_normal_build_ignores_the_set_time() {
+    let secs = || {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        now.as_secs()
+    };
+    for value in ["2031-03-04T05:06:07Z", "tomorrow"] {
+        let gw = Gateway::start_at(prepare(Some(""), None), value);
+        let before = secs();
+        refused(&gw.connect().send(r#"{"op":"status"}"#), "not_available");
+        let time = gw.records()[0]["time"].as_str().unwrap().to_string();
+        let time = protocol::plan_block::parse_utc(&time).unwrap();
+        assert!((before..=secs()).contains(&time), "{value}: {time}");
+    }
+}
+
+/// A build with the feature `test-faults` runs at the time of the variable.
+#[cfg(feature = "test-faults")]
+mod set_time {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    use protocol::plan_block::parse_utc;
+
+    use super::*;
+
+    const SET: &str = "2031-03-04T05:06:07Z";
+
+    /// Stops the gateway and starts it again on the same folder and record at another time.
+    fn restart_at(mut gw: Gateway, time: &str) -> Gateway {
+        let _ = gw.child.kill();
+        let _ = gw.child.wait();
+        let child = command(&gw.socket, &gw.record, NO_GROUP, &primary_group())
+            .env("SEAWALL_TEST_NOW", time)
+            .spawn()
+            .unwrap();
+        gw.child = wait_listening(child, &gw.socket, TIMEOUT);
+        gw
+    }
+
+    #[test]
+    fn a_wrong_form_stops_the_start() {
+        // An empty value is not an unset one, and the value need not be UTF-8.
+        for value in [&b""[..], b"2031-03-04T05:06:07\xff"] {
+            let dir = prepare(Some(""), None);
+            let record = dir.path("record");
+            let value = OsStr::from_bytes(value);
+            let mut child = command(&dir.path("s.sock"), &record, NO_GROUP, NO_GROUP)
+                .env("SEAWALL_TEST_NOW", value)
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            assert_eq!(wait_exit(&mut child).code(), Some(1), "{value:?}");
+            let mut stderr = String::new();
+            let mut pipe = child.stderr.take().unwrap();
+            pipe.read_to_string(&mut stderr).unwrap();
+            assert_eq!(
+                stderr,
+                "seawall-gatewayd: SEAWALL_TEST_NOW is not a UTC time in the form \
+                 YYYY-MM-DDTHH:MM:SSZ\n",
+                "{value:?}"
+            );
+            assert!(!record.exists(), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn the_record_and_the_age_of_the_data_follow_the_set_time() {
+        let first = "2026-12-03T05:00:00Z";
+        let dir = feed_folder(Some(""), None);
+        publish(&dir, feed::FIRST, "1.0-1", "1.0-1");
+        let mut gw = Gateway::start_at(dir, first);
+        let mut from = 0;
+        for (time, stale) in [(first, false), (SET, true)] {
+            if time != first {
+                gw = restart_at(gw, time);
+            }
+            let mut client = gw.connect();
+            refused(&client.send(r#"{"op":"status"}"#), "not_available");
+            // The time stands still.
+            thread::sleep(Duration::from_millis(1100));
+            refused(&client.send(r#"{"op":"status"}"#), "not_available");
+            let age = parse_utc(time).unwrap() - parse_utc(feed::TIME).unwrap();
+            for release in releases(&mut client, ADVISORIES) {
+                assert_eq!(release["age_hours"], age / 3600, "{release}");
+                assert_eq!(release["stale"], stale, "{release}");
+            }
+            let lines = gw.records();
+            assert!(lines.len() >= from + 2);
+            for line in &lines[from..] {
+                assert_eq!(line["time"], time, "{line}");
+            }
+            from = lines.len();
+        }
+        assert_record_accepted(&gw);
+    }
+
+    #[test]
+    fn the_expiry_of_a_plan_follows_the_set_time() {
+        // By the time of the machine, the plan has expired long ago.
+        let past = "2020-03-04T05:06:07Z";
+        let key = random_key();
+        let server = one_finding_server(&key);
+        let dir = prepare(Some(&server.target("web-1", &server.host_key)), Some(&key));
+        let gw = Gateway::start_at(dir, past);
+        let _executor = FakeExecutor::ok(&gw);
+        let mut client = gw.connect();
+        // `plan_id` compares the expiry in the block with the one in the answer.
+        let id = plan_id(&mut client);
+        let lines = gw.records();
+        let expires = &lines.last().unwrap()["outputs"]["plan"]["expires"];
+        assert_eq!(expires, "2020-03-04T06:06:07Z");
+        let response = approve(&mut client, &id);
+        assert_eq!(response["state"], "applied", "{response}");
+    }
+
+    #[test]
+    fn the_recovery_follows_the_set_time_and_its_wait_does_not() {
+        let id = "p00112233aabbccdd";
+        // The seconds after the expiry of the block, whether an executor listens, and the state.
+        for (after, listens, state) in [
+            (300, true, "unknown"),
+            (300, false, "unknown"),
+            (301, true, "failed"),
+        ] {
+            let case = format!("{after} {listens}");
+            let (_server, dir) = recovery_target(Reply::value("unused"), "none");
+            let request = signed_record(&dir, id);
+            let block = PlanBlock::parse(request["block"].as_str().unwrap().as_bytes()).unwrap();
+            let time = format_utc(block.not_after + after).unwrap();
+            let executor = listens.then(|| FakeExecutor::start_in(&dir, Box::new(ok_answer)));
+            let start = Instant::now();
+            let gw = Gateway::start_at(dir, &time);
+            let waited = start.elapsed();
+
+            let lines = gw.records();
+            assert_eq!(lines.len(), 3, "{case}");
+            assert_eq!(lines[2]["time"], time, "{case}");
+            assert_eq!(lines[2]["state"], state, "{case}");
+            let cancel = &lines[2]["outputs"]["cancel"];
+            match executor {
+                Some(executor) if state == "unknown" => {
+                    assert_eq!(executor.requests(), [request], "{case}");
+                    assert_eq!(cancel["ok"], true, "{case}");
+                }
+                Some(executor) => {
+                    assert!(executor.requests().is_empty(), "{case}");
+                    assert_eq!(*cancel, Value::Null, "{case}");
+                }
+                None => {
+                    assert_eq!(cancel["error"], "executor_unreachable", "{case}");
+                    assert!(waited >= Duration::from_secs(9), "{case}: {waited:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_release_check_follows_the_day_of_the_set_time() {
+        let key = random_key();
+        let server = one_finding_server(&key);
+        let dir = prepare(Some(&server.target("web-1", &server.host_key)), Some(&key));
+        let mut gw = Gateway::start_at(dir, "2030-06-29T23:59:59Z");
+        for state in ["clean", "finding"] {
+            if state == "finding" {
+                gw = restart_at(gw, "2030-06-30T00:00:00Z");
+            }
+            let response = run_check(&mut gw.connect(), r#"{"op":"check"}"#);
+            let lines = check_lines(&gw, &response);
+            let line = line_of(&lines, RELEASE_CHECK);
+            assert_eq!(line["state"], state, "{line}");
+        }
+    }
 }

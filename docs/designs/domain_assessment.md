@@ -1654,7 +1654,7 @@ Each new program has a `src/lib.rs` with the logic and a thin `src/main.rs` that
 **The steps in `scripts/check.sh`.** Two steps run after the shell tests, in this order, and AGENTS.md "Build and test" lists them:
 
 *   `test-ranges`: `cargo clippy --locked --all-targets -p domain -p https -p lookup -p gateway -p cli -p range-stubs --features domain/test-ranges,https/test-ranges,lookup/test-ranges,gateway/test-ranges,cli/test-ranges,range-stubs/test-ranges -- -D warnings`, then `cargo test --locked` with the same packages and features. The runner `xtask test-run` leaves out the tests that the step `test` ran. `probe` joins the list in part two, when it has the feature (not built yet).
-*   `feature-leak`: `cargo metadata --format-version 1 --locked --no-deps`, piped to a `jq -e` query. It fails when any dependency entry of any workspace manifest, normal, dev or build, enables `test-ranges`, and when any other feature enables it, such as `default`. It also fails when `cargo metadata` fails. Without `jq` the step is a tool skip. It stays shell because it is one query of Cargo's own data.
+*   `feature-leak`: `cargo metadata --format-version 1 --locked --no-deps`, piped to a `jq -e` query. It fails when any dependency entry of any workspace manifest, normal, dev or build, enables `test-ranges`, and when any other feature enables it, such as `default`. It holds the feature `test-faults` of the gateway to the same rule ([check_library_profiles.md](check_library_profiles.md), "The test clock and the test-only switches"). It also fails when `cargo metadata` fails. Without `jq` the step is a tool skip. It stays shell because it is one query of Cargo's own data.
 
 ### Publishing the active-checks record
 

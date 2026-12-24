@@ -173,6 +173,20 @@ for test in scripts/tests/*.sh; do
   bash "$test" || fail "shell-tests ($test)"
 done
 
+# The test-only switches of the gateway sit behind the Cargo feature test-faults
+# (docs/designs/check_library_profiles.md, "The test clock and the test-only switches"). The steps
+# above build without it. This one checks the gateway with it, and without test-ranges. The step test
+# ran the tests that both builds have, so the mode skip leaves them out here.
+if [ -f Cargo.toml ]; then
+  step test-faults
+  cargo clippy --locked --all-targets -p gateway --features gateway/test-faults -- -D warnings || fail test-faults
+  test_mode=skip
+  cargo test --locked -p gateway --features gateway/test-faults || fail test-faults
+  test_mode=refuse
+else
+  skip test-faults "no Cargo.toml"
+fi
+
 # The test hooks of domain assessment sit behind the Cargo feature test-ranges
 # (docs/designs/domain_assessment.md, "Test hooks"). The steps above build without it. This one
 # checks the crates that have the feature with it. The step test ran the tests that both builds
@@ -189,18 +203,21 @@ else
   skip test-ranges "no Cargo.toml"
 fi
 
-# No manifest may turn test-ranges on, so a normal build never has the hooks: no dependency entry
-# enables it, and only a feature of the same name does.
+# No manifest may turn test-ranges or test-faults on, so a normal build never has the hooks: no
+# dependency entry enables one, and only a feature of the same name does. The query gives one
+# output for both, because jq -e judges only the last output.
 if [ ! -f Cargo.toml ]; then
   skip feature-leak "no Cargo.toml"
 elif command -v jq >/dev/null 2>&1; then
   step feature-leak
   cargo metadata --format-version 1 --locked --no-deps | jq -e '
-    [.packages[]
-      | (.dependencies[] | select(.features | index("test-ranges"))),
-        (.features | to_entries[]
-          | select(.key != "test-ranges"
-              and any(.value[]; . == "test-ranges" or endswith("/test-ranges"))))]
+    ["test-ranges", "test-faults"] as $hooks
+    | [.packages[]
+        | $hooks[] as $hook
+        | (.dependencies[] | select(.features | index($hook))),
+          (.features | to_entries[]
+            | select(.key != $hook
+                and any(.value[]; . == $hook or endswith("/" + $hook))))]
     | length == 0' || fail feature-leak
 else
   tool_skip feature-leak "jq is not installed"
