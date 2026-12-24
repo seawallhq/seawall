@@ -1,0 +1,21 @@
+settings file: found at "/etc/seawall/model.toml"
+mode: local
+default route: local
+local route: http://127.0.0.1:8080/v1
+model: gpt-oss-120b
+model file sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+model file check: none, because local.model_path is not set
+runtime key: none
+limits: timeout_seconds=600 max_output_tokens=4096
+unit: seawall-modeld.service not read
+a prompt holds: the model name, the output limit, the built-in instructions, the form of the answer, the advisory text after the filter
+Seawall itself never puts into a prompt: the scope file, the keys, the record, target names
+limit of the filter: it refuses an advisory with a key or a scope value in a form that it knows. Another form passes.
+connection: the gateway and the executor connect to the targets of the scope file over SSH
+connection: the gateway opens TCP connections to ports of a target as health checks of a fix, and sends nothing on them
+connection: the gateway and the executor look up the host name of a target with the resolver of this machine
+connection: seawall-lookupd sends DNS queries to servers of the internet
+connection: seawall-fetch looks up the servers of the security feeds with the resolver of this machine, and downloads the feeds over HTTPS
+claim: Seawall's model service sends prompts only to a loopback address on this machine. Its configuration allows no other address. Its unit's address settings were not read or allow more.
+claim: Seawall does not control what the runtime or endpoint, or any other program on this machine, sends.
+config_sha256: a945bedf9f898f761c8a381d795bd184d7c363864b500ed8b087545612daeff9

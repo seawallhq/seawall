@@ -1,8 +1,8 @@
 # crates/model
 
-This crate holds what the gateway and the model service share. It has the settings file, the messages between them, the prompt with its filter, the reading of an answer and the list of open-weight models. It implements these sections of [docs/designs/models_local_operation.md](../../docs/designs/models_local_operation.md): "Configuration", "Wire protocol between the gateway and the model service", "What goes into a prompt", the answer form of "Model drafts" and the built part of "4. `crates/model/`".
+This crate holds what the gateway and the model service share. It has the settings file, the messages between them, the prompt with its filter, the reading of an answer, the statement of what Seawall can send and the list of open-weight models. It implements these sections of [docs/designs/models_local_operation.md](../../docs/designs/models_local_operation.md): "Configuration", "Wire protocol between the gateway and the model service", "What goes into a prompt", "The egress statement", the answer form of "Model drafts" and the built part of "4. `crates/model/`".
 
-The model service [crates/modeld](../modeld/README.md) uses the crate. The gateway does not use it yet, and the hosted route is not built yet. The crate opens no network connection, and it reads one file, the settings file.
+The model service [crates/modeld](../modeld/README.md) uses the crate, and so does the command line [crates/cli](../cli/README.md) for `seawall model statement`. The gateway does not use it yet, and the hosted route is not built yet. The crate opens no network connection and starts no program. It reads one file, the settings file.
 
 ## Settings
 
@@ -61,6 +61,14 @@ In two cases, the packages are an `AnswerError`, and the counts and the model na
 | `BadOutput` | Does not have the exact form |
 | `TooManyPackages` | Has 45 entries or more. The runtime cuts a longer list at 45, so a full list can lack packages |
 
+## Statement
+
+`statement::Statement` says what the programs of Seawall can send. It takes the path of the settings file, the settings and the unit of the model service. It gives the lines of `seawall model statement` and the fields of its JSON. [docs/model.md](../../docs/model.md) explains each line.
+
+`statement::Unit::parse` reads the output of `systemctl show`. The caller runs that program, with the properties of `statement::PROPERTIES`. When the output is not whole, `parse` gives nothing, and the statement makes the weaker claim about the unit.
+
+The connections in the statement are a fixed text. A change to what a program of Seawall sends also changes `src/statement.rs`.
+
 ## Contract for callers
 
 *   Only a missing file means off. A caller refuses a `ConfigError` with the reason `config_invalid`.
@@ -85,11 +93,12 @@ In two cases, the packages are an `AnswerError`, and the counts and the model na
 *   [src/schema.rs](src/schema.rs): the form of an answer, as the JSON schema of a request and as the strict reading of an answer.
 *   [src/filter.rs](src/filter.rs): the filter of an advisory.
 *   [src/pseudonym.rs](src/pseudonym.rs): the stand-in names that replace target names in the target fields of a hosted prompt. No prompt has a target field yet.
+*   [src/statement.rs](src/statement.rs): the statement of what Seawall can send, the reading of the unit and the choice of the claims.
 *   [src/templates.rs](src/templates.rs): the built-in instructions with their digest, and the test advisory with its expected answer.
 *   [templates/](templates/): the text of the instructions. A change of this text changes its digest in the tests of `src/templates.rs` and the body in `tests/fixtures/`.
 *   [fixtures/](fixtures/): the test advisory and its expected answer, both made up.
 *   [src/open_models.rs](src/open_models.rs): the built-in list of open-weight models, each with its license and its model card. The local route does not use it.
-*   [tests/](tests/): one test file each for the settings, the messages, the request and its answer, the filter and the stand-in names.
+*   [tests/](tests/): one test file each for the settings, the messages, the request and its answer, the filter, the stand-in names and the statement. `tests/fixtures/statement/` holds the whole text for each claim, and `tests/fixtures/systemctl/` the printed form of systemd on each distribution.
 
 ## Test
 

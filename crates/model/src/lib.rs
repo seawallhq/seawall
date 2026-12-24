@@ -9,8 +9,11 @@
 //! answer. [`templates`] holds the built-in instructions and the advisory of the model test,
 //! [`schema`] the form of an answer, and [`pseudonym`] the stand-in names of the targets.
 //!
-//! The crate opens no network connection. It reads one file, the settings file, and writes none. An
-//! input never panics: every failure is a value. docs/designs/models_local_operation.md, "The model
+//! [`statement`] says what the programs of Seawall can send, from the settings and from the unit of the
+//! model service.
+//!
+//! The crate opens no network connection and starts no program. It reads one file, the settings file,
+//! and writes none. An input never panics: every failure is a value. docs/designs/models_local_operation.md, "The model
 //! service", gives the rules.
 
 use serde::de::{DeserializeOwned, IntoDeserializer, MapAccess, Visitor, value};
@@ -25,6 +28,7 @@ pub mod filter;
 pub mod open_models;
 pub mod pseudonym;
 pub mod schema;
+pub mod statement;
 pub mod templates;
 pub mod wire;
 

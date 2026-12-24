@@ -15,6 +15,7 @@ The links are relative to the repository root. The specs in docs/designs/ descri
 - [docs/agents.md](docs/agents.md): the commands of seawall, the gateway socket protocol and the limits of an agent
 - [docs/page.md](docs/page.md): the guide for the person who opens the page with seawall web
 - [docs/evidence-schema.md](docs/evidence-schema.md): the record format and how to run the verifier
+- [docs/model.md](docs/model.md): what the programs of Seawall can send, as seawall model statement prints it, and the model settings file
 - [helper/install.md](helper/install.md): the install steps of the helper on a target
 
 ## Design
@@ -46,7 +47,7 @@ The links are relative to the repository root. The specs in docs/designs/ descri
 - [crates/https/README.md](crates/https/README.md): the HTTPS client for public services
 - [crates/library-tool/README.md](crates/library-tool/README.md): the build-time tool seawall-library, which writes the plant script of a range machine from range/plants.toml and a fixed set of advisory data for the range
 - [crates/lookup/README.md](crates/lookup/README.md): the lookup service seawall-lookupd, which asks the DNS servers of the internet
-- [crates/model/README.md](crates/model/README.md): the library of the model settings file, the messages between the gateway and the model service, the prompt with its filter, the reading of an answer, and the list of open-weight models
+- [crates/model/README.md](crates/model/README.md): the library of the model settings file, the messages between the gateway and the model service, the prompt with its filter, the reading of an answer, the statement of what Seawall can send, and the list of open-weight models
 - [crates/modeld/README.md](crates/modeld/README.md): the model service seawall-modeld, which passes the calls of the gateway to the model on the same machine, and the stand-in seawall-model-stub for its tests
 - [crates/protocol/README.md](crates/protocol/README.md): the library of the lists, forms, exit codes and fact parsers that the helper and the tool share
 - [crates/range-stubs/README.md](crates/range-stubs/README.md): the stub servers of the domain range

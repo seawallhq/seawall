@@ -5876,3 +5876,283 @@ fn web_serves_the_page_or_says_how_to_build_it() {
     let told = WebPage::line(&mut errors);
     assert!(told.ends_with("Start seawall web again."), "{told}");
 }
+
+// ---- model statement ----
+
+const MODEL_DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const WEAK_CLAIM: &str = "Its unit's address settings were not read or allow more.";
+
+/// The settings file of the stored statements, so its digest is theirs.
+fn local_settings() -> String {
+    format!(
+        "mode = 'local'\n\n[local]\nurl = 'http://127.0.0.1:8080/v1'\nmodel = 'gpt-oss-120b'\n\
+         model_sha256 = '{MODEL_DIGEST}'\n"
+    )
+}
+
+/// What the planned unit gives while it runs, with this allow list.
+fn planned_unit(allow: &str) -> String {
+    format!(
+        "IPAddressAllow={allow}\nIPAddressDeny=::/0 0.0.0.0/0\nUser=seawall-model\n\
+         LoadState=loaded\nActiveState=active\n"
+    )
+}
+
+/// A folder with a settings file and a stub `systemctl`, which logs its arguments.
+struct Model {
+    dir: TempDir,
+    path: String,
+}
+
+impl Model {
+    /// The stub prints `shown` and then runs the shell line `end`.
+    fn new(shown: &str, end: &str) -> Model {
+        let dir = TempDir::new();
+        let stubs = dir.path("stubs");
+        fs::create_dir_all(&stubs).unwrap();
+        script::write_script(
+            &stubs.join("systemctl"),
+            &format!(
+                "#!/bin/sh\nfor a in \"$@\"; do echo \"$a\" >> '{}'; done\ncat <<'END'\n{shown}END\n{end}\n",
+                dir.path("log").display()
+            ),
+        );
+        let path = format!(
+            "{}:{}",
+            stubs.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        Model { dir, path }
+    }
+
+    fn settings(self, text: &str) -> Model {
+        fs::write(self.dir.path("model.toml"), text).unwrap();
+        self
+    }
+
+    fn run(&self, extra: &[&str]) -> Output {
+        self.run_with(&self.dir.path("model.toml"), extra)
+    }
+
+    fn run_with(&self, config: &Path, extra: &[&str]) -> Output {
+        Command::new(BIN)
+            .args(["model", "statement", "--config"])
+            .arg(config)
+            .args(extra)
+            .env("PATH", &self.path)
+            .output()
+            .unwrap()
+    }
+
+    /// The arguments that the stub got since the last call.
+    fn asked(&self) -> Vec<String> {
+        let log = self.dir.path("log");
+        let text = fs::read_to_string(&log).unwrap_or_default();
+        let _ = fs::remove_file(&log);
+        text.lines().map(String::from).collect()
+    }
+
+    /// Runs the command as text and with `--json`, both with exit 0, and checks that JSON says
+    /// what the text says.
+    fn statement(&self) -> (String, Value) {
+        let out = self.run(&[]);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        assert_eq!(stderr(&out), "");
+        let text = stdout(&out);
+        let out = self.run(&["--json"]);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        let json = json_of(&out);
+        assert_eq!(json["ok"], true);
+        for key in ["error", "detail", "fingerprint", "hosted"] {
+            assert_eq!(json[key], Value::Null, "{key}");
+        }
+        let after = |label: &str| -> Vec<String> {
+            text.lines()
+                .filter_map(|line| line.strip_prefix(label))
+                .map(String::from)
+                .collect()
+        };
+        let joined = |key: &str| {
+            let items = json[key].as_array().unwrap().iter();
+            let items: Vec<&str> = items.map(|item| item.as_str().unwrap()).collect();
+            items.join(", ")
+        };
+        assert_eq!(json["connections"], json!(after("connection: ")));
+        assert_eq!(json["claims"], json!(after("claim: ")));
+        assert_eq!([joined("prompt_holds")], *after("a prompt holds: "));
+        assert_eq!(
+            [joined("prompt_never_takes")],
+            *after("Seawall itself never puts into a prompt: ")
+        );
+        assert_eq!(
+            json!([json["prompt_limit"]]),
+            json!(after("limit of the filter: "))
+        );
+        let path = self.dir.path("model.toml");
+        let found = if path.exists() { "found" } else { "not found" };
+        assert_eq!(after("settings file: "), [format!("{found} at {path:?}")]);
+        assert_eq!(json["config_path"], path.to_str().unwrap());
+        assert_eq!(json["config_found"], path.exists());
+        assert_eq!(after("mode: "), [json["mode"].as_str().unwrap()]);
+        assert_eq!(
+            after("default route: "),
+            [json["default_route"].as_str().unwrap_or("none")]
+        );
+        assert_eq!(
+            after("config_sha256: "),
+            [json["config_sha256"].as_str().unwrap_or("none")]
+        );
+        (text, json)
+    }
+}
+
+/// The stored text of a statement for the settings file of `model`, with the last line that every
+/// command prints.
+fn stored_statement(name: &str, model: &Model) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../model/tests/fixtures/statement")
+        .join(format!("{name}.txt"));
+    let text = fs::read_to_string(path).unwrap();
+    let default = "\"/etc/seawall/model.toml\"";
+    assert_eq!(text.matches(default).count(), 1, "{name}");
+    let used = format!("{:?}", model.dir.path("model.toml"));
+    text.replace(default, &used) + "fingerprint: unknown\n"
+}
+
+#[test]
+fn model_statement_without_a_file_says_off() {
+    let not_found =
+        "IPAddressAllow=\nIPAddressDeny=\nUser=\nLoadState=not-found\nActiveState=inactive\n";
+    let t = Model::new(not_found, "");
+    let (text, json) = t.statement();
+    assert_eq!(text, stored_statement("off", &t));
+    assert_eq!(json["local"], Value::Null);
+    assert_eq!(
+        json["service"],
+        json!({"unit": "seawall-modeld.service", "load_state": "not-found",
+            "active_state": "inactive", "user": null, "ip_address_deny": [],
+            "ip_address_allow": []})
+    );
+}
+
+#[test]
+fn model_statement_names_a_mistyped_settings_file() {
+    let t = Model::new(&planned_unit("127.0.0.0/8 ::1/128"), "").settings(&local_settings());
+    for name in ["modle.toml", "missing/model.toml", "a\nclaim: b\u{1b}[2K"] {
+        let path = t.dir.path(name);
+        let out = t.run_with(&path, &[]);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        let text = stdout(&out);
+        assert!(
+            text.starts_with(&format!(
+                "settings file: not found at {path:?}\nmode: off\n"
+            )),
+            "{text}"
+        );
+        assert_eq!(text.matches("\nclaim: ").count(), 2, "{text}");
+        assert!(!text.contains('\u{1b}'), "{text}");
+        let out = t.run_with(&path, &["--json"]);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        let json = json_of(&out);
+        assert_eq!(json["config_found"], false);
+        assert_eq!(json["config_path"], path.to_str().unwrap());
+        assert_eq!(json["mode"], "off");
+    }
+}
+
+#[test]
+fn model_statement_in_mode_local_follows_the_unit() {
+    let t = Model::new(&planned_unit("::1/128 127.0.0.0/8"), "").settings(&local_settings());
+    let (text, json) = t.statement();
+    assert_eq!(text, stored_statement("local_unit_ok", &t));
+    assert_eq!(
+        json["local"],
+        json!({"url": "http://127.0.0.1:8080/v1", "model": "gpt-oss-120b",
+            "model_sha256": MODEL_DIGEST, "model_path": null, "api_key_file": null,
+            "timeout_seconds": 600, "max_output_tokens": 4096})
+    );
+    assert_eq!(
+        json["service"],
+        json!({"unit": "seawall-modeld.service", "load_state": "loaded",
+            "active_state": "active", "user": "seawall-model",
+            "ip_address_deny": ["0.0.0.0/0", "::/0"],
+            "ip_address_allow": ["127.0.0.0/8", "::1/128"]})
+    );
+}
+
+#[test]
+fn model_statement_opens_neither_file_that_the_settings_name() {
+    let settings = local_settings()
+        + "model_path = '/nonexistent/model.gguf'\napi_key_file = '/nonexistent/key'\n";
+    let t = Model::new(&planned_unit("127.0.0.0/8 ::1/128"), "").settings(&settings);
+    let (text, json) = t.statement();
+    assert!(
+        text.contains("model file check: the model service checks /nonexistent/model.gguf\n"),
+        "{text}"
+    );
+    assert!(text.contains("runtime key: sent to the runtime, from /nonexistent/key\n"));
+    assert_eq!(json["local"]["model_path"], "/nonexistent/model.gguf");
+    assert_eq!(json["local"]["api_key_file"], "/nonexistent/key");
+}
+
+#[test]
+fn model_statement_makes_the_weaker_claim_when_the_unit_is_not_read() {
+    let whole = planned_unit("127.0.0.0/8 ::1/128");
+    let mut no_program = Model::new("", "").settings(&local_settings());
+    no_program.path = no_program.dir.path("empty").display().to_string();
+    for (case, t) in [
+        ("no systemctl", no_program),
+        (
+            "exit 1",
+            Model::new(&whole, "exit 1").settings(&local_settings()),
+        ),
+        (
+            "killed",
+            Model::new(&whole, "kill -9 $$").settings(&local_settings()),
+        ),
+    ] {
+        let (text, json) = t.statement();
+        assert_eq!(text, stored_statement("local_unit_unread", &t), "{case}");
+        assert_eq!(json["service"], Value::Null, "{case}");
+        assert!(json["claims"][0].as_str().unwrap().ends_with(WEAK_CLAIM));
+    }
+}
+
+#[test]
+fn model_statement_asks_systemd_for_five_properties() {
+    let t = Model::new(&planned_unit("127.0.0.0/8 ::1/128"), "");
+    t.run(&[]);
+    assert_eq!(
+        t.asked(),
+        [
+            "show",
+            "seawall-modeld.service",
+            "--no-pager",
+            "--property=LoadState,ActiveState,User,IPAddressDeny,IPAddressAllow"
+        ]
+    );
+}
+
+#[test]
+fn model_statement_refuses_an_invalid_file() {
+    let settings = local_settings().replace("127.0.0.1", "192.0.2.1");
+    let t = Model::new(&planned_unit("127.0.0.0/8 ::1/128"), "").settings(&settings);
+    let out = t.run(&[]);
+    assert_eq!(out.status.code(), Some(1));
+    let error = stderr(&out);
+    assert!(
+        error.starts_with("seawall: config_invalid: ") && error.contains("`local.url`: "),
+        "{error}"
+    );
+    assert_eq!(stdout(&out), "fingerprint: unknown\n");
+    let json_out = t.run(&["--json"]);
+    assert_eq!(json_out.status.code(), Some(1));
+    let json = json_of(&json_out);
+    assert_eq!(json["error"], "config_invalid");
+    assert!(json["detail"].as_str().unwrap().contains("`local.url`: "));
+    assert_eq!(json.get("claims"), None);
+    for text in [error, stdout(&json_out)] {
+        assert!(!text.contains("192.0.2.1"), "{text}");
+    }
+    assert!(t.asked().is_empty(), "systemctl ran");
+}

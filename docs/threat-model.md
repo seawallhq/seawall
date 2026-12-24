@@ -75,11 +75,15 @@ Each target lists the keys it accepts in `/etc/seawall-target/approvers`, which 
 
 ## What leaves the tool's machine
 
-The gateway and the executor connect to the targets over SSH. For a fix with the health check `tcp_connect` or `ports_unchanged`, the gateway also opens TCP connections to the target. `tcp_connect` opens one to the port of the fix. `ports_unchanged` opens one to each port that listens on a non-local address, at most 64, and leaves out the SSH ports. After the step, it connects again to the ports that accepted. The gateway sends nothing over these connections. No fix that Seawall applies today uses `ports_unchanged`. The lookup service sends DNS queries to public DNS servers, for the names that a program asks it about. Each server on the way sees the name that is asked. The gateway asks the service only when an operator or an approver sends it `domain_prove` or `domain_daily`.
+The gateway and the executor connect to the targets over SSH. For a fix with the health check `tcp_connect` or `ports_unchanged`, the gateway also opens TCP connections to the target. `tcp_connect` opens one to the port of the fix. `ports_unchanged` opens one to each port that listens on a non-local address, at most 64, and leaves out the SSH ports. After the step, it connects again to the ports that accepted. The gateway sends nothing over these connections. No fix that Seawall applies today uses `ports_unchanged`. The scope file can name a target by its host name. Both programs then look up the name with the resolver of the machine.
 
-The program `seawall-fetch` downloads the security feeds of Debian and Ubuntu over HTTPS when the operator starts it. No service starts it yet. A request names only the public file. The server and the network see the address of the tool's machine. [crates/fetch/README.md](../crates/fetch/README.md) describes the program.
+The lookup service sends DNS queries to public DNS servers, for the names that a program asks it about. Each server on the way sees the name that is asked. The gateway asks the service only when an operator or an approver sends it `domain_prove` or `domain_daily`.
+
+The program `seawall-fetch` downloads the security feeds of Debian and Ubuntu over HTTPS when the operator starts it. It looks up their servers with the resolver of the machine. No service starts it yet. A request names only the public file. The server and the network see the address of the tool's machine. [crates/fetch/README.md](../crates/fetch/README.md) describes the program.
 
 The build-time command `seawall-data providers` downloads the public files behind the provider list. A person starts it before a release, in a checkout of the repository. No service and no installed program runs it. Its DNS queries and HTTPS requests name only the public sources. They show the address of the machine of that person. The list decides which addresses count as third party, so the pull request shows its diff to a reviewer. [crates/data-tool/README.md](../crates/data-tool/README.md) lists the sources. The other command of the tool, `seawall-data nuclei-templates`, uses no network.
+
+`seawall model statement` prints these connections, except those of the build-time command. It also prints what a prompt can hold and where the model service can send it. [docs/model.md](model.md) explains each line.
 
 ## Limits
 
