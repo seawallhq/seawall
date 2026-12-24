@@ -17,6 +17,7 @@ use nix::fcntl::OFlag;
 use sha2::{Digest, Sha256};
 
 use crate::drafts::{MAX_TEXT, valid_digest};
+use crate::log;
 
 /// The end of the name of a file that is not finished, after its digest.
 const NEW: &str = ".new";
@@ -53,7 +54,7 @@ pub fn write(dir: &Path, bytes: &[u8]) -> io::Result<Stored> {
         remove(&new)?;
         if let Err(e) = write_new(&new, bytes).and_then(|()| fs::rename(&new, &path)) {
             if let Err(e) = remove(&new) {
-                eprintln!("seawall-gatewayd: removing {}: {e}", new.display());
+                log::error(format_args!("removing {}: {e}", new.display()));
             }
             return Err(e);
         }
@@ -72,7 +73,7 @@ pub fn sweep(dir: &Path) {
         Ok(entries) => entries,
         Err(e) if e.kind() == ErrorKind::NotFound => return,
         Err(e) => {
-            eprintln!("seawall-gatewayd: reading {}: {e}", dir.display());
+            log::error(format_args!("reading {}: {e}", dir.display()));
             return;
         }
     };
@@ -87,7 +88,7 @@ pub fn sweep(dir: &Path) {
             }
         });
         if let Err(e) = swept {
-            eprintln!("seawall-gatewayd: sweeping {}: {e}", dir.display());
+            log::error(format_args!("sweeping {}: {e}", dir.display()));
         }
     }
 }
@@ -125,7 +126,7 @@ pub fn read(dir: &Path, digest: &str) -> Option<Vec<u8>> {
         Ok(_) => "the bytes do not match the name".to_string(),
         Err(e) => e.to_string(),
     };
-    eprintln!("seawall-gatewayd: reading {}: {why}", path.display());
+    log::error(format_args!("reading {}: {why}", path.display()));
     None
 }
 

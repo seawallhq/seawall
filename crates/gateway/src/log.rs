@@ -1,18 +1,24 @@
-//! The error messages of the threads that a slow standard error must not hold up.
+//! The messages of the gateway on standard error, which a slow standard error must not hold up.
 //!
-//! A write to a full pipe blocks until its reader reads again. The callers here can hold a lock, or
-//! are the accept loop and the threads of the connections, which would keep out other connections.
-//! So one thread prints the messages, and a caller only puts its message into a short queue. A
-//! message that finds the queue full is lost. The next one that gets a place names the number of the
-//! lost ones. A standard error that cannot be written, such as a pipe with no reader, loses its
-//! messages with no number.
+//! A write to a full pipe blocks until its reader reads again. The callers here can hold a lock, can
+//! have an outcome to write to the record, or are the accept loop and the threads of the
+//! connections, which would keep out other connections. So one thread prints the messages, and a
+//! caller only puts its message into a short queue. A message that finds the queue full is lost. The
+//! next one that gets a place names the number of the lost ones. A standard error that cannot be
+//! written, such as a pipe with no reader, loses its messages with no number.
+//!
+//! The text of a panic goes the same way. A panic then waits for the print, because the process can
+//! end right after it, but at most [`LOG_WAIT`]: it still holds the locks of its thread.
 
 use std::fmt::Display;
 use std::io::{self, Write};
+use std::panic;
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
+
+use crate::LOG_WAIT;
 
 /// The most messages that wait for the thread.
 const QUEUE: usize = 64;
@@ -96,8 +102,18 @@ impl Log {
     }
 }
 
-/// Starts the thread of the log. The thread gets the signal mask of the caller.
+/// Starts the thread of the log, and sends the text of each panic to it. The thread gets the signal
+/// mask of the caller.
 pub fn start() -> io::Result<()> {
+    start_thread()?;
+    panic::set_hook(Box::new(|info| {
+        error(info);
+        wait(LOG_WAIT);
+    }));
+    Ok(())
+}
+
+fn start_thread() -> io::Result<()> {
     if LOG.get().is_none() {
         // When two callers start one at the same time, the thread of the second ends at once.
         let _ = LOG.set(Log::start(io::stderr())?);
@@ -108,8 +124,9 @@ pub fn start() -> io::Result<()> {
 /// Prints the message without ever waiting for standard error. Only when the thread of the log
 /// cannot start does the caller print it itself, and that ends the start of the gateway.
 pub fn error(message: impl Display) {
-    // The error of a failed start is the empty `LOG`.
-    let _ = start();
+    // The error of a failed start is the empty `LOG`. This start leaves the panic hook alone, because
+    // in a unit test it is the one of the test harness.
+    let _ = start_thread();
     match LOG.get() {
         Some(log) => log.send(message.to_string()),
         None => {

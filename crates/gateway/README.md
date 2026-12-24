@@ -133,8 +133,8 @@ The step `feature-leak` of [scripts/check.sh](../../scripts/check.sh) fails when
     It accepts the connections, looks up each role in the thread of the connection, and serves a connection that can only send `stop`.
     It also holds the thread of a run, `status` of a run with its pages, and the `report` request.
     Its run table has one place for a run of `check` and one for a run of `retest`.
-*   [src/log.rs](src/log.rs): the messages about a record that cannot take a line and about connections and role lookups, printed on standard error by a thread of their own.
-    A standard error that blocks holds up neither the counts, nor the stop, nor new connections.
+*   [src/log.rs](src/log.rs): the thread that prints every message of the gateway, and the text of a panic, on standard error.
+    A standard error that blocks holds up neither an answer, nor a line of the record, nor the stop, nor new connections.
 *   [src/no_role.rs](src/no_role.rs): which refused requests of users without a role get a record line, and the counts of the others and of the closed connections.
 *   [src/places.rs](src/places.rs): the places of the connections for each role, for a `stop` and for the role lookup, and the last role of each user.
 *   [src/scope.rs](src/scope.rs): the scope file and its checks, the profile of each target, the `[[domain]]` tables, the host-key pin and the expected helper checksum.

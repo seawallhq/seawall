@@ -726,10 +726,12 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     *   One thread writes the counts.
         SIGTERM and SIGINT write every open count, then end the gateway with code 0.
         A failed write of a count ends neither the thread nor the stop, also when standard error cannot take the message about it.
-        Another thread prints the messages about a record that cannot take a line from a queue of 64, so a standard error that blocks holds up neither of them.
-        It also prints those of the accept loop, of the role lookups and of the write timeout of a connection, so that a full pipe does not keep out new connections.
+        Another thread prints every message of the gateway from a queue of 64, so a standard error that blocks holds up neither of them.
+        It holds back no answer, no `outcome` line and no new connection either.
         A message that finds the queue full is lost, and the next one that gets a place names the number of the lost ones.
         The stop waits at most 2 seconds until the messages are printed.
+        The text of a panic goes the same way, without a backtrace.
+        The thread that panics waits for the print, also at most 2 seconds, and only then frees its locks.
         SIGKILL, a crash or a power loss loses the open counts.
         They cover at most the last minute, and about the last 2 minutes for closed connections, unless writes to the record failed.
     *   The counts have a lock of their own, which a request of a user with a role never takes.
@@ -1623,7 +1625,8 @@ Crate order, each depending only on those before it: `evidence`.
     Behind the real accept loop, they also cover 16 users without a role that hold every place they can get while an operator checks and plans, an approver approves and a `stop` gets through, the stop places with their 5 seconds, one role with all its places taken, a flood of connects, the backlog on Linux, the closed connections in the counts, lookups that hang or fail, and the lookup of the members at the start.
     The accept loop takes the function that reads the user id and the one that looks up the role as arguments, so the tests give it users of their own.
 *   `crates/gateway/src/places.rs` (Create): the places of the connections and the last role of each user ("Messages"), with no socket and no thread.
-*   `crates/gateway/src/log.rs` (Create): the thread that prints the messages about a record that cannot take a line, about connections and role lookups, and the error that ends a start, with its queue ("Messages").
+*   `crates/gateway/src/log.rs` (Create): the thread that prints every message of the gateway, with its queue, and the panic hook that sends the text of a panic to it ("Messages").
+    A lint in `crates/gateway/Cargo.toml` refuses `eprintln!` in the crate.
 *   `crates/gateway/src/no_role.rs` (Create): the windows and the counts of the refused requests without a role and of the closed connections ("Messages"), with no record and no thread, so its unit tests give the time.
 *   `crates/gateway/src/scope.rs` (Create): the scope file and its checks, the profile of each target, the domains, the lookup by name, the host-key pin and its SHA-256 fingerprint, and the expected helper checksums: `expected_helper_checksums()` gives the lines of `helper/SHA256SUMS` and `helper/SHA256SUMS.previous`, built into the gateway.
 *   `crates/gateway/src/ssh.rs` (Create): the one SSH client: it pins the host key, signs in as the user that the caller names, runs a command, and can hand over its output line by line ([domain_assessment.md](domain_assessment.md), "Reuse").
@@ -1680,13 +1683,14 @@ Crate order, each depending only on those before it: `evidence`.
     The run cases: one connection and one `inspect batch` per target, the `run` and `read` lines, the `corr`, `profile` and `reads` of each line, the profile of the scope file and of the request, `profile_unknown` in `check` and `scope_check`, `config_invalid` and the deadline, `status` of a complete, running, stopped, interrupted and unknown run with the results of one target, the pages of a target of a hand-written record, `no_such_line`, a chain that breaks between two pages, `status` writing no line, a second `check` during a run, two `check` requests at once, and a `stop` during a run.
     The cases of `report`: the whole answer after a finding for both roles, a clean target, a target that was never checked, a target whose host key changed after its run, a target that the gate stopped, `not_in_scope`, `scope_file_invalid`, a `target` that is not a string, `record_unreadable`, and an answer that writes no line and connects to no target.
     The fix cases against the test SSH server and a fake executor on a Unix socket: non-approver approves, second plan for a busy target, record write fails before apply, a failed health check that reverses, connections reset after the apply that do not reverse the fix, passed health checks and a reverse, a plan that expires, a `fix_plan` with no finding and the `fix_plan` refusals.
-    The settlement of a failed apply, with a fake target that keeps the used nonces: a request that ends before the helper starts, a late copy of the `apply`, an executor that answers `ok` to the `cancel` and uses nothing, a target that is not reachable and settles at a later start, a key that is revoked during the apply, no executor, and a lost reply.
+    The settlement of a failed apply, with a fake target that keeps the used nonces: a request that ends before the helper starts, a late copy of the `apply`, an executor that answers `ok` to the `cancel` and uses nothing, a target that is not reachable and settles at a later start, with a full standard error during the apply, a key that is revoked during the apply, no executor, and a lost reply.
     The `fix_plan` of a human-only check: `not_reversible` with the advice, `not_a_finding` at or above the fixed version, and `argument_not_in_file` with no connection.
     Stop then resume comes with `stop` and `resume`: a stop by an operator, the `stopped` refusals, a restart on the same record that is still stopped and a resume by an approver.
     A resume by an operator is refused and recorded.
     The end by SIGTERM and by SIGINT: the open count is in the record, the exit code is 0 and the gateway starts again on the record, and with nothing counted the end writes no line.
     A record that cannot be written, with a standard error that has no reader or is full: the end by SIGTERM still has the exit code 0.
     For the same two, a unit test of `main.rs` checks that the thread writes the count once the record is back.
+    With a full standard error, it also checks that a thread that panics ends, and only after its wait of 2 seconds.
     An unfinished action found at start: an apply intent with no outcome, settled `unknown` or `failed` from `nonce` and `pending`, and `unknown` for a target that is not reachable.
     `retest`: the answer before the run ends, a second `retest` and two at once, a `check` and a `stop` beside it, a restart and a failed record write during it, `config_invalid`, `report` and `fix_plan` after it, a weakness that returns after a fix (CUJ 5), with the exact batch, an `always` check on every target at each `retest` and a `findings` check only with a closed finding, an empty scope file, a package finding that `retest` reports until the version changes (CUJ 4), a check id with no built-in check (`skipped_checks`), a target that left the scope file (`skipped`), a target that fails the gate with and without a line in the record, `scope_file_invalid`, `retest` while stopped and `record_unreadable`.
     Another record at the path (an empty folder, an older copy, a foreign record): no operation writes to it, also not in the middle of a run or a fix, and the gateway goes on when the right folder is back.

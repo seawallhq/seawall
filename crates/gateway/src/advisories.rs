@@ -37,6 +37,7 @@ use nix::sys::stat::Mode;
 use serde_json::{Value, json};
 
 use crate::fix_flow::sha256_hex;
+use crate::log;
 
 const GENERATIONS: &str = "generations";
 const CURRENT: &str = "current";
@@ -444,10 +445,10 @@ impl Store {
                         track.kept = match self.keep(id, &meta.generation, release, &bytes) {
                             Ok(()) => Some(release.clone()),
                             Err(e) => {
-                                eprintln!(
-                                    "seawall-gatewayd: writing the kept copy of {id} to {}: {e}",
+                                log::error(format_args!(
+                                    "writing the kept copy of {id} to {}: {e}",
                                     self.kept_dir.display()
-                                );
+                                ));
                                 None
                             }
                         };

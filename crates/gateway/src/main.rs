@@ -145,7 +145,7 @@ use crate::drafts::{Approvals, Draft, DraftFile, Refused};
 use crate::no_role::{Answer, Count, Refusals};
 use crate::places::Places;
 
-/// How long the end of the gateway waits for standard error to take the last messages.
+/// How long the end of the gateway, and a panic, wait for standard error to take the last messages.
 const LOG_WAIT: Duration = Duration::from_secs(2);
 /// The longest request line, without its line feed.
 const MAX_LINE: usize = 64 * 1024;
@@ -1328,7 +1328,7 @@ fn current<T>(
             Some(held)
         }
         Err(e) => {
-            eprintln!("seawall-gatewayd: reading a state from the record again: {e}");
+            log::error(format_args!("reading a state from the record again: {e}"));
             None
         }
     }
@@ -1698,7 +1698,7 @@ impl Gateway {
         {
             Ok(stored) => stored,
             Err(e) => {
-                eprintln!("seawall-gatewayd: storing a draft: {e}");
+                log::error(format_args!("storing a draft: {e}"));
                 return self.refuse_file(caller, action, request, "content_failed", id.as_deref());
             }
         };
@@ -2259,7 +2259,7 @@ impl Gateway {
     fn import_at_start(&self, recorded: advisories::Recorded) -> Result<(), String> {
         let settings = gateway::config::load_check_settings(&self.config.config_file)
             .inspect_err(|e| {
-                eprintln!("seawall-gatewayd: no import of security data at start: {e}");
+                log::error(format_args!("no import of security data at start: {e}"));
             })
             .ok();
         let corr = check_flow::new_run_id().map_err(|e| format!("reading /dev/urandom: {e}"))?;
@@ -2398,7 +2398,7 @@ impl Gateway {
             });
             if let Err(e) = spawned {
                 // The run has no end line, so `status` answers `interrupted`.
-                eprintln!("seawall-gatewayd: starting the thread of run {corr}: {e}");
+                log::error(format_args!("starting the thread of run {corr}: {e}"));
                 self.end_run(&corr);
             }
         }
@@ -3756,11 +3756,11 @@ impl LiveRecovery<'_> {
         };
         let call = read::inspect(target, Arc::clone(key), fact, argument, limit);
         runtime.block_on(call).map_err(|e| {
-            eprintln!(
-                "seawall-gatewayd: {}: reading {fact} on {name}: {}",
+            log::error(format_args!(
+                "{}: reading {fact} on {name}: {}",
                 self.during,
                 e.detail()
-            );
+            ));
             e.reason()
         })
     }
@@ -3771,10 +3771,10 @@ impl recover::Live for LiveRecovery<'_> {
         match gate(self.target(name)?, self.ssh, GateUse::Read, limit) {
             Gate::Passed { .. } => Ok(()),
             Gate::Stopped { reason, .. } => {
-                eprintln!(
-                    "seawall-gatewayd: {}: the gate of {name}: {reason}",
+                log::error(format_args!(
+                    "{}: the gate of {name}: {reason}",
                     self.during
-                );
+                ));
                 Err(reason)
             }
         }
@@ -3795,13 +3795,13 @@ impl recover::Live for LiveRecovery<'_> {
                     .map_err(|reason| (reason, None))
             });
         if let Err((reason, detail)) = &checked {
-            eprintln!(
-                "seawall-gatewayd: {}: no cancel of plan {} on {}: {reason}{}",
+            log::error(format_args!(
+                "{}: no cancel of plan {} on {}: {reason}{}",
                 self.during,
                 block.plan_id,
                 block.target,
                 detail.as_ref().map_or(String::new(), |d| format!(": {d}"))
-            );
+            ));
         }
         checked
     }
@@ -3815,14 +3815,14 @@ impl recover::Live for LiveRecovery<'_> {
         );
         if fix_flow::effect(&reply) != fix_flow::Effect::Done {
             let outputs = reply.outputs();
-            eprintln!(
-                "seawall-gatewayd: {}: the cancel of plan {} on {}: {}: {}",
+            log::error(format_args!(
+                "{}: the cancel of plan {} on {}: {}: {}",
                 self.during,
                 request["plan_id"],
                 request["target"],
                 outputs["error"],
                 outputs["detail"]
-            );
+            ));
         }
         reply
     }
@@ -3911,9 +3911,9 @@ fn recover(config: &Config, scan: recover::Scan, writer: &mut Writer, plans: &fi
         });
     }
     for id in resolution.unparsed {
-        eprintln!(
-            "seawall-gatewayd: the plan {id} in the record does not parse, so it is not kept"
-        );
+        log::error(format_args!(
+            "the plan {id} in the record does not parse, so it is not kept"
+        ));
     }
     for (plan, state) in resolution.restore {
         plans.restore(plan, state);
@@ -4026,7 +4026,8 @@ fn main() {
     let config = match parse_args(std::env::args().skip(1)) {
         Ok(config) => config,
         Err(e) => {
-            eprintln!("seawall-gatewayd: {e}\n{USAGE}");
+            log::error(format_args!("{e}\n{USAGE}"));
+            log::wait(LOG_WAIT);
             process::exit(2);
         }
     };
@@ -7007,12 +7008,12 @@ pub(crate) mod tests {
     const CHILD: &str = "SEAWALL_TEST_CHILD";
 
     /// Runs the test of this name again in a child process with this standard error, because the
-    /// one of this process belongs to every test. A child whose standard error is full cannot print
-    /// a failed assertion and hangs, so it has a time limit.
-    fn run_again(name: &str, stderr: io::PipeWriter) {
+    /// one of this process belongs to every test. The child finds `part` in [`CHILD`]. A child whose
+    /// standard error is full cannot print a failed assertion and hangs, so it has a time limit.
+    fn run_again(name: &str, part: &str, stderr: io::PipeWriter) {
         let mut child = process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", &format!("tests::{name}"), "--nocapture"])
-            .env(CHILD, "1")
+            .env(CHILD, part)
             .stdout(process::Stdio::piped())
             .stderr(stderr)
             .spawn()
@@ -7033,12 +7034,19 @@ pub(crate) mod tests {
         assert!(stdout.contains("1 passed"), "{stdout}");
     }
 
+    /// Ends a child process whose standard error cannot show a failed assertion.
+    fn child_fails(why: &str) -> ! {
+        println!("{why}");
+        process::exit(1);
+    }
+
     #[test]
     fn the_counts_go_on_with_a_broken_standard_error() {
         if std::env::var_os(CHILD).is_none() {
             let (reader, stderr) = io::pipe().unwrap();
             drop(reader);
-            run_again("the_counts_go_on_with_a_broken_standard_error", stderr);
+            let name = "the_counts_go_on_with_a_broken_standard_error";
+            run_again(name, "counts", stderr);
             return;
         }
         assert!(writeln!(io::stderr(), "no reader").is_err());
@@ -7047,14 +7055,41 @@ pub(crate) mod tests {
 
     #[test]
     fn the_counts_go_on_with_a_full_standard_error() {
-        if std::env::var_os(CHILD).is_none() {
-            let (_reader, stderr) = full_pipe::full_pipe();
-            run_again("the_counts_go_on_with_a_full_standard_error", stderr);
+        let Some(part) = std::env::var_os(CHILD) else {
+            // A message that waits makes `log::wait` false for the rest of a process, so each part
+            // has a process of its own.
+            for part in ["counts", "panic"] {
+                let (_reader, stderr) = full_pipe::full_pipe();
+                run_again("the_counts_go_on_with_a_full_standard_error", part, stderr);
+            }
+            return;
+        };
+        if part == "panic" {
+            a_panic_ends_its_thread();
             return;
         }
         the_counts_go_on("no-role-full-stderr");
         // The messages about the failed writes still wait for the reader.
         assert!(!log::wait(Duration::from_millis(10)));
+    }
+
+    /// A thread that panics ends, although its message still waits for the reader. It first gives
+    /// the message [`LOG_WAIT`], so that an end of the process right after a panic does not lose it.
+    fn a_panic_ends_its_thread() {
+        log::start().unwrap();
+        let start = Instant::now();
+        let panicking = thread::spawn(|| panic!("a test panic"));
+        while !panicking.is_finished() {
+            if start.elapsed() > Duration::from_secs(10) {
+                child_fails("the thread that panicked still waits for standard error");
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        if start.elapsed() < LOG_WAIT {
+            child_fails("the thread that panicked did not wait for its message");
+        }
+        assert!(panicking.join().is_err());
+        assert!(!log::wait(Duration::ZERO));
     }
 
     /// The thread of the counts writes a count once the record is back, after a try that failed. A
