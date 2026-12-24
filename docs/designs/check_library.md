@@ -470,6 +470,11 @@ For `account_lock`, they depend on the saved status letter and expiry date.
 Every program call that the write side makes itself is a variant of the closed enum `Call`, reads included, and no variant takes a free word.
 The checks for password login and for the restricted port also read a fact through `inspect/`, which runs its own fixed programs.
 `sentence()` says in one sentence what an action does.
+`Recipe::text` writes down everything that the recipe says, one quoted value for each line: the reason, the worst effect, the rights, each action of each list, the marks of the table file, the undo for each case of the saved state, and the undo timer of a step with a guard delay.
+An action gives its sentence and each value that it holds, also the ones that the sentence leaves out, such as the words of a program, its input and the text of a file.
+`Recipe::checksum` is the SHA-256 of that text, and the plan block holds it ("Approver-signed plans").
+The checksum covers the description of the fix, and not the code that carries it out: the runner and the `judge_` functions.
+The gate covers that code, because it reads the checksum of the helper binary.
 `Rights` describes the folders and the capabilities that a fix needs.
 Nothing grants or limits rights with it yet, and the helper runs as full root.
 The fixes for SSH and for accounts are as strong as root, and their `rights` say so.
@@ -562,29 +567,40 @@ The signature is added on top, and the helper checks it, so a compromised gatewa
     The fix card says so, and `helper/install.md` tells the operator to remove the line on the targets first when a key is lost.
 
 **The plan block.** The gateway builds it at `fix_plan` and stores it with the plan.
-It is ASCII, nine lines, each ending in a line feed, with no other bytes:
+It is ASCII, eleven lines, each ending in a line feed, with no other bytes:
 
 ```text
-seawall-plan 1
+seawall-plan 2
 target <target name>
 host-key <SHA256 fingerprint of the target's pinned host key, as ssh-keygen -l prints it>
 plan <plan id>
+finding <check id>[ <account or port>]
 step <step type>
 args <the argument words of apply, separated by one space, or ->
 guard <guard delay in seconds, or - for a step that has no guard delay>
+recipe <SHA-256 of the recipe's text, 64 lowercase hex digits>
 not-after <UTC time, YYYY-MM-DDTHH:MM:SSZ>
 nonce <32 lowercase hex digits from the gateway's random source>
 ```
 
+`finding` names what the plan fixes, and has the account or the port when the check has one finding for each of them.
+The helper checks only its form, because it cannot know whether a finding is true.
+`recipe` is the checksum of the recipe for the step, its words, the plan id and the guard delay ("One recipe for each fix").
 `guard` is `-` for a step that `apply` runs without a guard delay, until every step is guarded ("The lock-out guard on every step").
 `not-after` is the plan's expiry, `plan_expiry_seconds` after the plan was made.
 `crates/protocol/src/plan_block.rs` writes and parses the block, so the gateway, the command line and the helper share one form.
+A block of version 1 has no `finding` and no `recipe`, and every part refuses it with `plan_malformed`.
 
 **Signing.** The signature is an OpenSSH signature (`SSHSIG`, the form of `ssh-keygen -Y sign`) with the namespace `seawall-plan` and hash `sha512`, over the block's bytes.
 
 *   **On the tool's machine.** `seawall fix approve <plan>...` asks the gateway for each block (`plan_show`), prints each fix card from the block itself (step type, setting id and the step type's description and worst effect from `crates/protocol`), asks once for the key's passphrase, signs each block with the `ssh-key` crate, and sends `fix_approve`.
-    The card lines `finding` and `health checks` come from the gateway, and the signature does not cover them.
-    The command takes only a check id and the health checks of the block's step there, and refuses any other value before the passphrase prompt (`bad_response`).
+    The line `finding` comes from the block, so the approver signs the finding that the card shows.
+    The answer also names the check outside the block, and a name that differs from the block is `bad_response`.
+    The card line `health checks` comes from the gateway, and the signature does not cover it.
+    The command takes only the health checks of the block's step there, and any other value is `bad_response`.
+    The command also computes the checksum of its own recipe and compares it with the block.
+    When the two differ, it ends with `recipe_mismatch`, because the texts of the card are not those of the recipe in the block.
+    All of these come before the card, the passphrase prompt and any signature, and `fix export` makes the same checks.
     With several plans, it sends one `fix_approve` for each, in the order given, and stops at the first plan that does not end `applied`.
     `--key <file>` chooses the key.
     `--signer ssh-keygen` runs `/usr/bin/ssh-keygen -Y sign -n seawall-plan -f <key>` on each block instead, for a hardware key.
@@ -623,14 +639,18 @@ It refuses with exit 64, the target unchanged, and one stderr line `seawall-help
 | Reason | When |
 | --- | --- |
 | `signature_missing` | A valid block with nothing after it, or empty input once signed plans are required |
-| `plan_malformed` | More than 8192 bytes, first nine lines that are not exactly the block's form, or bytes after the block that are not one armored signature (the `BEGIN` line first, the `END` line and one line feed last, neither line between) |
+| `plan_malformed` | More than 8192 bytes, first eleven lines that are not exactly the block's form, or bytes after the block that are not one armored signature (the `BEGIN` line first, the `END` line and one line feed last, neither line between) |
 | `plan_mismatch` | The block's plan id, step, arguments or guard differ from the command line |
 | `host_key_mismatch` | The block's `host-key` is the fingerprint of none of the target's `/etc/ssh/ssh_host_*_key.pub` files |
 | `approvers_file_invalid` | As above |
 | `key_unknown` | The signature's public key is none of the keys of the approvers file |
 | `signature_invalid` | The namespace, the hash or the Ed25519 signature is wrong, or a hardware-key signature lacks the user-presence flag |
 | `plan_expired` | The target's clock is past `not-after`, or `not-after` is more than 7 days and 5 minutes ahead |
+| `recipe_mismatch` | The checksum of the helper's own recipe for the step is not the block's `recipe`. Only `apply` makes this check |
 | `plan_replayed` | `/var/lib/seawall-target/<kind>/signed/<nonce>` exists. Checked under the lock. A plan id with a saved state or a loaded timer exits 3, not 64: another run, such as a copy of the same block, applied it |
+
+`apply` computes the checksum from the recipe that it then carries out, so what the approver signed is what the helper does.
+The gate of the gateway already refuses a plan for a target with another helper, so `recipe_mismatch` is the check that the target makes itself.
 
 The helper verifies with `ed25519-dalek` (BSD-3-Clause, `verify_strict`) and `sha2`, and parses `SSHSIG` and the OpenSSH public key form in `crates/protocol`.
 For a hardware key, the signed message is the SHA-256 of the key's application string, the flags byte, the counter and the SHA-256 of the `SSHSIG` data, as OpenSSH defines it.
@@ -659,6 +679,8 @@ An `apply` that does not get the first lock, because the wait ended or the lock 
 It exits 1, or 3 when another run claimed the nonce first.
 
 **Using up a signed plan.** `apply cancel <step type> <parameters> <plan id> [<guard delay>]` takes the same standard input as `apply`, makes the checks of the table and claims the nonce.
+It leaves out the comparison of the recipe, because it carries out no recipe.
+So the gateway can also use up a plan that `apply` refused with `recipe_mismatch`, and the target does not stay busy until the plan expires.
 It takes neither lock, because a claim changes nothing and `O_EXCL` lets only one succeed.
 It runs no program and touches no setting, saved state, timer or old nonce file.
 It exits 0 when the block was unused, 64 with the reason when a check refuses it (`plan_replayed` for a used nonce), and 1 when the nonce file cannot be created or cannot reach the disk.
@@ -687,8 +709,12 @@ The plan id `signed` names the nonce folder of each kind: `apply`, `confirm` and
 **Confirm and reverse** need no signature.
 `confirm` and `reverse` act only on a saved state that a signed `apply` created, so their worst effect is to keep a change that an approver signed, or to undo it, which reopens a finding.
 The base design's threat model already gives the executor that power through the guard.
+Both build the recipe again from the saved step line, with the helper that is installed then, and compare it with nothing.
+So the undo that the approver signed is the undo of the helper that applied the fix, and a helper that somebody installs later can undo it in another way.
+The same holds for the undo timer.
 
 **What it protects against.** A compromised gateway, executor, service user, write key or record can no longer change a target: they cannot apply an unsigned plan, change the arguments of a signed one, use it on another target, use it after its expiry, or use it twice.
+A helper whose recipe is not the one that the approver signed refuses the plan.
 When approvers read and sign the block off the tool's machine, this holds against root on the tool's machine too.
 A hardware key on the tool's machine stops only the theft of the key: root there can show one plan's card and pass another block to the key, and the touch signs it.
 Each change in the record names the key that signed it.
@@ -698,6 +724,8 @@ Software that runs as the approver, such as an agent in the approver's account: 
 Root on the tool's machine when the approver signs there: with a key file, root can read the file and the passphrase, and with a hardware key, root can pass a block of its choice to the key at each touch.
 An approver who signs a plan without reading its card.
 A wrong step in a merged check file: the approver signs the step that the check names.
+A false finding from a compromised gateway: the approver sees and signs the finding that the gateway put into the block.
+A helper binary that differs from its recipe: the checksum of the recipe covers the description of the fix, and the checksum of the binary covers the code.
 Denial of service: an attacker with the executor can still undo or hold back signed changes, and the gateway can still lie about facts.
 A careless enrollment by a person with root on the target.
 A wrong clock on the target, which moves the expiry.
@@ -705,7 +733,7 @@ The `time` area checks the clock's sync.
 
 **Interfaces.**
 
-*   **`fix_plan` answer**, added fields: `"block"` (the 9-line plan block of "Approver-signed plans", each line ending in a newline) and `"block_sha256"`.
+*   **`fix_plan` answer**, added fields: `"block"` (the 11-line plan block of "Approver-signed plans", each line ending in a newline) and `"block_sha256"`.
 *   **`plan_show`**, operators and approvers: `{"op":"plan_show","plan_id":"<id>"}` answers `{"ok":true,"plan_id":"<id>","target":"<name>","block":"<block>","block_sha256":"<hex>","card":{"check":"<id>","step":"<type>","words":["..."],"health":["..."],"worst_effect":"<text>"},"not_after":"<RFC 3339 UTC>"}`, or `{"ok":false,"error":"unknown_plan"}`.
 *   **`fix_approve`** keeps the base design's `plan_id`: `{"op":"fix_approve","plan_id":"<id>","signature":"<armored SSHSIG>"}`.
     A request without `signature` is refused with `signature_missing`.
@@ -2068,6 +2096,7 @@ It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root.
 *   `crates/helper/tests/linux_only.rs`, on every system but Linux: says how many tests of the helper run on Linux only.
 *   `crates/helper/tests/dependencies.rs`: the direct dependencies.
 *   `crates/protocol/tests/recipe_tests.rs`, on every host: the programs, words, texts, files and modes of each recipe and its undo, compared with literal values.
+    Also that each part of a recipe is in its checksum.
 *   `crates/helper/tests/runner_only.rs`, on every host: only the runner starts a program or changes a file for a step ("The Rust helper").
     Planted faults in the same file prove that it refuses each side door that it knows.
 *   `crates/helper/tests/fixtures/fix-calls.txt`: the calls, syncs, reasons and files of the three fixes, from the code before the recipes.
@@ -2084,8 +2113,9 @@ It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root.
 *   The TLA+ model `specs/SignedPlans.tla`, with `specs/FixFlow.tla` and `specs/Record.tla`, checked by `everystate test specs/suite.json` in the step `specs` ([specs/README.md](../../specs/README.md)).
     `OnlyValidPlansApply`: an expired, altered, unsigned or replayed block never applies, also with two applies at once and a helper restart between the check and the apply.
     `OnlySignedBlocksClaim`: only a block that an enrolled key signed gets a nonce file.
+    `OnlySignedRecipeApplies`: a helper with another recipe than the signed one applies nothing.
     `RevokedKeyStops`: the gateway sends no block of a revoked key, neither in `fix_approve` nor in a `cancel`, at a start or after a failed `apply`.
-    Seeded configs show the violation of each: no signature check, no nonce file, no second clock read under the lock, the revoked keys read once, a recovery that does not read them, a `cancel` that claims nothing, and a `cancel` without the checks.
+    Seeded configs show the violation of each: no signature check, no nonce file, no second clock read under the lock, the revoked keys read once, a recovery that does not read them, a `cancel` that claims nothing, a `cancel` without the checks, and an `apply` that does not compare the recipe.
     `specs/FixFlow.tla` also models a restart of the gateway: a plan that recovery settles as `failed` or `reversed` has no step that stays applied.
     It models the settlement of a failed `apply` in the running gateway too, and a seeded config without it shows a late copy that applies after `failed`.
 

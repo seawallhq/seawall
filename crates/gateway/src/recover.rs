@@ -618,13 +618,19 @@ mod tests {
 
     /// The plan of password login on `target`, as an intent line holds it.
     fn plan_on(id: &str, target: &str) -> Value {
+        let step = checks::StepType::SshDisablePasswordLogin;
         let block = PlanBlock {
             target: target.into(),
             host_key: format!("SHA256:{}", "A".repeat(43)),
             plan_id: id.into(),
-            step: checks::StepType::SshDisablePasswordLogin,
+            finding: protocol::plan_block::Finding {
+                check: "ssh-password-login".into(),
+                item: None,
+            },
+            step,
             args: Vec::new(),
             guard: Some(30),
+            recipe: protocol::recipe::checksum_of(step, &[], id, Some(30)).unwrap(),
             not_after: EXPIRES,
             nonce: nonce_of(id),
         };

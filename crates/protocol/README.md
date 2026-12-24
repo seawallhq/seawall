@@ -33,7 +33,7 @@ The helper runs the programs of the program table, reads the files and passes th
     The area-file loader reads there which comparisons fit a value.
 *   [src/batch.rs](src/batch.rs): the input rules of `inspect batch` and their reasons, and the framing of its output, which it writes and reads back.
     "Batched reads" of [docs/designs/check_library.md](../../docs/designs/check_library.md) gives both.
-*   [src/plan_block.rs](src/plan_block.rs): `PlanBlock`, which writes and parses the nine lines of the plan block, and `format_utc` and `parse_utc` for its `not-after` time.
+*   [src/plan_block.rs](src/plan_block.rs): `PlanBlock`, which writes and parses the eleven lines of the plan block, its `Finding`, and `format_utc` and `parse_utc` for its `not-after` time.
     `valid_nonce` checks the form of a nonce, also for the argument of the fact `nonce`.
     Like the parsers, it asks no clock.
 *   [src/sshsig.rs](src/sshsig.rs): `verify`, which checks an `SSHSIG` signature over a plan block against the enrolled keys and returns the key id.
@@ -47,6 +47,8 @@ The helper runs the programs of the program table, reads the files and passes th
     [crates/helper](../helper/README.md) carries out the actions.
     `Call` is the closed list of the programs and words that the write side of the helper runs itself.
     A check can also read a fact through the read side of the helper, which runs its own fixed programs.
+    `Recipe::text` writes down everything that a recipe says, and `Recipe::checksum` gives the checksum that a plan block holds.
+    `checksum_of` gives it for the step of a block.
     A `judge_*` function decides whether a value that the helper read is right, and gives the reason when it is not.
 *   [src/tables.rs](src/tables.rs): the closed tables of the step types and of the facts, the account and `listening` tables, and `Program`, the programs that the helper runs, each with its absolute path.
     Each entry of a step type's table is a name, and its doc comment says the worst that the entry can do.

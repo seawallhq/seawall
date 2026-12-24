@@ -4,19 +4,24 @@
 use std::fs;
 use std::path::Path;
 
-use protocol::plan_block::{MAX_BLOCK, MAX_TIME, PlanBlock, PlanError, format_utc, parse_utc};
+use protocol::plan_block::{
+    Finding, LINES, MAX_BLOCK, MAX_TIME, PlanBlock, PlanError, format_utc, parse_utc,
+};
 use protocol::steps::StepType;
 
 const HOST_KEY: &str = "SHA256:hostkeyhostkeyhostkeyhostkeyhostkeyhostkeyA";
 
-/// The block of the `ssh-keygen` vectors, tests/fixtures/sshsig/block.plan.
-const BLOCK: &str = "seawall-plan 1
+const RECIPE: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
+const BLOCK: &str = "seawall-plan 2
 target web-1.example
 host-key SHA256:hostkeyhostkeyhostkeyhostkeyhostkeyhostkeyA
 plan p20261219a
+finding management-port-public 22
 step firewall_restrict_port
 args 22 10.0.0.0/8
 guard 120
+recipe 00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
 not-after 2026-12-26T09:30:00Z
 nonce 0123456789abcdef0123456789abcdef
 ";
@@ -26,9 +31,14 @@ fn block() -> PlanBlock {
         target: "web-1.example".to_string(),
         host_key: HOST_KEY.to_string(),
         plan_id: "p20261219a".to_string(),
+        finding: Finding {
+            check: "management-port-public".to_string(),
+            item: Some("22".to_string()),
+        },
         step: StepType::FirewallRestrictPort,
         args: vec!["22".to_string(), "10.0.0.0/8".to_string()],
         guard: Some(120),
+        recipe: RECIPE.to_string(),
         not_after: 1_798_277_400,
         nonce: "0123456789abcdef0123456789abcdef".to_string(),
     }
@@ -56,26 +66,32 @@ fn with_line(prefix: &str, line: &str) -> String {
 fn the_block_has_its_exact_bytes() {
     assert_eq!(block().to_bytes().unwrap(), BLOCK.as_bytes());
     assert_eq!(PlanBlock::parse(BLOCK.as_bytes()), Ok(block()));
+    assert_eq!(BLOCK.lines().count(), LINES);
 }
 
+/// The block of the `ssh-keygen` vectors has the form of version 1: nine lines, with no `finding`
+/// and no `recipe`.
 #[test]
-fn the_committed_vector_block_parses() {
+fn a_block_of_the_old_form_is_refused() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sshsig/block.plan");
     let bytes = fs::read(path).unwrap();
-    assert_eq!(bytes, BLOCK.as_bytes());
-    assert_eq!(PlanBlock::parse(&bytes), Ok(block()));
+    assert!(bytes.starts_with(b"seawall-plan 1\ntarget web-1.example\n"));
+    assert_eq!(PlanBlock::parse(&bytes), Err(PlanError));
 }
 
 #[test]
 fn the_round_trip_holds_both_ways() {
     let mut blocks = vec![block()];
     let mut no_args = block();
+    no_args.finding.check = "ssh-password-login".to_string();
+    no_args.finding.item = None;
     no_args.step = StepType::SshDisablePasswordLogin;
     no_args.args = Vec::new();
     no_args.guard = Some(30);
     no_args.not_after = 0;
     blocks.push(no_args);
     let mut lock = block();
+    lock.finding.item = Some("guest".to_string());
     lock.step = StepType::AccountLock;
     lock.args = vec!["guest".to_string()];
     lock.guard = None;
@@ -102,7 +118,7 @@ fn the_round_trip_holds_both_ways() {
 
 #[test]
 fn a_block_with_a_field_out_of_its_form_is_not_written() {
-    let cases: [fn(&mut PlanBlock); 11] = [
+    let cases: [fn(&mut PlanBlock); 13] = [
         |b| b.target = "Web".to_string(),
         |b| b.host_key = "SHA256:abc".to_string(),
         |b| b.plan_id = "1p".to_string(),
@@ -114,6 +130,14 @@ fn a_block_with_a_field_out_of_its_form_is_not_written() {
         |b| b.not_after = MAX_TIME + 1,
         |b| b.nonce = "0123".to_string(),
         |b| b.target = "web-1 x".to_string(),
+        // The text of this one parses, as another finding.
+        |b| {
+            b.finding = Finding {
+                check: "management-port-public 22".to_string(),
+                item: None,
+            }
+        },
+        |b| b.recipe = String::new(),
     ];
     for (i, change) in cases.into_iter().enumerate() {
         let mut b = block();
@@ -143,21 +167,22 @@ fn each_refused_form_is_plan_malformed() {
             "no final line feed",
             BLOCK.trim_end_matches('\n').to_string(),
         ),
-        ("a byte after the ninth line", format!("{BLOCK}x")),
-        ("a tenth line", format!("{BLOCK}extra 1\n")),
-        ("an empty tenth line", format!("{BLOCK}\n")),
-        ("eight lines", BLOCK.replace("guard 120\n", "")),
+        ("a byte after the last line", format!("{BLOCK}x")),
+        ("a line too many", format!("{BLOCK}extra 1\n")),
+        ("an empty line too many", format!("{BLOCK}\n")),
+        ("a line too few", BLOCK.replace("guard 120\n", "")),
         ("a carriage return", BLOCK.replace('\n', "\r\n")),
         ("a tab", with_line("guard", "guard\t120")),
         ("a byte above ASCII", with_line("target", "target w\u{e9}b")),
         ("a NUL byte", with_line("plan ", "plan p\0")),
-        ("version 2", with_line("seawall-plan", "seawall-plan 2")),
-        ("no version line", with_line("seawall-plan", "seawall 1")),
+        ("version 1", with_line("seawall-plan", "seawall-plan 1")),
+        ("version 3", with_line("seawall-plan", "seawall-plan 3")),
+        ("no version line", with_line("seawall-plan", "seawall 2")),
         (
             "fields out of order",
             BLOCK.replace(
-                "plan p20261219a\nstep firewall_restrict_port",
-                "step firewall_restrict_port\nplan p20261219a",
+                "step firewall_restrict_port\nargs 22 10.0.0.0/8",
+                "args 22 10.0.0.0/8\nstep firewall_restrict_port",
             ),
         ),
         (
@@ -202,6 +227,18 @@ fn each_refused_form_is_plan_malformed() {
             ),
         ),
         ("plan", with_line("plan ", "plan 1p")),
+        (
+            "finding with a bad check id",
+            with_line("finding", "finding Management-port 22"),
+        ),
+        (
+            "finding with two items",
+            with_line("finding", "finding management-port-public 22 80"),
+        ),
+        (
+            "finding with an item that is no account and no port",
+            with_line("finding", "finding management-port-public 65536"),
+        ),
         ("step", with_line("step", "step reboot")),
         (
             "args for a step that takes none",
@@ -224,6 +261,14 @@ fn each_refused_form_is_plan_malformed() {
         (
             "guard with a leading zero",
             with_line("guard", "guard 0120"),
+        ),
+        (
+            "recipe with 63 digits",
+            with_line("recipe", &format!("recipe {}", &RECIPE[1..])),
+        ),
+        (
+            "recipe in capitals",
+            with_line("recipe", &format!("recipe {}", RECIPE.to_uppercase())),
         ),
         (
             "not-after",

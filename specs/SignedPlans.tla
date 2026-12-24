@@ -5,10 +5,12 @@
 (* signed block: the signature over the exact block by an enrolled key,    *)
 (* the expiry read before the lock and again under it, and the nonce file  *)
 (* created with O_EXCL as the first change under the lock, in a folder     *)
-(* that survives a restart and that apply prunes. apply cancel makes the   *)
-(* same checks and creates the file without the lock. The gateway asks for *)
-(* it at its start, for an unfinished plan, and while it runs, after an    *)
-(* apply that failed or got no answer. It reads the revoked keys first.    *)
+(* that survives a restart and that apply prunes. apply also compares the  *)
+(* checksum of its own recipe with the signed one before the lock. apply   *)
+(* cancel makes the same checks, except that one, and creates the file     *)
+(* without the lock. The gateway asks for it at its start, for an          *)
+(* unfinished plan, and while it runs, after an apply that failed or got   *)
+(* no answer. It reads the revoked keys first.                             *)
 (*                                                                         *)
 (* It follows docs/designs/check_library.md, "Approver-signed plans", and  *)
 (* the code of crates/helper/src/signature.rs, write.rs, runner.rs and     *)
@@ -16,7 +18,9 @@
 (* crates/gateway/src/approvers.rs and recover.rs. The adversary is a      *)
 (* compromised gateway or executor: it can send any signed block it saw    *)
 (* again, alter a block, drop or replace its signature, run two applies at *)
-(* once, and restart the helper between the check and the apply.           *)
+(* once, and restart the helper between the check and the apply. The       *)
+(* helper on the target can have another recipe than the one that the      *)
+(* approver signed.                                                        *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
@@ -27,10 +31,12 @@ CONSTANTS
     Slots,                  \* the helper processes that can run at once
     MaxClock,               \* the last tick of the clock
     Day,                    \* how long after its not-after a nonce file is kept
+    HelperRecipes,          \* the recipes that a helper process can have, "signed" for the signed one
     \* Each guard below is TRUE in SignedPlans.cfg. A seeded config sets
     \* one of them to FALSE and expects the violation of the invariant it
     \* protects.
     CheckSignature,         \* OnlyValidPlansApply: the signature is checked before the lock
+    CheckRecipe,            \* OnlySignedRecipeApplies: apply compares its own recipe with the block's
     ClaimNonce,             \* OnlyValidPlansApply: the nonce file is created with O_EXCL
     RecheckExpiry,          \* OnlyValidPlansApply: the clock is read again under the lock
     CancelClaims,           \* OnlyValidPlansApply: apply cancel creates the nonce file before it exits 0
@@ -59,10 +65,12 @@ VARIABLES
     lock,       \* the slots that hold the lock of the write modes
     nonces,     \* the nonce files: the blocks whose nonce is claimed and not pruned
     used,       \* the blocks that ever applied a change or were cancelled (never pruned)
-    applied     \* every apply that changed the target: [block, ok]
+    applied,    \* every apply that changed the target: [block, ok]
+    runs,       \* runs[s]: the recipe of the helper process in slot s, "signed" when it is idle
+    otherRan    \* a helper process applied another recipe than the signed one
 
 vars == <<clock, revoked, gwRevoked, signedBy, seen, gwBad, pc, msg, lock,
-          nonces, used, applied>>
+          nonces, used, applied, runs, otherRan>>
 
 Idle == [block |-> CHOOSE b \in Blocks : TRUE, signer |-> "none", altered |-> FALSE]
 
@@ -79,6 +87,8 @@ Init ==
     /\ nonces = {}
     /\ used = {}
     /\ applied = {}
+    /\ runs = [s \in Slots |-> "signed"]
+    /\ otherRan = FALSE
 
 -----------------------------------------------------------------------------
 (* The approver and the gateway *)
@@ -89,7 +99,7 @@ Sign(b) ==
     /\ \E k \in Enrolled :
           /\ signedBy' = signedBy \cup {<<b, k>>}
     /\ UNCHANGED <<clock, revoked, gwRevoked, seen, gwBad, pc, msg, lock, nonces,
-                   used, applied>>
+                   used, applied, runs, otherRan>>
 
 \* A person revokes a key on the tool's machine. The target's approvers
 \* file keeps it until a person removes the line there.
@@ -97,7 +107,7 @@ Revoke(k) ==
     /\ k \in Enrolled \ revoked
     /\ revoked' = revoked \cup {k}
     /\ UNCHANGED <<clock, gwRevoked, signedBy, seen, gwBad, pc, msg, lock, nonces,
-                   used, applied>>
+                   used, applied, runs, otherRan>>
 
 \* fix_approve: the gateway reads the revoked keys, refuses key_revoked and
 \* plan_expired, and sends the signed block to the executor.
@@ -109,7 +119,8 @@ Approve(b, k) ==
           /\ k \notin known
     /\ seen' = seen \cup {[block |-> b, signer |-> k, altered |-> FALSE]}
     /\ gwBad' = (gwBad \/ k \in revoked)
-    /\ UNCHANGED <<clock, revoked, signedBy, pc, msg, lock, nonces, used, applied>>
+    /\ UNCHANGED <<clock, revoked, signedBy, pc, msg, lock, nonces, used, applied,
+                   runs, otherRan>>
 
 \* The recovery at a start of the gateway, and the settlement of a failed apply
 \* in the running gateway: it reads the revoked keys and sends the block with
@@ -126,7 +137,8 @@ Recover(b, k) ==
        ELSE UNCHANGED gwRevoked
     /\ seen' = seen \cup {[block |-> b, signer |-> k, altered |-> FALSE]}
     /\ gwBad' = (gwBad \/ k \in revoked)
-    /\ UNCHANGED <<clock, revoked, signedBy, pc, msg, lock, nonces, used, applied>>
+    /\ UNCHANGED <<clock, revoked, signedBy, pc, msg, lock, nonces, used, applied,
+                   runs, otherRan>>
 
 -----------------------------------------------------------------------------
 (* The helper *)
@@ -140,14 +152,16 @@ Adversary ==
     seen \cup [block : Blocks, signer : {Rogue, "none"}, altered : BOOLEAN]
          \cup {[m EXCEPT !.altered = TRUE] : m \in seen}
 
-Start(s, m) ==
+Start(s, m, r) ==
     /\ pc[s] = "idle"
     /\ m \in Adversary
     /\ msg' = [msg EXCEPT ![s] = m]
     /\ pc' = [pc EXCEPT ![s] = IF (CheckSignature => Valid(m)) /\ clock <= NotAfter(m.block)
+                                     /\ (CheckRecipe => r = "signed")
                                   THEN "checked" ELSE "idle"]
+    /\ runs' = [runs EXCEPT ![s] = IF pc'[s] = "checked" THEN r ELSE "signed"]
     /\ UNCHANGED <<clock, revoked, gwRevoked, signedBy, seen, gwBad, lock, nonces,
-                   used, applied>>
+                   used, applied, otherRan>>
 
 TakeLock(s) ==
     /\ pc[s] = "checked"
@@ -155,7 +169,7 @@ TakeLock(s) ==
     /\ lock' = {s}
     /\ pc' = [pc EXCEPT ![s] = "locked"]
     /\ UNCHANGED <<clock, revoked, gwRevoked, signedBy, seen, gwBad, msg, nonces,
-                   used, applied>>
+                   used, applied, runs, otherRan>>
 
 \* First under the lock: the clock again, then the nonce file with O_EXCL,
 \* then the removal of the files whose not-after passed more than Day ago,
@@ -168,12 +182,14 @@ Claim(s) ==
     /\ pc[s] = "locked"
     /\ LET b == msg[s].block IN
        IF (RecheckExpiry /\ clock > NotAfter(b)) \/ (ClaimNonce /\ b \in nonces)
-       THEN UNCHANGED <<nonces, used, applied>>
+       THEN UNCHANGED <<nonces, used, applied, otherRan>>
        ELSE /\ nonces' = {c \in nonces \cup {b} : clock <= NotAfter(c) + Day}
             /\ used' = used \cup {b}
             /\ applied' = applied \cup
                  {[block |-> b,
                    ok |-> Valid(msg[s]) /\ clock <= NotAfter(b) /\ b \notin used]}
+            /\ otherRan' = (otherRan \/ runs[s] # "signed")
+    /\ runs' = [runs EXCEPT ![s] = "signed"]
     /\ pc' = [pc EXCEPT ![s] = "idle"]
     /\ lock' = {}
     /\ UNCHANGED <<clock, revoked, gwRevoked, signedBy, seen, gwBad, msg>>
@@ -187,7 +203,8 @@ Cancel(m) ==
     /\ m.block \notin nonces
     /\ nonces' = IF CancelClaims THEN nonces \cup {m.block} ELSE nonces
     /\ used' = used \cup {m.block}
-    /\ UNCHANGED <<clock, revoked, gwRevoked, signedBy, seen, gwBad, pc, msg, lock, applied>>
+    /\ UNCHANGED <<clock, revoked, gwRevoked, signedBy, seen, gwBad, pc, msg, lock, applied,
+                   runs, otherRan>>
 
 \* The helper is killed or the target restarts: the processes end and the
 \* lock goes. The nonce folder is on disk and stays.
@@ -195,14 +212,15 @@ Restart ==
     /\ \E s \in Slots : pc[s] # "idle"
     /\ pc' = [s \in Slots |-> "idle"]
     /\ lock' = {}
+    /\ runs' = [s \in Slots |-> "signed"]
     /\ UNCHANGED <<clock, revoked, gwRevoked, signedBy, seen, gwBad, msg, nonces,
-                   used, applied>>
+                   used, applied, otherRan>>
 
 Tick ==
     /\ clock < MaxClock
     /\ clock' = clock + 1
     /\ UNCHANGED <<revoked, gwRevoked, signedBy, seen, gwBad, pc, msg, lock,
-                   nonces, used, applied>>
+                   nonces, used, applied, runs, otherRan>>
 
 Next ==
     \/ \E b \in Blocks : Sign(b)
@@ -210,7 +228,7 @@ Next ==
     \/ \E b \in Blocks, k \in Enrolled : Approve(b, k)
     \/ \E b \in Blocks, k \in Enrolled : Recover(b, k)
     \/ \E s \in Slots :
-          \/ \E m \in Adversary : Start(s, m)
+          \/ \E m \in Adversary, r \in HelperRecipes : Start(s, m, r)
           \/ TakeLock(s)
           \/ Claim(s)
     \/ \E m \in Adversary : Cancel(m)
@@ -238,5 +256,9 @@ OnlySignedBlocksClaim == \A b \in nonces : \E x \in signedBy : x[1] = b
 \* through a compromised executor until its not-after: the design's known
 \* gap, which this invariant does not cover.
 RevokedKeyStops == ~gwBad
+
+\* A step changes the target only when the recipe of the helper process is the
+\* one that the approver signed.
+OnlySignedRecipeApplies == ~otherRan
 
 =============================================================================

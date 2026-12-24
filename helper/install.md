@@ -878,16 +878,18 @@ When a step does not take effect, `apply` restores the prior state and exits 1. 
 
 ### A signed plan
 
-`apply` reads its standard input after it checked the words. It needs a signed plan there, at most 8192 bytes: empty input is refused with `signature_missing`, so no plan runs without a signature. It holds the nine lines of the plan block, then the approver's armored signature and a line feed. The signature runs from `-----BEGIN SSH SIGNATURE-----` to `-----END SSH SIGNATURE-----`. The approver signs the block with `ssh-keygen -Y sign -n seawall-plan`. The block is:
+`apply` reads its standard input after it checked the words. It needs a signed plan there, at most 8192 bytes: empty input is refused with `signature_missing`, so no plan runs without a signature. It holds the eleven lines of the plan block, then the approver's armored signature and a line feed. The signature runs from `-----BEGIN SSH SIGNATURE-----` to `-----END SSH SIGNATURE-----`. The approver signs the block with `ssh-keygen -Y sign -n seawall-plan`. The block is:
 
 ```text
-seawall-plan 1
+seawall-plan 2
 target <target name>
 host-key <SHA256 fingerprint of a host key of the target>
 plan <plan id>
+finding <check id>[ <account or port>]
 step <step type>
 args <the parameter words, separated by one space, or ->
 guard <guard delay in seconds, or ->
+recipe <SHA-256 of the recipe of the step, 64 lower-case hex digits>
 not-after <UTC time, such as 2026-12-26T09:30:00Z>
 nonce <32 lower-case hex digits>
 ```
@@ -904,6 +906,7 @@ Before it changes anything, `apply` checks the signed plan in this order. It ref
 | `key_unknown` | The signature's key is not in the approvers file |
 | `signature_invalid` | The namespace, the hash or the Ed25519 signature is wrong, or a hardware-key signature lacks the user-presence flag |
 | `plan_expired` | The target's clock is past `not-after`, or `not-after` is more than 7 days and 5 minutes ahead |
+| `recipe_mismatch` | The recipe of this helper for the step is not the one that the approver signed. Install the helper of the release that the tool uses, then make a new plan |
 | `plan_replayed` | The block's nonce was used before |
 
 `plan_replayed` comes last, under the first lock. The wait for the lock can last up to 60 seconds, so `apply` reads the clock again there. A plan whose `not-after` passed during the wait gets `plan_expired`. For `firewall_restrict_port`, `apply` reads the clock once more when it has the second lock, and the plan is used by then. A plan id that has a saved state or a timer exits 3 instead of both. The list of exit codes in "The saved states, the lock and the timers" says why.
@@ -912,7 +915,7 @@ Under the first lock, `apply` starts with two checks. The state folder of the ki
 
 When the file cannot reach the disk, such as on a full disk, `apply` exits 1 and changes nothing. The reason is `cannot write` or `cannot sync` with the path, and the plan is used too. When the helper cannot create the file, the reason is `cannot create` with the path, and the plan is not used. A refusal before the lock leaves no nonce file, and the same signed plan can come again. An `apply` that does not get the first lock creates the nonce file too, so a later copy gets `plan_replayed`.
 
-`apply cancel` uses up a signed plan and changes nothing else on the target. It takes the words and the standard input of the `apply` of that plan, makes the same checks and creates the nonce file. It takes neither lock. The gateway asks for it through the executor after an `apply` that failed or gave no answer. It also asks at its start, for the plans that the record leaves open. It does not ask for a plan whose key is revoked. Exit 0 means that the plan was not used before. A used plan exits 64 with `plan_replayed`, and a plan that fails another check exits 64 with the reason of the table. A nonce file that the helper cannot create or write gives exit 1. The form needs no sudoers rule of its own, because the rule of `seawall-write` allows every form of `apply`.
+`apply cancel` uses up a signed plan and changes nothing else on the target. It takes the words and the standard input of the `apply` of that plan, makes the same checks except the comparison of the recipe, and creates the nonce file. So it never gives `recipe_mismatch`. It takes neither lock. The gateway asks for it through the executor after an `apply` that failed or gave no answer. It also asks at its start, for the plans that the record leaves open. It does not ask for a plan whose key is revoked. Exit 0 means that the plan was not used before. A used plan exits 64 with `plan_replayed`, and a plan that fails another check exits 64 with the reason of the table. A nonce file that the helper cannot create or write gives exit 1. The form needs no sudoers rule of its own, because the rule of `seawall-write` allows every form of `apply`.
 
 ## The firewall boot unit
 

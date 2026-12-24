@@ -5,7 +5,8 @@
 //! approver's armored `SSHSIG` signature over it. Nothing at all is refused with
 //! `signature_missing`, as [`protocol::SIGNED_PLANS_REQUIRED`] says. Anything else must pass every
 //! check, in the order of [`REASONS`] up to `plan_expired`. The checks ask the machine through the
-//! [`SigEnv`] trait, so they build and run on every host.
+//! [`SigEnv`] trait, so they build and run on every host. `apply` then compares the recipe that it
+//! is about to carry out with the block and refuses another one with `recipe_mismatch`.
 //!
 //! On Linux, [`claim_nonce`] creates `<kind folder>/signed/<nonce>`, which refuses a block sent a
 //! second time with `plan_replayed`. `apply` claims under the lock of the write modes, as its first
@@ -15,7 +16,7 @@
 
 use protocol::SIGNED_PLANS_REQUIRED;
 use protocol::parse::approvers::{self, ApproversError};
-use protocol::plan_block::{PlanBlock, format_utc};
+use protocol::plan_block::{LINES, PlanBlock, format_utc};
 use protocol::sshsig::{self, BEGIN, END, KeyId, SigError, fingerprint_of_public_key_line};
 use protocol::steps::StepType;
 use sha2::{Digest, Sha256};
@@ -24,7 +25,7 @@ use sha2::{Digest, Sha256};
 pub const MAX_INPUT: usize = 8192;
 
 /// The refusal reasons of a signed plan, in the order of the checks.
-pub const REASONS: [&str; 9] = [
+pub const REASONS: [&str; 10] = [
     "signature_missing",
     "plan_malformed",
     "plan_mismatch",
@@ -33,6 +34,7 @@ pub const REASONS: [&str; 9] = [
     "key_unknown",
     "signature_invalid",
     "plan_expired",
+    "recipe_mismatch",
     "plan_replayed",
 ];
 
@@ -75,6 +77,9 @@ pub enum Reason {
     SignatureInvalid,
     /// The target's clock is past `not-after`, or `not-after` is more than [`MAX_AHEAD`] ahead.
     PlanExpired,
+    /// The recipe of this helper for the step is not the one that the approver signed. Only `apply`
+    /// refuses with it.
+    RecipeMismatch,
     /// The block's nonce has a nonce file.
     PlanReplayed,
 }
@@ -183,14 +188,14 @@ pub fn check(input: &[u8], call: &Call<'_>, env: &dyn SigEnv) -> Result<Option<S
     }))
 }
 
-/// The first nine lines of the input, and the bytes after them. `None` when the input has fewer
-/// than nine line feeds.
+/// The first [`LINES`] lines of the input, and the bytes after them. `None` when the input has fewer
+/// line feeds.
 fn split_block(input: &[u8]) -> Option<(&[u8], &[u8])> {
     let end = input
         .iter()
         .enumerate()
         .filter(|&(_, &c)| c == b'\n')
-        .nth(8)
+        .nth(LINES - 1)
         .map(|(i, _)| i + 1)?;
     Some(input.split_at(end))
 }
@@ -360,7 +365,8 @@ mod linux {
 #[cfg(test)]
 pub(crate) mod testing {
     use ed25519_dalek::{Signer, SigningKey};
-    use protocol::plan_block::PlanBlock;
+    use protocol::plan_block::{Finding, PlanBlock};
+    use protocol::recipe::checksum_of;
     use protocol::sshsig::{BEGIN, END, HASH, NAMESPACE, PublicKey, SK_SSH_ED25519, SSH_ED25519};
     use protocol::steps::StepType;
     use sha2::{Digest, Sha256, Sha512};
@@ -436,16 +442,28 @@ pub(crate) mod testing {
     /// A block for the plan `p1` of `ssh_disable_password_login` with the guard delay, valid for
     /// an hour from [`NOW`] on the host key of [`HOST`].
     pub fn block(guard: Option<u64>) -> PlanBlock {
-        PlanBlock {
+        with_recipe(PlanBlock {
             target: "web-1".to_string(),
             host_key: public(HOST).fingerprint(),
             plan_id: "p1".to_string(),
+            finding: Finding {
+                check: "ssh-password-login".to_string(),
+                item: None,
+            },
             step: StepType::SshDisablePasswordLogin,
             args: Vec::new(),
             guard,
+            recipe: String::new(),
             not_after: NOW + 3600,
             nonce: "0123456789abcdef0123456789abcdef".to_string(),
-        }
+        })
+    }
+
+    /// The block with the checksum of the recipe of its step, words, plan id and guard delay.
+    pub fn with_recipe(block: PlanBlock) -> PlanBlock {
+        let recipe = checksum_of(block.step, &block.args, &block.plan_id, block.guard)
+            .expect("a step with a recipe");
+        PlanBlock { recipe, ..block }
     }
 
     fn put_string(out: &mut Vec<u8>, bytes: &[u8]) {
@@ -587,6 +605,7 @@ mod tests {
                 "key_unknown",
                 "signature_invalid",
                 "plan_expired",
+                "recipe_mismatch",
                 "plan_replayed",
             ]
         );
@@ -663,16 +682,16 @@ mod tests {
                 long
             }),
             (
-                "eight lines",
+                "a line too few",
                 bytes[..bytes.len() - 1]
                     .split(|&c| c == b'\n')
-                    .take(8)
+                    .take(LINES - 1)
                     .collect::<Vec<_>>()
                     .join(&b'\n'),
             ),
             (
                 "a changed first line",
-                [b"seawall-plan 2".as_slice(), &good[14..]].concat(),
+                [b"seawall-plan 1".as_slice(), &good[14..]].concat(),
             ),
             (
                 "a signature line",

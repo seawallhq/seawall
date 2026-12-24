@@ -6,7 +6,8 @@
 
 use std::path::Path;
 
-use protocol::plan_block::PlanBlock;
+use protocol::plan_block::{Finding, PlanBlock};
+use protocol::recipe::checksum_of;
 use protocol::steps::StepType;
 use russh::keys::PrivateKey;
 use serde_json::Value;
@@ -164,6 +165,24 @@ pub fn guard_ids() -> [String; 3] {
     ["guard-ssh", "guard-account", "guard-fw"].map(crate::plan_id)
 }
 
+/// The block with the checksum of the recipe of its step, words, plan id and guard delay, as the
+/// gateway computes it. The step of each range block has a recipe.
+pub fn with_recipe(block: PlanBlock) -> PlanBlock {
+    let recipe = checksum_of(block.step, &block.args, &block.plan_id, block.guard);
+    PlanBlock {
+        recipe: recipe.expect("a step with a recipe"),
+        ..block
+    }
+}
+
+/// The finding that a plan of the reversible check fixes.
+fn finding_of(reversible: &Reversible) -> Finding {
+    Finding {
+        check: reversible.check.to_string(),
+        item: reversible.argument.map(str::to_string),
+    }
+}
+
 /// The three blocks of `guard-reverse` for the machine, in the order of [`REVERSIBLE`]:
 /// `ssh_disable_password_login`, `account_lock guest` and `firewall_restrict_port 8080
 /// 10.0.0.0/8`, each with the guard delay [`GUARD_DELAY`], the fingerprint of the machine's host
@@ -174,21 +193,27 @@ pub fn guard_blocks(
     [ssh_id, account_id, fw_id]: &[String; 3],
     not_after: u64,
 ) -> [PlanBlock; 3] {
-    let block = |plan_id: &str, step: StepType, args: &[&str]| PlanBlock {
-        target: machine.to_string(),
-        host_key: host_key.to_string(),
-        plan_id: plan_id.to_string(),
-        step,
-        args: args.iter().map(|a| a.to_string()).collect(),
-        guard: Some(GUARD_DELAY),
-        not_after,
-        nonce: crate::random_hex(16),
+    let [ssh, account, firewall] = &REVERSIBLE;
+    let block = |plan_id: &str, fixes: &Reversible, step: StepType, args: &[&str]| {
+        with_recipe(PlanBlock {
+            target: machine.to_string(),
+            host_key: host_key.to_string(),
+            plan_id: plan_id.to_string(),
+            finding: finding_of(fixes),
+            step,
+            args: args.iter().map(|a| a.to_string()).collect(),
+            guard: Some(GUARD_DELAY),
+            recipe: String::new(),
+            not_after,
+            nonce: crate::random_hex(16),
+        })
     };
     [
-        block(ssh_id, StepType::SshDisablePasswordLogin, &[]),
-        block(account_id, StepType::AccountLock, &["guest"]),
+        block(ssh_id, ssh, StepType::SshDisablePasswordLogin, &[]),
+        block(account_id, account, StepType::AccountLock, &["guest"]),
         block(
             fw_id,
+            firewall,
             StepType::FirewallRestrictPort,
             &["8080", GUARD_ADDRESSES],
         ),
@@ -202,16 +227,18 @@ pub const PERSIST_DELAY: u64 = 600;
 /// The block of `firewall-persist`: `firewall_restrict_port 8080 10.0.0.0/8` with the guard delay
 /// [`PERSIST_DELAY`].
 pub fn persist_block(machine: &str, host_key: &str, plan_id: &str, not_after: u64) -> PlanBlock {
-    PlanBlock {
+    with_recipe(PlanBlock {
         target: machine.to_string(),
         host_key: host_key.to_string(),
         plan_id: plan_id.to_string(),
+        finding: finding_of(&REVERSIBLE[2]),
         step: StepType::FirewallRestrictPort,
         args: vec!["8080".to_string(), GUARD_ADDRESSES.to_string()],
         guard: Some(PERSIST_DELAY),
+        recipe: String::new(),
         not_after,
         nonce: crate::random_hex(16),
-    }
+    })
 }
 
 /// The folder of each kind of fix on a target, in the order of [`guard_blocks`].
@@ -224,9 +251,11 @@ pub const LOCK: &str = "/var/lib/seawall-target/.lock";
 /// the guard delay [`PERSIST_DELAY`], which outlasts the case.
 pub fn kind_blocks(machine: &str, host_key: &str, not_after: u64) -> [PlanBlock; 3] {
     let ids = ["kind-ssh", "kind-account", "kind-fw"].map(crate::plan_id);
-    guard_blocks(machine, host_key, &ids, not_after).map(|block| PlanBlock {
-        guard: Some(PERSIST_DELAY),
-        ..block
+    guard_blocks(machine, host_key, &ids, not_after).map(|block| {
+        with_recipe(PlanBlock {
+            guard: Some(PERSIST_DELAY),
+            ..block
+        })
     })
 }
 

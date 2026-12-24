@@ -163,8 +163,9 @@ A failed write, such as a closed pipe, stops the batch with exit 1 and the line 
 
 `apply` reads its standard input after the words passed their checks, at most 8193 bytes.
 The input must be at most 8192 bytes.
-It holds the nine lines of the plan block, then one armored `SSHSIG` signature from `-----BEGIN SSH SIGNATURE-----` to `-----END SSH SIGNATURE-----` and a line feed.
-`src/signature.rs` checks it before any change, in this order.
+It holds the eleven lines of the plan block, then one armored `SSHSIG` signature from `-----BEGIN SSH SIGNATURE-----` to `-----END SSH SIGNATURE-----` and a line feed.
+The helper checks it before any change, in this order.
+`src/write.rs` makes the last check, and `src/signature.rs` makes the others.
 It refuses with exit 64 and the line `seawall-helper: refused: <reason>`:
 
 *   `signature_missing`: empty input, or a block with nothing after it.
@@ -175,6 +176,7 @@ It refuses with exit 64 and the line `seawall-helper: refused: <reason>`:
 *   `approvers_file_invalid`: `/etc/seawall-target/approvers` is missing, a link or not a regular file, not owned by root, writable by its group or others, or has a line of another form.
 *   `key_unknown`, `signature_invalid`: `protocol::sshsig::verify` refuses the signature.
 *   `plan_expired`: the clock is past `not-after`, or `not-after` is more than 7 days and 5 minutes ahead.
+*   `recipe_mismatch`: the block's `recipe` is not the checksum of this helper's own recipe for the step.
 
 Under the first lock, `apply` starts with two checks.
 The folder of the kind must not be on a read-only file system, and no folder of the names can be lost.
@@ -197,7 +199,8 @@ So a signed block runs at most once, also when a check under the lock or its ste
 A refusal before the lock leaves no nonce file, so the same block can come again.
 An `apply` that does not get the first lock claims the nonce too, so a later copy of the block gets `plan_replayed`.
 
-`apply cancel` makes the same checks and claims the nonce with the same function.
+`apply cancel` makes the same checks, except the comparison of the recipe, and claims the nonce with the same function.
+It carries out no recipe, so it can use up a plan that `apply` refused with `recipe_mismatch`.
 It takes neither lock, because a claim changes nothing and `O_EXCL` lets only one claim succeed.
 It exits 0, 1 or 64.
 The fact `nonce` looks for the nonce file in the folder of each kind first and reads the first lock after it, through `has_entry` and `lock_is_free` of `src/fsops.rs`.

@@ -308,6 +308,7 @@ A line that gives a reason has it in `outputs.reason`. Version 2 brings the reas
 | `key_not_yours` | `refusal` | The signing key belongs to another user |
 | `key_revoked` | `refusal`, `outcome` | The signing key is revoked. On an `outcome` line, the gateway sent no `cancel` for this reason |
 | `signature_invalid` | `refusal`, `outcome` | The signature does not verify |
+| `recipe_mismatch` | `outcome` | The helper's refusal: its recipe for the step is not the one that the approver signed |
 | `plan_replayed` | `outcome` | The helper's refusal: the plan was already used |
 | `plan_in_use` | `outcome` | `unknown`: another run held the plan id or its nonce, and the apply exited 3. That run can apply the step, such as a copy of the same signed block. When the copy ended before the apply and left no saved state, the apply gets `plan_replayed` instead. The outcome is `failed` when the settlement shows the block used, and the target is as before |
 | `not_allowed_here` | `outcome` | The helper's refusal: the target's allow file does not allow the step |

@@ -778,6 +778,9 @@ So it takes no passphrase from a pipe, a file or `/dev/null`.
 The command signs each plan's block with the approver's key, as "Approver-signed plans" in [designs/check_library.md](designs/check_library.md) describes.
 First it sends `{"op":"plan_show","plan_id":"<plan>"}` for each plan, in the order given.
 It checks that the block's SHA-256 is `block_sha256`, that the block parses, and that it names the plan id and the target of the answer.
+It also compares the checksum of the recipe in the block with that of its own recipe.
+When they differ, it ends with `recipe_mismatch`.
+The texts of the card come from the command, so after a difference they do not describe the recipe in the block.
 Any other answer is `bad_response`, and a refusal stops the command with `seawall: fix approve refused: <reason>`, such as `unknown_plan`.
 Then it prints the fix card of each plan, from the block:
 
@@ -785,7 +788,7 @@ Then it prints the fix card of each plan, from the block:
 plan: <plan id>
 target: <target>
 host key: <SHA256 fingerprint of the target's pinned host key>
-finding: <check id>
+finding: <check id> [<account or port>]
 step: <step type> <argument words, or ->
 what changes: <the step type's description>
 worst effect: <the step type's worst effect>
@@ -797,9 +800,10 @@ revocation: until <UTC time>, this signed plan can still reach the target after 
 ```
 
 A step with no guard delay prints `guard delay: none`.
-The `finding` and `health checks` lines come from the gateway, and the signature does not cover them.
-`finding` must have the form of a check id.
-`health checks` must be the health checks of the step in the block.
+The `finding` line comes from the block, so the signature covers it.
+The answer of the gateway names the check a second time, and that name must be the one of the block.
+The `health checks` line comes from the gateway, and the signature does not cover it.
+It must hold the health checks of the step in the block.
 Any other value is `bad_response`, before the command asks for a passphrase.
 Every other line comes from the block, which the signature covers, and from the step types of the tool.
 With `--json`, the cards go to standard error.
@@ -935,7 +939,8 @@ So let the running fixes end first, and make the pending plans again after the r
 | `signing_failed` | 1 | Signing failed, or `ssh-keygen` failed. Nothing was sent after `plan_show`. |
 | `signature_unreadable` | 1 | A file of `--signatures` is missing, unreadable, not UTF-8 or over 8192 bytes. Nothing was sent after `plan_show`. |
 | `gateway_unreachable` | 1 | The connection failed, the gateway closed it before it answered, or no answer came in time. |
-| `bad_response` | 1 | The response is not of the gateway's form, or a block does not match its `block_sha256`, its plan id or its target. Or the finding of the card is not a check id, or its health checks are not those of the step. |
+| `bad_response` | 1 | The response is not of the gateway's form, or a block does not match its `block_sha256`, its plan id or its target. Or the card names another check than the finding of the block, or its health checks are not those of the step. |
+| `recipe_mismatch` | 1 | The block holds the checksum of another recipe than the one of this command. Usually the command and the gateway are not of one release. Nothing was signed or sent after `plan_show`. Install the command and the gateway of one release, restart the gateway and make a new plan. |
 
 After a timeout, the plan can still be running.
 The `outcome` line of the plan id in the record gives its end: run `seawall evidence verify` and read the record files.
@@ -969,7 +974,8 @@ Then they copy the `.sig` files back and run `seawall fix approve <plan>... --si
 | A refusal reason of the gateway | 1 | The gateway refused `plan_show`, such as `unknown_plan`. Standard error has `seawall: fix export refused: <reason>`. |
 | `export_failed` | 1 | A file exists, or writing a file or the folder failed. |
 | `gateway_unreachable` | 1 | The connection failed, the gateway closed it before it answered, or no answer came in time. |
-| `bad_response` | 1 | The response is not of the gateway's form, or a block does not match its `block_sha256`, its plan id or its target. Or the finding of the card is not a check id, or its health checks are not those of the step. |
+| `bad_response` | 1 | The response is not of the gateway's form, or a block does not match its `block_sha256`, its plan id or its target. Or the card names another check than the finding of the block, or its health checks are not those of the step. |
+| `recipe_mismatch` | 1 | The block holds the checksum of another recipe than the one of this command. Usually the command and the gateway are not of one release. No file was written. Install the command and the gateway of one release, restart the gateway and make a new plan. |
 
 ### seawall fix reverse
 
@@ -1942,9 +1948,9 @@ When the helper performs the fix of the check and the finding has an item for th
     `expected` is null when the value from before the step counts.
     Then a unit that is `active` now with the same unit file state passes too.
 *   The plan expires at `expires`, which is `plan_expiry_seconds` after the plan was made.
-*   `block` is the plan block that an approver signs: nine lines that each end in a line feed.
-    The first line is `seawall-plan 1`.
-    Then come `target`, `host-key` (the SHA-256 fingerprint of the target's pinned host key), `plan`, `step`, `args` (the words, or `-`) and `guard` (the guard delay, or `-`).
+*   `block` is the plan block that an approver signs: eleven lines that each end in a line feed.
+    The first line is `seawall-plan 2`.
+    Then come `target`, `host-key` (the SHA-256 fingerprint of the target's pinned host key), `plan`, `finding` (the check, and the account or the port when there is one), `step`, `args` (the words, or `-`), `guard` (the guard delay, or `-`) and `recipe` (the checksum of the recipe of the step).
     Last come `not-after` (the expiry) and `nonce` (32 hex digits from `/dev/urandom`).
     "Approver-signed plans" in [designs/check_library.md](designs/check_library.md) gives the form.
     `block_sha256` is the SHA-256 of the block in 64 lower-case hex digits.

@@ -40,7 +40,8 @@ use gateway::read::{self, ReadError};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use protocol::facts::Fact;
-use protocol::plan_block::{PlanBlock, format_utc};
+use protocol::plan_block::{Finding, PlanBlock, format_utc};
+use protocol::recipe::checksum_of;
 use protocol::steps::StepType;
 use protocol::sums::Arch;
 use protocol::tables::ACCOUNTS;
@@ -3482,7 +3483,10 @@ fn plan_id(client: &mut Client) -> String {
     let block = PlanBlock::parse(text.as_bytes()).unwrap();
     assert_eq!(block.target, "web-1");
     assert_eq!(block.plan_id, id);
-    assert_eq!(block.step, StepType::SshDisablePasswordLogin);
+    assert_eq!(block.finding.to_string(), "ssh-password-login");
+    let step = StepType::SshDisablePasswordLogin;
+    assert_eq!(Some(block.recipe), checksum_of(step, &[], id, Some(30)));
+    assert_eq!(block.step, step);
     assert!(block.args.is_empty());
     assert_eq!(block.guard, Some(30));
     assert_eq!(format_utc(block.not_after).unwrap(), plan["expires"]);
@@ -5123,9 +5127,14 @@ fn signed_record(dir: &TempDir, id: &str) -> Value {
         target: "web-1".into(),
         host_key: format!("SHA256:{}", "A".repeat(43)),
         plan_id: id.into(),
+        finding: Finding {
+            check: "ssh-password-login".into(),
+            item: None,
+        },
         step: StepType::SshDisablePasswordLogin,
         args: Vec::new(),
         guard: Some(30),
+        recipe: checksum_of(StepType::SshDisablePasswordLogin, &[], id, Some(30)).unwrap(),
         not_after: now.as_secs() + 24 * 3600,
         nonce: NONCE.into(),
     };
