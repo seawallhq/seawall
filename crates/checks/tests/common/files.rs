@@ -17,9 +17,9 @@ pub type FilesRow = (
 
 #[rustfmt::skip]
 pub const FILES_CHECKS: [FilesRow; 24] = [
-    ("files-auth-log", "detection", "auth_log", None, "file", 0o640, false, &["adm", "root"]),
+    ("files-auth-log", "detection", "auth_log", None, "file", 0o640, true, &["adm", "root"]),
     ("files-bin-dirs", "privilege-escalation", "bin_dirs", Some("/usr/local/bin"), "directory", 0o755, true, &[]),
-    ("files-cloud-init-log", "detection", "cloud_init_log", None, "file", 0o640, false, &[]),
+    ("files-cloud-init-log", "detection", "cloud_init_log", None, "file", 0o640, true, &[]),
     ("files-group", "privilege-escalation", "group", None, "file", 0o644, true, &["root"]),
     ("files-group-backup", "privilege-escalation", "group_backup", None, "file", 0o644, true, &["root"]),
     ("files-gshadow", "privilege-escalation", "gshadow", None, "file", 0o640, true, &["root", "shadow"]),
@@ -40,5 +40,5 @@ pub const FILES_CHECKS: [FilesRow; 24] = [
     ("files-syslog", "detection", "syslog_file", None, "file", 0o640, true, &["adm", "root"]),
     ("files-tls-private-keys", "privilege-escalation", "ssl_private", Some("/etc/ssl/private/a.key"), "file", 0o640, true, &[]),
     ("files-var-log-dir", "detection", "var_log", None, "directory", 0o775, true, &["root", "syslog"]),
-    ("files-wtmp-btmp", "detection", "login_records", Some("/var/log/wtmp"), "file", 0o664, false, &["root", "utmp"]),
+    ("files-wtmp-btmp", "detection", "login_records", Some("/var/log/wtmp"), "file", 0o664, true, &["root", "utmp"]),
 ];

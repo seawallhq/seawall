@@ -215,12 +215,17 @@ fn allow_list_checks() {
         let e = run(complete(file), complete(version), complete(files));
         assert_eq!(e.state, State::Clean, "{file} {version} {files}");
     }
-    // at ignores a list that the group daemon cannot read, and follows at.deny. A link is not read.
+    // at ignores a list that the group daemon cannot read, and follows at.deny. The kernel gives an
+    // owner only the owner bits, so the user daemon cannot read its own file at 0040. A link is not
+    // read.
     for file in [
         "file 0640 root root",
         "file 0600 root daemon",
         "file 0400 root daemon",
         "file 0000 root daemon",
+        "file 0040 daemon daemon",
+        "file 0640 daemon daemon",
+        "file 0640 games daemon",
         "link 0777 root root",
     ] {
         let both = format!("/etc/at.allow {file}\n{deny}");

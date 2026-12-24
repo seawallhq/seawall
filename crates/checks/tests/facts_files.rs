@@ -5,13 +5,18 @@ mod common;
 use checks::{Fact, Library, NoPlan, PlanInputs, State, library};
 
 use common::{
-    RELEASES, built_in, evaluate, files::FILES_CHECKS, get, item, key, partial, state_of,
+    RELEASES, built_in, complete, evaluate, failed, files::FILES_CHECKS, get, item, key, partial,
+    state_of,
 };
 
-/// The owner that a check of `files` allows on a distribution.
+/// An owner that a check of `files` allows on a distribution. `the_logs_have_a_safe_owner` covers the
+/// logs that allow two owners.
 fn files_owner(id: &str, distribution: &str) -> &'static str {
     match (id, distribution) {
-        ("files-syslog", "ubuntu 24.04" | "ubuntu 22.04") => "syslog",
+        (
+            "files-auth-log" | "files-cloud-init-log" | "files-syslog",
+            "ubuntu 24.04" | "ubuntu 22.04",
+        ) => "syslog",
         _ => "root",
     }
 }
@@ -78,12 +83,103 @@ fn the_files_checks_match_their_table() {
             assert_eq!(state, (State::Clean, vec![]), "{id}");
         }
     }
+}
+
+/// sshd reads two host-wide trust files. Either one is a finding, whatever its type and its mode, and
+/// a read that fails is never clean.
+#[test]
+fn each_host_wide_trust_file_is_a_finding() {
+    let library = built_in();
+    let check = get(&library, "files-hosts-equiv");
+    let hosts = key(Fact::FileMeta, &["hosts_equiv"]);
+    let shosts = key(Fact::FileMeta, &["shosts_equiv"]);
+    assert_eq!(check.needed_reads(), [hosts.clone(), shosts.clone()]);
+    let (file, link) = ("file 0600 root root", "link 0777 root root");
     for distribution in RELEASES {
-        let state = |value| files_state(&library, "files-hosts-equiv", distribution, value);
-        assert_eq!(state("absent"), (State::Clean, vec![]));
-        for value in ["file 0600 root root", "link 0777 root root"] {
-            let finding = (State::Finding, vec!["hosts_equiv".to_string()]);
-            assert_eq!(state(value), finding, "{value}");
+        for (first, second, items) in [
+            ("absent", "absent", &[][..]),
+            ("absent", file, &["shosts_equiv"]),
+            ("absent", link, &["shosts_equiv"]),
+            (file, "absent", &["hosts_equiv"]),
+            (link, "absent", &["hosts_equiv"]),
+            (file, link, &["hosts_equiv", "shosts_equiv"]),
+        ] {
+            let values = [(hosts.clone(), first), (shosts.clone(), second)];
+            let (state, reason, found) = state_of(&check, distribution, &values);
+            let expected = if items.is_empty() {
+                State::Clean
+            } else {
+                State::Finding
+            };
+            assert_eq!((state, reason), (expected, None), "{first} {second}");
+            assert_eq!(found, items, "{first} {second}");
+        }
+        // An older helper does not know the id of the second file.
+        for (first, reason, expected) in [
+            ("absent", "helper_too_old", State::NotChecked),
+            ("absent", "read_failed", State::CheckFailed),
+            (file, "helper_too_old", State::Finding),
+            (file, "read_failed", State::Finding),
+        ] {
+            let reads = [
+                (hosts.clone(), complete(first)),
+                (shosts.clone(), failed(reason)),
+            ];
+            let e = evaluate(&check, Some(distribution), &reads, &[]);
+            assert_eq!(e.state, expected, "{first} {reason}");
+            if expected == State::Finding {
+                assert_eq!(e.items, [self::item("hosts_equiv", &[file])], "{reason}");
+            } else {
+                assert_eq!(e.reason.as_deref(), Some(reason), "{first}");
+                assert!(e.items.is_empty(), "{first} {reason}");
+            }
+        }
+    }
+}
+
+/// `root` is a safe owner of each log. rsyslog writes the login log and the system log as `syslog` on
+/// Ubuntu, and cloud-init gives its log to `syslog` on each release where that account exists.
+#[test]
+fn the_logs_have_a_safe_owner() {
+    let library = built_in();
+    for distribution in RELEASES {
+        let ubuntu = distribution.starts_with("ubuntu");
+        for (id, argument, owner, finding) in [
+            ("files-auth-log", "auth_log", "root", false),
+            ("files-auth-log", "auth_log", "syslog", !ubuntu),
+            ("files-auth-log", "auth_log", "1000", true),
+            ("files-syslog", "syslog_file", "root", false),
+            ("files-syslog", "syslog_file", "syslog", !ubuntu),
+            ("files-syslog", "syslog_file", "1000", true),
+            ("files-cloud-init-log", "cloud_init_log", "root", false),
+            ("files-cloud-init-log", "cloud_init_log", "syslog", false),
+            ("files-cloud-init-log", "cloud_init_log", "1000", true),
+        ] {
+            let value = format!("file 0640 {owner} adm");
+            let expected = if finding {
+                (State::Finding, vec![argument.to_string()])
+            } else {
+                (State::Clean, vec![])
+            };
+            let state = files_state(&library, id, distribution, &value);
+            assert_eq!(state, expected, "{id} {distribution} {value}");
+        }
+        for path in [
+            "/var/log/wtmp",
+            "/var/log/btmp",
+            "/var/log/lastlog",
+            "/var/log/lastlog2.db",
+            "/run/utmp",
+        ] {
+            let state = |owner: &str| {
+                let value = format!("{path} file 0660 {owner} utmp");
+                files_state(&library, "files-wtmp-btmp", distribution, &value)
+            };
+            assert_eq!(state("root"), (State::Clean, vec![]), "{path}");
+            for owner in ["guest", "syslog", "1000"] {
+                let finding = (State::Finding, vec![path.to_string()]);
+                assert_eq!(state(owner), finding, "{distribution} {path} {owner}");
+            }
         }
     }
 }
@@ -368,14 +464,15 @@ fn items_of_the_files_checks() {
     for (id, fits, refused) in [
         (
             "files-passwd",
-            "passwd",
-            ["/etc/passwd", "shadow", "file", "root", "file_meta", ""],
+            &["passwd"][..],
+            &["/etc/passwd", "shadow", "file", "root", "file_meta", ""][..],
         ),
         (
             "files-hosts-equiv",
-            "hosts_equiv",
-            [
+            &["hosts_equiv", "shosts_equiv"],
+            &[
                 "/etc/hosts.equiv",
+                "/etc/ssh/shosts.equiv",
                 "passwd",
                 "file",
                 "root",
@@ -385,12 +482,14 @@ fn items_of_the_files_checks() {
         ),
         (
             "files-bin-dirs",
-            "/usr/local/bin",
-            ["bin_dirs", "bin", "link", "root", "glob_meta", ""],
+            &["/usr/local/bin"],
+            &["bin_dirs", "bin", "link", "root", "glob_meta", ""],
         ),
     ] {
         let check = get(&library, id);
-        assert!(check.can_have_item(Some(fits)), "{id}");
+        for key in fits {
+            assert!(check.can_have_item(Some(key)), "{id} {key:?}");
+        }
         for key in refused {
             assert!(!check.can_have_item(Some(key)), "{id} {key:?}");
         }

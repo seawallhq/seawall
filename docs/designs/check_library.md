@@ -1174,7 +1174,7 @@ A step type joins the list in the same change that implements it.
 **Tables.** `crates/protocol/src/tables.rs` holds the name of each table entry, with its worst effect as a doc comment.
 An entry of `config_settings` and of `mounts` is a pair of words, so a pair that is not in the table, such as `var noexec`, is refused.
 `PATH_FILES` holds the paths of `paths` and `GLOB_PATTERNS` the patterns of `globs`, which `file_meta` and `glob_meta` read.
-`PATH_FILES` also holds `at_allow` and `hosts_equiv`, which a check reads and no step type changes.
+`PATH_FILES` also holds `at_allow`, `hosts_equiv` and `shosts_equiv`, which a check reads and no step type changes.
 The other values (maximum modes, owners, groups, unit names, configuration lines) come with the code that performs their step type.
 The fix card shows the worst effect of the entry that the plan names.
 The Fix column of [check_library_catalogue.md](check_library_catalogue.md) names every entry, and `crates/protocol/tests/tables_tests.rs` keeps the two equal.

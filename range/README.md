@@ -441,7 +441,7 @@ The checks of `files` read `file_meta` or `glob_meta`:
 
 | Check | Planted machine | Fact and value on a planted machine | Value on a clean machine |
 | --- | --- | --- | --- |
-| `files-hosts-equiv` | The file `/etc/hosts.equiv` with only a comment | `file_meta hosts_equiv`: `file 0644 root root` | `absent` |
+| `files-hosts-equiv` | A file with only a comment: `/etc/hosts.equiv` on Debian, `/etc/ssh/shosts.equiv` on Ubuntu | `file_meta hosts_equiv` (Debian) or `file_meta shosts_equiv` (Ubuntu): `file 0644 root root`. The other one is `absent` | Both are `absent` |
 | `files-bin-dirs` | Mode `0757` on `/usr/local/bin` | A line of `glob_meta bin_dirs`: `/usr/local/bin directory 0757 root root` | The line has `0755` |
 | `files-group` | Mode `0646` on `/etc/group` | `file_meta group`: `file 0646 root root` | `file 0644 root root` |
 | `files-group-backup` | Mode `0646` on `/etc/group-` | `file_meta group_backup`: `file 0646 root root` | `file 0644 root root` |
@@ -467,7 +467,7 @@ The checks of `files` read `file_meta` or `glob_meta`:
 | `files-motd` | Debian: mode `0646` on `/etc/motd`. Ubuntu: the file `/etc/motd` with mode `0646` | `file_meta motd`: `file 0646 root root` | `file 0644 root root` (Debian), `absent` (Ubuntu) |
 | `files-shells` | Mode `0646` on `/etc/shells` | `file_meta shells`: `file 0646 root root` | `file 0644 root root` |
 
-The images have no `/etc/hosts.equiv`. The Debian images have no rsyslog, so they have no `auth.log` and no `syslog`. The Ubuntu images have no `/etc/motd`. A plant writes such a file, and `chmod` changes the mode of a file that the image has. The plants of the account files come after the plants of `accounts`, because `useradd` writes those files again. The path of a journal file holds the machine id, so `files-journal-files` plants a file in a folder of its own.
+The images have no `/etc/hosts.equiv` and no `/etc/ssh/shosts.equiv`. The Debian images have no rsyslog, so they have no `auth.log` and no `syslog`. The Ubuntu images have no `/etc/motd`. A plant writes such a file, and `chmod` changes the mode of a file that the image has. The plants of the account files come after the plants of `accounts`, because `useradd` writes those files again. The path of a journal file holds the machine id, so `files-journal-files` plants a file in a folder of its own.
 
 The checks of `sudo` have these plants. Each file `10-seawall-range-<name>` is in `/etc/sudoers.d`, with mode 0440 and owner root unless the table says otherwise. The rules name the account `guest`.
 

@@ -3319,10 +3319,25 @@ values = [{ fact = "os_release", planted_value = "ubuntu 18.04", clean_value = "
 # group, shadow, gshadow and their backups again and changes their modes. The clean machines need
 # no action, except for the cloud-init log of Debian 12: the images are clean.
 
+# Each file alone is a finding: the Debian machines get the first one, and the Ubuntu machines the
+# second.
 [[plant]]
 check = "files-hosts-equiv"
+distributions = ["debian 13", "debian 12"]
 planted = [{ action = "write_file", path = "/etc/hosts.equiv", content = "# Seawall range: no host is trusted.\n", mode = "0644", owner = "root", group = "root" }]
-values = [{ fact = "file_meta", argument = "hosts_equiv", planted_value = "file 0644 root root", clean_value = "absent" }]
+values = [
+  { fact = "file_meta", argument = "hosts_equiv", planted_value = "file 0644 root root", clean_value = "absent" },
+  { fact = "file_meta", argument = "shosts_equiv", planted_value = "absent", clean_value = "absent" },
+]
+
+[[plant]]
+check = "files-hosts-equiv"
+distributions = ["ubuntu 24.04", "ubuntu 22.04"]
+planted = [{ action = "write_file", path = "/etc/ssh/shosts.equiv", content = "# Seawall range: no host is trusted.\n", mode = "0644", owner = "root", group = "root" }]
+values = [
+  { fact = "file_meta", argument = "hosts_equiv", planted_value = "absent", clean_value = "absent" },
+  { fact = "file_meta", argument = "shosts_equiv", planted_value = "file 0644 root root", clean_value = "absent" },
+]
 
 [[plant]]
 check = "files-bin-dirs"
