@@ -2004,6 +2004,14 @@ pub mod linux {
             }
             self.state_is(id, &applied, "after the printed commands")
                 .await?;
+            // The reload, the restart and the stop drop the hand-made table, and its drop-in must load
+            // it again. The restart below puts back the tables that the stop takes away.
+            for verb in ["start", "reload", "restart", "stop"] {
+                self.at(&format!("the hand-made table after a {verb} of {NFTABLES}"));
+                self.systemctl(verb, NFTABLES).await?;
+                self.root(NFT, &["list", "table", "inet", "manual-port-8080"])
+                    .await?;
+            }
             self.at("the restart after the printed commands");
             self.restart().await?;
             self.state_is(id, &restarted, "after the printed commands and a restart")
@@ -2092,7 +2100,8 @@ pub mod linux {
     /// `by-hand`: on each planted machine, the commands that `seawall fix manual` prints give the same
     /// server as Seawall. The three fixes are signed with the range's approver key, applied and
     /// confirmed as `seawall-write`, and reversed after a restart. Then the printed commands of the same
-    /// plans run as root through the admin channel, with a restart before their undo. The files with
+    /// plans run as root through the admin channel, with a restart before their undo. The hand-made table
+    /// is loaded after each command to `nftables.service`. The files with
     /// their modes and owners, the rules and the facts are the same after the change and after the
     /// restart, and as before after each undo. Last, the timers of the printed SSH and firewall
     /// commands undo a change that nobody confirmed. The machines run at the same time, because each

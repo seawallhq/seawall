@@ -33,6 +33,11 @@ const SUDO: &str = "sudo ";
 /// What to do when the first look finds something.
 const STOP: &str = "It must say \"No such file\". Otherwise somebody ran these commands already, \
     so stop here. To start again, do UNDO first.";
+/// The sentences look for English words, and `ls` answers in the language of the session. `sudo` keeps
+/// this variable.
+const ENGLISH: &str = "export LC_ALL=C";
+/// Writes the changed files of `/etc` to the disk, as the helper does for each file.
+const SYNC: &str = "sync -f /etc";
 /// The longest line of a sentence in the text.
 const WIDTH: usize = 78;
 
@@ -129,6 +134,11 @@ impl ByHand {
             ),
             _ => return Err("the guard delay of the plan does not fit its step".to_string()),
         };
+        parts.insert(0, english());
+        // The undo can run later, in another session.
+        if let Some(undo) = parts.last_mut() {
+            undo.commands.insert(0, ENGLISH.to_string());
+        }
         let numbered = parts.iter_mut().filter(|part| part.kind != Kind::Undo);
         for (at, part) in numbered.enumerate() {
             part.number = Some(at + 1);
@@ -244,6 +254,17 @@ fn part(kind: Kind, sentences: &[&str], commands: Vec<String>) -> Part {
             .collect(),
         commands,
     }
+}
+
+/// The part that makes the answers of the programs English.
+fn english() -> Part {
+    part(
+        Kind::Look,
+        &[
+            "Sets the messages of this session to English, because the next steps look for English words.",
+        ],
+        vec![ENGLISH.to_string()],
+    )
 }
 
 /// The names of the shell form of one plan. `port` is empty for a step without a firewall table.
@@ -388,7 +409,11 @@ impl Form<'_> {
     /// Seawall which the hand-made table does not use.
     fn check(&self, check: &Check, who: &str) -> Vec<String> {
         match check {
-            Check::DropInFolder => vec![format!("ls -ld {DROP_IN_DIR}")],
+            // The helper refuses a drop-in that is a link, and the undo could not put it back.
+            Check::DropInFolder => vec![
+                format!("ls -ld {DROP_IN_DIR}"),
+                format!("{who}ls -ld {}", Place::SshDropIn.path()),
+            ],
             Check::PasswordLoginOff => vec![format!(
                 "{who}{} | grep -E '^(password|kbdinteractive)authentication '",
                 line(Program::Sshd, &["-T".to_string()])
@@ -439,8 +464,10 @@ impl Form<'_> {
     fn answer(&self, check: &Check) -> String {
         match check {
             Check::DropInFolder => {
-                "The line must start with \"d\". Otherwise stop here. The command does not \
-                show a link higher on the path."
+                "The first line must start with \"d\". The command does not show a link higher on \
+                 the path. The second line is about the file that this fix writes. It must start \
+                 with \"-\" or say \"No such file\". Otherwise stop here, because the undo cannot \
+                 put a link back."
                     .to_string()
             }
             Check::PasswordLoginOff => "It must print \"passwordauthentication no\" and \
@@ -497,6 +524,7 @@ impl Form<'_> {
                     vec![
                         format!("{who}install -m {:04o} /dev/null {path}", place.mode()),
                         tee(&path, text),
+                        format!("{who}{SYNC}"),
                     ]
                 }
                 Place::TableFile(table) => {
@@ -645,6 +673,8 @@ impl Form<'_> {
         for command in undo.actions.iter().flat_map(|a| self.action(a, "")) {
             script.push_str(&format!("{command}\n"));
         }
+        // The sync comes last, so that the reload also comes when it fails.
+        script.push_str(&format!("{SYNC}\n"));
         let mut parts = vec![self.look_for_script()];
         parts.extend(self.looks(recipe));
         parts.extend(recipe.save.iter().filter_map(|action| {
@@ -660,7 +690,8 @@ impl Form<'_> {
         parts.extend(recipe.change.iter().filter_map(|action| {
             let more = match action {
                 Action::Write(..) => {
-                    "It first makes an empty file that only root can read, and then writes the settings."
+                    "It first makes an empty file that only root can read, and then writes the settings. \
+                     The last command writes the file to the disk, so that a power loss cannot lose it."
                 }
                 Action::Run(Call::TestSshd, _) => "No output is right. After an error, go to UNDO.",
                 Action::Run(Call::ReloadSsh, _) => {
@@ -837,12 +868,14 @@ impl Form<'_> {
                  stops, and these lines load yours again.",
                 "The port is open for a moment while that service reloads. Seawall closes this gap, \
                  and these lines do not.",
+                "The last command writes the files to the disk, so that a power loss cannot lose them.",
             ],
             vec![
                 format!("{SUDO}mkdir -p {}", self.drop_in_dir()),
                 tee(&drop_in, &drop_in_text),
                 systemctl("daemon-reload"),
                 systemctl(&format!("enable {service}")),
+                format!("{SUDO}{SYNC}"),
             ],
         ));
 
@@ -855,6 +888,7 @@ impl Form<'_> {
             commands.extend(own);
             if removes_unit {
                 commands.push(systemctl("daemon-reload"));
+                commands.push(format!("{SUDO}{SYNC}"));
             }
             if let Action::Check(check) = action {
                 answer = self.answer(check);

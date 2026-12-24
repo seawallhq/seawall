@@ -232,10 +232,16 @@ impl Case {
                 ("confirm", "nft list table inet manual-port-@"),
                 ("confirm", "systemctl daemon-reload"),
                 ("confirm", "systemctl enable manual-port-@.service"),
+                ("confirm", "sync -f /etc"),
                 ("undo", "systemctl disable --now manual-port-@.service"),
                 ("undo", "systemctl daemon-reload"),
+                ("undo", "sync -f /etc"),
             ],
-            _ => vec![("confirm", "sshd -T")],
+            _ => vec![
+                ("apply", "sync -f /etc"),
+                ("confirm", "sshd -T"),
+                ("undo", "sync -f /etc"),
+            ],
         };
         let port = self.args.first().copied().unwrap_or_default();
         calls
@@ -277,7 +283,9 @@ impl Case {
         side
     }
 
-    /// The events of a mode. A sync counts only where a recipe has it as an action.
+    /// The events of a mode. A sync counts only where a recipe has it as an action. The runner syncs
+    /// each file that it writes or removes, and the text does it with the calls `sync -f` of
+    /// [`Case::hand_alone`].
     fn entries(&self, fake: &Fake, phase: &'static str) -> Vec<Entry> {
         let mut drop_ins = fake.drop_ins().into_iter();
         let mut entries = Vec::new();
@@ -608,8 +616,51 @@ fn an_unknown_letter_stops_the_undo() {
     machine.run(change);
     let before = (machine.state(), machine.calls());
     let answers = machine.run([undo]);
-    assert_eq!(answers[0].1[0].0, Some(1), "{answers:?}");
+    assert_eq!(answers[0].1.last().unwrap().0, Some(1), "{answers:?}");
     assert_eq!((machine.state(), machine.calls()), before);
+}
+
+/// When a program of the undo answers that it worked and changes nothing, the comparison at the end
+/// stops the undo before it removes the values from before. So the undo can run again.
+#[test]
+fn an_undo_without_effect_keeps_the_values() {
+    // The first program changes the date only, and the second one the letter only.
+    for program in ["chage", "usermod"] {
+        let case = Case::account("P", "19500");
+        let machine = Machine::new(&case);
+        let before = machine.state();
+        let by_hand = case.by_hand();
+        let (undo, change) = by_hand.parts.split_last().unwrap();
+        machine.run(change);
+        let files = ["undo", "before"].map(|end| machine.at(&format!("/root/seawall-p1.{end}")));
+        let kept = files.each_ref().map(|path| file(path).unwrap());
+        let stand_in = machine.at("/usr/sbin").join(program);
+        std::fs::remove_file(&stand_in).unwrap();
+        std::os::unix::fs::symlink("/bin/true", &stand_in).unwrap();
+        let answers = machine.run([undo]);
+        assert_eq!(answers[0].1.last().unwrap().0, Some(1), "{answers:?}");
+        let left = files.each_ref().map(|path| file(path));
+        assert_eq!(left, kept.map(Some), "{program}");
+
+        std::fs::remove_file(&stand_in).unwrap();
+        std::fs::hard_link(machine.at("/usr/sbin/sudo"), &stand_in).unwrap();
+        assert_works(&machine.run([undo]));
+        assert_eq!(machine.state(), before, "{program}");
+    }
+}
+
+/// The first look shows a drop-in that is a link, which the helper refuses. The undo could not put the
+/// link back.
+#[test]
+fn a_drop_in_that_is_a_link_is_seen() {
+    let case = Case::ssh(false);
+    let machine = Machine::new(&case);
+    std::os::unix::fs::symlink("missing.conf", machine.drop_in()).unwrap();
+    let by_hand = case.by_hand();
+    let answers = machine.run(by_hand.parts.iter().filter(|p| p.kind == Kind::Look));
+    let mut printed = answers.iter().flat_map(|(_, answers)| answers);
+    let link = |line: &str| line.starts_with('l') && line.contains("-> missing.conf");
+    assert!(printed.any(|(_, line)| link(line)), "{answers:?}");
 }
 
 /// The comparison finds a text that differs from the recipe in one place.

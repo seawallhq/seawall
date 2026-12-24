@@ -1073,7 +1073,9 @@ The text has these parts, in this order:
     The SSH fix and the account fix are as strong as root, and the text says so.
 *   What is not the same as with Seawall.
 *   The numbered steps, each with its sentences and commands.
-    The first steps look whether somebody ran the commands before.
+    The first step sets the messages of the session to English, because the text names English words.
+    The next steps look whether somebody ran the commands before.
+    For the SSH fix, the person also stops when its settings file is a link.
     The SSH fix and the firewall fix start a timer that undoes the change when the person does not stop it.
     The account fix has no timer.
 *   `UNDO`, which takes the change back.
@@ -1082,6 +1084,7 @@ The text has these parts, in this order:
 These differences from Seawall can come up, and no other:
 
 *   The firewall table has its own name, `manual-port-<port>`, with its own file, unit and drop-in.
+    The port is open for a moment while `nftables.service` reloads.
 *   The undo timer runs plain commands.
     A restart of the server ends it.
     An SSH change that nobody confirmed then stays, and a firewall table that nobody confirmed is gone.
