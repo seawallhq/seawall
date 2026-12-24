@@ -476,6 +476,8 @@ The work of reading one ruleset has a limit, so that no ruleset keeps the helper
 *   `seawall_tables`: `missing` for every table
 *   `listening_ports`: `no` as the last word of each line
 
+So a loaded table is `missing` there too. The manager is `mixed` also on a target with one manager. Before you restart the unit or reverse a plan, read "A table with a file that is not loaded".
+
 The two sudo facts read `/etc/sudoers` and every file that it includes.
 
 Some bytes of a name or a path print as a backslash and three octal digits. These are the space (`\040`), the backslash (`\134`) and each byte that is not printable ASCII. A byte that is not valid UTF-8 prints as its own escape, such as `\377`. In `<users>` and `<run-as>`, a comma inside a name prints as `\054`. In `<run-as>`, a parenthesis or a colon inside a name prints as `\050`, `\051` or `\072`.
@@ -1091,7 +1093,17 @@ To look for a cycle after a boot, run `journalctl -b | grep 'ordering cycle'`.
 
 ### A table with a file that is not loaded
 
-The check `firewall-seawall-tables-loaded` finds a table that has a file and is not loaded, `missing` in `inspect seawall_tables`. Look at the mark of the plan first, as root:
+The check `firewall-seawall-tables-loaded` finds a table that has a file and is not loaded, `missing` in `inspect seawall_tables`. The helper also reports `missing` for a loaded table when the ruleset is over its work limit. So look at the table first, as root:
+
+```sh
+nft list table inet seawall-<plan id>
+```
+
+If the command prints the table with its rules and without `flags dormant`, the table is loaded. Do not restart the unit, and do not reverse the plan. A reverse removes a rule that protects the port.
+
+Then run the check again. If the finding stays, the ruleset is over the work limit. The finding goes away only when the ruleset is smaller, for example with a shorter blocklist.
+
+If the table is not loaded, look at the mark of the plan, as root:
 
 ```sh
 cat /etc/seawall-target/nftables/seawall-<plan id>.mark
@@ -1126,6 +1138,8 @@ Restart the unit only when both of these hold:
 
 *   The target has no file `reverse-failed` for the plan.
 *   The last line of the output is `outcome apply "applied"`. The gateway writes it after `confirm` succeeded, and a later reverse through Seawall adds lines after it. No output means that this record does not know the plan.
+
+If the restart does not load the table, `journalctl -u seawall-firewall.service` names the reason.
 
 ```sh
 systemctl restart seawall-firewall.service

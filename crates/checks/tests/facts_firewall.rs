@@ -138,8 +138,9 @@ fn the_ufw_advices_give_one_set_of_commands_that_keeps_ssh_open() {
 
 /// A restart loads a reversed rule again when the reverse could not remove the table file. So the
 /// advice allows it on both signs of a fix that is still wanted, and names the reverse for the rest.
-/// A table with no mark comes first: no restart loads it, and the advice names the section with the
-/// way on.
+/// The look at the table comes first: a loaded table is `missing` too when the ruleset is over the
+/// limit of the helper, and a reverse would remove its rule. A table with no mark comes next: no
+/// restart loads it, and the advice names the section with the way on.
 #[test]
 fn the_advice_of_a_missing_table_restarts_only_a_fix_that_was_not_reversed() {
     let advice = get(&built_in(), "firewall-seawall-tables-loaded")
@@ -147,6 +148,7 @@ fn the_advice_of_a_missing_table_restarts_only_a_fix_that_was_not_reversed() {
         .to_string();
     let section = "A table with a file that is not loaded";
     let order = [
+        "nft list table inet seawall-<plan id>",
         "If /etc/seawall-target/nftables has no seawall-<plan id>.mark, ",
         "a restart loads nothing",
         section,
