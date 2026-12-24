@@ -238,13 +238,27 @@ fn finish(corr: &str, status: RunStatus, results: Results) -> Outcome {
 }
 
 /// The text line of an entry of `lines` in a `check`, `status` or `fix_plan` response:
-/// `<target> <check> <state> [<reason>]`.
+/// `<target> <check> <state> [<reason>]`, and after `cannot_tell` the file and the line.
 pub(crate) fn check_line(item: &Value) -> String {
     let name = str_of(item.get("target"));
     // A gate entry has no check id. `-` keeps four columns and is never a check id.
     let check = item.get("check").and_then(Value::as_str).unwrap_or("-");
     let state = str_of(item.get("state"));
-    with_reason(format!("{name} {check} {state}"), item)
+    let text = with_reason(format!("{name} {check} {state}"), item);
+    match cannot_tell_place(item.get("results")) {
+        Some(place) => format!("{text} {place}"),
+        None => text,
+    }
+}
+
+/// The file and the line of the first read that ended with `cannot_tell`.
+pub(crate) fn cannot_tell_place(results: Option<&Value>) -> Option<&str> {
+    let read = results?
+        .as_array()?
+        .iter()
+        .find(|read| str_of(read.get("read_reason")) == "cannot_tell")?;
+    let detail = str_of(read.get("detail"));
+    protocol::cannot_tell_place(&detail[detail.find(protocol::CANNOT_TELL)?..])
 }
 
 /// An entry of `lines` in a `check` response. `results` is passed through and not checked.
@@ -312,7 +326,7 @@ mod tests {
     #[test]
     fn a_run_with_a_finding_and_a_gate_entry() {
         let results = results_of(&format!(
-            r#"{{"target":"web-1","check":"ssh-password-login","state":"finding","reason":null,"results":[],"fingerprint":"{FP}"}},{{"target":"web-1","check":"open-port","state":"check_failed","reason":"read_failed","results":[{{"argument":null}}],"fingerprint":"{FP}"}},{{"target":"db-1","check":null,"state":"refused","reason":"host_key_mismatch","results":[],"fingerprint":"{FP}"}}"#
+            r#"{{"target":"web-1","check":"ssh-password-login","state":"finding","reason":null,"results":[],"fingerprint":"{FP}"}},{{"target":"web-1","check":"open-port","state":"check_failed","reason":"read_failed","results":[{{"argument":null}}],"fingerprint":"{FP}"}},{{"target":"db-1","check":null,"state":"refused","reason":"host_key_mismatch","results":[],"fingerprint":"{FP}"}},{{"target":"db-1","check":"accounts-root-umask","state":"check_failed","reason":"cannot_tell","results":[{{"read_reason":"cannot_tell","detail":"seawall-helper: cannot read shell_settings: cannot tell: /root/.bashrc line 12"}}],"fingerprint":"{FP}"}}"#
         ));
         let lines: Vec<String> = results.entries.iter().map(check_line).collect();
         assert_eq!(
@@ -321,6 +335,7 @@ mod tests {
                 "web-1 ssh-password-login finding",
                 "web-1 open-port check_failed read_failed",
                 "db-1 - refused host_key_mismatch",
+                "db-1 accounts-root-umask check_failed cannot_tell /root/.bashrc line 12",
             ]
         );
         let o = finish("r1", status("complete", 1, &format!("{WEB},{DB}")), results);

@@ -7,7 +7,7 @@ use std::fs;
 use std::path::Path;
 
 use checks::{Class, Fact, NoPlan, PlanInputs, ReadKey, State};
-use protocol::parse::{FileMeta, config, passwd_shadow, shell_settings};
+use protocol::parse::{FileMeta, config, login_shell, passwd_shadow, shell_settings};
 
 use common::{
     NO_LOGIN_SHELLS, RELEASES, accounts::ACCOUNT_CHECKS, built_in, get, item, key, repo, state_of,
@@ -152,20 +152,21 @@ fn the_account_checks_on_the_files_of_each_image() {
         )
         .unwrap();
         // The fixture has a line "==> <path> <==" before each file.
-        let profile_d = raw("profile-d")
-            .split("==> /etc/profile.d/")
+        let mut files: BTreeMap<String, String> = raw("profile-d")
+            .split("==> ")
             .skip(1)
             .map(|part| part.split_once(" <==\n").unwrap())
-            .filter(|(file, _)| file.ends_with(".sh"))
             .map(|(file, text)| (file.to_string(), text.to_string()))
             .collect();
-        let files = shell_settings::LoginFiles {
-            profile: raw("etc-profile"),
-            bash_bashrc: raw("etc-bash-bashrc"),
-            profile_d,
-            root_profile: raw("root-profile"),
-            root_bashrc: raw("root-bashrc"),
-        };
+        for (path, part) in [
+            ("/etc/profile", "etc-profile"),
+            ("/etc/bash.bashrc", "etc-bash-bashrc"),
+            ("/root/.profile", "root-profile"),
+            ("/root/.bashrc", "root-bashrc"),
+        ] {
+            files.insert(path.to_string(), raw(part));
+        }
+        let shell_settings_value = login_shell::shell_settings(&mut files).unwrap();
         let config_value = |id: &str, key: &str| {
             let texts = config::Texts {
                 main: Some(match id {
@@ -183,7 +184,7 @@ fn the_account_checks_on_the_files_of_each_image() {
             Fact::Groups => passwd_shadow::groups_value(&groups).unwrap(),
             Fact::Shells => shell_settings::shells(&raw("etc-shells")),
             Fact::RootPath => root_path.clone(),
-            Fact::ShellSettings => shell_settings::shell_settings(&files),
+            Fact::ShellSettings => shell_settings_value.clone(),
             Fact::ConfigValue => config_value(&key.words[0], &key.words[1]),
             fact => panic!("{fact:?}"),
         };
@@ -405,6 +406,8 @@ fn the_edge_values_of_the_account_checks() {
         ("027", "900 readonly", State::Clean, State::Clean),
         ("077", "901 readonly", State::Clean, State::Finding),
         ("022", "900 not-readonly", State::Finding, State::Finding),
+        // A helper of the previous release prints `other`.
+        ("other", "other readonly", State::Finding, State::Finding),
     ] {
         let value = settings(root, tmout);
         for (id, state) in [

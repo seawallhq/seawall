@@ -7,4 +7,4 @@ if [ "$BASH" ]; then
 fi
 
 mesg n 2> /dev/null || true
-FIXTURE_TOKEN=seawall-fixture-secret-22
+LESS=seawall-fixture-secret-22

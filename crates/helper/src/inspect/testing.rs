@@ -13,7 +13,7 @@ use protocol::tables::Program;
 use rustix::fs::FileType;
 
 use super::accounts::{GROUP, PASSWD, SHADOW};
-use super::login_files::{BASH_BASHRC, ENVIRONMENT, PROFILE, PROFILE_D, ROOT_BASHRC, SHELLS};
+use super::login_files::{ENVIRONMENT, PROFILE_D, SHELLS};
 use super::packages::DPKG_FORMAT;
 use super::{
     Cannot, HELPER_PATH, Host, LOGIN_DEFS, PENDING_DIR, RULESET_RETRY_TIME, TABLES_DIR, batch_on,
@@ -29,6 +29,11 @@ pub(crate) const MACHINES: [&str; 4] = [
     "ubuntu-clean",
     "ubuntu-planted",
 ];
+
+/// The files of a login shell, for `shell_settings`.
+pub(crate) const PROFILE: &str = "/etc/profile";
+pub(crate) const BASH_BASHRC: &str = "/etc/bash.bashrc";
+pub(crate) const ROOT_BASHRC: &str = "/root/.bashrc";
 
 pub(crate) const DISTRIBUTIONS: [&str; 2] = ["debian-13", "ubuntu-24.04"];
 
@@ -133,6 +138,8 @@ pub(crate) struct Fake {
     pub(crate) denied: HashSet<PathBuf>,
     /// Paths that lead to the null device.
     pub(crate) null: HashSet<PathBuf>,
+    /// Paths that lead to a named pipe.
+    pub(crate) pipes: HashSet<PathBuf>,
     /// Files that their owner can execute.
     pub(crate) executable: HashSet<PathBuf>,
     /// Files whose mode cannot be read, although their text can.
@@ -188,6 +195,7 @@ impl Fake {
             folders: HashMap::new(),
             denied: HashSet::new(),
             null: HashSet::new(),
+            pipes: HashSet::new(),
             executable: HashSet::new(),
             no_mode: HashSet::new(),
             stats: HashMap::new(),
@@ -271,6 +279,11 @@ impl Fake {
 
     pub(crate) fn null(mut self, path: &str) -> Self {
         self.null.insert(PathBuf::from(path));
+        self
+    }
+
+    pub(crate) fn pipe(mut self, path: &str) -> Self {
+        self.pipes.insert(PathBuf::from(path));
         self
     }
 
@@ -406,7 +419,8 @@ impl Host for Fake {
 
     fn read_config(&self, path: &Path) -> Result<String, FsError> {
         self.read.borrow_mut().push(path.to_path_buf());
-        if self.null.contains(path) || self.folders.contains_key(path) {
+        if self.null.contains(path) || self.pipes.contains(path) || self.folders.contains_key(path)
+        {
             return Err(FsError::NotRegular);
         }
         if self.denied.contains(path) {
@@ -456,6 +470,8 @@ impl Host for Fake {
             Some(Kind::Folder)
         } else if self.null.contains(&path) {
             Some(Kind::Null)
+        } else if self.pipes.contains(&path) {
+            Some(Kind::Other)
         } else if self.files.contains_key(&path) || self.denied.contains(&path) {
             Some(Kind::File)
         } else {

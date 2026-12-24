@@ -294,7 +294,7 @@ title = "root's umask closes new files to others"
 profiles = ["strict"]
 exposure = "hardening"
 read = [{ fact = "shell_settings", finding_when = { any_line = { 1 = { equals = "umask_root" }, 2 = { not_in = ["027", "077"] } } } }]
-advice = "No shell file sets the umask 027 or 077 for root, so other users can read the files that root makes in a shell. Write the line umask 027 in /root/.bashrc. A service that reads a file that root makes later, such as a web server, then needs its group on that file. The check reads shell files only. It does not see a umask that only PAM sets, because its value depends on the way of login, and it reports that server too."
+advice = "No shell file sets the umask 027 or 077 for root, so other users can read the files that root makes in a shell. Write the line umask 027 at the end of /root/.bashrc. A service that reads a file that root makes later, such as a web server, then needs its group on that file. The check reads shell files only. It does not see a umask that only PAM sets, because its value depends on the way of login, and it reports that server too."
 refs = "cis-pending"
 
 [[check]]

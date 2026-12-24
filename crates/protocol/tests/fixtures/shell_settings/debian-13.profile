@@ -32,4 +32,4 @@ if [ -d /etc/profile.d ]; then
   done
   unset i
 fi
-FIXTURE_TOKEN="seawall-fixture-secret-7"
+LESS="seawall-fixture-secret-7"

@@ -12,7 +12,7 @@ pub const MIN_VERSION: u64 = 1;
 /// The reasons of version 2 in `outputs.reason`, each once. docs/evidence-schema.md lists them
 /// with the kinds that carry them. The reader does not check `outputs`, so this list is the
 /// contract that the later writers of the record follow.
-pub const REASONS: [&str; 41] = [
+pub const REASONS: [&str; 42] = [
     "requirement_not_met",
     "no_checks_for_distribution",
     "scan_incomplete",
@@ -20,6 +20,7 @@ pub const REASONS: [&str; 41] = [
     "deadline",
     "helper_too_old",
     "read_failed",
+    "cannot_tell",
     "unexpected_value",
     "release_unknown",
     "clock_too_early",

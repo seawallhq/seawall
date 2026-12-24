@@ -38,11 +38,11 @@ struct Failure {
 
 impl Failure {
     /// The outcome that the library evaluates: `deadline` for a read whose deadline passed,
-    /// `helper_too_old` for a fact or an id that the helper does not know, and `read_failed` for
-    /// every other failure.
+    /// `helper_too_old` for a fact or an id that the helper does not know, `cannot_tell` for a line
+    /// that the helper cannot read a value from, and `read_failed` for every other failure.
     fn outcome(&self) -> ReadOutcome {
         let reason = match self.reason {
-            "deadline" | "helper_too_old" => self.reason,
+            "deadline" | "helper_too_old" | "cannot_tell" => self.reason,
             _ => "read_failed",
         };
         ReadOutcome::Failed {
@@ -769,19 +769,30 @@ mod tests {
     }
 
     #[test]
-    fn a_read_past_its_deadline_gives_deadline() {
+    fn a_read_with_a_reason_of_its_own_gives_it() {
         let library = library();
-        let mut fake = Fake::new(&[
-            ("os_release", Ok("debian 13")),
+        for (error, reason) in [
             (
-                "ssh_password_login",
-                Err(ReadError::Deadline("the deadline passed".into())),
+                ReadError::Deadline("the deadline passed".into()),
+                "deadline",
             ),
-        ]);
-        let lines = run_ids(&library, &["ssh-password-login"], &mut fake);
-        assert_eq!(lines[0].state, "check_failed");
-        assert_eq!(lines[0].reason.as_deref(), Some("deadline"));
-        assert_eq!(lines[0].outputs["results"][0]["read_reason"], "deadline");
+            (
+                ReadError::CannotTell("cannot tell: /root/.bashrc line 12".into()),
+                "cannot_tell",
+            ),
+        ] {
+            let detail = error.detail();
+            let mut fake = Fake::new(&[
+                ("os_release", Ok("debian 13")),
+                ("ssh_password_login", Err(error)),
+            ]);
+            let lines = run_ids(&library, &["ssh-password-login"], &mut fake);
+            assert_eq!(lines[0].state, "check_failed");
+            assert_eq!(lines[0].reason.as_deref(), Some(reason));
+            let result = &lines[0].outputs["results"][0];
+            assert_eq!(result["read_reason"], reason);
+            assert_eq!(result["detail"], detail);
+        }
     }
 
     #[test]

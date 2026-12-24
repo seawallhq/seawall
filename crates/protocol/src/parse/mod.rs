@@ -27,6 +27,7 @@ pub mod cgroup;
 pub mod config;
 pub mod dpkg_status;
 pub mod limits;
+pub mod login_shell;
 pub mod nft;
 pub mod nft_input;
 pub mod os_release;

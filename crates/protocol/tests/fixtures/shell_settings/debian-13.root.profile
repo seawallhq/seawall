@@ -5,4 +5,4 @@ if [ "$BASH" ]; then
     . ~/.bashrc
   fi
 fi
-FIXTURE_TOKEN=seawall-fixture-secret-9
+LESS=seawall-fixture-secret-9

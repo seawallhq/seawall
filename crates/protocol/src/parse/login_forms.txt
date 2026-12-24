@@ -1,0 +1,570 @@
+if [ "$(id -u)" -eq 0 ]; then
+PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+else
+PATH="/usr/local/bin:/usr/bin:/bin:/usr/local/games:/usr/games"
+fi
+
+if [ "${PS1-}" ]; then
+if [ "${BASH-}" ] && [ "$BASH" != "/bin/sh" ]; then
+if [ -f /etc/bash.bashrc ]; then
+. /etc/bash.bashrc
+fi
+else
+if [ "$(id -u)" -eq 0 ]; then
+PS1='# '
+else
+PS1='$ '
+fi
+fi
+fi
+
+if [ -d /etc/profile.d ]; then
+for i in /etc/profile.d/*.sh; do
+if [ -r $i ]; then
+. $i
+fi
+done
+unset i
+fi
+
+[ -z "$PS1" ] && return
+
+shopt -s checkwinsize
+
+if [ -z "${debian_chroot:-}" ] && [ -r /etc/debian_chroot ]; then
+debian_chroot=$(cat /etc/debian_chroot)
+fi
+
+if ! [ -n "${SUDO_USER}" -a -n "${SUDO_PS1}" ]; then
+PS1='${debian_chroot:+($debian_chroot)}\u@\h:\w\$ '
+fi
+
+if [ -x /usr/lib/command-not-found -o -x /usr/share/command-not-found/command-not-found ]; then
+function command_not_found_handle {
+if [ -x /usr/lib/command-not-found ]; then
+/usr/lib/command-not-found -- "$1"
+return $?
+elif [ -x /usr/share/command-not-found/command-not-found ]; then
+/usr/share/command-not-found/command-not-found -- "$1"
+return $?
+else
+printf "%s: command not found\n" "$1" >&2
+return 127
+fi
+}
+fi
+
+if [ "$BASH" ]; then
+if [ -f ~/.bashrc ]; then
+. ~/.bashrc
+fi
+fi
+
+mesg n 2> /dev/null || true
+
+case $- in
+*i*) ;;
+*) return;;
+esac
+
+shopt -s histappend
+
+case "$TERM" in
+xterm-color|*-256color) color_prompt=yes;;
+esac
+
+if [ -n "$force_color_prompt" ]; then
+if [ -x /usr/bin/tput ] && tput setaf 1 >&/dev/null; then
+color_prompt=yes
+else
+color_prompt=
+fi
+fi
+
+if [ "$color_prompt" = yes ]; then
+PS1='${debian_chroot:+($debian_chroot)}\[\033[01;32m\]\u@\h\[\033[00m\]:\[\033[01;34m\]\w\[\033[00m\]\$ '
+else
+PS1='${debian_chroot:+($debian_chroot)}\u@\h:\w\$ '
+fi
+
+unset color_prompt force_color_prompt
+
+case "$TERM" in
+xterm*|rxvt*)
+PS1="\[\e]0;${debian_chroot:+($debian_chroot)}\u@\h: \w\a\]$PS1"
+;;
+*)
+;;
+esac
+
+if [ -x /usr/bin/dircolors ]; then
+test -r ~/.dircolors && eval "$(dircolors -b ~/.dircolors)" || eval "$(dircolors -b)"
+alias ls='ls --color=auto'
+fi
+
+if [ -f ~/.bash_aliases ]; then
+. ~/.bash_aliases
+fi
+
+if ! shopt -oq posix; then
+if [ -f /usr/share/bash-completion/bash_completion ]; then
+. /usr/share/bash-completion/bash_completion
+elif [ -f /etc/bash_completion ]; then
+. /etc/bash_completion
+fi
+fi
+
+if [ -n "$BASH_VERSION" ]; then
+if [ -f "$HOME/.bashrc" ]; then
+. "$HOME/.bashrc"
+fi
+fi
+
+if [ -d "$HOME/bin" ] ; then
+PATH="$HOME/bin:$PATH"
+fi
+
+if [ -d "$HOME/.local/bin" ] ; then
+PATH="$HOME/.local/bin:$PATH"
+fi
+
+if [ -d /etc/profile.d ]; then
+for i in $(run-parts --list --regex '^[a-zA-Z0-9_][a-zA-Z0-9._-]*\.sh$' /etc/profile.d); do
+if [ -r $i ]; then
+. $i
+fi
+done
+unset i
+fi
+
+[ -z "${PS1-}" ] && return
+
+if [ -z "${debian_chroot:-}" ] && [ -r /etc/debian_chroot ]; then
+debian_chroot=$(< /etc/debian_chroot)
+fi
+
+if ! [ -n "${SUDO_USER-}" -a -n "${SUDO_PS1-}" ]; then
+PS1='${debian_chroot:+($debian_chroot)}\u@\h:\w\$ '
+fi
+
+if [ "${PS1-}" ]; then
+if [ "${BASH-}" ] && [ "$BASH" != "/bin/sh" ]; then
+if [ -f /etc/bash.bashrc ]; then
+. /etc/bash.bashrc
+fi
+else
+if [ "`id -u`" -eq 0 ]; then
+PS1='# '
+else
+PS1='$ '
+fi
+fi
+fi
+
+if [ ! -e "$HOME/.sudo_as_admin_successful" ] && [ ! -e "$HOME/.hushlogin" ] ; then
+case " $(groups) " in *\ admin\ *|*\ sudo\ *)
+if [ -x /usr/bin/sudo ]; then
+cat <<-EOF
+To run a command as administrator (user "root"), use "sudo <command>".
+See "man sudo_root" for details.
+EOF
+fi
+esac
+fi
+
+eval $(/usr/bin/locale-check C.UTF-8)
+
+[ -x /usr/bin/lesspipe ] && eval "$(SHELL=/bin/sh lesspipe)"
+
+if [ -z "$debian_chroot" ] && [ -r /etc/debian_chroot ]; then
+debian_chroot=$(cat /etc/debian_chroot)
+fi
+
+case "$TERM" in
+xterm-color) color_prompt=yes;;
+esac
+
+if [ -x /usr/bin/dircolors ]; then
+test -r ~/.dircolors && eval "$(dircolors -b ~/.dircolors)" || eval "$(dircolors -b)"
+alias ls='ls --color=auto'
+alias grep='grep --color=auto'
+alias fgrep='fgrep --color=auto'
+alias egrep='egrep --color=auto'
+fi
+
+alias alert='notify-send --urgency=low -i "$([ $? = 0 ] && echo terminal || echo error)" "$(history|tail -n1|sed -e '\''s/^\s*[0-9]\+\s*//;s/[;&|]\s*alert$//'\'')"'
+
+case "$TERM" in
+xterm*|vte*|gnome*)
+for _hook in /etc/profile.d/vte*.sh; do : ; done
+if [ -r $_hook ]; then
+. $_hook
+fi
+unset _hook
+;;
+xterm*|rxvt*)
+;;
+*)
+;;
+esac
+
+if [ -x /usr/lib/command-not-found ] || [ -x /usr/share/command-not-found/command-not-found ]; then
+function command_not_found_handle {
+if [ -x /usr/lib/command-not-found ]; then
+/usr/lib/command-not-found -- "$1"
+return $?
+elif [ -x /usr/share/command-not-found/command-not-found ]; then
+/usr/share/command-not-found/command-not-found -- "$1"
+return $?
+else
+printf "%s: command not found\n" "$1" >&2
+return 127
+fi
+}
+fi
+
+if [ -n "${SHELL_PROMPT_PREFIX-}" ]; then
+PS1="$SHELL_PROMPT_PREFIX$PS1"
+fi
+
+if [ -n "${SHELL_PROMPT_SUFFIX-}" ]; then
+PS1="$PS1$SHELL_PROMPT_SUFFIX"
+fi
+
+if [ -n "${SHELL_WELCOME-}" ]; then
+printf '%b\n' "$SHELL_WELCOME"
+fi
+
+locale_warn() {
+command -v local >/dev/null && local _local="local" ||
+typeset _local="typeset"
+$_local bad_names="" bad_lcs="" key="" val="" var="" vars="" bad_kv=""
+$_local w1 w2 w3 w4 remain
+[ "${ZSH_NAME+zsh}" = "zsh" ] && emulate -L sh
+while read -r w1 w2 w3 w4 remain; do
+case "$w1" in
+locale:) bad_names="${bad_names} ${w4}";;
+*)
+key=${w1%%=*}
+val=${w1#*=}
+val=${val#\"}
+val=${val%\"}
+vars="${vars} $key=$val";;
+esac
+done
+for bad in $bad_names; do
+for var in ${vars}; do
+[ "${bad}" = "${var%=*}" ] || continue
+val=${var#*=}
+[ "${bad_lcs#* ${val}}" = "${bad_lcs}" ] &&
+bad_lcs="${bad_lcs} ${val}"
+bad_kv="${bad_kv} $bad=$val"
+break
+done
+done
+bad_lcs=${bad_lcs# }
+bad_kv=${bad_kv# }
+[ -n "$bad_lcs" ] || return 0
+printf "_____________________________________________________________________\n"
+printf "WARNING! Your environment specifies an invalid locale.\n"
+printf " The unknown environment variables are:\n   %s\n" "$bad_kv"
+printf " This can affect your user experience significantly, including the\n"
+printf " ability to manage packages. You may install the locales by running:\n\n"
+printf " sudo dpkg-reconfigure locales\n\n"
+printf " and select the missing language. Alternatively, you can install the\n"
+printf " locales-all package:\n\n"
+printf " sudo apt-get install locales-all\n\n"
+printf "To disable this message for all users, run:\n"
+printf "   sudo touch /var/lib/cloud/instance/locale-check.skip\n"
+printf "_____________________________________________________________________\n\n"
+: > ~/.cloud-locale-test.skip 2>/dev/null || :
+}
+
+[ -f ~/.cloud-locale-test.skip -o -f /var/lib/cloud/instance/locale-check.skip ] ||
+locale 2>&1 | locale_warn
+
+unset locale_warn
+
+if [ "x${BASH_VERSION-}" != x -a "x${PS1-}" != x -a "x${BASH_COMPLETION_VERSINFO-}" = x ]; then
+if [ "${BASH_VERSINFO[0]}" -gt 4 ] ||
+[ "${BASH_VERSINFO[0]}" -eq 4 -a "${BASH_VERSINFO[1]}" -ge 2 ]; then
+[ -r "${XDG_CONFIG_HOME:-$HOME/.config}/bash_completion" ] &&
+. "${XDG_CONFIG_HOME:-$HOME/.config}/bash_completion"
+if shopt -q progcomp && [ -r /usr/share/bash-completion/bash_completion ]; then
+. /usr/share/bash-completion/bash_completion
+fi
+fi
+fi
+
+if [ -r "/usr/bin/byobu-launch" ]; then
+if [ "$LC_BYOBU" = "0" ]; then
+true
+elif [ "$LC_BYOBU" = "1" ]; then
+. /usr/bin/byobu-launch
+elif [ -e "/etc/byobu/autolaunch" ]; then
+. /usr/bin/byobu-launch
+elif [ "$LC_TERMTYPE" = "byobu" ]; then
+. /usr/bin/byobu-launch
+elif [ "$LC_TERMTYPE" = "byobu-screen" ]; then
+export BYOBU_BACKEND="screen"
+. /usr/bin/byobu-launch
+elif [ "$LC_TERMTYPE" = "byobu-tmux" ]; then
+export BYOBU_BACKEND="tmux"
+. /usr/bin/byobu-launch
+fi
+fi
+
+locale_warn() {
+command -v local > /dev/null && local _local="local" ||
+typeset _local="typeset"
+$_local bad_names="" bad_lcs="" key="" val="" var="" vars="" bad_kv=""
+$_local w1 w2 w3 w4 remain
+[ "${ZSH_NAME+zsh}" = "zsh" ] && emulate -L sh
+while read -r w1 w2 w3 w4 remain; do
+case "$w1" in
+locale:) bad_names="${bad_names} ${w4}" ;;
+*)
+key=${w1%%=*}
+val=${w1#*=}
+val=${val#\"}
+val=${val%\"}
+vars="${vars} $key=$val"
+;;
+esac
+done
+for bad in $bad_names; do
+for var in ${vars}; do
+[ "${bad}" = "${var%=*}" ] || continue
+val=${var#*=}
+[ "${bad_lcs#* ${val}}" = "${bad_lcs}" ] &&
+bad_lcs="${bad_lcs} ${val}"
+bad_kv="${bad_kv} $bad=$val"
+break
+done
+done
+bad_lcs=${bad_lcs# }
+bad_kv=${bad_kv# }
+[ -n "$bad_lcs" ] || return 0
+printf "_____________________________________________________________________\n"
+printf "WARNING! Your environment specifies an invalid locale.\n"
+printf " The unknown environment variables are:\n   %s\n" "$bad_kv"
+printf " This can affect your user experience significantly, including the\n"
+printf " ability to manage packages. You may install the locales by running:\n\n"
+$_local bad invalid="" to_gen="" sfile="/usr/share/i18n/SUPPORTED"
+$_local local pkgs=""
+if [ -e "$sfile" ]; then
+for bad in ${bad_lcs}; do
+grep -q -i "${bad}" "$sfile" &&
+to_gen="${to_gen} ${bad}" ||
+invalid="${invalid} ${bad}"
+done
+else
+printf "  sudo apt-get install locales\n"
+to_gen=$bad_lcs
+fi
+to_gen=${to_gen# }
+$_local pkgs=""
+for bad in ${to_gen}; do
+pkgs="${pkgs} language-pack-${bad%%_*}"
+done
+pkgs=${pkgs# }
+if [ -n "${pkgs}" ]; then
+printf "   sudo apt-get install ${pkgs# }\n"
+printf "     or\n"
+printf "   sudo locale-gen ${to_gen# }\n"
+printf "\n"
+fi
+for bad in ${invalid}; do
+printf "WARNING: '${bad}' is an invalid locale\n"
+done
+printf "To see all available language packs, run:\n"
+printf "   apt-cache search \"^language-pack-[a-z][a-z]$\"\n"
+printf "To disable this message for all users, run:\n"
+printf "   sudo touch /var/lib/cloud/instance/locale-check.skip\n"
+printf "_____________________________________________________________________\n\n"
+: > ~/.cloud-locale-test.skip 2> /dev/null || :
+}
+
+cloud_init_warnings() {
+command -v local > /dev/null && local _local="local" ||
+typeset _local="typeset"
+$_local warning="" idir="/var/lib/cloud/instance" n=0
+$_local warndir="$idir/warnings"
+$_local ufile="$HOME/.cloud-warnings.skip" sfile="$warndir/.skip"
+[ -d "$warndir" ] || return 0
+[ ! -f "$ufile" ] || return 0
+[ ! -f "$sfile" ] || return 0
+for warning in "$warndir"/*; do
+[ -f "$warning" ] || continue
+cat "$warning"
+n=$((n + 1))
+done
+[ $n -eq 0 ] && return 0
+echo ""
+echo "Disable the warnings above by:"
+echo "  touch $ufile"
+echo "or"
+echo "  touch $sfile"
+}
+
+cloud_init_warnings 1>&2
+
+unset cloud_init_warnings
+
+snap_bin_path="/snap/bin"
+
+if test -n "${PATH##*${snap_bin_path}}" && test -n "${PATH##*${snap_bin_path}:*}"; then
+export PATH="$PATH:${snap_bin_path}"
+fi
+
+if test -z "$XDG_DATA_DIRS" ; then
+export XDG_DATA_DIRS="/usr/local/share:/usr/share"
+fi
+
+snap_xdg_path="/var/lib/snapd/desktop"
+
+if test -n "${XDG_DATA_DIRS##*${snap_xdg_path}}" && test -n "${XDG_DATA_DIRS##*${snap_xdg_path}:*}"; then
+export XDG_DATA_DIRS="${XDG_DATA_DIRS}:${snap_xdg_path}"
+fi
+
+gawkpath_default () {
+unset AWKPATH
+export AWKPATH=`gawk 'BEGIN {print ENVIRON["AWKPATH"]}'`
+}
+
+gawkpath_prepend () {
+[ -z "$AWKPATH" ] && AWKPATH=`gawk 'BEGIN {print ENVIRON["AWKPATH"]}'`
+export AWKPATH="$*:$AWKPATH"
+}
+
+gawkpath_append () {
+[ -z "$AWKPATH" ] && AWKPATH=`gawk 'BEGIN {print ENVIRON["AWKPATH"]}'`
+export AWKPATH="$AWKPATH:$*"
+}
+
+gawklibpath_default () {
+unset AWKLIBPATH
+export AWKLIBPATH=`gawk 'BEGIN {print ENVIRON["AWKLIBPATH"]}'`
+}
+
+gawklibpath_prepend () {
+[ -z "$AWKLIBPATH" ] && \
+AWKLIBPATH=`gawk 'BEGIN {print ENVIRON["AWKLIBPATH"]}'`
+export AWKLIBPATH="$*:$AWKLIBPATH"
+}
+
+gawklibpath_append () {
+[ -z "$AWKLIBPATH" ] && \
+AWKLIBPATH=`gawk 'BEGIN {print ENVIRON["AWKLIBPATH"]}'`
+export AWKLIBPATH="$AWKLIBPATH:$*"
+}
+
+locale_warn() {
+command -v local >/dev/null && local _local="local" ||
+typeset _local="typeset"
+$_local bad_names="" bad_lcs="" key="" val="" var="" vars="" bad_kv=""
+$_local w1 w2 w3 w4 remain
+[ "${ZSH_NAME+zsh}" = "zsh" ] && emulate -L sh
+while read -r w1 w2 w3 w4 remain; do
+case "$w1" in
+locale:) bad_names="${bad_names} ${w4}";;
+*)
+key=${w1%%=*}
+val=${w1#*=}
+val=${val#\"}
+val=${val%\"}
+vars="${vars} $key=$val";;
+esac
+done
+for bad in $bad_names; do
+for var in ${vars}; do
+[ "${bad}" = "${var%=*}" ] || continue
+val=${var#*=}
+[ "${bad_lcs#* ${val}}" = "${bad_lcs}" ] &&
+bad_lcs="${bad_lcs} ${val}"
+bad_kv="${bad_kv} $bad=$val"
+break
+done
+done
+bad_lcs=${bad_lcs# }
+bad_kv=${bad_kv# }
+[ -n "$bad_lcs" ] || return 0
+printf "_____________________________________________________________________\n"
+printf "WARNING! Your environment specifies an invalid locale.\n"
+printf " The unknown environment variables are:\n   %s\n" "$bad_kv"
+printf " This can affect your user experience significantly, including the\n"
+printf " ability to manage packages. You may install the locales by running:\n\n"
+$_local bad invalid="" to_gen="" sfile="/usr/share/i18n/SUPPORTED"
+$_local local pkgs=""
+if [ -e "$sfile" ]; then
+for bad in ${bad_lcs}; do
+grep -q -i "${bad}" "$sfile" &&
+to_gen="${to_gen} ${bad}" ||
+invalid="${invalid} ${bad}"
+done
+else
+printf "  sudo apt-get install locales\n"
+to_gen=$bad_lcs
+fi
+to_gen=${to_gen# }
+$_local pkgs=""
+for bad in ${to_gen}; do
+pkgs="${pkgs} language-pack-${bad%%_*}"
+done
+pkgs=${pkgs# }
+if [ -n "${pkgs}" ]; then
+printf "   sudo apt-get install ${pkgs# }\n"
+printf "     or\n"
+printf "   sudo locale-gen ${to_gen# }\n"
+printf "\n"
+fi
+for bad in ${invalid}; do
+printf "WARNING: '${bad}' is an invalid locale\n"
+done
+printf "To see all available language packs, run:\n"
+printf "   apt-cache search \"^language-pack-[a-z][a-z]$\"\n"
+printf "To disable this message for all users, run:\n"
+printf "   sudo touch /var/lib/cloud/instance/locale-check.skip\n"
+printf "_____________________________________________________________________\n\n"
+: > ~/.cloud-locale-test.skip 2>/dev/null || :
+}
+
+cloud_init_warnings() {
+command -v local >/dev/null && local _local="local" ||
+typeset _local="typeset"
+$_local warning="" idir="/var/lib/cloud/instance" n=0
+$_local warndir="$idir/warnings"
+$_local ufile="$HOME/.cloud-warnings.skip" sfile="$warndir/.skip"
+[ -d "$warndir" ] || return 0
+[ ! -f "$ufile" ] || return 0
+[ ! -f "$sfile" ] || return 0
+for warning in "$warndir"/*; do
+[ -f "$warning" ] || continue
+cat "$warning"
+n=$((n+1))
+done
+[ $n -eq 0 ] && return 0
+echo ""
+echo "Disable the warnings above by:"
+echo "  touch $ufile"
+echo "or"
+echo "  touch $sfile"
+}
+
+eval "$(dircolors)"
+
+force_color_prompt=yes
+
+shopt -s globstar
+
+PS1='${debian_chroot:+($debian_chroot)}\h:\w\$ '
+
+if [ -f /etc/bash_completion ] && ! shopt -oq posix; then
+. /etc/bash_completion
+fi
+
+alias ll='ls -alF'
+
+alias la='ls -A'
+
+alias l='ls -CF'

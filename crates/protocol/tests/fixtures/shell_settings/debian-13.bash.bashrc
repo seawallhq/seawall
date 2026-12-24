@@ -56,4 +56,4 @@ if [ -x /usr/lib/command-not-found -o -x /usr/share/command-not-found/command-no
 		fi
 	}
 fi
-FIXTURE_TOKEN='seawall-fixture-secret-8'
+LESS='seawall-fixture-secret-8'

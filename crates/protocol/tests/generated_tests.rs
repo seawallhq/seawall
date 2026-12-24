@@ -4,6 +4,7 @@
 //! The first part edits the fixtures: no input may panic, take too long, hold too much memory or
 //! give two results. The second part builds inputs
 //! whose right answer is known, because a reader that skips a line it cannot read hides a finding.
+//! For `login_shell`, that part is `login_shell_generated.rs`, where the right answer is that of bash.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -19,8 +20,8 @@ use protocol::parse::nft::{Firewall, firewall};
 use protocol::parse::nft_input::{RuledPorts, firewall_input, seawall_tables};
 use protocol::parse::ss::{Listening, Socket, listening, sockets};
 use protocol::parse::{
-    ParseError, approvers, cgroup, dpkg_status, limits, os_release, pam, passwd_shadow,
-    shell_settings, sshd, sudoers, systemd_show,
+    ParseError, approvers, cgroup, dpkg_status, limits, login_shell, os_release, pam,
+    passwd_shadow, shell_settings, sshd, sudoers, systemd_show,
 };
 use protocol::tables::{CONFIG_FILES, CONFIG_KEYS, PAM_ARGUMENTS, config_file};
 
@@ -256,16 +257,20 @@ fn edited_shell_settings() {
         let _ = read("root_folders", &text, || {
             shell_settings::root_folders(&text, &text)
         });
-        let files = shell_settings::LoginFiles {
-            profile: text.clone(),
-            bash_bashrc: text.clone(),
-            profile_d: vec![("a.sh".to_string(), text.clone())],
-            root_profile: text.clone(),
-            root_bashrc: text.clone(),
-        };
-        let _ = fact(Fact::ShellSettings, &text, || {
-            ok(shell_settings::shell_settings(&files))
+        let paths = [
+            "/etc/profile",
+            "/etc/bash.bashrc",
+            "/etc/profile.d/a.sh",
+            "/root/.profile",
+            "/root/.bashrc",
+        ];
+        let files = BTreeMap::from(paths.map(|path| (path.to_string(), text.clone())));
+        let settings = read("shell_settings", &text, || {
+            login_shell::shell_settings(&mut files.clone())
         });
+        if let Ok(value) = settings {
+            assert!(Fact::ShellSettings.can_print(&value), "{value:?}");
+        }
         Ok(())
     });
 }
@@ -1137,44 +1142,6 @@ fn an_account_is_locked_only_with_both_locks() {
             Ok(())
         },
     );
-}
-
-// --- Shell settings ---------------------------------------------------------------------------
-
-/// What the shell computes, and a file whose end was not read, never print as a number.
-#[test]
-fn shell_settings_that_are_not_read_are_other() {
-    let noise = &[
-        "umask 022",
-        "TMOUT=600",
-        "# umask 077",
-        "export PATH=/bin",
-        "if true; then umask 077; fi",
-    ];
-    let last = &[
-        "umask $(cat /m); TMOUT=$(cat /t)",
-        "umask $M; TMOUT=$T",
-        "umask `a`; TMOUT=`b`",
-        "umask \"$M\"; export TMOUT=\"$T\"",
-        "umask u=rwx; TMOUT=1h",
-        "umask 022; TMOUT=600; echo 'open",
-        "umask 022; TMOUT=600; echo \"open",
-        "umask 022; TMOUT=600; x=$(open",
-        "umask 022; TMOUT=600; echo `open",
-    ][..];
-    check(CASES, (some_of(noise), select(last)), |(noise, last)| {
-        let profile = format!("{}\n{last}\n", noise.join("\n"));
-        let files = shell_settings::LoginFiles {
-            profile: profile.clone(),
-            ..Default::default()
-        };
-        let got = fact(Fact::ShellSettings, &profile, || {
-            Ok(shell_settings::shell_settings(&files))
-        });
-        let want = "umask_system other -\numask_root other -\ntmout other not-readonly";
-        prop_assert_eq!(got, Ok(want.to_string()), "{}", profile);
-        Ok(())
-    });
 }
 
 // --- Configuration files ----------------------------------------------------------------------

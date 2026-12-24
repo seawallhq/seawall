@@ -33,6 +33,21 @@ pub const EXIT_OK: i32 = 0;
 /// `reverse`, the mode failed and the target is as before. One line on stderr gives the reason.
 pub const EXIT_CANNOT: i32 = 1;
 
+/// The start of the reason when the helper read a file and cannot tell what a line of it does. After
+/// it comes the place, `<file> line <number>`.
+pub const CANNOT_TELL: &str = "cannot tell: ";
+
+/// The most bytes of the place after [`CANNOT_TELL`].
+pub const MAX_PLACE: usize = 512;
+
+/// The place in a reason that starts with [`CANNOT_TELL`]. `None` for another reason, and for a place
+/// that a terminal cannot show as it is: only printable ASCII counts, at most [`MAX_PLACE`] of it.
+pub fn cannot_tell_place(reason: &str) -> Option<&str> {
+    reason.strip_prefix(CANNOT_TELL).filter(|place| {
+        (1..=MAX_PLACE).contains(&place.len()) && place.bytes().all(|c| matches!(c, b' '..=b'~'))
+    })
+}
+
 /// Exit 2: for `apply`, `confirm` and `reverse`, the mode failed and the target can be changed.
 /// The saved state stays for a later `reverse`. One line on stderr gives the reason.
 pub const EXIT_CHANGED: i32 = 2;

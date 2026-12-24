@@ -115,6 +115,7 @@ The owner and mode of a home folder or a folder of `PATH` come from a `stat` tha
 For an entry of `PATH`, every folder from `/` to it and every link on the way count.
 The first folder that another user owns or can write to gives the mode and owner.
 Without one, they are those of the entry, or of the nearest folder above an entry that is no folder.
+At a line of a login file that is not on its closed list, `shell_settings` exits 1 and names the file and the line.
 [helper/install.md](../../helper/install.md), "The account and login files", gives the values and the limits of these facts.
 
 `sudo_defaults` and `sudo_rules` run `cvtsudoers -c '' -f sudoers` on `/etc/sudoers`.
