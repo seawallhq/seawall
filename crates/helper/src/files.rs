@@ -14,8 +14,8 @@ use protocol::parse::limits;
 use protocol::parse::pam::{self, Lookup};
 use protocol::tables::{ConfigFile, ConfigParser, config_file};
 
-use crate::fsops::{FsError, Kind};
-use crate::inspect::{Cannot, Host};
+use crate::fsops::{FsError, Kind, Loops};
+use crate::inspect::{Cannot, Host, package_version};
 
 /// The folders of the PAM files, in the order in which `libpam` looks.
 const PAM_FOLDERS: [&str; 2] = ["/etc/pam.d", "/usr/lib/pam.d"];
@@ -30,7 +30,11 @@ type Read<T> = Result<T, ParseError>;
 /// The value of a listed key, or `unset`.
 pub(crate) fn config_value(host: &dyn Host, id: &str, key: &str) -> Result<String, Cannot> {
     let file = table_entry(id)?;
-    let texts = texts(host, file)?;
+    let mut texts = texts(host, file)?;
+    if file.parser == ConfigParser::Aide && texts.main.is_some() {
+        // With no answer, the version is unknown, and the parser takes the more careful way.
+        texts.aide_version = package_version(host, "aide").ok();
+    }
     Ok(config::value(file, key, &texts, &mut |include| {
         included(host, include)
     })?)
@@ -128,11 +132,12 @@ fn included(host: &dyn Host, include: &Include) -> Read<Vec<String>> {
             rsyslog(host, path, *optional, 0, &mut texts)?;
             Ok(texts)
         }
-        Include::SshClient(path) => match find(host, path)? {
+        Include::SshClient(path) => match find(host, path, Loops::Skip)? {
             Found::Files(paths) => paths.iter().map(|p| read_listed(host, p)).collect(),
             Found::NoFolder | Found::NoFile => Ok(Vec::new()),
         },
-        Include::Chrony(path) => match find(host, path)? {
+        // chrony 4.2 stops at such a link, and the later releases skip it.
+        Include::Chrony(path) => match find(host, path, Loops::Error)? {
             Found::Files(paths) => paths.iter().map(|p| read_listed(host, p)).collect(),
             Found::NoFolder | Found::NoFile => Err(MISSING),
         },
@@ -209,7 +214,7 @@ fn rsyslog(
     } else {
         path.to_string()
     };
-    let paths = match find(host, &pattern)? {
+    let paths = match find(host, &pattern, Loops::Skip)? {
         Found::Files(paths) => paths,
         Found::NoFolder => return Ok(()),
         Found::NoFile if optional => return Ok(()),
@@ -247,8 +252,11 @@ fn absolute(path: &str) -> Read<()> {
 }
 
 /// The files that a path or a pattern names. The folder in front of a pattern is opened first,
-/// because [`Host::glob`] does not tell a folder that it cannot open from an empty one.
-fn find(host: &dyn Host, path: &str) -> Read<Found> {
+/// because [`Host::glob_existing`] does not tell a folder that does not exist from an empty one.
+/// Any folder on the way that cannot be read is an error. `loops` says whether a path that goes on
+/// through a link to itself is one too, when a wildcard found the link. A link to itself that is the
+/// last name is a match, and then a file that cannot be read.
+fn find(host: &dyn Host, path: &str, loops: Loops) -> Read<Found> {
     absolute(path)?;
     let Some(meta) = path.find(['*', '?', '[']) else {
         return Ok(match host.kind(Path::new(path)).map_err(|_| FILE)? {
@@ -256,7 +264,7 @@ fn find(host: &dyn Host, path: &str) -> Read<Found> {
             None => Found::NoFile,
         });
     };
-    // `Host::glob` reads these forms in another way than the C library does.
+    // `Host::glob_existing` reads these forms in another way than the C library does.
     if path.contains('\\') || path.contains("[:") {
         return Err(PATTERN);
     }
@@ -264,22 +272,25 @@ fn find(host: &dyn Host, path: &str) -> Read<Found> {
     if names(host, folder)?.is_none() {
         return Ok(Found::NoFolder);
     }
-    let paths = host.glob(path);
-    // A pattern that matches nothing gives itself.
-    if paths == [Path::new(path)] && !host.exists_or_link(Path::new(path)) {
-        return Ok(Found::Files(Vec::new()));
-    }
+    let paths = host.glob_existing(path, loops).map_err(|_| FOLDER)?;
     Ok(Found::Files(paths))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs::Permissions;
+    use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::PathBuf;
 
     use protocol::facts::Fact;
+    use protocol::parse::config::Include;
     use protocol::tables::{CONFIG_KEYS, PAM_SERVICES, config_file};
 
+    use super::{FOLDER, Found, find, included};
+    use crate::fsops::Loops;
+    use crate::inspect::RealHost;
     use crate::inspect::testing::*;
+    use crate::skip::skip;
 
     const CONFIG_FILE: &str = "a configuration file cannot be read";
 
@@ -591,7 +602,7 @@ mod tests {
             let host = Fake::new()
                 .file(main, &format!("{line}\n"))
                 .folder("/d", &["a.conf"])
-                .glob_to("/d/*.conf", &["/d/a.conf"]);
+                .matching("/d/*.conf", &["/d/a.conf"]);
             assert_eq!(
                 host.read(Fact::ConfigValue, Some(key)),
                 cannot(CONFIG_FILE),
@@ -602,11 +613,84 @@ mod tests {
         let host = Fake::new()
             .file("/etc/ssh/ssh_config", "Include /d/*.conf\n")
             .folder("/d", &["*.conf"])
+            .matching("/d/*.conf", &["/d/*.conf"])
             .file("/d/*.conf", "Ciphers a\n");
         assert_eq!(
             host.read(Fact::ConfigValue, Some("ssh_client Ciphers")),
             value("a")
         );
+    }
+
+    /// A folder below the first one of the pattern that cannot be read is no pattern without a match.
+    #[test]
+    fn a_closed_folder_of_a_pattern() {
+        let pattern = "/d/*/x.conf";
+        for (main, key, line) in [
+            ("/etc/rsyslog.conf", "rsyslog input_imtcp", "$IncludeConfig"),
+            ("/etc/ssh/ssh_config", "ssh_client Ciphers", "Include"),
+            ("/etc/chrony/chrony.conf", "chrony user", "include"),
+        ] {
+            let mut host = Fake::new()
+                .file(main, &format!("{line} {pattern}\n"))
+                .folder("/d", &["sub"]);
+            let read = |host: &Fake| host.read(Fact::ConfigValue, Some(key));
+            assert_eq!(read(&host), unset(), "{line}");
+            host.closed.insert(pattern.to_string());
+            assert_eq!(read(&host), cannot(CONFIG_FOLDER), "{line}");
+        }
+    }
+
+    /// The same on real folders.
+    #[test]
+    fn find_reports_a_closed_folder() {
+        if rustix::process::getuid().is_root() {
+            skip("root reads every folder");
+            return;
+        }
+        let base =
+            std::env::temp_dir().join(format!("seawall-helper-files-{}", std::process::id()));
+        let closed = base.join("closed");
+        std::fs::create_dir_all(&closed).unwrap();
+        std::fs::write(closed.join("x.conf"), "").unwrap();
+        let mode = |mode| std::fs::set_permissions(&closed, Permissions::from_mode(mode)).unwrap();
+        let pattern = format!("{}/*/x.conf", base.display());
+        mode(0o000);
+        let denied = find(&RealHost::new(), &pattern, Loops::Skip);
+        mode(0o700);
+        let open = find(&RealHost::new(), &pattern, Loops::Skip);
+        std::fs::remove_dir_all(&base).unwrap();
+        assert!(matches!(denied, Err(FOLDER)));
+        assert!(matches!(open, Ok(Found::Files(paths)) if paths == [closed.join("x.conf")]));
+    }
+
+    /// A link to itself next to the folder of the file does not hide the file from ssh and rsyslog.
+    /// chrony 4.2 stops there, so it is an error for chrony.
+    #[test]
+    fn a_looping_link_is_an_error_for_chrony_only() {
+        let base = std::env::temp_dir().join(format!("seawall-helper-loop-{}", std::process::id()));
+        let open = base.join("ok");
+        std::fs::create_dir_all(&open).unwrap();
+        std::fs::write(open.join("x.conf"), "# x\n").unwrap();
+        symlink("loop", base.join("loop")).unwrap();
+        let read = ["*/x.conf", "*/*.conf"].map(|pattern| {
+            let path = format!("{}/{pattern}", base.display());
+            let rsyslog = Include::Rsyslog {
+                path: path.clone(),
+                optional: false,
+            };
+            [
+                Include::SshClient(path.clone()),
+                rsyslog,
+                Include::Chrony(path),
+            ]
+            .map(|include| included(&RealHost::new(), &include))
+        });
+        std::fs::remove_dir_all(&base).unwrap();
+        for [ssh, rsyslog, chrony] in read {
+            assert_eq!(ssh.unwrap(), ["# x\n"]);
+            assert_eq!(rsyslog.unwrap(), ["# x\n"]);
+            assert_eq!(chrony.unwrap_err(), FOLDER);
+        }
     }
 
     #[test]
@@ -620,11 +704,11 @@ mod tests {
                 .folder("/d/sub", &["b.conf"])
                 .folder("/", &["d", "d.old"])
                 .folder("/d.old", &["c.conf"])
-                .glob_to("/d/*.conf", &["/d/a.conf"])
-                .glob_to("/d*", &["/d", "/d.old"])
-                .glob_to("/d/*", &["/d/a.conf", "/d/sub"])
-                .glob_to("/d/sub/*", &["/d/sub/b.conf"])
-                .glob_to("/d.old/*", &["/d.old/c.conf"])
+                .matching("/d/*.conf", &["/d/a.conf"])
+                .matching("/d*", &["/d", "/d.old"])
+                .matching("/d/*", &["/d/a.conf", "/d/sub"])
+                .matching("/d/sub/*", &["/d/sub/b.conf"])
+                .matching("/d.old/*", &["/d.old/c.conf"])
                 .file("/d/a.conf", "# nothing\n")
                 .file("/d/sub/b.conf", "# nothing\n")
                 .file("/d.old/c.conf", "# nothing\n")
@@ -656,7 +740,7 @@ mod tests {
         let circle = Fake::new()
             .file("/etc/rsyslog.conf", "$IncludeConfig /d/\n")
             .folder("/d", &["d"])
-            .glob_to("/d/*", &["/d"]);
+            .matching("/d/*", &["/d"]);
         assert_eq!(
             imtcp(circle),
             cannot("the included folders are nested too deeply")
@@ -732,6 +816,44 @@ mod tests {
         assert_eq!(read(host("@@include /d (a|b)")), cannot(PATTERN));
         assert_eq!(read(host("@@include d .*")), cannot(PATTERN));
         assert_eq!(read(host("@@include b")), cannot(PATTERN));
+    }
+
+    /// The releases of aide differ on a `!/` line that matches a folder above the path. With no
+    /// version, the line counts.
+    #[test]
+    fn the_version_of_aide_comes_from_dpkg() {
+        let key = Some("aide /usr/sbin/auditctl");
+        let host = || {
+            let text = "/usr/sbin/auditctl$ p+i\n!/usr/sbin$\n";
+            Fake::new().file("/etc/aide/aide.conf", text)
+        };
+        let read = |host: Fake| host.read(Fact::ConfigValue, key);
+        let with = |code, out: &str| read(host().program(&dpkg("aide"), code, out));
+        assert_eq!(with(0, "installed 0.19.1-2+deb13u6\n"), value("present"));
+        for (code, out) in [
+            (0, "installed 0.18.3-1+deb12u5\n"),
+            (0, "half-installed 0.19.1-2+deb13u6\n"),
+            (0, "config-files 0.19.1-2+deb13u6\n"),
+            (0, ""),
+            (1, ""),
+            (2, "installed 0.19.1-2+deb13u6\n"),
+        ] {
+            assert_eq!(with(code, out), unset(), "{code} {out:?}");
+        }
+        // A program that is missing, and one that is killed.
+        assert_eq!(read(host()), unset());
+        assert_eq!(read(host().signal(&dpkg("aide"))), unset());
+        // Only an aide.conf that exists needs the version.
+        for (host, key) in [
+            (Fake::new(), "aide /usr/sbin/auditctl"),
+            (
+                Fake::new().file("/etc/login.defs", "UMASK 027\n"),
+                "login_defs UMASK",
+            ),
+        ] {
+            host.read(Fact::ConfigValue, Some(key)).unwrap();
+            assert!(host.ran.borrow().is_empty(), "{key}");
+        }
     }
 
     #[test]

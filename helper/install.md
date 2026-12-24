@@ -455,6 +455,8 @@ A check reads the words `unset`, `absent` and `not-found` as not set. When a val
 
 `sshd_match_keywords` prints no value and no condition of a `Match` line. For an old name, it prints the name of newer OpenSSH releases, on every release. `ChallengeResponseAuthentication` and `SKeyAuthentication` give `kbdinteractiveauthentication`, `PubkeyAcceptedKeyTypes` gives `pubkeyacceptedalgorithms`, and `HostbasedAcceptedKeyTypes` gives `hostbasedacceptedalgorithms`. On Ubuntu 20.04 and Debian 11, `sshd -T` still prints the old names of the last two. When an `Include` line stands inside a `Match` block, the fact exits 1, although `sshd` accepts the line.
 
+`ssh_password_login` and `sshd_match_keywords` exit 1 when the helper cannot read a folder that an `Include` pattern goes through.
+
 The firewall part of `listening` reads `nft list ruleset` for the address families that the listener serves. A table with `flags dormant` filters nothing and does not count. It is `blocked` when an input chain with `policy drop` has no accept rule for the port. It is `restricted` when every such accept rule carries a source-address match. Otherwise it is `allowed`. A rule that hands the packet to a program, such as `queue`, counts as an accept rule. The program can let the packet in. A `ct state` verdict map that accepts only `established` and `related` does not count as an accept rule. A rule limited to one address family by an `ip` or `ip6` header match, such as `ip6 saddr`, counts only for that family. When the helper is unsure, it reports `allowed`.
 
 While another program replaces the ruleset, `nft list ruleset` can show an input chain for a moment without its `policy drop`. So the helper reads the ruleset a second time when the first read gives `allowed`, and prints the result of the second. The other facts have no such second read. During a load, `firewall_input` can give the policy `accept` by mistake.
@@ -522,7 +524,7 @@ The helper reads each fact with these commands, the same on each release:
 | `active_units` | `systemctl show --no-pager -p Id,Type,ActiveState,SubState,NRestarts --type=service --state=active,reloading,refreshing,activating,failed '*'` |
 | `file_meta <path id>` | The system call `lstat` on the path, then `getent passwd <uid>` and `getent group <gid>` for the names (exit 2 gives the number) |
 | `glob_meta <glob id>` | The folders of the patterns, then the same for each match. The helper looks up each id once |
-| `config_value <file id> <key>` | The files of the file id, in the table in "Configuration files", with their drop-ins and the files that they include |
+| `config_value <file id> <key>` | The files of the file id, in the table in "Configuration files", with their drop-ins and the files that they include. For `aide`, when its main file exists, also `dpkg-query -W -f='${db:Status-Status} ${Version}\n' aide` |
 | `pam_stack <service>` | `/etc/pam.d/<service>`, else `/usr/lib/pam.d/<service>`, and the files that it includes |
 | `limits <item>` | `/etc/security/limits.conf`, then `/etc/security/limits.d/*.conf` |
 | `accounts` | `/etc/passwd`, `/etc/shadow` and `/etc/group`, `UID_MIN` in `/etc/login.defs`, and the owner and mode of each home folder |

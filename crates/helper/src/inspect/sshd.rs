@@ -10,11 +10,14 @@ use protocol::tables::Program;
 
 use super::file_meta::lines_of;
 use super::{Cannot, Host, run_ok, run_ok_bytes};
+use crate::fsops::Loops;
 
 /// The main sshd configuration file.
 const SSHD_CONFIG: &str = "/etc/ssh/sshd_config";
 
 const SSHD_FILE: &str = "an sshd configuration file cannot be read";
+
+const SSHD_FOLDER: &str = "a folder of an sshd Include line cannot be read";
 
 const SSHD_T_FAILED: &str = "sshd -T failed";
 
@@ -29,12 +32,14 @@ fn sshd_config(host: &dyn Host) -> Result<String, Cannot> {
         .map_err(|_| Cannot::new(SSHD_FILE))
 }
 
-/// The texts of the files that an `Include` pattern matches. A path that does not exist, such as a
-/// pattern with no file, is left out. No more files are read than the scan needs to refuse them.
+/// The texts of the files that an `Include` pattern matches. A pattern with no file gives none, and
+/// a folder on its way that cannot be read is an error. A path that goes through a link to itself
+/// that a wildcard finds has no match, as for `sshd`. No more files are read than the scan needs to
+/// refuse them.
 fn sshd_include(host: &dyn Host, pattern: &str) -> Result<Vec<String>, ParseError> {
-    host.glob(pattern)
+    host.glob_existing(pattern, Loops::Skip)
+        .map_err(|_| ParseError(SSHD_FOLDER))?
         .iter()
-        .filter(|path| host.exists_or_link(path))
         .take(sshd::MAX_INCLUDES + 1)
         .map(|path| host.read_config(path).map_err(|_| ParseError(SSHD_FILE)))
         .collect()
@@ -78,6 +83,7 @@ mod tests {
     use rustix::fs::FileType;
 
     use super::*;
+    use crate::inspect::RealHost;
     use crate::inspect::testing::*;
 
     const DROP_INS: &str = "/etc/ssh/sshd_config.d/*.conf";
@@ -109,7 +115,7 @@ mod tests {
                 fake = fake.file(path, &fixture("sshd", name));
             }
             let path_refs: Vec<&str> = paths.iter().map(String::as_str).collect();
-            fake = fake.glob_to(DROP_INS, &path_refs);
+            fake = fake.matching(DROP_INS, &path_refs);
             let planted = machine.ends_with("planted");
             let want = if planted { "enabled" } else { "disabled" };
             assert_eq!(
@@ -191,7 +197,7 @@ mod tests {
         let fake = Fake::new()
             .program("sshd -T", 0, &effective("no no yes"))
             .file(SSHD_CONFIG, "Include /etc/ssh/d/*.conf\n")
-            .glob_to(
+            .matching(
                 "/etc/ssh/d/*.conf",
                 &["/etc/ssh/d/a.conf", "/etc/ssh/d/b.conf"],
             )
@@ -215,7 +221,7 @@ mod tests {
         };
         assert_eq!(kbd("no no yes"), "enabled");
         assert_eq!(kbd("no no no"), "disabled");
-        // A pattern that matches nothing gives the pattern itself, which does not exist: skipped.
+        // A pattern that matches nothing gives no file.
         assert_eq!(base.read(Fact::SshPasswordLogin, None).unwrap(), "disabled");
         // A link to nothing exists for [ -L ] and cannot be read.
         let dangling = Fake::new()
@@ -226,6 +232,12 @@ mod tests {
             dangling.read(Fact::SshPasswordLogin, None).unwrap_err(),
             SSHD_FILE
         );
+        // A folder that cannot be read never looks like one with no match.
+        let mut closed = base;
+        closed.closed.insert("/etc/ssh/d/*.conf".to_string());
+        for fact in [Fact::SshPasswordLogin, Fact::SshdMatchKeywords] {
+            assert_eq!(closed.read(fact, None).unwrap_err(), SSHD_FOLDER);
+        }
         // A configuration error of the parser goes through.
         let bad = Fake::new()
             .program("sshd -T", 0, &effective("no no yes"))
@@ -234,6 +246,18 @@ mod tests {
             bad.read(Fact::SshPasswordLogin, None).unwrap_err(),
             "an Include line inside a Match block"
         );
+    }
+
+    /// A link to itself next to the folder of the file does not hide the file, as for `sshd`.
+    #[test]
+    fn sshd_include_skips_a_looping_link() {
+        let base = std::env::temp_dir().join(format!("seawall-sshd-loop-{}", std::process::id()));
+        std::fs::create_dir_all(base.join("ok")).unwrap();
+        std::fs::write(base.join("ok/x.conf"), "Port 22\n").unwrap();
+        std::os::unix::fs::symlink("loop", base.join("loop")).unwrap();
+        let read = sshd_include(&RealHost::new(), &format!("{}/*/x.conf", base.display()));
+        std::fs::remove_dir_all(&base).unwrap();
+        assert_eq!(read.unwrap(), ["Port 22\n"]);
     }
 
     #[test]
@@ -414,7 +438,7 @@ mod tests {
                 paths.push(path);
             }
             let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
-            fake = fake.glob_to(DROP_INS, &refs);
+            fake = fake.matching(DROP_INS, &refs);
             assert_eq!(
                 fake.read(Fact::SshdMatchKeywords, None).unwrap(),
                 "none",
@@ -433,7 +457,7 @@ mod tests {
                 SSHD_CONFIG,
                 "Include d/*.conf\nInclude none.conf\nMatch User x\nBanner none\n",
             )
-            .glob_to(
+            .matching(
                 "/etc/ssh/d/*.conf",
                 &["/etc/ssh/d/a.conf", "/etc/ssh/d/b.conf"],
             )
@@ -451,7 +475,7 @@ mod tests {
         let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
         let mut fake = Fake::new()
             .file(SSHD_CONFIG, "Include d/*\n")
-            .glob_to("/etc/ssh/d/*", &paths);
+            .matching("/etc/ssh/d/*", &paths);
         for path in &paths {
             fake = fake.file(path, "Port 22\n");
         }

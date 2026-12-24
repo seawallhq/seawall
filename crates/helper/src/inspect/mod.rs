@@ -25,7 +25,7 @@ use protocol::tables::Program;
 use rustix::fs::FileType;
 
 use crate::files;
-use crate::fsops::{self, FsError, Kind, Meta};
+use crate::fsops::{self, FsError, Kind, Loops, Meta};
 use crate::run::{self, Output, RunError};
 use crate::signature::{self, APPROVERS_FILE};
 use crate::{BatchEntry, PREFIX, argument_reason};
@@ -61,6 +61,7 @@ mod time_sync;
 mod units;
 
 pub use nonce::LOCK_FILE;
+pub(crate) use packages::package_version;
 pub use pending::{PENDING_DIR, STATE_DIR};
 pub use protocol::recipe::{HELPER_PATH, TABLES_DIR};
 
@@ -100,14 +101,15 @@ pub trait Host {
     fn read_config(&self, path: &Path) -> Result<String, FsError>;
     /// The first bytes of a configuration file, `max` and one more: [`fsops::read_config_max`].
     fn read_config_max(&self, path: &Path, max: usize) -> Result<Vec<u8>, FsError>;
-    /// The pathname expansion of an `Include` pattern: [`fsops::glob`].
+    /// The pathname expansion of the shell, which hides a folder that cannot be read:
+    /// [`fsops::glob`].
     fn glob(&self, pattern: &str) -> Vec<PathBuf>;
     /// `[ -e ] || [ -L ]`: [`fsops::exists_or_link`].
     fn exists_or_link(&self, path: &Path) -> bool;
     /// The metadata of a path, its last link not followed: [`fsops::lstat_meta`].
     fn lstat(&self, path: &Path) -> Result<Option<Meta>, FsError>;
     /// The paths that match a pattern: [`fsops::glob_existing`].
-    fn glob_existing(&self, pattern: &str) -> Result<Vec<PathBuf>, FsError>;
+    fn glob_existing(&self, pattern: &str, loops: Loops) -> Result<Vec<PathBuf>, FsError>;
     /// What a path is after its links: [`fsops::kind`].
     fn kind(&self, path: &Path) -> Result<Option<Kind>, FsError>;
     /// Whether the owner of a file can execute it: [`fsops::is_executable`].
@@ -143,12 +145,12 @@ pub trait Host {
 }
 
 /// The machine the helper runs on, for one call of the helper.
-struct RealHost {
+pub(crate) struct RealHost {
     retry_time: Cell<Duration>,
 }
 
 impl RealHost {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             retry_time: Cell::new(RULESET_RETRY_TIME),
         }
@@ -188,8 +190,8 @@ impl Host for RealHost {
         fsops::lstat_meta(path)
     }
 
-    fn glob_existing(&self, pattern: &str) -> Result<Vec<PathBuf>, FsError> {
-        fsops::glob_existing(pattern)
+    fn glob_existing(&self, pattern: &str, loops: Loops) -> Result<Vec<PathBuf>, FsError> {
+        fsops::glob_existing(pattern, loops)
     }
 
     fn kind(&self, path: &Path) -> Result<Option<Kind>, FsError> {

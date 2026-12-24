@@ -1,4 +1,5 @@
-//! `status`: reads the latest state of each check from the record, without the gateway. With
+//! `status`: reads the latest state of each check from the record, without the gateway, and the
+//! target names of the scope file, because a target that has left it does not count. With
 //! `--run <corr>`, it asks the gateway instead about one run of `check` or `retest`: the run's
 //! state, each target's line and, with `--results --target <name>`, that target's lines. `check`
 //! and `retest` follow their run with the same request.
@@ -7,7 +8,7 @@
 //! and holds the gateway to the number of lines that it gave first, so a gateway that repeats a
 //! page, goes back or never ends gives `bad_response`.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -471,13 +472,43 @@ struct CheckState {
     time: Value,
 }
 
+impl CheckState {
+    /// The state `not_checked` of a whole target. No record line stands behind it, so it has no
+    /// `seq` and no `time`.
+    fn of_target(reason: &str) -> CheckState {
+        CheckState {
+            state: "not_checked".to_string(),
+            reason: Some(reason.to_string()),
+            place: None,
+            seq: Value::Null,
+            time: Value::Null,
+        }
+    }
+}
+
 /// The check column of the target line, which has no check id. `-` is never a check id.
 const TARGET_LINE: &str = "-";
 
-/// The latest line of each pair of target and check id, sorted by target and then check id.
+/// The run of `check` whose `started` line was read last, until its end line.
+#[derive(Debug)]
+struct OpenRun {
+    corr: String,
+    /// The targets with a check line or the target line in this run, and whether it gave the target
+    /// line.
+    targets: BTreeMap<String, bool>,
+}
+
+/// The latest line of each pair of target and check id, sorted by target and then check id, and
+/// which targets had a full check.
 #[derive(Debug)]
 struct Latest {
     states: BTreeMap<(String, String), CheckState>,
+    /// The targets that a run of `check` or `retest` named in its `started` line.
+    named: BTreeSet<String>,
+    open: Option<OpenRun>,
+    /// The targets with a full check: a complete run of `check` gave them check lines and no target
+    /// line. A later complete run that gives the target line takes a target out again.
+    fully_checked: BTreeSet<String>,
     /// The built-in library, or `None` when it does not load.
     library: Option<Library>,
 }
@@ -486,6 +517,9 @@ impl Latest {
     fn new(library: Option<Library>) -> Latest {
         Latest {
             states: BTreeMap::new(),
+            named: BTreeSet::new(),
+            open: None,
+            fully_checked: BTreeSet::new(),
             library,
         }
     }
@@ -502,6 +536,41 @@ impl Latest {
         })
     }
 
+    /// Takes a `run` line of the gateway. A run of `retest` gives only the names of its targets,
+    /// because it runs a part of the checks and can go beside a run of `check`.
+    fn run(&mut self, line: &Value) {
+        let started = line.pointer("/outputs/phase") == Some(&Value::from("started"));
+        if started && let Some(targets) = line.pointer("/outputs/targets") {
+            let names = targets.as_array().into_iter().flatten();
+            self.named
+                .extend(names.filter_map(Value::as_str).map(str::to_string));
+        }
+        if line.get("action") != Some(&Value::from("check")) {
+            return;
+        }
+        let corr = line.get("corr").and_then(Value::as_str);
+        if started {
+            self.open = corr.map(|corr| OpenRun {
+                corr: corr.to_string(),
+                targets: BTreeMap::new(),
+            });
+            return;
+        }
+        let ended = self.open.take_if(|open| Some(open.corr.as_str()) == corr);
+        if line.pointer("/outputs/phase") != Some(&Value::from("complete")) {
+            return;
+        }
+        for (target, target_line) in ended.into_iter().flat_map(|run| run.targets) {
+            if target_line {
+                self.fully_checked.remove(&target);
+            } else {
+                self.fully_checked.insert(target);
+            }
+        }
+    }
+
+    /// Takes a `run` line as [`Latest::run`] says.
+    ///
     /// Keeps the line when it is the result of one check on one target: kind `check`,
     /// component `gateway`, action `check` or `retest`, a string `target` and a string
     /// `outputs.check`. The target line of a target on which no check that names exact releases ran
@@ -510,10 +579,13 @@ impl Latest {
     /// pair replaces the earlier one. A reason that is not a string counts as null.
     fn add(&mut self, line: &Value) {
         let is = |key: &str, want: &str| line.get(key).and_then(Value::as_str) == Some(want);
-        if !(is("kind", "check")
-            && is("component", "gateway")
-            && (is("action", "check") || is("action", "retest")))
-        {
+        if !(is("component", "gateway") && (is("action", "check") || is("action", "retest"))) {
+            return;
+        }
+        if is("kind", "run") {
+            self.run(line);
+        }
+        if !is("kind", "check") {
             return;
         }
         let target_line = line.pointer("/outputs/check") == Some(&Value::Null)
@@ -530,6 +602,11 @@ impl Latest {
         ) else {
             return;
         };
+        if is("action", "check")
+            && let Some(open) = self.open.as_mut().filter(|open| is("corr", &open.corr))
+        {
+            *open.targets.entry(target.to_string()).or_default() |= target_line;
+        }
         if !target_line && self.replaces_the_target_line(check) {
             self.states
                 .remove(&(target.to_string(), TARGET_LINE.to_string()));
@@ -549,14 +626,58 @@ impl Latest {
         );
     }
 
-    /// The outcome: one line per pair, exit 0 when every pair is `clean`. The JSON of a target line
-    /// has `check` null, as in `check --json`.
-    fn outcome(self, fingerprint: String) -> Outcome {
+    /// Adds the pair of the target and `-` for each target with no full check, unless it has the
+    /// target line.
+    fn add_unchecked_targets(&mut self) {
+        let with_lines = self.states.keys().map(|(target, _)| target);
+        let unchecked: Vec<String> = with_lines
+            .chain(&self.named)
+            .filter(|target| !self.fully_checked.contains(*target))
+            .cloned()
+            .collect();
+        for target in unchecked {
+            self.states
+                .entry((target, TARGET_LINE.to_string()))
+                .or_insert_with(|| CheckState::of_target("no_complete_run"));
+        }
+    }
+
+    /// Gives each target that is not in `scope` the pair of the target and `-` that says so, also in
+    /// the place of its target line.
+    fn mark_targets_out_of_scope(&mut self, scope: &BTreeSet<String>) {
+        let targets: BTreeSet<String> = self.states.keys().map(|(t, _)| t.clone()).collect();
+        for target in targets.difference(scope) {
+            self.states.insert(
+                (target.clone(), TARGET_LINE.to_string()),
+                CheckState::of_target("not_in_scope"),
+            );
+        }
+    }
+
+    /// The outcome: one line per pair and per target with no full check, exit 0 when every one is
+    /// `clean`. The JSON of a target line has `check` null, as in `check --json`. With the target
+    /// names of the scope file, the lines of any other target do not count for the exit code. With
+    /// the reason why the file cannot be read, every line counts, and the outcome gives the reason.
+    fn outcome(
+        mut self,
+        scope: Option<Result<BTreeSet<String>, String>>,
+        fingerprint: String,
+    ) -> Outcome {
+        self.add_unchecked_targets();
+        let (scope, scope_error) = match scope {
+            Some(Ok(scope)) => (Some(scope), None),
+            Some(Err(detail)) => (None, Some(detail)),
+            None => (None, None),
+        };
+        if let Some(scope) = &scope {
+            self.mark_targets_out_of_scope(scope);
+        }
         let mut lines = Vec::new();
         let mut checks = Vec::new();
         let mut all_clean = true;
         for ((target, check), entry) in self.states {
-            all_clean &= entry.state == "clean";
+            let counts = scope.as_ref().is_none_or(|scope| scope.contains(&target));
+            all_clean &= !counts || entry.state == "clean";
             let text = format!("{target} {check} {}", entry.state);
             let words = [Some(text), entry.reason.clone(), entry.place];
             lines.push(words.into_iter().flatten().collect::<Vec<_>>().join(" "));
@@ -573,8 +694,14 @@ impl Latest {
             item.insert("time".into(), entry.time);
             checks.push(Value::Object(item));
         }
+        if let Some(detail) = &scope_error {
+            lines.push(format!("scope file unreadable: {detail}"));
+        }
         let mut outcome = Outcome::success(
-            vec![("checks", Value::from(checks))],
+            vec![
+                ("checks", Value::from(checks)),
+                ("scope_error", Value::from(scope_error)),
+            ],
             lines,
             Some(fingerprint),
         );
@@ -584,8 +711,9 @@ impl Latest {
 }
 
 /// Reads the record in one pass with `read_chain`, once more after a short wait when it fails,
-/// and prints the latest state of each check and target.
-pub(crate) fn status(record: &Path) -> Outcome {
+/// and prints the latest state of each check and target, and the targets with no full check. With a
+/// scope file, the targets that it does not hold do not count for the exit code.
+pub(crate) fn status(record: &Path, scope: Option<&Path>) -> Outcome {
     let read = || {
         let mut latest = Latest::new(Library::built_in().ok());
         evidence::read_chain(record, |line| latest.add(&line)).map(|fp| (latest, fp))
@@ -595,7 +723,14 @@ pub(crate) fn status(record: &Path) -> Outcome {
         read()
     });
     match result {
-        Ok((latest, fp)) => latest.outcome(fp),
+        Ok((latest, fp)) => {
+            let names = |scope: gateway::scope::Scope| {
+                let targets = scope.targets.into_iter();
+                targets.map(|target| target.name).collect()
+            };
+            let scope = scope.map(|path| gateway::scope::load(path).map(names));
+            latest.outcome(scope, fp)
+        }
         Err(e) => record_failure(&e),
     }
 }
@@ -642,6 +777,241 @@ mod tests {
         );
         line["state"] = Value::from(state);
         line
+    }
+
+    /// A `run` line on these targets.
+    fn run_line(action: &str, corr: &str, phase: &str, targets: &[&str]) -> Value {
+        let outputs = serde_json::json!({"phase": phase, "targets": targets});
+        let mut line = record_line(0, "run", action, Value::Null, outputs);
+        line["corr"] = Value::from(corr);
+        line
+    }
+
+    /// The lines with this action and `corr`.
+    fn with_run(action: &str, corr: &str, lines: &[Value]) -> Vec<Value> {
+        let mut lines = lines.to_vec();
+        for line in &mut lines {
+            line["action"] = Value::from(action);
+            line["corr"] = Value::from(corr);
+        }
+        lines
+    }
+
+    /// The lines of a run between its `started` line and the line of its end. With no end, the run
+    /// was interrupted.
+    fn run_of(
+        action: &str,
+        corr: &str,
+        targets: &[&str],
+        lines: &[Value],
+        end: Option<&str>,
+    ) -> Vec<Value> {
+        let mut run = vec![run_line(action, corr, "started", targets)];
+        run.extend(with_run(action, corr, lines));
+        run.extend(end.map(|phase| run_line(action, corr, phase, targets)));
+        run
+    }
+
+    fn complete(corr: &str, targets: &[&str], lines: &[Value]) -> Vec<Value> {
+        run_of("check", corr, targets, lines, Some("complete"))
+    }
+
+    fn outcome_of(lines: &[Value]) -> Outcome {
+        let mut latest = built_in();
+        lines.iter().for_each(|line| latest.add(line));
+        latest.outcome(None, FP.to_string())
+    }
+
+    /// A clean line of a check that names exact releases.
+    fn clean(target: &str) -> Value {
+        checked(1, target, "ssh-password-login", "clean", Value::Null)
+    }
+
+    fn gate(target: &str) -> Value {
+        let outputs = serde_json::json!({"reason": "unreachable", "detail": "x"});
+        record_line(1, "check", "check", Value::from(target), outputs)
+    }
+
+    fn target_line(target: &str) -> Value {
+        let outputs = serde_json::json!({
+            "check": null,
+            "checks": 0,
+            "reason": "no_checks_for_distribution",
+            "state": "not_checked",
+        });
+        record_line(1, "check", "check", Value::from(target), outputs)
+    }
+
+    const CLEAN_1: &str = "web-1 ssh-password-login clean";
+    const CLEAN_2: &str = "web-2 ssh-password-login clean";
+    const UNCHECKED_1: &str = "web-1 - not_checked no_complete_run";
+    const UNCHECKED_2: &str = "web-2 - not_checked no_complete_run";
+
+    /// Each target of a run that had no full check has its own line, so `status` is not clean.
+    #[test]
+    fn a_target_without_a_full_check_is_not_clean() {
+        let both = ["web-1", "web-2"];
+        let first = [clean("web-1")];
+        let cut = |end| run_of("check", "r1", &both, &first, end);
+        let retest = |lines: &[Value], end| run_of("retest", "t1", &both, lines, end);
+        let full = complete("r1", &["web-1"], &first);
+        let cases: [(&str, Vec<Value>, &[&str]); 14] = [
+            (
+                "a retest of an earlier gateway, with no run line",
+                with_run("retest", "t1", &first),
+                &[UNCHECKED_1, CLEAN_1],
+            ),
+            (
+                "a complete retest",
+                retest(&[clean("web-1"), clean("web-2")], Some("complete")),
+                &[UNCHECKED_1, CLEAN_1, UNCHECKED_2, CLEAN_2],
+            ),
+            (
+                "check lines with no run line",
+                first.to_vec(),
+                &[UNCHECKED_1, CLEAN_1],
+            ),
+            (
+                "a stopped first run that did not reach web-2",
+                cut(Some("stopped")),
+                &[UNCHECKED_1, CLEAN_1, UNCHECKED_2],
+            ),
+            (
+                "an interrupted first run that did not reach web-2",
+                cut(None),
+                &[UNCHECKED_1, CLEAN_1, UNCHECKED_2],
+            ),
+            (
+                "an interrupted first run, and the end line of another run",
+                [cut(None), vec![run_line("check", "r2", "complete", &both)]].concat(),
+                &[UNCHECKED_1, CLEAN_1, UNCHECKED_2],
+            ),
+            (
+                "a complete run with a gate line only for web-2",
+                complete("r1", &both, &[clean("web-1"), gate("web-2")]),
+                &[CLEAN_1, UNCHECKED_2],
+            ),
+            (
+                "the same after a retest that reached web-2",
+                [
+                    retest(&[clean("web-2")], Some("complete")),
+                    complete("r1", &both, &[clean("web-1"), gate("web-2")]),
+                ]
+                .concat(),
+                &[CLEAN_1, UNCHECKED_2, CLEAN_2],
+            ),
+            (
+                "a retest with a gate line only for web-2",
+                [
+                    full.clone(),
+                    retest(&[clean("web-1"), gate("web-2")], Some("complete")),
+                ]
+                .concat(),
+                &[CLEAN_1, UNCHECKED_2],
+            ),
+            (
+                "a stopped retest that did not reach web-2",
+                [full.clone(), retest(&first, Some("stopped"))].concat(),
+                &[CLEAN_1, UNCHECKED_2],
+            ),
+            (
+                "an interrupted retest that did not reach web-2",
+                [full.clone(), retest(&first, None)].concat(),
+                &[CLEAN_1, UNCHECKED_2],
+            ),
+            (
+                "a target line that the line of a retest replaced",
+                [
+                    complete("r1", &["web-1"], &[target_line("web-1")]),
+                    with_run("retest", "t1", &first),
+                ]
+                .concat(),
+                &[UNCHECKED_1, CLEAN_1],
+            ),
+            (
+                "the same after a full check",
+                [
+                    full.clone(),
+                    complete("r2", &["web-1"], &[target_line("web-1")]),
+                    with_run("retest", "t1", &first),
+                ]
+                .concat(),
+                &[UNCHECKED_1, CLEAN_1],
+            ),
+            (
+                "a target line of the latest run",
+                [
+                    full.clone(),
+                    complete("r2", &["web-1"], &[target_line("web-1")]),
+                ]
+                .concat(),
+                &["web-1 - not_checked no_checks_for_distribution", CLEAN_1],
+            ),
+        ];
+        for (name, lines, want) in cases {
+            let o = outcome_of(&lines);
+            assert_eq!(o.lines, want, "{name}");
+            assert_eq!(o.code, 1, "{name}");
+        }
+        let json: Value = serde_json::from_str(&outcome_of(&first).json_line()).unwrap();
+        assert_eq!(
+            json["checks"][0],
+            serde_json::json!({"target": "web-1", "check": null, "state": "not_checked", "reason": "no_complete_run", "seq": null, "time": null})
+        );
+    }
+
+    #[test]
+    fn a_full_check_stays_full() {
+        let one = ["web-1"];
+        let first = [clean("web-1")];
+        let full = complete("r1", &one, &first);
+        let with_corr = with_run("check", "r1", &first);
+        let retest = run_of("retest", "t1", &one, &first, Some("complete"));
+        let around = |middle: &[Value]| {
+            [
+                vec![run_line("check", "r1", "started", &one)],
+                middle.to_vec(),
+                with_corr.clone(),
+                middle.to_vec(),
+                vec![run_line("check", "r1", "complete", &one)],
+            ]
+            .concat()
+        };
+        let mut no_targets = full.clone();
+        no_targets[0]["outputs"] = serde_json::json!({"phase": "started"});
+        let mut odd_names = full.clone();
+        odd_names[0]["outputs"]["targets"] = serde_json::json!([1, null, "web-1"]);
+        for (name, lines) in [
+            ("a complete run", full.clone()),
+            ("a retest after it", [full.clone(), retest.clone()].concat()),
+            (
+                "an interrupted run after it",
+                [full.clone(), run_of("check", "r2", &one, &first, None)].concat(),
+            ),
+            (
+                "a stopped run after it",
+                [
+                    full.clone(),
+                    run_of("check", "r2", &one, &[], Some("stopped")),
+                ]
+                .concat(),
+            ),
+            (
+                "a gate line only after it",
+                [full.clone(), complete("r2", &one, &[gate("web-1")])].concat(),
+            ),
+            (
+                "a retest line in it",
+                around(&with_run("retest", "t1", &first)),
+            ),
+            ("a whole retest in it", around(&retest)),
+            ("a started line without targets", no_targets),
+            ("a started line with names that are no text", odd_names),
+        ] {
+            let o = outcome_of(&lines);
+            assert_eq!(o.lines, [CLEAN_1], "{name}");
+            assert_eq!(o.code, 0, "{name}");
+        }
     }
 
     #[test]
@@ -700,10 +1070,9 @@ mod tests {
             // The later run changes the state, and a reason that is not a string counts as null.
             checked(10, "web-1", "open-port", "clean", Value::from(5)),
         ];
-        let mut latest = built_in();
-        for line in &lines {
-            latest.add(line);
-        }
+        // A complete run before them gave both targets a full check.
+        let both = ["db-1", "web-1"];
+        let first = both.map(|target| checked(0, target, "open-port", "clean", Value::Null));
         let mut unknown = checked(
             11,
             "web-1",
@@ -714,8 +1083,8 @@ mod tests {
         unknown["outputs"]["results"] = serde_json::json!([
             {"read_reason": "cannot_tell", "detail": "x: cannot tell: /etc/profile line 3"}
         ]);
-        latest.add(&unknown);
-        let o = latest.outcome(FP.to_string());
+        let lines = [complete("r1", &both, &first), lines.to_vec(), vec![unknown]];
+        let o = outcome_of(&lines.concat());
         assert_eq!(
             o.lines,
             [
@@ -740,13 +1109,9 @@ mod tests {
     #[test]
     fn status_counts_retest_lines_and_not_fix_plan_lines() {
         let mut latest = built_in();
-        latest.add(&checked(
-            1,
-            "web-1",
-            "ssh-password-login",
-            "clean",
-            Value::Null,
-        ));
+        for line in complete("r1", &["web-1"], &[clean("web-1")]) {
+            latest.add(&line);
+        }
         let mut planned = checked(2, "web-1", "ssh-password-login", "finding", Value::Null);
         planned["action"] = Value::from("fix_plan");
         latest.add(&planned);
@@ -754,7 +1119,7 @@ mod tests {
         let mut retested = checked(3, "web-1", "ssh-password-login", "finding", Value::Null);
         retested["action"] = Value::from("retest");
         latest.add(&retested);
-        let o = latest.outcome(FP.to_string());
+        let o = latest.outcome(None, FP.to_string());
         assert_eq!(o.lines, ["web-1 ssh-password-login finding"]);
         assert_eq!(o.code, 1);
     }
@@ -776,17 +1141,19 @@ mod tests {
             }),
         );
         latest.add(&target_line);
-        let o = latest.outcome(FP.to_string());
+        let o = latest.outcome(None, FP.to_string());
         assert_eq!(o.lines, ["web-1 - not_checked no_checks_for_distribution"]);
         assert_eq!(o.code, 1);
         let json: Value = serde_json::from_str(&o.json_line()).unwrap();
         assert!(json["checks"][0]["check"].is_null(), "{json}");
         assert!(json["checks"][0].get("check").is_some(), "{json}");
 
-        let mut latest = built_in();
-        latest.add(&target_line);
-        latest.add(&checked(2, "web-1", "a", "clean", Value::Null));
-        let o = latest.outcome(FP.to_string());
+        let line = checked(2, "web-1", "a", "clean", Value::Null);
+        let runs = [
+            complete("r1", &["web-1"], &[target_line]),
+            complete("r2", &["web-1"], &[line]),
+        ];
+        let o = outcome_of(&runs.concat());
         assert_eq!(o.lines, ["web-1 a clean"]);
         assert_eq!(o.code, 0);
     }
@@ -817,7 +1184,7 @@ mod tests {
         };
         let outcome = |lines: &[Value], mut latest: Latest| {
             lines.iter().for_each(|line| latest.add(line));
-            let outcome = latest.outcome(FP.to_string());
+            let outcome = latest.outcome(None, FP.to_string());
             (outcome.lines, outcome.code)
         };
         let both = vec![TARGET.to_string(), format!("web-1 {RELEASE} clean")];
@@ -838,7 +1205,11 @@ mod tests {
         // The line of a check that names exact releases removes the target line, except when the
         // library did not load.
         let login = checked(3, "web-1", "ssh-password-login", "clean", Value::Null);
-        let upgraded = [&first[..], &[login]].concat();
+        let upgraded = [
+            complete("r1", &["web-1"], &first),
+            complete("r2", &["web-1"], &[release(3, "check"), login]),
+        ]
+        .concat();
         let (lines, code) = outcome(&upgraded, built_in());
         assert_eq!(lines.len(), 2);
         assert_eq!((lines.contains(&TARGET.to_string()), code), (false, 0));
@@ -935,12 +1306,14 @@ mod tests {
             ("check_failed", 1),
             ("not_checked", 1),
         ] {
-            let mut latest = built_in();
-            latest.add(&checked(1, "web-1", "a", "clean", Value::Null));
-            latest.add(&checked(2, "web-2", "a", state, Value::Null));
-            assert_eq!(latest.outcome(FP.to_string()).code, code, "{state}");
+            let lines = [
+                checked(1, "web-1", "a", "clean", Value::Null),
+                checked(2, "web-2", "a", state, Value::Null),
+            ];
+            let o = outcome_of(&complete("r1", &["web-1", "web-2"], &lines));
+            assert_eq!(o.code, code, "{state}");
         }
-        let o = built_in().outcome(FP.to_string());
+        let o = built_in().outcome(None, FP.to_string());
         assert_eq!(o.code, 0);
         assert!(o.lines.is_empty());
         assert_eq!(o.json["checks"], serde_json::json!([]));

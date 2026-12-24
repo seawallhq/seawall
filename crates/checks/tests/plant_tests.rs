@@ -700,6 +700,7 @@ fn value_on(files: &BTreeMap<String, String>, distribution: &str, key: &ReadKey)
                     .filter(|(path, _)| folders.iter().any(|f| path.starts_with(f)))
                     .map(|(_, text)| text.clone())
                     .collect(),
+                aide_version: None,
             };
             config::value(file, key, &texts, &mut |_| Ok(Vec::new()))
         }

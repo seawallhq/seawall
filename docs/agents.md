@@ -120,7 +120,7 @@ A refusal with any other reason is `bad_response`.
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | The command did what it asked. For `scope check`, every target is `clean`, with no approver key line. For `retest`, the run completed and every result is `clean`. For `status`, every result is `clean`. For `check` and `status --run`, the run's `exit` is 0. For `report`, the answer's `exit` is 0. For `fix plan`, the gateway made a plan. For `key create`, the key pair is written, and for `key show`, the line is printed. For `probe key`, the key pair is written. For `fix approve`, every plan ended `applied`. For `fix export`, every file is written. For `fix reverse`, the plan state is `reversed`. For `stop` and `resume`, the gateway accepted the request. For `advisories import` and `advisories status`, every release has data that is not stale. For `model statement`, the settings file is missing or valid, also when systemd gave no answer. For `uninstall`, every removal and command succeeded. `web` never ends with 0. |
+| 0 | The command did what it asked. For `scope check`, every target is `clean`, with no approver key line. For `retest`, the run completed and every result is `clean`. For `status`, every result is `clean`, and every target that a run named had a full check. A target that has left the scope file does not count for `status`. For `check` and `status --run`, the run's `exit` is 0. For `report`, the answer's `exit` is 0. For `fix plan`, the gateway made a plan. For `key create`, the key pair is written, and for `key show`, the line is printed. For `probe key`, the key pair is written. For `fix approve`, every plan ended `applied`. For `fix export`, every file is written. For `fix reverse`, the plan state is `reversed`. For `stop` and `resume`, the gateway accepted the request. For `advisories import` and `advisories status`, every release has data that is not stale. For `model statement`, the settings file is missing or valid, also when systemd gave no answer. For `uninstall`, every removal and command succeeded. `web` never ends with 0. |
 | 1 | Any other result. `error` gives the reason. For `fix approve` and `fix reverse`, `state` gives the result when `error` is null. |
 | 2 | A usage error, such as an unknown command or a missing argument |
 
@@ -383,7 +383,7 @@ With `--json`, the output is the error object only.
 ### seawall status
 
 ```text
-seawall status [--record <dir>]
+seawall status [--record <dir>] [--scope <file>]
 seawall status --run <corr> [--results --target <name>] [--socket <path>]
 ```
 
@@ -405,20 +405,46 @@ So a weakness that `retest` finds again shows as `finding`.
 Gate lines, `scope_check` lines, the check lines of `fix_plan` and refusals do not count.
 `seawall check` and `seawall scope check` show those.
 
+A target had a full check when a complete run of `check` gave it check lines and no target line.
+A stopped or interrupted run is no full check.
+A run of `retest` is none either, because it runs only some of the checks.
+Each target without a full check gets the line `<target> - not_checked no_complete_run`, and the command exits 1.
+This holds for each target that the `started` line of a `check` or `retest` run names.
+The target can have no other line, for example because it failed its gate.
+Run `seawall check` to replace the line.
+A target that already shows its target line, such as `no_checks_for_distribution`, gets no second one.
+A gate line after a full check does not bring `no_complete_run` back.
+A later complete run that gives the target line ends the full check.
+
 The text output has one line for each pair, sorted by target name and then check id.
 Each line is `<target> <check> <state>` or `<target> <check> <state> <reason>`, with `outputs.reason` as the reason.
 After `cannot_tell`, the line ends with the file and the line on the target.
 The last line is the last fingerprint of the record, or 64 zeros for an empty record.
-The status does not read the scope file, so a target that has left it keeps its last state.
+
+The command reads the names of the targets in the scope file, by default `/etc/seawall/scope.toml`.
+`--scope` names another file.
+When `--record` names another folder and `--scope` is missing, the command reads no scope file.
+A target that the scope file does not hold gets the line `<target> - not_checked not_in_scope`.
+This line replaces the target line or `no_complete_run` of that target.
+The other lines of the target stay in the output, and none of them counts for the exit code.
+When the command reads no scope file or cannot read it, every target counts.
+When it cannot read the file, also a missing one, the line `scope file unreadable: <detail>` stands before the fingerprint.
+
+A target that no run named is not shown.
+Exit 0 says nothing about such a target, also with an empty record.
+Unlike `seawall report`, the command does not compare the profile or the host of a run with the scope file.
+`seawall report` lists every target of the scope file.
 
 With `--json`:
 
 ```json
-{"ok":true,"error":null,"detail":null,"checks":[{"target":"<name>","check":"<id or null>","state":"<state>","reason":"<reason or null>","seq":<seq>,"time":"<time>"}],"fingerprint":"<fp>"}
+{"ok":true,"error":null,"detail":null,"checks":[{"target":"<name>","check":"<id or null>","state":"<state>","reason":"<reason or null>","seq":<seq or null>,"time":"<time or null>"}],"scope_error":"<detail or null>","fingerprint":"<fp>"}
 ```
 
 `seq` and `time` name the record line of the state.
-`check` is null for the target line, which the text output shows with `-`.
+Both are null for `no_complete_run` and `not_in_scope`, because no record line stands behind them.
+`check` is null for the target line, for `no_complete_run` and for `not_in_scope`, which the text output shows with `-`.
+`scope_error` is the reason why the command cannot read the scope file, or null.
 A record that does not verify gives this form, with no `checks`:
 
 ```json
@@ -427,12 +453,12 @@ A record that does not verify gives this form, with no `checks`:
 
 | Reason | Exit | When |
 | --- | --- | --- |
-| None | 0 | Every pair is `clean`, or there is none because no `check` or `retest` has run. |
-| None | 1 | At least one pair is `finding`, `check_failed` or `not_checked`. |
+| None | 0 | Every pair is `clean` and every target that a run named had a full check, or there is no pair because no `check` or `retest` has run. A target that the scope file does not hold does not count. |
+| None | 1 | At least one pair of a target that counts is `finding`, `check_failed` or `not_checked`. A target without a full check is `not_checked`. |
 | A reason of the record | 1 | The record does not verify. The command prints no state. |
 
 With `--run <corr>`, the command sends one `status` request to the gateway's socket, by default `/run/seawall/gateway.sock`, and does not read the record.
-`--run` with `--record` is a usage error.
+`--run` with `--record` or `--scope` is a usage error.
 `<corr>` is the run's `corr`, as `seawall check` prints it.
 It can also be the `corr` of a re-test, whose targets show `-` as the profile.
 The text output is `run <corr> <state>`, then one line for each target in the form of `seawall check`, and the fingerprint.
@@ -1140,6 +1166,7 @@ A failed `seawall-retest.service` in the system journal has one or more of these
     `seawall status` tells which.
 *   A target failed its gate, for example because the gateway cannot reach it.
     `seawall status` does not count gate lines or refusals.
+    It shows `no_complete_run` for a target that had no full check, until `seawall check` gives it one.
     The output of `seawall retest` names the target: read it with `journalctl -u seawall-retest.service`.
 *   The re-test was stopped or interrupted, or the command failed.
     The journal names the run or the reason.

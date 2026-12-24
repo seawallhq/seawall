@@ -3,8 +3,9 @@
 # member of seawall-operators, so the gateway gives it the operator role. A failed run means that
 # a finding that only a person can fix is open, that a finding has returned, or that a check gave
 # no result: seawall status tells which. It also means that a target failed its gate, such as an
-# unreachable one. seawall status does not count that: journalctl -u seawall-retest.service shows
-# the output of seawall retest, which names the target.
+# unreachable one. seawall status does not count that, but it shows no_complete_run for a target
+# that had no full check: journalctl -u seawall-retest.service shows the output of seawall retest,
+# which names the target.
 [Unit]
 Description=Seawall re-test of findings and always checks
 Documentation=https://github.com/seawallhq/seawall/blob/main/docs/install.md

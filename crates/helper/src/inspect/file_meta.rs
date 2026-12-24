@@ -9,7 +9,7 @@ use protocol::facts::escape;
 use protocol::tables::{Program, path_of, patterns_of};
 
 use super::{Cannot, Host, exit_code, type_word};
-use crate::fsops::Meta;
+use crate::fsops::{Loops, Meta};
 
 /// The names of the owners and groups of one fact read. Each id is looked up once.
 struct Names<'a> {
@@ -87,7 +87,7 @@ pub(super) fn glob_meta(host: &dyn Host, id: &str) -> Result<String, Cannot> {
     let mut paths = Vec::new();
     for pattern in patterns {
         let matches = host
-            .glob_existing(pattern)
+            .glob_existing(pattern, Loops::Skip)
             .map_err(|_| Cannot::new("a folder or file of the pattern cannot be read"))?;
         paths.extend(matches);
     }

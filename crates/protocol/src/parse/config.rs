@@ -84,6 +84,9 @@ pub struct Texts {
     pub main: Option<String>,
     /// The files of the drop-in folders, in the order of [`drop_ins`].
     pub drop_ins: Vec<String>,
+    /// The version of the package `aide`, for `aide.conf`: its releases read an exclusion in two
+    /// ways. `None` when it is not known.
+    pub aide_version: Option<String>,
 }
 
 /// The value of `key` in the file, or `unset`.
@@ -114,7 +117,7 @@ pub fn value(
         ConfigParser::Auditd => auditd(key, main)?,
         ConfigParser::Rsyslog => rsyslog::value(key, main, &mut includes)?,
         ConfigParser::SshClient => ssh_client::value(key, main, &mut includes)?,
-        ConfigParser::Aide => aide::value(key, main, &mut includes)?,
+        ConfigParser::Aide => aide::value(key, main, texts.aide_version.as_deref(), &mut includes)?,
         ConfigParser::NoKey => return Err(ParseError("no fact reads a key of this file")),
     };
     Ok(found.unwrap_or_else(|| UNSET.to_string()))

@@ -1312,12 +1312,14 @@ A finding is identified by check id and target.
     With no check to run on any target, which with an `always` check in the library means a scope file with no target, the gateway writes one `check` line with state `clean` and `outputs` `{"targets":0}`, action `retest`, with `skipped` and `skipped_checks` added to its `outputs`, and starts no run.
     The answer is `{"ok":true,"corr":<id or null>,"targets":[{"target":<name>,"profile":null}...],"skipped":[...],"skipped_checks":[...],"fingerprint":<fp>}`, and `status` gives the results in pages.
     `seawall status` counts the lines with action `retest` (CUJ 5).
+    They are the lines of a part of the checks, so a run of `retest` is never a full check of a target ("7. `crates/cli/`", `status`).
 *   **The timer.** `packaging/seawall-retest.timer` (`OnCalendar=daily`, `RandomizedDelaySec=1h`, `Persistent=true`) starts `packaging/seawall-retest.service`, a `Type=oneshot` unit that runs `/usr/local/bin/seawall retest` as the user `seawall-retest`, a member of `seawall-operators`.
     `seawall retest` exits 1 when an entry is not `clean`, so the unit fails and the failure shows in the system journal (CUJ 5).
     A re-test that was stopped or interrupted fails it too.
     An open finding that only a person can fix fails it at every run until a person fixes it.
     A target that fails its gate, also one with no line in the record, fails it too.
     `seawall status` does not count that line, so the journal of the unit names the target.
+    A target with no full check that the re-test named shows `no_complete_run` in `seawall status`, whatever the gate gave.
 
 ### Test range
 
@@ -1783,16 +1785,30 @@ Crate order, each depending only on those before it: `evidence`.
         A failed request for the results says that the run has ended.
         The command follows a run for at most 3600 seconds per target plus 120 seconds, and then ends with `run_timeout` and names the run.
         The exit code is the run's `exit`.
-    *   `status [--record <dir>]` reads the record folder itself, not the socket.
+    *   `status [--record <dir>] [--scope <file>]` reads the record folder itself, not the socket.
         It checks the chain and reads the lines in one pass with `read_chain`, and once more after 100 ms when the first read fails.
         It keeps the latest line, in record order, of each pair of target and check id among the lines with kind `check`, component `gateway`, action `check` or `retest`, a string `target` and a string `outputs.check`, so a weakness that `retest` finds again shows (CUJ 5).
         The target line counts as the pair of the target and `-` until a later check line of that target replaces it.
         The line of a check that runs on every release of a distribution, by the built-in library, does not replace it.
         When the library does not load, no line does.
         Gate lines, `scope_check` lines, the check lines of `fix_plan` and refusals do not count.
-        It prints `<target> <check> <state> [<reason>]` for each pair, sorted by target and then check id, with `outputs.reason` as the reason, and the last fingerprint of the record read (JSON `checks`, each with `target`, `check`, `state`, `reason`, `seq` and `time`, with `check` null for a target line).
+        A target had a full check when a run of `check` with a `complete` line gave it, under the run's `corr`, check lines and no target line.
+        A run that is stopped or has no end line gives none, and neither does a run of `retest`, also when it goes beside a run of `check`.
+        A gate line after a full check does not end it, and a later complete run with the target line does.
+        Each target without a full check that has a kept line, or that `outputs.targets` of the `started` line of a `check` or `retest` run names, gets the line `<target> - not_checked no_complete_run`, unless it shows its target line.
+        So a target that the gate stopped, or that a stopped run never reached, is not left out.
+        No record line stands behind this line, so its `seq` and `time` are null.
+        The command takes the target names from the scope file: `--scope`, or `/etc/seawall/scope.toml` with the default record folder.
+        With another `--record` and no `--scope` it reads none, because the scope file of this installation says nothing about the record of another one.
+        A target that the file does not hold gets `<target> - not_checked not_in_scope` in place of its target line or `no_complete_run`, and none of its lines counts for the exit code.
+        So a target that a run named once does not keep the exit code at 1 after it leaves the scope file.
+        With no scope file to read, or one that cannot be read, every target counts.
+        For a file that cannot be read, also a missing one, the text line `scope file unreadable: <detail>` and the JSON key `scope_error` give the reason.
+        The command does not compare the profile or the host of a run as `report` does, and a target that no run named is not shown.
+        Exit 0 says nothing about such a target, also with an empty record, and `report` lists every target of the scope file.
+        It prints `<target> <check> <state> [<reason>]` for each pair, sorted by target and then check id, with `outputs.reason` as the reason, and the last fingerprint of the record read (JSON `checks`, each with `target`, `check`, `state`, `reason`, `seq` and `time`, with `check` null for a target line, for `no_complete_run` and for `not_in_scope`, and `scope_error`).
         A record that does not verify gives a reason of the record and no state.
-        The exit code is 0 when every pair is `clean`, also with no pair.
+        The exit code is 0 when every pair that counts is `clean`, also with no pair, and 1 otherwise, so also for `no_complete_run`.
         `status --run <corr> [--results --target <name>] [--socket <path>]` sends one `status` request to the gateway instead and prints `run <corr> <state>`, the target lines of `check`, the result lines of the target with `--results`, and the fingerprint.
         With `--results`, it reads every page.
         When the first page says `running`, it stops at the number of lines that this page counts.
@@ -1914,7 +1930,7 @@ Crate order, each depending only on those before it: `evidence`.
     `evidence verify` on the sample audit folder: whole, without content, with a failure of each check, given as the record itself, and from inside the folder with an empty environment.
     Checks: the `check` responses of the gateway with all lines clean, a finding and a gate entry, `--target`, a refusal, no gateway, a bad response and a response over 1 MiB.
     `report` of several targets in text and `--json`, `--target`, a refusal, no gateway and malformed answers.
-    `status` on a record from the evidence crate where a later run changes a state, with lines that do not count, all clean, empty, broken and missing, each in text and `--json`.
+    `status` on a record from the evidence crate where a later run changes a state, with lines that do not count, all clean, with only `retest` lines, with targets that have left the scope file, empty, broken and missing, each in text and `--json`.
     Fixes: against the fake gateway, with the request line that it got, `fix plan` with a guard delay, with an argument and no guard delay, `not_a_finding`, `not_reversible` with and without `detail` and with `--json`, the refusals `stopped` and `target_busy`, no gateway and a bad response.
     `fix approve` `applied`, `reversed` after a failed health check, `unknown` with its advice, also for the response that a unit test of the gateway builds, the refusals `not_allowed`, `stopped` and `plan_expired`, and `record_failed` with `plan_id` and `state`.
     `fix approve` on a pseudo-terminal, with `tests/support/terminal.py`: a locked key, a wrong passphrase, Ctrl-C, an open key, a `.pub` file, and `--signer ssh-keygen` with a key path that is a symbolic link, and with an ssh-agent and an askpass program that must not sign.

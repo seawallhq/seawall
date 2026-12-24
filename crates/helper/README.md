@@ -48,6 +48,9 @@ All three read the drop-ins and the included files too.
 They follow links, as the programs that own the files do.
 A missing file has the meaning that its program gives it.
 Any other error exits 1, so an unreadable file never looks like one that sets nothing.
+When `aide.conf` exists, `config_value aide` also runs `dpkg-query` once, for the version of `aide`.
+The releases of `aide` read an exclusion in different ways.
+When `dpkg-query` gives no version, the helper reads the file as the older releases do.
 
 `approver_keys` reads `/etc/seawall-target/approvers` with the file checks of a signed `apply`, below.
 It prints the enrolled keys, `none` or `invalid <reason>`, and exits 0 for each.
