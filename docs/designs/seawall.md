@@ -1110,6 +1110,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
 | An area file of the check library in a merged pull request | Name a step that approvers then sign. Turn a finding into a false clean through a wrong comparison | Reach a target without the helper's rules and an approver's signature |
 | The helper has a flaw | Possibly run commands as root on that target | |
 | A website that the person visits, or a foreign name that points to 127.0.0.1 | Send a request to the page of `seawall web` | Read an answer or use the session |
+| A target that an attacker controls, through the text that a check brings to the page | Show the person any text as the name of a finding | Run a script, add a link, load a file, or turn the direction of the text on the page |
 | Another user of the tool's machine, while a person has the page open | Make the page slow by connecting without a pause. Before Linux 6.9, stop it for as long as one program holds the lock of the user check. On macOS, use the code before the person does, and take every place of the page, which also holds back the warning about a second use | On Linux, get more than a refusal or take a place. Elsewhere, use the code without a warning when the person's own try reaches the page |
 | Another user of the computer with the browser, through an SSH tunnel | The same as on macOS. Get the code, when this user holds the port before a tunnel that does not end on a taken port. Take the port when the tunnel ends before the program, and get a key that still works from an open tab, with no warning. The key works until the person stops the program or asks for a new address | Use the code without a warning when the person's own try reaches the page, or hold the port when the tunnel is started as `docs/page.md` says |
 
@@ -1494,7 +1495,8 @@ The versions were checked on 2026-12-18.
 | Caller's user and groups, record lock, record files in the open folder, stop signals of the gateway, owners and modes of `init`, the clock and the user check of the page | `nix` | Yes | 0.32.0 with the feature `fs` in `evidence`, `fs`, `signal`, `socket` and `user` in the gateway, `socket` and `user` in the executor, `fs` and `user` in the command line, and `socket`, `time` and `user` in `web` |
 | Head of an HTTP request to the page | `httparse` | Yes, already used through `ureq` | 1.10.1, checked on 2026-12-24. The server around it is own code in `crates/web`, because a framework brings more code than one page needs |
 
-The page of `web/` uses npm packages, which its lock file pins: `solid-js`, `@solidjs/web` and `@solidjs/signals` 2.0.6 in the browser, and `@solidjs/compiler` 2.0.5, `esbuild` 0.28.2 and `typescript` 7.1.2 for the build only.
+The page of `web/` uses npm packages, which its lock file pins: `solid-js`, `@solidjs/web` and `@solidjs/signals` 2.0.6 in the browser, `@solidjs/compiler` 2.0.5, `esbuild` 0.28.2 and `typescript` 7.1.2 for the build only, and `playwright-core` 1.66.0 for the tests only.
+`playwright-core` starts the Google Chrome of the machine and downloads no browser.
 The versions were checked on 2026-12-24, and [docs/dependencies.md](../dependencies.md) lists them with the fonts and Node.js.
 No Rust program needs them to build.
 
@@ -1551,7 +1553,11 @@ Crate order, each depending only on those before it: `evidence`.
     `cargo run --locked -p xtask -- web-build` builds it into `web/dist/`, which Git ignores.
     [web/README.md](../../web/README.md) describes the output, the forbidden words and the size limits.
     `src/session.ts` is the page's half of the contract with the server.
-    It exchanges the code in the address for a key, and asks for the user and the role.
+    It exchanges the code in the address for a key, and asks for the user, the role and the list of servers.
+    `src/state.ts` keeps the last answer and waits for news.
+    `src/lane.ts` turns the past of a server into shapes, as a pure function.
+    The page computes no state, so a rule about a state is in Rust only.
+    `test/serve.mjs` serves a build with saved answers and the content policy of the real server, for the tests and for a person.
 *   `crates/record-trace/` (Create): `seawall-record-trace`, a build-time program that converts the record of a run, and the helper calls of the `signed-plans` range case, into traces for `everystate conform`.
     It does not ship.
 *   `.github/workflows/release.yml` (Create): on a pushed version tag `vX.Y.Z`, rebuilds both helpers on Linux and on macOS, checks both builds against `helper/SHA256SUMS.release` and publishes a GitHub release with the helpers of Linux.
@@ -1919,6 +1925,7 @@ Crate order, each depending only on those before it: `evidence`.
     It prints the address, says to copy it and not to click it, and starts no browser.
     A browser that it starts has the address in the list of processes, which every user can read.
     Enter makes a new address and ends the session.
+    It passes the paths of the installation for the record, the scope file and the socket of the gateway.
     It runs until a signal ends it, so a run that started prints no fingerprint line.
     That is the one exception to the output rule.
     With `--json`, it prints its one object at the start, does not read the input, and writes a later message to standard error.
@@ -2043,9 +2050,8 @@ Crate order, each depending only on those before it: `evidence`.
 #### 11. `crates/web/`
 
 The page: the small server behind `seawall web`, and the data for it.
-The server shows who the person is and the role.
+The server shows who the person is, the role, and each server of the scope file with its state and its lane.
 The data is a library that reads the record itself, checks every line and folds the lines into states.
-No route gives this data yet.
 `Source` has no thread, socket or timer of its own that outlives a call: its caller calls `Source::advance` again and again, with a pause of 500 ms when there is nothing to do.
 
 *   `crates/web/Cargo.toml` and `crates/web/README.md` (Create): the crate definition, and the files, the use and the tests of the crate.
@@ -2071,6 +2077,11 @@ No route gives this data yet.
     *   The routes.
         The files of the page, `POST /api/session`, `GET /api/state` and `POST /api/end`.
         There is none for approve, undo, decline, stop or resume.
+        `GET /api/state` gives the whole list, and `GET /api/state?since=<version>` waits up to 25 seconds and gives the servers that changed.
+        No other route takes a query.
+        At most 4 requests wait at a time, so they leave 12 of the 16 places, and one more gets a 503.
+        A request that has news already needs no place to wait.
+        The program does not see that a browser is gone before it writes the answer, so a place can stay taken for 25 seconds.
     *   The headers.
         Each answer has a content policy that allows the page only its own files and its own server.
         There is no cookie, because a cookie belongs to an address and not to a port, so the browser also sends it to the programs of other users.
@@ -2079,6 +2090,8 @@ No route gives this data yet.
     It gives a key of 256 random bits.
     The program keeps only the SHA-256 of both.
     There is one session, and it ends 8 hours after the last action of the person, 12 hours after its start, with `/api/end`, with a new code and with the program.
+    A request that waits for news is no action, so an open tab does not make the session longer.
+    The end of the session wakes the waiting requests, and they get a 403.
     A second use of a code ends the session and tells the terminal, also when the session has ended before.
     The clock also runs while the machine sleeps.
 *   `crates/web/src/caller.rs` (Create): the user check.
@@ -2151,6 +2164,44 @@ No route gives this data yet.
         The phase "started" says only that the record holds no end line.
         A gateway that was killed, or whose record write failed, leaves such a run until a later run of the same action starts.
         Whether the run still goes is a question to the gateway (`status`).
+    *   Moments.
+        For each server, a moment is one complete run of `check` or one run of `retest`, with the word of the whole server at that time.
+        It also holds the time of the complete run that the word rests on, which a re-test does not move.
+        The word comes from the same rule as the current one, so a lane and its row never disagree.
+*   `crates/web/src/lane.rs` (Create): the lane of a server or of one check, from its moments and its plans.
+    *   Known time.
+        The time between two moments counts as known when both have the same word.
+        For Clean, the later moment must also come at most 36 hours after the complete run under the earlier one.
+        Otherwise a server that nobody checked for a week looks clean for that week.
+    *   After the last moment.
+        A bar or a line goes on to now, marked as not checked since.
+        A clean lane ends 36 hours after its complete run, and from there the time is not known.
+    *   Fixes.
+        A fix counts as kept only after an `outcome` line of `apply` with `applied`, and as undone only after one of `reverse` with `reversed`.
+        It never changes the word, because only a check knows the state.
+        The first line of a reverse ends the kept fix.
+        A plan names the server and not its machine, so a line from before the first check of the present machine is left out.
+        A line of a plan for an old machine that comes after that check still counts, which is a known limit.
+*   `crates/web/src/list.rs` (Create): the answer about the servers, as a pure function of the view, the scope file, the library, the gateway and the time.
+    A trouble gives the names of the servers and no word, moment, mark, count or time.
+    A server whose lines are not read yet has only its name.
+    The problems of a server come in the order of exposure of `report`, and then of the check id.
+    A lane goes back 30 days, with at most one check an hour, or one in 5 minutes in the last day.
+*   `crates/web/src/text.rs` (Create): one function that every text of a server, a reason or an error goes through.
+    It writes a control character, or one that changes the direction of text, as its number, and cuts at 200 characters.
+*   `crates/web/src/follow.rs` (Create): one thread that owns the `Source`, one that asks the gateway, and the list that both make.
+    A request reads only the finished list, so it never waits for the disk or the gateway.
+    The list is made again at most 4 times a second when a line comes, and once a minute because a clean server gets old without a line.
+    The scope file is read every 5 seconds.
+    Each server keeps the version of its last change, and a version holds a random part of the start of the program, so a page from an earlier start gets the whole list.
+    When the first thread has not looked for 30 seconds, the answer is a trouble and no state.
+*   `crates/web/src/gateway.rs` (Create): the two questions to the gateway.
+    Every 5 seconds the program connects without blocking and closes the connection.
+    After two failures in a row, the page says that Seawall does not answer, with the time of the last success.
+    A gateway that takes connections and never answers is not seen.
+    When the record has a run without an end line, and the user has a role, the program asks `status` for that run.
+    Only the state `running` shows a check that goes on, and another answer is kept, so an ended run is asked once.
+    Without a role it does not ask, because the gateway writes a line for that refusal.
 *   `crates/web/src/plans.rs` (Create): the plans, with one state from the last line that sets one.
     A plan starts with its `check` line of `fix_plan`, or with its apply intent when that line is missing.
     An outcome with a state that the fold does not know for its action is unknown.
@@ -2163,6 +2214,8 @@ No route gives this data yet.
     In that second case, the fix never ran or the timer undid it, so the server can have had the fix for a time.
 *   `crates/web/tests/source_tests.rs` and `crates/web/tests/fold_tests.rs` (Create): a record that changes while the source follows it, the first load, and the tables of states, lanes and plans.
 *   `crates/web/src/server_tests.rs` and `crates/web/tests/page/` (Create): the tests of the server on a real socket, and the small page that they serve.
+*   `crates/web/src/list_tests.rs` (Create): the tests from record lines to the answer about the servers.
+    They also write the saved answers in `web/test/answers/` and compare them, so the tests of the page begin at the record.
 *   `crates/web/tests/by_hand.rs` (Create): the time to check 1 GB, and the comparison with `report` on a record of the test range.
 
 The first states of a record of 1 GB must be there within 10 seconds on a machine with 8 cores.
@@ -2188,9 +2241,11 @@ When a quiet machine with 8 cores misses the limit, a saved point to start from 
 *   **Page**: the step `web` of `scripts/check.sh` runs `cargo run --locked -p xtask -- web-build --check`.
     It refuses a forbidden word, a type mistake and a file above its size limit, and compares two builds in two folders.
     The tests in `web/test/` plant each of these faults.
-    They also run the session of the page against a stand-in for the server.
+    They also run the session and the list of the page against a stand-in for the server, and draw lanes from the saved answers.
+    One test opens the built page in the installed Google Chrome, under the content policy of the real server.
+    It fails when a text of a server becomes markup, a link or a request, when the policy refuses something, when 200 servers need more than 4,000 elements, when a change of one server draws another row, or when a broken record leaves a state on the page.
     The step prints the SHA-256 of each file, so a person can compare a CI run on Linux with a build on macOS.
-    Without Node.js, the step is a tool skip, which fails in CI.
+    Without Node.js or Chrome, the step is a tool skip, which fails in CI.
 *   **Page server**: the tests of `crates/web` send each route a request with each wrong `Host`, `Origin`, `Sec-Fetch-Site`, code and key.
     They also send requests that are too long, too slow or in another form, and hold all places.
     On Linux, a second real user connects through `sudo`, also without a pause, and with `CI=true` the test fails when that is not possible.
