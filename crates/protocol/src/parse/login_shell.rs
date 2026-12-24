@@ -56,8 +56,9 @@ const MAX_FILES: usize = 256;
 const MAX_LINES: usize = 20_000;
 
 /// How many bytes of login files the reader reads before `run-parts`. A program does not start when
-/// the environment is too large. Each byte of a plain assignment goes into one value, and a `~` makes
-/// it at most three times as long, so this limit keeps the environment far below that size.
+/// the environment is too large. Each byte of a plain assignment goes into one value, and a `~` for
+/// `/root` makes it at most three times as long, so this limit keeps the environment far below that
+/// size. A `~name` counts as a copy, because the home folder of an account has any length.
 const MAX_BYTES: usize = 16 * 1024;
 
 /// Commands that change neither value with any plain arguments.
@@ -173,6 +174,7 @@ pub fn shell_settings<F: LoginFiles>(files: &mut F) -> Result<String, Stop<F::Er
         aliased: false,
         any_size: false,
         in_folder: false,
+        package_in_folder: false,
     };
     if let Some(text) = login.text(PROFILE)? {
         login.script(PROFILE, &text)?;
@@ -280,11 +282,13 @@ struct Login<'a, F: LoginFiles> {
     /// A line set an alias that no shipped file sets. It can change a command in a file of a package,
     /// which the reader does not read.
     aliased: bool,
-    /// A variable can have a value of any size, because it copies another one or comes from
-    /// `~/.dircolors`.
+    /// A variable can have a value of any size, because it copies another one, holds the home
+    /// folder of a named account or comes from `~/.dircolors`.
     any_size: bool,
     /// The files of `/etc/profile.d` are read. Their order depends on the language.
     in_folder: bool,
+    /// One of these files sourced a file of a package. An alias of another one can come before it.
+    package_in_folder: bool,
 }
 
 type Read<T, F> = Result<T, Stop<<F as LoginFiles>::Error>>;
@@ -345,14 +349,16 @@ impl<F: LoginFiles> Login<'_, F> {
         let program = run_parts || line.contains("eval \"$(");
         let vte = |name: &String| name.starts_with("vte");
         let source = line.strip_prefix(". ");
+        let package = source.is_some_and(|source| PACKAGES.contains(&source));
         let large = self.any_size || self.bytes > MAX_BYTES;
         if program && (self.path_changed || self.in_folder)
             || run_parts && large
-            || self.aliased && source.is_some_and(|source| PACKAGES.contains(&source))
+            || self.aliased && package
             || line.starts_with("for _hook in ") && self.names().iter().any(vte)
         {
             return Err(Stop::CannotTell(place.to_string()));
         }
+        self.package_in_folder |= self.in_folder && package;
         if run_parts || line == "for i in /etc/profile.d/*.sh; do" {
             self.folder(run_parts, place)?;
         }
@@ -385,13 +391,15 @@ impl<F: LoginFiles> Login<'_, F> {
     }
 
     /// Reads the files of `/etc/profile.d`. The language of the login decides their order, so two
-    /// files that set one value in different ways give no value.
+    /// files that set one value in different ways give no value. The same holds for an alias in one file
+    /// and a file of a package in another one, in either order.
     fn folder(&mut self, run_parts: bool, place: &str) -> Read<(), F> {
         let mut names = self.names().to_vec();
         if run_parts {
             names.retain(|name| run_parts_name(name));
         }
         self.in_folder = true;
+        self.package_in_folder = false;
         let start = self.changes.len();
         let mut ends = Vec::new();
         for name in names {
@@ -443,6 +451,9 @@ impl<F: LoginFiles> Login<'_, F> {
         match action {
             Action::Nothing => {}
             Action::Path => self.path_changed = true,
+            Action::Alias if self.in_folder && self.package_in_folder => {
+                return Err(Stop::CannotTell(place.to_string()));
+            }
             Action::Alias => self.aliased = true,
             Action::Copy => self.any_size = true,
             Action::Source(path) => self.follow(&path, place)?,
@@ -562,7 +573,7 @@ enum Action {
     /// A folder comes before those of `PATH`.
     Path,
     Alias,
-    /// A value that copies the one of a variable.
+    /// A value that copies the one of a variable or the home folder of a named account.
     Copy,
     Source(String),
 }
@@ -576,7 +587,7 @@ struct Word {
     text: String,
     /// The word holds the value of a variable or a home folder.
     computed: bool,
-    /// The variables whose values it holds.
+    /// The variables whose values it holds, and a `~` for each home folder of a named account.
     uses: Vec<String>,
 }
 
@@ -628,7 +639,13 @@ fn commands(line: &str) -> Option<Vec<Vec<Word>>> {
                 length += name.len() + 2 * usize::from(braces);
             }
             '\\' | '`' => return None,
-            '~' if !quoted => current.computed = true,
+            '~' if !quoted => {
+                current.computed = true;
+                // Only a `~` at the end or before one of these is `/root`.
+                if !after.is_empty() && !after.starts_with(['/', ':', ' ', '\t', ';']) {
+                    current.uses.push("~".to_string());
+                }
+            }
             _ if quoted && !c.is_control() => current.text.push(c),
             _ if c.is_ascii_alphanumeric() || "_./-+=:,%@".contains(c) => current.text.push(c),
             _ => return None,

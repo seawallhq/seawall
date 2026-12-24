@@ -253,6 +253,24 @@ fn source_commands() {
             ],
             "/etc/profile.d/a.sh line 1",
         ),
+        // Another file of the folder can set an alias first, in a language that sorts it first.
+        (
+            &[
+                (PROFILE, GLOB),
+                ("/etc/profile.d/Z-b.sh", COMPLETION),
+                (a, "alias complete='umask 022; :'"),
+            ],
+            "/etc/profile.d/a.sh line 1",
+        ),
+        // The home folder of an account can be long, and the value too large for run-parts.
+        (
+            &[(PROFILE, &format!("export LESS=x:~a\n{RUN_PARTS}"))],
+            "/etc/profile line 3",
+        ),
+        (
+            &[(PROFILE, &format!("export LESS=~:~/a:~\n{RUN_PARTS}"))],
+            "unset unset unset not-readonly",
+        ),
         // A backslash joins two lines only without a blank after it, and a comment then too.
         (
             &[(PROFILE, &GAWK.replace("\\\n", "\\ \n"))],

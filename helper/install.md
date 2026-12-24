@@ -678,7 +678,7 @@ The fact also ends this way in these cases:
 
 *   A line changes `TMOUT` after `readonly TMOUT`, because bash then skips the rest of the login files.
 *   Two files of `/etc/profile.d` set the same value in different ways. The language of the login decides which one comes last.
-*   A line sets an alias, and a shipped file then reads a file of the package `bash-completion` or `byobu`. The alias can change what that file does. The aliases `ll`, `la` and `l` of the shipped `.bashrc` do not count.
+*   A line sets an alias, and a shipped file then reads a file of the package `bash-completion` or `byobu`. The alias can change what that file does. In `/etc/profile.d`, the two can stand in any order, because the language of the login decides the order of the files. The aliases `ll`, `la` and `l` of the shipped `.bashrc` do not count.
 *   One of root's own files for `bash-completion` exists, and a shipped file reads it.
 *   `/etc/byobu/autolaunch` exists, and a shipped file tests for it. `byobu` then starts another program at the login.
 *   `/etc/profile` reads a file of `/etc/profile.d` whose name has other characters than letters, digits, `_`, `-` and `.`. The place is then the line of `/etc/profile`.
@@ -689,6 +689,7 @@ On Debian 13 and Ubuntu 26.04, `/etc/profile` calls the program `run-parts` to l
 
 *   The helper read more than 16 KiB of login files before it.
 *   An earlier line gives a variable the value of another one, such as `export LESS=$PAGER`. `$HOME` does not count, and neither does one `$PATH` in a value of `PATH`.
+*   An earlier line gives a variable a value with `~` and a name, such as `export LESS=~deploy`. The home folder of that account can have a path of any length. `~` alone, `~/` and `~:` do not count.
 *   An earlier line is a shipped command with `dircolors`. Its output comes from `~/.dircolors`, which can have any size.
 
 To get a value, change the line to one of the list, or move it out of the login files.
