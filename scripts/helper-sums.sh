@@ -10,7 +10,9 @@
 # head. "compare" is for the job helper-compare. When the macOS build has no result to compare, because no
 # machine took the job or the build failed, it says NOT COMPARED and fails nothing.
 #
-# A result is needs.<job>.result of the workflow. The sums files have the form of helper/SHA256SUMS.
+# A result is needs.<job>.result of the workflow. When no machine took the job, it is "abandoned", which the
+# GitHub documentation does not name, and the job itself is shown as cancelled. The sums files have the form of
+# helper/SHA256SUMS.
 # <base sums> is empty when the base did not build, which fails nothing.
 #
 # The files come from jobs that ran code of the pull request, so they can hold any text. The script prints
@@ -67,7 +69,7 @@ fail() {
 printf '### Helper checksums\n'
 case "$linux_result" in
   success) ;;
-  failure | cancelled | skipped) fail "the Linux build did not pass, its result is $linux_result." ;;
+  failure | cancelled | skipped | abandoned) fail "the Linux build did not pass, its result is $linux_result." ;;
   *) fail "the result of the Linux build is not known." ;;
 esac
 valid "$linux" || fail "the checksums of the Linux build are missing or malformed."
@@ -75,7 +77,7 @@ valid "$linux" || fail "the checksums of the Linux build are missing or malforme
 if [ "$mode" = compare ]; then
   case "$macos_result" in
     success) ;;
-    failure | cancelled | skipped)
+    failure | cancelled | skipped | abandoned)
       # The file of an earlier attempt can still be there, so it is not read.
       printf '\nNOT COMPARED: the macOS build did not pass, its result is %s.\n' "$macos_result"
       exit 0

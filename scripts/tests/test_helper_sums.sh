@@ -80,7 +80,8 @@ compare 1 "two different builds" success success one other
 says "FAIL: the Linux and the macOS build gave different helpers"
 says "$(tail -n 1 "$work/one")"
 says "$(tail -n 1 "$work/other")"
-for result in failure cancelled skipped; do
+# GitHub gives "abandoned" when no machine took the job, although the job itself is shown as cancelled.
+for result in failure cancelled skipped abandoned; do
   linux 1 "the result $result" "$result" one same
   says "FAIL: the Linux build did not pass, its result is $result."
   # The macOS file is one of an earlier attempt, which must not be read.

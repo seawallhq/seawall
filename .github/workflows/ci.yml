@@ -357,8 +357,9 @@ jobs:
           overwrite: true
           retention-days: 1
 
-  # Standard runners, macOS among them, are free for a public repository. When no machine comes, GitHub ends
-  # this job as cancelled. That needs no fix and no rerun: helper-compare then says NOT COMPARED.
+  # Standard runners, macOS among them, are free for a public repository. When no machine comes, GitHub shows
+  # this job as cancelled and gives helper-compare the result "abandoned". That needs no fix and no rerun:
+  # helper-compare then says NOT COMPARED.
   helper-build-macos:
     name: helper-build (macos)
     runs-on: macos-26

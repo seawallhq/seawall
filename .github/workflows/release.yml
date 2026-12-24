@@ -230,6 +230,9 @@ jobs:
           MACOS_RESULT: ${{ needs.build-macos.result }}
         run: |
           case "$MACOS_RESULT" in
+            abandoned)
+              why="No macOS machine took the job."
+              ;;
             cancelled)
               why="No macOS machine took the job, the job reached its time limit, or a person cancelled the run. When build-macos has a log, read it first."
               ;;
