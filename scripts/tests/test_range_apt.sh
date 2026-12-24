@@ -86,6 +86,7 @@ for case in "debian trixie default" "debian trixie clean" "debian trixie planted
   same "$case: write_apt_conf" "$rc" 0
   has "$case" "$apt/apt.conf" "Dir::Etc::SourceList \"$apt/sources.list\";"
   has "$case" "$apt/apt.conf" 'Dir::Etc::SourceParts "/nonexistent";'
+  has "$case" "$apt/apt.conf" 'Acquire::Retries "8";'
   if [ "$role" = default ]; then
     has "$case" "$apt/apt.conf" "Dir::State::Lists \"$apt/lists\";"
     has "$case" "$apt/apt.conf" "Dir::Cache \"$apt/cache\";"
@@ -219,6 +220,10 @@ same "the updates" "$(grep -nE '^ *(fetch_or_snapshot|until apt_get) update(; do
   "$root/range/provision.sh" | sed 's/^[0-9]*: *//' | tr '\n' ';')" \
   'until apt_get update; do;write_sources live;write_sources seed;fetch_or_snapshot update;[ "$sources" = snapshot ] || write_sources live;'
 
+# The settings hold for the apt calls of the plant scripts too: the script exports them, and no plant script
+# replaces them.
+has "the settings of the plant scripts" "$root/range/provision.sh" 'export APT_CONFIG="$stage/apt/apt.conf"'
+
 # The packages of each plant script that seawall-library writes.
 machine debian trixie planted
 scripts=0
@@ -228,6 +233,7 @@ for script in "$root"/crates/library-tool/tests/expected/*.sh; do
   run 'plant_packages "$SCRIPT"'
   same "${script##*/}: exit code" "$rc" 0
   same "${script##*/}: packages" "$(wc -l <"$work/out" | tr -d ' ')" "$(grep -c 'apt-get .* install ' "$script")"
+  ! grep -Eq 'APT_CONFIG|Acquire::Retries' "$script" || fail "${script##*/}: apt settings of its own"
   ! grep -Eqv "^[a-z0-9][a-z0-9.+-]*=[A-Za-z0-9.+:~-]+$" "$work/out" || fail "${script##*/}: not <name>=<version>"
   case "$script" in
     *-default.sh) [ ! -s "$work/out" ] || fail "${script##*/}: a default machine installs a plant" ;;

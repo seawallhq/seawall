@@ -24,7 +24,8 @@
 # org.qemu.guest_agent.0 on the Unix socket <dir>/run/<machine>.qga of this host, where the
 # guest agent that provision.sh installs answers. Only this host reaches the socket, as only
 # this host reaches the forwards on 127.0.0.1. A socket path is at most 107 bytes, so up.sh
-# refuses a SEAWALL_RANGE_DIR that makes one longer before it starts anything. It needs no root.
+# refuses a SEAWALL_RANGE_DIR that makes one longer before it starts anything. QEMU itself answers on the
+# Unix socket <dir>/run/<machine>.qmp, through which seawall-range-test can reset a machine. It needs no root.
 #
 # Each machine gets a plant script, the output of seawall-library plants <machine> [<variant>]
 # (crates/library-tool), on its cloud-init seed as plants.sh. range/provision.sh runs it.
@@ -241,7 +242,8 @@ for m in $all_machines; do
     case " $addresses " in *" $address "*) die "$machines_file: address $address appears twice" ;; esac
     addresses="$addresses $address"
   fi
-  # The admin channel's socket: sun_path holds 108 bytes with the closing NUL.
+  # The admin channel's socket: sun_path holds 108 bytes with the closing NUL. The path of the QMP
+  # socket <machine>.qmp is as long.
   socket_bytes=$(printf '%s' "$dir/run/$name.qga" | wc -c | tr -d ' ')
   [ "$socket_bytes" -le 107 ] ||
     die "the admin channel socket $dir/run/$name.qga is $socket_bytes bytes, over the 107 bytes of a Unix socket path: use a shorter SEAWALL_RANGE_DIR"
@@ -740,8 +742,8 @@ start_machine() {
 
   # A 64 MiB seed, with room for the helper binary and the package lists. The lists go last, so that a
   # full seed never costs a file that the machine needs. A restart gets fresh disks and a fresh copy
-  # of the UEFI variables, and the old admin channel socket goes.
-  rm -f "$run/$name.seed.img" "$run/$name.qcow2" "$run/$name.disk2.img" "$run/$name.qga"
+  # of the UEFI variables, and the old admin channel and QMP sockets go.
+  rm -f "$run/$name.seed.img" "$run/$name.qcow2" "$run/$name.disk2.img" "$run/$name.qga" "$run/$name.qmp"
   mkfs.vfat -n CIDATA -C "$run/$name.seed.img" 65536 >/dev/null
   mcopy -i "$run/$name.seed.img" "$run/$name.user-data" ::user-data
   mcopy -i "$run/$name.seed.img" "$run/$name.meta-data" ::meta-data
@@ -765,6 +767,7 @@ start_machine() {
     -name "seawall-range-$name" \
     -machine q35 -enable-kvm -cpu host -m "$memory" -smp "$cpus" \
     -display none -monitor none \
+    -qmp "unix:$run/$name.qmp,server=on,wait=off" \
     -serial "file:$console" \
     -pidfile "$run/$name.pid" \
     -drive "if=pflash,format=raw,unit=0,readonly=on,file=$ovmf_code" \

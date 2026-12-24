@@ -6,11 +6,14 @@
 //! [`expected`], [`tools`]). It talks to the machines over SSH, with the keys and the pinned host
 //! keys of the run folder. The fix cases and `refused-forced` read each fact and `pending` as
 //! `seawall-read` over SSH, and `guard-reverse` and `firewall-persist` apply their steps as
-//! `seawall-write`. Only `signed-plans`, `hardware-keys-only`, `one-sudo` and `time` read machine
-//! state through the admin channel, the QEMU guest agent of [`agent`]. `hardware-keys-only` also
-//! changes the approvers file through it, and `firewall-persist` restarts its machines through it.
-//! After a failed case, the program also reads the state of the apt jobs of the default machines
-//! through it. The cases, in the order of [`CASES`]:
+//! `seawall-write`. Only `signed-plans`, `hardware-keys-only`, `one-sudo`, `time` and
+//! `firewall-persist` use the admin channel, the QEMU guest agent of [`agent`]. The first four read
+//! machine state through it, and `hardware-keys-only` also changes the approvers file through it.
+//! `firewall-persist` restarts its machines through it and changes an nftables table while the
+//! helper reads the rules. After a failure, it also reads the state of its machine through it. When
+//! a machine stops after its Linux has ended ([`console`]), `firewall-persist` resets it once
+//! through QEMU ([`qmp`]). After a failed case, the program also reads the state of the apt jobs of
+//! the default machines through the admin channel. The cases, in the order of [`CASES`]:
 //!
 //! *   `build`, then the check cases `full-check`, `clean-target`, `host-key`, `helper-checksum`,
 //!     `helper-fails` and `detect` ([`inspect`]).
@@ -66,10 +69,13 @@ use serde::Deserialize;
 mod agent;
 #[cfg(any(target_os = "linux", test))]
 mod connect;
+mod console;
 mod domain;
 mod expected;
 mod fixes;
 mod inspect;
+#[cfg(unix)]
+mod qmp;
 mod tools;
 
 use tools::Distribution;

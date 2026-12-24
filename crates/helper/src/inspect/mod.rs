@@ -10,6 +10,8 @@
 //! A fact that is only declared has a read here that opens nothing and gives a fixed error.
 //! [`crate::parse_args`] and [`crate::parse_batch`] refuse the fact before.
 
+use std::cell::Cell;
+use std::collections::HashSet;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -89,6 +91,12 @@ impl From<ParseError> for Cannot {
 pub trait Host {
     /// Runs a program: [`run::run`].
     fn run(&self, program: Program, args: &[&str]) -> Result<Output, RunError>;
+    /// Runs a program and keeps its standard error too: [`run::run_with_stderr`].
+    fn run_with_stderr(
+        &self,
+        program: Program,
+        args: &[&str],
+    ) -> Result<(Output, Vec<u8>), RunError>;
     /// The text of a configuration file: [`fsops::read_config`].
     fn read_config(&self, path: &Path) -> Result<String, FsError>;
     /// The first bytes of a configuration file, `max` and one more: [`fsops::read_config_max`].
@@ -118,6 +126,13 @@ pub trait Host {
     fn plan_dirs(&self, dir: &Path) -> Result<Vec<String>, FsError>;
     /// The clock.
     fn now(&self) -> SystemTime;
+    /// A steady clock, for the time that something takes.
+    fn instant(&self) -> Instant;
+    /// Waits before the next try of a read.
+    fn pause(&self, time: Duration);
+    /// The time that is left for the new tries of [`ruleset`], for all facts read through this host.
+    /// It starts at [`RULESET_RETRY_TIME`].
+    fn retry_time(&self) -> &Cell<Duration>;
     /// The approvers file after its file checks: [`signature::read_approvers`].
     fn approvers_file(&self) -> Result<Vec<u8>, ApproversError>;
     /// The text of `/proc/<pid>/cgroup`. An error when the process has gone.
@@ -130,12 +145,30 @@ pub trait Host {
     fn lock_is_free(&self, path: &Path) -> Result<bool, FsError>;
 }
 
-/// The machine the helper runs on.
-pub struct RealHost;
+/// The machine the helper runs on, for one call of the helper.
+struct RealHost {
+    retry_time: Cell<Duration>,
+}
+
+impl RealHost {
+    fn new() -> Self {
+        Self {
+            retry_time: Cell::new(RULESET_RETRY_TIME),
+        }
+    }
+}
 
 impl Host for RealHost {
     fn run(&self, program: Program, args: &[&str]) -> Result<Output, RunError> {
         run::run(program, args)
+    }
+
+    fn run_with_stderr(
+        &self,
+        program: Program,
+        args: &[&str],
+    ) -> Result<(Output, Vec<u8>), RunError> {
+        run::run_with_stderr(program, args)
     }
 
     fn read_config(&self, path: &Path) -> Result<String, FsError> {
@@ -203,6 +236,18 @@ impl Host for RealHost {
         SystemTime::now()
     }
 
+    fn instant(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn pause(&self, time: Duration) {
+        std::thread::sleep(time);
+    }
+
+    fn retry_time(&self) -> &Cell<Duration> {
+        &self.retry_time
+    }
+
     fn approvers_file(&self) -> Result<Vec<u8>, ApproversError> {
         signature::read_approvers(Path::new(APPROVERS_FILE), 0)
     }
@@ -226,7 +271,7 @@ impl Host for RealHost {
 
 /// Reads the fact on this machine. The argument words are those that [`crate::parse_args`] checked.
 pub fn run<T: AsRef<str>>(fact: Fact, arguments: &[T]) -> Result<String, Cannot> {
-    run_on(&RealHost, fact, arguments)
+    run_on(&RealHost::new(), fact, arguments)
 }
 
 /// Reads the fact through `host`. The value must have the fact's form and fit its output limit
@@ -294,7 +339,7 @@ pub fn run_on<T: AsRef<str>>(
 /// Reads each entry of a checked batch on this machine and writes it to `out`, with the real
 /// clock.
 pub fn batch(entries: &[BatchEntry], out: &mut dyn Write) -> io::Result<()> {
-    batch_on(&RealHost, entries, out, Instant::now)
+    batch_on(&RealHost::new(), entries, out, Instant::now)
 }
 
 /// Reads each entry of a checked batch through `host`, in order, and writes each to `out` as
@@ -363,14 +408,99 @@ fn exit_code(host: &dyn Host, program: Program, args: &[&str]) -> (Option<i32>, 
     }
 }
 
-/// The output of `nft list ruleset`.
+/// How often [`ruleset`] runs `nft` before it gives up, and its pause between two runs.
+const RULESET_TRIES: u32 = 10;
+const RULESET_PAUSE: Duration = Duration::from_millis(200);
+/// How long the new tries of one call of the helper may take, a batch included. The gateway waits 30
+/// seconds for a fact and 120 seconds for a batch, and a listing of many rules can take seconds.
+const RULESET_RETRY_TIME: Duration = Duration::from_secs(5);
+
+/// The output of `nft list ruleset`. The reason of a failure has the exit code and the first line
+/// that `nft` wrote to its standard error, or the system's error when `nft` does not start.
+///
+/// Another program can change the rules while `nft` lists them. `nft` 1.0.2 then sometimes exits 1
+/// with no text, and `nft` 1.1.3 sometimes exits 0 with a listing that has a table twice and lacks
+/// rules. So each failed listing is dropped and tried again, up to [`RULESET_TRIES`] times. A new
+/// try starts only when one as long as the last fits into the [`Host::retry_time`] that is left, so
+/// the other facts of a batch keep their time.
 fn ruleset(host: &dyn Host) -> Result<String, Cannot> {
-    run_ok(
-        host,
-        Program::Nft,
-        &["list", "ruleset"],
-        "nft list ruleset failed",
-    )
+    let left = host.retry_time();
+    let mut tries = 1;
+    let mut start = host.instant();
+    loop {
+        let (out, stderr) = host
+            .run_with_stderr(Program::Nft, &["list", "ruleset"])
+            .map_err(|e| Cannot(format!("nft list ruleset failed: {e}")))?;
+        let took = host.instant().duration_since(start);
+        // The first try is free, and any other has its pause in its time.
+        let next = if tries == 1 {
+            took + RULESET_PAUSE
+        } else {
+            left.set(left.get().saturating_sub(took));
+            took
+        };
+        // Another program is only a guess, so a reason that `nft` gave stands alone.
+        let named = out.code.is_some_and(|code| code != 0) && !error_line(&stderr).is_empty();
+        let last = if !out.success() {
+            program_failure(out.code, &stderr)
+        } else if lists_a_table_twice(&out.stdout) {
+            "a table is listed twice".to_string()
+        } else {
+            return Ok(out.stdout);
+        };
+        if tries == RULESET_TRIES || next > left.get() {
+            let tries = match (tries, named) {
+                (1, true) => "1 try".to_string(),
+                (n, true) => format!("{n} tries"),
+                (1, false) => "1 try, the rules may have changed during it".to_string(),
+                (n, false) => format!("{n} tries, the rules may have changed during each of them"),
+            };
+            return Err(Cannot(format!("nft list ruleset failed: {last} ({tries})")));
+        }
+        start = host.instant();
+        host.pause(RULESET_PAUSE);
+        tries += 1;
+    }
+}
+
+/// Whether a listing has two blocks `table <family> <name>` of one family and name, which no
+/// ruleset has.
+fn lists_a_table_twice(listing: &str) -> bool {
+    let mut seen = HashSet::new();
+    listing
+        .lines()
+        .filter(|line| line.starts_with("table "))
+        .map(|line| line.split_ascii_whitespace().take(3).collect::<Vec<_>>())
+        .any(|table| !seen.insert(table))
+}
+
+/// How a program failed: `exit <code>` with its [`error_line`], if any, or `ended by a signal`.
+fn program_failure(code: Option<i32>, stderr: &[u8]) -> String {
+    let Some(code) = code else {
+        return "ended by a signal".to_string();
+    };
+    match error_line(stderr).as_str() {
+        "" => format!("exit {code}"),
+        line => format!("exit {code}: {line}"),
+    }
+}
+
+/// The most bytes of a program's error text in a reason.
+const MAX_ERROR_LINE: usize = 200;
+
+/// The first line of a program's error text that is not blank, at most [`MAX_ERROR_LINE`] bytes of
+/// it. Each control character is a space, so the reason stays one line of printable text.
+fn error_line(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let line = text
+        .lines()
+        .map(|line| line.replace(char::is_control, " "))
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or_default();
+    let line = line.trim();
+    line[..line.floor_char_boundary(MAX_ERROR_LINE)]
+        .trim_end()
+        .to_string()
 }
 
 /// The bytes that the files of one fact may still have.
@@ -457,6 +587,177 @@ mod tests {
         }
     }
 
+    /// The reason keeps what `nft` gave. An exit 1 with no text is what `nft` 1.0.2 gives when the
+    /// rules change during its listing.
+    #[test]
+    fn a_failed_ruleset_names_its_error() {
+        let long = "é".repeat(150);
+        for (stderr, want) in [
+            (&b""[..], "exit 1"),
+            (b"\n \t\r\n", "exit 1"),
+            (
+                b"\nnetlink: Error: cache initialization failed: Operation not permitted\nmore\n",
+                "exit 1: netlink: Error: cache initialization failed: Operation not permitted",
+            ),
+            (b"a\tb\x1b[31mc\x7f\r\n", "exit 1: a b [31mc"),
+            (b"bad \xff byte", "exit 1: bad \u{FFFD} byte"),
+            (
+                format!("x{long}").as_bytes(),
+                &format!("exit 1: x{}", "é".repeat(99)),
+            ),
+        ] {
+            let fake = Fake::new().answers(RULESET, vec![Answer::failed(1, stderr); 10]);
+            // With an error text of `nft`, the reason makes no guess.
+            let reason = if want == "exit 1" {
+                gave_up(want)
+            } else {
+                Cannot(format!("nft list ruleset failed: {want} (10 tries)"))
+            };
+            assert_eq!(ruleset(&fake), Err(reason), "{stderr:?}");
+        }
+        assert_eq!(
+            ruleset(&Fake::new().signal(RULESET)),
+            Err(gave_up("ended by a signal"))
+        );
+    }
+
+    /// The reason after the last try.
+    fn gave_up(why: &str) -> Cannot {
+        Cannot(format!(
+            "nft list ruleset failed: {why} (10 tries, the rules may have changed during each of them)"
+        ))
+    }
+
+    /// A listing of `nft` 1.1.3 beside a replacement of the table: the table twice, and its chain
+    /// without rules.
+    const TWICE: &str = "table inet seawall-p1 {\n}\ntable inet seawall-p1 {\n\tchain input {\n\t\ttype filter hook input priority filter - 10; policy accept;\n\t}\n}\n";
+
+    #[test]
+    fn a_failed_listing_of_the_rules_is_tried_again() {
+        let good = "table inet seawall-p1 {\n}";
+        // The output of a failed try is never used.
+        let part = Answer::exit(1, "table inet part {\n");
+        for failures in [
+            vec![Answer::failed(1, b"")],
+            vec![part.clone()],
+            vec![Answer::signal()],
+            vec![Answer::exit(0, TWICE)],
+            vec![
+                Answer::exit(0, TWICE),
+                Answer::signal(),
+                part,
+                Answer::failed(1, b"x"),
+                Answer::failed(1, b""),
+                Answer::failed(1, b""),
+                Answer::failed(1, b""),
+                Answer::failed(1, b""),
+                Answer::failed(1, b""),
+            ],
+        ] {
+            let tries = failures.len() + 1;
+            let mut answers = failures;
+            answers.push(Answer::exit(0, good));
+            let fake = Fake::new().answers(RULESET, answers);
+            assert_eq!(ruleset(&fake).as_deref(), Ok(good));
+            assert_eq!(*fake.ran.borrow(), vec![RULESET; tries]);
+            assert_eq!(
+                *fake.pauses.borrow(),
+                vec![Duration::from_millis(200); tries - 1]
+            );
+        }
+    }
+
+    #[test]
+    fn a_listing_that_keeps_failing_ends_after_ten_tries() {
+        for (answer, why) in [
+            (Answer::failed(1, b""), "exit 1"),
+            (Answer::signal(), "ended by a signal"),
+            (Answer::exit(0, TWICE), "a table is listed twice"),
+        ] {
+            // An eleventh try would succeed.
+            let mut answers = vec![answer; 10];
+            answers.push(Answer::exit(0, ""));
+            let fake = Fake::new().answers(RULESET, answers);
+            assert_eq!(ruleset(&fake), Err(gave_up(why)));
+            assert_eq!(fake.ran.borrow().len(), 10);
+            assert_eq!(*fake.pauses.borrow(), [Duration::from_millis(200); 9]);
+        }
+    }
+
+    /// With a listing of 4 seconds, one new try fits into the time, and none for the next fact.
+    #[test]
+    fn slow_listings_end_the_new_tries() {
+        let mut fake = Fake::new().program(RULESET, 1, "");
+        fake.run_time = Duration::from_secs(4);
+        assert_eq!(
+            ruleset(&fake),
+            Err(Cannot::new(
+                "nft list ruleset failed: exit 1 (2 tries, the rules may have changed during each of them)"
+            ))
+        );
+        assert_eq!(fake.clock.get(), Duration::from_millis(8200));
+        assert_eq!(
+            ruleset(&fake),
+            Err(Cannot::new(
+                "nft list ruleset failed: exit 1 (1 try, the rules may have changed during it)"
+            ))
+        );
+        assert_eq!(fake.clock.get(), Duration::from_millis(12_200));
+        // A first listing that leaves no room for a second one.
+        let mut fake = Fake::new().answers(RULESET, vec![Answer::failed(1, b"no")]);
+        fake.run_time = Duration::from_secs(5);
+        assert_eq!(
+            ruleset(&fake),
+            Err(Cannot::new("nft list ruleset failed: exit 1: no (1 try)"))
+        );
+        assert_eq!(fake.ran.borrow().len(), 1);
+    }
+
+    #[test]
+    fn the_new_tries_that_succeed_use_up_the_time_too() {
+        let pair = [Answer::failed(1, b""), Answer::exit(0, "")];
+        let mut fake = Fake::new().answers(RULESET, [pair.clone(), pair.clone(), pair].concat());
+        fake.run_time = Duration::from_secs(2);
+        assert_eq!(ruleset(&fake).as_deref(), Ok(""));
+        assert_eq!(ruleset(&fake).as_deref(), Ok(""));
+        assert_eq!(fake.retry_time.get(), Duration::from_millis(600));
+        assert!(ruleset(&fake).is_err());
+        // One try is always made.
+        assert_eq!(ruleset(&fake).as_deref(), Ok(""));
+    }
+
+    #[test]
+    fn a_listing_without_nft_is_not_tried_again() {
+        let fake = Fake::new();
+        assert_eq!(
+            ruleset(&fake),
+            Err(Cannot::new("nft list ruleset failed: entity not found"))
+        );
+        assert_eq!(fake.ran.borrow().len(), 1);
+        assert!(fake.pauses.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_table_listed_twice() {
+        assert!(lists_a_table_twice(TWICE));
+        assert!(lists_a_table_twice(
+            "table ip a {\n}\ntable ip b {\n}\ntable ip a { # progname x\n}"
+        ));
+        for once in [
+            "",
+            "table ip filter {\n}\ntable ip6 filter {\n}\ntable inet filter {\n}",
+            "table ip a {\n}\ntable ip ab {\n}",
+            // Only a line that opens a table counts.
+            "table ip a {\n\tcomment \"x\"\n\ttable ip a {\n}",
+        ] {
+            assert!(!lists_a_table_twice(once), "{once:?}");
+        }
+        for name in fixture_names("nft", "") {
+            let listing = fixture("nft", &name);
+            assert!(!lists_a_table_twice(&listing), "{name}");
+        }
+    }
+
     #[test]
     fn a_value_of_another_form_is_not_printed() {
         // The parser keeps the characters of a version, the value form wants a Debian version.
@@ -481,9 +782,10 @@ mod tests {
     /// folder is not followed.
     #[test]
     fn the_real_host_reads_a_cgroup_and_refuses_a_linked_folder() {
-        let text = RealHost.cgroup(std::process::id()).unwrap();
+        let host = RealHost::new();
+        let text = host.cgroup(std::process::id()).unwrap();
         assert!(text.contains(":/"), "{text:?}");
-        assert!(RealHost.cgroup(u32::MAX).is_err());
+        assert!(host.cgroup(u32::MAX).is_err());
         let base = std::env::temp_dir().join(format!("seawall-tables-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("real")).unwrap();
@@ -491,16 +793,16 @@ mod tests {
         std::fs::write(base.join("real/seawall-p1.nft"), "").unwrap();
         std::os::unix::fs::symlink(base.join("real"), base.join("link")).unwrap();
         assert_eq!(
-            RealHost.list_names(&base.join("real")).unwrap(),
+            host.list_names(&base.join("real")).unwrap(),
             ["seawall-p1.nft"]
         );
         for refused in ["link", "real/seawall-p1.nft"] {
-            let Err(FsError::Io(e)) = RealHost.list_names(&base.join(refused)) else {
+            let Err(FsError::Io(e)) = host.list_names(&base.join(refused)) else {
                 panic!("{refused} was listed");
             };
             assert_ne!(e.kind(), io::ErrorKind::NotFound, "{refused}");
         }
-        let Err(FsError::Io(e)) = RealHost.list_names(&base.join("absent")) else {
+        let Err(FsError::Io(e)) = host.list_names(&base.join("absent")) else {
             panic!("an absent folder was listed");
         };
         assert_eq!(e.kind(), io::ErrorKind::NotFound);
@@ -538,6 +840,40 @@ mod tests {
             statuses,
             [EntryStatus::Ok, EntryStatus::Refused, EntryStatus::Cannot]
         );
+    }
+
+    /// Each listing takes 4 seconds and fails. Only the first fact tries again, so the batch ends far
+    /// before the 120 seconds of the gateway, and the fact after the firewall is read.
+    #[test]
+    fn failed_listings_leave_time_for_the_rest_of_a_batch() {
+        let ss = "tcp LISTEN 0 128 0.0.0.0:8080 0.0.0.0:*\n";
+        let mut fake = batch_host()
+            .program(RULESET, 1, "")
+            .program("ss -Hlntup", 0, ss)
+            .program("ss -Hltn", 0, "LISTEN 0 128 0.0.0.0:8080 0.0.0.0:*\n");
+        fake.tables = Ok(vec!["seawall-p1.nft".to_string()]);
+        fake.run_time = Duration::from_secs(4);
+        let entries = [
+            entry(Fact::FirewallInput, None),
+            entry(Fact::SeawallTables, None),
+            entry(Fact::ListeningPorts, None),
+            entry(Fact::Listening, Some("8080")),
+            entry(Fact::OsRelease, None),
+        ];
+        let out = run_batch(&fake, &entries, clock(usize::MAX, Duration::ZERO));
+        let parsed = batch::parse_output(out.as_bytes()).unwrap();
+        for (i, tries) in ["(2 tries, ", "(1 try, ", "(1 try, ", "(1 try, "]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(parsed[i].status, EntryStatus::Cannot, "{out}");
+            assert!(
+                String::from_utf8_lossy(parsed[i].bytes).contains(tries),
+                "{out}"
+            );
+        }
+        assert_eq!(parsed[4].bytes, b"debian 13");
+        assert_eq!(fake.clock.get(), Duration::from_millis(20_200));
     }
 
     /// An id that a later helper can know costs its own entry only.

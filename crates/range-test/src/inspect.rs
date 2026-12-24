@@ -330,20 +330,49 @@ pub fn check_lines(
         let (state, reason) = want(target, check);
         let got_state = line.get("state").and_then(Value::as_str);
         if got_state != Some(state) {
-            return Err(format!("{target} {check} is {got_state:?}, not {state}"));
+            return Err(format!(
+                "{target} {check} is {got_state:?}, not {state}: {}",
+                evidence(line)
+            ));
         }
         let got_reason = line.get("reason").and_then(Value::as_str);
         if got_reason != reason
             || (reason.is_none() && !line.get("reason").is_none_or(Value::is_null))
         {
             return Err(format!(
-                "{target} {check} has reason {:?}, not {reason:?}",
-                line.get("reason")
+                "{target} {check} has reason {:?}, not {reason:?}: {}",
+                line.get("reason"),
+                evidence(line)
             ));
         }
         seen.insert(key, line.clone());
     }
     Ok(seen)
+}
+
+/// The most characters of the items, and of the details, in a message.
+const MAX_EVIDENCE: usize = 1000;
+
+/// What a line says about its state, such as the port of a finding: its items, its reason and the
+/// details of its results.
+fn evidence(line: &Value) -> String {
+    let cut = |text: String| match text.char_indices().nth(MAX_EVIDENCE) {
+        Some((end, _)) => format!("{}...", &text[..end]),
+        None => text,
+    };
+    let details: Vec<&Value> = line
+        .get("results")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|result| result.get("detail").filter(|d| !d.is_null()))
+        .collect();
+    format!(
+        "items {}, reason {}, details {}",
+        cut(line.get("items").unwrap_or(&Value::Null).to_string()),
+        line.get("reason").unwrap_or(&Value::Null),
+        cut(serde_json::json!(details).to_string())
+    )
 }
 
 /// The check ids of the library from the lines of a clean target, which must be [`CHECKS`].
@@ -976,6 +1005,54 @@ mod tests {
         let mut out = response(full(&p, &c));
         out.as_object_mut().unwrap().remove("fingerprint");
         assert!(full_check(&out, &p, &c).is_err());
+    }
+
+    #[test]
+    fn a_wrong_line_shows_what_it_holds() {
+        let p = ["debian-planted"];
+        let c = ["debian-clean"];
+        let error = |change: &dyn Fn(&mut Value)| {
+            let mut lines = full(&p, &c);
+            change(lines.last_mut().unwrap());
+            full_check(&response(lines), &p, &c).unwrap_err()
+        };
+        let id = CHECKS[CHECKS.len() - 1];
+        assert_eq!(
+            error(&|line| {
+                line["state"] = json!("finding");
+                line["items"] =
+                    json!([{"key": "udp", "fields": ["39504", "non-local", "-", "no"]}]);
+            }),
+            format!(
+                "debian-clean {id} is Some(\"finding\"), not clean: \
+                 items [{{\"fields\":[\"39504\",\"non-local\",\"-\",\"no\"],\"key\":\"udp\"}}], reason null, details []"
+            )
+        );
+        let failed = error(&|line| {
+            line["state"] = json!("check_failed");
+            line["reason"] = json!("cannot_read");
+            line["results"] = json!([{"detail": null}, {"detail": "nft list ruleset failed"}]);
+        });
+        assert!(
+            failed.ends_with(
+                "items null, reason \"cannot_read\", details [\"nft list ruleset failed\"]"
+            ),
+            "{failed}"
+        );
+        let reason = error(&|line| line["reason"] = json!("odd"));
+        assert!(
+            reason.ends_with("items null, reason \"odd\", details []"),
+            "{reason}"
+        );
+        let long = error(&|line| {
+            line["state"] = json!("finding");
+            line["items"] = json!(["é".repeat(3000)]);
+        });
+        assert!(
+            long.contains("...") && long.chars().count() < 1200,
+            "{}",
+            long.len()
+        );
     }
 
     const PLANTED: [&str; 2] = ["debian-planted", "ubuntu-planted"];

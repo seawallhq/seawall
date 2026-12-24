@@ -55,6 +55,39 @@ In a `Match` block, `ssh_password_login` also reads the old name `SKeyAuthentica
 
 `listening_ports` runs `ss -Hlntup`, reads `/proc/<pid>/cgroup` once for each process, then runs `nft list ruleset`.
 A process that has gone gives the unit `-`, and the fact is still printed.
+
+`listening`, `listening_ports`, `firewall_input` and `seawall_tables` read `nft list ruleset`.
+When another program changes the rules during the listing, `nft` can fail.
+`nft` 1.0.2 of Ubuntu 22.04 then sometimes exits 1 with no text.
+`nft` 1.1.3 of Debian 13 sometimes exits 0, but prints a table twice and leaves out rules.
+
+The helper drops the listing in each of these cases:
+
+*   `nft` exits with a code other than 0.
+*   A signal ends `nft`.
+*   The output has the same table twice.
+
+It then runs `nft` again after 200 ms, at most 10 times in all.
+The new tries of one helper call, a batch included, take about 5 seconds together at most.
+The helper starts a new try only when one as long as the last fits into the rest of that time.
+When too little of that time is left, a fact makes one try.
+So the new tries do not use up the time that the gateway gives a fact or a batch.
+
+When the last try fails too, the fact exits 1.
+The reason has the number of tries and what the last one gave.
+When `nft` exited with a code other than 0, that is the code and the first line that `nft` wrote to standard error:
+
+```text
+seawall-helper: cannot read listening: nft list ruleset failed: exit 1 (10 tries, the rules may have changed during each of them)
+```
+
+When `nft` wrote such a line, the reason gives it with the number of tries only: `(10 tries)`.
+
+In the other two cases, the text `ended by a signal` or `a table is listed twice` stands in place of the exit code.
+
+The helper cuts the line of `nft` to 200 bytes and replaces each control character with a space.
+When `nft` cannot start, the helper does not try again, and the reason has the system's error.
+
 `seawall_tables` lists `/etc/seawall-target/nftables/` with no link on its path.
 It runs `nft` only when the folder holds a table file.
 
@@ -294,6 +327,7 @@ So each load replaces the table in one transaction.
 *   [src/write.rs](src/write.rs): `apply`, `cancel`, `confirm`, `reverse` and `load_tables`, behind the `Target` trait.
     The unit tests use it with a temporary folder, fake programs and a fixed clock.
 *   [src/run.rs](src/run.rs): runs a program and captures its standard output, or sends it to `/dev/null`, or writes to its standard input.
+    For the ruleset, it also captures the standard error.
 *   [src/fsops.rs](src/fsops.rs): all file access of both sides, with the owner and mode checks and the lock.
     `lock_is_free` tells whether a run holds the lock.
     `open_no_links` holds both ways to open with no link, and the unit tests compare them on the same paths.

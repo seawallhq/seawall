@@ -1,8 +1,8 @@
 //! The fake machine of the unit tests, and the fixtures and calls that more than one fact's tests
 //! use.
 
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -15,7 +15,10 @@ use rustix::fs::FileType;
 use super::accounts::{GROUP, PASSWD, SHADOW};
 use super::login_files::{BASH_BASHRC, ENVIRONMENT, PROFILE, PROFILE_D, ROOT_BASHRC, SHELLS};
 use super::packages::DPKG_FORMAT;
-use super::{Cannot, HELPER_PATH, Host, LOGIN_DEFS, STATE_DIR, TABLES_DIR, batch_on, run_on};
+use super::{
+    Cannot, HELPER_PATH, Host, LOGIN_DEFS, RULESET_RETRY_TIME, STATE_DIR, TABLES_DIR, batch_on,
+    run_on,
+};
 use crate::BatchEntry;
 use crate::fsops::{FsError, Kind, Meta};
 use crate::run::{self, Output, RunError};
@@ -80,9 +83,44 @@ pub(crate) enum Exit {
     Signal,
 }
 
+/// One answer of a program that has a list of them.
+#[derive(Clone)]
+pub(crate) struct Answer {
+    pub(crate) exit: Exit,
+    pub(crate) stderr: Vec<u8>,
+}
+
+impl Answer {
+    /// An exit code with an output and no error text.
+    pub(crate) fn exit(code: i32, stdout: &str) -> Self {
+        Self {
+            exit: Exit::Code(code, stdout.to_string()),
+            stderr: Vec::new(),
+        }
+    }
+
+    pub(crate) fn signal() -> Self {
+        Self {
+            exit: Exit::Signal,
+            stderr: Vec::new(),
+        }
+    }
+
+    /// An exit code with an error text and no output.
+    pub(crate) fn failed(code: i32, stderr: &[u8]) -> Self {
+        Self {
+            exit: Exit::Code(code, String::new()),
+            stderr: stderr.to_vec(),
+        }
+    }
+}
+
 /// A machine in memory. A program with no entry is missing: it cannot be started.
 pub(crate) struct Fake {
     pub(crate) programs: HashMap<String, Exit>,
+    /// The answers of a program whose standard error is read, one for each run. They come before
+    /// its entry in `programs`.
+    pub(crate) answers: RefCell<HashMap<String, VecDeque<Answer>>>,
     pub(crate) files: HashMap<PathBuf, String>,
     /// Paths that exist but cannot be read, such as a link to nothing.
     pub(crate) unreadable: HashSet<PathBuf>,
@@ -105,6 +143,14 @@ pub(crate) struct Fake {
     pub(crate) helper: Option<Vec<u8>>,
     pub(crate) plans: Option<Vec<String>>,
     pub(crate) now: SystemTime,
+    /// The pauses between tries, in order. None of them sleeps.
+    pub(crate) pauses: RefCell<Vec<Duration>>,
+    /// The time since `start` on the steady clock. The pauses and the runs move it.
+    pub(crate) clock: Cell<Duration>,
+    pub(crate) start: Instant,
+    /// How long each run of a program takes when its standard error is read.
+    pub(crate) run_time: Duration,
+    pub(crate) retry_time: Cell<Duration>,
     pub(crate) read: RefCell<Vec<PathBuf>>,
     pub(crate) approvers: Result<Vec<u8>, ApproversError>,
     /// The cgroup file of each process.
@@ -131,6 +177,7 @@ impl Fake {
     pub(crate) fn new() -> Self {
         Self {
             programs: HashMap::new(),
+            answers: RefCell::new(HashMap::new()),
             files: HashMap::new(),
             unreadable: HashSet::new(),
             folders: HashMap::new(),
@@ -145,6 +192,11 @@ impl Fake {
             helper: None,
             plans: Some(Vec::new()),
             now: UNIX_EPOCH + Duration::from_secs(20_806 * 86_400 + 3600),
+            pauses: RefCell::new(Vec::new()),
+            clock: Cell::new(Duration::ZERO),
+            start: Instant::now(),
+            run_time: Duration::ZERO,
+            retry_time: Cell::new(RULESET_RETRY_TIME),
             read: RefCell::new(Vec::new()),
             approvers: Err(ApproversError::Missing),
             cgroups: HashMap::new(),
@@ -167,6 +219,13 @@ impl Fake {
 
     pub(crate) fn signal(mut self, command: &str) -> Self {
         self.programs.insert(command.to_string(), Exit::Signal);
+        self
+    }
+
+    pub(crate) fn answers(self, command: &str, answers: Vec<Answer>) -> Self {
+        self.answers
+            .borrow_mut()
+            .insert(command.to_string(), answers.into());
         self
     }
 
@@ -284,24 +343,54 @@ impl Fake {
     }
 }
 
+/// The command line of a program, as the keys of [`Fake::programs`] have it.
+fn command_key(program: Program, args: &[&str]) -> String {
+    std::iter::once(program.name())
+        .chain(args.iter().copied())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn output(exit: &Exit) -> Output {
+    match exit {
+        Exit::Code(code, out) => Output {
+            code: Some(*code),
+            stdout: run::text(out.as_bytes()),
+        },
+        Exit::Signal => Output {
+            code: None,
+            stdout: String::new(),
+        },
+    }
+}
+
 impl Host for Fake {
     fn run(&self, program: Program, args: &[&str]) -> Result<Output, RunError> {
-        let key = std::iter::once(program.name())
-            .chain(args.iter().copied())
-            .collect::<Vec<_>>()
-            .join(" ");
+        let key = command_key(program, args);
         self.ran.borrow_mut().push(key.clone());
         match self.programs.get(&key) {
-            Some(Exit::Code(code, out)) => Ok(Output {
-                code: Some(*code),
-                stdout: run::text(out.as_bytes()),
-            }),
-            Some(Exit::Signal) => Ok(Output {
-                code: None,
-                stdout: String::new(),
-            }),
+            Some(exit) => Ok(output(exit)),
             None => Err(RunError(io::Error::from(io::ErrorKind::NotFound))),
         }
+    }
+
+    fn run_with_stderr(
+        &self,
+        program: Program,
+        args: &[&str],
+    ) -> Result<(Output, Vec<u8>), RunError> {
+        self.clock.set(self.clock.get() + self.run_time);
+        let key = command_key(program, args);
+        let next = self
+            .answers
+            .borrow_mut()
+            .get_mut(&key)
+            .and_then(VecDeque::pop_front);
+        if let Some(answer) = next {
+            self.ran.borrow_mut().push(key);
+            return Ok((output(&answer.exit), answer.stderr));
+        }
+        Ok((self.run(program, args)?, Vec::new()))
     }
 
     fn read_config(&self, path: &Path) -> Result<String, FsError> {
@@ -417,6 +506,19 @@ impl Host for Fake {
 
     fn now(&self) -> SystemTime {
         self.now
+    }
+
+    fn instant(&self) -> Instant {
+        self.start + self.clock.get()
+    }
+
+    fn pause(&self, time: Duration) {
+        self.pauses.borrow_mut().push(time);
+        self.clock.set(self.clock.get() + time);
+    }
+
+    fn retry_time(&self) -> &Cell<Duration> {
+        &self.retry_time
     }
 
     fn approvers_file(&self) -> Result<Vec<u8>, ApproversError> {
