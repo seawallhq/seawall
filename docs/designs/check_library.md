@@ -1047,6 +1047,8 @@ A ruleset or `ss` output of another structure exits 1.
 Another program can change the rules while `nft` lists them.
 `nft` 1.0.2 of Ubuntu 22.04 then sometimes exits 1 with no text, and `nft` 1.1.3 of Debian 13 sometimes exits 0 with a listing that has a table twice and lacks rules.
 So the helper drops a listing that failed or that has the same table twice, and lists the rules again, at most 10 times with 200 ms between two tries.
+The new tries of one helper call, a batch included, share 5 seconds, and a new try starts only when one as long as the last fits into what is left.
+So slow listings do not use up the channel timeout of a call or a batch.
 After the last try, the four facts exit 1.
 The reason has the number of tries and what the last one gave: the exit code with the first line of `nft`'s standard error, `ended by a signal` or `a table is listed twice`.
 When `nft` cannot start, there is no second try.

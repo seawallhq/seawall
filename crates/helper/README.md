@@ -68,6 +68,11 @@ The helper drops the listing in each of these cases:
 *   The output has the same table twice.
 
 It then runs `nft` again after 200 ms, at most 10 times in all.
+The new tries of one helper call, a batch included, take about 5 seconds together at most.
+The helper starts a new try only when one as long as the last fits into the rest of that time.
+When too little of that time is left, a fact makes one try.
+So slow listings do not use up the time that the gateway gives a fact or a batch.
+
 When the last try fails too, the fact exits 1.
 The reason has the number of tries and what the last one gave.
 When `nft` exited with a code other than 0, that is the code and the first line that `nft` wrote to standard error:

@@ -465,7 +465,7 @@ The helper reads each fact with these commands, the same on each release:
 
 Debian and Ubuntu use nftables as the firewall tool. On Ubuntu 22.04 and 24.04, and on Debian with `ufw` installed, an enabled `ufw` writes its rules through `iptables-nft`. `nft list ruleset` shows them as the tables `ip filter` and `ip6 filter`, and the helper reads them there.
 
-When another program changes the rules while `nft` lists them, the listing can fail or miss rules. The helper then lists the rules again, at most 10 times in about 2 seconds. When the last try fails too, the fact exits 1 with a line such as this one:
+When another program changes the rules while `nft` lists them, the listing can fail or miss rules. The helper then lists the rules again, at most 10 times in all. The new tries of one call take about 5 seconds together at most, so a slow listing gets fewer tries. When the last try fails too, the fact exits 1 with a line such as this one:
 
 ```text
 seawall-helper: cannot read listening: nft list ruleset failed: exit 1 (10 tries, the rules may have changed during each of them)

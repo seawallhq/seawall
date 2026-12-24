@@ -1,7 +1,7 @@
 //! The fake machine of the unit tests, and the fixtures and calls that more than one fact's tests
 //! use.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -15,7 +15,10 @@ use rustix::fs::FileType;
 use super::accounts::{GROUP, PASSWD, SHADOW};
 use super::login_files::{BASH_BASHRC, ENVIRONMENT, PROFILE, PROFILE_D, ROOT_BASHRC, SHELLS};
 use super::packages::DPKG_FORMAT;
-use super::{Cannot, HELPER_PATH, Host, LOGIN_DEFS, STATE_DIR, TABLES_DIR, batch_on, run_on};
+use super::{
+    Cannot, HELPER_PATH, Host, LOGIN_DEFS, RULESET_RETRY_TIME, STATE_DIR, TABLES_DIR, batch_on,
+    run_on,
+};
 use crate::BatchEntry;
 use crate::fsops::{FsError, Kind, Meta};
 use crate::run::{self, Output, RunError};
@@ -142,6 +145,12 @@ pub(crate) struct Fake {
     pub(crate) now: SystemTime,
     /// The pauses between tries, in order. None of them sleeps.
     pub(crate) pauses: RefCell<Vec<Duration>>,
+    /// The time since `start` on the steady clock. The pauses and the runs move it.
+    pub(crate) clock: Cell<Duration>,
+    pub(crate) start: Instant,
+    /// How long each run of a program takes when its standard error is read.
+    pub(crate) run_time: Duration,
+    pub(crate) retry_time: Cell<Duration>,
     pub(crate) read: RefCell<Vec<PathBuf>>,
     pub(crate) approvers: Result<Vec<u8>, ApproversError>,
     /// The cgroup file of each process.
@@ -184,6 +193,10 @@ impl Fake {
             plans: Some(Vec::new()),
             now: UNIX_EPOCH + Duration::from_secs(20_806 * 86_400 + 3600),
             pauses: RefCell::new(Vec::new()),
+            clock: Cell::new(Duration::ZERO),
+            start: Instant::now(),
+            run_time: Duration::ZERO,
+            retry_time: Cell::new(RULESET_RETRY_TIME),
             read: RefCell::new(Vec::new()),
             approvers: Err(ApproversError::Missing),
             cgroups: HashMap::new(),
@@ -366,6 +379,7 @@ impl Host for Fake {
         program: Program,
         args: &[&str],
     ) -> Result<(Output, Vec<u8>), RunError> {
+        self.clock.set(self.clock.get() + self.run_time);
         let key = command_key(program, args);
         let next = self
             .answers
@@ -494,8 +508,17 @@ impl Host for Fake {
         self.now
     }
 
+    fn instant(&self) -> Instant {
+        self.start + self.clock.get()
+    }
+
     fn pause(&self, time: Duration) {
         self.pauses.borrow_mut().push(time);
+        self.clock.set(self.clock.get() + time);
+    }
+
+    fn retry_time(&self) -> &Cell<Duration> {
+        &self.retry_time
     }
 
     fn approvers_file(&self) -> Result<Vec<u8>, ApproversError> {
