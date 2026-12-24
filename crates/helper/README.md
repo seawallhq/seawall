@@ -424,7 +424,7 @@ So `nft -f` on the file itself replaces the table in one transaction.
 *   [src/lib.rs](src/lib.rs): `parse_args`, which checks the words of a call in the shell helper's order, and `parse_batch`, which checks the input of `inspect batch`.
     It builds on every host.
 *   [src/way_in.rs](src/way_in.rs): `ask` and `serve`, the table of the sockets and the limits of a request.
-    Its unit tests use a socket pair and a fake runner.
+    Its unit tests use a socket pair and run no mode of the helper.
 *   [src/main.rs](src/main.rs): the thin binary.
     Off Linux, it prints `seawall-helper: Linux only` and exits 64.
 *   [src/inspect/](src/inspect/): the reads behind the facts, one file for each fact or for facts that share a parser, each with its unit tests.
@@ -471,6 +471,7 @@ So `nft -f` on the file itself replaces the table in one transaction.
     It reads the source of this crate and of `protocol`, and holds each file to a table of the names that the file can use.
     When it refuses a new step, describe the step in `src/recipe.rs` of [crates/protocol](../protocol/README.md).
 *   [tests/fixtures/fix-calls.txt](tests/fixtures/fix-calls.txt): the calls, syncs, reasons and files of the fixes, from the code before the recipes.
+    The runs of `reverse` have a later order, with the restore before the stop of the timer.
     A unit test of `write.rs` compares the helper with this list.
 *   [tests/dependencies.rs](tests/dependencies.rs): fails when `helper` has a direct dependency other than `protocol`, `rustix`, `sha2` and `ed25519-dalek`, or names `ed25519-dalek` as anything but a dev-dependency.
     The helper's code reaches it through `protocol`.

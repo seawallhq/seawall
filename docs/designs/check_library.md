@@ -2116,6 +2116,7 @@ It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root.
 *   `crates/helper/tests/runner_only.rs`, on every host: only the runner starts a program or changes a file for a step ("The Rust helper").
     Planted faults in the same file prove that it refuses each side door that it knows.
 *   `crates/helper/tests/fixtures/fix-calls.txt`: the calls, syncs, reasons and files of the three fixes, from the code before the recipes.
+    The runs of `reverse` have a later order, with the restore before the stop of the timer.
     The unit test `calls_and_files_are_those_of_the_old_list` of `write.rs`, Linux only, compares the helper with this list, also with each call and each sync failing in turn.
 *   `cargo run --locked -p xtask -- helper-build`: the helper and its checksums.
     The job `helper-sums` of `ci.yml` checks that the build is reproducible, as "Why the bytes match on every host" of [crates/xtask/README.md](../../crates/xtask/README.md) explains.

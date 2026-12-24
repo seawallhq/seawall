@@ -16,8 +16,8 @@
 //! A front that is gone does not stop a run. The service ignores each failed write to the connection
 //! and to the journal, so a broken SSH connection never cuts a fix or its undo in the middle.
 //!
-//! The folders, the limits of time and the runner of a command are arguments, so the unit tests run
-//! on every host.
+//! The folders, the limits of time and the function that performs a command are arguments, so the
+//! unit tests run on every host.
 
 use std::ffi::OsStr;
 use std::io::{self, BufWriter, Read, Write};
@@ -656,7 +656,7 @@ mod tests {
         }
     }
 
-    /// Sends `request` to a service with a fake runner. With `open`, the client sends no more and
+    /// Sends `request` to a service that performs nothing. With `open`, the client sends no more and
     /// keeps the connection open.
     fn serve_bytes(service: Service, request: &[u8], open: bool, wait: Duration) -> Served {
         let (client, server) = UnixStream::pair().unwrap();
