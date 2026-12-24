@@ -1,25 +1,42 @@
 #!/usr/bin/env bash
-# Compares the helper checksums of the Linux and the macOS build, for the job helper-sums of
-# .github/workflows/ci.yml, and prints the job summary in Markdown on standard output.
+# Checks the helper checksums of the builds of .github/workflows/ci.yml, and prints the job summary in Markdown
+# on standard output.
 #
-# Usage: helper-sums.sh <build result> <Linux sums> <macOS sums> <base sums> <base sha> <head sha>
+# Usage:
+#   helper-sums.sh linux <Linux result> <Linux sums> <base sums> <base sha> <head sha>
+#   helper-sums.sh compare <Linux result> <macOS result> <Linux sums> <macOS sums> <head sha>
 #
-# <build result> is needs.helper-build.result of the workflow. The sums files have the form of
-# helper/SHA256SUMS. <base sums> is empty when the base did not build, which fails nothing.
+# "linux" is for the job helper-sums, which does not wait for macOS. It shows the lines of the base and of the
+# head. "compare" is for the job helper-compare. When the macOS build has no result to compare, because no
+# machine took the job or the build failed, it says NOT COMPARED and fails nothing.
+#
+# A result is needs.<job>.result of the workflow. The sums files have the form of helper/SHA256SUMS.
+# <base sums> is empty when the base did not build, which fails nothing.
 #
 # The files come from jobs that ran code of the pull request, so they can hold any text. The script prints
 # lines only from a file that has exactly the two lines of the form, and only their two hashes vary.
 #
-# Exit 0 when the build passed and both systems gave the same lines. Exit 1 when the result is not success, a
-# file is missing or malformed, or the two differ. Exit 2 on wrong arguments.
+# Exit 0 on PASS and on NOT COMPARED. Exit 1 when the Linux build did not pass, a file that must be there is
+# missing or malformed, the two systems differ, or a result is not a known word. Exit 2 on wrong arguments.
 set -uo pipefail
 export LC_ALL=C
 
-if [ "$#" -ne 6 ] || ! [[ "$5 $6" =~ ^[0-9a-f]{40}\ [0-9a-f]{40}$ ]]; then
-  echo "usage: helper-sums.sh <build result> <Linux sums> <macOS sums> <base sums> <base sha> <head sha>" >&2
+usage() {
+  echo "usage: helper-sums.sh linux <Linux result> <Linux sums> <base sums> <base sha> <head sha>" >&2
+  echo "       helper-sums.sh compare <Linux result> <macOS result> <Linux sums> <macOS sums> <head sha>" >&2
   exit 2
-fi
-result=$1 linux=$2 macos=$3 base=$4 base_sha=$5 head_sha=$6
+}
+sha='^[0-9a-f]{40}$'
+[ "$#" -eq 6 ] && [[ "$6" =~ $sha ]] || usage
+mode=$1 linux_result=$2 head_sha=$6
+case "$mode" in
+  linux)
+    [[ "$5" =~ $sha ]] || usage
+    linux=$3 base=$4 base_sha=$5
+    ;;
+  compare) macos_result=$3 linux=$4 macos=$5 ;;
+  *) usage ;;
+esac
 
 # The length of the two lines: two hashes of 64 digits, two blanks and a newline each, and the names.
 form_length=177
@@ -48,17 +65,32 @@ fail() {
 }
 
 printf '### Helper checksums\n'
-case "$result" in
+case "$linux_result" in
   success) ;;
-  failure | cancelled | skipped) fail "a helper build did not pass, its result is $result." ;;
-  *) fail "the result of the helper builds is not known." ;;
+  failure | cancelled | skipped) fail "the Linux build did not pass, its result is $linux_result." ;;
+  *) fail "the result of the Linux build is not known." ;;
 esac
 valid "$linux" || fail "the checksums of the Linux build are missing or malformed."
-valid "$macos" || fail "the checksums of the macOS build are missing or malformed."
-if ! cmp -s "$linux" "$macos"; then
-  lines "Linux, head \`$head_sha\`" "$linux"
-  lines "macOS, head \`$head_sha\`" "$macos"
-  fail "the Linux and the macOS build gave different helpers, so the build is not reproducible."
+
+if [ "$mode" = compare ]; then
+  case "$macos_result" in
+    success) ;;
+    failure | cancelled | skipped)
+      # The file of an earlier attempt can still be there, so it is not read.
+      printf '\nNOT COMPARED: the macOS build did not pass, its result is %s.\n' "$macos_result"
+      exit 0
+      ;;
+    *) fail "the result of the macOS build is not known." ;;
+  esac
+  valid "$macos" || fail "the checksums of the macOS build are missing or malformed."
+  if ! cmp -s "$linux" "$macos"; then
+    lines "Linux, head \`$head_sha\`" "$linux"
+    lines "macOS, head \`$head_sha\`" "$macos"
+    fail "the Linux and the macOS build gave different helpers, so the build is not reproducible."
+  fi
+  lines "Head \`$head_sha\`" "$linux"
+  printf '\nPASS: the Linux and the macOS build gave the same helpers.\n'
+  exit 0
 fi
 
 if [ -f "$base" ] && [ ! -L "$base" ] && [ ! -s "$base" ]; then
@@ -74,4 +106,4 @@ else
   fail "the checksums of the base are missing or malformed."
 fi
 lines "Head \`$head_sha\`" "$linux"
-printf '\nPASS: the Linux and the macOS build gave the same helpers.\n'
+printf '\nPASS: the Linux build gave a valid helper. The job helper-compare compares it with macOS.\n'

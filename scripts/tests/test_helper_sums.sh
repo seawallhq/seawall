@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tests scripts/helper-sums.sh, which the job helper-sums of .github/workflows/ci.yml runs on the checksums of
-# the Linux and the macOS build, and reads ci.yml and release.yml: when the jobs run, their rights, and that
-# both jobs of the release compare with helper/SHA256SUMS.release.
+# Tests scripts/helper-sums.sh in its two modes: "linux", which the job helper-sums of .github/workflows/ci.yml
+# runs on the checksums of the Linux build, and "compare", which the job helper-compare runs on those of Linux
+# and macOS. It also reads ci.yml and release.yml: when the jobs run, what each one waits for, their rights,
+# and that a release compares both builds with helper/SHA256SUMS.release.
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)" || exit 1
@@ -39,57 +40,80 @@ sed '1s/^1\{17\}/[evil](https:\/\/x)/' "$work/one" >"$work/markdown"
 { printf '\0'; tail -c +2 "$work/one"; } >"$work/zero-byte"
 ln -s one "$work/link"
 
-# run <want exit> <name> <result> <linux> <macos> <base>
+# run <want exit> <name> <argument>...
 run() {
   local want=$1 rc=0
   name=$2
-  "$script" "$3" "$work/$4" "$work/$5" "$work/$6" "$base_sha" "$head_sha" >"$work/out" 2>"$work/err" || rc=$?
+  shift 2
+  "$script" "$@" >"$work/out" 2>"$work/err" || rc=$?
   [ "$rc" = "$want" ] || fail "$name: exit $rc, not $want"
   [ ! -s "$work/err" ] || fail "$name: an error line: $(cat "$work/err")"
 }
+# linux <want exit> <name> <Linux result> <Linux sums> <base sums>
+linux() { run "$1" "linux, $2" linux "$3" "$work/$4" "$work/$5" "$base_sha" "$head_sha"; }
+# compare <want exit> <name> <Linux result> <macOS result> <Linux sums> <macOS sums>
+compare() { run "$1" "compare, $2" compare "$3" "$4" "$work/$5" "$work/$6" "$head_sha"; }
 says() { grep -qF -- "$1" "$work/out" || fail "$name: no '$1'"; }
 silent() { ! grep -qF -- "$1" "$work/out" || fail "$name: it prints '$1'"; }
 
-run 0 "equal builds, the helper of the base" success one same same
+linux 0 "the helper of the base" success one same
 says "The helper is the same as on the base."
 says "Base \`$base_sha\`:"
 says "Head \`$head_sha\`:"
 says "PASS: "
 [ "$(grep -cxF "$(head -n 1 "$work/one")" "$work/out")" = 2 ] || fail "$name: not both x86_64 lines"
-run 0 "equal builds, a changed helper" success one same other
+linux 0 "a changed helper" success one other
 says "The helper changed."
 says "$(tail -n 1 "$work/other")"
 says "$(tail -n 1 "$work/one")"
-run 0 "a base that did not build" success one same empty
+linux 0 "a base that did not build" success one empty
 says "The helper of the base \`$base_sha\` did not build"
 silent "The helper changed."
 
-run 1 "two different builds" success one other one
+compare 0 "equal builds" success success one same
+says "Head \`$head_sha\`:"
+says "$(tail -n 1 "$work/one")"
+says "PASS: "
+silent "NOT COMPARED"
+compare 1 "two different builds" success success one other
 says "FAIL: the Linux and the macOS build gave different helpers"
 says "$(tail -n 1 "$work/one")"
 says "$(tail -n 1 "$work/other")"
 for result in failure cancelled skipped; do
-  run 1 "the result $result" "$result" one same same
-  says "FAIL: a helper build did not pass, its result is $result."
+  linux 1 "the result $result" "$result" one same
+  says "FAIL: the Linux build did not pass, its result is $result."
+  # The macOS file is one of an earlier attempt, which must not be read.
+  compare 0 "the macOS result $result" success "$result" one other
+  says "NOT COMPARED: "
+  says "its result is $result."
+  silent "PASS"
+  silent "FAIL"
 done
-run 1 "another result" "[evil]" one same same
+linux 1 "another result" "[evil]" one same
 silent evil
+compare 1 "another macOS result" success "[evil]" one same
+silent evil
+compare 1 "no Linux and no macOS build" failure cancelled one same
+says "FAIL: the Linux build did not pass, its result is failure."
 for bad in missing empty short swapped long upper markdown zero-byte link; do
-  run 1 "a $bad file of Linux" success "$bad" same same
+  linux 1 "a $bad file of Linux" success "$bad" same
   says "FAIL: the checksums of the Linux build are missing or malformed."
   silent evil
-  run 1 "a $bad file of macOS" success one "$bad" same
+  compare 1 "a $bad file of macOS" success success one "$bad"
   says "FAIL: the checksums of the macOS build are missing or malformed."
   silent evil
   # The same bad file twice is not a pass either.
-  run 1 "a $bad file of both" success "$bad" "$bad" same
+  compare 1 "a $bad file of both" success success "$bad" "$bad"
+  says "FAIL: the checksums of the Linux build are missing or malformed."
+  silent evil
   [ "$bad" != empty ] || continue
-  run 1 "a $bad file of the base" success one same "$bad"
+  linux 1 "a $bad file of the base" success one "$bad"
   says "FAIL: the checksums of the base are missing or malformed."
   silent evil
 done
 : >"$work/out"
-for args in "success a b c $base_sha" "success a b c $base_sha main"; do
+for args in "linux success a b $base_sha" "linux success a b $base_sha main" "compare success success a b main" \
+  "linus success a b $base_sha $head_sha"; do
   rc=0
   # shellcheck disable=SC2086 # The words are the arguments.
   "$script" $args >/dev/null 2>&1 || rc=$?
@@ -110,28 +134,53 @@ has "ci.yml, on" "$on" "  merge_group:"
 [ "$(printf '%s\n' "$ci" | grep -A1 'permissions:')" = "$(printf 'permissions:\n  contents: read')" ] ||
   fail "ci.yml has other permissions than contents: read"
 build="$(job "$ci" helper-build)"
-has "helper-build" "$build" "          - system: linux"
-has "helper-build" "$build" "            runner: ubuntu-26.04"
-has "helper-build" "$build" "          - system: macos"
-has "helper-build" "$build" "            runner: macos-26"
-has "helper-build" "$build" "      fail-fast: false"
+has "helper-build" "$build" "    runs-on: ubuntu-26.04"
 has "helper-build" "$build" "          overwrite: true"
 [ "$(printf '%s\n' "$build" | grep -c 'continue-on-error')" = 1 ] || fail "not only the base step may fail"
-[ "$(printf '%s\n' "$build" | grep -cE '^    if:')" = 0 ] || fail "helper-build does not always run"
-compare="$(job "$ci" helper-sums)"
-has "helper-sums" "$compare" "    needs: helper-build"
-has "helper-sums" "$compare" "    if: always()"
-has "helper-sums" "$compare" "          BUILD_RESULT: \${{ needs.helper-build.result }}"
-[ "$(printf '%s\n' "$compare" | grep -A1 'name: Compare' | tail -n 1)" = "        if: always()" ] ||
+build_macos="$(job "$ci" helper-build-macos)"
+has "helper-build-macos" "$build_macos" "    runs-on: macos-26"
+has "helper-build-macos" "$build_macos" "          overwrite: true"
+! grep -q 'continue-on-error' <<<"$build_macos" || fail "helper-build-macos hides a failed build"
+! grep -qE '^    if:' <<<"$build"$'\n'"$build_macos" || fail "a helper build does not always run"
+
+# after <job text> <step name>: the line after the name of the step.
+after() { printf '%s\n' "$1" | grep -A1 -- "- name: $2" | tail -n 1; }
+sums="$(job "$ci" helper-sums)"
+has "helper-sums" "$sums" "    needs: helper-build"
+! grep -qi 'macos' <<<"$sums" || fail "helper-sums needs macOS"
+has "helper-sums" "$sums" "          LINUX_RESULT: \${{ needs.helper-build.result }}"
+[ "$(after "$sums" "Check the checksums")" = "        if: always()" ] || fail "the check step does not always run"
+grep -qE '^          scripts/helper-sums\.sh linux ' <<<"$sums" || fail "helper-sums does not run the script"
+compare="$(job "$ci" helper-compare)"
+has "helper-compare" "$compare" "    needs: [helper-build, helper-build-macos]"
+has "helper-compare" "$compare" "          LINUX_RESULT: \${{ needs.helper-build.result }}"
+has "helper-compare" "$compare" "          MACOS_RESULT: \${{ needs.helper-build-macos.result }}"
+[ "$(after "$compare" "Download the checksums of macOS")" = \
+  "        if: \${{ always() && needs.helper-build-macos.result == 'success' }}" ] ||
+  fail "helper-compare downloads a macOS file that can be missing"
+[ "$(after "$compare" "Compare the checksums")" = "        if: always()" ] ||
   fail "the compare step does not always run"
-grep -qE '^          scripts/helper-sums\.sh ' <<<"$compare" || fail "helper-sums does not run the script"
-! grep -q 'continue-on-error' <<<"$compare" || fail "helper-sums may fail without an effect"
+grep -qE '^          scripts/helper-sums\.sh compare ' <<<"$compare" || fail "helper-compare does not run the script"
+for text in "$sums" "$compare"; do
+  has "helper-sums or helper-compare" "$text" "    if: always()"
+  ! grep -q 'continue-on-error' <<<"$text" || fail "helper-sums or helper-compare may fail without an effect"
+done
 
 permissions="$(printf '%s\n' "$release" | grep -A1 'permissions:' | tr -s ' \n' ' ')"
-[ "$permissions" = "permissions: {} -- permissions: contents: read -- permissions: contents: write " ] ||
+[ "$permissions" = "permissions: {} -- permissions: contents: read -- permissions: contents: read -- permissions: contents: write " ] ||
   fail "release.yml has other permissions: $permissions"
-has "release.yml, build" "$(job "$release" build)" "          cargo run --locked -p xtask -- helper-build --check-release"
+for name in build build-macos; do
+  text="$(job "$release" "$name")"
+  has "release.yml, $name" "$text" "          cargo run --locked -p xtask -- helper-build --check-release"
+  has "release.yml, $name" "$text" "          overwrite: true"
+done
+has "release.yml, build-macos" "$text" "    runs-on: macos-26"
+unpublished="$(job "$release" not-published)"
+has "not-published" "$unpublished" "    needs: [build, build-macos]"
+has "not-published" "$unpublished" "    if: always() && needs.build-macos.result != 'success'"
+has "not-published" "$unpublished" "          exit 1"
 publish="$(job "$release" publish)"
+has "publish" "$publish" "    needs: [build, build-macos]"
 # The step itself, in a folder like the workspace of the job.
 step="$(printf '%s\n' "$publish" | awk '/name: Check the helpers/ { on = 1 } /name: Publish/ { on = 0 } on' | sed -n '/run: |/,$p' | sed 1d)"
 [ -n "$step" ] || fail "publish has no step that checks the helpers"
@@ -146,15 +195,18 @@ publish_check() (
   eval "$step"
 )
 rm -rf "$work/ws"
-mkdir -p "$work/ws/helper" "$work/ws/target/helper"
+mkdir -p "$work/ws/helper" "$work/ws/target/helper" "$work/ws/target/macos"
 echo x86 >"$work/ws/target/helper/seawall-helper-x86_64"
 echo arm >"$work/ws/target/helper/seawall-helper-aarch64"
 good="$(cd "$work/ws/target/helper" && sha256sum seawall-helper-x86_64 seawall-helper-aarch64)"
-# published <want: yes or no> <name> <text of SHA256SUMS.release>
+# published <want: yes or no> <name> <text of SHA256SUMS.release> [<text of the macOS file, or "missing">]
+# Without the last argument, the macOS build gave the right sums.
 published() {
-  local got=no rc
+  local got=no rc macos=${4-$good$'\n'}
   rm -f "$work/ws/helper/SHA256SUMS"
   printf '%s' "$3" >"$work/ws/helper/SHA256SUMS.release"
+  printf '%s' "$macos" >"$work/ws/target/macos/SHA256SUMS"
+  [ "$macos" != missing ] || rm "$work/ws/target/macos/SHA256SUMS"
   # Not in a condition: that would turn errexit off in the step.
   publish_check >"$work/out" 2>&1
   rc=$?
@@ -168,7 +220,11 @@ published yes "the right sums" "$good"$'\n'
 published no "an empty file" ""
 published no "one line" "$(printf '%s\n' "$good" | head -n 1)"$'\n'
 first="${good:0:1}"
-published no "one changed digit" "$(printf '%s' "$first" | tr '0-9a-f' '1-9a-f0')${good:1}"$'\n'
+changed="$(printf '%s' "$first" | tr '0-9a-f' '1-9a-f0')${good:1}"$'\n'
+published no "one changed digit" "$changed"
+published no "another build on macOS" "$good"$'\n' "$changed"
+published no "no file of macOS" "$good"$'\n' missing
+published no "one line of macOS" "$good"$'\n' "$(printf '%s\n' "$good" | head -n 1)"$'\n'
 
 [ "$failures" -eq 0 ] || exit 1
 echo "test_helper_sums: all cases passed"

@@ -387,7 +387,7 @@ You can check the binaries of a release without trusting them. The build is repr
     It builds both binaries into `target/helper/` and fails when either differs from `helper/SHA256SUMS.release`. That file holds the reviewed value of the release. When both match, the command also writes `helper/SHA256SUMS`, which the build of the tool needs.
 3.  Compare the release's binaries with the files in `target/helper/`, and its `SHA256SUMS` with `helper/SHA256SUMS.release`, for example with `cmp`.
 
-On `main` between releases, `helper/SHA256SUMS.release` holds the lines of the last release, or none before the first one. A build from there has no reviewed value, so you trust your own build. You can compare its lines with the job summary of the check `helper-sums` on the same commit. The summary shows the lines that the Linux and the macOS build gave.
+On `main` between releases, `helper/SHA256SUMS.release` holds the lines of the last release, or none before the first one. A build from there has no reviewed value, so you trust your own build. You can compare its lines with the job summary of the check `helper-sums` on the same commit. The summary shows the lines that the Linux build gave. The summary of the check `helper-compare` says whether a macOS build gave the same lines. It says `NOT COMPARED` when no macOS build passed.
 
 After the install, step 7 prints the installed checksum, and `seawall scope check` shows that the tool accepts it.
 

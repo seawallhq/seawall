@@ -194,7 +194,7 @@ Each failure prints one `xtask: <reason>` line on standard error, after the outp
 
 ## Why the bytes match on every host
 
-`rust-lld` and the self-contained musl of the pinned toolchain link a static binary for both targets, on macOS as on Linux. On `x86_64`, the binary is a static PIE: `file` says `static-pie linked`. A static PIE loads no shared library, the same as a plain static binary. So `helper-build` runs the same on both systems, and the check `helper-sums` of `ci.yml` compares the two results.
+`rust-lld` and the self-contained musl of the pinned toolchain link a static binary for both targets, on macOS as on Linux. On `x86_64`, the binary is a static PIE: `file` says `static-pie linked`. A static PIE loads no shared library, the same as a plain static binary. So `helper-build` runs the same on both systems, and the check `helper-compare` of `ci.yml` compares the two results.
 
 With only the static flags, each build host gave other bytes, whatever the folder of the clone. Two causes made the difference, and the next sections remove both:
 
