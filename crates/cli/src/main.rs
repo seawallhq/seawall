@@ -216,13 +216,16 @@ enum FixCommand {
         /// The plan ids, in the order to apply them.
         #[arg(required = true)]
         plans: Vec<String>,
-        /// The approver's key file. Without it, ~/.config/seawall/approver_ed25519.
+        /// The approver's key file, locked with a passphrase that you type on the terminal.
+        /// Without it, ~/.config/seawall/approver_ed25519.
         #[arg(long, conflicts_with = "signatures")]
         key: Option<PathBuf>,
-        /// Sign with /usr/bin/ssh-keygen instead, for a hardware key.
+        /// Sign with /usr/bin/ssh-keygen instead, for a hardware key. It uses no ssh-agent and no
+        /// askpass program.
         #[arg(long, value_enum, conflicts_with = "signatures")]
         signer: Option<Signer>,
-        /// Take each signature from <folder>/<plan id>.plan.sig, made on another machine.
+        /// Take each signature from <folder>/<plan id>.plan.sig, made on another machine. This
+        /// needs no terminal and no key.
         #[arg(long)]
         signatures: Option<PathBuf>,
         /// The gateway's socket.

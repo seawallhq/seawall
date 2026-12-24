@@ -65,7 +65,7 @@ fn first_text() -> String {
 
 fn enrolled(id: &str, public: &str) -> Approver {
     let line = format!("{id} {}", fixture(&format!("{public}.pub")));
-    approvers::parse(line.as_bytes()).unwrap().remove(0)
+    approvers::parse(line.as_bytes()).unwrap().keys.remove(0)
 }
 
 fn ip(text: &str) -> IpAddr {

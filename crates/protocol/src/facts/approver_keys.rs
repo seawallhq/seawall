@@ -1,14 +1,15 @@
 //! The enrolled approver keys: `approver_keys`.
 
 use super::{Arguments, Compares, FactRecord, MAX_OUTPUT, ValueForm};
-use crate::parse::approvers::{MAX_APPROVERS, REASONS};
+use crate::parse::approvers::{HARDWARE_KEYS_ONLY, MAX_APPROVERS, REASONS};
 use crate::sshsig::{valid_fingerprint, valid_key_id};
 
 /// The name of the fact `approver_keys`: the keys of the target's approvers file.
 pub const NAME: &str = "approver_keys";
 
 /// `approver_keys`: `none`, `invalid <reason>` with a reason of the approvers file, or 1 to 64 lines
-/// `<key id> <SHA256 fingerprint>` with no key id and no fingerprint twice.
+/// `<key id> <SHA256 fingerprint>` with no key id and no fingerprint twice. The line
+/// `hardware-keys-only` can come before the key lines.
 pub(super) const APPROVER_KEYS: FactRecord = FactRecord {
     name: NAME,
     implemented: true,
@@ -29,9 +30,14 @@ fn valid_approver_keys(value: &str) -> bool {
     {
         return true;
     }
+    // The whole first line: a key line that starts with the key id `hardware-keys-only` stays one.
+    let keys = value
+        .strip_prefix(HARDWARE_KEYS_ONLY)
+        .and_then(|rest| rest.strip_prefix('\n'))
+        .unwrap_or(value);
     let mut ids = Vec::new();
     let mut fingerprints = Vec::new();
-    for line in value.split('\n') {
+    for line in keys.split('\n') {
         let Some((id, fingerprint)) = line.split_once(' ') else {
             return false;
         };
@@ -90,6 +96,12 @@ mod tests {
             format!("alice {a}\ninvalid {b}"),
             two.clone(),
             many(64),
+            "invalid file_key".to_string(),
+            format!("hardware-keys-only\nalice {a}"),
+            format!("hardware-keys-only\n{two}"),
+            format!("hardware-keys-only\n{}", many(64)),
+            format!("hardware-keys-only {a}"),
+            format!("hardware-keys-only\nhardware-keys-only {a}"),
         ];
         for value in &good {
             assert!(Fact::ApproverKeys.can_print(value), "{value:?}");
@@ -110,6 +122,14 @@ mod tests {
             format!("alice {a}\nbob {a}"),
             format!("{two}\nnone"),
             many(65),
+            "hardware-keys-only".to_string(),
+            "hardware-keys-only\n".to_string(),
+            "hardware-keys-only\nnone".to_string(),
+            "hardware-keys-only\ninvalid bad_line".to_string(),
+            format!("hardware-keys-only \nalice {a}"),
+            format!("alice {a}\nhardware-keys-only"),
+            format!("hardware-keys-only\nhardware-keys-only\nalice {a}"),
+            format!("hardware-keys-only\n{}", many(65)),
         ];
         for value in &bad {
             assert!(!Fact::ApproverKeys.can_print(value), "{value:?}");

@@ -42,7 +42,8 @@ use domain::lookup;
 use domain::net::Policy;
 use domain::net::ipnet::IpNet;
 use protocol::facts::Fact;
-use protocol::parse::approvers::REASONS;
+use protocol::parse::approvers::{HARDWARE_KEYS_ONLY, REASONS};
+use protocol::sshsig;
 use protocol::sums::{Arch, HelperSums};
 use russh::keys::{HashAlg, PublicKey};
 use serde::Deserialize;
@@ -394,7 +395,8 @@ pub fn current_checksums_text(sums: &HelperSums) -> String {
 /// tool-side approvers files, or the error text of `Approvers::load`.
 ///
 /// * `missing`: the key id of each enrolled key of the tool, in file order, whose fingerprint is
-///   not revoked and that the target does not enroll.
+///   not revoked and that the target does not enroll. For a target that takes hardware keys only,
+///   it leaves out the `ssh-ed25519` keys, which that target refuses.
 /// * `revoked`: each fingerprint of the target's value, in the target's order, that the tool's
 ///   revoked file lists.
 /// * `invalid`: the reason of a target value `invalid <reason>`.
@@ -450,12 +452,18 @@ pub fn approver_report(value: Result<&str, (&str, &str)>, tool: Result<&Approver
             .filter_map(|line| line.split_once(' ').map(|(_, fingerprint)| fingerprint))
             .collect()
     };
+    // The whole first line, because `hardware-keys-only` is also a legal key id.
+    let hardware_keys_only = value.split('\n').next() == Some(HARDWARE_KEYS_ONLY);
     let missing = tool
         .enrolled
         .iter()
         .filter(|e| {
             let fingerprint = e.approver.key.fingerprint();
-            !tool.revoked.contains(&fingerprint) && !enrolled.contains(&fingerprint.as_str())
+            let refused =
+                hardware_keys_only && matches!(e.approver.key, sshsig::PublicKey::Ed25519(_));
+            !refused
+                && !tool.revoked.contains(&fingerprint)
+                && !enrolled.contains(&fingerprint.as_str())
         })
         .map(|e| e.approver.id.to_string())
         .collect();
@@ -741,6 +749,63 @@ mod tests {
         // An empty tool file misses no key.
         let empty = Approvers::default();
         assert_eq!(approver_report(Ok("none"), Ok(&empty)), found(&[], &[]));
+    }
+
+    /// A hardware key's approver, made from a fixed Ed25519 point.
+    fn hardware(id: &str) -> crate::approvers::Enrolled {
+        let key = russh::keys::PublicKey::from_openssh(KEY_A).unwrap();
+        let key = key.key_data().ed25519().unwrap().0;
+        crate::approvers::Enrolled {
+            approver: protocol::parse::approvers::Approver {
+                id: sshsig::KeyId::new(id).unwrap(),
+                key: sshsig::PublicKey::SkEd25519 {
+                    key,
+                    application: "ssh:".to_string(),
+                },
+            },
+            user: id.to_string(),
+        }
+    }
+
+    #[test]
+    fn approver_report_of_a_target_with_hardware_keys_only() {
+        let (mut tool, fp, other) = tool(&["alice", "bob"]);
+        tool.enrolled.push(hardware("fido"));
+        let fido = tool.enrolled[2].approver.key.fingerprint();
+        // The target refuses the file keys of alice and bob, so they are not missing there.
+        let value = format!("hardware-keys-only\nfido {fido}");
+        assert_eq!(approver_report(Ok(&value), Ok(&tool)), found(&[], &[]));
+        // A hardware key of the tool that the target lacks still is.
+        let value = format!("hardware-keys-only\nx {other}");
+        assert_eq!(
+            approver_report(Ok(&value), Ok(&tool)),
+            found(&["fido"], &[])
+        );
+        // The same keys without the choice.
+        let value = format!("fido {fido}");
+        assert_eq!(
+            approver_report(Ok(&value), Ok(&tool)),
+            found(&["alice", "bob"], &[])
+        );
+        // A first line whose key id is `hardware-keys-only` is a key line, not the choice.
+        let value = format!("hardware-keys-only {}\nfido {fido}", fp[0]);
+        assert_eq!(approver_report(Ok(&value), Ok(&tool)), found(&["bob"], &[]));
+        // `none` does not carry the choice, so every key is missing.
+        assert_eq!(
+            approver_report(Ok("none"), Ok(&tool)),
+            found(&["alice", "bob", "fido"], &[])
+        );
+        assert_eq!(
+            approver_report(Ok("invalid file_key"), Ok(&tool))["invalid"],
+            "file_key"
+        );
+        // A revoked key is listed as before.
+        tool.revoked = vec![fido.clone()];
+        let value = format!("hardware-keys-only\nfido {fido}");
+        assert_eq!(
+            approver_report(Ok(&value), Ok(&tool)),
+            found(&[], &[fido.as_str()])
+        );
     }
 
     #[test]

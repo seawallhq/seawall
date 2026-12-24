@@ -7,6 +7,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 
+use protocol::args::valid_table_id;
 use serde_json::{Map, Value};
 
 use crate::output::Outcome;
@@ -225,8 +226,9 @@ pub(crate) fn parse_gateway(line: &[u8]) -> Result<Map<String, Value>, String> {
 }
 
 /// Parses a gateway response and checks the form of every response: a bool `ok`, a
-/// `fingerprint` of 64 lower-case hex when there is one, and a string `error` in a refusal. An
-/// error is the text for `bad_response`.
+/// `fingerprint` of 64 lower-case hex when there is one, and in a refusal an `error` that is one
+/// lower-case word, `^[a-z][a-z0-9_]{0,63}$`, because the commands print it. An error is the text
+/// for `bad_response`.
 pub(crate) fn parse_answer(line: &[u8]) -> Result<Map<String, Value>, String> {
     let value: Value =
         serde_json::from_slice(line).map_err(|e| format!("the response is not JSON: {e}"))?;
@@ -241,8 +243,9 @@ pub(crate) fn parse_answer(line: &[u8]) -> Result<Map<String, Value>, String> {
     {
         return Err("the response's fingerprint is not 64 lower-case hex".into());
     }
-    if !ok && !map.get("error").is_some_and(Value::is_string) {
-        return Err("a refusal has no string error".into());
+    let error = map.get("error").and_then(Value::as_str);
+    if !ok && !error.is_some_and(valid_table_id) {
+        return Err("a refusal has no error of its form".into());
     }
     Ok(map)
 }

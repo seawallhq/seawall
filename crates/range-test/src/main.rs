@@ -6,10 +6,11 @@
 //! [`expected`], [`tools`]). It talks to the machines over SSH, with the keys and the pinned host
 //! keys of the run folder. The fix cases and `refused-forced` read each fact and `pending` as
 //! `seawall-read` over SSH, and `guard-reverse` and `firewall-persist` apply their steps as
-//! `seawall-write`. Only `signed-plans`, `one-sudo` and `time` read machine state through the
-//! admin channel, the QEMU guest agent of [`agent`], and `firewall-persist` restarts its machines
-//! through it. After a failed case, the program also reads the state of the apt jobs
-//! of the default machines through it. The cases, in the order of [`CASES`]:
+//! `seawall-write`. Only `signed-plans`, `hardware-keys-only`, `one-sudo` and `time` read machine
+//! state through the admin channel, the QEMU guest agent of [`agent`]. `hardware-keys-only` also
+//! changes the approvers file through it, and `firewall-persist` restarts its machines through it.
+//! After a failed case, the program also reads the state of the apt jobs of the default machines
+//! through it. The cases, in the order of [`CASES`]:
 //!
 //! *   `build`, then the check cases `full-check`, `clean-target`, `host-key`, `helper-checksum`,
 //!     `helper-fails` and `detect` ([`inspect`]).
@@ -27,6 +28,9 @@
 //!     `apply` of that plan is refused too. With `--out <folder>`, it writes one line per helper
 //!     call to `<folder>/signed-plans.jsonl`, which `seawall-record-trace --signed-plans` converts
 //!     into a trace of `specs/SignedPlans.tla`.
+//! *   `hardware-keys-only`: on the same machine, with the line `hardware-keys-only` in its
+//!     approvers file, a plan signed by the range's file key is refused, and a plan signed by an
+//!     emulated hardware key applies and reverses. The case puts the first file back.
 //! *   `verify-chain`: the export of both records of the run and `scripts/verify_chain.py` on
 //!     each.
 //!
@@ -46,13 +50,16 @@
 
 use std::path::{Path, PathBuf};
 
+use protocol::parse::approvers::HARDWARE_KEYS_ONLY;
 use protocol::plan_block::PlanBlock;
 use protocol::sshsig::NAMESPACE;
 use protocol::steps::StepType;
 use rand::Rng;
 use russh::kex;
-use russh::keys::ssh_key::LineEnding;
 use russh::keys::ssh_key::private::Ed25519Keypair;
+use russh::keys::ssh_key::public::{KeyData, SkEd25519};
+use russh::keys::ssh_key::sha2::{Digest, Sha256};
+use russh::keys::ssh_key::{self, LineEnding, Signature, SigningKey, SshSig};
 use russh::keys::{HashAlg, PrivateKey, PublicKey};
 use serde::Deserialize;
 
@@ -74,7 +81,7 @@ use tools::Distribution;
 mod cases;
 
 /// The cases of the program, in the order that a run without `--case` runs them.
-const CASES: [&str; 19] = [
+const CASES: [&str; 20] = [
     "build",
     "full-check",
     "clean-target",
@@ -93,6 +100,7 @@ const CASES: [&str; 19] = [
     "firewall-persist",
     "refused-forced",
     "signed-plans",
+    "hardware-keys-only",
     "verify-chain",
 ];
 
@@ -529,16 +537,101 @@ fn account_lock_block(
 /// then the armored `SSHSIG` of the key over them, in the namespace `seawall-plan` with `sha512`,
 /// ending in exactly one line feed.
 fn signed_input(block: &PlanBlock, key: &PrivateKey) -> Result<Vec<u8>, String> {
+    signed_input_with(block, |bytes| file_signature(key, bytes))
+}
+
+/// [`signed_input`] with the signature that `sign` makes over the block's bytes.
+fn signed_input_with(
+    block: &PlanBlock,
+    sign: impl FnOnce(&[u8]) -> ssh_key::Result<SshSig>,
+) -> Result<Vec<u8>, String> {
     let mut input = block
         .to_bytes()
         .map_err(|e| format!("the block of {} does not have its form: {e}", block.plan_id))?;
-    let signature = key
-        .sign(NAMESPACE, HashAlg::Sha512, &input)
-        .and_then(|sig| sig.to_pem(LineEnding::LF))
-        .map_err(|e| format!("cannot sign the block of {}: {e}", block.plan_id))?;
-    input.extend_from_slice(signature.trim_end_matches('\n').as_bytes());
-    input.push(b'\n');
+    let signature = armored(&block.plan_id, sign(&input))?;
+    input.extend_from_slice(signature.as_bytes());
     Ok(input)
+}
+
+/// The signature of a key file over the bytes of a block.
+fn file_signature(key: &PrivateKey, bytes: &[u8]) -> ssh_key::Result<SshSig> {
+    key.sign(NAMESPACE, HashAlg::Sha512, bytes)
+}
+
+/// The armored text of the signature of a plan's block, ending in exactly one line feed.
+fn armored(plan_id: &str, signature: ssh_key::Result<SshSig>) -> Result<String, String> {
+    signature
+        .and_then(|sig| sig.to_pem(LineEnding::LF))
+        .map(|text| format!("{}\n", text.trim_end_matches('\n')))
+        .map_err(|e| format!("cannot sign the block of {plan_id}: {e}"))
+}
+
+/// The seed of the emulated hardware key of the case `hardware-keys-only`.
+const HARDWARE_SEED: [u8; 32] = [0x3c; 32];
+
+/// The key id of the emulated hardware key.
+const HARDWARE_ID: &str = "range-hardware";
+
+/// The application string of a hardware key that `ssh-keygen` makes.
+const HARDWARE_APPLICATION: &str = "ssh:";
+
+/// The flag of a hardware signature that says that the key was touched.
+const TOUCHED: u8 = 0x01;
+
+/// The public key of the emulated hardware key, `sk-ssh-ed25519@openssh.com`.
+fn hardware_public() -> KeyData {
+    let pair = Ed25519Keypair::from_seed(&HARDWARE_SEED);
+    KeyData::SkEd25519(SkEd25519::new(pair.public, HARDWARE_APPLICATION))
+}
+
+/// The approvers file of the case: the line `hardware-keys-only` and the emulated hardware key.
+fn hardware_approvers() -> Result<String, String> {
+    let line = PublicKey::new(hardware_public(), "")
+        .to_openssh()
+        .map_err(|e| format!("cannot encode the emulated hardware key: {e}"))?;
+    Ok(format!(
+        "{HARDWARE_KEYS_ONLY}\n{HARDWARE_ID} {}\n",
+        line.trim_end()
+    ))
+}
+
+/// The value of `approver_keys` on a machine with [`hardware_approvers`].
+fn hardware_fact() -> String {
+    format!(
+        "{HARDWARE_KEYS_ONLY}\n{HARDWARE_ID} {}\n",
+        PublicKey::new(hardware_public(), "").fingerprint(HashAlg::Sha256)
+    )
+}
+
+/// The signature over the bytes that a touched hardware key makes (PROTOCOL.u2f). The key signs
+/// the SHA-256 of its application, the flags, the counter and the SHA-256 of the signed data. The
+/// seed stands for the device, so this also shows that the key type does not prove a device.
+fn hardware_signature(bytes: &[u8]) -> ssh_key::Result<SshSig> {
+    // The bound gives the signing method of the trait's parent, which `ssh_key` does not export.
+    fn raw(key: &impl SigningKey, message: &[u8]) -> Vec<u8> {
+        key.sign(message).as_bytes().to_vec()
+    }
+    let counter = 1u32.to_be_bytes();
+    let data = SshSig::signed_data(NAMESPACE, HashAlg::Sha512, bytes)?;
+    let mut message = Sha256::digest(HARDWARE_APPLICATION).to_vec();
+    message.push(TOUCHED);
+    message.extend_from_slice(&counter);
+    message.extend_from_slice(&Sha256::digest(&data));
+    let pair = Ed25519Keypair::from_seed(&HARDWARE_SEED);
+    let mut signature = raw(&PrivateKey::from(pair), &message);
+    signature.push(TOUCHED);
+    signature.extend_from_slice(&counter);
+    let signature = Signature::new(ssh_key::Algorithm::SkEd25519, signature)?;
+    SshSig::new(hardware_public(), NAMESPACE, HashAlg::Sha512, signature)
+}
+
+/// The error of a case that puts something back at its end: the first error, and with it the error
+/// of putting it back.
+fn with_put_back(result: Result<(), String>, put_back: Result<(), String>) -> Result<(), String> {
+    match (result, put_back) {
+        (Err(e), Err(back)) => Err(format!("{e}; and putting it back failed: {back}")),
+        (result, put_back) => result.and(put_back),
+    }
 }
 
 /// The Ed25519 key of [`UNKNOWN_SEED`].
@@ -1001,7 +1094,7 @@ const KEX_ORDER: &[kex::Name] = &[
 /// `run_command` of `crates/gateway/src/read.rs` without linking the gateway, which later cases test.
 #[cfg(target_os = "linux")]
 mod linux {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -1018,9 +1111,11 @@ mod linux {
     use super::{
         APT_UNITS, Account, Args, CallRecord, LOCKED, OBJECT, ObjectState, PlanBlock, Refuser,
         Snapshot, Target, VALID_FOR, account_lock_block, apply_command, apt_jobs_line, call_line,
-        cancel_command, check_done, check_refusal, compare, expected, host_key_fingerprint,
-        load_scope, new_plan_id, refused_plans, sent_cases, signed_input,
+        cancel_command, check_done, check_refusal, compare, expected, hardware_approvers,
+        hardware_fact, hardware_signature, host_key_fingerprint, load_scope, new_plan_id,
+        refused_plans, sent_cases, signed_input, signed_input_with, with_put_back,
     };
+    use protocol::parse::approvers::HARDWARE_KEYS_ONLY;
 
     /// How long one call may take.
     const CALL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -1313,6 +1408,192 @@ mod linux {
         Ok(Snapshot { state, shadow })
     }
 
+    /// The range's test approver key, which has no passphrase.
+    pub(crate) fn approver_key(run: &Path) -> Result<PrivateKey, String> {
+        let path = run.join("approver_ed25519");
+        russh::keys::load_secret_key(&path, None).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// The socket of the admin channel of a machine.
+    fn admin_socket(run: &Path, machine: &str) -> Result<PathBuf, String> {
+        let socket = run.join(format!("{machine}.qga"));
+        if !std::fs::metadata(&socket).is_ok_and(|m| m.file_type().is_socket()) {
+            return Err(format!(
+                "{} is not the socket of the admin channel of {machine}",
+                socket.display()
+            ));
+        }
+        Ok(socket)
+    }
+
+    /// The approvers file of a machine.
+    const APPROVERS: &str = "/etc/seawall-target/approvers";
+
+    /// The case `hardware-keys-only` on the planted machine of the first chosen distribution. It
+    /// changes the machine's approvers file, and puts the first file back also after a failure.
+    pub async fn hardware_keys_only(ctx: &Ctx) -> Result<Outcome, String> {
+        let run = ctx.run.as_path();
+        let targets = read_scope(run)?;
+        let machine = find(&targets, &ctx.first(Role::Planted)?.name)?;
+        let approver = approver_key(run)?;
+        let read_key = load_key(run, Account::Read)?;
+        let write_key = load_key(run, Account::Write)?;
+        let socket = admin_socket(run, &machine.name)?;
+        let mut agent = Agent::connect(&socket, &machine.name).await?;
+        probe(&mut agent, &machine.name).await?;
+        let first = agent.read_file(APPROVERS).await?;
+        if first.starts_with(format!("{HARDWARE_KEYS_ONLY}\n").as_bytes()) {
+            return Err(format!(
+                "{}: {APPROVERS} already starts with {HARDWARE_KEYS_ONLY}: an earlier run did not \
+                 put the first file back",
+                machine.name
+            ));
+        }
+        let first_fact = inspect(machine, Arc::clone(&read_key), "inspect approver_keys").await?;
+        let mut session = Session::connect(machine, Account::Write, write_key).await?;
+        let result = hardware_steps(
+            &mut session,
+            &mut agent,
+            machine,
+            &read_key,
+            &approver,
+            &first,
+        )
+        .await;
+        session.disconnect().await;
+        let put_back = put_approvers(&mut agent, machine, &read_key, &first, &first_fact).await;
+        with_put_back(result, put_back)?;
+        Ok(Outcome::Done)
+    }
+
+    /// Writes the approvers file of the machine and checks the fact `approver_keys` after it.
+    async fn put_approvers(
+        agent: &mut Agent,
+        machine: &Target,
+        read_key: &Arc<PrivateKey>,
+        file: &[u8],
+        fact: &[u8],
+    ) -> Result<(), String> {
+        agent.write_file(APPROVERS, file).await?;
+        let now = inspect(machine, Arc::clone(read_key), "inspect approver_keys").await?;
+        if now != fact {
+            return Err(format!(
+                "{}: approver_keys is {:?}, not {:?}",
+                machine.name,
+                String::from_utf8_lossy(&now),
+                String::from_utf8_lossy(fact)
+            ));
+        }
+        Ok(())
+    }
+
+    /// The steps of `hardware-keys-only`: the refusals of the file key, then the plan of the
+    /// emulated hardware key and its reverse.
+    async fn hardware_steps(
+        session: &mut Session,
+        agent: &mut Agent,
+        machine: &Target,
+        read_key: &Arc<PrivateKey>,
+        approver: &PrivateKey,
+        first_file: &[u8],
+    ) -> Result<(), String> {
+        let not_after = now()? + VALID_FOR;
+        let new_block = |plan_id: &str| {
+            account_lock_block(
+                &machine.name,
+                host_key_fingerprint(&machine.host_key),
+                plan_id,
+                LOCKED,
+                not_after,
+            )
+        };
+        let hardware = hardware_approvers()?;
+        let before = snapshot(agent, &machine.name).await?;
+
+        // The file key signs outside `seawall`, as a signature that was made elsewhere.
+        let plan_id = new_plan_id();
+        let apply = apply_command(LOCKED, &plan_id);
+        let input = signed_input(&new_block(&plan_id), approver)?;
+        let both = [hardware.as_bytes(), first_file].concat();
+        for (file, fact, reason) in [
+            (hardware.as_bytes(), hardware_fact(), "key_unknown"),
+            // Somebody adds the file key's line. The same plan is still refused.
+            (
+                &both[..],
+                "invalid file_key\n".to_string(),
+                "approvers_file_invalid",
+            ),
+        ] {
+            put_approvers(agent, machine, read_key, file, fact.as_bytes()).await?;
+            let out = session.call(&apply, Some(&input)).await?;
+            check_refusal(
+                Refuser::Helper,
+                &format!("refused: {reason}"),
+                out.exit,
+                &out.stdout,
+                &out.stderr,
+            )
+            .map_err(|e| format!("{}: {apply:?}: {e}", session.what))?;
+            let after = snapshot(agent, &machine.name).await?;
+            compare(
+                &machine.name,
+                &format!("the {reason} refusal"),
+                &before,
+                &after,
+                true,
+            )?;
+            println!("range-test: hardware-keys-only: the file key's plan: {reason}");
+        }
+
+        put_approvers(
+            agent,
+            machine,
+            read_key,
+            hardware.as_bytes(),
+            hardware_fact().as_bytes(),
+        )
+        .await?;
+        let plan_id = new_plan_id();
+        let apply = apply_command(LOCKED, &plan_id);
+        let input = signed_input_with(&new_block(&plan_id), hardware_signature)?;
+        // Once the apply is sent, the reverse always runs, so that the account is not left locked.
+        let applied = session.call(&apply, Some(&input)).await.and_then(|out| {
+            check_done(out.exit, &out.stdout, &out.stderr)
+                .map_err(|e| format!("{}: {apply:?}: {e}", session.what))
+        });
+        let state = inspect(
+            machine,
+            Arc::clone(read_key),
+            &format!("inspect account_state {LOCKED}"),
+        )
+        .await;
+        let reverse = format!("reverse {plan_id}");
+        let reversed = session.call(&reverse, None).await.and_then(|out| {
+            check_done(out.exit, &out.stdout, &out.stderr)
+                .map_err(|e| format!("{}: {reverse:?}: {e}", session.what))
+        });
+        applied?;
+        reversed?;
+        let state = state?;
+        if state != b"locked\n" {
+            return Err(format!(
+                "{}: account_state {LOCKED} after the hardware key's plan is {:?}, not locked",
+                machine.name,
+                String::from_utf8_lossy(&state)
+            ));
+        }
+        let after = snapshot(agent, &machine.name).await?;
+        compare(
+            &machine.name,
+            "the reverse of the hardware key's plan",
+            &before,
+            &after,
+            false,
+        )?;
+        println!("range-test: hardware-keys-only: the hardware key's plan applied and reversed");
+        Ok(())
+    }
+
     /// The case `signed-plans` on the planted machine of the first chosen distribution, with the
     /// host key of the clean machine of that distribution as another target's: each refused plan
     /// is refused with its
@@ -1330,17 +1611,8 @@ mod linux {
         let other = find(&targets, &ctx.first(Role::Clean)?.name)?;
         let read_key = load_key(run, Account::Read)?;
         let write_key = load_key(run, Account::Write)?;
-        let path = run.join("approver_ed25519");
-        let approver = russh::keys::load_secret_key(&path, None)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        let socket = run.join(format!("{}.qga", machine.name));
-        if !std::fs::metadata(&socket).is_ok_and(|m| m.file_type().is_socket()) {
-            return Err(format!(
-                "{} is not the socket of the admin channel of {}",
-                socket.display(),
-                machine.name
-            ));
-        }
+        let approver = approver_key(run)?;
+        let socket = admin_socket(run, &machine.name)?;
 
         let now = now()?;
         let refused = refused_plans(machine, other, &approver, now)?;
@@ -1533,6 +1805,7 @@ mod linux {
             "firewall-persist" => fixes::linux::firewall_persist(ctx).await,
             "refused-forced" => refused_forced(ctx).await,
             "signed-plans" => signed_plans(ctx, args.out.as_deref()).await,
+            "hardware-keys-only" => hardware_keys_only(ctx).await,
             "verify-chain" => verify_chain(ctx, args.export.as_deref()),
             other => Err(format!("no code for the case {other}")),
         }
@@ -1931,6 +2204,7 @@ mod tests {
                 "firewall-persist",
                 "refused-forced",
                 "signed-plans",
+                "hardware-keys-only",
                 "verify-chain",
             ]
         );
@@ -1956,6 +2230,7 @@ mod tests {
             "firewall-persist",
             "refused-forced",
             "signed-plans",
+            "hardware-keys-only",
         ] {
             assert_eq!(cases_of(case), [case]);
         }
@@ -2187,7 +2462,9 @@ mod tests {
     fn approvers_for(key: &PrivateKey) -> Vec<protocol::parse::approvers::Approver> {
         let line = key.public_key().to_openssh().unwrap();
         let text = format!("range-approver {line} range-approver\n");
-        protocol::parse::approvers::parse(text.as_bytes()).unwrap()
+        protocol::parse::approvers::parse(text.as_bytes())
+            .unwrap()
+            .keys
     }
 
     /// The block and the signature of a signed input, after a check of its form: nine lines,
@@ -2254,6 +2531,56 @@ mod tests {
             protocol::sshsig::verify(&changed, &signature, &approvers_for(&key)),
             Err(protocol::sshsig::SigError::SignatureInvalid)
         );
+    }
+
+    #[test]
+    fn the_emulated_hardware_key_passes_where_only_hardware_keys_do() {
+        let host = PublicKey::from_openssh(KEY_A).unwrap();
+        let plan_id = "signed-0123456789abcdef";
+        let block = account_lock_block(
+            "debian-planted",
+            host_key_fingerprint(&host),
+            plan_id,
+            LOCKED,
+            1_766_136_600,
+        );
+        let input = signed_input_with(&block, hardware_signature).unwrap();
+        let (_, bytes, signature) = split_input(&input);
+        let text = hardware_approvers().unwrap();
+        let file = protocol::parse::approvers::parse(text.as_bytes()).unwrap();
+        assert!(file.hardware_keys_only);
+        let id = protocol::sshsig::verify(&bytes, &signature, &file.keys).unwrap();
+        assert_eq!(id.as_str(), HARDWARE_ID);
+        assert_eq!(
+            format!(
+                "{}\n",
+                protocol::parse::approvers::approver_keys_value(&file)
+            ),
+            hardware_fact()
+        );
+        // The range's file key: unknown there, and its line makes the file invalid.
+        let input = signed_input(&block, &approver()).unwrap();
+        let (_, bytes, signature) = split_input(&input);
+        assert_eq!(
+            protocol::sshsig::verify(&bytes, &signature, &file.keys),
+            Err(protocol::sshsig::SigError::KeyUnknown)
+        );
+        let line = approver().public_key().to_openssh().unwrap();
+        let both = format!("{text}range-approver {line} range-approver\n");
+        assert_eq!(
+            protocol::parse::approvers::parse(both.as_bytes()),
+            Err(protocol::parse::approvers::ApproversError::FileKey)
+        );
+    }
+
+    #[test]
+    fn a_failed_put_back_is_reported_with_the_first_error() {
+        let err = |text: &str| Err::<(), String>(text.to_string());
+        assert_eq!(with_put_back(Ok(()), Ok(())), Ok(()));
+        assert_eq!(with_put_back(err("a"), Ok(())), err("a"));
+        assert_eq!(with_put_back(Ok(()), err("b")), err("b"));
+        let both = with_put_back(err("a"), err("b")).unwrap_err();
+        assert!(both.starts_with("a; ") && both.ends_with(": b"), "{both}");
     }
 
     #[test]

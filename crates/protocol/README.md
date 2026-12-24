@@ -70,7 +70,7 @@ The helper runs the programs of the program table, reads the files and passes th
     Its reader of the tables, chains and rules also serves `nft_input.rs`.
 *   [src/parse/nft_input.rs](src/parse/nft_input.rs): `firewall_input`, `seawall_tables` and the ports that accept rules name, from `nft list ruleset`.
     "Firewall values" of [docs/designs/check_library.md](../../docs/designs/check_library.md) defines the values.
-*   [src/parse/approvers.rs](src/parse/approvers.rs): the keys of `/etc/seawall-target/approvers`, the reasons of an invalid file and the value of `approver_keys`.
+*   [src/parse/approvers.rs](src/parse/approvers.rs): the keys of `/etc/seawall-target/approvers`, the line `hardware-keys-only`, the reasons of an invalid file and the value of `approver_keys`.
 *   [src/parse/systemd_show.rs](src/parse/systemd_show.rs): `unit` and `active_units` from `systemctl show`.
 *   [src/parse/config.rs](src/parse/config.rs): `config_value`, with one function for each file syntax.
     The syntaxes with include lines have their own files in [src/parse/config/](src/parse/config/): `chrony`, `rsyslog`, `ssh_client` and `aide`.

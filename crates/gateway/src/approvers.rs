@@ -192,10 +192,11 @@ pub fn parse_approvers(text: &[u8]) -> Result<Vec<Enrolled>, String> {
             return Err(bad());
         }
         // The key id, the key type and the key have the form of the target's approvers file, so
-        // that file's parser checks them.
+        // that file's parser checks them. Its line `hardware-keys-only` has no such fields, so it
+        // is refused above: the choice is one of each target.
         let parsed =
             target_file::parse(format!("{id} {key_type} {b64}\n").as_bytes()).map_err(|_| bad())?;
-        let [approver] = <[Approver; 1]>::try_from(parsed).map_err(|_| bad())?;
+        let [approver] = <[Approver; 1]>::try_from(parsed.keys).map_err(|_| bad())?;
         if enrolled.len() == MAX_APPROVERS {
             return Err(format!("more than {MAX_APPROVERS} key lines"));
         }
@@ -388,6 +389,8 @@ mod tests {
         let b64 = base64(&public(1).to_blob());
         let bad = [
             good.trim_end().to_string(),
+            "hardware-keys-only\n".to_string(),
+            format!("hardware-keys-only\n{good}"),
             format!("\n{good}"),
             format!("{good}\n"),
             format!("{} comment\n", good.trim_end()),

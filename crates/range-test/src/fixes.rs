@@ -4,8 +4,11 @@
 //! read each fact as `seawall-read` over SSH, as the tool sees it. The assertions on the JSON and
 //! the guard plan blocks are portable, with unit tests. The cases are Linux only, as the range is.
 
+use std::path::Path;
+
 use protocol::plan_block::PlanBlock;
 use protocol::steps::StepType;
+use russh::keys::PrivateKey;
 use serde_json::Value;
 
 /// A reversible check: its id, the `inspect` command of its fact, and the argument of its
@@ -35,6 +38,16 @@ pub const REVERSIBLE: [Reversible; 3] = [
         argument: Some("8080"),
     },
 ];
+
+/// Signs the exported block `<folder>/<plan id>.plan` into `<plan id>.plan.sig`, as an approver
+/// does on another machine. It signs the bytes of the file, as `ssh-keygen -Y sign` does.
+pub fn sign_exported(folder: &Path, plan_id: &str, key: &PrivateKey) -> Result<(), String> {
+    let plan = folder.join(format!("{plan_id}.plan"));
+    let bytes = std::fs::read(&plan).map_err(|e| format!("cannot read {}: {e}", plan.display()))?;
+    let signature = crate::armored(plan_id, crate::file_signature(key, &bytes))?;
+    let sig = folder.join(format!("{plan_id}.plan.sig"));
+    std::fs::write(&sig, signature).map_err(|e| format!("cannot write {}: {e}", sig.display()))
+}
 
 /// The fact command of a reversible check.
 pub fn fact_of(check: &str) -> &'static str {
@@ -316,10 +329,10 @@ pub mod linux {
         NETWORK_SERVICES, REVERSIBLE, STAND_IN, STAND_IN_UNIT, apply_words, boot_id,
         came_before_the_network, ended, fact_of, first_start_drop_in, first_start_file,
         guard_blocks, guard_ids, health_timeout, line_state, lists, persist_block, plan_id_of,
-        restricted, shown,
+        restricted, shown, sign_exported,
     };
     use crate::agent::{Agent, Exec};
-    use crate::linux::{Output, Session, inspect, load_key, read_scope};
+    use crate::linux::{Output, Session, approver_key, inspect, load_key, read_scope};
     use crate::tools::{Ctx, GatewaySpec, Outcome, Record, Role};
     use crate::{
         Account, Refuser, Target, check_done, check_refusal, host_key_fingerprint, plan_id,
@@ -416,11 +429,16 @@ pub mod linux {
         plan_id_of(&out.json, check)
     }
 
-    /// `fix approve` of the plan, signed with the range's approver key.
+    /// `fix export` of the plan into a new folder, the signature of the range's approver key, and
+    /// `fix approve --signatures`. The key has no passphrase and the program has no terminal, so
+    /// `fix approve` does not sign here.
     fn approve(ctx: &Ctx, plan_id: &str, exit: i32) -> Result<serde_json::Value, String> {
-        let key = ctx.path("approver_ed25519");
-        let key = key.to_string_lossy();
-        let out = ctx.seawall(&["fix", "approve", plan_id, "--key", &key])?;
+        let folder = ctx.path(&format!("approve-{plan_id}"));
+        let folder_text = folder.to_string_lossy();
+        let out = ctx.seawall(&["fix", "export", plan_id, "--out", &folder_text])?;
+        out.expect_exit(&[0])?;
+        sign_exported(&folder, plan_id, &approver_key(&ctx.run)?)?;
+        let out = ctx.seawall(&["fix", "approve", plan_id, "--signatures", &folder_text])?;
         out.expect_exit(&[exit])?;
         Ok(out.json)
     }
@@ -1129,6 +1147,23 @@ mod tests {
     use std::collections::BTreeSet;
 
     const FP: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn an_exported_block_is_signed_over_its_bytes() {
+        use russh::keys::ssh_key::private::Ed25519Keypair;
+        let folder = std::env::temp_dir().join(format!("range-test-sign-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let key = PrivateKey::from(Ed25519Keypair::from_seed(&[7; 32]));
+        assert!(sign_exported(&folder, "p1", &key).is_err(), "no block");
+        std::fs::write(folder.join("p1.plan"), "a block\n").unwrap();
+        sign_exported(&folder, "p1", &key).unwrap();
+        let signature = std::fs::read_to_string(folder.join("p1.plan.sig")).unwrap();
+        let line = format!("a {}\n", key.public_key().to_openssh().unwrap());
+        let file = protocol::parse::approvers::parse(line.as_bytes()).unwrap();
+        assert!(protocol::sshsig::verify(b"a block\n", &signature, &file.keys).is_ok());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 
     #[test]
     fn the_state_of_a_line() {

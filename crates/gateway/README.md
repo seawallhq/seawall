@@ -65,7 +65,7 @@ seawall-gatewayd --socket <path> --record <dir> --installation <id> --scope <fil
 | `--record` | Required | The record folder. The gateway locks `gateway.lock` in it. |
 | `--installation` | Required | The installation identifier that `seawall init` wrote |
 | `--scope` | Required | The scope file, read at each `scope_check`, `check`, `report`, `retest`, `fix_plan`, `fix_approve`, `fix_reverse`, `domain_add`, `domain_prove` and `domain_daily`, and at start when the record leaves plans open |
-| `--approvers` | Required | The approvers file of the tool's machine, `/etc/seawall/approvers` when packaged: one `<key id> <user> <key type> <base64 public key>` line for each approver key, at most 64, and `#` comments. It is read whole at each `fix_approve` and `scope_check`, and at start for each open plan that needs a `cancel`. It has at most 64 KiB and is not read through a link. |
+| `--approvers` | Required | The approvers file of the tool's machine, `/etc/seawall/approvers` when packaged: one `<key id> <user> <key type> <base64 public key>` line for each approver key, at most 64, and `#` comments. It does not take the line `hardware-keys-only` of a target's file. It is read whole at each `fix_approve` and `scope_check`, and at start for each open plan that needs a `cancel`. It has at most 64 KiB and is not read through a link. |
 | `--approvers-revoked` | Required | The revoked keys, `/etc/seawall/approvers-revoked` when packaged: one `SHA256:<base64>` fingerprint for each line, and `#` comments. It is read as the approvers file is, so a revocation takes effect at the next `fix_approve` and the next start. The next `scope_check` lists each target that still holds the revoked key. |
 | `--read-key` | Required | The private key of `seawall-read`, read at each `scope_check`, `check`, `retest`, `fix_plan` and `fix_approve`, and at start when the record leaves plans open |
 | `--operators-group` | `seawall-operators` | The group of the operator role |
@@ -94,6 +94,8 @@ The gateway never waits for it.
     It also holds the thread of a run, `status` of a run with its pages, and the `report` request.
     Its run table has one place for a run of `check` and one for a run of `retest`.
 *   [src/scope.rs](src/scope.rs): the scope file and its checks, the profile of each target, the `[[domain]]` tables, the host-key pin and the expected helper checksum.
+    It also compares the approver keys of a target with those of the tool's machine.
+    For a target with the line `hardware-keys-only`, a key of the file type is not missing.
 *   [src/lookup_client.rs](src/lookup_client.rs): `LookupClient`, the client of the lookup service ([crates/lookup](../lookup/README.md)).
     Every request and every run shares one client, each on a runtime of its own.
     "Connections" and "Checks on both sides" of [domain_assessment.md](../../docs/designs/domain_assessment.md) give its limits and its refusals.
