@@ -88,6 +88,21 @@ pub(crate) struct Answer {
 }
 
 impl Answer {
+    /// An exit code with an output and no error text.
+    pub(crate) fn exit(code: i32, stdout: &str) -> Self {
+        Self {
+            exit: Exit::Code(code, stdout.to_string()),
+            stderr: Vec::new(),
+        }
+    }
+
+    pub(crate) fn signal() -> Self {
+        Self {
+            exit: Exit::Signal,
+            stderr: Vec::new(),
+        }
+    }
+
     /// An exit code with an error text and no output.
     pub(crate) fn failed(code: i32, stderr: &[u8]) -> Self {
         Self {
@@ -125,6 +140,8 @@ pub(crate) struct Fake {
     pub(crate) helper: Option<Vec<u8>>,
     pub(crate) plans: Option<Vec<String>>,
     pub(crate) now: SystemTime,
+    /// The pauses between tries, in order. None of them sleeps.
+    pub(crate) pauses: RefCell<Vec<Duration>>,
     pub(crate) read: RefCell<Vec<PathBuf>>,
     pub(crate) approvers: Result<Vec<u8>, ApproversError>,
     /// The cgroup file of each process.
@@ -166,6 +183,7 @@ impl Fake {
             helper: None,
             plans: Some(Vec::new()),
             now: UNIX_EPOCH + Duration::from_secs(20_806 * 86_400 + 3600),
+            pauses: RefCell::new(Vec::new()),
             read: RefCell::new(Vec::new()),
             approvers: Err(ApproversError::Missing),
             cgroups: HashMap::new(),
@@ -474,6 +492,10 @@ impl Host for Fake {
 
     fn now(&self) -> SystemTime {
         self.now
+    }
+
+    fn pause(&self, time: Duration) {
+        self.pauses.borrow_mut().push(time);
     }
 
     fn approvers_file(&self) -> Result<Vec<u8>, ApproversError> {

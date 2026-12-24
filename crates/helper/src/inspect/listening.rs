@@ -75,7 +75,7 @@ mod tests {
                     .program("nft list ruleset", 1, "")
             )
             .unwrap_err(),
-            "nft list ruleset failed: exit 1"
+            "nft list ruleset failed: exit 1 (10 tries, the rules may have changed during each of them)"
         );
         assert_eq!(
             read(Fake::new().program("ss -Hltn", 0, ss).program(

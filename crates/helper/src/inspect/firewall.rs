@@ -60,7 +60,7 @@ mod tests {
         }
         assert_eq!(
             read(Fake::new().program(RULESET, 1, "")).unwrap_err(),
-            "nft list ruleset failed: exit 1"
+            "nft list ruleset failed: exit 1 (10 tries, the rules may have changed during each of them)"
         );
         assert_eq!(
             read(Fake::new().program(RULESET, 0, "table inet f {\n")).unwrap_err(),
@@ -101,7 +101,10 @@ mod tests {
         }
         let mut fake = Fake::new().program(RULESET, 1, "");
         fake.tables = names(&["seawall-p1.nft"]);
-        assert_eq!(read(&fake).unwrap_err(), "nft list ruleset failed: exit 1");
+        assert_eq!(
+            read(&fake).unwrap_err(),
+            "nft list ruleset failed: exit 1 (10 tries, the rules may have changed during each of them)"
+        );
         // A link, a file or a folder that cannot be opened.
         for kind in [
             (|| FsError::NotDirectory) as fn() -> FsError,

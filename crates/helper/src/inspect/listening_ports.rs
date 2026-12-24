@@ -241,7 +241,7 @@ mod tests {
                     .program("ss -Hlntup", 0, ss)
                     .program(RULESET, 1, "")
             ),
-            "nft list ruleset failed: exit 1"
+            "nft list ruleset failed: exit 1 (10 tries, the rules may have changed during each of them)"
         );
         assert_eq!(
             read(

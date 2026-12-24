@@ -10,6 +10,7 @@
 //! A fact that is only declared has a read here that opens nothing and gives a fixed error.
 //! [`crate::parse_args`] and [`crate::parse_batch`] refuse the fact before.
 
+use std::collections::HashSet;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -124,6 +125,8 @@ pub trait Host {
     fn plan_dirs(&self, dir: &Path) -> Result<Vec<String>, FsError>;
     /// The clock.
     fn now(&self) -> SystemTime;
+    /// Waits before the next try of a read.
+    fn pause(&self, time: Duration);
     /// The approvers file after its file checks: [`signature::read_approvers`].
     fn approvers_file(&self) -> Result<Vec<u8>, ApproversError>;
     /// The text of `/proc/<pid>/cgroup`. An error when the process has gone.
@@ -215,6 +218,10 @@ impl Host for RealHost {
 
     fn now(&self) -> SystemTime {
         SystemTime::now()
+    }
+
+    fn pause(&self, time: Duration) {
+        std::thread::sleep(time);
     }
 
     fn approvers_file(&self) -> Result<Vec<u8>, ApproversError> {
@@ -377,17 +384,47 @@ fn exit_code(host: &dyn Host, program: Program, args: &[&str]) -> (Option<i32>, 
     }
 }
 
+/// How often [`ruleset`] runs `nft` before it gives up, and its pause between two runs.
+const RULESET_TRIES: u32 = 10;
+const RULESET_PAUSE: Duration = Duration::from_millis(200);
+
 /// The output of `nft list ruleset`. The reason of a failure has the exit code and the first line
 /// that `nft` wrote to its standard error, or the system's error when `nft` does not start.
+///
+/// Another program can change the rules while `nft` lists them. `nft` 1.0.2 then sometimes exits 1
+/// with no text, and `nft` 1.1.3 sometimes exits 0 with a listing that has a table twice and lacks
+/// rules. So each failed listing is dropped and tried again, up to [`RULESET_TRIES`] times.
 fn ruleset(host: &dyn Host) -> Result<String, Cannot> {
-    let failed = |why: &str| Cannot(format!("nft list ruleset failed: {why}"));
-    let (out, stderr) = host
-        .run_with_stderr(Program::Nft, &["list", "ruleset"])
-        .map_err(|e| failed(&e.to_string()))?;
-    if out.success() {
-        return Ok(out.stdout);
+    let mut last = String::new();
+    for tried in 0..RULESET_TRIES {
+        if tried > 0 {
+            host.pause(RULESET_PAUSE);
+        }
+        let (out, stderr) = host
+            .run_with_stderr(Program::Nft, &["list", "ruleset"])
+            .map_err(|e| Cannot(format!("nft list ruleset failed: {e}")))?;
+        last = if !out.success() {
+            program_failure(out.code, &stderr)
+        } else if lists_a_table_twice(&out.stdout) {
+            "a table is listed twice".to_string()
+        } else {
+            return Ok(out.stdout);
+        };
     }
-    Err(failed(&program_failure(out.code, &stderr)))
+    Err(Cannot(format!(
+        "nft list ruleset failed: {last} ({RULESET_TRIES} tries, the rules may have changed during each of them)"
+    )))
+}
+
+/// Whether a listing has two blocks `table <family> <name>` of one family and name, which no
+/// ruleset has.
+fn lists_a_table_twice(listing: &str) -> bool {
+    let mut seen = HashSet::new();
+    listing
+        .lines()
+        .filter(|line| line.starts_with("table "))
+        .map(|line| line.split_ascii_whitespace().take(3).collect::<Vec<_>>())
+        .any(|table| !seen.insert(table))
 }
 
 /// How a program failed: `exit <code>` with its [`error_line`], if any, or `ended by a signal`.
@@ -522,22 +559,108 @@ mod tests {
                 &format!("exit 1: x{}", "é".repeat(99)),
             ),
         ] {
-            let fake = Fake::new().answers(RULESET, vec![Answer::failed(1, stderr)]);
+            let fake = Fake::new().answers(RULESET, vec![Answer::failed(1, stderr); 10]);
+            assert_eq!(ruleset(&fake), Err(gave_up(want)), "{stderr:?}");
+        }
+        assert_eq!(
+            ruleset(&Fake::new().signal(RULESET)),
+            Err(gave_up("ended by a signal"))
+        );
+    }
+
+    /// The reason after the last try.
+    fn gave_up(why: &str) -> Cannot {
+        Cannot(format!(
+            "nft list ruleset failed: {why} (10 tries, the rules may have changed during each of them)"
+        ))
+    }
+
+    /// A listing of `nft` 1.1.3 beside a replacement of the table: the table twice, and its chain
+    /// without rules.
+    const TWICE: &str = "table inet seawall-p1 {\n}\ntable inet seawall-p1 {\n\tchain input {\n\t\ttype filter hook input priority filter - 10; policy accept;\n\t}\n}\n";
+
+    #[test]
+    fn a_failed_listing_of_the_rules_is_tried_again() {
+        let good = "table inet seawall-p1 {\n}";
+        // The output of a failed try is never used.
+        let part = Answer::exit(1, "table inet part {\n");
+        for failures in [
+            vec![Answer::failed(1, b"")],
+            vec![part.clone()],
+            vec![Answer::signal()],
+            vec![Answer::exit(0, TWICE)],
+            vec![
+                Answer::exit(0, TWICE),
+                Answer::signal(),
+                part,
+                Answer::failed(1, b"x"),
+                Answer::failed(1, b""),
+                Answer::failed(1, b""),
+                Answer::failed(1, b""),
+                Answer::failed(1, b""),
+                Answer::failed(1, b""),
+            ],
+        ] {
+            let tries = failures.len() + 1;
+            let mut answers = failures;
+            answers.push(Answer::exit(0, good));
+            let fake = Fake::new().answers(RULESET, answers);
+            assert_eq!(ruleset(&fake).as_deref(), Ok(good));
+            assert_eq!(*fake.ran.borrow(), vec![RULESET; tries]);
             assert_eq!(
-                ruleset(&fake),
-                Err(Cannot(format!("nft list ruleset failed: {want}"))),
-                "{stderr:?}"
+                *fake.pauses.borrow(),
+                vec![Duration::from_millis(200); tries - 1]
             );
         }
-        let fake = Fake::new().signal(RULESET);
+    }
+
+    #[test]
+    fn a_listing_that_keeps_failing_ends_after_ten_tries() {
+        for (answer, why) in [
+            (Answer::failed(1, b""), "exit 1"),
+            (Answer::signal(), "ended by a signal"),
+            (Answer::exit(0, TWICE), "a table is listed twice"),
+        ] {
+            // An eleventh try would succeed.
+            let mut answers = vec![answer; 10];
+            answers.push(Answer::exit(0, ""));
+            let fake = Fake::new().answers(RULESET, answers);
+            assert_eq!(ruleset(&fake), Err(gave_up(why)));
+            assert_eq!(fake.ran.borrow().len(), 10);
+            assert_eq!(*fake.pauses.borrow(), [Duration::from_millis(200); 9]);
+        }
+    }
+
+    #[test]
+    fn a_listing_without_nft_is_not_tried_again() {
+        let fake = Fake::new();
         assert_eq!(
             ruleset(&fake),
-            Err(Cannot::new("nft list ruleset failed: ended by a signal"))
-        );
-        assert_eq!(
-            ruleset(&Fake::new()),
             Err(Cannot::new("nft list ruleset failed: entity not found"))
         );
+        assert_eq!(fake.ran.borrow().len(), 1);
+        assert!(fake.pauses.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_table_listed_twice() {
+        assert!(lists_a_table_twice(TWICE));
+        assert!(lists_a_table_twice(
+            "table ip a {\n}\ntable ip b {\n}\ntable ip a { # progname x\n}"
+        ));
+        for once in [
+            "",
+            "table ip filter {\n}\ntable ip6 filter {\n}\ntable inet filter {\n}",
+            "table ip a {\n}\ntable ip ab {\n}",
+            // Only a line that opens a table counts.
+            "table ip a {\n\tcomment \"x\"\n\ttable ip a {\n}",
+        ] {
+            assert!(!lists_a_table_twice(once), "{once:?}");
+        }
+        for name in fixture_names("nft", "") {
+            let listing = fixture("nft", &name);
+            assert!(!lists_a_table_twice(&listing), "{name}");
+        }
     }
 
     #[test]
