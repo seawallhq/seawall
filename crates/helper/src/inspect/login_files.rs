@@ -1,7 +1,8 @@
 //! The reads of `root_path`, `shell_settings` and `shells`: the files that a login reads. No
 //! program runs.
 
-use std::path::{Path, PathBuf};
+use std::ffi::OsString;
+use std::path::{Component, Path, PathBuf};
 
 use protocol::parse::{FileMeta, passwd_shadow, shell_settings};
 
@@ -30,30 +31,57 @@ const ROOT_PROFILES: [&str; 3] = ["/root/.bash_profile", "/root/.bash_login", "/
 /// The file that root's profile sources.
 pub(super) const ROOT_BASHRC: &str = "/root/.bashrc";
 
-/// The most links that [`nearest_folder`] follows, as many as the kernel does for one path.
+/// The most links that [`deciding_folder`] follows, as many as the kernel does for one path.
 const MAX_LINKS: usize = 40;
 
-/// The metadata after links of the nearest folder above `path` that exists: a user who can write to
-/// it can make the absent `path`. A link to nothing leads to the place that it names, because that
-/// is where the missing folder would be. `None` when there is no such folder, or too many links.
-fn nearest_folder(host: &dyn Host, path: &str) -> Result<Option<FileMeta>, FsError> {
-    // Without a slash at its end, a path names the link itself.
-    let mut path: PathBuf = Path::new(path).components().collect();
+/// The metadata of the folder that decides who can change what root runs from `path`. The walk goes
+/// from `/` to `path` and through each link to the place that it names, so it also passes the folder
+/// that holds the link. The first folder that another user owns or can write to decides, because
+/// that user can replace what comes after it. Without one, it is `path` itself, or the nearest folder
+/// above it when that is missing or is no folder. `None` when there is no such folder, or too many
+/// links.
+fn deciding_folder(host: &dyn Host, path: &str) -> Result<Option<FileMeta>, FsError> {
+    // The parts of a path, the first one at the end.
+    let parts = |path: &Path| -> Vec<OsString> {
+        let part = |part: Component| match part {
+            Component::Normal(name) => Some(name.to_os_string()),
+            Component::ParentDir => Some(OsString::from("..")),
+            _ => None,
+        };
+        path.components().rev().filter_map(part).collect()
+    };
+    let mut left = parts(Path::new(path));
+    let mut at = PathBuf::from("/");
+    let mut folder = None;
     let mut links = 0;
     loop {
-        if let Some(target) = host.read_link(&path)? {
-            links += 1;
-            if links > MAX_LINKS {
-                return Ok(None);
+        match stat(host, &at)? {
+            Some(meta) if meta.kind == "directory" => {
+                folder = Some(meta);
+                if meta.uid != 0 || meta.mode & 0o022 != 0 {
+                    return Ok(folder);
+                }
             }
-            // An absolute target takes the place of the whole path.
-            path.pop();
-            path = path.join(target).components().collect();
-        } else if !path.pop() {
-            return Ok(None);
+            _ => return Ok(folder),
         }
-        if let Some(meta) = stat(host, &path)? {
-            return Ok(Some(meta));
+        let Some(part) = left.pop() else {
+            return Ok(folder);
+        };
+        if part == ".." {
+            at.pop();
+            continue;
+        }
+        let next = at.join(part);
+        match host.read_link(&next)? {
+            None => at = next,
+            Some(_) if links == MAX_LINKS => return Ok(None),
+            Some(target) => {
+                links += 1;
+                if target.is_absolute() {
+                    at = PathBuf::from("/");
+                }
+                left.extend(parts(&target));
+            }
         }
     }
 }
@@ -65,12 +93,13 @@ pub(super) fn root_path(host: &dyn Host) -> Result<String, Cannot> {
         shell_settings::root_folders(&optional(host, LOGIN_DEFS)?, &optional(host, ENVIRONMENT)?)?;
     shell_settings::root_path_value(
         &folders,
-        |folder| stat(host, folder).map_err(|_| unreadable()),
-        |folder| {
-            nearest_folder(host, folder)
-                .ok()
-                .flatten()
-                .ok_or_else(unreadable)
+        |path| {
+            let meta = stat(host, path).map_err(|_| unreadable())?;
+            let folder = deciding_folder(host, path).ok().flatten();
+            Ok((
+                meta.map_or("absent", |meta| meta.kind),
+                folder.ok_or_else(unreadable)?,
+            ))
         },
         |uid| passwd_shadow::owner_name(&accounts, uid),
         |gid| passwd_shadow::group_name(&groups, gid),
@@ -113,6 +142,7 @@ mod tests {
 
     use protocol::batch::{self, EntryStatus};
     use protocol::facts::Fact;
+    use rustix::fs::FileType;
 
     use super::*;
     use crate::inspect::accounts::{GROUP, PASSWD, SHADOW};
@@ -284,13 +314,40 @@ mod tests {
         ] {
             assert_eq!(read(machine(path)), Ok(format!("{path} absent {parent}")));
         }
+        // A file in the way: a user who can write to its folder can replace it.
+        let with_file = |path: &str| {
+            let mut fake = machine(path).directory("/opt/ann/tool", 0o755, 0, 0);
+            let tool = fake.stats.get_mut(Path::new("/opt/ann/tool")).unwrap();
+            tool.as_mut().unwrap().kind = FileType::RegularFile;
+            fake
+        };
+        for path in ["/opt/ann/tool/bin", "/opt/ann/tool/a/bin"] {
+            assert_eq!(
+                read(with_file(path)),
+                Ok(format!("{path} absent 0755 ann staff"))
+            );
+        }
+        let mut linked = with_file("/opt/l/bin").link("/opt/l", Ok("/opt/ann/tool"));
+        let tool = linked.stats[Path::new("/opt/ann/tool")];
+        linked.stats.insert(PathBuf::from("/opt/l"), tool);
+        assert_eq!(
+            read(linked),
+            Ok("/opt/l/bin absent 0755 ann staff".to_string())
+        );
         // A link to nothing: the folder that it names is the one that a user can make.
         for (path, link, target, parent) in [
             ("/opt/x", "/opt/x", "/open/x", "1777 root root"),
             ("/opt/x/", "/opt/x", "/open/x", "1777 root root"),
             ("/opt/x/bin", "/opt/x", "/open/x", "1777 root root"),
             ("/opt/x", "/opt/x", "ann/x", "0755 ann staff"),
-            ("/open/x", "/open/x", "/opt/gone", "0755 root root"),
+            // Another user can replace the link.
+            ("/open/x", "/open/x", "/opt/gone", "1777 root root"),
+            (
+                "/opt/ann/x/bin",
+                "/opt/ann/x",
+                "/opt/gone",
+                "0755 ann staff",
+            ),
         ] {
             let fake = machine(path).link(link, Ok(target));
             assert_eq!(
@@ -322,6 +379,119 @@ mod tests {
         let mut empty = machine("/x");
         empty.stats.clear();
         assert_eq!(read(empty), error);
+    }
+
+    #[test]
+    fn an_entry_of_path_that_is_a_file_or_a_link() {
+        let meta = |kind: FileType| {
+            Ok(crate::fsops::Meta {
+                kind,
+                mode: 0o755,
+                uid: 0,
+                gid: 0,
+            })
+        };
+        let (file, folder) = (FileType::RegularFile, FileType::Directory);
+        // The entry, its type after links, and the links with their targets.
+        type Links = &'static [(&'static str, &'static str)];
+        let cases: [(&str, FileType, Links, &str); 18] = [
+            ("/opt/tool", file, &[], "file 0755 root root"),
+            ("/opt/ann/tool", file, &[], "file 0755 ann staff"),
+            ("/open/tool", file, &[], "file 1777 root root"),
+            ("/opt/ann/tool", FileType::Fifo, &[], "fifo 0755 ann staff"),
+            // A link in a folder of root counts for the place that it names.
+            (
+                "/opt/l",
+                folder,
+                &[("/opt/l", "/usr/bin")],
+                "directory 0755 root root",
+            ),
+            (
+                "/opt/l",
+                folder,
+                &[("/opt/l", "ann")],
+                "directory 0755 ann staff",
+            ),
+            (
+                "/opt/l",
+                file,
+                &[("/opt/l", "ann/tool")],
+                "file 0755 ann staff",
+            ),
+            (
+                "/opt/l",
+                file,
+                &[("/opt/l", "/usr/bin/tool")],
+                "file 0755 root root",
+            ),
+            // The user of the folder of a link can replace the link.
+            (
+                "/opt/ann/l",
+                folder,
+                &[("/opt/ann/l", "/usr/bin")],
+                "directory 0755 ann staff",
+            ),
+            (
+                "/opt/ann/l",
+                file,
+                &[("/opt/ann/l", "/usr/bin/tool")],
+                "file 0755 ann staff",
+            ),
+            (
+                "/opt/l",
+                folder,
+                &[("/opt/l", "/opt/ann/l"), ("/opt/ann/l", "/usr/bin")],
+                "directory 0755 ann staff",
+            ),
+            // Every folder on the way counts, and the first one that another user can change.
+            ("/opt/ann/bin", folder, &[], "directory 0755 ann staff"),
+            ("/opt/ann/a/bin", folder, &[], "directory 0755 ann staff"),
+            ("/open/ann/bin", folder, &[], "directory 1777 root root"),
+            ("/team/bin", folder, &[], "directory 0775 root staff"),
+            (
+                "/opt/l/bin",
+                folder,
+                &[("/opt/l", "../opt/./ann")],
+                "directory 0755 ann staff",
+            ),
+            (
+                "/opt/ann/l/bin",
+                folder,
+                &[("/opt/ann/l", "/usr")],
+                "directory 0755 ann staff",
+            ),
+            (
+                "/opt/l/bin",
+                folder,
+                &[("/opt/l", "/opt/m"), ("/opt/m", "../usr")],
+                "directory 0755 root root",
+            ),
+        ];
+        for (path, kind, links, want) in cases {
+            let mut fake = Fake::new()
+                .file(PASSWD, "root:x:0:0::/:/s\nann:x:7:7::/:/s\n")
+                .file(GROUP, "root:x:0:\nstaff:x:50:\n")
+                .file(LOGIN_DEFS, &format!("ENV_SUPATH {path}\n"))
+                .directory("/", 0o755, 0, 0)
+                .directory("/open", 0o1777, 0, 0)
+                .directory("/opt", 0o755, 0, 0)
+                .directory("/opt/ann", 0o755, 7, 50)
+                .directory("/opt/ann/a", 0o755, 0, 0)
+                .directory("/opt/ann/bin", 0o755, 0, 0)
+                .directory("/open/ann", 0o755, 7, 50)
+                .directory("/team", 0o775, 0, 50)
+                .directory("/usr", 0o755, 0, 0)
+                .directory("/usr/bin", 0o755, 0, 0);
+            fake.stats.insert(PathBuf::from(path), meta(kind));
+            for (link, target) in links {
+                fake = fake.link(link, Ok(target));
+            }
+            assert_eq!(
+                fake.read(Fact::RootPath, None),
+                Ok(format!("{path} {want}")),
+                "{path} {links:?}"
+            );
+        }
     }
 
     #[test]

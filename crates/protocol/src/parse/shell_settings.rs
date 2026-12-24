@@ -145,14 +145,13 @@ pub fn root_folders(login_defs: &str, environment: &str) -> Result<Vec<String>, 
     Ok(folders)
 }
 
-/// The value of `root_path`: one line per folder of [`root_folders`]. `stat` gives a folder
-/// after links, or `None` when the path is absent. `parent` then gives the nearest folder that
-/// exists, where a user who can write to it can make the absent one. Both are called only with a
-/// path that starts with `/`. `owner` and `group` give the names of a UID and a GID.
+/// The value of `root_path`: one line per folder of [`root_folders`]. `place` gives the type of a
+/// path after links, or `absent`, and the metadata of the folder that decides who can change what
+/// root runs from there. It is called only with a path that starts with `/`. `owner` and `group`
+/// give the names of a UID and a GID.
 pub fn root_path_value<E>(
     folders: &[String],
-    mut stat: impl FnMut(&str) -> Result<Option<FileMeta>, E>,
-    mut parent: impl FnMut(&str) -> Result<FileMeta, E>,
+    mut place: impl FnMut(&str) -> Result<(&'static str, FileMeta), E>,
     owner: impl Fn(u32) -> String,
     group: impl Fn(u32) -> String,
 ) -> Result<String, E> {
@@ -161,10 +160,7 @@ pub fn root_path_value<E>(
         let rest = if !folder.starts_with('/') {
             "relative - - -".to_string()
         } else {
-            let (kind, meta) = match stat(folder)? {
-                Some(meta) => (meta.kind, meta),
-                None => ("absent", parent(folder)?),
-            };
+            let (kind, meta) = place(folder)?;
             format!(
                 "{kind} {:04o} {} {}",
                 meta.mode,

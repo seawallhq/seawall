@@ -329,8 +329,8 @@ fn conditions_of_the_catalogue() {
 
     let root_path = [
         "{ any_line = { 2 = { equals = \"relative\" } } }",
-        "{ any_line = { 2 = { in = [\"directory\", \"absent\"] }, 3 = { mode_exceeds = \"0755\" } } }",
-        "{ any_line = { 2 = { in = [\"directory\", \"absent\"] }, 4 = { owner_not = \"root\" } } }",
+        "{ any_line = { 2 = { not_equals = \"relative\" }, 3 = { mode_exceeds = \"0755\" } } }",
+        "{ any_line = { 2 = { not_equals = \"relative\" }, 4 = { owner_not = \"root\" } } }",
     ];
     let value = "/bin directory 0755 root root\n/gone absent 0755 root root\n/tmp/x absent 1777 root root\n. relative - - -\n\
                  /tmp directory 1777 root root\n/opt/x directory 0755 ann ann";

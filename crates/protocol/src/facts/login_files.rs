@@ -4,7 +4,7 @@ use super::forms::{ESCAPED, MAX_COUNT, PATH, all_lines, split_fields, valid_coun
 use super::{Arguments, Compares, FactRecord, FieldForm, MAX_OUTPUT, ValueForm};
 
 /// `root_path`: one line of 5 fields per folder: the folder, `absent`, `relative` or its type after
-/// links, mode, owner and group. The last three are `-` for `absent` and `relative`.
+/// links, mode, owner and group. The last three are `-` for `relative`.
 pub(super) const ROOT_PATH: FactRecord = FactRecord {
     name: "root_path",
     implemented: true,
@@ -91,7 +91,7 @@ fn valid_umask(word: &str) -> bool {
 }
 
 /// The fields of a line of `root_path`, each of its own form: an absolute folder with
-/// its metadata, or those of its nearest existing parent for `absent`, or a relative one.
+/// its metadata, or those of the folder that holds it, or a relative one.
 fn valid_folder(fields: &[&str]) -> bool {
     let absolute = fields[0].starts_with('/');
     match fields[1] {

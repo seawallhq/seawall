@@ -48,7 +48,7 @@ The `[defaults]` table of each area file but `boot.toml` lists the four releases
 | `accounts-home-owner-mode` | The home folder of a login account has another owner, is open to more users than mode 0750 allows, or cannot be read | Both |
 | `accounts-invalid-shell-locked` | An account with no login shell has a password | `strict` |
 | `accounts-root-gid0` | The primary group of `root` is not group 0 | Both |
-| `accounts-root-path` | A folder of root's `PATH` is relative, writable by others or not owned by `root`, or another user can make it | Both |
+| `accounts-root-path` | A folder of root's `PATH` is relative, writable by others or not owned by `root`, or another user can make or replace it | Both |
 | `accounts-shadow-group-empty` | The group `shadow` has a member, or is the primary group of an account | Both |
 | `accounts-system-no-shell` | A system account has a login shell | `strict` |
 | `accounts-uid0-only-root` | An account other than `root` has user id 0 | Both |
@@ -78,7 +78,7 @@ The `[defaults]` table of each area file but `boot.toml` lists the four releases
 *   `accounts-root-umask` reads shell files only. It does not see a umask that only PAM sets, so it is a finding on such a server too.
 *   A login shell is any shell but `nologin` and `false` in `/usr/sbin`, `/sbin`, `/usr/bin` or `/bin`.
 *   `accounts-shadow-group-empty` finds a primary group by the group id 42, which Debian and Ubuntu reserve for `shadow`. When `shadow` has another id on your server, the check sees its members only.
-*   In a finding of `accounts-root-path`, a folder of type `absent` does not exist. Its mode and owner are those of the nearest folder above it.
+*   In a finding of `accounts-root-path`, a folder of type `absent` does not exist, and an entry of type `file` is a file. The mode and owner are those of the first folder on the way that another user owns or can write to. Without one, they are those of the entry, or of the nearest folder above an entry that is absent or a file.
 *   In a finding of `accounts-root-path`, `.` is the current folder. An `ENV_SUPATH` with no value in `/etc/login.defs` gives that line. A `PATH` in `/etc/environment` replaces the empty `PATH` for a login through `su`. The line is then about `/etc/login.defs` alone.
 *   A stock cloud image has these findings: `accounts-inactive`, `accounts-pass-max-days`, `accounts-pass-min-days`, `accounts-root-umask`, `accounts-shell-timeout` and `accounts-umask-login-defs`. The Debian 12 image also has `accounts-home-owner-mode`, because the home folder of its default account has mode 0755.
 *   The range plants each check except `accounts-root-gid0` and `accounts-root-locked-or-set`. [range/README.md](../range/README.md), "What is planted where", gives the reasons.
