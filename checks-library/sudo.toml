@@ -29,6 +29,7 @@ read = [
   { fact = "groups", finding_when = { any_line = { 1 = { equals = "sugroup" }, 3 = { not_equals = "-" } } } },
 ]
 advice = "Any user who knows another account's password can use su to become that account, root included. To close su to everyone but root, run groupadd sugroup, keep the group empty, and write auth required pam_wheel.so use_uid group=sugroup in /etc/pam.d/su, below the pam_rootok.so line. Remove every other pam_wheel.so rule from the file, and every member from sugroup. People then use sudo, which records who ran what, so check first that an administrator can use sudo. The check knows only the group name sugroup. Who can use su is your choice, so Seawall changes nothing."
+refs = "cis-pending"
 
 [[check]]
 id = "sudo-all-rules-listed"
@@ -42,6 +43,7 @@ id = "sudo-installed"
 title = "sudo is installed"
 read = [{ fact = "package_version", argument = "sudo", finding_when = { equals = "not-installed" } }]
 advice = "The package sudo is not installed. First run command -v sudo. If it prints a path, another package gives sudo, such as sudo-ldap: do not install sudo. The two packages conflict, so apt removes sudo-ldap, and rules that are only in LDAP stop working. The check then stays a finding, because it knows only the package sudo. If it prints nothing, administrators sign in as root or use su, and no log says who ran a command. Run apt install sudo and give each administrator an account in the group sudo. Seawall does not install packages."
+refs = "cis-pending"
 
 [[check]]
 id = "sudo-no-authenticate"
@@ -49,12 +51,14 @@ title = "No sudo default turns authentication off"
 # sudo asks no password of a member of the exempt_group.
 read = [{ fact = "sudo_defaults", finding_when = { any_line = { 1 = { in = ["!authenticate", "exempt_group"] } } }, unset_is = "clean" }]
 advice = "A Defaults line with !authenticate or exempt_group lets sudo run commands without a password. Whoever takes over such an account becomes root at once. Find it with grep -rE 'authenticate|exempt_group' /etc/sudoers*. Keep a root shell open (sudo -i). In it, give each user of the line a password with passwd <user>, then remove the line with visudo -f <file>. In a second session as the user, run sudo -k, then sudo true. Close the root shell only when sudo took the password. A job that uses sudo without a password stops: give it a rule for its own commands first. So Seawall changes nothing."
+refs = "cis-pending"
 
 [[check]]
 id = "sudo-nopasswd-rules"
 title = "No sudo rule lets a user skip the password"
 read = [{ fact = "sudo_rules", finding_when = { any_line = { 4 = { word_present = "NOPASSWD" } } }, unset_is = "clean" }]
 advice = "A rule with NOPASSWD lets its user run commands as another account, often root, without a password. On a cloud image, look in /etc/sudoers.d/90-cloud-init-users. Keep a root shell open (sudo -i). In it, give the user a password with passwd <user>, then remove NOPASSWD with visudo -f <file>. In a second session as the user, run sudo -k, then sudo true. Close the root shell only when sudo took the password. Automation can no longer use the rule: limit it to the commands it needs, and the check stays a finding while it has NOPASSWD. This can break automation, so Seawall changes nothing."
+refs = "cis-pending"
 
 [[check]]
 id = "sudo-timestamp-timeout"
@@ -67,6 +71,7 @@ read = [
 ]
 fix = { step = "sudo_default_set", setting = "timestamp_timeout-15" }
 advice = "sudo remembers a password for more than 15 minutes, or without a limit when the value is negative. Whoever reaches an open session in that time becomes root without the password. To fix it, find the timestamp_timeout line in /etc/sudoers or /etc/sudoers.d and set it to 15 with visudo -f <file>. A long script that runs sudo again after 15 minutes then waits for a password."
+refs = "cis-pending"
 
 [[check]]
 id = "sudo-use-pty"
@@ -75,6 +80,7 @@ class = "reversible"
 read = [{ fact = "sudo_defaults", finding_when = { no_line = { 1 = { equals = "use_pty" }, 3 = { equals = "all" } } }, unset_is = "finding" }]
 fix = { step = "sudo_default_set", setting = "use_pty" }
 advice = "sudo runs commands in the terminal of the user, so a hostile program that it starts can stay behind and type into that terminal later. To fix it, write Defaults use_pty in /etc/sudoers with visudo, and remove each Defaults line with !use_pty. A program that a script starts through sudo in the background can end when sudo ends."
+refs = "cis-pending"
 
 [[check]]
 id = "sudoers-dropin-perms"
@@ -111,3 +117,4 @@ exposure = "detection"
 read = [{ fact = "sudo_defaults", finding_when = { no_line = { 1 = { equals = "logfile" }, 3 = { equals = "all" } } }, unset_is = "finding" }]
 fix = { step = "sudo_default_set", setting = "logfile" }
 advice = "sudo writes no log file of its own, so its commands are only in the system journal, where other messages surround them. To fix it, write Defaults logfile=/var/log/sudo.log in a file of /etc/sudoers.d with visudo -f <file>. The log grows with each command, so also add a logrotate rule for it."
+refs = "cis-pending"

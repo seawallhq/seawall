@@ -250,7 +250,7 @@ pub enum Refs {
         reason: String,
     },
     /// `cis-pending`: a CIS benchmark has the check, no mapping item lists it and the library holds
-    /// no CIS mapping file.
+    /// no CIS mapping for a release that the check runs on.
     CisPending,
 }
 

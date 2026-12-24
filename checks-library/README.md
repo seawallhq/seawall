@@ -273,9 +273,11 @@ A mapping file lists every rule of one version of a benchmark, a DISA STIG or a 
 A check that no mapping lists can say why in its area file:
 
 *   `refs = "none"`: no benchmark has the check. The key `refs_reason` gives the reason in 1 to 200 characters.
-*   `refs = "cis-pending"`: a CIS benchmark has the check, no mapping item lists it and the library holds no CIS mapping file. A check that also has a STIG item gets no mark.
+*   `refs = "cis-pending"`: a CIS benchmark has the check, no mapping item lists it and the library holds no CIS mapping for a release that the check runs on. A check that also has a STIG item gets no mark.
 
-No check has a mark yet. "Mapping files" in [check_library_profiles.md](../docs/designs/check_library_profiles.md) gives the format. [CONTRIBUTING.md](../CONTRIBUTING.md), "Map a check to a benchmark", says how to add a check to a mapping.
+[cis-pending.txt](cis-pending.txt) lists the checks whose CIS mapping waits for the answer of CIS, one check id per line. It can also name a check that no area file has yet, and a check that has a STIG item. The tests compare the list with the marks.
+
+"Mapping files" in [check_library_profiles.md](../docs/designs/check_library_profiles.md) gives the format. [CONTRIBUTING.md](../CONTRIBUTING.md), "Map a check to a benchmark", says how to add a check to a mapping.
 
 ## Expected files
 
@@ -383,7 +385,7 @@ What the range plants on each machine is in [range/README.md](../range/README.md
 
 ## Test
 
-`crates/checks/tests/library_tests.rs` loads the area files of this folder and holds the checks of each profile. The files `crates/checks/tests/facts_*.rs` hold each check to its expected states. `crates/checks/tests/plant_tests.rs` evaluates each check on the values of its plant. `crates/checks/tests/mapping_tests.rs` compares the mapping files with the checks. `crates/checks/tests/outside_library_tests.rs` checks the files of `outside/` against the design. `crates/checks/tests/nuclei_templates.rs` checks the nuclei template set. Run them from the repository root:
+`crates/checks/tests/library_tests.rs` loads the area files of this folder and holds the checks of each profile. The files `crates/checks/tests/facts_*.rs` hold each check to its expected states. `crates/checks/tests/plant_tests.rs` evaluates each check on the values of its plant. `crates/checks/tests/mapping_tests.rs` compares the mapping files and `cis-pending.txt` with the checks. `crates/checks/tests/outside_library_tests.rs` checks the files of `outside/` against the design. `crates/checks/tests/nuclei_templates.rs` checks the nuclei template set. Run them from the repository root:
 
 ```sh
 cargo test -p checks --locked

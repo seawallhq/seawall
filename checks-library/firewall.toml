@@ -21,6 +21,7 @@ class = "reversible"
 read = [{ fact = "firewall_input", finding_when = { any_line = { 2 = { not_equals = "drop" } } } }]
 fix = { step = "firewall_default_drop" }
 advice = "The firewall lets in traffic that no rule allows. Without a firewall manager, Seawall cannot fix this yet. With ufw, run in order: ufw prepend allow from <address of the Seawall machine> to any port <SSH port> proto tcp, ufw limit <SSH port>/tcp (not if rules open SSH to chosen networks only), ufw allow <port>/<tcp or udp> for each port clients need and no rule names, ufw prepend deny from 127.0.0.0/8, ufw prepend deny from ::1, ufw default deny incoming, ufw enable. The last two close each port without a rule. With firewalld, it always stays: the zone target must be default, DROP or REJECT."
+refs = "cis-pending"
 
 [[check]]
 id = "firewall-loopback-only-local"
@@ -29,6 +30,7 @@ class = "reversible"
 read = [{ fact = "firewall_input", finding_when = { any_line = { 3 = { equals = "no" } } } }]
 fix = { step = "firewall_default_drop" }
 advice = "A packet from outside can claim a loopback address, and the firewall does not drop it. Without a firewall manager, Seawall cannot fix this yet. With ufw, run in order: ufw prepend allow from <address of the Seawall machine> to any port <SSH port> proto tcp, ufw limit <SSH port>/tcp (not if rules open SSH to chosen networks only), ufw allow <port>/<tcp or udp> for each port clients need and no rule names, ufw prepend deny from 127.0.0.0/8, ufw prepend deny from ::1, ufw default deny incoming, ufw enable. Keep the deny rules above all others. With firewalld, it can stay: check the zone target."
+refs = "cis-pending"
 
 [[check]]
 id = "firewall-open-ports-ruled"
@@ -37,6 +39,7 @@ class = "human-only"
 profiles = ["strict"]
 read = [{ fact = "listening_ports", finding_when = { any_line = { 3 = { equals = "non-local" }, 5 = { equals = "no" } } }, unset_is = "clean" }]
 advice = "A port listens on a non-local address, and no firewall rule names it. Add a rule that allows the port for the clients that need it, or stop the service. Which ports to open is your choice, so Seawall changes nothing."
+refs = "cis-pending"
 
 [[check]]
 id = "firewall-seawall-tables-loaded"
@@ -45,6 +48,7 @@ class = "human-only"
 retest = "always"
 read = [{ fact = "seawall_tables", finding_when = { any_line = { 2 = { equals = "missing" } } }, unset_is = "clean" }]
 advice = "A firewall table of Seawall has a file but is not loaded, so its rules do not protect the server. The table is seawall-<plan id>. If /etc/seawall-target/nftables has no seawall-<plan id>.mark, a restart loads nothing: see \"A table with a file that is not loaded\" in helper/install.md. Else read the last intent or outcome line of that plan in the record. Only if it is an outcome with action apply and state applied, and /var/lib/seawall-target/<plan id> has no file reverse-failed, run systemctl restart seawall-firewall.service. Its journal names the reason. Else run seawall fix reverse <plan id>."
+refs = "cis-pending"
 
 [[check]]
 id = "firewall-ufw-rate-limit"
@@ -63,6 +67,7 @@ read = [
   { fact = "listening_ports", finding_when = { any_line = { 1 = { equals = "udp" }, 2 = { not_in = ["68", "546"] }, 3 = { equals = "non-local" }, 4 = { not_in = ["ssh.service", "systemd-resolved.service", "chrony.service", "systemd-networkd.service", "networking.service"] } } }, unset_is = "clean" },
 ]
 advice = "A service that Seawall does not expect listens on a non-local address. Decide whether it belongs on this server. Stop and disable it when it does not, or bind it to a loopback address when only this server uses it. The unit is - when the helper cannot tell which service holds the port. The check leaves out the UDP ports 68 and 546 of DHCP clients, so it does not see another program that listens there."
+refs = "cis-pending"
 
 [[check]]
 id = "management-port-public"
@@ -79,3 +84,4 @@ class = "human-only"
 exposure = "hardening"
 read = [{ fact = "firewall_input", finding_when = { any_line = { 1 = { equals = "mixed" } } } }]
 advice = "Two or more firewall managers have rules for incoming traffic, so a change in one can have no effect or cut a service off. Keep one and remove the rules of the others. A Seawall table counts as a manager: the fix of management-port-public on a server with ufw or firewalld can cause this finding."
+refs = "cis-pending"
