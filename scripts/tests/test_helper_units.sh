@@ -99,6 +99,21 @@ for f in "$ruleset_drop_in" "$root/helper/install.md"; do
   grep -qF "more than one command" "$f" || fail "$f does not name a service with more than one command"
 done
 
+# systemd splits the value of Environment= at a space and expands %, so the operator's path never
+# holds one. The helper takes no such character, and the header and the install steps name the case.
+# The install steps list the characters that the helper takes.
+grep -qF 'c.is_ascii_alphanumeric() || b"._/+@:-".contains(&c)' "$root/crates/helper/src/lib.rs" ||
+  fail "the helper takes other characters in the path than the install steps list"
+grep -qF 'A-Z a-z 0-9 . _ / + @ : -.' "$ruleset_drop_in" ||
+  fail "the second drop-in's header does not list the characters of the path"
+# shellcheck disable=SC2016 # The backticks of the page.
+grep -qF 'digits and the characters `.`, `_`, `/`, `+`, `@`, `:` and `-`.' "$root/helper/install.md" ||
+  fail "helper/install.md does not list the characters of the path"
+for f in "$ruleset_drop_in" "$root/helper/install.md"; do
+  grep -qE 'any other path, such as one with a space or a `?%' "$f" ||
+    fail "$f does not name a path with a space or a %"
+done
+
 # systemd reads one $ as a variable of its own, so each $ of a shell line is doubled.
 if grep -qF '$' < <(lines "$ruleset_drop_in" | sed 's/\$\$//g'); then
   fail "the second drop-in has a \$ that is not doubled"

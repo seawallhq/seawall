@@ -104,8 +104,8 @@ The first two rows are only for a service with exactly one command of each name:
 | The commands | What to do |
 | --- | --- |
 | `/usr/sbin/nft -f /etc/nftables.conf` for the start and the reload, and `/usr/sbin/nft flush ruleset` for the stop | These are the stock commands. If `seawall-path.conf` is there, remove it |
-| `nft -f` with one other file for the start and the reload, and the stock command for the stop | Write the path of that file into `seawall-path.conf`, as below |
-| Any other command, or more than one command for the start, the reload or the stop | Do not install `nftables-seawall-ruleset.conf`. If `/etc/systemd/system/nftables.service.d/00-seawall.conf` is there, remove it. A restricted port is then open for a moment at each start, reload and stop |
+| `nft -f` with one other file for the start and the reload, and the stock command for the stop. The path of the file fits the rule below | Write the path of that file into `seawall-path.conf`, as below |
+| Any other command, a path that does not fit the rule below, or more than one command for the start, the reload or the stop | Do not install `nftables-seawall-ruleset.conf`. If `/etc/systemd/system/nftables.service.d/00-seawall.conf` is there, remove it. A restricted port is then open for a moment at each start, reload and stop |
 
 For another file, such as `/etc/mine.nft`, write `/etc/systemd/system/nftables.service.d/seawall-path.conf` with these lines. No install or upgrade step replaces it:
 
@@ -114,7 +114,9 @@ For another file, such as `/etc/mine.nft`, write `/etc/systemd/system/nftables.s
 Environment=SEAWALL_RULESET=/etc/mine.nft
 ```
 
-The path is absolute and has at most 255 characters. It holds only letters, digits and the characters `.`, `_`, `/`, `+`, `@`, `:` and `-`. A file with another path still loads, but a restricted port is then open for a moment.
+The path is absolute and has at most 255 characters. It holds only the letters `A-Z` and `a-z`, digits and the characters `.`, `_`, `/`, `+`, `@`, `:` and `-`.
+
+For any other path, such as one with a space or a `%`, use the last row of the table. systemd splits the value of `Environment=` at a space and replaces codes that start with `%`. With one of these in the path, the service gets the wrong path, fails and does not load your rules.
 
 Then install the files and enable the unit:
 
@@ -899,6 +901,7 @@ The unit works beside `ufw` and `firewalld`. A reload, a restart or a stop of ei
 | Stop | Are gone | Stay loaded: the flush and their load are one transaction |
 
 This holds with the drop-in `00-seawall.conf`. Without it, or when its stock command ran, the confirmed tables load right after the action. A restricted port is then open for a moment.
+
 A connection that was open before the port was restricted goes on, because each table accepts the packets of established connections. The same holds for a connection that somebody opened during such a moment. To end it, restart the service behind the port.
 
 A `flush ruleset` by hand, such as `nft -f /etc/nftables.conf`, removes the confirmed tables until the next load. Each action in the table, a restart of the unit and a reboot run a load. To remove a confirmed table for good, reverse its plan with `seawall fix reverse <plan id>`. A stop of `nftables.service` does not remove it.

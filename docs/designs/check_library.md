@@ -1276,10 +1276,14 @@ The first libseccomp of Ubuntu 20.04 does not know `openat2`, so the filter refu
 *   **Two drop-ins.** systemd reads drop-ins in the order of their names, so an `override.conf` of the operator comes after `00-seawall.conf` and wins.
     systemd runs every `ExecStart=`, `ExecReload=` and `ExecStop=` command, and one path cannot stand for two files.
     An operator whose service runs other commands, or more than one command for a start, a reload or a stop, leaves `00-seawall.conf` out, and the tables then load again after each action, with a moment in between.
+    The same holds for a file whose path has a character that `load-ruleset` does not take.
     For this reason, `apply` and `confirm` do not require that drop-in: a refusal leaves the port open all the time.
 *   **The operator's own path.** The shell line reads the path from `SEAWALL_RULESET`, and uses `/etc/nftables.conf` without it.
     The operator sets it in `/etc/systemd/system/nftables.service.d/seawall-path.conf`, which no install or upgrade step writes.
     The path fits only a service with exactly one command of each kind.
+    It holds only the characters that `load-ruleset` takes.
+    systemd splits the value of `Environment=` at a space and replaces codes that start with `%`, before the shell line reads it.
+    With a space or a `%` in the path, the helper and the stock command both get the wrong path, so the service fails without the operator's rules.
     [helper/install.md](../../helper/install.md) has the operator list every command in effect and compare them before each install and upgrade.
     Nothing reports a path that the operator changes in the unit alone later, or a command that the operator adds there.
     The service then still loads the old file, or does not run the new command.
