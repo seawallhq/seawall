@@ -8,8 +8,8 @@
 //! early. The older files follow. When something that was checked changes, the source hides every
 //! state, reads the whole record again and looks for the last line that it knew.
 //!
-//! An I/O error loses no work: the next call does the same step again. Only a file that is gone
-//! makes the source begin again.
+//! An I/O error loses no work: the next call does the same step again. The source begins again only
+//! when a file is gone or something that was checked changed during the error.
 //!
 //! See docs/designs/seawall.md, "Record" and "11. `crates/web/`".
 
@@ -57,8 +57,8 @@ pub enum Trouble {
         fingerprint: String,
     },
     /// The record cannot be read. The next [`Source::advance`] does the same step again, and the
-    /// first one that works shows the same view as before the error. When a file is gone, the
-    /// source begins again instead.
+    /// first one that works shows the same view as before the error. When a file is gone, or
+    /// something that was checked changed, the source begins again instead.
     Unreadable(String),
 }
 
@@ -176,8 +176,9 @@ impl Source {
     /// the caller waits for [`POLL`].
     ///
     /// After an I/O error, the view gives [`Trouble::Unreadable`] and all work is kept, so the next
-    /// call does the same step again. When a file that the source knows is gone, no new try can
-    /// read it, so the source begins again.
+    /// call does the same step again. During the first load it looks for changes before that, so a
+    /// record that was replaced during the error is read from its start. When a file that the source
+    /// knows is gone, no new try can read it, so the source begins again.
     pub fn advance(&mut self, now: u64) -> bool {
         match self.work(now) {
             Ok(more) => {
@@ -291,6 +292,16 @@ impl Source {
     /// Does the step of the stage. A step changes nothing before its reads worked, so it can be done
     /// again after an I/O error.
     fn go_on(&mut self, follower: &mut Follower, now: u64) -> Result<bool, Trouble> {
+        // Another record can be in the folder since the error. Its lines must not be compared with
+        // the old ones, because a healthy line would then look broken. `All` finds that itself.
+        let after_error = matches!(self.trouble, Some(Trouble::Unreadable(_)));
+        let reads = matches!(
+            self.stage,
+            Stage::Newest { .. } | Stage::Older { look: false, .. }
+        );
+        if after_error && reads && self.look(follower)? {
+            return Ok(true);
+        }
         match self.stage {
             Stage::Start | Stage::Halt => {}
             Stage::Newest { end } => {
@@ -328,7 +339,7 @@ impl Source {
                 end,
                 look: true,
             } => {
-                let again = self.look(follower, true)?;
+                let again = self.look(follower)?;
                 if !again {
                     self.stage = Stage::Older {
                         next,
@@ -379,22 +390,25 @@ impl Source {
                 self.shown = Some(mem::take(&mut self.older));
                 self.stage = Stage::Follow;
             }
-            Stage::Follow => return self.look(follower, false),
+            Stage::Follow => return self.look(follower),
         }
         Ok(true)
     }
 
-    /// Looks for new lines once and adds them to the shown fold, and with `keep` also to the kept
-    /// steps. Returns whether the source has to begin again.
-    fn look(&mut self, follower: &mut Follower, keep: bool) -> Result<bool, Trouble> {
+    /// Looks for new lines once and adds them to the shown fold, and during the first load also to
+    /// the kept steps. Returns whether the source has to begin again.
+    fn look(&mut self, follower: &mut Follower) -> Result<bool, Trouble> {
         match follower.poll(Step::of)? {
             News::Lines(steps) => {
                 let steps = [steps];
                 if let Some(fold) = &mut self.shown {
                     add(fold, &steps);
                 }
-                if keep {
-                    self.kept.extend(steps);
+                match self.stage {
+                    // The newest part comes first.
+                    Stage::Newest { .. } => self.kept.splice(..0, steps).for_each(drop),
+                    Stage::Older { .. } => self.kept.extend(steps),
+                    _ => {}
                 }
                 self.known = follower.tip();
                 Ok(false)

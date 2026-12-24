@@ -1757,6 +1757,10 @@ It has no thread, socket or timer of its own that outlives a call: its caller ca
         After the error, the source lists the folder.
         When a file that it knows is missing, no new try can read it, so the source begins again and then gives `Broken`, `Lost` or the states.
         A folder that cannot be listed is an error to wait for.
+        Another record with as many files can also be in the folder after the error.
+        So during the first load, the source looks for changes before it does the step again.
+        When something that was checked changed, it begins again and compares no line of the new record with an old one.
+        New lines of the gateway are added, and no work is lost.
     *   Values.
         The fold holds no value that was read on a server.
         `Source::lines` reads the lines of a part again and checks that they are the lines that the states come from.

@@ -631,7 +631,9 @@ fn an_error_during_a_load_loses_no_work() {
         assert!(step(&mut smooth, &mut disturbed));
     }
     assert!(!smooth.view().unwrap().whole);
-    // A look between two reads has to find this line, and only once.
+    // The next step is a look between two reads. It has to find this line, and only once. One step
+    // earlier, only the source that had an error looks.
+    assert!(step(&mut smooth, &mut disturbed));
     append(
         &mut Writer::open(&dir, 1).unwrap(),
         &[run(TIME, "check", "r3", "started", "strict", &["web-1"])],
@@ -712,6 +714,73 @@ fn a_file_that_is_gone_during_a_load_is_no_error_to_wait_for() {
     assert!(view.whole);
     assert_eq!(view.taken_back, Some(seq));
     assert_eq!(view.fold, &one_pass(&dir));
+}
+
+/// T7k. The fault that only this test finds: after an I/O error during a load, a healthy line of
+/// another record is called broken, or the states of the old record are shown again.
+#[test]
+fn a_record_that_changed_during_an_error_of_a_load() {
+    // The steps after the first view, or `None` for an error before it. Reads and looks take turns,
+    // and the first step is a read, so each error comes before a read.
+    for steps in [None, Some(0), Some(2)] {
+        for replaced in [true, false] {
+            let case = format!("steps {steps:?}, replaced {replaced}");
+            let tmp = TempDir::new();
+            let dir = tmp.record();
+            let aside = tmp.0.join("aside");
+            old_and_recent(&dir);
+            let mut source = Source::open(&dir);
+            assert!(source.advance(now()));
+            assert!(source.view().is_err(), "{case}");
+            if let Some(steps) = steps {
+                while source.view().is_err() {
+                    assert!(source.advance(now()));
+                }
+                for _ in 0..steps {
+                    assert!(source.advance(now()));
+                }
+                assert!(!source.view().unwrap().whole, "{case}");
+            }
+            fs::rename(&dir, &aside).unwrap();
+            assert!(!source.advance(now()));
+            assert!(matches!(trouble(&source), Trouble::Unreadable(_)), "{case}");
+
+            if replaced {
+                // More files than before, so no file is missing.
+                let line = run(TIME, "check", "o1", "started", "strict", &["web-1"]);
+                append(&mut Writer::open(&dir, 1).unwrap(), &vec![line; 61]);
+                assert!(source.advance(now()), "{case}: {:?}", source.view());
+                assert_eq!(trouble(&source), Trouble::Reading, "{case}");
+                settle(&mut source);
+                let trouble = trouble(&source);
+                assert!(
+                    matches!(trouble, Trouble::Lost { .. }),
+                    "{case}: {trouble:?}"
+                );
+                continue;
+            }
+            // The gateway goes on in the last file and in a new one. The order of the lines counts:
+            // the last complete run has the finding.
+            fs::rename(&aside, &dir).unwrap();
+            let events = complete(TIME, "r3", "web-1", &[(LOGIN, "finding")]);
+            append(&mut Writer::open(&dir, 1 << 20).unwrap(), &events[..2]);
+            append(&mut Writer::open(&dir, 1).unwrap(), &events[2..]);
+            assert_eq!(files(&dir).len(), 61);
+            assert!(source.advance(now()));
+            if steps.is_none() {
+                while source.view().is_err() {
+                    assert!(source.advance(now()));
+                }
+            }
+            // A source that began again shows nothing before the whole record is read.
+            assert!(!source.view().unwrap().whole, "{case}");
+            assert_eq!(word(&source), Some(Word::Problem), "{case}");
+            settle(&mut source);
+            let view = source.view().unwrap();
+            assert_eq!(view.taken_back, None, "{case}");
+            assert_eq!(view.fold, &one_pass(&dir), "{case}");
+        }
+    }
 }
 
 /// S1. The fault that only this test finds: an alarm in normal work.
