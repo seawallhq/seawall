@@ -1,0 +1,44 @@
+{
+  "rdapConformance": [
+    "rdap_level_0"
+  ],
+  "objectClassName": "ip network",
+  "handle": "RANGE-NET-IPV4",
+  "startAddress": "10.89.0.0",
+  "endAddress": "10.89.0.255",
+  "ipVersion": "v4",
+  "name": "RANGE-NET-IPV4",
+  "country": "XX",
+  "entities": [
+    {
+      "objectClassName": "entity",
+      "handle": "RANGE-TEST-NETWORK",
+      "roles": [
+        "registrant"
+      ],
+      "vcardArray": [
+        "vcard",
+        [
+          [
+            "version",
+            {},
+            "text",
+            "4.0"
+          ],
+          [
+            "fn",
+            {},
+            "text",
+            "Range Test Network"
+          ],
+          [
+            "kind",
+            {},
+            "text",
+            "org"
+          ]
+        ]
+      ]
+    }
+  ]
+}

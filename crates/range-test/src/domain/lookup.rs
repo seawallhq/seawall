@@ -12,7 +12,7 @@ use tokio::time::{Instant, sleep};
 use super::capture::{self, Seen};
 use super::{Case, Suite};
 
-const fn case(name: &'static str, needs: &'static [&'static str]) -> Case {
+pub(super) const fn case(name: &'static str, needs: &'static [&'static str]) -> Case {
     Case { name, needs }
 }
 
@@ -54,7 +54,7 @@ fn www() -> Request {
 }
 
 /// Sends one line to the lookup service and gives back its one line.
-async fn ask(suite: &Suite, line: &str) -> Result<String, String> {
+pub(super) async fn ask(suite: &Suite, line: &str) -> Result<String, String> {
     let words = ["seawall-range-test", "--lookup-request", SOCKET];
     let answer = suite.tool(&words, Some(&format!("{line}\n"))).await?;
     Ok(answer.success()?.trim_end_matches('\n').to_owned())

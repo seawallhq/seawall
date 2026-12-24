@@ -1,5 +1,7 @@
-//! The certificate-transparency stub over TLS, with a certificate that `openssl` makes.
+//! The stub of the certificate-transparency services and the address registries over TLS, with a
+//! certificate that `openssl` makes.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -8,7 +10,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use range_stubs::{Fixtures, Kind, MAX_CONNECTIONS, MAX_HEAD, Stub, provider, serve, tls_config};
+use range_stubs::{
+    Fixtures, HUGE_CT, HUGE_RDAP, Kind, MAX_CONNECTIONS, MAX_HEAD, PAGE, SLOW_TIME, Stub, provider,
+    serve, tls_config,
+};
 use rustls::{ClientConfig, RootCertStore};
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, ServerName};
@@ -140,22 +145,31 @@ fn range_fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../range/domain/fixtures")
 }
 
+/// The domain that gets the made-up names.
+const MANY: &str = "lookups.test";
+
 /// Starts one service with the fixtures of the range on a free port.
 async fn start(kind: Kind, time: Duration) -> SocketAddr {
+    start_with(kind, time, None).await
+}
+
+/// The same with a folder of switch files.
+async fn start_with(kind: Kind, time: Duration, switches: Option<&Path>) -> SocketAddr {
     let made = certificates();
     let folder = Folder::new();
     let (cert, key) = (folder.0.join("cert"), folder.0.join("key"));
     fs::write(&cert, &made.cert).expect("write");
     fs::write(&key, &made.key).expect("write");
     let tls = tls_config(&cert, &key).expect("the certificate");
-    let fixtures = Fixtures::load(&range_fixtures()).expect("the fixtures of the range");
+    let mut fixtures = Fixtures::load(&range_fixtures()).expect("the fixtures of the range");
+    fixtures.add_many(MANY).expect("the names");
+    let mut stub = Stub::new(fixtures, tls).with_time(time);
+    if let Some(folder) = switches {
+        stub = stub.with_switches(folder.to_owned()).expect("the folder");
+    }
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let address = listener.local_addr().expect("address");
-    tokio::spawn(serve(
-        listener,
-        kind,
-        Stub::new(fixtures, tls).with_time(time),
-    ));
+    tokio::spawn(serve(listener, kind, stub));
     address
 }
 
@@ -356,8 +370,297 @@ async fn a_caller_over_the_limit_waits_for_a_free_place() {
     assert_eq!(waiting.await.status, 200);
 }
 
+/// Each service with the name of its switch file and a request that it answers with content.
+const SERVICES: [(Kind, &str, &str); 3] = [
+    (Kind::Crtsh, "crtsh", "/?q=%25.range.test&output=json"),
+    (
+        Kind::Certspotter,
+        "certspotter",
+        "/v1/issuances?domain=range.test",
+    ),
+    (Kind::Rdap, "rdap", "/ip/10.89.0.24"),
+];
+
+fn switch(folder: &Folder, service: &str, word: &str) {
+    fs::write(folder.0.join(format!("{service}.mode")), word).expect("write");
+}
+
+fn value(reply: &Reply) -> Value {
+    serde_json::from_str(&reply.body).expect("JSON")
+}
+
+#[tokio::test]
+async fn rdap_gives_the_narrowest_network() {
+    let address = start(Kind::Rdap, PATIENCE).await;
+    for (target, name) in [
+        ("/ip/10.89.0.24", "RANGE-CDN-IPV4"),
+        ("/ip/10.89.0.20", "RANGE-NET-IPV4"),
+        ("/ip/2001:db8:89::24", "RANGE-CDN-IPV6"),
+        ("/ip/2001:db8:89::20", "RANGE-NET-IPV6"),
+        ("/ip/2001%3Adb8%3A89%3A%3A24", "RANGE-CDN-IPV6"),
+        ("/ip/2001%3adb8%3a89%3a%3a20", "RANGE-NET-IPV6"),
+    ] {
+        let reply = get(address, target).await;
+        assert_eq!(reply.status, 200, "{target}");
+        let head = &reply.head;
+        assert!(
+            head.contains("content-type: application/rdap+json\r\n"),
+            "{head}"
+        );
+        let network = value(&reply);
+        assert_eq!(network["name"], name, "{target}");
+        assert_eq!(network["objectClassName"], "ip network");
+        let entities = network["entities"].as_array().expect("entities");
+        assert_eq!(entities.len(), 1);
+        assert_eq!(entities[0]["roles"], serde_json::json!(["registrant"]));
+        let owner = entities[0]["vcardArray"][1][1][3].as_str();
+        assert!(owner.is_some_and(|owner| owner.starts_with("Range Test ")));
+    }
+    for (target, status) in [
+        ("/ip/192.0.2.1", 404),
+        ("/ip/2001:db8:90::1", 404),
+        ("/x", 404),
+        ("/ip/x", 400),
+        ("/ip/", 400),
+        ("/ip/10.89.0.0/24", 400),
+        ("/ip/%zz", 400),
+    ] {
+        assert_eq!(get(address, target).await.status, status, "{target}");
+    }
+    let post = "POST /ip/10.89.0.24 HTTP/1.1\r\nHost: a\r\n\r\n";
+    assert_eq!(send(address, post).await.status, 405);
+}
+
+#[tokio::test]
+async fn a_switch_is_read_at_each_request() {
+    for (kind, service, target) in SERVICES {
+        let folder = Folder::new();
+        let address = start_with(kind, PATIENCE, Some(&folder.0)).await;
+        let normal = get(start(kind, PATIENCE).await, target).await;
+        assert_eq!(normal.status, 200);
+        // No file, then each word on the same running stub.
+        assert_eq!(get(address, target).await.body, normal.body);
+        for ok in ["ok", "ok\n"] {
+            switch(&folder, service, "fail\n");
+            let failed = get(address, target).await;
+            assert_eq!((failed.status, failed.body.as_str()), (503, "{}"));
+            assert_eq!(get(address, "/x").await.status, 503);
+            switch(&folder, service, ok);
+            let again = get(address, target).await;
+            assert_eq!((again.status, &again.body), (200, &normal.body));
+        }
+        // The switch of another service changes nothing.
+        for (_, other, _) in SERVICES.iter().filter(|(_, other, _)| *other != service) {
+            switch(&folder, other, "fail");
+        }
+        assert_eq!(get(address, target).await.body, normal.body);
+    }
+}
+
+#[tokio::test]
+async fn a_wrong_switch_gives_500_until_it_is_repaired() {
+    for (kind, service, target) in SERVICES {
+        let folder = Folder::new();
+        let address = start_with(kind, PATIENCE, Some(&folder.0)).await;
+        let long = format!("ok{}", " ".repeat(63));
+        let mut wrong = vec![
+            "", "\n", "o", "OK", "ok ", "ok\n\n", "ok\r\n", "\u{e9}", &long,
+        ];
+        if kind != Kind::Certspotter {
+            wrong.push("paged");
+        }
+        for word in wrong {
+            switch(&folder, service, word);
+            assert_eq!(get(address, target).await.status, 500, "{service} {word:?}");
+            switch(&folder, service, "ok");
+            assert_eq!(get(address, target).await.status, 200, "{service} {word:?}");
+        }
+        // One that cannot be read.
+        let file = folder.0.join(format!("{service}.mode"));
+        fs::remove_file(&file).expect("remove");
+        fs::create_dir(&file).expect("folder");
+        assert_eq!(get(address, target).await.status, 500, "{service}");
+        fs::remove_dir(&file).expect("remove");
+        assert_eq!(get(address, target).await.status, 200, "{service}");
+    }
+}
+
+/// Moves the clock of tokio, which the stub shares with the test.
+async fn pass(time: Duration) {
+    tokio::time::pause();
+    tokio::time::advance(time).await;
+    tokio::time::resume();
+}
+
+#[tokio::test]
+async fn a_slow_answer_comes_after_its_wait() {
+    // The limit of a connection is shorter than the wait, which does not count toward it.
+    const LIMIT: Duration = Duration::from_secs(60);
+    for (kind, service, target) in SERVICES {
+        let folder = Folder::new();
+        switch(&folder, service, "slow");
+        let address = start_with(kind, LIMIT, Some(&folder.0)).await;
+        let normal = get(start(kind, PATIENCE).await, target).await;
+        let mut stream = connect(address).await;
+        let request = format!("GET {target} HTTP/1.1\r\nHost: stub:1\r\n\r\n");
+        let asked = tokio::time::Instant::now();
+        stream.write_all(request.as_bytes()).await.expect("write");
+        let mut first = [0; 1];
+        // The clock moves in steps, so it does not matter when the stub begins to wait.
+        let started = Instant::now();
+        while timeout(Duration::from_millis(20), stream.read_exact(&mut first))
+            .await
+            .is_err()
+        {
+            assert!(started.elapsed() < PATIENCE, "{service}: no answer");
+            pass(Duration::from_secs(2)).await;
+        }
+        assert!(asked.elapsed() >= SLOW_TIME, "{service}: too early");
+        let mut rest = String::new();
+        let read = timeout(PATIENCE, stream.read_to_string(&mut rest)).await;
+        read.expect("in time").expect("read");
+        assert!(rest.starts_with("TTP/1.1 200 "), "{service}");
+        let body = rest.split_once("\r\n\r\n").expect("a head").1;
+        assert_eq!(body, normal.body, "{service}");
+    }
+}
+
+#[tokio::test]
+async fn a_caller_that_closes_ends_the_slow_wait() {
+    let (kind, service, target) = SERVICES[0];
+    let folder = Folder::new();
+    switch(&folder, service, "slow");
+    let address = start_with(kind, PATIENCE, Some(&folder.0)).await;
+    let mut held = Vec::new();
+    for _ in 0..MAX_CONNECTIONS {
+        let mut stream = connect(address).await;
+        let request = format!("GET {target} HTTP/1.1\r\nHost: a\r\n\r\n");
+        stream.write_all(request.as_bytes()).await.expect("write");
+        held.push(stream);
+    }
+    let mut waiting = Box::pin(get(address, target));
+    let early = timeout(Duration::from_millis(300), &mut waiting).await;
+    assert!(early.is_err(), "a caller over the limit was served");
+    switch(&folder, service, "ok");
+    held.clear();
+    assert_eq!(waiting.await.status, 200);
+}
+
+#[tokio::test]
+async fn a_huge_answer_is_over_the_limit_and_keeps_its_content() {
+    for (kind, service, target) in SERVICES {
+        let folder = Folder::new();
+        let address = start_with(kind, PATIENCE, Some(&folder.0)).await;
+        let normal = get(address, target).await;
+        switch(&folder, service, "huge");
+        // `send` compares the length with the header.
+        let huge = get(address, target).await;
+        let (size, limit) = match kind {
+            Kind::Rdap => (HUGE_RDAP, 1024 * 1024),
+            _ => (HUGE_CT, 16 * 1024 * 1024),
+        };
+        assert_eq!((huge.status, huge.body.len()), (200, size), "{service}");
+        assert!(size > limit);
+        assert_eq!(value(&huge), value(&normal), "{service}");
+        let missing = get(address, "/x").await;
+        assert_eq!((missing.status, missing.body.as_str()), (404, "{}"));
+
+        let mut cut = connect(address).await;
+        let request = format!("GET {target} HTTP/1.1\r\nHost: a\r\n\r\n");
+        cut.write_all(request.as_bytes()).await.expect("write");
+        cut.read_exact(&mut [0; 1000]).await.expect("read");
+        drop(cut);
+        assert_eq!(get(address, target).await.body.len(), size, "{service}");
+    }
+}
+
+/// The path of the `Link` header, as the caller follows it.
+fn next(reply: &Reply) -> String {
+    let link = reply
+        .head
+        .split_once("link: <https://stub:1")
+        .expect("link");
+    link.1.split_once('>').expect("link").0.to_owned()
+}
+
+fn dns_names(entries: &[Value]) -> Vec<String> {
+    let names = entries
+        .iter()
+        .flat_map(|entry| entry["dns_names"].as_array().expect("names"));
+    names
+        .map(|name| name.as_str().expect("a name").to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn paged_answers_are_followed_to_an_empty_one() {
+    let folder = Folder::new();
+    switch(&folder, "certspotter", "paged");
+    let address = start_with(Kind::Certspotter, PATIENCE, Some(&folder.0)).await;
+    for (domain, pages) in [(MANY, vec![PAGE; 8]), ("range.test", vec![6])] {
+        let mut names = Vec::new();
+        let mut reply = get(address, &format!("/v1/issuances?domain={domain}")).await;
+        for entries in pages {
+            let page = reply.json();
+            assert_eq!(page.len(), entries, "{domain}");
+            names.extend(dns_names(&page));
+            reply = get(address, &next(&reply)).await;
+        }
+        assert_eq!((reply.status, reply.body.as_str()), (200, "[]"));
+        if domain == MANY {
+            assert_eq!(names.len(), 10_000);
+            assert_eq!(names.iter().collect::<BTreeSet<_>>().len(), 10_000);
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_made_up_names_are_one_over_the_cap_and_the_same_each_time() {
+    let targets = [
+        (Kind::Crtsh, "/?q=%25.lookups.test&output=json"),
+        (Kind::Certspotter, "/v1/issuances?domain=lookups.test"),
+    ];
+    let mut bodies = Vec::new();
+    for (kind, target) in targets {
+        let reply = get(start(kind, PATIENCE).await, target).await;
+        assert!(reply.body.len() < 16 * 1024 * 1024);
+        assert_eq!(
+            get(start(kind, PATIENCE).await, target).await.body,
+            reply.body
+        );
+        bodies.push(reply.json());
+    }
+    let wanted =
+        |count: u32| -> Vec<String> { (1..=count).map(|n| format!("h{n:05}.{MANY}")).collect() };
+    assert_eq!(dns_names(&bodies[1]), wanted(10_000));
+    let crtsh: Vec<Vec<&str>> = bodies[0]
+        .iter()
+        .map(|entry| entry["name_value"].as_str().expect("names"))
+        .map(|names| names.split('\n').collect())
+        .collect();
+    assert_eq!(crtsh.concat(), wanted(10_001));
+    assert_eq!(crtsh.last(), Some(&vec!["h10001.lookups.test"]));
+    // A name of a label can never be taken for one of a certificate.
+    let labels = include_str!("../../../checks-library/outside/labels.txt");
+    for name in crtsh.concat() {
+        let label = name.split('.').next();
+        assert!(!labels.lines().any(|line| Some(line) == label), "{name}");
+    }
+}
+
+#[test]
+fn names_are_made_only_for_a_new_valid_domain() {
+    let mut fixtures = Fixtures::load(&range_fixtures()).expect("the fixtures of the range");
+    let long = ["a"; 125].join(".");
+    for bad in ["range.test", "Lookups.test", "", "a b", &long] {
+        assert!(fixtures.add_many(bad).is_err(), "{bad:?}");
+    }
+    assert!(fixtures.add_many(MANY).is_ok());
+    assert!(fixtures.add_many(MANY).is_err(), "twice");
+}
+
 /// Runs the program until it ends by itself, which each start error must make it do.
-fn program(folder: &Path, crtsh: &str) -> Output {
+fn program(folder: &Path, crtsh: &str, more: &[&str]) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_seawall-stub-ct"))
         .arg("--fixtures")
         .arg(folder.join("fixtures"))
@@ -366,6 +669,7 @@ fn program(folder: &Path, crtsh: &str) -> Output {
         .arg("--key")
         .arg(folder.join("key"))
         .args(["--crtsh", crtsh, "--certspotter", "127.0.0.1:0"])
+        .args(more)
         .stderr(std::process::Stdio::piped())
         .spawn()
         .expect("the program");
@@ -384,15 +688,17 @@ fn program(folder: &Path, crtsh: &str) -> Output {
 fn a_start_error_ends_the_program_with_exit_1() {
     let folder = Folder::new();
     let dir = folder.0.as_path();
-    for service in ["crtsh", "certspotter"] {
+    for service in ["crtsh", "certspotter", "rdap"] {
         fs::create_dir_all(dir.join("fixtures").join(service)).expect("folder");
     }
-    let refused = |crtsh: &str, message: &str| {
-        let out = program(dir, crtsh);
+    let refused_with = |crtsh: &str, more: &[&str], message: &str| {
+        let out = program(dir, crtsh, more);
         let error = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(1), "{error}");
         assert!(error.contains(message), "{message:?} is not in {error:?}");
     };
+    let refused =
+        |crtsh: &str, message: &str| refused_with(crtsh, &["--rdap", "127.0.0.1:0"], message);
     refused("127.0.0.1:0", "cert");
     fs::write(dir.join("cert"), &certificates().cert).expect("write");
     refused("127.0.0.1:0", "key");
@@ -400,6 +706,10 @@ fn a_start_error_ends_the_program_with_exit_1() {
     let used = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let used = used.local_addr().expect("address").to_string();
     refused(&used, "listening on");
+    let free = "127.0.0.1:0";
+    refused_with(free, &["--rdap", &used], "listening on");
+    let more = ["--rdap", free, "--switches", "/missing/switch"];
+    refused_with(free, &more, "/missing/switch");
 
     let file = dir.join("fixtures/certspotter/a.test.json");
     for (text, message) in [
@@ -410,6 +720,28 @@ fn a_start_error_ends_the_program_with_exit_1() {
     ] {
         fs::write(&file, text).expect("write");
         refused("127.0.0.1:0", message);
+    }
+    fs::remove_file(&file).expect("remove");
+
+    fs::write(&file, "[]").expect("write");
+    let more = ["--rdap", free, "--many", "a.test"];
+    refused_with(free, &more, "the fixture of a.test: it is there");
+    let more = ["--rdap", free, "--many", "A.test"];
+    refused_with(free, &more, "not a valid domain");
+
+    let file = dir.join("fixtures/rdap/net.json");
+    let network =
+        |start: &str, end: &str| format!(r#"{{"startAddress":"{start}","endAddress":"{end}"}}"#);
+    for (text, message) in [
+        ("{", "the fixture of net"),
+        ("[]", "not a JSON object"),
+        ("{}", "startAddress is no address"),
+        (r#"{"startAddress":"10.0.0.1"}"#, "endAddress is no address"),
+        (&network("10.0.0.1", "2001:db8::1"), "two families"),
+        (&network("10.0.0.2", "10.0.0.1"), "after endAddress"),
+    ] {
+        fs::write(&file, text).expect("write");
+        refused(free, message);
     }
     fs::remove_file(&file).expect("remove");
     fs::write(dir.join("fixtures/crtsh/A B.json"), "[]").expect("write");

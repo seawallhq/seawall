@@ -1,4 +1,5 @@
-# The scope file of the domain range: the domains whose zones exist.
+# The scope file of the domain range: the domains whose zones exist. Five is the most that a
+# scope file holds.
 
 [[domain]]
 name = "range.test"
@@ -8,3 +9,12 @@ dkim_selectors = ["s1"]
 [[domain]]
 name = "clean.test"
 dkim_selectors = ["s1"]
+
+[[domain]]
+name = "bare.test"
+
+[[domain]]
+name = "multi.test"
+
+[[domain]]
+name = "lookups.test"

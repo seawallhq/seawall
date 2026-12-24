@@ -1,0 +1,21 @@
+; multi.test: double SPF and DMARC records, an SPF loop, and a host with six addresses.
+; up.sh replaces the marker between the at signs.
+$ORIGIN multi.test.
+$TTL 60
+@ IN SOA ns-a.range.test. host.range.test. 1 60 60 60 60
+@ IN NS ns-a.range.test.
+@ IN NS ns-b.range.test.
+_seawall-proof IN TXT "seawall-proof=@PROOF_MULTI@"
+; Both SPF records lead into the loop, so a reader finds it whichever record it follows.
+@ IN TXT "v=spf1 include:loop-a.multi.test -all"
+@ IN TXT "v=spf1 include:loop-a.multi.test ~all"
+loop-a IN TXT "v=spf1 include:loop-b.multi.test -all"
+loop-b IN TXT "v=spf1 include:loop-a.multi.test -all"
+_dmarc IN TXT "v=DMARC1; p=none"
+_dmarc IN TXT "v=DMARC1; p=reject"
+many IN A 10.89.0.20
+many IN A 10.89.0.21
+many IN A 10.89.0.22
+many IN A 10.89.0.25
+many IN AAAA 2001:db8:89::20
+many IN AAAA 2001:db8:89::21

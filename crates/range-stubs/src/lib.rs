@@ -1,16 +1,18 @@
 //! The stub servers of the domain range.
 //!
 //! [`Fixtures`] holds the answers of two certificate-transparency services, crt.sh and Cert
-//! Spotter, for the test domains. [`serve`] gives them out over HTTPS, one request a connection, in
-//! the form of the real services. docs/designs/domain_assessment.md, "Test range for domain
-//! assessment", describes the range.
+//! Spotter, for the test domains, and those of the address registries (RDAP) for the test networks.
+//! [`serve`] gives them out over HTTPS, one request a connection, in the form of the real services.
+//! A switch file for each service makes it fail, answer slowly or send too much.
+//! docs/designs/domain_assessment.md, "Test range for domain assessment", describes the range.
 
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, ErrorKind};
-use std::path::Path;
+use std::io::{self, ErrorKind, Read};
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,8 +22,8 @@ use rustls::ServerConfig;
 use rustls::crypto::CryptoProvider;
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
-use serde_json::Value;
-use tokio::io::{AsyncBufRead, AsyncReadExt, AsyncWriteExt, BufReader};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufRead, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio::time::{sleep, timeout};
@@ -31,8 +33,24 @@ use tokio_rustls::TlsAcceptor;
 pub const MAX_HEAD: usize = 8 * 1024;
 /// The most connections that are served at once. More callers wait in the backlog.
 pub const MAX_CONNECTIONS: usize = 32;
-/// The longest life of a connection, from the accept to the close.
+/// The longest time from the accept to the end of the request, and again from the start of the
+/// answer to the close.
 pub const CONNECTION_TIME: Duration = Duration::from_secs(10);
+/// The wait of `slow` before the answer. It is longer than any limit of the lookup service for one
+/// answer: 60 seconds for crt.sh, and 10 for RDAP.
+pub const SLOW_TIME: Duration = Duration::from_secs(90);
+/// The bytes of a `huge` answer of a certificate service. The lookup service takes 16 MiB.
+pub const HUGE_CT: usize = 17 * 1024 * 1024;
+/// The bytes of a `huge` answer of RDAP. The lookup service takes 1 MiB.
+pub const HUGE_RDAP: usize = 2 * 1024 * 1024;
+/// The most entries of one answer of Cert Spotter with `paged`.
+pub const PAGE: usize = 125;
+/// The certificates that [`Fixtures::add_many`] makes for both certificate services, and the names of
+/// each.
+const MANY_CERTIFICATES: u64 = 1000;
+const MANY_NAMES: u64 = 10;
+/// The most bytes of a switch file.
+const MAX_SWITCH: u64 = 64;
 /// The most bytes that a caller can still send after its answer, before the connection closes.
 const MAX_REST: u64 = 64 * 1024;
 /// The wait after a failed accept, such as one without a free file descriptor.
@@ -43,19 +61,132 @@ const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 pub enum Kind {
     Crtsh,
     Certspotter,
+    Rdap,
 }
 
-/// The answers of both services, by domain.
+impl Kind {
+    /// The name in the log and of the switch file.
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Crtsh => "crtsh",
+            Kind::Certspotter => "certspotter",
+            Kind::Rdap => "rdap",
+        }
+    }
+
+    fn content_type(self) -> &'static str {
+        match self {
+            Kind::Crtsh | Kind::Certspotter => "application/json",
+            Kind::Rdap => "application/rdap+json",
+        }
+    }
+
+    /// The bytes of a `huge` answer.
+    fn huge(self) -> usize {
+        match self {
+            Kind::Crtsh | Kind::Certspotter => HUGE_CT,
+            Kind::Rdap => HUGE_RDAP,
+        }
+    }
+}
+
+/// What a switch file makes of an answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Ok,
+    /// 503 to every request.
+    Fail,
+    /// The normal answer after [`SLOW_TIME`].
+    Slow,
+    /// The normal answer, filled with spaces to [`Kind::huge`].
+    Huge,
+    /// At most [`PAGE`] entries in an answer. Only Cert Spotter has pages.
+    Paged,
+}
+
+/// Reads `<service>.mode` of the folder. No folder or no file is `ok`. Everything else that is not one
+/// of the words is an error, so that a typing error never looks like `ok`.
+fn read_mode(folder: Option<&Path>, kind: Kind) -> Result<Mode, String> {
+    let Some(folder) = folder else {
+        return Ok(Mode::Ok);
+    };
+    let file = match fs::File::open(folder.join(format!("{}.mode", kind.name()))) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Mode::Ok),
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_SWITCH + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    match bytes.strip_suffix(b"\n").unwrap_or(&bytes) {
+        b"ok" => Ok(Mode::Ok),
+        b"fail" => Ok(Mode::Fail),
+        b"slow" => Ok(Mode::Slow),
+        b"huge" => Ok(Mode::Huge),
+        b"paged" if kind == Kind::Certspotter => Ok(Mode::Paged),
+        other => Err(format!(
+            "{:?} is no word of this service",
+            String::from_utf8_lossy(other)
+        )),
+    }
+}
+
+/// One saved network of the address registries.
+#[derive(Debug)]
+struct Network {
+    start: IpAddr,
+    end: IpAddr,
+    text: String,
+}
+
+impl Network {
+    fn parse(name: &str, text: String) -> io::Result<Self> {
+        let value: Value =
+            serde_json::from_str(&text).map_err(|error| invalid(name, &error.to_string()))?;
+        if !value.is_object() {
+            return Err(invalid(name, "not a JSON object"));
+        }
+        let address = |key: &str| -> io::Result<IpAddr> {
+            let address = value[key].as_str().and_then(|text| text.parse().ok());
+            address.ok_or_else(|| invalid(name, &format!("{key} is no address")))
+        };
+        let (start, end) = (address("startAddress")?, address("endAddress")?);
+        if start.is_ipv4() != end.is_ipv4() {
+            return Err(invalid(name, "the addresses are of two families"));
+        }
+        if start > end {
+            return Err(invalid(name, "startAddress is after endAddress"));
+        }
+        Ok(Network { start, end, text })
+    }
+
+    fn holds(&self, address: IpAddr) -> bool {
+        self.start.is_ipv4() == address.is_ipv4() && self.start <= address && address <= self.end
+    }
+
+    /// The number of its addresses, less one.
+    fn width(&self) -> u128 {
+        let number = |address: IpAddr| match address {
+            IpAddr::V4(address) => u128::from(address.to_bits()),
+            IpAddr::V6(address) => address.to_bits(),
+        };
+        number(self.end) - number(self.start)
+    }
+}
+
+/// The answers of the services: by domain, and by network for RDAP.
 #[derive(Debug, Default)]
 pub struct Fixtures {
     crtsh: BTreeMap<String, String>,
     /// The entries of each domain with their ids, in the order of the ids.
     certspotter: BTreeMap<String, Vec<(u64, Value)>>,
+    rdap: Vec<Network>,
 }
 
 impl Fixtures {
-    /// Reads `crtsh/<domain>.json` and `certspotter/<domain>.json` of the folder. A file with
-    /// another name, or one that is not a JSON array in the form of its service, is an error.
+    /// Reads `crtsh/<domain>.json`, `certspotter/<domain>.json` and `rdap/<name>.json` of the
+    /// folder. A file with another name, or one that is not in the form of its service, is an error.
     pub fn load(folder: &Path) -> io::Result<Self> {
         let mut fixtures = Fixtures::default();
         for (domain, text) in read_folder(&folder.join("crtsh"))? {
@@ -74,7 +205,66 @@ impl Fixtures {
             }
             fixtures.certspotter.insert(domain, list);
         }
+        for (name, text) in read_folder(&folder.join("rdap"))? {
+            fixtures.rdap.push(Network::parse(&name, text)?);
+        }
         Ok(fixtures)
+    }
+
+    /// Adds made-up certificates for a domain without a fixture, the same each time: 1,000 with 10
+    /// names each for both certificate services, `h00001` to `h10000` under the domain. crt.sh gets
+    /// one more, its last, with the name `h10001`. So the two services together have one name more
+    /// than the 10,000 that the lookup service keeps.
+    pub fn add_many(&mut self, domain: &str) -> io::Result<()> {
+        let name = |number: u64| format!("h{number:05}.{domain}");
+        if !valid_name(domain) || !valid_name(&name(1)) {
+            let problem = format!("cannot make names under {domain:?}: not a valid domain");
+            return Err(io::Error::new(ErrorKind::InvalidInput, problem));
+        }
+        if self.crtsh.contains_key(domain) || self.certspotter.contains_key(domain) {
+            return Err(invalid(domain, "it is there, so no names can be made"));
+        }
+        let (mut crtsh, mut certspotter) = (Vec::new(), Vec::new());
+        for certificate in 0..=MANY_CERTIFICATES {
+            let first = certificate * MANY_NAMES + 1;
+            let last = certificate == MANY_CERTIFICATES;
+            let count = if last { 1 } else { MANY_NAMES };
+            let names: Vec<String> = (first..first + count).map(name).collect();
+            // The newest comes first, as in the answers of the real service.
+            crtsh.push(json!({
+                "issuer_ca_id": 900_001,
+                "issuer_name": "C=XX, O=Seawall Range, CN=Range Test CA 1",
+                "common_name": names[0],
+                "name_value": names.join("\n"),
+                "id": 9_100_000_000 + MANY_CERTIFICATES - certificate,
+                "not_before": "2026-01-01T00:00:00",
+                "not_after": "2026-04-01T00:00:00",
+                "serial_number": format!("{:032x}", certificate + 1),
+                "result_count": count + 1,
+            }));
+            if last {
+                break;
+            }
+            let id = 8_100_000_000 + certificate;
+            let hash = |kind: u8| format!("{kind:02x}{id:062x}");
+            let entry = json!({
+                "id": id.to_string(),
+                "tbs_sha256": hash(1),
+                "cert_sha256": hash(2),
+                "dns_names": names,
+                "pubkey_sha256": hash(3),
+                "not_before": "2026-01-01T00:00:00Z",
+                "not_after": "2026-04-01T00:00:00Z",
+                "ca": false,
+                "server_auth": true,
+                "revoked": false,
+            });
+            certspotter.push((id, entry));
+        }
+        let text = Value::Array(crtsh).to_string();
+        self.crtsh.insert(domain.to_owned(), text);
+        self.certspotter.insert(domain.to_owned(), certspotter);
+        Ok(())
     }
 }
 
@@ -154,6 +344,7 @@ pub struct Stub {
     acceptor: TlsAcceptor,
     permits: Arc<Semaphore>,
     time: Duration,
+    switches: Option<Arc<PathBuf>>,
 }
 
 impl Stub {
@@ -163,10 +354,22 @@ impl Stub {
             acceptor: TlsAcceptor::from(tls),
             permits: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
             time: CONNECTION_TIME,
+            switches: None,
         }
     }
 
-    /// Another life of a connection than [`CONNECTION_TIME`], for the tests.
+    /// Reads the switch files of the folder at each request. A folder that is not there is an error,
+    /// because a missing switch file is `ok`.
+    pub fn with_switches(mut self, folder: PathBuf) -> io::Result<Self> {
+        if let Err(error) = fs::read_dir(&folder) {
+            let shown = folder.display();
+            return Err(io::Error::new(error.kind(), format!("{shown}: {error}")));
+        }
+        self.switches = Some(Arc::new(folder));
+        Ok(self)
+    }
+
+    /// Another limit than [`CONNECTION_TIME`], for the tests.
     pub fn with_time(mut self, time: Duration) -> Self {
         self.time = time;
         self
@@ -182,10 +385,10 @@ pub async fn serve(listener: TcpListener, kind: Kind, stub: Stub) {
             Ok((stream, peer)) => {
                 let stub = stub.clone();
                 tokio::spawn(async move {
-                    match timeout(stub.time, connection(stream, kind, &stub)).await {
-                        Ok(Ok(line)) => eprintln!("seawall-stub-ct: {peer}: {line}"),
-                        Ok(Err(error)) => eprintln!("seawall-stub-ct: {peer}: {error}"),
-                        Err(_) => eprintln!("seawall-stub-ct: {peer}: over the time limit"),
+                    let name = kind.name();
+                    match connection(stream, kind, &stub).await {
+                        Ok(line) => eprintln!("seawall-stub-ct: {peer}: {name} {line}"),
+                        Err(error) => eprintln!("seawall-stub-ct: {peer}: {name}: {error}"),
                     }
                     drop(permit);
                 });
@@ -200,18 +403,61 @@ pub async fn serve(listener: TcpListener, kind: Kind, stub: Stub) {
 
 /// Serves one request. The result is the line for the log.
 async fn connection(stream: TcpStream, kind: Kind, stub: &Stub) -> io::Result<String> {
-    let mut stream = BufReader::new(stub.acceptor.accept(stream).await?);
-    let answer = match read_head(&mut stream).await? {
-        Head::Request(request) => answer(kind, &request, &stub.fixtures),
+    let request = async {
+        let mut stream = BufReader::new(stub.acceptor.accept(stream).await?);
+        let head = read_head(&mut stream).await?;
+        Ok((stream, head))
+    };
+    let (mut stream, head) = within(stub.time, request).await?;
+    let mut mode = Mode::Ok;
+    let answer = match head {
+        Head::Request(request) => {
+            match read_mode(stub.switches.as_deref().map(PathBuf::as_path), kind) {
+                Ok(word) => {
+                    mode = word;
+                    answer(kind, mode, &request, &stub.fixtures)
+                }
+                Err(problem) => {
+                    eprintln!("seawall-stub-ct: the switch of {}: {problem}", kind.name());
+                    Answer::refused(500)
+                }
+            }
+        }
         Head::TooLong => Answer::refused(431),
         Head::Bad => Answer::refused(400),
         Head::Closed => return Ok("closed before a whole request".to_owned()),
     };
-    stream.write_all(answer.to_text().as_bytes()).await?;
-    stream.shutdown().await?;
-    // A close with unread bytes resets the connection, and the caller can then lose the answer.
-    let _ = tokio::io::copy(&mut stream.take(MAX_REST), &mut tokio::io::sink()).await;
-    Ok(format!("{kind:?} {}", answer.status))
+    // The wait ends early when the caller closes, so its place is free again.
+    if mode == Mode::Slow && timeout(SLOW_TIME, closed(&mut stream)).await.is_ok() {
+        return Ok("closed before the slow answer".to_owned());
+    }
+    let size = if mode == Mode::Huge && answer.status == 200 {
+        kind.huge()
+    } else {
+        0
+    };
+    let send = async {
+        answer.write(&mut stream, kind, size).await?;
+        stream.shutdown().await?;
+        // A close with unread bytes resets the connection, and the caller can then lose the answer.
+        let _ = tokio::io::copy(&mut stream.take(MAX_REST), &mut tokio::io::sink()).await;
+        Ok(())
+    };
+    within(stub.time, send).await?;
+    Ok(answer.status.to_string())
+}
+
+/// Runs one part of a connection within the limit.
+async fn within<T>(time: Duration, part: impl Future<Output = io::Result<T>>) -> io::Result<T> {
+    timeout(time, part)
+        .await
+        .unwrap_or_else(|_| Err(io::Error::new(ErrorKind::TimedOut, "over the time limit")))
+}
+
+/// Reads until the caller closes. What it still sends does not count.
+async fn closed<R: AsyncRead + Unpin>(reader: &mut R) {
+    let mut rest = [0; 1024];
+    while reader.read(&mut rest).await.is_ok_and(|count| count > 0) {}
 }
 
 /// The parts of a request that the stub reads.
@@ -281,6 +527,7 @@ fn parse_head(lines: &[String]) -> Option<Request> {
 struct Answer {
     status: u16,
     link: Option<String>,
+    /// Never empty.
     body: String,
 }
 
@@ -301,29 +548,51 @@ impl Answer {
         }
     }
 
-    fn to_text(&self) -> String {
+    /// Writes the answer. A body with fewer bytes than `size` gets spaces before its last byte, so the
+    /// JSON stays valid. The spaces go out in pieces, so that no caller costs the memory of them all.
+    async fn write<W: AsyncWrite + Unpin>(
+        &self,
+        writer: &mut W,
+        kind: Kind,
+        size: usize,
+    ) -> io::Result<()> {
         let reason = match self.status {
             200 => "OK",
             400 => "Bad Request",
             404 => "Not Found",
             405 => "Method Not Allowed",
-            _ => "Request Header Fields Too Large",
+            431 => "Request Header Fields Too Large",
+            500 => "Internal Server Error",
+            _ => "Service Unavailable",
         };
         let link = self
             .link
             .as_ref()
             .map(|link| format!("link: {link}\r\n"))
             .unwrap_or_default();
-        format!(
-            "HTTP/1.1 {} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{link}connection: close\r\n\r\n{}",
+        let length = self.body.len().max(size);
+        let head = format!(
+            "HTTP/1.1 {} {reason}\r\ncontent-type: {}\r\ncontent-length: {length}\r\n{link}connection: close\r\n\r\n",
             self.status,
-            self.body.len(),
-            self.body
-        )
+            kind.content_type(),
+        );
+        let (start, last) = self.body.as_bytes().split_at(self.body.len() - 1);
+        writer.write_all(&[head.as_bytes(), start].concat()).await?;
+        let mut left = length - self.body.len();
+        let spaces = [b' '; 16 * 1024];
+        while left > 0 {
+            let piece = left.min(spaces.len());
+            writer.write_all(&spaces[..piece]).await?;
+            left -= piece;
+        }
+        writer.write_all(last).await
     }
 }
 
-fn answer(kind: Kind, request: &Request, fixtures: &Fixtures) -> Answer {
+fn answer(kind: Kind, mode: Mode, request: &Request, fixtures: &Fixtures) -> Answer {
+    if mode == Mode::Fail {
+        return Answer::refused(503);
+    }
     if request.method != "GET" {
         return Answer::refused(405);
     }
@@ -335,6 +604,7 @@ fn answer(kind: Kind, request: &Request, fixtures: &Fixtures) -> Answer {
         Kind::Crtsh => path == "/",
         // The second path is the one of the Link header.
         Kind::Certspotter => matches!(path, "/v1/issuances" | "/issuances"),
+        Kind::Rdap => return rdap(path, fixtures),
     };
     if !right_path {
         return Answer::refused(404);
@@ -342,11 +612,38 @@ fn answer(kind: Kind, request: &Request, fixtures: &Fixtures) -> Answer {
     let Some(query) = parse_query(query) else {
         return Answer::refused(400);
     };
-    match kind {
-        Kind::Crtsh => crtsh(&query, fixtures),
-        Kind::Certspotter => certspotter(&query, &request.host, fixtures),
+    let answer = if kind == Kind::Crtsh {
+        crtsh(&query, fixtures)
+    } else {
+        let most = if mode == Mode::Paged {
+            PAGE
+        } else {
+            usize::MAX
+        };
+        certspotter(&query, &request.host, most, fixtures)
+    };
+    answer.unwrap_or_else(|| Answer::refused(400))
+}
+
+/// `/ip/<address>`: the narrowest saved network that holds the address.
+fn rdap(path: &str, fixtures: &Fixtures) -> Answer {
+    let Some(path) = decode(path) else {
+        return Answer::refused(400);
+    };
+    let Some(address) = path.strip_prefix("/ip/") else {
+        return Answer::refused(404);
+    };
+    let Ok(address) = address.parse() else {
+        return Answer::refused(400);
+    };
+    let networks = fixtures
+        .rdap
+        .iter()
+        .filter(|network| network.holds(address));
+    match networks.min_by_key(|network| network.width()) {
+        Some(network) => Answer::json(network.text.clone()),
+        None => Answer::refused(404),
     }
-    .unwrap_or_else(|| Answer::refused(400))
 }
 
 /// `q=%25.<domain>&output=json`: every certificate for a name under the domain.
@@ -359,11 +656,13 @@ fn crtsh(query: &BTreeMap<String, String>, fixtures: &Fixtures) -> Option<Answer
     Some(Answer::json(body.to_owned()))
 }
 
-/// `domain=<domain>&after=<id>`: the entries after the id, or all of them. The `Link` header names
-/// the next page, also after the last entry and without `/v1`, as the real service does.
+/// `domain=<domain>&after=<id>`: the entries after the id, or all of them, and at most `most`. The
+/// `Link` header names the next page, also after the last entry and without `/v1`, as the real
+/// service does.
 fn certspotter(
     query: &BTreeMap<String, String>,
     host: &str,
+    most: usize,
     fixtures: &Fixtures,
 ) -> Option<Answer> {
     let domain = query.get("domain").filter(|domain| valid_name(domain))?;
@@ -376,6 +675,7 @@ fn certspotter(
         .into_iter()
         .flatten()
         .filter(|(id, _)| after.is_none_or(|after| *id > after))
+        .take(most)
         .collect();
     let list: Vec<&Value> = page.iter().map(|(_, entry)| entry).collect();
     let mut answer = Answer::json(serde_json::to_string(&list).ok()?);

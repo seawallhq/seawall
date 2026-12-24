@@ -2,7 +2,10 @@
 
 The domain range is a set of containers that tests domain assessment without the internet. It has its own DNS root, its own name servers and a copy of each outside service. The real lookup service and the real gateway run in it. "Test range for domain assessment" in [docs/designs/domain_assessment.md](../../docs/designs/domain_assessment.md) is its design.
 
-The design has several stages. Only the stage `lookup` is built.
+The design has several stages. Two of them are built:
+
+*   `lookup` has the DNS servers, the stub services and the programs under test.
+*   `discovery` adds `web-planted`. It also starts every container of `lookup`.
 
 ## Run
 
@@ -16,7 +19,7 @@ cargo run --release --locked -p range-test -- --suite domain --run <run folder>
 
 The program starts the range, runs the cases and stops the range. The start first runs `cargo run --locked -p xtask -- helper-build`. It builds the helper and writes `helper/SHA256SUMS`, which the gateway in the container `tool` embeds. [crates/range-test/README.md](../../crates/range-test/README.md), "The domain suite", lists the cases. `scripts/check-integration.sh` runs the same command.
 
-To look around in a running range, start and stop it yourself:
+To look around in a running range, start and stop it yourself. To start `web-planted` too, give `up.sh` the stage `discovery`:
 
 ```sh
 range/domain/up.sh <run folder> lookup
@@ -33,31 +36,51 @@ One host can run one domain range at a time, because the addresses are fixed. A 
 | `builder` | None | Builds the programs of the range. It never starts |
 | `root` | 10.89.0.2 | The DNS root of the range |
 | `ns-a`, `ns-b` | 10.89.0.3, 10.89.0.4 | The name servers of the test zones. Only `ns-a` allows a zone transfer of `range.test` |
-| `stub-ct` | 10.89.0.5 | Answers as crt.sh and Cert Spotter ([crates/range-stubs](../../crates/range-stubs/README.md)) |
+| `stub-ct` | 10.89.0.5 | Answers as crt.sh, Cert Spotter and an address registry (RDAP), on the ports 8441, 8442 and 8443 ([crates/range-stubs](../../crates/range-stubs/README.md)) |
+| `web-planted` | 10.89.0.20 | A web server that a passive run must never reach. It gives a plain answer on port 80 and logs each request. Only the stage `discovery` starts it |
 | `tool` | 10.89.0.10 | The gateway, the lookup service and the command line. `range-operator` is its operator user |
 | `sink` | 10.89.0.250 | The default route of `tool`. It logs each packet that it gets and sends none on |
 | `capture-tool` | Shares the network of `tool` | Writes every packet of `tool` to `run/capture/tool.pcap` |
 
 Each container also has the IPv6 address in 2001:db8:89::/64 with the same last number, such as 2001:db8:89::10 for `tool`.
 
+`tool` never sends a packet to `web-planted`. The readiness check of `up.sh` and the requests of the range test run inside `web-planted`.
+
 The network has no way out of the host. A packet from `tool` to an outside address goes to `sink`, and the capture shows it.
 
 ## What is planted where
 
-The root delegates six test zones. Two of them have a zone file:
+The root delegates six test zones. Five of them have a zone file:
 
 | Zone | Content |
 | --- | --- |
 | `range.test` | SPF that allows every sender, DMARC `p=none` and a DKIM key of 1024 bits. It has no CAA record and no `_mta-sts` record. `old.range.test` points to a name that does not exist |
 | `clean.test` | SPF ending in `-all`, DMARC `p=reject`, a DKIM key of 2048 bits, a CAA record and an `_mta-sts` record |
+| `bare.test` | The proof record and nothing else, so no SPF, DMARC, MX or CAA record |
+| `multi.test` | Two SPF records and two DMARC records. Both SPF records lead into a loop of two includes. `many.multi.test` has six addresses |
+| `lookups.test` | An SPF record with 11 lookups, one over the limit of 10. `*.lookups.test` answers for every name that does not exist. `stub-ct` makes its certificate names |
 
-Both zones have a proof record with a new token for each run. `file.test`, `bare.test`, `multi.test` and `lookups.test` have no zone file yet, so the name servers refuse a query for them.
+All five have a proof record, with a new token for each run. `file.test` has no zone file, so the name servers refuse a query for it. A scope file holds five domains, and `config/scope.toml` names the other five.
 
-The hosts `www`, `mail`, `ssh` and `shop` have addresses in the zones, and no container has these addresses yet.
+`www.range.test`, `many.multi.test` and `*.lookups.test` have the addresses of `web-planted`. No container has the addresses of `mail`, `ssh` and `shop` yet.
+
+`shop.range.test` stands for a host of a third party. Its two addresses are in the test list of hosting providers. RDAP gives them another owner than the rest of the range.
+
+## The switches of the stubs
+
+A test changes the answer of a stub with a file in `run/switch/`: `crtsh.mode`, `certspotter.mode` or `rdap.mode`. The file holds one word, and the stub reads it at each request. Without a file, the answer is normal.
+
+This command makes crt.sh fail in a running range:
+
+```sh
+echo fail > <run folder>/run/switch/crtsh.mode
+```
+
+[crates/range-stubs/README.md](../../crates/range-stubs/README.md#the-switches), "The switches", lists the words.
 
 ## The run folder
 
-*   `run/` holds the keys, the certificates, the filled zones, the capture and `compose.env`, the settings for `docker compose`. `up.sh` makes it and `down.sh` removes it. When it exists, `up.sh` stops and changes nothing.
+*   `run/` holds the keys, the certificates, the filled zones, the switch files of the stubs, the capture and `compose.env`, the settings for `docker compose`. `up.sh` makes it and `down.sh` removes it. When it exists, `up.sh` stops and changes nothing.
 *   `run.lock` is an empty file that exists only while `up.sh` makes `run/`. It lets only one of two starts go on.
 *   `logs/` holds one log for each container of the last run. `down.sh` writes them.
 
@@ -84,7 +107,7 @@ A start that was killed can leave `run.lock` behind. The next `up.sh` then stops
 *   `pins.env`: the two base images and the date of the Debian packages. Its header says how to move them.
 *   `images/`: one Dockerfile for each kind of container.
 *   `zones/`: the zone files. `up.sh` fills the markers, such as `@DKIM_RANGE@`, in a copy. `range.test-notoken.zone` is `range.test` without its proof record. Nothing reads it yet.
-*   `fixtures/`: the answers of `stub-ct`, with made-up ids and hashes.
+*   `fixtures/`: the answers of `stub-ct`, with made-up ids, hashes and owners. The names of `lookups.test` are not here, because `stub-ct` makes them at its start.
 *   `config/`: the scope file and the root servers of `tool`. `config/providers/` is the test list of hosting providers. A test of [crates/range-stubs](../../crates/range-stubs/README.md) parses it, and no program reads it yet.
 *   `up.sh` and `down.sh`: start and stop the range. Their header comments give every step and limit.
 *   `tool-start.sh`: the start of the container `tool`.
