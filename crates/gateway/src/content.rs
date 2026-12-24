@@ -17,6 +17,7 @@ use nix::fcntl::OFlag;
 use sha2::{Digest, Sha256};
 
 use crate::drafts::{MAX_TEXT, valid_digest};
+use crate::log;
 
 /// The end of the name of a file that is not finished, after its digest.
 const NEW: &str = ".new";
@@ -53,7 +54,7 @@ pub fn write(dir: &Path, bytes: &[u8]) -> io::Result<Stored> {
         remove(&new)?;
         if let Err(e) = write_new(&new, bytes).and_then(|()| fs::rename(&new, &path)) {
             if let Err(e) = remove(&new) {
-                eprintln!("seawall-gatewayd: removing {}: {e}", new.display());
+                log::error(format_args!("removing {}: {e}", new.display()));
             }
             return Err(e);
         }
@@ -66,16 +67,19 @@ pub fn write(dir: &Path, bytes: &[u8]) -> io::Result<Stored> {
 
 /// Removes each unfinished file that a gateway left when it was stopped in the middle of a write.
 /// Only the start calls it, when no write runs. It touches no other name, and an error is only
-/// logged, because the gateway also works without the folder.
+/// logged, because the gateway also works without the folder. All errors of the entries give one
+/// message, with the first of them, because the queue of the log has few places.
 pub fn sweep(dir: &Path) {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == ErrorKind::NotFound => return,
         Err(e) => {
-            eprintln!("seawall-gatewayd: reading {}: {e}", dir.display());
+            log::error(format_args!("reading {}: {e}", dir.display()));
             return;
         }
     };
+    let mut errors = 0;
+    let mut first = None;
     for entry in entries {
         let swept = entry.and_then(|entry| {
             let name = entry.file_name();
@@ -87,8 +91,15 @@ pub fn sweep(dir: &Path) {
             }
         });
         if let Err(e) = swept {
-            eprintln!("seawall-gatewayd: sweeping {}: {e}", dir.display());
+            errors += 1;
+            first.get_or_insert(e);
         }
+    }
+    if let Some(e) = first {
+        log::error(format_args!(
+            "sweeping {}: {e} (errors: {errors})",
+            dir.display()
+        ));
     }
 }
 
@@ -125,7 +136,7 @@ pub fn read(dir: &Path, digest: &str) -> Option<Vec<u8>> {
         Ok(_) => "the bytes do not match the name".to_string(),
         Err(e) => e.to_string(),
     };
-    eprintln!("seawall-gatewayd: reading {}: {why}", path.display());
+    log::error(format_args!("reading {}: {why}", path.display()));
     None
 }
 

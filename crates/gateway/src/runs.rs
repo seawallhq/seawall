@@ -28,7 +28,7 @@ use tokio::sync::watch;
 use tokio::time::timeout;
 
 use crate::domain_flow::{NoProof, Refused, ask_end_run, ask_now, ask_proof, runtime};
-use crate::{Caller, Entry, Gateway, record_failed, request_inputs};
+use crate::{Caller, Entry, Gateway, log, record_failed, request_inputs};
 
 /// The `action` of the `intent` and the `outcome` line of a run.
 pub(crate) const RUN: &str = "run";
@@ -265,7 +265,7 @@ impl Gateway {
         // holds the lock that the `RunPlace` asks for.
         let work: Work = Box::new(move |runtime| gateway.drive(&own, &runtime));
         if let Err(e) = (self.domain_runs.start)(work) {
-            eprintln!("seawall-gatewayd: starting the run {}: {e}", run.id);
+            log::error(format_args!("starting the run {}: {e}", run.id));
             places.running = None;
             self.write_outcome(&run.id, State::Failed, &[]);
         }

@@ -175,13 +175,21 @@ impl Gateway {
     /// gateway and `release_state` use the real day, so a test does not start right before a day on
     /// which the state of a release changes.
     fn start_in(dir: TempDir, operators: &str, approvers: &str) -> Gateway {
+        Gateway::start_printing_to(Stdio::inherit(), dir, operators, approvers)
+    }
+
+    /// The same with this standard error.
+    fn start_printing_to(stderr: Stdio, dir: TempDir, operators: &str, approvers: &str) -> Gateway {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
         thread::sleep(wait_for_release_day(now.as_secs()));
         let socket = dir.path("s.sock");
         let record = dir.path("record");
-        let child = launch(&socket, &record, operators, approvers);
+        let child = command(&socket, &record, operators, approvers)
+            .stderr(stderr)
+            .spawn()
+            .unwrap();
         Gateway {
-            child,
+            child: wait_listening(child, &socket, TIMEOUT),
             socket,
             record,
             dir,
@@ -3439,6 +3447,16 @@ fn ok_answer(request: &Value) -> Value {
 /// A test SSH server whose target has password login enabled and no other finding, and a
 /// gateway with these groups that has it in scope as `web-1`.
 fn fix_gateway(operators: &str, approvers: &str, password: &str) -> (Gateway, Arc<SshServer>) {
+    fix_gateway_printing_to(Stdio::inherit(), operators, approvers, password)
+}
+
+/// The same with this standard error of the gateway.
+fn fix_gateway_printing_to(
+    stderr: Stdio,
+    operators: &str,
+    approvers: &str,
+    password: &str,
+) -> (Gateway, Arc<SshServer>) {
     let key = random_key();
     let server = check_server(
         &key,
@@ -3448,7 +3466,8 @@ fn fix_gateway(operators: &str, approvers: &str, password: &str) -> (Gateway, Ar
         "1.1.3-0+deb13u1",
     );
     let scope = server.target("web-1", &server.host_key);
-    let gw = Gateway::start_with(operators, approvers, Some(&scope), Some(&key));
+    let dir = prepare(Some(&scope), Some(&key));
+    let gw = Gateway::start_printing_to(stderr, dir, operators, approvers);
     (gw, Arc::new(server))
 }
 
@@ -3902,9 +3921,13 @@ fn a_late_copy_of_a_block_that_was_not_used_up_finds_the_plan_unknown() {
     evidence::verify_chain(&gw.record).unwrap();
 }
 
+/// Nobody reads the standard error of the gateway, which is full, so the message about the gate
+/// that failed cannot be printed. The answer and the outcome line come all the same.
 #[test]
 fn a_failed_apply_on_a_target_that_is_not_reachable_settles_at_a_later_start() {
-    let (mut gw, server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
+    let (_reader, stderr) = full_pipe::full_pipe();
+    let (mut gw, server) =
+        fix_gateway_printing_to(stderr.into(), NO_GROUP, &primary_group(), "enabled");
     let target = SignedTarget::new(&server);
     let on_target = Arc::clone(&target);
     let answer: Answer = Box::new(move |request| {
@@ -3918,7 +3941,17 @@ fn a_failed_apply_on_a_target_that_is_not_reachable_settles_at_a_later_start() {
     let executor = FakeExecutor::start(&gw, answer);
     let mut client = gw.connect();
     let id = plan_id(&mut client);
-    let response = approve(&mut client, &id);
+    let block = block_of(&mut client, &id);
+    let approval = signed(&id, &signing::sign(block.as_bytes(), APPROVER));
+    writeln!(client.stream, "{approval}").unwrap();
+    let mut answer = String::new();
+    if let Err(e) = client.reader.read_line(&mut answer) {
+        panic!(
+            "no answer to the approval: {e}, record: {:?}",
+            shape(&gw, 0)
+        );
+    }
+    let response: Value = serde_json::from_str(&answer).unwrap();
     assert_eq!(response["state"], "unknown", "{response}");
     assert_eq!(response["reason"], "unreachable");
     assert!(response.get("cancel_error").is_none(), "{response}");
@@ -5110,6 +5143,36 @@ fn an_unfinished_action_is_found_at_start() {
         }
         evidence::verify_chain(&gw.record).unwrap();
     }
+}
+
+/// More plans and more leftover files than the log of the gateway has places for messages. Its
+/// standard error is full until the socket answers, and is read from then on.
+#[test]
+fn a_start_names_every_plan_that_it_does_not_keep() {
+    const MANY: usize = 70;
+    let dir = prepare(Some(""), None);
+    let ids: Vec<String> = (0..MANY).map(|i| format!("p{i:016x}")).collect();
+    for (i, id) in ids.iter().enumerate() {
+        interrupted_record_of(&dir, id, json!({}), json!({}));
+        // The sweep cannot remove a folder.
+        fs::create_dir_all(dir.path("content").join(format!("{i:064x}.new"))).unwrap();
+    }
+    let (mut reader, stderr) = full_pipe::full_pipe();
+    let mut gw = Gateway::start_printing_to(stderr.into(), dir, NO_GROUP, &primary_group());
+    let printed = thread::spawn(move || {
+        let mut text = String::new();
+        reader.read_to_string(&mut text).unwrap();
+        text
+    });
+    // The end waits until the messages are printed.
+    stop_with(&mut gw, Signal::SIGTERM);
+    let printed = printed.join().unwrap();
+    let printed = printed.trim_start_matches('x');
+    let missing = ids.iter().filter(|id| !printed.contains(*id)).count();
+    let swept = printed.matches("sweeping ").count();
+    assert_eq!(missing, 0, "plans with no message, {swept} of the sweep");
+    let errors = format!("(errors: {MANY})");
+    assert!(printed.contains(&errors), "{swept} messages of the sweep");
 }
 
 /// The nonce of the block of `signed_record`.
