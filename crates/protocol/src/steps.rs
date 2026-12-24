@@ -35,7 +35,13 @@ pub const STEP_TYPES: [&str; 18] = [
 ];
 
 /// The health types that the tool runs from its own machine, in the order of "Closed lists".
-pub const HEALTH_TYPES: [&str; 2] = ["ssh_reconnect", "tcp_connect"];
+pub const HEALTH_TYPES: [&str; 5] = [
+    "ssh_reconnect",
+    "tcp_connect",
+    "ports_unchanged",
+    "units_unchanged",
+    "fact_value",
+];
 
 /// The step types that the helper performs. A step type can be declared before the helper performs
 /// it, and the change that makes the helper perform it adds it to this list. Until then,
@@ -121,18 +127,30 @@ pub enum StepObject {
     Mount,
 }
 
-/// A health type of a check file.
+/// A health type. The step type gives the health types of a plan ([`StepType::health`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HealthType {
     /// `ssh_reconnect`: a new SSH connection to the target.
     SshReconnect,
     /// `tcp_connect`: a TCP connection to the port of the finding.
     TcpConnect,
+    /// `ports_unchanged`: the ports that were open before the step are still open.
+    PortsUnchanged,
+    /// `units_unchanged`: the services that ran before the step still run.
+    UnitsUnchanged,
+    /// `fact_value`: one fact has the value that the step expects.
+    FactValue,
 }
 
 impl HealthType {
     /// Every health type, in the order of [`HEALTH_TYPES`].
-    pub const ALL: [Self; 2] = [Self::SshReconnect, Self::TcpConnect];
+    pub const ALL: [Self; 5] = [
+        Self::SshReconnect,
+        Self::TcpConnect,
+        Self::PortsUnchanged,
+        Self::UnitsUnchanged,
+        Self::FactValue,
+    ];
 
     /// The name of the health type, as in [`HEALTH_TYPES`].
     pub fn name(self) -> &'static str {
@@ -143,6 +161,47 @@ impl HealthType {
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|h| h.name() == name)
     }
+}
+
+/// The unit whose value the health check `fact_value` of a step compares: the read `unit <unit>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnitValue {
+    /// The full name of the unit.
+    pub unit: &'static str,
+    /// The values that the step accepts after it, each in the form that [`accepts`] reads. `None`
+    /// means the value from before the step.
+    pub accepted: Option<&'static [&'static str]>,
+}
+
+/// Whether `accepted`, a value of [`UnitValue::accepted`], takes this value of `unit`. It is the
+/// whole value, or `* <active state>`, which takes every unit file state.
+pub fn accepts(accepted: &str, value: &str) -> bool {
+    match accepted.strip_prefix("* ") {
+        Some(state) => value.split_once(' ').is_some_and(|(_, s)| s == state),
+        None => accepted == value,
+    }
+}
+
+/// The unit that an entry of `units_enable` stands for, and the values of `service_enable` for it.
+/// They are the clean values of the check that the step fixes: a check that reads only the active
+/// state takes each unit file state.
+fn enabled_unit(entry: &str) -> Option<UnitValue> {
+    const ENABLED: &[&str] = &["enabled active"];
+    const ENABLED_OR_STATIC: &[&str] = &["enabled active", "static active"];
+    const ACTIVE: &[&str] = &["* active"];
+    let (unit, accepted) = match entry {
+        "aide-timer" => ("dailyaidecheck.timer", ACTIVE),
+        "auditd" => ("auditd.service", ENABLED),
+        "cron" => ("cron.service", ENABLED),
+        "logrotate-timer" => ("logrotate.timer", ACTIVE),
+        "rsyslog" => ("rsyslog.service", ENABLED_OR_STATIC),
+        "systemd-timesyncd" => ("systemd-timesyncd.service", ACTIVE),
+        _ => return None,
+    };
+    Some(UnitValue {
+        unit,
+        accepted: Some(accepted),
+    })
 }
 
 /// A step type of the helper's `apply`.
@@ -286,33 +345,70 @@ impl StepType {
         }
     }
 
-    /// The health types that fit the step: `ssh_reconnect` for every step, and `tcp_connect`
-    /// for `firewall_restrict_port`, whose port it connects to.
+    /// The health types that fit the step, in the order in which they run: the table of "Health
+    /// types" in docs/designs/check_library.md. `ssh_reconnect` is the first of every step.
     ///
-    /// A step type that the helper does not perform yet has `ssh_reconnect` only. "Health types"
-    /// of docs/designs/check_library.md gives its full list, which it needs here before it joins
-    /// [`IMPLEMENTED_STEPS`].
+    /// `fact_value` runs for a `config_set` only when its file has a unit
+    /// ([`StepType::unit_value`]), so [`StepType::health_checks`] gives the checks of one step.
     pub fn health(self) -> &'static [HealthType] {
+        use HealthType::{FactValue, PortsUnchanged, SshReconnect, TcpConnect, UnitsUnchanged};
         match self {
-            Self::FirewallRestrictPort => &[HealthType::SshReconnect, HealthType::TcpConnect],
             Self::SshDisablePasswordLogin
             | Self::AccountLock
             | Self::SshdSet
-            | Self::SysctlSet
-            | Self::ConfigSet
             | Self::SudoDefaultSet
-            | Self::FileRestrict
-            | Self::GlobRestrict
-            | Self::KmodDisable
-            | Self::ServiceDisable
-            | Self::ServiceEnable
-            | Self::AuditRulesAdd
             | Self::AccountLockEmpty
-            | Self::AccountNologin
+            | Self::AccountNologin => &[SshReconnect],
+            Self::FirewallRestrictPort => &[SshReconnect, TcpConnect],
+            Self::SysctlSet | Self::ServiceDisable => {
+                &[SshReconnect, PortsUnchanged, UnitsUnchanged]
+            }
+            Self::ConfigSet => &[SshReconnect, UnitsUnchanged, FactValue],
+            Self::FileRestrict
+            | Self::GlobRestrict
             | Self::LogfileRestrict
-            | Self::FirewallDefaultDrop
-            | Self::MountOptionAdd => &[HealthType::SshReconnect],
+            | Self::KmodDisable
+            | Self::MountOptionAdd => &[SshReconnect, UnitsUnchanged],
+            Self::ServiceEnable | Self::AuditRulesAdd => &[SshReconnect, FactValue],
+            Self::FirewallDefaultDrop => &[SshReconnect, PortsUnchanged],
         }
+    }
+
+    /// The unit that `fact_value` reads after the step with these words, and the values that it
+    /// accepts. `None` for a step without `fact_value`, and for a `config_set` of a file that no
+    /// unit reads again after the step.
+    pub fn unit_value(self, words: &[&str]) -> Option<UnitValue> {
+        let unit = match (self, words.first().copied()?) {
+            (Self::ServiceEnable, entry) => return enabled_unit(entry),
+            (Self::ConfigSet, "journald") => "systemd-journald.service",
+            (Self::ConfigSet, "timesyncd") => "systemd-timesyncd.service",
+            (Self::ConfigSet, "auditd") | (Self::AuditRulesAdd, _) => "auditd.service",
+            _ => return None,
+        };
+        Some(UnitValue {
+            unit,
+            accepted: None,
+        })
+    }
+
+    /// The health checks of the step with these words, in order, each with its argument: the port
+    /// for `tcp_connect`, `unit <unit>` for `fact_value` and none for the others. The gateway runs
+    /// them and the fix card shows them. The command line compares a card with them, so a card can
+    /// name no other check than those of the signed step.
+    pub fn health_checks(self, words: &[&str]) -> Vec<(HealthType, Option<String>)> {
+        self.health()
+            .iter()
+            .filter_map(|&health| {
+                let argument = match health {
+                    HealthType::TcpConnect => words.first().map(ToString::to_string),
+                    HealthType::FactValue => Some(format!("unit {}", self.unit_value(words)?.unit)),
+                    HealthType::SshReconnect
+                    | HealthType::PortsUnchanged
+                    | HealthType::UnitsUnchanged => None,
+                };
+                Some((health, argument))
+            })
+            .collect()
     }
 
     /// What the step changes on the target.
@@ -497,6 +593,7 @@ impl StepType {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::args::valid_unit_name;
 
     #[test]
     fn the_lists_are_the_helpers_step_and_health_types() {
@@ -523,7 +620,16 @@ mod tests {
                 "mount_option_add",
             ]
         );
-        assert_eq!(HEALTH_TYPES, ["ssh_reconnect", "tcp_connect"]);
+        assert_eq!(
+            HEALTH_TYPES,
+            [
+                "ssh_reconnect",
+                "tcp_connect",
+                "ports_unchanged",
+                "units_unchanged",
+                "fact_value",
+            ]
+        );
         assert_eq!(StepType::ALL.map(StepType::name), STEP_TYPES);
         assert_eq!(HealthType::ALL.map(HealthType::name), HEALTH_TYPES);
         assert_eq!(
@@ -739,16 +845,7 @@ mod tests {
     }
 
     #[test]
-    fn health_object_and_guard() {
-        assert_eq!(
-            StepType::SshDisablePasswordLogin.health(),
-            &[HealthType::SshReconnect]
-        );
-        assert_eq!(StepType::AccountLock.health(), &[HealthType::SshReconnect]);
-        assert_eq!(
-            StepType::FirewallRestrictPort.health(),
-            &[HealthType::SshReconnect, HealthType::TcpConnect]
-        );
+    fn object_and_guard() {
         assert_eq!(
             StepType::SshDisablePasswordLogin.object(),
             StepObject::SshConfig
@@ -763,9 +860,186 @@ mod tests {
         assert_eq!(StepType::AccountNologin.object(), StepObject::Account);
         for step in StepType::ALL {
             if !IMPLEMENTED_STEPS.contains(&step) {
-                assert_eq!(step.health(), &[HealthType::SshReconnect], "{step:?}");
                 assert!(step.reachability_affecting(), "{step:?}");
             }
+        }
+    }
+
+    #[test]
+    fn the_health_types_of_each_step() {
+        const ALL: [HealthType; 5] = HealthType::ALL;
+        let [ssh, tcp, ports, units, fact] = ALL;
+        let expected: [(StepType, &[HealthType]); 18] = [
+            (StepType::SshDisablePasswordLogin, &[ssh]),
+            (StepType::AccountLock, &[ssh]),
+            (StepType::FirewallRestrictPort, &[ssh, tcp]),
+            (StepType::SshdSet, &[ssh]),
+            (StepType::SysctlSet, &[ssh, ports, units]),
+            (StepType::ConfigSet, &[ssh, units, fact]),
+            (StepType::SudoDefaultSet, &[ssh]),
+            (StepType::FileRestrict, &[ssh, units]),
+            (StepType::GlobRestrict, &[ssh, units]),
+            (StepType::KmodDisable, &[ssh, units]),
+            (StepType::ServiceDisable, &[ssh, ports, units]),
+            (StepType::ServiceEnable, &[ssh, fact]),
+            (StepType::AuditRulesAdd, &[ssh, fact]),
+            (StepType::AccountLockEmpty, &[ssh]),
+            (StepType::AccountNologin, &[ssh]),
+            (StepType::LogfileRestrict, &[ssh, units]),
+            (StepType::FirewallDefaultDrop, &[ssh, ports]),
+            (StepType::MountOptionAdd, &[ssh, units]),
+        ];
+        assert_eq!(expected.map(|(step, _)| step), StepType::ALL);
+        for (step, health) in expected {
+            assert_eq!(step.health(), health, "{step:?}");
+        }
+    }
+
+    #[test]
+    fn the_health_checks_of_a_step() {
+        let shown = |step: StepType, words: &[&str]| -> Vec<String> {
+            step.health_checks(words)
+                .into_iter()
+                .map(|(health, argument)| match argument {
+                    Some(argument) => format!("{} {argument}", health.name()),
+                    None => health.name().to_string(),
+                })
+                .collect()
+        };
+        let cases: [(StepType, &[&str], &[&str]); 9] = [
+            (StepType::AccountLock, &["admin"], &["ssh_reconnect"]),
+            (
+                StepType::FirewallRestrictPort,
+                &["5432", "10.0.0.0/8"],
+                &["ssh_reconnect", "tcp_connect 5432"],
+            ),
+            (
+                StepType::SysctlSet,
+                &["net.ipv4.ip_forward-0"],
+                &["ssh_reconnect", "ports_unchanged", "units_unchanged"],
+            ),
+            (
+                StepType::ConfigSet,
+                &["journald", "Storage-persistent"],
+                &[
+                    "ssh_reconnect",
+                    "units_unchanged",
+                    "fact_value unit systemd-journald.service",
+                ],
+            ),
+            (
+                StepType::ConfigSet,
+                &["auditd", "max_log_file-32"],
+                &[
+                    "ssh_reconnect",
+                    "units_unchanged",
+                    "fact_value unit auditd.service",
+                ],
+            ),
+            (
+                StepType::ConfigSet,
+                &["login_defs", "UMASK-027"],
+                &["ssh_reconnect", "units_unchanged"],
+            ),
+            (
+                StepType::ConfigSet,
+                &["rsyslog", "FileCreateMode-0640"],
+                &["ssh_reconnect", "units_unchanged"],
+            ),
+            (
+                StepType::ServiceEnable,
+                &["logrotate-timer"],
+                &["ssh_reconnect", "fact_value unit logrotate.timer"],
+            ),
+            (
+                StepType::AuditRulesAdd,
+                &["identity"],
+                &["ssh_reconnect", "fact_value unit auditd.service"],
+            ),
+        ];
+        for (step, words, checks) in cases {
+            assert_eq!(step.check_words(words), Ok(()), "{step:?} {words:?}");
+            assert_eq!(shown(step, words), checks, "{step:?} {words:?}");
+        }
+        // The checks are those of the list, but for `fact_value` of a file with no unit.
+        for step in StepType::ALL {
+            for entry in step.table().unwrap_or_default() {
+                let words: Vec<&str> = entry.split(' ').collect();
+                let types: Vec<HealthType> = step
+                    .health_checks(&words)
+                    .into_iter()
+                    .map(|c| c.0)
+                    .collect();
+                let listed: Vec<HealthType> = step
+                    .health()
+                    .iter()
+                    .copied()
+                    .filter(|h| *h != HealthType::FactValue || step.unit_value(&words).is_some())
+                    .collect();
+                assert_eq!(types, listed, "{step:?} {entry}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_unit_of_each_entry() {
+        let enabled: [(&str, &str, &[&str]); 6] = [
+            ("aide-timer", "dailyaidecheck.timer", &["* active"]),
+            ("auditd", "auditd.service", &["enabled active"]),
+            ("cron", "cron.service", &["enabled active"]),
+            ("logrotate-timer", "logrotate.timer", &["* active"]),
+            (
+                "rsyslog",
+                "rsyslog.service",
+                &["enabled active", "static active"],
+            ),
+            (
+                "systemd-timesyncd",
+                "systemd-timesyncd.service",
+                &["* active"],
+            ),
+        ];
+        assert_eq!(enabled.map(|(entry, ..)| entry), UNITS_ENABLE);
+        for (entry, unit, accepted) in enabled {
+            let accepted = Some(accepted);
+            assert_eq!(
+                StepType::ServiceEnable.unit_value(&[entry]),
+                Some(UnitValue { unit, accepted })
+            );
+            assert!(valid_unit_name(unit), "{unit}");
+        }
+        for entry in CONFIG_SETTINGS {
+            let words: Vec<&str> = entry.split(' ').collect();
+            let unit = match words[0] {
+                "auditd" => Some("auditd.service"),
+                "journald" => Some("systemd-journald.service"),
+                "timesyncd" => Some("systemd-timesyncd.service"),
+                _ => None,
+            };
+            let value = StepType::ConfigSet.unit_value(&words);
+            assert_eq!(value.map(|v| v.unit), unit, "{entry}");
+            assert_eq!(value.and_then(|v| v.accepted), None, "{entry}");
+        }
+        for step in [StepType::ServiceDisable, StepType::AccountLock] {
+            assert_eq!(step.unit_value(&["auditd"]), None);
+        }
+        assert_eq!(StepType::ServiceEnable.unit_value(&["ssh"]), None);
+        assert_eq!(StepType::ServiceEnable.unit_value(&[]), None);
+    }
+
+    #[test]
+    fn accepted_values() {
+        for (accepted, value, taken) in [
+            ("enabled active", "enabled active", true),
+            ("enabled active", "static active", false),
+            ("enabled active", "enabled inactive", false),
+            ("* active", "disabled active", true),
+            ("* active", "- active", true),
+            ("* active", "enabled inactive", false),
+            ("* active", "not-found", false),
+            ("* active", "active", false),
+        ] {
+            assert_eq!(accepts(accepted, value), taken, "{accepted:?} {value:?}");
         }
     }
 

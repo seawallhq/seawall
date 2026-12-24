@@ -593,6 +593,11 @@ fingerprint: <fp>
     | --- | --- | --- |
     | `ssh_reconnect` | A new SSH connection as `seawall-read` with the pinned host key reads the helper checksum. It must be the checksum of the helper that ships with Seawall. | Other accounts, other services or other clients |
     | `tcp_connect <port>` | A TCP connection from the tool's machine to the port opens. | That the service answers, or a client at another address |
+    | `ports_unchanged` | Each port that listened before the step still listens, and each TCP port that accepted a connection from the tool's machine still does. The ports that the step closes are left out. | That a service answers |
+    | `units_unchanged` | No service that ran before the step failed, restarted by itself or is gone. The services that the step stops are left out. | That a service works |
+    | `fact_value <fact> <words>` | The target is read again, and the value is the one that the step sets, or the one from before the step when the step sets none. | What uses the value |
+
+    No fix that Seawall applies today has one of the last three.
 
 *   A plan with no guard delay prints `guard delay: none: the step cannot cut the tool's access`.
     A plan with one is reachability-affecting (design, CUJ 3).
@@ -739,8 +744,8 @@ Then the command takes one signature for each block, an armored `SSHSIG` with th
 Last, it sends `{"op":"fix_approve","plan_id":"<plan>","signature":"<armored SSHSIG>"}` for each plan, one after the other, and reads one response line each time.
 It stops at the first plan that does not end `applied`, and sends no request for the plans after it.
 The write has a timeout of 60 seconds.
-The read has a timeout of 570 seconds.
-The apply, the health checks and the confirm or reverse take at most 390 seconds, so the gateway answers first.
+The read has a timeout of 670 seconds.
+The reads before the step, the apply, the health checks and the confirm or reverse take at most 610 seconds, so the gateway answers first.
 The gateway waits at most 180 seconds for each executor request.
 When the executor does not answer in that time, the command prints `state: unknown` and exits 1, and the target stays busy.
 The state can also be `reverse_failed` when a reverse got no connection in that time.
@@ -754,11 +759,13 @@ plan: <plan id>
 target: <target>
 state: <plan state>
 health <type> [<argument>] passed
-health <type> [<argument>] failed <reason>
+health <type> [<argument>] failed <reason> [<item>]
 fingerprint: <fp>
 ```
 
 There is one `health` line for each health check that ran.
+`<item>` is what `ports_unchanged`, `units_unchanged` or `fact_value` failed on, such as `tcp/5432` or `nginx.service`.
+"The fix_approve operation" describes it.
 When the state is not `applied`, standard error has `seawall: fix approve: plan <plan id> ended <state>`.
 The plan states are in "The fix_approve operation".
 With `--json` and one plan, the output is the gateway's response, with any missing `error`, `detail` and `fingerprint` set to null.
@@ -771,8 +778,11 @@ The JSON has four fields.
 
 An accepted response has a `fingerprint`, a `plan_id`, a `target` and a `state`.
 Its `health` is an array of objects.
-Each has a known health type as `health` and a port or null as `argument`.
+Each has a known health type as `health`, and a port, `unit <unit>` or null as `argument`.
 It also has a bool `passed`, and a `reason` when `passed` is false.
+An `item` can be absent or null.
+Any other `item` is a string of 1 to 300 characters.
+It can hold letters, digits, `@`, `.`, `_`, `:`, `/`, `\`, `-` and single spaces between words.
 `state` and `reason` have the form of a refusal reason.
 Any other form is `bad_response`, and the error does not print the value.
 
@@ -1646,7 +1656,10 @@ When the helper performs the fix of the check and the finding has an item for th
 *   `params` holds the words of the step: none, the account name, or the port and the allowed addresses.
 *   `guard_delay` is the configured guard delay for a step that can cut the tool's access, and null for `account_lock`.
 *   `health` lists the health checks of the step type, in order.
-    `tcp_connect` has the port as its argument.
+    `tcp_connect` has the port as its argument, and `fact_value` the fact and its words, such as `unit cron.service`.
+    `ports_unchanged` also has `expected_closed`, the ports that the step closes, and `units_unchanged` has `expected_stopped`, the services that it stops.
+    `fact_value` has `expected`, the list of the values that pass, or null when the value from before the step counts.
+    In such a value, the word `*` stands for any word.
 *   The plan expires at `expires`, which is `plan_expiry_seconds` after the plan was made.
 *   `block` is the plan block that an approver signs: nine lines that each end in a line feed.
     The first line is `seawall-plan 1`.
@@ -1730,7 +1743,7 @@ The answer is:
 ```
 
 `block` and `block_sha256` are those of the `fix_plan` answer.
-`card.health` lists the health checks in the plan's order, `tcp_connect` with its port.
+`card.health` lists the health checks in the plan's order, `tcp_connect` with its port and `fact_value` with its fact and words.
 `card.worst_effect` is the step type's worst effect.
 `not_after` is the plan's expiry, the `not-after` time of the block.
 The gateway holds no block for a plan that the recovery at start kept, and for a plan id that it does not hold.
@@ -1766,18 +1779,27 @@ Each refusal line has `corr` the plan id, and the plan's target when the gateway
 | `scope_file_invalid` | The scope file is missing, unreadable or invalid. |
 | `not_in_scope` | The scope file no longer has the plan's target. |
 | `read_key_invalid` | The read key is missing, unreadable or invalid. The line's `outputs` hold the error in `detail`. |
+| `read_failed` | The gateway failed to read the target before the step, for a health check that compares the target before and after it. The line's `outputs` hold the fact, the reason and the cause in `detail`. |
 | `executor_busy` | 8 plans run now, the most that the executor serves at once. Try again when one ends. |
 
 The gateway reads both approvers files at each `fix_approve`, so a revocation takes effect at the next request.
 It checks the revoked file after the signature, so a forged signature never shows whether a key is revoked.
 A refusal leaves the plan pending.
-The gateway checks `executor_busy` only when it moves the plan to running, after the other reasons.
+
+The gateway reads the target before the step only for a plan with `ports_unchanged`, `units_unchanged` or `fact_value`.
+It does so after it checked every reason of the table down to `read_key_invalid`.
+When 8 plans run, it refuses with `executor_busy` before the read.
+The read takes at most 110 seconds.
+After `read_failed`, nothing has changed on the target: find the cause in `detail`, then approve the plan again before it expires.
+
+The gateway checks `executor_busy` for every plan when it moves the plan to running, after the other reasons.
 That move checks again that the plan is pending and not expired, then `stopped`, then `executor_busy`.
-So a `stop` that arrives during the other checks refuses the approval too.
+So a `stop` that arrives during the other checks or the read refuses the approval too.
 After the checks, the gateway writes these lines, each with `corr` the plan id, in this order:
 
 1.  An `approval` line, action `fix_approve`, with the plan in `outputs`, and `key_id`, `key_fingerprint` and `signature` of the signer.
     The plan holds `block` and `block_sha256`.
+    When the gateway read the target before the step, the plan also holds `before`, as "The state before and after the step" describes.
 2.  An `intent` line, action `apply`, with the plan in `outputs`.
     When the approval or the intent write fails, nothing goes to the executor, the plan is pending again, and the response is `{"ok":false,"error":"record_failed"}`.
 3.  The gateway sends `apply` to the executor with the plan's step, words and guard delay, the block and the signature.
@@ -1786,6 +1808,7 @@ After the checks, the gateway writes these lines, each with `corr` the plan id, 
     When the apply fails, the gateway writes one `outcome` line, action `apply`, and stops.
 4.  After an applied step, the gateway runs the health checks of the plan in order, and stops at the first that fails.
     `ssh_reconnect` has a limit of 20 seconds and `tcp_connect` one of 10 seconds.
+    `ports_unchanged`, `units_unchanged` and `fact_value` take at most 120 seconds together, a wait of 10 seconds included.
     A step can make sshd reload, and sshd then takes no connection for a moment.
     So `ssh_reconnect` connects again, inside its limit, when the target refuses, resets or closes the connection before it shows its host key.
     Its `detail` gives the number of attempts to connect when there was more than one.
@@ -1803,12 +1826,48 @@ After the checks, the gateway writes these lines, each with `corr` the plan id, 
     The reverse runs even when its intent write fails.
 
 The guard timer on the target starts with the apply.
+With the default guard delay of 300 seconds, the health checks take at most 140 of them before the confirm.
 The health checks and the confirm can take longer than a short guard delay.
 Then the target reverses the step by itself, the confirm fails, and the plan ends `unknown`.
 
 After a failed health check, no `confirm` goes out, so the guard timer of a plan with a guard delay is still armed.
 When the reverse changes nothing, its outcome state is `unknown`, because the timer can still reverse the step.
 The plan then ends `unknown`.
+
+#### The state before and after the step
+
+`ports_unchanged`, `units_unchanged` and `fact_value` compare the target after the step with its state from before the step.
+From the approval on, the plan holds that state as `before`.
+In the `outcome` line and the response, the `health` entry of each of these checks holds the state after the step as `after`.
+`before` and `after` have this form:
+
+*   `reads`: one entry for each fact that was read, in the form of the `outputs` of a `read` line: `fact`, `argument`, `status` and `value`.
+    A value over 16 KiB has `value_head`, `bytes` and `sha256` in place of `value`.
+*   `accepted_ports`: the TCP ports that accepted a connection from the tool's machine, or null for a check that connects to no port.
+*   `unconnected_ports`: the number of ports that got no connection because the target has more than 64, or null.
+
+Each result in `health` has `item`.
+It is null for a pass, and for `ssh_reconnect` and `tcp_connect`.
+The three checks fail in these ways:
+
+| Health check | Reason | Item |
+| --- | --- | --- |
+| `ports_unchanged` | `port_lost` | The first port that no longer listens or accepts a connection, such as `tcp/5432` |
+| `units_unchanged` | `unit_lost` | The first service that failed, restarted by itself or is gone |
+| `fact_value` | `value_differs` | The value that was read |
+| Each of them | `timeout`, or the reason of a failed read, such as `unreachable` | The name of the fact that was not read |
+
+A service that a person restarts by hand during the fix does not fail `units_unchanged`.
+A one-time job that ends does not fail it when its unit has `Type=oneshot`.
+When a job of another type ends, such as `simple`, the check fails and the gateway reverses the fix.
+Then make a new plan when no such job runs.
+
+`ports_unchanged` does not connect to the port of the scope file or to the ports of `ssh.service`.
+`ssh_reconnect` tests the login there, and a firewall can limit the connections.
+The check still sees when such a port no longer listens.
+"Health types" in [designs/check_library.md](designs/check_library.md) lists the other ports and services that the checks leave out.
+
+#### The outcome of a plan
 
 An `outcome` line's `outputs` hold `plan_id`, the executor responses under `apply`, `confirm` or `reverse`, and the results of the health checks under `health`.
 The apply outcome of a `plan_in_use` response also holds `reason` `plan_in_use`.

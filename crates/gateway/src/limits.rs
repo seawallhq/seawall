@@ -1,7 +1,7 @@
-//! The bounds of the answers to `status` and `fix_plan`, which the command line uses for its read
-//! timeouts and its longest response line, and the limit of a request to the executor. They live
-//! here because the command line depends on this crate and not on `checks`. The tests of the
-//! executor and of the command line hold their own times to the limit of the executor.
+//! The bounds of the answers to `status`, `fix_plan` and `fix_approve`, which the command line uses
+//! for its read timeouts and its longest response line, and the limit of a request to the executor.
+//! They live here because the command line depends on this crate and not on `checks`. The tests of
+//! the executor and of the command line hold their own times to the limit of the executor.
 //!
 //! None of the bounds of the answers follows from the number of the checks: the tests of
 //! `check_flow.rs` hold a library of 400 checks to them, and the built-in library.
@@ -21,6 +21,8 @@
 
 use protocol::facts::Fact;
 
+use crate::read::{BATCH_CLOSE_GRACE, CLOSE_TIMEOUT};
+
 /// The seconds that one helper call takes at most.
 pub const CALL_SECONDS: u64 = 30;
 
@@ -36,6 +38,53 @@ pub const EXECUTOR_SECONDS: u64 = 180;
 /// The most helper calls of one `fix_plan`: the gate, `os_release` and the reads of one check and
 /// of all its requirements, which the library loader bounds.
 pub const FIX_PLAN_CALLS: u64 = 2 + checks::MAX_TOTAL_READS as u64;
+
+/// The seconds of the health check `ssh_reconnect`.
+pub const SSH_RECONNECT_SECONDS: u64 = 20;
+
+/// The seconds of the health check `tcp_connect`.
+pub const TCP_CONNECT_SECONDS: u64 = 10;
+
+/// The seconds between `ssh_reconnect` and the batch of the health checks after a step, so that a
+/// service that dies soon after the step is seen.
+pub const HEALTH_WAIT_SECONDS: u64 = 10;
+
+/// The seconds that one batch of the health checks takes at most, its closing included.
+pub const HEALTH_READ_SECONDS: u64 = 30;
+
+/// The deadline of such a batch, in seconds from its start. The rest of [`HEALTH_READ_SECONDS`] is
+/// for its closing.
+pub const HEALTH_READ_DEADLINE_SECONDS: u64 = 27;
+const _: () = assert!(
+    HEALTH_READ_DEADLINE_SECONDS + BATCH_CLOSE_GRACE.as_secs() + CLOSE_TIMEOUT.as_secs()
+        <= HEALTH_READ_SECONDS
+);
+
+/// The most ports of a target that `ports_unchanged` connects to.
+pub const MAX_PORT_CONNECTS: usize = 64;
+
+/// The most of these connections that are open at once.
+pub const PORT_CONNECTS_AT_ONCE: usize = 8;
+
+/// The seconds that one of these connections takes at most.
+pub const PORT_CONNECT_SECONDS: u64 = 10;
+
+/// The seconds that the connections to all ports take at most.
+pub const PORTS_SECONDS: u64 =
+    (MAX_PORT_CONNECTS.div_ceil(PORT_CONNECTS_AT_ONCE) as u64) * PORT_CONNECT_SECONDS;
+
+/// The seconds that the target calls of one `fix_approve` take at most: the state before the step,
+/// the apply, `ssh_reconnect`, the state after the step, then the confirm or the reverse.
+/// `tcp_connect` is not in the sum, because no step type has it together with a check that compares
+/// the two states.
+pub const FIX_APPROVE_SECONDS: u64 = HEALTH_READ_SECONDS
+    + PORTS_SECONDS
+    + EXECUTOR_SECONDS
+    + SSH_RECONNECT_SECONDS
+    + HEALTH_WAIT_SECONDS
+    + HEALTH_READ_SECONDS
+    + PORTS_SECONDS
+    + EXECUTOR_SECONDS;
 
 /// The most bytes of one result in an answer, as a multiple of the `max_output` of its fact.
 ///
@@ -66,3 +115,35 @@ pub const MAX_LINE_BYTES: u64 = 20 * 1024 * 1024;
 /// largest [`result_factor`]: 24 MiB. It is larger than a page and than a line. 1 MiB is for the
 /// targets, the counts and the keys around the lines.
 pub const MAX_RESPONSE: u64 = checks::MAX_TOTAL_READS as u64 * 8 * 256 * 1024 + 1024 * 1024;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use protocol::steps::{HealthType, StepType};
+
+    /// The seconds of the target calls of a `fix_approve` of this step type.
+    fn seconds(step: StepType) -> u64 {
+        let has = |health| step.health().contains(&health);
+        let when = |held: bool, seconds: u64| if held { seconds } else { 0 };
+        let ports = has(HealthType::PortsUnchanged);
+        let batch = ports || has(HealthType::UnitsUnchanged) || has(HealthType::FactValue);
+        let state = when(batch, HEALTH_READ_SECONDS) + when(ports, PORTS_SECONDS);
+        state
+            + EXECUTOR_SECONDS
+            + when(has(HealthType::SshReconnect), SSH_RECONNECT_SECONDS)
+            + when(has(HealthType::TcpConnect), TCP_CONNECT_SECONDS)
+            + when(batch, HEALTH_WAIT_SECONDS)
+            + state
+            + EXECUTOR_SECONDS
+    }
+
+    #[test]
+    fn a_fix_approve_of_each_step_type_fits_its_limit() {
+        for step in StepType::ALL {
+            assert!(seconds(step) <= FIX_APPROVE_SECONDS, "{step:?}");
+        }
+        assert_eq!(seconds(StepType::SysctlSet), FIX_APPROVE_SECONDS);
+        assert_eq!(seconds(StepType::FirewallRestrictPort), 390);
+        assert_eq!((PORTS_SECONDS, FIX_APPROVE_SECONDS), (80, 610));
+    }
+}

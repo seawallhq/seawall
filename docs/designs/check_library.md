@@ -308,7 +308,7 @@ The change that builds a part of this table deletes its row.
 | The worst effect of a table entry on the fix card | "Approver-signed plans", "Step types" | not built yet |
 | The values behind the table names, except those of `paths` and `globs` that the facts read | "Step types" | not built yet |
 | The cut of an entry at its output limit | "Batched reads" | not built yet |
-| Batches for the plan-time and health-check reads of the fix flow | "Batched reads" | not built yet |
+| A batch for the plan-time reads of the fix flow | "Batched reads" | not built yet |
 | The scope key `scan_exclude` | "The scan" | not built yet |
 | The watch period | "Watch period" | not built yet |
 | The checks of the catalogue that "Overview" of [check_library_catalogue.md](check_library_catalogue.md) does not name as built, with their area files | "The areas" | not built yet |
@@ -558,6 +558,8 @@ It finds the key by the signature's public key bytes, as the helper does, so no 
 The base design's form without a signature is refused with `signature_missing`.
 The gateway reads `/etc/seawall/approvers` and `/etc/seawall/approvers-revoked` at each `fix_approve` and each `scope_check`, at most 64 KiB each and not through a link.
 `fix_approve` refuses, as a `refusal` line and before any target call, in this order: `stopped`, `signature_missing`, the base design's `unknown_plan`, `plan_expired` and `plan_not_pending`, `signature_invalid` for a plan that recovery restored without a block, `approvers_file_invalid`, `key_unknown` (not in `/etc/seawall/approvers`) or `signature_invalid` (over the plan's block), `key_revoked`, `key_not_yours` (the key belongs to another user), then the base design's scope and read key checks.
+After these, a plan whose health checks compare the target with its state before the step reads that state ("Health types"), and `read_failed` refuses the approval when a read fails.
+The refusals of the move to running, such as `plan_expired` and `executor_busy`, can come after that read.
 `key_revoked` comes after the signature check, so a forged signature never shows whether a key is revoked.
 `plan_show` writes no record line.
 The `approval` line's `outputs` hold `key_id`, `key_fingerprint`, `block_sha256` and `signature`.
@@ -770,7 +772,9 @@ The gateway sends one batch per target and run: `helper_checksum` first, then ev
 It checks the checksum line before it uses any other value, and treats a mismatch as the base design's gate refusal.
 `inspect_batch` in `crates/gateway/src/read.rs` keeps the entries that arrived before the deadline, the channel timeout or a channel that closed with no exit status.
 For a helper from before `inspect batch`, it reads each fact alone, within the same channel timeout and deadline.
-The gate of `scope_check` and the fix flow reads each fact with its own `inspect` call, until the fix flow sends its plan-time and health-check reads as batches of their own.
+The gate of `scope_check` and the plan-time reads of the fix flow use one `inspect` call for each fact.
+A batch for the plan-time reads is not built yet.
+The health checks that compare the target before and after a step send one batch before the step and one after it ("Health types").
 One batch is one `sudo` session, so a run writes one `sudo` entry per target to the target's authentication log instead of about 250.
 
 **Output limits.** Each fact has `Fact::max_output()` in `crates/protocol`, its line feed included: 4 MiB for `scan` and `package_versions`, 256 KiB for `accounts`, `groups`, `active_units`, `listening_ports`, `pam_stack` and `glob_meta`, and 64 KiB for every other fact.
@@ -1277,29 +1281,72 @@ A table with no mark is a finding that no restart clears, so the advice names th
 
 The base design's `ssh_reconnect` runs after every step, first.
 It tests the SSH login of `seawall-read`, PAM's account and session stacks for it, `sudo` and the helper, so it covers the tool's own path through what `sshd_set`, `sudo_default_set` and `config_set` change.
-The new types:
+Three types compare the target after the step with the target before it:
 
-*   **`ports_unchanged`.** Before the step, the fix flow reads `listening_ports` and opens a TCP connection from the tool's machine to each non-local TCP port, at most 64 ports, 8 at a time, 10 seconds each.
+*   **`ports_unchanged`.** Before the step, the fix flow reads `listening_ports` and opens a TCP connection from the tool's machine to each non-local TCP port.
     After the step, every port that listened still listens, and every port that accepted a connection still accepts one.
-    The plan's expected closed ports are left out.
-    It fails with `port_lost` and the port.
-*   **`units_unchanged`.** Before the step, the fix flow reads `active_units`.
-    Ten seconds after the step, it reads them again.
-    It fails with `unit_lost` and the unit when a unit that was active is now `failed`, when a unit of a long-running type (`simple`, `exec`, `forking`, `notify`, `dbus`, `notify-reload`) was active and is now inactive, when its sub-state is `auto-restart`, or when its `NRestarts` rose.
-    Units of type `oneshot` are left out, so `apt-daily`, `man-db`, `logrotate` and `fstrim` cannot fail it by ending.
+    A port that listened on a non-local address must still do so.
+    A port that listened only on a local address can listen on either.
+    A change of the port's unit or of the firewall answer in `listening_ports` is no loss.
+    The check fails with `port_lost` and the first lost port in the order of the fact, such as `tcp/5432`.
+    *   The connections go to at most 64 ports, the lowest first, 8 at a time, 10 seconds each.
+        Each closes at once, with nothing sent.
+        A connection that opens counts as accepted.
+        The record gives the number of ports over the 64, which are still compared by `listening_ports`.
+    *   The port of the scope file and the ports of `ssh.service` get no connection.
+        `ssh_reconnect` tests the login there, and `ufw limit` counts the connections to that port.
+        Behind a port forward, the two can differ.
+    *   The plan's expected closed ports are left out, for TCP and UDP.
+*   **`units_unchanged`.** Before the step, the fix flow reads `active_units`, and it reads them again after the step.
+    The check compares the services that were `active`, `reloading` or `refreshing` before the step.
+    It fails with `unit_lost` and the first lost service in the order of the names.
+    A service is lost in one of these cases:
+    *   It is `failed` now.
+    *   Its sub-state is `auto-restart` or `auto-restart-queued`.
+    *   Its `NRestarts` is over 0 now and differs from the value before the step.
+        systemd raises the count at each automatic restart, and a start by hand sets it to 0.
+        So the check sees an automatic restart also after a start by hand, and a start by hand alone is no loss.
+    *   It is gone and has a long-running type: `simple`, `exec`, `forking`, `notify`, `dbus` or `notify-reload`.
+
+    Services of type `oneshot` are left out, so `apt-daily`, `man-db`, `logrotate` and `fstrim` cannot fail the check by ending.
+    A job that ends by itself but has a long-running type can fail it.
     The plan's expected stopped units are left out.
-*   **`fact_value`.** Reads one fact through the helper after the step and compares it with the plan's value.
-    It fails with `value_differs`.
+*   **`fact_value`.** After the step, the fix flow reads one fact through the helper and compares the value with the ones that the step sets.
+    It fails with `value_differs` and the value that was read.
+    For `service_enable`, the values are the clean values of the check for the entry: `enabled active` for `auditd` and `cron`, and also `static active` for `rsyslog`.
+    For `aide-timer`, `logrotate-timer` and `systemd-timesyncd`, the unit is `active` with any unit file state.
+    For each other step type, the value must be the one from before the step.
+
+Some ports and services end in normal use, and a fix must not be reversed for them.
+`ports_unchanged` and `units_unchanged` leave out this closed list, in `crates/gateway/src/unchanged.rs`:
+
+| Left out | Why |
+| --- | --- |
+| The service `user@<uid>.service`, and the ports of such a service or of a `session-<id>.scope` | It ends when the person logs out |
+| A service that a socket with `Accept=yes` started for one IPv4 or IPv6 connection, and its ports. Its instance name is `<n>-<address>:<port>-<address>:<port>`, with the socket's cookie after `<n>` in newer versions of systemd | It ends with its connection, which can be the gateway's own. The name for an `AF_UNIX` socket, `<n>-<pid>-<uid>`, is only numbers, so such a service is compared |
+| `systemd-hostnamed.service`, `systemd-localed.service`, `systemd-timedated.service` and `packagekit.service`, when the service is only gone | They stop by themselves when nothing uses them. A failure or a restart still counts |
+| A UDP port from 32768 to 60999 that a unit owns | It can be the socket of a client, such as a DNS query. A socket of the kernel, such as WireGuard's, has the owner `-` and is compared |
+
+**When the reads run.** A plan can wait for days, so `fix_plan` reads no state for these checks.
+`fix_approve` reads it after its other refusals, immediately before the plan starts: one batch with every fact of the plan's checks, which ends within 30 seconds, then the connections to the ports.
+A fact that cannot be read refuses the approval with `read_failed`.
+Nothing has gone to the executor then, and the plan stays pending.
+A plan whose checks compare nothing reads nothing there.
+
+After the step, the first of these checks that runs waits 10 seconds, so that a service that dies soon after the step is seen.
+Then one batch reads every fact again, and the other checks use the same values.
+So the state after the step costs one SSH connection.
+A read that failed fails only the check that needs it, with `timeout` for a batch that reached its deadline, and else with the reason of the read.
+The name of the fact is then the item of the failure.
+A service that fails later than these reads is not seen.
 
 | Health type | Status |
 | --- | --- |
-| `ssh_reconnect`, `tcp_connect` | built |
-| `ports_unchanged`, `units_unchanged`, `fact_value` | not built yet |
+| `ssh_reconnect`, `tcp_connect`, `ports_unchanged`, `units_unchanged`, `fact_value` | built |
 
-The health types of each step type are fixed in `crates/protocol`.
-A step type that the helper does not perform declares only `ssh_reconnect` there, and gets its full list before the helper performs it.
+The health types of each step type are fixed in `crates/protocol`, also for a step type that the helper does not perform yet.
 A check cannot name, add or remove them.
-The plan stores the "before" reads, so the record holds what the health check compared.
+The plan stores the state from before the step, and the outcome line the state after it, so the record holds what the health check compared.
 
 | Step type | Health types |
 | --- | --- |
@@ -1710,7 +1757,9 @@ Version 2 is defined below in full, and the reader and `scripts/verify_chain.py`
     Expiry writes no line: it is evaluated at answer time.
     `data_import`: `component` `gateway`, `target` the release (`debian-13`, `ubuntu-24.04`), `corr` per import, which is the run's id for an import in a run, `action` `import`, `inputs` with `generation` (the folder name), `outputs` with `url`, `sha256`, `fetch_time`, `feed_time` (or `null`), `data_time`, `entries`, `form_version`, and `older_than` only when the data replaces newer data: the `data_time` of that newer data.
     `approval`: `key_id`, `key_fingerprint`, `block_sha256`, `signature`, `watch_hours`.
-    Plan lines: `block`.
+    Plan lines: `block`, and on the `approval` and `intent` lines `before`, when the health checks of the plan compare the state from before the step ("Health types").
+    The `outcome` line of an apply: `health`, with `health`, `argument`, `passed`, `reason`, `item` and `detail` for each health check that ran, and `after` for a check that compares the two states.
+    [docs/agents.md](../agents.md), "The state before and after the step", gives the form of `before`, `after` and `item`.
     Gate lines: `expected` (`{"current":{"x86_64":<hex>,"aarch64":<hex>},"previous":{...}}`), `helper_arch`, `helper_version`, and on the passing gate line of `scope_check` only, `approver_keys` (`{"missing":[<key id>...],"revoked":[<fingerprint>...],"invalid":<reason or null>,"error":<reason or null>,"detail":<text or null>}`), the key findings of "Approver-signed plans" with key ids and fingerprints only.
     Version 1 gate lines keep `expected` as one hex string ("The checksum files in code").
     `placed`: `files`, the paths a step wrote.

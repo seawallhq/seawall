@@ -68,10 +68,10 @@ const BATCH_HEADER_BYTES: usize = 32;
 const BATCH_SESSION_MARGIN: Duration = Duration::from_secs(10);
 /// The time after the deadline that a batch has to end before it fails whole. It is longer than
 /// `CLOSE_TIMEOUT`, so a run that closes its channel after its end returns its output first.
-const BATCH_CLOSE_GRACE: Duration = Duration::from_secs(2);
+pub(crate) const BATCH_CLOSE_GRACE: Duration = Duration::from_secs(2);
 /// How long the closing of a channel after a run ended early, or the end of a session, may take,
 /// so that a target that stops reading cannot hold a run whose output has arrived.
-const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
+pub(crate) const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 const _: () = assert!(CLOSE_TIMEOUT.as_millis() < BATCH_CLOSE_GRACE.as_millis());
 
 /// Why a call gave no value.

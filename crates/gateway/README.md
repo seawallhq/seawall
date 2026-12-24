@@ -146,10 +146,13 @@ The gateway never waits for it.
     "Batched reads" of [docs/designs/check_library.md](../../docs/designs/check_library.md) gives the limits, the timeouts and the fallback of a batch.
     `KEX_ORDER` also offers the three NIST curves after Curve25519, for a server that has no Curve25519.
     `session_config` turns on TCP_NODELAY for every session, so that a small message does not wait until the target confirms the one before.
-*   [src/health.rs](src/health.rs): the health checks `ssh_reconnect` and `tcp_connect`.
+*   [src/health.rs](src/health.rs): the health checks of a plan.
     Each runs under a time limit and gives a pass, or a fail with a reason.
     `ssh_reconnect` connects through `connect_again`, because the step before it can reload sshd.
+    `ports_unchanged`, `units_unchanged` and `fact_value` compare the target with its state from before the step, which `read_before` reads.
     `fix_approve` runs them after an apply.
+*   [src/unchanged.rs](src/unchanged.rs): the comparisons of `ports_unchanged` and `units_unchanged`.
+    It also holds the list of the ports and services that end in normal use, which the two checks leave out.
 *   [tests/gateway_tests.rs](tests/gateway_tests.rs): the operations of the gateway against a test SSH server and a fake executor.
     The names of the test functions say what each case covers.
 *   [tests/lookup_client_tests.rs](tests/lookup_client_tests.rs): the client of the lookup service against a fake service: the responses, the two reasons, the time limit, the connection limit, dropped requests and a service that starts again.

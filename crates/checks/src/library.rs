@@ -7,7 +7,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use protocol::args::valid_distribution;
+use protocol::args::{valid_distribution, valid_port};
 use protocol::facts::{Fact, ItemKey, ValueForm};
 use protocol::steps::{HealthType, IMPLEMENTED_STEPS, StepType};
 use protocol::tables::{ACCOUNTS, NEVER_LOCKED};
@@ -423,6 +423,66 @@ pub enum HealthSpec {
         /// The port.
         port: u16,
     },
+    /// The ports that listened and answered before the step still do.
+    PortsUnchanged {
+        /// The ports that the step closes, which are left out.
+        expected_closed: Vec<u16>,
+    },
+    /// The services that ran before the step still run.
+    UnitsUnchanged {
+        /// The units that the step stops, which are left out.
+        expected_stopped: Vec<String>,
+    },
+    /// One fact has the value that the step expects.
+    FactValue {
+        /// The fact and its argument.
+        read: ReadKey,
+        /// The accepted values, each in the form of `protocol::steps::accepts`. `None` means the
+        /// value from before the step.
+        expected: Option<Vec<String>>,
+    },
+}
+
+impl HealthSpec {
+    /// The health checks of a step with these words, in the order of
+    /// [`StepType::health_checks`]. `closed` and `stopped` are the ports and the units that the
+    /// step closes and stops. `None` when the first word of a step with `tcp_connect` is no port.
+    pub fn of_step(
+        step: StepType,
+        words: &[&str],
+        closed: &[u16],
+        stopped: &[String],
+    ) -> Option<Vec<HealthSpec>> {
+        step.health_checks(words)
+            .into_iter()
+            .map(|(health, argument)| {
+                Some(match health {
+                    HealthType::SshReconnect => Self::SshReconnect,
+                    HealthType::TcpConnect => Self::TcpConnect {
+                        port: argument.filter(|p| valid_port(p))?.parse().ok()?,
+                    },
+                    HealthType::PortsUnchanged => Self::PortsUnchanged {
+                        expected_closed: closed.to_vec(),
+                    },
+                    HealthType::UnitsUnchanged => Self::UnitsUnchanged {
+                        expected_stopped: stopped.to_vec(),
+                    },
+                    HealthType::FactValue => {
+                        let value = step.unit_value(words)?;
+                        Self::FactValue {
+                            read: ReadKey {
+                                fact: Fact::Unit,
+                                words: vec![value.unit.to_string()],
+                            },
+                            expected: value
+                                .accepted
+                                .map(|values| values.iter().map(ToString::to_string).collect()),
+                        }
+                    }
+                })
+            })
+            .collect()
+    }
 }
 
 /// The result of one read of a check.
@@ -700,24 +760,21 @@ impl Check {
             return Err(NoPlan::ArgumentRefused);
         }
         let port = || item.key.parse::<u16>().map_err(|_| NoPlan::ArgumentRefused);
-        let mut health = Vec::new();
-        for h in step.health() {
-            health.push(match h {
-                HealthType::SshReconnect => HealthSpec::SshReconnect,
-                HealthType::TcpConnect => HealthSpec::TcpConnect { port: port()? },
-            });
-        }
         let expected_closed_ports = match step {
             StepType::FirewallRestrictPort => vec![port()?],
             StepType::SshDisablePasswordLogin | StepType::AccountLock => Vec::new(),
             _ => return Err(NoPlan::NotYetAvailable),
         };
+        let expected_stopped_units = Vec::new();
+        let health =
+            HealthSpec::of_step(step, &refs, &expected_closed_ports, &expected_stopped_units)
+                .ok_or(NoPlan::ArgumentRefused)?;
         Ok(PlanSpec {
             step,
             words,
             health,
             expected_closed_ports,
-            expected_stopped_units: Vec::new(),
+            expected_stopped_units,
         })
     }
 }
@@ -1051,6 +1108,119 @@ mod tests {
                 "{step:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_health_checks_of_a_step() {
+        let stopped = ["cups.service".to_string()];
+        let of = |step, words: &[&str]| HealthSpec::of_step(step, words, &[631], &stopped);
+        let ports = HealthSpec::PortsUnchanged {
+            expected_closed: vec![631],
+        };
+        let units = HealthSpec::UnitsUnchanged {
+            expected_stopped: stopped.to_vec(),
+        };
+        let value = |unit: &str, expected: Option<&[&str]>| HealthSpec::FactValue {
+            read: ReadKey {
+                fact: Fact::Unit,
+                words: vec![unit.to_string()],
+            },
+            expected: expected.map(|v| v.iter().map(ToString::to_string).collect()),
+        };
+        let ssh = HealthSpec::SshReconnect;
+        assert_eq!(
+            of(StepType::ServiceDisable, &["cups"]),
+            Some(vec![ssh.clone(), ports.clone(), units.clone()])
+        );
+        assert_eq!(
+            of(StepType::FirewallDefaultDrop, &["22", "-"]),
+            Some(vec![ssh.clone(), ports])
+        );
+        assert_eq!(
+            of(StepType::ConfigSet, &["journald", "Storage-persistent"]),
+            Some(vec![
+                ssh.clone(),
+                units.clone(),
+                value("systemd-journald.service", None)
+            ])
+        );
+        assert_eq!(
+            of(StepType::ConfigSet, &["login_defs", "UMASK-027"]),
+            Some(vec![ssh.clone(), units])
+        );
+        assert_eq!(
+            of(StepType::ServiceEnable, &["rsyslog"]),
+            Some(vec![
+                ssh.clone(),
+                value(
+                    "rsyslog.service",
+                    Some(&["enabled active", "static active"])
+                )
+            ])
+        );
+        assert_eq!(
+            of(StepType::AuditRulesAdd, &["identity"]),
+            Some(vec![ssh.clone(), value("auditd.service", None)])
+        );
+        assert_eq!(
+            of(StepType::FirewallRestrictPort, &["8080", "10.0.0.0/8"]),
+            Some(vec![ssh, HealthSpec::TcpConnect { port: 8080 }])
+        );
+        for port in ["0", "x", "+1", "65536"] {
+            assert_eq!(of(StepType::FirewallRestrictPort, &[port, "::1"]), None);
+        }
+    }
+
+    /// `fact_value` after `service_enable` accepts exactly the values for which the check that the
+    /// step fixes is clean.
+    #[test]
+    fn the_accepted_values_are_the_clean_values_of_the_check() {
+        let library = Library::built_in().unwrap();
+        let mut entries = Vec::new();
+        for check in library.checks.values() {
+            let Some(Fix {
+                step: StepType::ServiceEnable,
+                unit: Some(unit),
+                ..
+            }) = &check.fix
+            else {
+                continue;
+            };
+            entries.push(unit.as_str());
+            let value = StepType::ServiceEnable.unit_value(&[unit]).unwrap();
+            let accepted = value.accepted.unwrap();
+            let distribution = check.distributions[0].as_str();
+            let requirements = check
+                .requires
+                .iter()
+                .map(|id| (id.clone(), RequirementState::Clean))
+                .collect();
+            for file_state in ["enabled", "static", "disabled", "masked"] {
+                for active_state in ["active", "inactive"] {
+                    let shown = format!("{file_state} {active_state}");
+                    let reads = check
+                        .needed_reads()
+                        .into_iter()
+                        .map(|key| {
+                            assert_eq!(key.words, [value.unit], "{unit}");
+                            (key, ReadOutcome::Complete(shown.clone()))
+                        })
+                        .collect();
+                    let state = check
+                        .evaluate(&Context {
+                            distribution: Some(distribution),
+                            reads: &reads,
+                            requirements: &requirements,
+                            today: "2026-01-01",
+                        })
+                        .state;
+                    let takes = accepted.iter().any(|a| protocol::steps::accepts(a, &shown));
+                    assert_eq!(takes, state == State::Clean, "{unit} {shown}: {state:?}");
+                }
+            }
+        }
+        entries.sort_unstable();
+        assert_eq!(entries, ["cron", "logrotate-timer", "rsyslog"]);
     }
 
     /// The loader refuses `any_line` on every fact that takes an argument, except `unit`,

@@ -833,13 +833,11 @@ fn check_unit(
     if step.check_words(&[unit]).is_err() {
         return refused(format!("{unit:?} is not an entry of {table}"));
     }
-    let stands_for = match unit {
-        "aide-timer" => "dailyaidecheck.timer".to_string(),
-        "logrotate-timer" => "logrotate.timer".to_string(),
-        _ => format!("{unit}.service"),
-    };
-    if step == StepType::ServiceEnable && !reads.iter().any(|k| k.words == [stands_for.as_str()]) {
-        return refused(format!("the check does not read the unit of {unit:?}"));
+    if step == StepType::ServiceEnable {
+        let stands_for = step.unit_value(&[unit]).map(|value| value.unit);
+        if !stands_for.is_some_and(|name| reads.iter().any(|k| k.words == [name])) {
+            return refused(format!("the check does not read the unit of {unit:?}"));
+        }
     }
     Ok(())
 }

@@ -991,6 +991,28 @@ mod tests {
     }
 
     #[test]
+    fn a_read_that_fails_before_the_approval_leaves_the_plan_pending() {
+        let mut refusal = line(Some("p0g"), "refusal", "fix_approve", None);
+        refusal["outputs"] = json!({ "reason": "read_failed", "detail": "x" });
+        let mut lines = applied_plan("p0g");
+        lines.insert(1, refusal);
+        let p = &convert(&lines).unwrap().plans[0];
+        assert_eq!(
+            actions(&p.fixflow),
+            [
+                "GwPlan",
+                "GwRefuse",
+                "GwApprove",
+                "GwSendApply",
+                "GwApplied"
+            ]
+        );
+        assert_eq!(p.fixflow_cut, None);
+        let actions = actions(&p.record);
+        assert_eq!(actions[..3], ["PlanLine", "Refuse", "WriteApproval"]);
+    }
+
+    #[test]
     fn a_refusal_maps_in_any_plan_state() {
         // A refusal of a plan id that the gateway does not hold, then one while the plan runs.
         let id = Some("p0f");

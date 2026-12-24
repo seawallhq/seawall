@@ -457,6 +457,9 @@ They live in `crates/protocol`, and [check_library.md](check_library.md) extends
     The helper holds this list, and the check `default-account-unlocked` of `accounts.toml` reads the same accounts, in the same order.
 *   **Health types,** run from the tool's machine: `ssh_reconnect`.
     `tcp_connect <port>`.
+    `ports_unchanged`.
+    `units_unchanged`.
+    `fact_value`.
     Each runs under a time limit and gives a pass, or a fail with a reason.
     *   `ssh_reconnect` makes a new SSH connection as `seawall-read` with the pinned host key and reads `helper_checksum`, as `scope_check` does.
         It passes when the checksum is the one of the helper that ships with the tool.
@@ -471,8 +474,14 @@ They live in `crates/protocol`, and [check_library.md](check_library.md) extends
     *   `tcp_connect` makes one TCP connection to the port on the target and closes it at once, with nothing sent.
         It passes when the connection opens, and fails with `connect_failed` or `timeout`.
         Its limit is 10 seconds, with the name lookup inside it.
-    *   The `outputs` of the fix flow's record line hold `health`, `argument` (the port, or null), `passed`, `reason` (null for a pass) and `detail`.
-        `detail` holds fingerprints, checksums and addresses, never key material.
+    *   The other three compare the target after the step with its state from before the step.
+        "Health types" of [check_library.md](check_library.md) gives their rules, their reads and what they leave out.
+        No step type that the helper performs today has one of them.
+    *   The `outputs` of the fix flow's record line hold `health`, `argument` (the port, the fact with its words for `fact_value`, or null), `passed`, `reason` (null for a pass), `item` and `detail`.
+        `item` is what one of the three comparing checks failed on: the port as `tcp/5432`, the unit, the value that was read, or the name of a fact that it failed to read.
+        In every other case it is null.
+        A comparing check also has `after`, the state that it read after the step.
+        `detail` holds fingerprints, checksums, addresses and what was compared, never key material.
     *   The fix flow does not check "from an allowed address" before it applies.
         The gateway cannot know the address that the target sees: behind NAT, such as the user-mode network of the range, the target sees another address than the gateway's local one.
         The health checks `ssh_reconnect` and `tcp_connect` after the apply, the guard delay and the reverse on a failed health check cover a firewall step that shuts the tool out.
@@ -826,18 +835,24 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     `fix_plan` builds the block and adds `block` and `block_sha256` to the plan ([check_library.md](check_library.md), "Approver-signed plans").
 *   **`fix_approve`.** `{"op":"fix_approve","plan_id":<id>,"signature":<armored SSHSIG>}`, by an approver only.
     Refusals, each one `refusal` line with `corr` the plan id: `stopped`, `signature_missing`, `unknown_plan`, `plan_not_pending`, `plan_expired` (the plan is removed and the target is free), then the signature checks of [check_library.md](check_library.md), "Approver-signed plans": `signature_invalid` for a plan with no block, `approvers_file_invalid`, `key_unknown` or `signature_invalid`, `key_revoked` and `key_not_yours`, then `scope_file_invalid`, `not_in_scope` and `read_key_invalid`.
+    These come before any target call.
     The plan checks are made under the lock, the others with no lock held.
+    Then, for a plan with a health check that compares the target before and after the step, the gateway checks that fewer than 8 plans run (`executor_busy`) and reads the state of the target, for at most 110 seconds.
+    A fact that cannot be read is the refusal `read_failed`, with the fact and the cause in `detail`: nothing goes to the executor, and the plan stays pending.
     Only then does the plan move from pending to running, under the lock.
+    The move can refuse after the read, because the plan can expire, start or meet a stop meanwhile.
     The move checks again that the plan is pending and not expired, then that the gateway is not stopped (`stopped`), then that fewer than 8 plans run (`executor_busy`), so a refusal leaves the plan pending.
     Each run holds at most one executor connection at a time, so the gateway itself holds at most the 8 that the executor serves.
     An executor that hangs can still count a connection that the gateway closed at its deadline, and then answers a later request with `busy`.
     Then, in this order:
     1.  An `approval` line, action `fix_approve`, `outputs` the plan with the signer's `key_id`, `key_fingerprint` and `signature`.
+        When the gateway read the state before the step, the plan holds it as `before`, in this line and in each later `intent` line of the plan.
         An `intent` line, action `apply`, `outputs` the plan.
         When either write fails, the response is `record_failed`, the plan is pending again, and nothing goes to the executor ("Write order").
     2.  `apply` to the executor with the plan's step, words and guard delay, its block and the signature.
         The plan keeps the guard delay of its `fix_plan`, so an edit of the configuration file after the plan does not change it.
     3.  After an `ok` apply, the health checks of the step type, in order, `ssh_reconnect` with its 20 seconds and `tcp_connect` with its 10, on the scope's target with the read key.
+        The checks that compare the target take at most 120 seconds together: a wait of 10, one batch of 30 and the connections to the ports, 80.
         They stop at the first that fails.
         When all pass, `confirm` for a plan with a guard delay, then an `outcome` line, action `apply`, state `applied`, or `unknown` when `confirm` fails.
         When one fails, an `outcome` line, action `apply`, state `failed`, an `intent` line, action `reverse`, `reverse` to the executor and an `outcome` line, action `reverse`.
@@ -1440,6 +1455,7 @@ Crate order, each depending only on those before it: `evidence`.
 *   `crates/gateway/src/fix_flow.rs` (Create): plan, approval, intent, call to the executor, health check, outcome, reverse.
     It holds the plan table with its reservation, expiry and busy targets, the plan id, the executor client, the state map and the run of `fix_approve` and `fix_reverse` against a trait for the executor, a trait for the health checks and a record write, so its unit tests fake each one.
     Every request to the executor, the `cancel` of the recovery included, goes through one function with one deadline for the connect, the write and the read.
+    A plan holds the state of the target from before its step, for the health checks that compare it.
 *   `crates/gateway/src/retest.rs` (Create): the pairs of target and check id of the record that `retest` runs ("Re-test"), as a pure scan of the record lines, and the closed pairs whose check id names no built-in check.
 *   `crates/gateway/src/report.rs` (Create): the current state of each target for `report`, from its latest complete run with the profile of the scope file, as a pure scan of the record lines, with the counts by area and exposure, the ranked findings and the exit code.
     `crates/web` uses the same rule, so a page and `seawall report` give the same states.
@@ -1455,10 +1471,11 @@ Crate order, each depending only on those before it: `evidence`.
 *   `crates/gateway/tests/support/signing.rs` (Create): signs plan blocks for the tests of the gateway.
 *   `crates/gateway/tests/support/feed.rs` (Create): writes generations of made-up security data for the tests of the import.
 *   `crates/gateway/src/clock.rs` (Create): the time of the tool's machine and its day in UTC, for the record, the plans and the release check.
-*   `crates/gateway/src/health.rs` (Create): the two health types, `ssh_reconnect` and `tcp_connect`, each with its time limit and its outcome.
+*   `crates/gateway/src/health.rs` (Create): the five health types, each with its time limit and its outcome, and the read of the state before a step.
     Its unit tests cover a pass, a fail and a timeout of each against the test SSH server and a local listener.
     For `ssh_reconnect`, they also cover a server that resets the first connections and then accepts, one that resets every connection, another host key after a reset, a refused sign-in with one attempt, and a closed port.
     The test SSH server is in `crates/gateway/tests/support/ssh_server.rs`, shared with `gateway_tests.rs`, the unit tests of `read.rs` and those of `crates/range-test`.
+*   `crates/gateway/src/unchanged.rs` (Create): the comparisons of `ports_unchanged` and `units_unchanged` as pure functions of two values, with the closed list of the ports and services that they leave out.
 *   `crates/gateway/tests/gateway_tests.rs` (Create): cases: target not in scope.
     Non-approver approves.
     Second plan for a busy target.
@@ -1624,11 +1641,12 @@ Crate order, each depending only on those before it: `evidence`.
         [docs/agents.md](../agents.md) gives the output and the refusals.
         `fix reverse <plan>` sends `{"op":"fix_reverse","plan_id"}`.
         `fix approve`, `fix export` and `fix reverse` are for a person in the approvers group.
-        The read timeouts are 570 seconds for `fix approve` (an executor request of at most 180 seconds for `apply`, the health checks' 20 and 10 seconds, and 180 for `confirm` or `reverse`, 390 in all) and 300 seconds for `fix reverse` (one executor request of at most 180 seconds), so the gateway answers first.
-        An accepted response has a `fingerprint`, a `plan_id`, a `target` and a `state`, and for `fix approve` `health`, an array of objects with a known health type as `health`, a port or null as `argument`, a bool `passed` and a `reason` when `passed` is false.
+        The read timeouts are 670 seconds for `fix approve` (the state before the step 110, an executor request of at most 180 seconds for `apply`, `ssh_reconnect` 20, the checks that compare the target 120, and 180 for `confirm` or `reverse`, 610 in all, plus a minute) and 300 seconds for `fix reverse` (one executor request of at most 180 seconds), so the gateway answers first.
+        An accepted response has a `fingerprint`, a `plan_id`, a `target` and a `state`, and for `fix approve` `health`, an array of objects with a known health type as `health`, a port, `unit <unit>` or null as `argument`, a bool `passed` and a `reason` when `passed` is false.
+        An `item` is null, absent or 1 to 300 characters: letters, digits, `@`, `.`, `_`, `:`, `/`, `\`, `-` and single spaces between words.
         Each string that the command prints has a closed form, so a line break or a control character in it is `bad_response`.
         An error does not print the value.
-        They print `plan: <id>`, `target: <name>`, `state: <plan state>` and, for `fix approve`, one line `health <type> [<argument>] passed` or `health <type> [<argument>] failed <reason>` for each health check that ran.
+        They print `plan: <id>`, `target: <name>`, `state: <plan state>` and, for `fix approve`, one line `health <type> [<argument>] passed` or `health <type> [<argument>] failed <reason> [<item>]` for each health check that ran.
         Exit 0 only for state `applied` (`fix approve`) or `reversed` (`fix reverse`).
         Any other state exits 1 with `<command>: plan <id> ended <state>` on standard error.
         `record_failed` with `plan_id` and `state` prints `plan:` and `state:`, then the refusal, exit 1.

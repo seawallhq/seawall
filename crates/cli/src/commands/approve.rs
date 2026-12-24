@@ -31,7 +31,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use protocol::plan_block::{PlanBlock, format_utc};
-use protocol::steps::{HealthType, StepType};
+use protocol::steps::StepType;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use ssh_key::{Algorithm, HashAlg, LineEnding, PrivateKey};
@@ -81,16 +81,13 @@ struct Shown {
     health: Vec<String>,
 }
 
-/// The health checks of the block's step, as `plan_show` writes them: `tcp_connect` with its port,
-/// the first word of the step.
+/// The health checks of the block's step, as `plan_show` writes them: each name, with its argument
+/// for the types that have one.
 fn health_checks(block: &PlanBlock) -> Vec<String> {
-    let port = block.args.first().map(String::as_str);
-    let types = block.step.health().iter();
-    types
-        .map(|health| match health {
-            HealthType::SshReconnect => health.name().to_string(),
-            HealthType::TcpConnect => fix::with_argument(health.name(), port),
-        })
+    let words: Vec<&str> = block.args.iter().map(String::as_str).collect();
+    let checks = block.step.health_checks(&words).into_iter();
+    checks
+        .map(|(health, argument)| fix::with_argument(health.name(), argument.as_deref()))
         .collect()
 }
 
@@ -632,6 +629,35 @@ mod tests {
             panic!("accepted a refusal");
         };
         assert_eq!(outcome.json["error"], "unknown_plan");
+    }
+
+    #[test]
+    fn a_card_whose_health_checks_are_not_those_of_the_step_is_refused() {
+        let text = String::from_utf8(block().to_bytes().unwrap()).unwrap();
+        for health in [
+            json!([]),
+            json!(null),
+            json!(["ssh_reconnect"]),
+            json!(["tcp_connect 5432", "ssh_reconnect"]),
+            json!(["ssh_reconnect", "tcp_connect"]),
+            json!(["ssh_reconnect", "tcp_connect 22"]),
+            json!(["ssh_reconnect", "ports_unchanged"]),
+            json!(["ssh_reconnect", "tcp_connect 5432", "units_unchanged"]),
+        ] {
+            let mut answer: Value = serde_json::from_slice(&response(&text)).unwrap();
+            answer["card"]["health"] = health.clone();
+            let line = answer.to_string().into_bytes();
+            let Err(outcome) = parse_show(&line, "p0123456789abcdef", "fix approve") else {
+                panic!("accepted {health}");
+            };
+            assert_eq!(outcome.json["error"], "bad_response");
+        }
+        // No block has a step that the helper does not perform yet, so this takes the fields.
+        let mut block = block();
+        block.step = StepType::ServiceEnable;
+        block.args = vec!["cron".into()];
+        let checks = ["ssh_reconnect", "fact_value unit cron.service"];
+        assert_eq!(health_checks(&block), checks);
     }
 
     /// No text of the gateway reaches the terminal when it does not have its closed form.

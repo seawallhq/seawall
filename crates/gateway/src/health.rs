@@ -1,33 +1,67 @@
-//! The health checks of a plan: `ssh_reconnect` and `tcp_connect`. The step type of the fix
-//! gives them (`StepType::health` in crates/protocol). The fix flow runs them from the tool's
-//! machine after it applies a step, and writes the `Outcome` to the `outputs` of the step's
-//! record line.
+//! The health checks of a plan. The step type of the fix gives them (`StepType::health` in
+//! crates/protocol). The fix flow runs them from the tool's machine after it applies a step, and
+//! writes the `Outcome` to the `outputs` of the step's record line.
+//!
+//! `ports_unchanged`, `units_unchanged` and `fact_value` compare the target after the step with the
+//! target before it. `read_before` gives the state from before the step, which the plan keeps, and
+//! `Comparison` reads the state after it, once for all of a plan's checks. `unchanged.rs` compares
+//! the ports and the units.
 //!
 //! Each check runs under a time limit that the caller gives and ends in a pass or a fail with a
 //! reason. `ssh_reconnect` tries again, inside its limit, while the target refuses, resets or closes
-//! the connection before it shows its host key, because the step before it can reload sshd. Neither
-//! check holds a lock or writes the record. See docs/designs/seawall.md, "Closed lists"
+//! the connection before it shows its host key, because the step before it can reload sshd. No check
+//! holds a lock or writes the record. See docs/designs/seawall.md, "Closed lists"
 //! (the Health types), "Check files" (the health checks of each step), "Processes on the tool's
-//! machine" (the gateway service) and "Detailed Implementation Plan", "5. `crates/gateway/`".
+//! machine" (the gateway service) and "Detailed Implementation Plan", "5. `crates/gateway/`", and
+//! docs/designs/check_library.md, "Health types".
 
+use std::collections::BTreeSet;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use checks::{Fact, HealthSpec, ReadKey};
+use gateway::limits;
+use protocol::steps::accepts;
 use protocol::sums::{HelperSums, SumMatch};
 use russh::keys::PrivateKey;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
+use tokio::task::JoinSet;
 
-use crate::read::{self, Attempts};
+use crate::read::{self, Attempts, ReadError};
 use crate::scope::{self, Target};
+use crate::unchanged::{self, Lost};
 
 /// The production limit of `ssh_reconnect`. It is below `read::CALL_TIMEOUT`, so this limit
 /// ends first and a stalled call gives `timeout`.
 pub const SSH_RECONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// The production limit of `tcp_connect`.
 pub const TCP_CONNECT_TIMEOUT: Duration = read::CONNECT_TIMEOUT;
+// The command line waits for the sum of these limits.
+const _: () = assert!(
+    SSH_RECONNECT_TIMEOUT.as_secs() <= limits::SSH_RECONNECT_SECONDS
+        && TCP_CONNECT_TIMEOUT.as_secs() <= limits::TCP_CONNECT_SECONDS
+);
+
+/// The times of the checks that compare the target before and after the step.
+#[derive(Debug, Clone, Copy)]
+pub struct Times {
+    /// The wait before the reads after the step.
+    pub wait: Duration,
+    /// The deadline of one batch of reads, from its start.
+    pub read: Duration,
+    /// The limit of one TCP connection to a port.
+    pub connect: Duration,
+}
+
+/// The production times.
+pub const TIMES: Times = Times {
+    wait: Duration::from_secs(limits::HEALTH_WAIT_SECONDS),
+    read: Duration::from_secs(limits::HEALTH_READ_DEADLINE_SECONDS),
+    connect: Duration::from_secs(limits::PORT_CONNECT_SECONDS),
+};
 
 /// The result of one health check.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +72,11 @@ pub struct Outcome {
     pub reason: Option<&'static str>,
     /// What the check saw: fingerprints, checksums and addresses, never key material.
     pub detail: String,
+    /// What a comparing check failed on: the port as `tcp/5432`, the unit, the value that was read,
+    /// or the name of a fact that could not be read. A pass has none.
+    pub item: Option<String>,
+    /// What a comparing check read after the step, in the form of [`Before::json`].
+    pub after: Option<Value>,
 }
 
 impl Outcome {
@@ -46,14 +85,18 @@ impl Outcome {
             passed: true,
             reason: None,
             detail,
+            item: None,
+            after: None,
         }
     }
 
-    fn fail(reason: &'static str, detail: String) -> Outcome {
+    pub fn fail(reason: &'static str, detail: String) -> Outcome {
         Outcome {
             passed: false,
             reason: Some(reason),
             detail,
+            item: None,
+            after: None,
         }
     }
 
@@ -66,15 +109,21 @@ impl Outcome {
         Outcome::fail("timeout", format!("no result within {limit}"))
     }
 
-    /// The `outputs` of a record line for this outcome of `health` with its argument.
+    /// The `outputs` of a record line for this outcome of `health` with its argument. Only a check
+    /// that compares the target before and after the step has `after`.
     pub fn outputs(&self, health: &str, argument: Option<&str>) -> Value {
-        json!({
+        let mut outputs = json!({
             "health": health,
             "argument": argument,
             "passed": self.passed,
             "reason": self.reason,
+            "item": self.item,
             "detail": self.detail,
-        })
+        });
+        if let Some(after) = &self.after {
+            outputs["after"] = after.clone();
+        }
+        outputs
     }
 }
 
@@ -167,6 +216,313 @@ async fn connect_outcome(
             Outcome::pass(format!("connected from {local} to {peer}"))
         }
     }
+}
+
+/// The ports of a target that took part in `ports_unchanged`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OpenPorts {
+    /// The ports that accepted a connection, lowest first.
+    accepted: Vec<u16>,
+    /// The number of ports that got no connection, because the target has too many.
+    unconnected: usize,
+}
+
+/// One read of a fact and its result.
+type ReadResult = (ReadKey, Result<String, ReadError>);
+
+/// The state of a target before a step: what the comparing checks of its plan need.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Before {
+    values: Vec<(ReadKey, String)>,
+    /// `None` for a plan without `ports_unchanged`.
+    ports: Option<OpenPorts>,
+}
+
+impl Before {
+    /// The state as the record keeps it: `reads`, each in the form of a `read` line, and for
+    /// `ports_unchanged` the ports that accepted a connection and the number of ports that got none.
+    pub fn json(&self) -> Value {
+        let reads = self.values.iter();
+        let reads = reads.map(|(key, value)| crate::read_outputs(key, Ok(value)));
+        state_json(reads.collect(), self.ports.as_ref())
+    }
+
+    /// The value of this read. `read_before` fails without it, so a plan's own reads have one.
+    fn value(&self, key: &ReadKey) -> Option<&str> {
+        let mut values = self.values.iter();
+        values.find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+    }
+}
+
+#[cfg(test)]
+impl Before {
+    /// A state for the tests of the modules that only pass it on.
+    pub fn of(values: &[(ReadKey, &str)], accepted: &[u16]) -> Before {
+        let values = values.iter();
+        Before {
+            values: values.map(|(k, v)| (k.clone(), v.to_string())).collect(),
+            ports: Some(OpenPorts {
+                accepted: accepted.to_vec(),
+                unconnected: 0,
+            }),
+        }
+    }
+}
+
+/// The form of a state in the record, before and after the step.
+fn state_json(reads: Vec<Value>, ports: Option<&OpenPorts>) -> Value {
+    json!({
+        "reads": reads,
+        "accepted_ports": ports.map(|p| &p.accepted),
+        "unconnected_ports": ports.map(|p| p.unconnected),
+    })
+}
+
+/// The read that a check compares, or `None` for a check that compares nothing.
+fn compared_read(check: &HealthSpec) -> Option<ReadKey> {
+    let whole = |fact| ReadKey {
+        fact,
+        words: Vec::new(),
+    };
+    match check {
+        HealthSpec::SshReconnect | HealthSpec::TcpConnect { .. } => None,
+        HealthSpec::PortsUnchanged { .. } => Some(whole(Fact::ListeningPorts)),
+        HealthSpec::UnitsUnchanged { .. } => Some(whole(Fact::ActiveUnits)),
+        HealthSpec::FactValue { read, .. } => Some(read.clone()),
+    }
+}
+
+/// Whether one of the checks compares the target before and after the step, so that the plan needs
+/// the state from before it.
+pub fn compares(checks: &[HealthSpec]) -> bool {
+    checks.iter().any(|check| compared_read(check).is_some())
+}
+
+/// Reads what the checks compare, with one connection and one batch that ends `limit` after its
+/// start, apart from its closing. A read that gave no value has the error.
+async fn read_compared(
+    target: &Target,
+    key: Arc<PrivateKey>,
+    checks: &[HealthSpec],
+    limit: Duration,
+) -> Vec<ReadResult> {
+    let mut keys: Vec<ReadKey> = Vec::new();
+    for read in checks.iter().filter_map(compared_read) {
+        if !keys.contains(&read) {
+            keys.push(read);
+        }
+    }
+    let deadline = std::time::Instant::now() + limit;
+    let results = match read::inspect_batch(target, key, &keys, deadline).await {
+        Ok(results) => results,
+        Err(e) => vec![Err(e); keys.len()],
+    };
+    let checked = |key: ReadKey, result: Result<String, ReadError>| {
+        let result = result.and_then(|value| {
+            if key.fact.can_print(&value) {
+                Ok(value)
+            } else {
+                let detail = "the value does not have the form of its fact";
+                Err(ReadError::HelperFailed(detail.into()))
+            }
+        });
+        (key, result)
+    };
+    let pairs = keys.into_iter().zip(results);
+    pairs.map(|(key, result)| checked(key, result)).collect()
+}
+
+/// Opens one TCP connection to each port, at most `limits::PORT_CONNECTS_AT_ONCE` at once and each
+/// within `limit`, and closes it at once with nothing sent. It gives the ports that opened, lowest
+/// first. `connect` makes the connection, so the tests can count and hold them.
+async fn open_ports<T, F>(ports: &[u16], connect: impl Fn(u16) -> F, limit: Duration) -> Vec<u16>
+where
+    F: Future<Output = io::Result<T>> + Send + 'static,
+{
+    let mut waiting = ports.iter();
+    let mut running = JoinSet::new();
+    let mut open = BTreeSet::new();
+    loop {
+        while running.len() < limits::PORT_CONNECTS_AT_ONCE
+            && let Some(&port) = waiting.next()
+        {
+            let connection = connect(port);
+            running.spawn(async move {
+                let result = tokio::time::timeout(limit, connection).await;
+                matches!(result, Ok(Ok(_))).then_some(port)
+            });
+        }
+        match running.join_next().await {
+            None => return open.into_iter().collect(),
+            Some(result) => open.extend(result.ok().flatten()),
+        }
+    }
+}
+
+/// `open_ports` on the target.
+async fn open_target_ports(target: &Target, ports: &[u16], limit: Duration) -> Vec<u16> {
+    let connect = |port| TcpStream::connect((target.host.clone(), port));
+    open_ports(ports, connect, limit).await
+}
+
+/// Reads the state of the target that the comparing checks of a plan need, immediately before its
+/// step: one batch of their facts, then for `ports_unchanged` one TCP connection to each port of
+/// `unchanged::reachable`. A port that does not open is a result. A fact that cannot be read is an
+/// error, whose text names the fact, the reason and the cause.
+pub async fn read_before(
+    target: &Target,
+    key: Arc<PrivateKey>,
+    checks: &[HealthSpec],
+    times: &Times,
+) -> Result<Before, String> {
+    let mut before = Before {
+        values: Vec::new(),
+        ports: None,
+    };
+    for (key, result) in read_compared(target, key, checks, times.read).await {
+        let value = result.map_err(|e| {
+            let words: Vec<&str> = std::iter::once(key.fact.name())
+                .chain(key.words.iter().map(String::as_str))
+                .collect();
+            format!("{}: {}: {}", words.join(" "), e.reason(), e.detail())
+        })?;
+        before.values.push((key, value));
+    }
+    for check in checks {
+        if let HealthSpec::PortsUnchanged { expected_closed } = check
+            && let Some(value) = compared_read(check).and_then(|key| before.value(&key))
+        {
+            let limit = limits::MAX_PORT_CONNECTS;
+            let reachable = unchanged::reachable(value, target.port, expected_closed, limit);
+            before.ports = Some(OpenPorts {
+                accepted: open_target_ports(target, &reachable.ports, times.connect).await,
+                unconnected: reachable.over,
+            });
+        }
+    }
+    Ok(before)
+}
+
+/// The comparing checks of one run of a plan. The first of them waits and then reads the facts of
+/// all of them in one batch, so the state after the step costs one SSH connection. That matters on
+/// a target whose firewall limits the connections to the SSH port.
+pub struct Comparison {
+    checks: Vec<HealthSpec>,
+    before: Before,
+    times: Times,
+    /// The reads after the step, once a check made them.
+    after: Option<Vec<ReadResult>>,
+}
+
+impl Comparison {
+    /// The comparing checks among `checks`, against the state `before` that `read_before` gave for
+    /// them.
+    pub fn new(checks: Vec<HealthSpec>, before: Before, times: Times) -> Comparison {
+        Comparison {
+            checks,
+            before,
+            times,
+            after: None,
+        }
+    }
+
+    /// Runs one check. A read that failed fails the check that needs it and no other.
+    pub async fn run(
+        &mut self,
+        target: &Target,
+        key: Arc<PrivateKey>,
+        check: &HealthSpec,
+    ) -> Outcome {
+        let after = match &mut self.after {
+            Some(after) => after,
+            none => {
+                tokio::time::sleep(self.times.wait).await;
+                let reads = read_compared(target, key, &self.checks, self.times.read).await;
+                none.insert(reads)
+            }
+        };
+        let read = compared_read(check).and_then(|key| {
+            let before = self.before.value(&key)?;
+            let (key, result) = after.iter().find(|(k, _)| *k == key)?;
+            Some((key, before, result))
+        });
+        let Some((key, before, result)) = read else {
+            // The plan reads the state of each of its checks before the step.
+            return Outcome::fail("read_failed", "the check has no state to compare".into());
+        };
+        let reads = vec![crate::read_outputs(key, result.as_deref())];
+        let now = match result {
+            Ok(now) => now,
+            Err(e) => {
+                let reason = match e {
+                    ReadError::Deadline(_) => "timeout",
+                    e => e.reason(),
+                };
+                return Outcome {
+                    item: Some(key.fact.name().to_string()),
+                    after: Some(state_json(reads, None)),
+                    ..Outcome::fail(reason, e.detail())
+                };
+            }
+        };
+        let mut ports = None;
+        let (reason, lost, same) = match check {
+            HealthSpec::PortsUnchanged { expected_closed } => {
+                let was = self.before.ports.as_ref();
+                let accepted = was.map_or(&[][..], |p| &p.accepted);
+                let open = open_target_ports(target, accepted, self.times.connect).await;
+                let gone = accepted.iter().copied().filter(|p| !open.contains(p));
+                let refused: Vec<u16> = gone.collect();
+                let lost = unchanged::lost_port(before, now, expected_closed, &refused);
+                let same = format!(
+                    "the ports of before the step still listen, and {} still accept a connection",
+                    open.len()
+                );
+                ports = Some(OpenPorts {
+                    accepted: open,
+                    unconnected: was.map_or(0, |p| p.unconnected),
+                });
+                ("port_lost", lost, same)
+            }
+            HealthSpec::UnitsUnchanged { expected_stopped } => {
+                let lost = unchanged::lost_unit(before, now, expected_stopped);
+                let same = "the services of before the step still run".to_string();
+                ("unit_lost", lost, same)
+            }
+            HealthSpec::FactValue { expected, .. } => {
+                let accepted = match expected {
+                    Some(values) => values.iter().map(String::as_str).collect(),
+                    None => vec![before],
+                };
+                let taken = accepted.iter().any(|a| accepts(a, now));
+                let lost = (!taken).then(|| Lost {
+                    item: now.clone(),
+                    detail: format!("the value is {now:?}, expected {}", quoted(&accepted)),
+                });
+                ("value_differs", lost, format!("the value is {now:?}"))
+            }
+            HealthSpec::SshReconnect | HealthSpec::TcpConnect { .. } => {
+                unreachable!("a check that compares nothing has no read")
+            }
+        };
+        let outcome = match lost {
+            None => Outcome::pass(same),
+            Some(lost) => Outcome {
+                item: Some(lost.item),
+                ..Outcome::fail(reason, lost.detail)
+            },
+        };
+        Outcome {
+            after: Some(state_json(reads, ports.as_ref())),
+            ..outcome
+        }
+    }
+}
+
+/// The values in double quotes, with "or" between them.
+fn quoted(values: &[&str]) -> String {
+    let quoted: Vec<String> = values.iter().map(|v| format!("{v:?}")).collect();
+    quoted.join(" or ")
 }
 
 #[cfg(test)]
@@ -528,17 +884,507 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(5));
     }
 
+    const PORTS_CHECK: HealthSpec = HealthSpec::PortsUnchanged {
+        expected_closed: Vec::new(),
+    };
+    const UNITS_CHECK: HealthSpec = HealthSpec::UnitsUnchanged {
+        expected_stopped: Vec::new(),
+    };
+    /// Times of the tests that expect no timeout.
+    const QUICK: Times = Times {
+        wait: Duration::from_millis(1),
+        read: LONG,
+        connect: LONG,
+    };
+    const SSH_PORT: &str = "tcp 22 non-local ssh.service yes";
+    const UNITS: &str =
+        "cron.service simple active running 0\nrsyslog.service notify active running 0";
+
+    /// The check `fact_value` of `service_enable` for this entry.
+    fn enable_check(entry: &str) -> HealthSpec {
+        let step = checks::StepType::ServiceEnable;
+        let specs = HealthSpec::of_step(step, &[entry], &[], &[]).unwrap();
+        specs.into_iter().nth(1).unwrap()
+    }
+
+    /// The check `fact_value` that compares the value of cron.service with the one before the step.
+    fn same_value_check() -> HealthSpec {
+        let HealthSpec::FactValue { read, .. } = enable_check("cron") else {
+            panic!("not a fact_value check");
+        };
+        HealthSpec::FactValue {
+            read,
+            expected: None,
+        }
+    }
+
+    /// A target whose facts a test sets, and its read key.
+    struct Machine {
+        server: SshServer,
+        target: Target,
+        key: Arc<PrivateKey>,
+    }
+
+    impl Machine {
+        fn new(facts: &[(&str, &str)]) -> Machine {
+            let key = random_key();
+            let unknown = Reply {
+                exit: 64,
+                stdout: String::new(),
+                stderr: "seawall-helper: the fact is not in the test\n".into(),
+            };
+            let server = SshServer::start(&key, unknown);
+            let target = target(server.port, &server.host_key);
+            let machine = Machine {
+                server,
+                target,
+                key: Arc::new(key),
+            };
+            for (fact, value) in facts {
+                machine.set(fact, value);
+            }
+            machine
+        }
+
+        fn set(&self, fact: &str, value: &str) {
+            let command = format!("inspect {fact}");
+            self.server.set_reply(&command, Reply::value(value));
+        }
+
+        fn before(&self, checks: &[HealthSpec], times: &Times) -> Result<Before, String> {
+            block_on(read_before(
+                &self.target,
+                Arc::clone(&self.key),
+                checks,
+                times,
+            ))
+        }
+
+        /// The state before the step, then `step`, then the outcome of each check after it.
+        fn compare(
+            &self,
+            checks: &[HealthSpec],
+            step: impl FnOnce(),
+            times: Times,
+        ) -> Vec<Outcome> {
+            let before = self.before(checks, &QUICK).unwrap();
+            step();
+            let mut comparison = Comparison::new(checks.to_vec(), before, times);
+            block_on(async {
+                let mut outcomes = Vec::new();
+                for check in checks {
+                    let key = Arc::clone(&self.key);
+                    outcomes.push(comparison.run(&self.target, key, check).await);
+                }
+                outcomes
+            })
+        }
+    }
+
+    /// The reason and the item of a failed check, or `None` for a pass.
+    fn failure(outcome: &Outcome) -> Option<(&str, &str)> {
+        assert_eq!(outcome.passed, outcome.reason.is_none(), "{outcome:?}");
+        assert_eq!(outcome.passed, outcome.item.is_none(), "{outcome:?}");
+        assert!(outcome.after.is_some(), "{outcome:?}");
+        Some((outcome.reason?, outcome.item.as_deref()?))
+    }
+
+    #[test]
+    fn the_comparing_checks_pass_on_one_connection_and_one_batch() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let ports = format!("tcp {port} non-local nginx.service yes");
+        let machine = Machine::new(&[
+            ("listening_ports", &ports),
+            ("active_units", UNITS),
+            ("unit cron.service", "enabled active"),
+        ]);
+        let checks = [
+            HealthSpec::SshReconnect,
+            PORTS_CHECK,
+            UNITS_CHECK,
+            enable_check("cron"),
+        ];
+        assert!(compares(&checks) && !compares(&checks[..1]));
+        let outcomes = machine.compare(&checks[1..], || (), QUICK);
+        for outcome in &outcomes {
+            assert_eq!(failure(outcome), None, "{outcome:?}");
+        }
+        // One batch before the step and one after it.
+        assert_eq!(machine.server.connections(), 2);
+        assert_eq!(machine.server.commands(), ["inspect batch"; 2]);
+        let reads = "listening_ports\nactive_units\nunit cron.service\n";
+        assert_eq!(machine.server.inputs(), [reads; 2]);
+        assert_eq!(
+            outcomes[0].after,
+            Some(json!({
+                "reads": [{
+                    "fact": "listening_ports",
+                    "argument": null,
+                    "status": "complete",
+                    "value": ports,
+                }],
+                "accepted_ports": [port],
+                "unconnected_ports": 0,
+            }))
+        );
+        assert_eq!(
+            outcomes[2].after,
+            Some(json!({
+                "reads": [{
+                    "fact": "unit",
+                    "argument": "cron.service",
+                    "status": "complete",
+                    "value": "enabled active",
+                }],
+                "accepted_ports": null,
+                "unconnected_ports": null,
+            }))
+        );
+        let before = machine.before(&checks, &QUICK).unwrap().json();
+        assert_eq!(before["reads"].as_array().unwrap().len(), 3);
+        assert_eq!(before["reads"][1]["value"], UNITS);
+        assert_eq!(before["accepted_ports"], json!([port]));
+        assert_eq!(before["unconnected_ports"], 0);
+    }
+
+    #[test]
+    fn a_lost_port_fails_with_the_port() {
+        let machine = Machine::new(&[(
+            "listening_ports",
+            &format!("{SSH_PORT}\ntcp 5432 local postgresql.service no"),
+        )]);
+        let gone = || machine.set("listening_ports", SSH_PORT);
+        let outcomes = machine.compare(&[PORTS_CHECK], gone, QUICK);
+        assert_eq!(failure(&outcomes[0]), Some(("port_lost", "tcp/5432")));
+        assert!(outcomes[0].detail.starts_with("tcp/5432 listened"));
+    }
+
+    #[test]
+    fn a_port_that_stops_accepting_fails_with_the_port() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // Nothing listens on this port of a client's own socket, so it was not accepted before.
+        let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let closed = client.local_addr().unwrap().port();
+        let mut lines = [port, closed];
+        lines.sort_unstable();
+        let ports = lines.map(|p| format!("tcp {p} non-local a.service yes"));
+        let machine = Machine::new(&[("listening_ports", &ports.join("\n"))]);
+        let outcomes = machine.compare(&[PORTS_CHECK], || drop(listener), QUICK);
+        let item = format!("tcp/{port}");
+        assert_eq!(failure(&outcomes[0]), Some(("port_lost", item.as_str())));
+        assert!(outcomes[0].detail.contains("accepts none now"));
+        let after = outcomes[0].after.as_ref().unwrap();
+        assert_eq!(after["accepted_ports"], json!([]));
+        drop(client);
+    }
+
+    /// A port whose connect hangs after the step fails after the limit. Only Linux holds a connect to
+    /// a full accept queue: see `tcp_connect_times_out_on_a_full_accept_queue`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_port_that_hangs_fails_with_the_port() {
+        let (_listener, address) = full_listener();
+        let port = address.port();
+        let ports = format!("tcp {port} non-local a.service yes");
+        let machine = Machine::new(&[("listening_ports", &ports)]);
+        let mut fillers = Vec::new();
+        let fill = || {
+            while let Ok(stream) =
+                std::net::TcpStream::connect_timeout(&address, Duration::from_millis(200))
+            {
+                fillers.push(stream);
+                assert!(fillers.len() < 16, "the accept queue never filled");
+            }
+        };
+        let times = Times {
+            connect: SHORT,
+            ..QUICK
+        };
+        let outcomes = machine.compare(&[PORTS_CHECK], fill, times);
+        let item = format!("tcp/{port}");
+        assert_eq!(failure(&outcomes[0]), Some(("port_lost", item.as_str())));
+    }
+
+    #[test]
+    fn a_lost_unit_fails_with_the_unit() {
+        let machine = Machine::new(&[("active_units", UNITS)]);
+        let restarted = UNITS.replace(
+            "rsyslog.service notify active running 0",
+            "rsyslog.service notify active running 2",
+        );
+        let restart = || machine.set("active_units", &restarted);
+        let outcomes = machine.compare(&[UNITS_CHECK], restart, QUICK);
+        assert_eq!(
+            failure(&outcomes[0]),
+            Some(("unit_lost", "rsyslog.service"))
+        );
+        assert!(outcomes[0].detail.contains("NRestarts was 0 and is 2 now"));
+        let after = outcomes[0].after.as_ref().unwrap();
+        assert_eq!(after["reads"][0]["value"], restarted);
+    }
+
+    #[test]
+    fn a_value_is_compared_with_the_values_of_the_step() {
+        for (entry, unit, value, passes) in [
+            ("rsyslog", "rsyslog.service", "static active", true),
+            ("cron", "cron.service", "static active", false),
+            ("cron", "cron.service", "enabled active", true),
+            ("cron", "cron.service", "not-found", false),
+            (
+                "logrotate-timer",
+                "logrotate.timer",
+                "disabled active",
+                true,
+            ),
+            (
+                "logrotate-timer",
+                "logrotate.timer",
+                "enabled inactive",
+                false,
+            ),
+        ] {
+            let fact = format!("unit {unit}");
+            let machine = Machine::new(&[(&fact, "disabled inactive")]);
+            let enable = || machine.set(&fact, value);
+            let outcomes = machine.compare(&[enable_check(entry)], enable, QUICK);
+            let expected = (!passes).then_some(("value_differs", value));
+            assert_eq!(failure(&outcomes[0]), expected, "{entry} {value}");
+        }
+    }
+
+    #[test]
+    fn a_value_without_a_value_of_the_step_is_compared_with_the_one_before() {
+        for (after, passes) in [("static active", true), ("static failed", false)] {
+            let machine = Machine::new(&[("unit cron.service", "static active")]);
+            let step = || machine.set("unit cron.service", after);
+            let outcomes = machine.compare(&[same_value_check()], step, QUICK);
+            let expected = (!passes).then_some(("value_differs", after));
+            assert_eq!(failure(&outcomes[0]), expected);
+        }
+    }
+
+    #[test]
+    fn a_batch_that_stalls_fails_only_the_checks_without_their_read() {
+        let facts = [
+            ("active_units", UNITS),
+            ("unit cron.service", "enabled active"),
+        ];
+        let checks = [UNITS_CHECK, enable_check("cron")];
+        let limit = Duration::from_secs(1);
+        let times = Times {
+            read: limit,
+            ..QUICK
+        };
+        for (arrived, expected) in [
+            (
+                0,
+                [Some(("timeout", "active_units")), Some(("timeout", "unit"))],
+            ),
+            (1, [None, Some(("timeout", "unit"))]),
+        ] {
+            let machine = Machine::new(&facts);
+            let start = Instant::now();
+            let stall = || machine.server.stall_batch_after(arrived);
+            let outcomes = machine.compare(&checks, stall, times);
+            assert!(start.elapsed() >= limit);
+            assert!(start.elapsed() < limit * 8, "{:?}", start.elapsed());
+            assert_eq!([0, 1].map(|n| failure(&outcomes[n])), expected);
+            let after = outcomes[1].after.as_ref().unwrap();
+            assert_eq!(after["reads"][0]["status"], "deadline");
+        }
+        // The same stall fails `ports_unchanged`, which then makes no connection.
+        let machine = Machine::new(&[("listening_ports", SSH_PORT)]);
+        let stall = || machine.server.stall_batch_after(0);
+        let outcomes = machine.compare(&[PORTS_CHECK], stall, times);
+        assert_eq!(failure(&outcomes[0]), Some(("timeout", "listening_ports")));
+        let after = outcomes[0].after.as_ref().unwrap();
+        assert_eq!(after["accepted_ports"], Value::Null);
+    }
+
+    #[test]
+    fn a_batch_that_stalls_before_the_step_gives_no_state() {
+        let facts = [
+            ("active_units", UNITS),
+            ("unit cron.service", "enabled active"),
+        ];
+        let machine = Machine::new(&facts);
+        let checks = [UNITS_CHECK, enable_check("cron")];
+        machine.server.stall_batch_after(1);
+        let times = Times {
+            read: Duration::from_secs(1),
+            ..QUICK
+        };
+        let error = machine.before(&checks, &times).unwrap_err();
+        assert!(
+            error.starts_with("unit cron.service: deadline: "),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_read_that_the_target_refuses_has_its_reason() {
+        // The helper does not know the fact.
+        let machine = Machine::new(&[("unit cron.service", "enabled active")]);
+        let error = machine.before(&[UNITS_CHECK], &QUICK).unwrap_err();
+        assert_eq!(
+            error,
+            "active_units: helper_refused: seawall-helper: the fact is not in the test"
+        );
+        let refuse = || {
+            let refused = Reply {
+                exit: 1,
+                stdout: String::new(),
+                stderr: "seawall-helper: cannot read the unit\n".into(),
+            };
+            let command = "inspect unit cron.service";
+            machine.server.set_reply(command, refused);
+        };
+        let outcomes = machine.compare(&[enable_check("cron")], refuse, QUICK);
+        assert_eq!(failure(&outcomes[0]), Some(("cannot_read", "unit")));
+        assert_eq!(outcomes[0].detail, "seawall-helper: cannot read the unit");
+        // A value that the fact cannot print is no value.
+        machine.set("unit cron.service", "enabled perhaps");
+        let error = machine.before(&[enable_check("cron")], &QUICK).unwrap_err();
+        assert!(error.contains("helper_failed: the value does not have the form"));
+        // A target that is not reachable fails each read with the same reason.
+        machine.server.reset_always();
+        let error = machine.before(&[UNITS_CHECK], &QUICK).unwrap_err();
+        assert!(error.starts_with("active_units: unreachable: "), "{error}");
+    }
+
+    #[test]
+    fn a_helper_without_the_batch_is_read_fact_by_fact() {
+        let machine = Machine::new(&[
+            ("active_units", UNITS),
+            ("unit cron.service", "enabled active"),
+        ]);
+        let unknown = Reply {
+            exit: 64,
+            stdout: String::new(),
+            stderr: "seawall-helper: unknown fact\n".into(),
+        };
+        machine.server.set_reply("inspect batch", unknown);
+        let checks = [UNITS_CHECK, enable_check("cron")];
+        let outcomes = machine.compare(&checks, || (), QUICK);
+        assert_eq!([0, 1].map(|n| failure(&outcomes[n])), [None, None]);
+        assert_eq!(machine.server.connections(), 2);
+        let commands = [
+            "inspect batch",
+            "inspect active_units",
+            "inspect unit cron.service",
+        ];
+        assert_eq!(machine.server.commands(), commands.repeat(2));
+    }
+
+    #[test]
+    fn the_reads_after_the_step_wait_once() {
+        let machine = Machine::new(&[
+            ("active_units", UNITS),
+            ("unit cron.service", "enabled active"),
+        ]);
+        let checks = [UNITS_CHECK, enable_check("cron")];
+        let before = machine.before(&checks, &QUICK).unwrap();
+        let wait = Duration::from_millis(1500);
+        let mut comparison = Comparison::new(checks.to_vec(), before, Times { wait, ..QUICK });
+        let mut run = |check: &HealthSpec| {
+            let start = Instant::now();
+            let key = Arc::clone(&machine.key);
+            let outcome = block_on(comparison.run(&machine.target, key, check));
+            assert!(outcome.passed, "{outcome:?}");
+            start.elapsed()
+        };
+        assert!(run(&checks[0]) >= wait);
+        assert!(run(&checks[1]) < wait);
+        assert_eq!(TIMES.wait, Duration::from_secs(10));
+    }
+
+    #[test]
+    fn ports_that_never_answer_end_within_eight_limits() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        /// Counts a connection that is open, also when its limit drops it.
+        struct Open(Arc<AtomicUsize>);
+        impl Drop for Open {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        let (now, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let connect = |_port: u16| {
+            let (now, most) = (Arc::clone(&now), Arc::clone(&most));
+            async move {
+                let count = now.fetch_add(1, Ordering::SeqCst) + 1;
+                let _open = Open(now);
+                most.fetch_max(count, Ordering::SeqCst);
+                std::future::pending::<io::Result<()>>().await
+            }
+        };
+        let ports: Vec<u16> = (1..=limits::MAX_PORT_CONNECTS as u16).collect();
+        let limit = Duration::from_millis(200);
+        let start = Instant::now();
+        assert!(block_on(open_ports(&ports, connect, limit)).is_empty());
+        let elapsed = start.elapsed();
+        assert!(elapsed >= limit * 8, "{elapsed:?}");
+        assert!(elapsed < limit * 8 + Duration::from_secs(3), "{elapsed:?}");
+        assert_eq!(most.load(Ordering::SeqCst), limits::PORT_CONNECTS_AT_ONCE);
+        assert_eq!(now.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn open_ports_gives_the_ports_that_opened_in_order() {
+        let connect = |port: u16| async move {
+            // The later ports answer first.
+            tokio::time::sleep(Duration::from_millis(u64::from(40 - port))).await;
+            if port.is_multiple_of(3) {
+                Err(io::Error::from(io::ErrorKind::ConnectionRefused))
+            } else {
+                Ok(())
+            }
+        };
+        let ports: Vec<u16> = (1..=20).collect();
+        let open = block_on(open_ports(&ports, connect, LONG));
+        let expected: Vec<u16> = (1..=20).filter(|p| p % 3 != 0).collect();
+        assert_eq!(open, expected);
+        assert!(block_on(open_ports(&[], connect, LONG)).is_empty());
+    }
+
+    #[test]
+    fn a_target_with_too_many_ports_records_those_without_a_connection() {
+        let line = |port: u16| format!("tcp {port} non-local a.service yes");
+        // Behind a port forward, the SSH server has another port than the scope file.
+        let mut lines = vec![SSH_PORT.to_string()];
+        lines.extend((1001..=1065).map(line));
+        let machine = Machine::new(&[("listening_ports", &lines.join("\n"))]);
+        let before = machine.before(&[PORTS_CHECK], &QUICK).unwrap().json();
+        assert_eq!(before["unconnected_ports"], 1);
+
+        // The two SSH ports get no connection and are not counted, and are still compared.
+        let own = machine.target.port;
+        let ports = format!("{SSH_PORT}\ntcp {own} non-local a.service yes");
+        machine.set("listening_ports", &ports);
+        let before = machine.before(&[PORTS_CHECK], &QUICK).unwrap();
+        assert_eq!(machine.server.connections(), 2);
+        assert_eq!(before.json()["accepted_ports"], json!([]));
+        assert_eq!(before.json()["unconnected_ports"], 0);
+        let gone = || machine.set("listening_ports", SSH_PORT);
+        let outcomes = machine.compare(&[PORTS_CHECK], gone, QUICK);
+        let item = format!("tcp/{own}");
+        assert_eq!(failure(&outcomes[0]), Some(("port_lost", item.as_str())));
+    }
+
     #[test]
     fn outputs_keys_in_order() {
         let pass = Outcome::pass("connected".into()).outputs("tcp_connect", Some("22"));
         assert_eq!(
             pass.to_string(),
-            r#"{"argument":"22","detail":"connected","health":"tcp_connect","passed":true,"reason":null}"#
+            r#"{"argument":"22","detail":"connected","health":"tcp_connect","item":null,"passed":true,"reason":null}"#
         );
         let fail = Outcome::timeout(SSH_RECONNECT_TIMEOUT).outputs("ssh_reconnect", None);
         assert_eq!(
             fail.to_string(),
-            r#"{"argument":null,"detail":"no result within 20 seconds","health":"ssh_reconnect","passed":false,"reason":"timeout"}"#
+            r#"{"argument":null,"detail":"no result within 20 seconds","health":"ssh_reconnect","item":null,"passed":false,"reason":"timeout"}"#
         );
         assert!(SSH_RECONNECT_TIMEOUT < read::CALL_TIMEOUT);
     }
