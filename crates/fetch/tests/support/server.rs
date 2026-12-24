@@ -1,14 +1,16 @@
 //! A local HTTPS server with an authority of its own.
 //!
-//! The tests of crates/fetch and of crates/https share this file, and none uses all of it.
+//! The tests of crates/fetch, crates/https and crates/lookup share this file, and none uses all of it.
 
 #![allow(dead_code)]
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
 use rustls::crypto::CryptoProvider;
@@ -88,6 +90,23 @@ pub struct Server {
     authority: CertificateDer<'static>,
     replies: Replies,
     requests: Arc<Mutex<Vec<String>>>,
+    open: Arc<AtomicUsize>,
+}
+
+/// An open connection with a request. It counts until it is dropped.
+struct Open(Arc<AtomicUsize>);
+
+impl Open {
+    fn new(count: &Arc<AtomicUsize>) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Open(count.clone())
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl Server {
@@ -120,17 +139,20 @@ impl Server {
             authority: authority.der().clone(),
             replies: Arc::default(),
             requests: Arc::default(),
+            open: Arc::default(),
         };
         for (path, reply) in replies {
             server.set(path, reply);
         }
         let (replies, requests) = (server.replies.clone(), server.requests.clone());
+        let open = server.open.clone();
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let (tls, replies, requests) = (tls.clone(), replies.clone(), requests.clone());
+                let open = open.clone();
                 // A client that refuses the certificate ends the connection with an error.
                 thread::spawn(move || {
-                    let _ = serve(stream, tls, &replies, &requests);
+                    let _ = serve(stream, tls, &replies, &requests, &open);
                 });
             }
         });
@@ -158,6 +180,32 @@ impl Server {
     pub fn requests(&self) -> Vec<String> {
         self.requests.lock().unwrap().clone()
     }
+
+    /// Waits until the server has this number of requests.
+    pub fn wait_for_requests(&self, number: usize) {
+        self.wait(|server| server.requests().len() >= number);
+    }
+
+    /// How many requests have a client that has not closed its connection yet.
+    pub fn open(&self) -> usize {
+        self.open.load(Ordering::SeqCst)
+    }
+
+    /// Waits until the client of each request has closed its connection.
+    pub fn wait_until_closed(&self) {
+        self.wait(|server| server.open() == 0);
+    }
+
+    fn wait(&self, done: impl Fn(&Self) -> bool) {
+        let start = Instant::now();
+        while !done(self) {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "it did not happen"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
 
 fn serve(
@@ -165,6 +213,7 @@ fn serve(
     tls: Arc<ServerConfig>,
     replies: &Replies,
     requests: &Mutex<Vec<String>>,
+    open: &Arc<AtomicUsize>,
 ) -> std::io::Result<()> {
     let connection = ServerConnection::new(tls).map_err(std::io::Error::other)?;
     let mut stream = BufReader::new(StreamOwned::new(connection, stream));
@@ -175,6 +224,7 @@ fn serve(
         }
     }
     let path = head.split(' ').nth(1).unwrap_or_default().to_string();
+    let _open = Open::new(open);
     requests.lock().unwrap().push(head);
     let reply = replies.lock().unwrap().get(&path).cloned();
     let (bytes, stall) = match reply.unwrap_or_else(|| status("404 Not Found")) {

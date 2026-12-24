@@ -2853,9 +2853,10 @@ A fix goes through the gateway and a person's approval.
 ## The lookup socket
 
 The lookup socket `/run/seawall-lookup/lookup.sock` is not for agents.
-The lookup service `seawall-lookupd` asks DNS servers on the internet, and only root and the group `seawall-lookup` can connect to it.
+The lookup service `seawall-lookupd` asks DNS servers, two certificate search services and the address registries on the internet.
+Only root and the group `seawall-lookup` can connect to it.
 The gateway's user is the one member of that group.
-The gateway asks it for `domain_prove` and `domain_daily`.
+The gateway asks it for `domain_prove` and `domain_daily`, which need only DNS.
 An agent never connects to this socket, never runs `seawall-lookupd` and never joins the group.
 
 ## Check your own work

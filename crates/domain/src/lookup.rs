@@ -15,6 +15,8 @@ use std::str::FromStr;
 use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
 
+use crate::ct::{LoggedName, MAX_NAMES, Source, is_under};
+use crate::decision::hides_or_moves_text;
 use crate::proof::{record_name, valid_token};
 use crate::runs::valid_run_id;
 
@@ -31,6 +33,9 @@ pub const MAX_DETAIL: usize = 256;
 
 /// The most entries of `proof_dns`, over its two lists.
 pub const MAX_PROOF_SERVERS: usize = 32;
+
+/// The most characters of the network name and of the owner of an address.
+pub const MAX_OWNER_TEXT: usize = 256;
 
 /// Whether the text is a DNS name as the messages carry it: lower case, no trailing dot, at most
 /// 253 characters, in labels of 1 to 63 characters from `a-z`, `0-9`, `-` and `_` that neither
@@ -82,6 +87,21 @@ pub enum Request {
         domain: String,
         token: String,
     },
+    /// Search the certificate logs for the names under a domain.
+    Ct {
+        /// The run that asks, or null outside a run.
+        #[serde(deserialize_with = "Option::deserialize")]
+        run: Option<String>,
+        domain: String,
+    },
+    /// Ask the registry of an address who owns it.
+    Rdap {
+        /// The run that asks, or null outside a run.
+        #[serde(deserialize_with = "Option::deserialize")]
+        run: Option<String>,
+        #[serde(deserialize_with = "address")]
+        address: IpAddr,
+    },
     /// The run ended: drop what the resolver keeps for it.
     EndRun { run: String },
 }
@@ -93,6 +113,10 @@ pub enum Response {
     Resolved(Resolved),
     /// `proof_dns` ran. It is no verdict: [`crate::proof::proved`] judges it.
     Proof(DnsProof),
+    /// `ct` ran. Each source says for itself whether it failed.
+    Ct(Certificates),
+    /// `rdap` ran: the network of the address, or why there is none.
+    Rdap(Result<Network, SourceError>),
     /// `end_run` is done.
     Ended,
     /// The lookup service refused the request.
@@ -242,6 +266,138 @@ pub enum Answer {
     NoAnswer,
 }
 
+/// The values of the `ct` response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Certificates {
+    pub sources: Sources,
+    /// The names under the domain, sorted, each once. At most [`MAX_NAMES`].
+    pub names: Vec<LoggedName>,
+}
+
+impl Certificates {
+    /// Whether a logged wildcard certificate covers the host. The host can also be one that no
+    /// certificate names. `*.example.org` covers `www.example.org`, and neither `example.org` nor
+    /// `a.b.example.org`.
+    pub fn wildcard_covers(&self, host: &str) -> bool {
+        let parent = host.split_once('.').map(|(_, parent)| parent);
+        parent.is_some_and(|parent| {
+            let at = self
+                .names
+                .binary_search_by(|logged| logged.name.as_str().cmp(parent));
+            at.is_ok_and(|at| self.names[at].wildcard_below)
+        })
+    }
+}
+
+/// How the search went in each service.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sources {
+    #[serde(rename = "crt.sh")]
+    pub crtsh: SourceState,
+    pub certspotter: SourceState,
+}
+
+/// How the search went in one service. The names that it gave before a failure or a cut count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "SourceLine", into = "SourceLine")]
+pub enum SourceState {
+    /// The service answered. A limit can have cut the search.
+    Ok {
+        truncated: Option<Cut>,
+    },
+    Failed(SourceError),
+}
+
+/// The limit that ended the search in a service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Cut {
+    /// The search has [`MAX_NAMES`] names, and the service had one more.
+    Names,
+    /// The last page that the search takes was not empty.
+    Pages,
+    /// A page after the first one was too large.
+    Bytes,
+}
+
+/// Why a certificate service or a registry gave no answer, or not the whole one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum SourceError {
+    Timeout,
+    /// Another status than 200, of three digits. A redirect is one.
+    Http(u16),
+    TooLarge,
+    Malformed,
+    /// No allowed address, no connection, a refused certificate or a cut answer.
+    Unavailable,
+    /// No registry is known for the address. Only `rdap` gives it.
+    NoRegistry,
+}
+
+impl fmt::Display for SourceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SourceError::Timeout => f.write_str("timeout"),
+            SourceError::Http(status) => write!(f, "http_{status:03}"),
+            SourceError::TooLarge => f.write_str("too_large"),
+            SourceError::Malformed => f.write_str("malformed"),
+            SourceError::Unavailable => f.write_str("source_unavailable"),
+            SourceError::NoRegistry => f.write_str("no_registry"),
+        }
+    }
+}
+
+impl From<SourceError> for String {
+    fn from(error: SourceError) -> Self {
+        error.to_string()
+    }
+}
+
+impl TryFrom<String> for SourceError {
+    type Error = BadMessage;
+
+    fn try_from(word: String) -> Result<Self, BadMessage> {
+        Ok(match word.as_str() {
+            "timeout" => SourceError::Timeout,
+            "too_large" => SourceError::TooLarge,
+            "malformed" => SourceError::Malformed,
+            "source_unavailable" => SourceError::Unavailable,
+            "no_registry" => SourceError::NoRegistry,
+            other => {
+                let status = other
+                    .strip_prefix("http_")
+                    .filter(|code| code.len() == 3 && code.bytes().all(|b| b.is_ascii_digit()))
+                    .and_then(|code| code.parse().ok());
+                match status {
+                    Some(status) => SourceError::Http(status),
+                    None => return bad("a `reason` is not one of the list"),
+                }
+            }
+        })
+    }
+}
+
+/// An answer of a service that is not in its form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Malformed;
+
+impl From<Malformed> for SourceError {
+    fn from(_: Malformed) -> Self {
+        SourceError::Malformed
+    }
+}
+
+/// The network of an address, as its registry names it. Each text has 1 to [`MAX_OWNER_TEXT`]
+/// characters, no control character, none that hides or moves text, such as U+200B and U+202E, and
+/// no white space at either end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Network {
+    pub network: Option<String>,
+    pub owner: Option<String>,
+}
+
 /// Why the lookup service did not run a request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refused {
@@ -287,6 +443,11 @@ where
     T: Deserialize<'de>,
 {
     T::deserialize(deserializer).map(Some)
+}
+
+/// An address in its canonical text form.
+fn address<'de, D: Deserializer<'de>>(deserializer: D) -> Result<IpAddr, D::Error> {
+    canonical(String::deserialize(deserializer)?)
 }
 
 /// An address in its canonical text form, or null.
@@ -356,6 +517,19 @@ impl Request {
                     return bad("`token` is not 64 lower-case hex digits");
                 }
             }
+            Request::Ct { run, domain } => {
+                if run.as_deref().is_some_and(|run| !valid_run_id(run)) {
+                    return bad("`run` is not a run id");
+                }
+                if !valid_name(domain) {
+                    return bad("`domain` is not a lower-case DNS name");
+                }
+            }
+            Request::Rdap { run, .. } => {
+                if run.as_deref().is_some_and(|run| !valid_run_id(run)) {
+                    return bad("`run` is not a run id");
+                }
+            }
             Request::EndRun { run } => {
                 if !valid_run_id(run) {
                     return bad("`run` is not a run id");
@@ -407,6 +581,73 @@ struct ProofLine {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct CtLine {
+    ok: bool,
+    sources: Sources,
+    names: Vec<LoggedName>,
+}
+
+/// A [`SourceState`] in the message.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceLine {
+    state: SourceWord,
+    #[serde(deserialize_with = "Option::deserialize")]
+    reason: Option<SourceError>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    truncated: Option<Cut>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum SourceWord {
+    Ok,
+    Failed,
+}
+
+impl From<SourceState> for SourceLine {
+    fn from(state: SourceState) -> Self {
+        match state {
+            SourceState::Ok { truncated } => SourceLine {
+                state: SourceWord::Ok,
+                reason: None,
+                truncated,
+            },
+            SourceState::Failed(reason) => SourceLine {
+                state: SourceWord::Failed,
+                reason: Some(reason),
+                truncated: None,
+            },
+        }
+    }
+}
+
+impl TryFrom<SourceLine> for SourceState {
+    type Error = BadMessage;
+
+    fn try_from(line: SourceLine) -> Result<Self, BadMessage> {
+        match (line.state, line.reason, line.truncated) {
+            (SourceWord::Ok, None, truncated) => Ok(SourceState::Ok { truncated }),
+            (SourceWord::Failed, Some(reason), None) => Ok(SourceState::Failed(reason)),
+            _ => bad("`state`, `reason` and `truncated` do not fit together"),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RdapLine {
+    ok: bool,
+    #[serde(deserialize_with = "Option::deserialize")]
+    network: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    owner: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    reason: Option<SourceError>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct EndedLine {
     ok: bool,
 }
@@ -450,6 +691,27 @@ impl Response {
                     error: proof.error,
                     servers: proof.servers,
                     cname: proof.cname,
+                })
+            }
+            Response::Ct(found) => {
+                let found = found.clone();
+                serde_json::to_string(&CtLine {
+                    ok: true,
+                    sources: found.sources,
+                    names: found.names,
+                })
+            }
+            Response::Rdap(found) => {
+                let (network, reason) = match found.clone() {
+                    Ok(network) => (Some(network), None),
+                    Err(reason) => (None, Some(reason)),
+                };
+                let (network, owner) = network.map_or((None, None), |n| (n.network, n.owner));
+                serde_json::to_string(&RdapLine {
+                    ok: true,
+                    network,
+                    owner,
+                    reason,
                 })
             }
             Response::Ended => serde_json::to_string(&EndedLine { ok: true }),
@@ -506,6 +768,95 @@ pub fn parse_response(request: &Request, line: &[u8]) -> Result<Response, BadMes
             proof.check(domain)?;
             Ok(Response::Proof(proof))
         }
+        Request::Ct { domain, .. } => {
+            let line: CtLine = serde_json::from_slice(line)?;
+            let found = Certificates {
+                sources: line.sources,
+                names: line.names,
+            };
+            found.check(domain)?;
+            Ok(Response::Ct(found))
+        }
+        Request::Rdap { .. } => {
+            let line: RdapLine = serde_json::from_slice(line)?;
+            let network = Network {
+                network: line.network,
+                owner: line.owner,
+            };
+            network.check()?;
+            match line.reason {
+                None => Ok(Response::Rdap(Ok(network))),
+                Some(_) if network.network.is_some() || network.owner.is_some() => {
+                    bad("a failed `rdap` has a `network` or an `owner`")
+                }
+                Some(reason) => Ok(Response::Rdap(Err(reason))),
+            }
+        }
+    }
+}
+
+impl Certificates {
+    /// Whether these are values that a `ct` of this domain can have.
+    fn check(&self, domain: &str) -> Result<(), BadMessage> {
+        if self.names.len() > MAX_NAMES {
+            return bad("`names` holds over 10,000 names");
+        }
+        for logged in &self.names {
+            if !valid_name(&logged.name) || !is_under(&logged.name, domain) {
+                return bad("a name is not a lower-case DNS name under the domain");
+            }
+            let known: &[&[Source]] = &[
+                &[Source::CrtSh],
+                &[Source::CertSpotter],
+                &[Source::CrtSh, Source::CertSpotter],
+            ];
+            if !known.contains(&logged.sources.as_slice()) {
+                return bad("the `sources` of a name are empty, or not in order");
+            }
+        }
+        if !self.names.is_sorted_by(|one, next| one.name < next.name) {
+            return bad("`names` is not sorted, or lists a name twice");
+        }
+        for state in [self.sources.crtsh, self.sources.certspotter] {
+            match state {
+                SourceState::Failed(SourceError::NoRegistry) => {
+                    return bad("`no_registry` is no reason of a certificate service");
+                }
+                SourceState::Ok {
+                    truncated: Some(Cut::Names),
+                } if self.names.len() < MAX_NAMES => {
+                    return bad("the names are cut below their limit");
+                }
+                _ => {}
+            }
+        }
+        // It has one answer and no pages.
+        if let SourceState::Ok {
+            truncated: Some(Cut::Pages | Cut::Bytes),
+        } = self.sources.crtsh
+        {
+            return bad("`crt.sh` has no pages to cut");
+        }
+        Ok(())
+    }
+}
+
+impl Network {
+    fn check(&self) -> Result<(), BadMessage> {
+        let good = |text: &String| {
+            !text.is_empty()
+                && text.chars().count() <= MAX_OWNER_TEXT
+                && !text
+                    .chars()
+                    .any(|c| c.is_control() || hides_or_moves_text(c))
+                && text.trim() == text
+        };
+        if ![&self.network, &self.owner].into_iter().flatten().all(good) {
+            return bad(
+                "`network` or `owner` is empty, is too long, has a control or invisible character, or has white space at an end",
+            );
+        }
+        Ok(())
     }
 }
 
@@ -982,7 +1333,7 @@ mod tests {
         let good = json!({"op": "resolve", "run": null, "name": "example.org", "types": ["A"]});
         assert!(request(&good).is_ok());
         for (key, value) in [
-            ("op", json!("ct")),
+            ("op", json!("proof_file")),
             ("run", json!("r1")),
             ("run", json!(1)),
             ("name", json!("Example.org")),
@@ -1017,6 +1368,205 @@ mod tests {
             r#"{"op":"end_run","op":"end_run","run":"r0123456789abcdef"}"#,
         ] {
             assert!(parse_request(line.as_bytes()).is_err(), "{line}");
+        }
+    }
+
+    fn ask_ct() -> Request {
+        Request::Ct {
+            run: None,
+            domain: "example.org".into(),
+        }
+    }
+
+    fn ask_rdap() -> Request {
+        Request::Rdap {
+            run: Some(RUN.into()),
+            address: "2001:db8::1".parse().expect("address"),
+        }
+    }
+
+    #[test]
+    fn requests_to_the_sources_round_trip_and_have_one_form() {
+        for (request, expected) in [
+            (ask_ct(), r#"{"op":"ct","run":null,"domain":"example.org"}"#),
+            (
+                ask_rdap(),
+                r#"{"op":"rdap","run":"r0123456789abcdef","address":"2001:db8::1"}"#,
+            ),
+        ] {
+            let line = request.to_line().expect("line");
+            assert_eq!(line, expected);
+            assert_eq!(parse_request(line.as_bytes()), Ok(request));
+        }
+        for json in [
+            json!({"op": "ct", "run": null, "domain": "Example.org"}),
+            json!({"op": "ct", "run": "r1", "domain": "example.org"}),
+            json!({"op": "ct", "domain": "example.org"}),
+            json!({"op": "ct", "run": null, "domain": "example.org", "x": 1}),
+            json!({"op": "rdap", "run": null, "address": "192.0.2.01"}),
+            json!({"op": "rdap", "run": null, "address": "2001:DB8::1"}),
+            json!({"op": "rdap", "run": null, "address": null}),
+            json!({"op": "rdap", "run": "r1", "address": "192.0.2.1"}),
+            json!({"op": "rdap", "address": "192.0.2.1"}),
+        ] {
+            assert!(request(&json).is_err(), "{json}");
+        }
+    }
+
+    /// The JSON of a good `ct` response: `*.example.org` is logged, and `www.example.org`.
+    fn found() -> Json {
+        json!({
+            "ok": true,
+            "sources": {
+                "crt.sh": {"state": "failed", "reason": "http_503", "truncated": null},
+                "certspotter": {"state": "ok", "reason": null, "truncated": "pages"},
+            },
+            "names": [
+                {"name": "example.org", "sources": ["crt.sh", "certspotter"], "wildcard_below": true},
+                {"name": "www.example.org", "sources": ["certspotter"], "wildcard_below": false},
+            ],
+        })
+    }
+
+    #[test]
+    fn a_certificate_response_reads_back() {
+        let line = found().to_string();
+        let response = parse_response(&ask_ct(), line.as_bytes()).expect("good");
+        let again = response.to_line().expect("line");
+        assert_eq!(serde_json::from_str::<Json>(&again).expect("JSON"), found());
+        let Response::Ct(found) = response else {
+            panic!("{response:?}");
+        };
+        // The mark of a name tells about the names below it.
+        for (host, covered) in [
+            ("www.example.org", true),
+            ("other.example.org", true),
+            ("example.org", false),
+            ("a.www.example.org", false),
+            ("org", false),
+        ] {
+            assert_eq!(found.wildcard_covers(host), covered, "{host}");
+        }
+    }
+
+    #[test]
+    fn refused_certificate_responses() {
+        let parse = |json: &Json| parse_response(&ask_ct(), json.to_string().as_bytes());
+        assert!(parse(&found()).is_ok());
+        let ok = |cut: Json| json!({"state": "ok", "reason": null, "truncated": cut});
+        let failed = |why: &str| json!({"state": "failed", "reason": why, "truncated": null});
+        let crtsh = "/sources/crt.sh";
+        let certspotter = "/sources/certspotter";
+        for (path, value) in [
+            ("/names/0/name", json!("example.net")),
+            ("/names/0/name", json!("notexample.org")),
+            ("/names/0/name", json!("Example.org")),
+            ("/names/0/name", json!("*.example.org")),
+            ("/names/0/name", json!("www.example.org")),
+            ("/names/0/name", json!("x.example.org")),
+            ("/names/0/sources", json!([])),
+            ("/names/0/sources", json!(["crt.sh", "crt.sh"])),
+            ("/names/0/sources", json!(["certspotter", "crt.sh"])),
+            ("/names/0/sources", json!(["other"])),
+            ("/names/0/wildcard_below", json!(null)),
+            (crtsh, ok(json!("pages"))),
+            (crtsh, ok(json!("bytes"))),
+            // The names are below their limit.
+            (crtsh, ok(json!("names"))),
+            (certspotter, ok(json!("other"))),
+            (crtsh, failed("no_registry")),
+            (crtsh, failed("other")),
+            (crtsh, failed("http_50")),
+            (crtsh, failed("http_5000")),
+            (crtsh, failed("http_50x")),
+            (
+                crtsh,
+                json!({"state": "failed", "reason": null, "truncated": null}),
+            ),
+            (
+                crtsh,
+                json!({"state": "ok", "reason": "timeout", "truncated": null}),
+            ),
+            (
+                crtsh,
+                json!({"state": "failed", "reason": "timeout", "truncated": "names"}),
+            ),
+            (crtsh, json!({"state": "ok", "reason": null})),
+            ("/sources", json!({"crt.sh": ok(json!(null))})),
+            ("/ok", json!(null)),
+        ] {
+            let mut json = found();
+            *json.pointer_mut(path).expect("a value") = value;
+            assert!(parse(&json).is_err(), "{path} {json}");
+        }
+        for path in ["", "/sources", "/sources/crt.sh", "/names/0"] {
+            let mut json = found();
+            json.pointer_mut(path).expect("an object")["extra"] = json!(1);
+            assert!(parse(&json).is_err(), "{path} {json}");
+        }
+    }
+
+    #[test]
+    fn the_limit_of_names_fits_in_a_response() {
+        let label = "a".repeat(63);
+        let domain = format!("{label}.{label}.{}", "a".repeat(61));
+        let request = Request::Ct {
+            run: None,
+            domain: domain.clone(),
+        };
+        let logged = |n: usize| LoggedName {
+            name: format!("{n:063}.{domain}"),
+            sources: vec![Source::CrtSh, Source::CertSpotter],
+            wildcard_below: false,
+        };
+        let cut = |truncated| SourceState::Ok { truncated };
+        let mut found = Certificates {
+            sources: Sources {
+                crtsh: cut(None),
+                certspotter: cut(Some(Cut::Names)),
+            },
+            names: (0..MAX_NAMES).map(logged).collect(),
+        };
+        assert_eq!(found.names[0].name.len(), 253);
+        let response = Response::Ct(found.clone());
+        let line = response.to_line().expect("line");
+        assert_eq!(parse_response(&request, line.as_bytes()), Ok(response));
+        found.names.push(logged(MAX_NAMES));
+        let line = Response::Ct(found).to_line().expect("line");
+        assert!(line.len() <= MAX_RESPONSE);
+        assert!(parse_response(&request, line.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn responses_about_an_address() {
+        let parse = |json: &Json| parse_response(&ask_rdap(), json.to_string().as_bytes());
+        let line = |network: Json, owner: Json, reason: Json| json!({"ok": true, "network": network, "owner": owner, "reason": reason});
+        let null = || json!(null);
+        let longest = "é".repeat(MAX_OWNER_TEXT);
+        for json in [
+            line(json!("NET"), json!(longest), null()),
+            line(null(), null(), null()),
+            line(null(), null(), json!("no_registry")),
+            line(null(), null(), json!("http_307")),
+        ] {
+            let response = parse(&json).expect("good");
+            let again = response.to_line().expect("line");
+            assert_eq!(serde_json::from_str::<Json>(&again).expect("JSON"), json);
+        }
+        for json in [
+            line(json!("NET"), null(), json!("timeout")),
+            line(null(), json!("Owner"), json!("timeout")),
+            line(null(), null(), json!("other")),
+            line(json!(""), null(), null()),
+            line(json!("a\nb"), null(), null()),
+            line(null(), json!("a\u{202e}b"), null()),
+            line(null(), json!("Owner "), null()),
+            line(null(), json!(" Owner"), null()),
+            line(null(), json!(format!("{longest}a")), null()),
+            json!({"ok": true, "network": null, "owner": null}),
+            json!({"ok": true, "network": null, "owner": null, "reason": null, "x": 1}),
+        ] {
+            assert!(parse(&json).is_err(), "{json}");
         }
     }
 

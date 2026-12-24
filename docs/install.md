@@ -8,6 +8,7 @@ Run the steps from the root of a copy of this repository. The steps that write u
 
 *   A Debian 13 or Ubuntu 24.04 machine with systemd. It needs SSH access to each target.
 *   For the lookup service, outbound DNS to the internet: UDP and TCP port 53 to any public address. A local resolver is not enough, because the service asks the authoritative servers itself. Without this access every lookup fails, while the unit still shows as active.
+*   For the same service, outbound HTTPS to the internet: TCP port 443. The service also needs the certificate store of the system, which the package `ca-certificates` installs. The service uses both to search certificates and to look up who owns an address. No operation of the gateway asks for that yet. Without the store, the service still starts and answers DNS lookups, and prints one line to its journal.
 *   The Rust toolchain that `rust-toolchain.toml` pins, to build the programs and the helper. rustup installs it.
 
 The gateway and the command line are small. A test run measured these figures, with an `aarch64` Linux build of `cargo build --release --locked`. An `x86_64` build can differ, and the executor was not part of the run.
@@ -173,7 +174,7 @@ A failed run of `seawall-retest.service` shows in the system journal. The failur
 
 ## 9. Start the lookup service
 
-The lookup service asks DNS servers on the internet for domain assessment. It holds no key. The gateway asks it only for the operations `domain_prove` and `domain_daily`. No command of `seawall` and no timer sends them yet.
+The lookup service asks DNS servers on the internet for domain assessment. It can also search crt.sh and Cert Spotter for certificates, and ask the address registries who owns an address. It holds no key. The gateway asks it only for the operations `domain_prove` and `domain_daily`, which need only DNS. No command of `seawall` and no timer sends them yet.
 
 ```sh
 sudo install -o root -g root -m 0644 packaging/seawall-lookupd.service /etc/systemd/system/
@@ -185,6 +186,8 @@ systemctl status seawall-lookupd.service
 The unit hides `/etc/seawall` and `/var/lib/seawall` from the service, so both folders must exist. Steps 3 and 4 create them. Without one of them, the start fails with `status=226/NAMESPACE`. The unit also hides `/run`, except the folder of the service's own socket. So the service cannot use the sockets that other daemons have there.
 
 Each start or restart of the gateway also starts the lookup service, even when you have stopped or disabled it. The gateway runs without the lookup service too.
+
+The service reads the certificate store only at its start. Its journal can have a line with `no certificate search and no address registry can be asked`. In that case, install `ca-certificates` and restart the service.
 
 Follow these steps on a machine that already runs Seawall, with or without the lookup service. Replace all four programs. Never mix programs of different versions. An older `seawall` cannot remove the lookup service.
 

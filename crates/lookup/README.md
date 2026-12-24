@@ -1,8 +1,8 @@
 # crates/lookup
 
-This crate is `seawall-lookupd`, the lookup service of domain assessment. It asks the DNS servers of the internet, parses their answers and gives checked results over a Unix socket. It holds no key, opens no file of Seawall and writes no record line. "The lookup service" in [docs/designs/domain_assessment.md](../../docs/designs/domain_assessment.md) is its design.
+This crate is `seawall-lookupd`, the lookup service of domain assessment. It asks the DNS servers of the internet, two certificate search services and the address registries. It parses their answers and gives checked results over a Unix socket. At its start, the service reads the certificate store of the system. It holds no key, opens no file of Seawall and writes no record line. "The lookup service" in [docs/designs/domain_assessment.md](../../docs/designs/domain_assessment.md) is its design.
 
-Its socket is for the gateway only. The gateway asks it through a client ([src/lookup_client.rs](../gateway/src/lookup_client.rs)), for the operations `domain_prove` and `domain_daily`. The service answers `resolve`, `proof_dns` and `end_run`. The other operations of the design are not built yet, and a request for one gets `bad_request`.
+Its socket is for the gateway only. The gateway asks it through a client ([src/lookup_client.rs](../gateway/src/lookup_client.rs)), for the operations `domain_prove` and `domain_daily`. The service answers `resolve`, `proof_dns`, `ct`, `rdap` and `end_run`. No operation of the gateway sends `ct` or `rdap` yet. The operation `proof_file` of the design is not built yet, and a request for it gets `bad_request`.
 
 ## Run
 
@@ -14,6 +14,13 @@ seawall-lookupd --socket <path>
 | --- | --- |
 | `--socket` | The Unix socket to listen on, mode 0660. Required. |
 | `--root-hints` | A file of root servers in place of the built-in ones. Only a build with the feature `test-ranges` has it. |
+| `--ct-crtsh-url` | The base address of a server in place of crt.sh. Only a build with the feature has it. |
+| `--ct-certspotter-url` | The base address of a server in place of Cert Spotter. Only a build with the feature has it. |
+| `--rdap-url` | The base address of one server in place of all address registries, also for a reserved address. Only a build with the feature has it. |
+
+The host in the last three must be a DNS name. The test range has no DNS name for its stub server yet, so these arguments cannot reach the stub.
+
+The service trusts the authorities of the system's certificate store. If it cannot read the store at its start, it prints one line to standard error and runs. `ct` and `rdap` then give `source_unavailable`, and the other operations work. To repair this, install the package `ca-certificates` and restart the service.
 
 The service exits 2 for a usage error. It exits 1 when it cannot start, and prints one line to standard error. A socket that another process listens on, or another kind of file at the path, stops the start. The check never waits. On Linux, a process that accepts nothing and has a full backlog counts as listening. The service replaces a socket that refuses connections, which a killed instance leaves behind.
 
@@ -25,7 +32,7 @@ A connection carries one JSON request line and one JSON response line. [crates/d
 
 *   The service serves at most 16 connections at once. More callers wait.
 *   A caller has 10 seconds to send its whole line, and 10 seconds to take the response. After that, the service closes the connection.
-*   A caller keeps its side open until it has the response. When it closes, or sends anything after its line, the service drops the request and its DNS queries.
+*   A caller keeps its side open until it has the response. When it closes, or sends anything after its line, the service drops the request with its DNS queries and its HTTPS request.
 *   A line that is not a valid request gets `bad_request`. For a line over 64 KiB, a caller that is still writing can see a closed connection instead.
 *   All requests together start at most 20 DNS queries a second.
 
@@ -35,10 +42,25 @@ A connection carries one JSON request line and one JSON response line. [crates/d
 *   When `error` is set, the list can be incomplete, and the domain is not proved.
 *   One request sends at most 64 queries to find the servers and their addresses, and at most 32 TXT queries. It ends within 80 seconds.
 
-The service works for one run at a time, and keeps the zone cuts that it found for that run:
+`ct` searches crt.sh and then Cert Spotter for the names under a domain that certificates hold:
+
+*   The response has one list of at most 10,000 names. Each name has the services that gave it, and `wildcard_below` when a certificate names `*.<name>`.
+*   Each service has a state. A `failed` service has a reason, and the names of its earlier pages stay. A failure does not stop the other service.
+*   `truncated` names the limit that cut a service: `names`, `pages` (10 pages) or `bytes` (a later page over 16 MiB). A first answer over 16 MiB is a failure with `too_large`.
+*   One search runs at a time. It ends within 80 seconds, and this time includes the wait for the search before it. The names found by then come back. crt.sh gets at most 60 seconds, and at least 20 stay for Cert Spotter.
+*   Cert Spotter limits requests without a key, and its vendor gives no number. On 2026-12-24, the answers showed a limit of 10. The vendor's free plan allows 10 full-domain queries an hour, the kind that the service sends.
+*   Each page of Cert Spotter is one request, so a search that needs 10 pages can use up the hour. The next domain then gets `http_429` for Cert Spotter, and only the names from crt.sh. The service never waits for the next hour and never tries again.
+
+`rdap` asks the registry of an address for the name of its network and its owner:
+
+*   One request to a registry runs at a time, for at most 10 seconds and 1 MiB. Two requests start at least 1 second apart. `rdap` ends within 80 seconds, and this time includes the wait.
+*   An address in a reserved block, or one that no registry has, gives `no_registry`. The service sends nothing for it.
+*   The service follows no redirect. Some registries redirect to another one, as LACNIC does for Brazilian addresses. Such an address gives `http_<status>` and no owner.
+
+The service works for one run at a time. For that run, it keeps the zone cuts that it found and the addresses of the services that it asked over HTTPS:
 
 *   The requests of one run share the cache and run at the same time. The cache holds at most 10,000 zones and 32 MiB.
-*   A `resolve` or a `proof_dns` of another run gets `busy` while the current run has an open request. Otherwise the other run takes over, with an empty cache.
+*   A request of another run gets `busy` while the current run has an open request. Otherwise the other run takes over, with an empty cache.
 *   A request with `run` null belongs to no run. It keeps no cache, and never gets or causes `busy`.
 *   `end_run` drops the cache of the current run. For any other run it changes nothing. It always answers `{"ok":true}`. Requests of the run that are still open finish.
 
@@ -48,10 +70,12 @@ The service logs start errors and socket errors to standard error, and never a n
 
 *   [Cargo.toml](Cargo.toml): the crate, its binary `seawall-lookupd` and the feature `test-ranges`. The feature turns on the test hooks of [crates/domain](../domain/README.md#the-feature-test-ranges).
 *   [src/lib.rs](src/lib.rs): `bind`, `Service` with the run and its cache, and `serve` with the connections and their limits.
-*   [src/main.rs](src/main.rs): the arguments, the root servers and the start.
-*   [tests/service_tests.rs](tests/service_tests.rs): the start of the program, a socket in use, the socket mode, refused lines and early closes, on a socket in a temporary folder.
+*   [src/sources.rs](src/sources.rs): `ct` and `rdap`, with their turns, time limits and requests.
+*   [src/main.rs](src/main.rs): the arguments, the root servers, the certificate store and the start.
+*   [tests/service_tests.rs](tests/service_tests.rs): the start of the program, a refused certificate store, a socket in use, the socket mode, refused lines and early closes, on a socket in a temporary folder.
 *   [tests/lookup_tests.rs](tests/lookup_tests.rs): `resolve`, `proof_dns`, the runs and the limits, against scripted DNS servers on 127.0.0.1. It runs only with the feature.
-*   [tests/test_hooks_off.rs](tests/test_hooks_off.rs): a build without the feature has no `--root-hints` and refuses 10.0.0.1.
+*   [tests/source_tests.rs](tests/source_tests.rs): `ct` and `rdap` against a scripted DNS server and local HTTPS servers on 127.0.0.1. It runs only with the feature. It shares the HTTPS server with the tests of [crates/fetch](../fetch/README.md).
+*   [tests/test_hooks_off.rs](tests/test_hooks_off.rs): a build without the feature has none of the test arguments and refuses 10.0.0.1.
 *   [tests/common/mod.rs](tests/common/mod.rs): what the test files share.
 
 ## Test

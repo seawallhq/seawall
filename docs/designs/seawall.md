@@ -678,10 +678,11 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         For `host_key_mismatch`, `detail` holds the pinned and the offered fingerprints.
     *   The executor writes no record line: the gateway is the only writer of the record.
         It logs one line for each request to standard error, with no key material.
-*   **The lookup service** `seawall-lookupd` asks the DNS servers of the internet for domain assessment and parses their answers, so the gateway does not.
+*   **The lookup service** `seawall-lookupd` asks the DNS servers of the internet, two certificate search services and the address registries for domain assessment and parses their answers, so the gateway does not.
     It runs as `seawall-lookup`, holds no key and writes no record line.
     It listens on `/run/seawall-lookup/lookup.sock`, where only root and `seawall-gw` can connect.
-    The gateway asks it for `domain_prove` and `domain_daily`.
+    The gateway asks it for `domain_prove` and `domain_daily`, which need only DNS.
+    No gateway operation asks for certificates or address owners yet.
     [domain_assessment.md](domain_assessment.md), "The lookup service", gives its messages, limits and sandbox.
 *   **Roles** are two system groups, `seawall-operators` and `seawall-approvers`.
     The gateway reads the caller's user from the socket.
@@ -1431,7 +1432,8 @@ The reasons are in the author's landscape research and the investigation notes, 
 
 *   **Privacy.** The tool sends nothing off its machine except SSH to the targets.
     The program `seawall-fetch` sends HTTPS requests for the public security feeds when an operator starts it, and no service starts it yet ([check_library_advisories.md](check_library_advisories.md), "Fetch and conversion").
-    The lookup service `seawall-lookupd` sends DNS queries to the internet when the gateway asks it, for `domain_prove` and `domain_daily` ([domain_assessment.md](domain_assessment.md), "The lookup service" and "Outbound traffic").
+    The lookup service `seawall-lookupd` sends DNS queries to the internet when the gateway asks it, for `domain_prove` and `domain_daily`.
+    It can also send HTTPS requests with a domain name to crt.sh and Cert Spotter, and with an address to the address registries, and no gateway operation asks for them yet ([domain_assessment.md](domain_assessment.md), "The lookup service" and "Outbound traffic").
 *   **Rollback.** Every applied step has a saved state on the target and a reverse.
 *   **Uninstall.** `seawall uninstall` reverses nothing on a target: a step that stays applied stays, except that a firewall step lasts only until the next reboot, because the commands remove the firewall boot unit and its table file.
     It lists every `placed` event without a matching `removed` event and prints the commands that remove the helper, rule, firewall boot unit with the drop-ins of `nftables.service`, accounts, the accounts' home folders with their key files, table files, saved states and names of the waiting plans, after a command that stops the guard timers.
@@ -1502,7 +1504,8 @@ Crate order, each depending only on those before it: `evidence`.
 `advisories` (uses `protocol`).
 `checks` (uses `advisories` and `protocol`).
 `domain` (uses `protocol`).
-`lookup` (uses `domain`).
+`https` (uses `domain`).
+`lookup` (uses `domain` and `https`).
 `gateway` (uses `advisories`, `checks`, `domain`, `evidence` and `protocol`).
 `executor` (uses `gateway` and `protocol`).
 `web` (uses `checks`, `evidence`, `gateway` and `protocol`).

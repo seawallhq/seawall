@@ -10,9 +10,10 @@ use clap::Parser;
 use domain::data;
 use domain::dns::ResolverConfig;
 use domain::net::Policy;
-use lookup::Service;
+use lookup::{Service, Sources, Urls};
 
-/// Asks the DNS servers of the internet for the gateway, over a Unix socket.
+/// Asks the DNS servers of the internet, the certificate log searches and the address registries for
+/// the gateway, over a Unix socket.
 #[derive(Parser)]
 #[command(name = "seawall-lookupd")]
 struct Args {
@@ -23,6 +24,18 @@ struct Args {
     #[cfg(feature = "test-ranges")]
     #[arg(long, value_name = "FILE")]
     root_hints: Option<PathBuf>,
+    /// The base address of a service in place of crt.sh.
+    #[cfg(feature = "test-ranges")]
+    #[arg(long, value_name = "URL")]
+    ct_crtsh_url: Option<String>,
+    /// The base address of a service in place of Cert Spotter.
+    #[cfg(feature = "test-ranges")]
+    #[arg(long, value_name = "URL")]
+    ct_certspotter_url: Option<String>,
+    /// The base address of one RDAP service for every address, in place of the registries.
+    #[cfg(feature = "test-ranges")]
+    #[arg(long, value_name = "URL")]
+    rdap_url: Option<String>,
 }
 
 impl Args {
@@ -40,11 +53,39 @@ impl Args {
         let text = std::fs::read_to_string(path).map_err(|error| named(&error))?;
         Ok(data::parse_root_hints(&text).map_err(|error| named(&error))?)
     }
+
+    #[cfg(not(feature = "test-ranges"))]
+    fn urls(&self) -> Urls {
+        Urls::default()
+    }
+
+    #[cfg(feature = "test-ranges")]
+    fn urls(&self) -> Urls {
+        let public = Urls::default();
+        Urls {
+            crtsh: self.ct_crtsh_url.clone().unwrap_or(public.crtsh),
+            certspotter: self
+                .ct_certspotter_url
+                .clone()
+                .unwrap_or(public.certspotter),
+            rdap: self.rdap_url.clone(),
+        }
+    }
 }
 
 fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     let roots = args.root_hints()?.into_iter().map(|hint| hint.address);
-    let service = Service::new(ResolverConfig::new(roots, Policy::standard()));
+    let mut service = Service::new(ResolverConfig::new(roots, Policy::standard()));
+    match https::system_roots() {
+        Ok(roots) => {
+            let sources = Sources::new(&roots, Policy::standard(), args.urls())?;
+            service = service.with_sources(sources);
+        }
+        // DNS and the proofs need no certificate.
+        Err(error) => eprintln!(
+            "seawall-lookupd: no certificate search and no address registry can be asked: {error}"
+        ),
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;

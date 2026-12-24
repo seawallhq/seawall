@@ -13,12 +13,16 @@ path = "src/main.rs"
 [features]
 # The test hooks of domain assessment. Only a `[features]` table names it (scripts/check.sh, step
 # `feature-leak`).
-test-ranges = ["domain/test-ranges"]
+test-ranges = ["domain/test-ranges", "https/test-ranges"]
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
 domain = { path = "../domain" }
+https = { path = "../https" }
 tokio = { version = "1.55.0", features = ["rt", "net", "time", "sync", "macros", "io-util"] }
 
 [dev-dependencies]
+rcgen = { version = "0.14.12", default-features = false, features = ["ring"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+serde_json = "1.0.157"
 tokio = { version = "1.55.0", features = ["test-util"] }

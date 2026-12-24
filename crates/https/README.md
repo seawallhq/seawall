@@ -2,7 +2,7 @@
 
 This crate is the HTTPS client for public services. It connects only to an address that Seawall's own resolver found and that the address policy allows. "One HTTPS client setup" in [docs/designs/domain_assessment.md](../../docs/designs/domain_assessment.md) is its design.
 
-[crates/data-tool](../data-tool/README.md) uses it. The lookup service does not use it yet.
+[crates/data-tool](../data-tool/README.md) and the lookup service, [crates/lookup](../lookup/README.md), use it.
 
 ## Use
 
@@ -11,8 +11,9 @@ A caller first resolves the host, then sends the request:
 *   `Checked::resolve` asks the resolver of [crates/domain](../domain/README.md) for the A and AAAA records of a host. It keeps at most 16 addresses that the policy allows, IPv4 first. In a normal build, this is the only way to make a `Checked`.
 *   `Client::new` takes the trusted authorities, the largest body in bytes and the longest time of a request. `system_roots` gives the authorities of the system's certificate store.
 *   `Client::get` takes an `https` address and the `Checked` of its host, and gives the body.
+*   `Client::request` makes the same request with limits of its own. `Request::send` sends it. Another thread can end it by dropping the `Aborter` that `Request::aborter` gives. A request that runs then ends with an error. One that has not started sends nothing.
 
-`Client::get` blocks. An async caller must run it on a blocking thread, such as with `tokio::task::spawn_blocking`.
+`Client::get` and `Request::send` block. An async caller must run them on a blocking thread, such as with `tokio::task::spawn_blocking`. An `Aborter` does not interrupt a TCP connect. The connect ends by its own time limit, and then nothing is sent.
 
 ## Rules
 
@@ -40,7 +41,7 @@ The feature turns on the test hooks of [crates/domain](../domain/README.md#the-f
 
 *   [Cargo.toml](Cargo.toml): the crate and the feature `test-ranges`.
 *   [src/lib.rs](src/lib.rs): the client, the checked addresses and the certificate store.
-*   [tests/client_tests.rs](tests/client_tests.rs): the client against a local HTTPS server, which it shares with the tests of `crates/fetch`. It runs only with the feature.
+*   [tests/client_tests.rs](tests/client_tests.rs): the client against a local HTTPS server, which it shares with the tests of `crates/fetch` and `crates/lookup`. It runs only with the feature.
 
 ## Test
 

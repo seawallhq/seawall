@@ -1,5 +1,6 @@
 //! The readers of signed states, the probe allowlist, the messages of the lookup service and of the
-//! probe, root hints, and the mail records of a domain on generated input.
+//! probe, the answers of the certificate services and of the registries, root hints, and the mail
+//! records of a domain on generated input.
 //! CONTRIBUTING.md, "Add a reader", says how to add one and how to run more inputs.
 
 use std::collections::BTreeMap;
@@ -7,22 +8,24 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use base64ct::{Base64, Encoding};
 use domain::allowlist;
+use domain::ct::{MAX_NAMES, Names, Source};
 use domain::data::{ROOT_HINTS, parse_root_hints};
 use domain::decision::{Action, Override, State};
 use domain::line::{Line, read_line};
 use domain::lookup::{
-    Answers, Caa, MAX_ENTRIES, MAX_TEXT, Mx, Rcode, RecordType, Request, Resolved, Response,
-    parse_request, parse_response,
+    Answers, Caa, MAX_ENTRIES, MAX_OWNER_TEXT, MAX_TEXT, Mx, Rcode, RecordType, Request, Resolved,
+    Response, parse_request, parse_response, valid_name,
 };
 use domain::mail::{
     Judged, Outcome, Reply, caa_record, dkim_keys, dmarc_policy, dmarc_record, mta_sts_record,
     spf_all, spf_lookups, spf_names_needed, spf_record, spoofing_level,
 };
 use domain::protocol as probe;
+use domain::rdap;
 use generated_input::proptest::collection::{btree_map, vec};
 use generated_input::proptest::prelude::*;
 use generated_input::proptest::sample::select;
-use generated_input::{check, edited, read};
+use generated_input::{Limits, check, edited, read, read_within};
 use tokio::io::BufReader;
 
 /// The inputs of each property. Not below 256, so that a rare form still comes up.
@@ -127,6 +130,14 @@ fn messages() -> Vec<(Request, String)> {
     let end = Request::EndRun {
         run: "r0123456789abcdef".to_string(),
     };
+    let ct = Request::Ct {
+        run: None,
+        domain: "example.org".to_string(),
+    };
+    let rdap = Request::Rdap {
+        run: None,
+        address: "192.0.2.1".parse().expect("an address"),
+    };
     [
         (
             resolve("example.org"),
@@ -135,6 +146,18 @@ fn messages() -> Vec<(Request, String)> {
         (
             proof,
             r#"{"ok": true, "domain": "example.org", "error": null, "servers": [{"name": "ns1.example.org", "address": "192.0.2.53", "answer": "token"}, {"name": "ns2.example.org", "address": "2001:db8::53", "answer": "cname"}], "cname": {"name": "proof.example.net", "servers": [{"name": "ns.example.net", "address": null, "answer": "no_answer"}]}}"#,
+        ),
+        (
+            ct,
+            r#"{"ok": true, "sources": {"crt.sh": {"state": "failed", "reason": "http_503", "truncated": null}, "certspotter": {"state": "ok", "reason": null, "truncated": "pages"}}, "names": [{"name": "example.org", "sources": ["crt.sh", "certspotter"], "wildcard_below": true}, {"name": "www.example.org", "sources": ["certspotter"], "wildcard_below": false}]}"#,
+        ),
+        (
+            rdap.clone(),
+            r#"{"ok": true, "network": "NET-1", "owner": "An Owner", "reason": null}"#,
+        ),
+        (
+            rdap,
+            r#"{"ok": true, "network": null, "owner": null, "reason": "http_404"}"#,
         ),
         (
             end.clone(),
@@ -229,6 +252,125 @@ fn a_written_response_reads_back() {
             Ok(())
         },
     );
+}
+
+// --- Certificate services and registries --------------------------------------------------------
+
+const CRTSH: &str = include_str!("../../../range/domain/fixtures/crtsh/range.test.json");
+const CERTSPOTTER: &str =
+    include_str!("../../../range/domain/fixtures/certspotter/range.test.json");
+const RDAP: &str = include_str!("../../../range/domain/fixtures/rdap/range-net-ipv4.json");
+
+/// The names in an answer of the service, or `None` for a malformed one.
+fn logged(source: Source, domain: &str, answer: &str) -> Option<Names> {
+    read("Names", answer, || {
+        let mut names = Names::new(domain);
+        let page = match source {
+            Source::CrtSh => names.read_crtsh(answer.as_bytes()),
+            Source::CertSpotter => names.read_certspotter(answer.as_bytes(), None),
+        };
+        page.ok().map(|_| names)
+    })
+}
+
+#[test]
+fn edited_certificate_answers() {
+    for (source, text) in [(Source::CrtSh, CRTSH), (Source::CertSpotter, CERTSPOTTER)] {
+        assert!(logged(source, "range.test", text).is_some());
+        check(CASES, edited(vec![text.to_string()]), |text| {
+            for found in logged(source, "range.test", &text)
+                .into_iter()
+                .flat_map(Names::into_list)
+            {
+                let under = found.name == "range.test" || found.name.ends_with(".range.test");
+                prop_assert!(under && valid_name(&found.name), "{:?}", found);
+            }
+            Ok(())
+        });
+    }
+}
+
+#[test]
+fn every_logged_name_is_in_the_list() {
+    let label = || "(\\*\\.)?[a-zA-Z0-9]{1,3}";
+    let certificates = vec(vec(label(), 1..4), 0..6);
+    check(CASES, certificates, |certificates| {
+        let full = |labels: &Vec<String>| -> Vec<String> {
+            labels.iter().map(|l| format!("{l}.example.org")).collect()
+        };
+        let crtsh: serde_json::Value = certificates
+            .iter()
+            .map(|c| serde_json::json!({"name_value": full(c).join("\n")}))
+            .collect();
+        let certspotter: serde_json::Value = certificates
+            .iter()
+            .map(|c| serde_json::json!({"id": "1", "dns_names": full(c)}))
+            .collect();
+        let mut want = std::collections::BTreeMap::new();
+        for name in certificates.iter().flat_map(full) {
+            let name = name.to_lowercase();
+            let bare = name.strip_prefix("*.");
+            *want
+                .entry(bare.unwrap_or(&name).to_string())
+                .or_insert(false) |= bare.is_some();
+        }
+        for (source, text) in [
+            (Source::CrtSh, crtsh.to_string()),
+            (Source::CertSpotter, certspotter.to_string()),
+        ] {
+            let names = logged(source, "example.org", &text).expect("an answer");
+            let got = names.into_list().into_iter();
+            let got = got.map(|found| (found.name, found.wildcard_below));
+            prop_assert_eq!(
+                got.collect::<std::collections::BTreeMap<_, _>>(),
+                want.clone()
+            );
+        }
+        Ok(())
+    });
+}
+
+/// A hostile answer is up to 16 MiB. The reader keeps none of its texts beside the names.
+#[test]
+fn an_answer_full_of_texts_takes_little_memory() {
+    let texts = vec!["\"\""; 1_000_000].join(",");
+    let names: Vec<String> = (0..MAX_NAMES)
+        .map(|n| format!("\"{n}.example.org\""))
+        .collect();
+    let answer = format!(
+        r#"[{{"id": "1", "dns_names": [{texts},{}]}}]"#,
+        names.join(",")
+    );
+    let limits = Limits {
+        memory: 8 << 20,
+        ..Limits::default()
+    };
+    let list = read_within(limits, "Names", "a million empty texts", || {
+        let mut names = Names::new("example.org");
+        let page = names.read_certspotter(answer.as_bytes(), None);
+        page.map(|_| names)
+    });
+    assert_eq!(list.expect("a page").into_list().len(), MAX_NAMES);
+}
+
+#[test]
+fn edited_registry_answers() {
+    let parse = |text: &str| {
+        read("rdap::parse_answer", text, || {
+            rdap::parse_answer(text.as_bytes())
+        })
+    };
+    assert!(parse(RDAP).expect("the fixture").owner.is_some());
+    check(CASES, edited(vec![RDAP.to_string()]), |text| {
+        if let Ok(network) = parse(&text) {
+            for text in [network.network, network.owner].into_iter().flatten() {
+                let length = text.chars().count();
+                prop_assert!((1..=MAX_OWNER_TEXT).contains(&length), "{}", text);
+                prop_assert!(!text.chars().any(char::is_control), "{:?}", text);
+            }
+        }
+        Ok(())
+    });
 }
 
 /// The text of a probe allowlist with two domains. The second has no signature.
