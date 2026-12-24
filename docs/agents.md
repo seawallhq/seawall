@@ -1323,12 +1323,15 @@ The same holds when another program changed the length of the last file, or made
 The journal shows `seawall-gatewayd: writing the record: <error>`, and the error says what is wrong.
 
 When another program made the next record file, the error names that file.
-Move it out of the record folder.
+Move it out of the record folder and keep it, because it can hold lines of the record.
 The next request then works, with no restart.
-Never restart the gateway while that file is in the folder, because a start reads it as part of the record.
+If only the next file is wrong, never restart the gateway before you move it.
+A start reads that file as part of the record.
 
 If the last file changed too, the error is about the last file and does not name the next one.
-In that case, leave the next file in the folder, because it can hold lines of the record.
+In that case, leave the next file in the folder.
+Then restart the gateway only with the complete record at the path.
+If the next file holds lines of the record, the complete record includes it.
 
 When the folder or the last file is not the right one, there are two ways back:
 
