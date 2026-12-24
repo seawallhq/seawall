@@ -321,7 +321,18 @@ impl Source {
             }
             Stage::All { next } => {
                 let stop = (next + self.workers).min(follower.files());
-                add(&mut self.older, &[follower.check(next..stop, Step::of)?]);
+                let steps = match follower.check(next..stop, Step::of) {
+                    // A file that was read before is another one now, so its end is an old one. That
+                    // is no broken line: the gateway can have taken back its newest line.
+                    Err(Error::Malformed { .. } | Error::BrokenChain { .. })
+                        if !follower.unchanged()? =>
+                    {
+                        self.start_again();
+                        return Ok(true);
+                    }
+                    steps => steps?,
+                };
+                add(&mut self.older, &[steps]);
                 if stop < follower.files() {
                     self.stage = Stage::All { next: stop };
                     return Ok(true);

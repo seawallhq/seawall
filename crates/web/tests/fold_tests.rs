@@ -194,6 +194,30 @@ fn a_server_has_the_word_of_its_worst_line() {
     }
 }
 
+/// F2, for a check that did not run because of its requirement: only a line of its own makes it
+/// clean.
+#[test]
+fn a_clean_requirement_makes_no_check_clean_that_did_not_run() {
+    let waits = |action: &str, corr: &str| {
+        let mut line = result(TIME, action, corr, "web-1", ROOT, "not_checked");
+        line.outputs["reason"] = json!("requirement_not_met");
+        line.outputs["requirement"] = json!(LOGIN);
+        line
+    };
+    let word = |events: &[Event]| server(&fold(events), 0).word;
+    let mut events = run_with("r1", &[(LOGIN, "finding")], &[waits("check", "r1")]);
+    assert_eq!(word(&events), Word::Problem);
+    events.extend(retest("t1", &[(LOGIN, "clean")]));
+    assert_eq!(word(&events), Word::NotChecked);
+    events.extend(retest("t2", &[(ROOT, "clean")]));
+    assert_eq!(word(&events), Word::Clean);
+    // A re-test that could not run the check, after a run in which both were clean.
+    let mut events = complete(TIME, "r1", "web-1", &[(LOGIN, "clean"), (ROOT, "clean")]);
+    events.extend(retest("t1", &[]));
+    events.push(waits("retest", "t1"));
+    assert_eq!(word(&events), Word::NotChecked);
+}
+
 /// The spans of `LOGIN` as the first and last `seq` of each with its state, and the `seq` of each
 /// try.
 fn lane(events: &[Event]) -> (Vec<(u64, u64, State)>, Vec<u64>) {

@@ -529,7 +529,9 @@ impl Fold {
     /// seconds.
     ///
     /// It starts from the state of `report`. A newer line of a re-test of the same machine replaces
-    /// the line of its own check, when the run has one.
+    /// the line of its own check, when the run has one. A check that did not run because of its
+    /// requirement stays not checked until it has a newer line itself, also when a re-test makes the
+    /// requirement clean.
     pub fn server(&self, name: &str, profile: &str, identity: &Value, now: u64) -> Answer {
         let Some(current) = self.scanner.current(name, profile, identity) else {
             if !self.whole {
@@ -543,7 +545,7 @@ impl Fold {
                 lines: Lines::default(),
             });
         };
-        let run_was_clean = word(&current.lines) == Word::Clean;
+        let run_was_clean = word(&current.lines, &current.lines) == Word::Clean;
         let mut lines = current.lines.clone();
         if let Some(machine) = machine(identity) {
             for (check, line) in &mut lines.checks {
@@ -559,7 +561,7 @@ impl Fold {
         }
         let old =
             parse_utc(&current.time).map_or(true, |time| now > time.saturating_add(FRESH_SECONDS));
-        let mut word = word(&lines);
+        let mut word = word(&lines, &current.lines);
         let mut clean_until = None;
         if word == Word::Clean && old {
             word = Word::NotChecked;
@@ -598,8 +600,13 @@ fn machine(identity: &Value) -> Option<String> {
     (!identity.is_null()).then(|| identity.to_string())
 }
 
-/// The word of the worst line that does not count as accepted.
-fn word(lines: &Lines) -> Word {
+/// The word of the worst line that does not count as accepted. `run` has the lines of the run, and
+/// `lines` the same lines with newer ones of re-tests over them.
+///
+/// A line of the run that points to its requirement counts as that requirement did in the run. A
+/// clean re-test of the requirement says nothing about a check that did not run. For the same
+/// reason, a line of a re-test that points to its requirement does not count as accepted.
+fn word(lines: &Lines, run: &Lines) -> Word {
     let whole = match &lines.no_checks {
         Some(whole) if whole.state == "not_checked" => Word::NotChecked,
         Some(_) => Word::CheckFailed,
@@ -607,11 +614,16 @@ fn word(lines: &Lines) -> Word {
         None if lines.checks.is_empty() => Word::NotChecked,
         None => Word::Clean,
     };
+    let none = BTreeMap::new();
     lines
         .checks
-        .values()
-        .filter(|line| !counts_as_accepted(line, &lines.checks, &Covers::default()))
-        .map(|line| match line.state {
+        .iter()
+        .filter(|(check, line)| {
+            let of_run = lines.seqs.get(*check) == run.seqs.get(*check);
+            let beside = if of_run { &run.checks } else { &none };
+            !counts_as_accepted(line, beside, &Covers::default())
+        })
+        .map(|(_, line)| match line.state {
             State::Finding => Word::Problem,
             State::CheckFailed => Word::CheckFailed,
             State::NotChecked | State::Skipped | State::Clean => Word::NotChecked,

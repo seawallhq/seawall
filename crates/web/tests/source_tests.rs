@@ -320,6 +320,37 @@ fn a_newest_line_that_was_taken_back_gives_a_note() {
     }
 }
 
+/// T7d, between two reads of one read of the whole record: the gateway takes back the only line of
+/// the last file, and its next line goes into the file before, which was read already.
+#[test]
+fn a_line_taken_back_during_a_read_of_everything_gives_no_alarm() {
+    let tmp = TempDir::new();
+    let dir = tmp.record();
+    let line = |state| result(TIME, "check", "r1", "web-1", LOGIN, state);
+    // Each line has a file of its own, and one read ends just before the last file.
+    let at_once = thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 8));
+    let events = vec![line("clean"); at_once + 1];
+    let seq = append(&mut Writer::open(&dir, 1).unwrap(), &events);
+    let mut source = Source::open(&dir);
+    settle(&mut source);
+    source.check_again();
+    assert!(source.advance(now()));
+    assert_eq!(trouble(&source), Trouble::Reading);
+
+    take_back(&dir);
+    append(
+        &mut Writer::open(&dir, 1 << 20).unwrap(),
+        &[line("finding")],
+    );
+    append(&mut Writer::open(&dir, 1).unwrap(), &[line("clean")]);
+    assert_eq!(files(&dir).len(), at_once + 1);
+    verify_chain(&dir).unwrap();
+    settle(&mut source);
+    let view = source.view().unwrap();
+    assert_eq!(view.taken_back, Some(seq));
+    assert_eq!(view.fold, &one_pass(&dir));
+}
+
 /// T7e. The fault that only this test finds: an alarm, or a read of everything, for a normal write.
 #[test]
 fn half_a_line_is_not_a_line_yet() {

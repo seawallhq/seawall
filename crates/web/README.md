@@ -34,7 +34,7 @@ The record cannot say whether a started run still goes, or whether a plan still 
 *   [src/plans.rs](src/plans.rs): the plans of fixes and their states.
 *   [tests/source_tests.rs](tests/source_tests.rs): a record that changes while a source follows it, and the first load.
 *   [tests/fold_tests.rs](tests/fold_tests.rs): the states, the lanes and the plans.
-*   [tests/by_hand.rs](tests/by_hand.rs): the two checks of "Checks by hand".
+*   [tests/by_hand.rs](tests/by_hand.rs): the checks of "Checks by hand".
 *   [tests/support/mod.rs](tests/support/mod.rs): the record lines of the tests.
 
 ## Test

@@ -19,7 +19,9 @@ pub enum PlanState {
     NotKept,
     /// An approval came after the expiry, and the gateway removed the plan.
     Expired,
-    /// The approval is written, and the apply did not start yet.
+    /// The approval is written, and the record has no line of the apply. The record does not say what
+    /// became of the plan. When the gateway cannot write the `intent` line, the plan waits for a new
+    /// approval, and a gateway that starts again forgets it. The gateway answers that (`plan_show`).
     Approved,
     /// The apply started.
     Applying,

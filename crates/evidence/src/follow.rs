@@ -296,6 +296,14 @@ impl Follower {
         Ok((files, items))
     }
 
+    /// Whether each file that was read still has the stamp of its last read. A file can change between
+    /// two calls of [`Follower::check`], because the gateway takes back a line that was alone in the
+    /// last file and then writes to the file before it. The end that a later file is compared with
+    /// is then an old one, so an error of `check` does not show that the record is broken.
+    pub fn unchanged(&self) -> Result<bool, Error> {
+        as_read(&self.files)
+    }
+
     /// Looks for new lines, calls `f` with each and returns what it keeps. It reads the complete
     /// new lines of the last file and of new files. A last line without its line feed is not a line
     /// yet.
@@ -341,12 +349,8 @@ impl Follower {
             if let Some(i) = older.len().checked_sub(1) {
                 before = self.link(i, |chain| chain.last.as_ref()).cloned();
             }
-            for file in older {
-                if let Some((stamp, _)) = &file.read
-                    && look_at(&file.path)? != *stamp
-                {
-                    return Ok(None);
-                }
+            if !as_read(older)? {
+                return Ok(None);
             }
             let Some((old, checked)) = &file.read else {
                 return Ok(Some(found));
@@ -573,6 +577,18 @@ fn read_again<T>(
     }
     next.take(path, new, is_last, f, items)?;
     Ok(next)
+}
+
+/// Whether each of these files that was read still has the stamp of its last read.
+fn as_read(files: &[RecordFile]) -> Result<bool, Error> {
+    for file in files {
+        if let Some((stamp, _)) = &file.read
+            && look_at(&file.path)? != *stamp
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Checks that the first line of a file continues the chain from `before`, when both are known.

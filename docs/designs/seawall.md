@@ -1046,6 +1046,8 @@ A hardware key there stops only the theft of the key.
         When the last known line is gone or is another line, and the line before it is the one that it followed, the reader gives a note and no alarm.
         That line before is settled from then on, and its loss is an alarm.
         So a person who can write to the record folder can remove one newest line and cause only a note.
+        The gateway can also take back a line while the whole record is read, and its next line can go into a file that was read already.
+        So when a line does not fit during that read, and the stamp of a file that was read before it is another one, the read begins again and gives no alarm.
     *   Reading a part again.
         The reader keeps a mark every 256 lines, with the place in the file and the fingerprint before it.
         A part is read from the mark before it to the mark after it, and both ends must match.
@@ -1741,6 +1743,7 @@ It has no thread, socket or timer of its own that outlives a call: its caller ca
         `Fold::server` puts newer lines of `retest` over it: the line of a re-test of the same machine gives the state of its own check when its `seq` is higher than that of the check's line in the current run.
     *   The word for a server.
         It is that of the worst line that does not count as accepted: Problem, Check failed, Not checked, Clean, in this order.
+        A check that did not run because of its requirement stays Not checked until the check itself has a newer line, also when a re-test makes the requirement clean.
         A clean server whose last complete run is more than 36 hours old is Not checked.
         The time of that run comes with it only when the run itself was clean, and not when only a later re-test made the server clean.
         An old problem keeps its word and is marked as old, because hiding a known problem is worse than an old date.
