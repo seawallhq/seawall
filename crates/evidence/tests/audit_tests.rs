@@ -133,8 +133,10 @@ impl Folder {
     }
 
     /// A copy of the sample, or none under EVIDENCE_BLESS=1, when another test rewrites it.
+    #[track_caller]
     fn sample() -> Option<Folder> {
         if blessing() {
+            skip::skip("EVIDENCE_BLESS=1 rewrites the sample");
             return None;
         }
         let folder = Folder::empty();
@@ -990,8 +992,9 @@ fn an_empty_record_and_a_record_alone_pass() {
     assert_eq!(list.last_fingerprint, ZERO_FINGERPRINT);
     assert_eq!(folder.check(None).unwrap().manifest_files, Some(1));
 
-    // Under EVIDENCE_BLESS=1, another test can rewrite the version 4 sample.
+    // Another test can rewrite the version 4 sample.
     if blessing() {
+        skip::skip("EVIDENCE_BLESS=1 rewrites the version 4 sample");
         return;
     }
     let v4 = sample().join("../v4");

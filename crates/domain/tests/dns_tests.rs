@@ -2180,9 +2180,12 @@ async fn resolvers_of_one_configuration_share_the_pace() {
 #[tokio::test]
 async fn a_request_dropped_during_its_wait_takes_no_turn() {
     // No test runs this long, so a turn comes only when the clock moves.
-    const GAP: Duration = Duration::from_secs(1000);
+    const GAP_MS: u64 = 1_000_000;
+    const GAP: Duration = Duration::from_millis(GAP_MS);
     let mut world = one_zone(always(answer(&["www.z.test A 192.0.2.1"]))).await;
-    world.times(QUERY_MS, REQUEST_MS);
+    // The reply to a query can still be on its way when the clock moves by a gap. The first resend
+    // comes after two gaps, so the move does not pass it.
+    world.times(10 * GAP_MS, 100 * GAP_MS);
     world.config = world.config.clone().with_pace(GAP);
     let start = Instant::now();
     // Each of these waits for a turn after the first query, and is dropped before it. The first one

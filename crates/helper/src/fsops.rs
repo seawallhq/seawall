@@ -2004,8 +2004,8 @@ mod tests {
             Err(FsError::Io(_))
         ));
         std::fs::remove_file(state.join("loop")).unwrap();
-        // Root reads every folder.
         if rustix::process::getuid().is_root() {
+            skip("root reads every folder");
             return;
         }
         // A folder whose entries cannot be listed, and one whose parent cannot be searched.
