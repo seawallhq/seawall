@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Checks the firewall boot unit and the two nftables.service drop-ins in helper/. They start around
 # the network and the mounts, and no local run starts them with systemd, so this test holds the
-# directives that the loader depends on. It runs the shell lines of the second drop-in with stubs in
-# place of the helper and nft. It refuses an order that can make a cycle at boot, in the
+# directives that the loader depends on. It runs the shell lines of both drop-ins with stubs in place
+# of the helper, nft and systemctl. It refuses an order that can make a cycle at boot, in the
 # files and in altered copies in a temporary folder. It also checks that the test range, the install
 # steps and the uninstall commands name the same paths. It reads only repository files.
 set -uo pipefail
@@ -72,10 +72,15 @@ got="$(lines "$unit" | LC_ALL=C sort)"
 [ "$got" = "$want" ] ||
   fail "the directives of the boot unit differ: $(diff <(echo "$want") <(echo "$got"))"
 
-# The drop-in runs the loader after each start, reload and stop of nftables.service. The leading -
-# keeps a failure of the helper away from that service.
-want="$(printf '%s\n' TimeoutStartSec=600 "ExecStartPost=-$loader" "ExecReload=-$loader" \
-  "ExecStopPost=-$loader")"
+# The drop-in runs the loader after each start, reload and stop of nftables.service. After a failure, it
+# restarts the boot unit, which then shows it. The leading - keeps both away from that service.
+# load_line <limit>: the shell line with this limit of the loader.
+load_line() {
+  printf '%s' "-/bin/sh -c '/usr/bin/timeout -k 5 $1 $loader || exec /usr/bin/timeout 20 /bin/systemctl" \
+    " --no-block --job-mode=fail restart seawall-firewall.service'"
+}
+want="$(printf '%s\n' TimeoutStartSec=600 "ExecStartPost=$(load_line 330)" \
+  "ExecReload=$(load_line 330)" "ExecStopPost=$(load_line 40)")"
 got="$(lines "$drop_in")"
 [ "$got" = "$want" ] ||
   fail "the directives of the drop-in differ: $(diff <(echo "$want") <(echo "$got"))"
@@ -278,15 +283,28 @@ done
 timeout="$(sed -n 's/^TimeoutStartSec=//p' "$drop_in")"
 [ "$timeout" -ge "$((125 + 420))" ] || fail "TimeoutStartSec= of the drop-in is too short"
 
-# case_of <directive>: the shell line of the second drop-in as systemd gives it to /bin/sh, with the
+# The loader's own limit in the drop-in covers its longest wait for the lock and half a minute for the
+# load. With the call of systemctl after it, it ends before systemd fails nftables.service.
+# limit_of <directive>: the seconds that the shell line gives the loader.
+limit_of() { sed -n "s|^$1=-/bin/sh -c '/usr/bin/timeout -k 5 \([0-9]*\) .*|\1|p" "$drop_in"; }
+for name in ExecStartPost ExecReload; do
+  limit="$(limit_of "$name")"
+  [ "$limit" -ge "$((wait + 30))" ] || fail "$name= ends the loader during its wait for the lock"
+  [ "$((limit + 5 + 20))" -lt "$timeout" ] || fail "$name= can take longer than TimeoutStartSec="
+done
+[ "$(($(limit_of ExecStopPost) + 5 + 20))" -lt 90 ] ||
+  fail "ExecStopPost= can take longer than the default stop timeout"
+
+# case_of <file> <directive>: the shell line of a drop-in as systemd gives it to /bin/sh, with the
 # stubs of the folder $scratch/stubs in place of the programs.
 case_of() {
   local line
-  line="$(sed -n "s|^$1=/bin/sh -c '\(.*\)'$|\1|p" "$ruleset_drop_in")"
-  [ -n "$line" ] || fail "the second drop-in has no shell line in $1="
+  line="$(sed -n "s|^$2=-\{0,1\}/bin/sh -c '\(.*\)'$|\1|p" "$1")"
+  [ -n "$line" ] || fail "$1 has no shell line in $2="
   # shellcheck disable=SC2016 # The $$ of the file.
   printf '%s\n' "$line" | sed -e 's/\$\$/$/g' -e "s|/usr/bin/timeout|$stubs/timeout|g" \
-    -e "s|/usr/local/sbin/seawall-helper|$stubs/helper|g" -e "s|/usr/sbin/nft|$stubs/nft|g"
+    -e "s|/usr/local/sbin/seawall-helper|$stubs/helper|g" -e "s|/usr/sbin/nft|$stubs/nft|g" \
+    -e "s|/bin/systemctl|$stubs/systemctl|g"
 }
 
 # stub <name> <body>: a program that notes its words in the log, then does the body.
@@ -297,10 +315,13 @@ stub() {
 
 stubs="$scratch/stubs"
 mkdir "$stubs" || fail "no folder for the stubs"
-# timeout -k 5 <limit> <program> <words>: runs the program, and gives 127 for a missing one.
+# timeout [-k 5] <limit> <program> <words>: runs the program, and gives 127 for a missing one.
 # shellcheck disable=SC2016 # The stub reads the $ signs.
-stub timeout '[ "$1 $2" = "-k 5" ] || exit 99
-shift 3
+stub timeout 'case "$1 $2" in
+  "-k 5") shift 3 ;;
+  "20 "*/systemctl) shift ;;
+  *) exit 99 ;;
+esac
 "$@"
 exit $?'
 
@@ -308,7 +329,7 @@ exit $?'
 # of the helper and of the stock command.
 run() {
   local line helper nft end want got code path="$4"
-  line="$(case_of "$1")"
+  line="$(case_of "$ruleset_drop_in" "$1")"
   for helper in "exit 0" "exit 1" "exit 64" missing "kill -9 \$\$"; do
     if [ "$helper" = missing ]; then rm -f "$stubs/helper"; else stub helper "$helper"; fi
     for nft in 0 1; do
@@ -345,6 +366,24 @@ for name in ExecStart ExecReload; do
   run "$name" "load-ruleset /none" "-f none" none
 done
 run ExecStop "load-ruleset none" "flush ruleset" unset
+
+# The lines of the first drop-in: a load that worked asks systemd for nothing. Every other end of the
+# helper restarts the boot unit once, without a wait and without a cancel of another job.
+stub systemctl "exit 0"
+for name in ExecStartPost ExecReload ExecStopPost; do
+  line="$(case_of "$drop_in" "$name")"
+  for helper in "exit 0" "exit 1" "exit 64" missing "kill -9 \$\$"; do
+    if [ "$helper" = missing ]; then rm -f "$stubs/helper"; else stub helper "$helper"; fi
+    : >"$stubs/log"
+    /bin/sh -c "$line" >/dev/null 2>&1
+    got="$(grep -v '^timeout ' "$stubs/log")"
+    want=""
+    [ "$helper" = missing ] || want="helper load-tables"
+    [ "$helper" = "exit 0" ] || want="${want:+$want
+}systemctl --no-block --job-mode=fail restart seawall-firewall.service"
+    [ "$got" = "$want" ] || fail "$name with the helper '$helper' ran: $got"
+  done
+done
 
 # The helper has the modes, and names the same unit and folder.
 for mode in load-tables load-ruleset; do

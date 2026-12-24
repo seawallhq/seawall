@@ -12,7 +12,7 @@ The helper is a static Rust binary, one for each architecture: `seawall-helper-x
 *   [SHA256SUMS.previous](SHA256SUMS.previous): the lines of the helper of the previous release, in the same form. It is empty until the first release. The gateway reads a target on that helper, but makes no plan for it, and the executor runs no mode on it.
 *   [sudoers.d/seawall](sudoers.d/seawall): the permission rule. `seawall-read` runs only `inspect`. `seawall-write` runs `apply`, `confirm` and `reverse`, and also `inspect helper_checksum` for the executor's gate.
 *   [seawall-firewall.service](seawall-firewall.service): the firewall boot unit. It runs `seawall-helper load-tables` before the network services start and waits for no mount. So a confirmed firewall fix is in force again after a reboot.
-*   [nftables-seawall.conf](nftables-seawall.conf): a drop-in of `nftables.service`. It runs `load-tables` after each start, reload and stop of that service.
+*   [nftables-seawall.conf](nftables-seawall.conf): a drop-in of `nftables.service`. It runs `load-tables` after each start, reload and stop of that service. If the load fails, it restarts `seawall-firewall.service`, which is then `failed` when its own load fails too.
 *   [nftables-seawall-ruleset.conf](nftables-seawall-ruleset.conf): a second drop-in of `nftables.service`. It runs `load-ruleset` in place of the stock commands, which flush every table. A restricted port then stays closed during a start, a reload and a stop. If the helper fails, the stock command runs.
 *   [install.md](install.md): the install steps on a target, the facts and the step types.
 

@@ -1921,7 +1921,8 @@ pub mod linux {
     /// `firewall-reload`: on each planted machine, `firewall_restrict_port 8080 10.0.0.0/8`, applied
     /// and confirmed as in `firewall-persist`. Then [`RELOAD_SCRIPT`] runs on all machines at the same
     /// time. No connection from an address outside the list may get through while `nftables.service`
-    /// reloads and restarts, and no read of `listening 8080` may give `allowed`. The case tries
+    /// reloads and restarts, and no read of `listening 8080` may give `allowed`. The script then plants
+    /// failures of a load, and the boot unit must be failed while the table is missing. The case tries
     /// nothing a second time. It sets the firewall plants aside and puts them back at its end. The
     /// record holds no line of this case.
     pub async fn firewall_reload(ctx: &mut Ctx) -> Result<Outcome, String> {

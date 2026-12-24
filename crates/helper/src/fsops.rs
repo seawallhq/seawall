@@ -408,6 +408,18 @@ pub enum OwnedFileError {
     Io(io::Error),
 }
 
+impl fmt::Display for OwnedFileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing => f.write_str("does not exist"),
+            Self::NotRegular => f.write_str("is not a regular file, or has a link on its path"),
+            Self::BadOwner => f.write_str("has another owner"),
+            Self::BadMode => f.write_str("is writable by its group or by others"),
+            Self::Io(e) => write!(f, "cannot be read: {e}"),
+        }
+    }
+}
+
 /// Reads a file that only its owner `owner` may change: opened with no link on its path, a
 /// regular file, owned by `owner`, not writable by its group or by others. It reads at most `max`
 /// bytes and one more, so that the caller can tell a longer file.

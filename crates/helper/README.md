@@ -353,8 +353,15 @@ So `nft -f` on the file itself replaces the table in one transaction.
     It gives `nft` the line `flush table` in place of `delete table`, so a loaded table stays in place during the load.
     It gives the text as it is written when `nft` refuses that form, or when the text is not whole.
     It then requires the table in `nft list table`, because `nft` accepts an empty file.
+    When `nft` did not load a table, it loads all of them again, at most 5 times in all.
+    Before each new try, it waits 200 ms.
+    A file that cannot be used and a table that is not confirmed get no new try.
     A table that it does not load does not stop the others.
-    It then exits 1 with one line that names each such table by its cause.
+    It then exits 1 with one line that names each such table, its port and the reason.
+    The port comes from the table file, also from one that fails its checks.
+    It is used in the line only.
+    The folder can fail its checks, and the lock can be held.
+    The line then names the tables that have a file, at most 20.
 *   `load-ruleset` gives `nft -f -` one text: an `include` line with the operator's file, or `flush ruleset` for `none`, then the same tables.
     It adds a last rule `drop` to each table.
     The kernel can use a new chain a moment before its `policy drop` is in force, and the rule covers that moment.
