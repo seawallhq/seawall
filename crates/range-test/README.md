@@ -6,13 +6,14 @@ It builds the gateway, the executor and the command line of the tree.
 It runs the checks and the fixes of the tool through them.
 It talks to the machines over SSH, with the keys and the pinned host keys of the run folder.
 The fix cases and `refused-forced` read each fact and `pending` as `seawall-read` over SSH.
-`guard-reverse`, `firewall-persist`, `firewall-reload` and `state-kinds` apply their steps as `seawall-write`.
-Only `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `way-in`, `way-in-cut` and `way-in-old` use the admin channel, the QEMU guest agent of each machine.
+`guard-reverse`, `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand` apply their steps as `seawall-write`.
+Only `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `way-in`, `way-in-cut` and `way-in-old` use the admin channel, the QEMU guest agent of each machine.
 The first four and `state-kinds` read machine state through it.
 `hardware-keys-only` also changes the approvers file through it.
 `firewall-persist` reboots its machines, runs `systemctl` and replaces a firewall table through it.
 After a failure, it also reads the state of its machine through it.
 `firewall-reload` starts its script through it.
+`by-hand` runs the commands of `seawall fix manual` through it, and reads and reboots its machines through it.
 The three cases of the way in run their scripts through it, as root or as one account.
 After a failed case, the program also reads the state of the apt jobs of the default machines through it.
 
@@ -34,9 +35,9 @@ cargo run --locked --release -p range-test -- --run <run folder> [--distribution
 It needs `cargo` and `python3`, and no root.
 The run folder is `<dir>/run/` of `range/up.sh`.
 It must hold `scope.toml`, `read_key`, `write_key`, `approver_ed25519` and `approvers`.
-The cases `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `way-in`, `way-in-cut`, `way-in-old`, `signed-plans` and `hardware-keys-only` use the admin channel.
+The cases `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `way-in`, `way-in-cut`, `way-in-old`, `signed-plans` and `hardware-keys-only` use the admin channel.
 They also need the socket `<machine>.qga` of their machine, and check it themselves.
-After a failure, `firewall-persist` also reads the socket `<machine>.qmp`, `<machine>.console-file` and the console file that it names.
+After a failure, `firewall-persist` and `by-hand` also read the socket `<machine>.qmp`, `<machine>.console-file` and the console file that it names.
 When one of them is missing, the log says so.
 The test never writes to the run folder.
 
@@ -46,7 +47,7 @@ Without `--case`, the program runs every case, in this order:
 2.  The check cases: `full-check`, `clean-target`, `host-key`, `helper-checksum`, `helper-fails` and `detect`
 3.  The cases of the default machines: `default-expected` and `one-call`
 4.  `time`
-5.  The fix cases: `check`, `fix-closes`, `reverse`, `health-fails`, `guard-reverse`, `firewall-persist`, `firewall-reload` and `state-kinds`
+5.  The fix cases: `check`, `fix-closes`, `reverse`, `health-fails`, `guard-reverse`, `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand`
 6.  The cases of the way in: `way-in`, `way-in-cut` and `way-in-old`
 7.  `refused-forced`, `signed-plans` and `hardware-keys-only`
 8.  `verify-chain`
@@ -271,6 +272,7 @@ Each response of the command line must have a fingerprint.
 | `firewall-persist` | On each planted machine, `firewall_restrict_port 8080 10.0.0.0/8`, applied as `seawall-write` with a guard delay of 600 seconds. First with a reboot before `confirm`, then with `confirm` and a reboot, then with `reverse` and a reboot | The port is open after the first reboot, `confirm` exits 1 and `reverse` exits 0. The port is restricted after the second reboot, after a start, a reload, a restart and a stop of `nftables.service`, and in each of 2000 reads while the table is replaced. After `reverse` and the third reboot, the port is open, and neither the table nor its files are left |
 | `firewall-reload` | On each planted machine, the same step, confirmed. Then [src/reload.py](src/reload.py) runs as root on all planted machines at the same time. It reloads and restarts `nftables.service` while it opens connections to port 8080 from an address outside the list. It then goes through the faults below | The script ends with success and `end` as the last line of its result file. No connection gets through and no read of `listening 8080` gives `allowed`. After `reverse`, the port is open and the table file is gone |
 | `state-kinds` | On each planted machine, a signed block for each of the three steps of `guard-reverse`. First each block with the words of each other step, then `apply cancel` of each block. Then a new block for each step, applied as `seawall-write` with a guard delay of 600 seconds and reversed | Each call with the words of another step exits 64 with `plan_mismatch`, and `inspect nonce` of the block prints `unused`. After `apply cancel`, it prints `used`. Each applied plan has its folders and files in the folders of its kind, with the expected owner, mode and type. `seawall-read`, `seawall-write` and `nobody` cannot open the lock file, and they see the names of the plans. `pending` lists each plan until its `reverse`, and each fact then equals its value before the apply |
+| `by-hand` | On each planted machine, at the same time. First the three steps of `guard-reverse`, applied and confirmed as `seawall-write`, then a reboot and `reverse`. Then the commands of `seawall fix manual` for the same plans, run as root through the admin channel, a reboot and the printed undo. Last, the printed SSH and firewall commands with a guard delay of 30 seconds and no confirm step, and the printed undo after the timers | Each printed command answers as its text says. The drop-in, the shadow line of `guest`, the rules, the table file and the three facts are the same in both forms, after the change and after the reboot. After each undo, they are as before. Within 120 seconds, the timers undo both changes. After each printed undo, no file of the commands is left |
 
 `guard-reverse` stands for a tool that is gone.
 The case sends the steps itself and never confirms them, so the target's own timer reverses them.
@@ -319,6 +321,15 @@ The third part is the last 20 lines of the machine's console.
 The record holds no line of it.
 It reads the owners and modes with `stat` through the admin channel, and it opens the lock file as each account with `runuser`.
 If the case fails, the timers of the target reverse its steps.
+
+`by-hand` builds and signs its blocks the same way, with the plan ids `hand-ssh-`, `hand-account-` and `hand-fw-`, each with 16 hexadecimal digits after it.
+The block of the account has no guard delay, as in a plan of the gateway.
+The case makes the printed commands from the same blocks with `protocol::by_hand`, and does not run `seawall fix manual`.
+Before it compares the two forms, it gives both firewall tables one name.
+It shows only the SHA-256 of the shadow line, because the line has the hash of a password.
+The admin channel has no login, so the case accepts any answer of `logname`.
+It moves `seawall-range.nft` out of its folder while it runs.
+It reboots a machine and prints its state after a failure as `firewall-persist` does, with `by-hand` as the name in the log lines.
 
 A planted machine has `nftables.service` enabled and the table file `seawall-range.nft`.
 That file has no mark, so a boot does not load it and `seawall-firewall.service` ends `failed`.

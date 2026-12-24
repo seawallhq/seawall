@@ -1,11 +1,12 @@
 //! The fix cases: `check`, `fix-closes`, `reverse`, `health-fails`, `guard-reverse`,
-//! `firewall-persist`, `firewall-reload` and `state-kinds`. They plan, approve and reverse the fixes of the three checks of
+//! `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand`. They plan, approve and reverse the fixes of the three checks of
 //! [`REVERSIBLE`] on the planted machines, through the gateway and the executor of the tree, and
 //! read each fact as `seawall-read` over SSH, as the tool sees it. The assertions on the JSON and
 //! the guard plan blocks are portable, with unit tests. The cases are Linux only, as the range is.
 
 use std::path::Path;
 
+use protocol::by_hand::{Kind, Part};
 use protocol::plan_block::{Finding, PlanBlock};
 use protocol::recipe::checksum_of;
 use protocol::steps::StepType;
@@ -257,6 +258,74 @@ pub fn kind_blocks(machine: &str, host_key: &str, not_after: u64) -> [PlanBlock;
             ..block
         })
     })
+}
+
+/// The three blocks of `by-hand` for the machine: those of [`guard_blocks`] with new plan ids, and
+/// with the guard delays that the gateway gives. An account has none.
+pub fn by_hand_blocks(machine: &str, host_key: &str, not_after: u64, delay: u64) -> [PlanBlock; 3] {
+    let ids = ["hand-ssh", "hand-account", "hand-fw"].map(crate::plan_id);
+    guard_blocks(machine, host_key, &ids, not_after).map(|block| {
+        with_recipe(PlanBlock {
+            guard: (block.step != StepType::AccountLock).then_some(delay),
+            ..block
+        })
+    })
+}
+
+/// Whether a printed command answered as the sentences of its part say. The first look finds nothing.
+/// The admin channel has no login that `logname` could name. Any other command exits 0 or fails with
+/// a word that the part calls right.
+pub fn by_hand_answer(part: &Part, command: &str, run: &Exec) -> Result<(), String> {
+    let sentences = part.sentences.join(" ");
+    let printed = [run.stdout.as_slice(), &run.stderr].concat();
+    let printed = String::from_utf8_lossy(&printed);
+    let named = |word: &&str| printed.contains(word) && sentences.contains(word);
+    let fine = if part.kind == Kind::Look && sentences.contains("It must say \"No such file\"") {
+        printed.contains("No such file")
+    } else if command.contains("sshd -T") {
+        printed.contains("passwordauthentication no")
+    } else {
+        let words = ["not loaded", "does not exist", "No such file"];
+        run.exit == 0 || command == "logname" || words.iter().any(named)
+    };
+    if fine {
+        return Ok(());
+    }
+    Err(format!(
+        "the printed command {command:?} exited {}: {}",
+        run.exit,
+        crate::tools::head(printed.as_bytes(), 300)
+    ))
+}
+
+/// The files of the three fixes on a machine. The first word is the path of the rules file. The
+/// shadow line has the hash of a password, so only its digest is shown.
+pub const BY_HAND_FILES: &str = "\
+show() { if [ -e \"$1\" ]; then stat -c '%a %U:%G %F' \"$1\"; cat \"$1\"; else echo none; fi; }
+echo 'the drop-in:'; show /etc/ssh/sshd_config.d/00-seawall.conf
+echo 'the account:'; getent shadow guest | sha256sum
+echo 'the rules file:'; show \"$1\"";
+
+/// Prints what the printed commands left. After the undo, that is nothing.
+pub const BY_HAND_LEFT: &str = "\
+ls -d /root/seawall-* /etc/seawall-manual/* /etc/systemd/system/manual-port-* \
+/etc/systemd/system/nftables.service.d/manual-port-* 2>/dev/null; exit 0";
+
+/// The tables of `nft list ruleset` in the order of their names. A restart can load them in another
+/// order.
+pub fn sorted_tables(ruleset: &str) -> String {
+    let mut tables: Vec<String> = Vec::new();
+    for line in ruleset.lines() {
+        if line.starts_with("table ") || tables.is_empty() {
+            tables.push(String::new());
+        }
+        if let Some(table) = tables.last_mut() {
+            table.push_str(line);
+            table.push('\n');
+        }
+    }
+    tables.sort_unstable();
+    tables.concat()
 }
 
 /// Each block with the `apply` command of each step of another kind, under the plan id and the guard
@@ -693,20 +762,24 @@ pub mod linux {
     //! The fix cases on the range.
 
     use std::cell::RefCell;
+    use std::future::poll_fn;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
+    use std::task::Poll;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+    use protocol::by_hand::{ByHand, Kind, Part};
     use protocol::plan_block::PlanBlock;
     use russh::keys::PrivateKey;
 
     use super::{
-        KIND_FOLDERS, LOCK, NETWORK_SERVICES, READ_LIMIT, READ_RUNS, READ_SCRIPT, READS_PER_RUN,
-        RELOAD_SCRIPT, REVERSIBLE, ReadCounts, STAND_IN, STAND_IN_UNIT, apply_words, boot_id,
-        calls_of_another_kind, came_before_the_network, cancel_of, diagnose, ended, fact_of,
-        first_start_drop_in, first_start_file, guard_blocks, guard_ids, health_timeout,
+        BY_HAND_FILES, BY_HAND_LEFT, GUARD_DELAY, KIND_FOLDERS, LOCK, NETWORK_SERVICES,
+        PERSIST_DELAY, READ_LIMIT, READ_RUNS, READ_SCRIPT, READS_PER_RUN, RELOAD_SCRIPT,
+        REVERSIBLE, ReadCounts, STAND_IN, STAND_IN_UNIT, apply_words, boot_id, by_hand_answer,
+        by_hand_blocks, calls_of_another_kind, came_before_the_network, cancel_of, diagnose, ended,
+        fact_of, first_start_drop_in, first_start_file, guard_blocks, guard_ids, health_timeout,
         kind_blocks, line_state, lists, persist_block, plan_id_of, reload_result, restricted,
-        shown, sign_exported, so_far, state_paths,
+        shown, sign_exported, so_far, sorted_tables, state_paths,
     };
     use crate::agent::{Agent, Exec};
     use crate::console;
@@ -1082,8 +1155,10 @@ pub mod linux {
     const RELOAD_FILE: &str = "/var/lib/seawall-range/reload.py";
     const RELOAD_RESULT: &str = "/var/lib/seawall-range/reload.result";
 
-    /// One planted machine of `firewall-persist`, `firewall-reload` or `state-kinds`.
+    /// One planted machine of `firewall-persist`, `firewall-reload`, `state-kinds` or `by-hand`.
     struct Persist<'a> {
+        /// The name of the case, for its lines in the log.
+        case: &'static str,
         reader: &'a Reader,
         machine: &'a str,
         target: &'a Target,
@@ -1098,12 +1173,14 @@ pub mod linux {
     impl<'a> Persist<'a> {
         /// The machine, before the first step.
         fn new(
+            case: &'static str,
             run: &Path,
             reader: &'a Reader,
             machine: &'a str,
             write_key: &Arc<PrivateKey>,
         ) -> Result<Persist<'a>, String> {
             Ok(Persist {
+                case,
                 reader,
                 machine,
                 target: reader.target(machine)?,
@@ -1274,7 +1351,7 @@ pub mod linux {
         /// firewall.
         async fn diagnose(&self, error: &str) {
             diagnose(
-                &format!("range-test: firewall-persist: {}", self.named(error)),
+                &format!("range-test: {}: {}", self.case, self.named(error)),
                 async || Agent::connect(&self.socket, self.machine).await,
                 async |mut agent: Agent, path: &str, args: &[&str]| agent.exec(path, args).await,
                 |line| println!("{line}"),
@@ -1378,7 +1455,8 @@ pub mod linux {
                     Ok(id) if id != before => match self.port().await {
                         Ok(fact) if shown(&fact).starts_with("non-local") => {
                             println!(
-                                "range-test: firewall-persist: {} restarted in {} seconds",
+                                "range-test: {}: {} restarted in {} seconds",
+                                self.case,
                                 self.machine,
                                 start.elapsed().as_secs()
                             );
@@ -1798,6 +1876,249 @@ pub mod linux {
             }
             Ok(())
         }
+
+        /// The files, the rules and the facts of the three fixes, each with its name. The table of the
+        /// plan gets the name of the hand-made one, and a tab shows as spaces, as in the printed text.
+        async fn fixed_state(&self, plan_id: &str) -> Result<Vec<(String, String)>, String> {
+            let table = format!("seawall-{plan_id}");
+            let own_file = format!("{TABLES_DIR}/{table}.nft");
+            let hand_file = "/etc/seawall-manual/port-8080.nft";
+            let hand = self.exec("/usr/bin/test", &["-e", hand_file]).await?.exit == 0;
+            let file = if hand { hand_file } else { own_file.as_str() };
+            let files = ["-c", BY_HAND_FILES, "sh", file];
+            let files = shown(&self.root("/bin/sh", &files).await?);
+            let rules = shown(&self.root(NFT, &["-s", "list", "ruleset"]).await?);
+            let mut state = vec![
+                ("the files".to_string(), files),
+                ("the rules".to_string(), rules),
+            ];
+            for (_, text) in &mut state {
+                *text = text
+                    .replace(&table, "manual-port-8080")
+                    .replace('\t', "    ");
+            }
+            state[1].1 = sorted_tables(&state[1].1);
+            for r in &REVERSIBLE {
+                let fact = self.reader.fact(self.machine, r.check).await?;
+                state.push((r.fact.to_string(), shown(&fact)));
+            }
+            Ok(state)
+        }
+
+        /// Reads [`Persist::fixed_state`], which must be `want`.
+        async fn state_is(
+            &self,
+            plan_id: &str,
+            want: &[(String, String)],
+            when: &str,
+        ) -> Result<(), String> {
+            self.at(when);
+            let state = self.fixed_state(plan_id).await?;
+            for ((name, got), (_, want)) in state.iter().zip(want) {
+                if got != want {
+                    return Err(format!("{}: {name}: {got:?}, not {want:?}", self.machine));
+                }
+            }
+            Ok(())
+        }
+
+        /// Runs the printed commands of these parts, one after the other, as root.
+        async fn paste(&self, title: &str, parts: &[Part]) -> Result<(), String> {
+            for part in parts {
+                for command in &part.commands {
+                    self.at(&format!("{title}: {command}"));
+                    let run = self.exec("/bin/sh", &["-c", command]).await?;
+                    by_hand_answer(part, command, &run)
+                        .map_err(|e| format!("{}: {e}", self.machine))?;
+                }
+            }
+            Ok(())
+        }
+
+        /// Nothing is left of the printed commands.
+        async fn nothing_left(&self, when: &str) -> Result<(), String> {
+            self.at(when);
+            let left = self.root("/bin/sh", &["-c", BY_HAND_LEFT]).await?;
+            if !left.is_empty() {
+                return Err(format!("{}: left: {:?}", self.machine, shown(&left)));
+            }
+            Ok(())
+        }
+
+        /// The three texts of the blocks, each with its undo apart.
+        fn texts(blocks: &[PlanBlock]) -> Result<Vec<(ByHand, Part)>, String> {
+            blocks
+                .iter()
+                .map(|block| {
+                    let mut text = ByHand::new(block)?;
+                    let undo = text.parts.pop().ok_or("a text with no part")?;
+                    Ok((text, undo))
+                })
+                .collect()
+        }
+
+        /// The fixes of Seawall and then those of the printed commands, with the same state after the
+        /// change, after a restart and after the undo.
+        async fn both_forms(&self, approver: &PrivateKey) -> Result<(), String> {
+            // The planted file has no mark, so a load would leave it out and end the boot unit failed.
+            self.at("setting the planted table file aside");
+            self.root("/usr/bin/mv", &[PLANTED_FILE, ASIDE_FILE])
+                .await?;
+            let host_key = host_key_fingerprint(&self.target.host_key);
+            let not_after = now()? + VALID_FOR;
+            let blocks = by_hand_blocks(self.machine, &host_key, not_after, PERSIST_DELAY);
+            let id = blocks[2].plan_id.as_str();
+            self.nothing_left("before the first form").await?;
+            let before = self.fixed_state(id).await?;
+
+            self.at("the apply and the confirm of Seawall");
+            for block in &blocks {
+                let input = signed_input(block, approver)?;
+                self.done(&apply_words(block), Some(&input)).await?;
+                if block.guard.is_some() {
+                    self.done(&format!("confirm {}", block.plan_id), None)
+                        .await?;
+                }
+            }
+            let applied = self.fixed_state(id).await?;
+            if let Some(((name, same), _)) = applied.iter().zip(&before).find(|(a, b)| a == b) {
+                return Err(format!(
+                    "{}: {name} is still {same:?} after the apply",
+                    self.machine
+                ));
+            }
+            self.at("the restart after the confirm of Seawall");
+            self.restart().await?;
+            let restarted = self.fixed_state(id).await?;
+            self.at("the reverse of Seawall");
+            for block in &blocks {
+                self.done(&format!("reverse {}", block.plan_id), None)
+                    .await?;
+            }
+            self.state_is(id, &before, "after the reverse of Seawall")
+                .await?;
+
+            let texts = Self::texts(&blocks)?;
+            for (text, _) in &texts {
+                self.paste(&text.title, &text.parts).await?;
+            }
+            self.state_is(id, &applied, "after the printed commands")
+                .await?;
+            self.at("the restart after the printed commands");
+            self.restart().await?;
+            self.state_is(id, &restarted, "after the printed commands and a restart")
+                .await?;
+            for (text, undo) in &texts {
+                self.paste(&text.title, std::slice::from_ref(undo)).await?;
+            }
+            self.state_is(id, &before, "after the printed undo").await?;
+            self.nothing_left("after the printed undo").await?;
+
+            self.timers_undo(&host_key, not_after, &before).await?;
+            self.at("putting the planted table file back");
+            self.root("/usr/bin/mv", &[ASIDE_FILE, PLANTED_FILE])
+                .await?;
+            Ok(())
+        }
+
+        /// With no confirm, the timers of the printed SSH and firewall commands undo both changes. The
+        /// printed undo then removes what is left.
+        async fn timers_undo(
+            &self,
+            host_key: &str,
+            not_after: u64,
+            before: &[(String, String)],
+        ) -> Result<(), String> {
+            let [ssh, _, fw] = by_hand_blocks(self.machine, host_key, not_after, GUARD_DELAY);
+            let id = fw.plan_id.clone();
+            let texts = Self::texts(&[ssh, fw])?;
+            for (text, _) in &texts {
+                let confirm = text.parts.iter().position(|p| p.kind == Kind::Confirm);
+                let confirm = confirm.ok_or("a text with a timer and no confirm")?;
+                self.paste(&text.title, &text.parts[..confirm]).await?;
+            }
+            self.at("the wait for the timers of the printed commands");
+            let start = Instant::now();
+            loop {
+                let state = self.fixed_state(&id).await?;
+                // The rules file stays until the undo, so the files differ.
+                if state[1..] == before[1..] {
+                    break;
+                }
+                if start.elapsed() >= GUARD_DEADLINE {
+                    return Err(format!(
+                        "{}: the timers did not undo the change in {} seconds: {:?}",
+                        self.machine,
+                        GUARD_DEADLINE.as_secs(),
+                        &state[1..]
+                    ));
+                }
+                tokio::time::sleep(GUARD_POLL).await;
+            }
+            for (text, undo) in &texts {
+                self.paste(&text.title, std::slice::from_ref(undo)).await?;
+            }
+            self.state_is(&id, before, "after the timers and the printed undo")
+                .await?;
+            self.nothing_left("after the timers and the printed undo")
+                .await
+        }
+    }
+
+    /// Runs the futures at the same time, all to their end. The error is the first one that came.
+    async fn all_of<F: Future<Output = Result<(), String>>>(futures: Vec<F>) -> Result<(), String> {
+        let mut running: Vec<_> = futures.into_iter().map(Box::pin).collect();
+        let mut result = Ok(());
+        poll_fn(|context| {
+            running.retain_mut(|future| match future.as_mut().poll(context) {
+                Poll::Ready(ended) => {
+                    if result.is_ok() {
+                        result = ended;
+                    }
+                    false
+                }
+                Poll::Pending => true,
+            });
+            if running.is_empty() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+        result
+    }
+
+    /// `by-hand`: on each planted machine, the commands that `seawall fix manual` prints give the same
+    /// server as Seawall. The three fixes are signed with the range's approver key, applied and
+    /// confirmed as `seawall-write`, and reversed after a restart. Then the printed commands of the same
+    /// plans run as root through the admin channel, with a restart before their undo. The files with
+    /// their modes and owners, the rules and the facts are the same after the change and after the
+    /// restart, and as before after each undo. Last, the timers of the printed SSH and firewall
+    /// commands undo a change that nobody confirmed. The machines run at the same time, because each
+    /// one restarts twice. The record holds no line of this case.
+    pub async fn by_hand(ctx: &mut Ctx) -> Result<Outcome, String> {
+        let reader = Reader::new(ctx)?;
+        let write_key = load_key(&ctx.run, Account::Write)?;
+        let path = ctx.path("approver_ed25519");
+        let approver = russh::keys::load_secret_key(&path, None)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let machines = planted(ctx);
+        let run = async |machine: &str| {
+            let case = Persist::new("by-hand", &ctx.run, &reader, machine, &write_key)?;
+            let result = case.both_forms(&approver).await;
+            if let Err(e) = &result {
+                case.diagnose(e).await;
+                let mut lines = qmp::state_lines(&ctx.run, machine, qmp::EXCHANGE).await;
+                lines.extend(console::last_lines(&ctx.run, machine));
+                for line in lines {
+                    println!("{line}");
+                }
+            }
+            result.map_err(|e| case.named(&e))
+        };
+        let result = all_of(machines.iter().map(|(machine, _)| run(machine)).collect()).await;
+        result.map(|()| Outcome::Done)
     }
 
     /// `state-kinds`: on each planted machine, the helper keeps the state of each kind of fix in a
@@ -1814,7 +2135,7 @@ pub mod linux {
         let approver = russh::keys::load_secret_key(&path, None)
             .map_err(|e| format!("{}: {e}", path.display()))?;
         for (machine, _) in planted(ctx) {
-            let case = Persist::new(&ctx.run, &reader, &machine, &write_key)?;
+            let case = Persist::new("state-kinds", &ctx.run, &reader, &machine, &write_key)?;
             case.refuses_another_kind(&approver).await?;
             case.applies_each_kind(&approver).await?;
         }
@@ -1860,7 +2181,7 @@ pub mod linux {
         write_key: &Arc<PrivateKey>,
         approver: &PrivateKey,
     ) -> Result<(), String> {
-        let mut case = Persist::new(run, reader, machine, write_key)?;
+        let mut case = Persist::new("firewall-persist", run, reader, machine, write_key)?;
         let result = async {
             case.starts_open().await?;
             case.steps(approver).await
@@ -1889,7 +2210,7 @@ pub mod linux {
         let plan_id = plan_id("reload");
         let mut cases = Vec::new();
         for (machine, _) in &machines {
-            let mut case = Persist::new(&ctx.run, &reader, machine, &write_key)?;
+            let mut case = Persist::new("firewall-reload", &ctx.run, &reader, machine, &write_key)?;
             case.starts_open().await?;
             let tables = case.set_plants_aside().await?;
             cases.push((case, tables));

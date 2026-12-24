@@ -1,8 +1,8 @@
 //! A client of the QEMU Machine Protocol (QMP) of one machine.
 //!
 //! `range/up.sh` gives each machine the Unix socket `<run folder>/<machine>.qmp` of the range host,
-//! where its QEMU process answers. After a failure, `firewall-persist` reads the state of its machine and
-//! of the processors there, for the log. It changes nothing in the machine. QEMU sends one JSON object
+//! where its QEMU process answers. After a failure, `firewall-persist` and `by-hand` read the state of their
+//! machine and of the processors there, for the log. It changes nothing in the machine. QEMU sends one JSON object
 //! on each line: a greeting, an answer to each command, and events at any time, also before an answer.
 
 use std::io::ErrorKind;

@@ -483,6 +483,25 @@ The gate covers that code, because it reads the checksum of the helper binary.
 Nothing grants or limits rights with it yet, and the helper runs as full root.
 The fixes for SSH and for accounts are as strong as root, and their `rights` say so.
 
+**The same fix by hand.** `crates/protocol/src/by_hand.rs` turns a recipe into commands for `/bin/sh`, with a sentence, a check and an undo, and `seawall fix manual` prints them.
+The words, inputs, file contents and modes come from the recipe.
+Each variant of `Action`, `Call` and `Check` has an arm there, so a new one does not compile before somebody decides what a person does for it.
+`Recipe::differences` lists the only differences that are allowed:
+
+*   `OwnTable`: the firewall table is `manual-port-<port>`, with its rules in `/etc/seawall-manual`.
+    Its own unit and a drop-in of `nftables.service` load it, so a person can remove it without knowing Seawall.
+    The unit has the `After=` and `Before=` lines of `helper/seawall-firewall.service` and waits for no mount.
+    The drop-in does not close the gap of a reload: the port is open for a moment, and the text says so.
+    The rules file has spaces where the recipe has tabs, because a shell can take a pasted tab as a completion key.
+*   `PlainTimer`: the undo timer has its own name and runs plain commands.
+    It is a transient unit, so a restart ends it.
+*   `NoSavedState`: the commands keep the earlier state in `/root`, and Seawall knows nothing of it.
+
+The text looks first whether an earlier run left something, because a second run keeps the changed state as the earlier one.
+The confirm step stops the timer and then its service, because a stop of the timer alone does not end an undo that runs already.
+The account has no timer, so the text asks for a second login with another account first.
+The text does not sync the files of the SSH fix and the firewall fix, so a power loss right after the change can lose it.
+
 The write side of the helper has three parts:
 
 *   `crates/helper/src/runner.rs` carries out the actions.
@@ -617,6 +636,9 @@ A block of version 1 has no `finding` and no `recipe`, and every part refuses it
     The approver copies the folder to their own machine, checks each block, runs `ssh-keygen -Y sign -n seawall-plan -f <key> <plan id>.plan` on each, copies the `.sig` files back, and runs `seawall fix approve <plan>... --signatures <folder>`.
     This keeps the key off the tool's machine.
     `--signatures` needs no terminal and no key.
+*   **With no signature.** `seawall fix manual <plan>` asks for the block in the same way and prints the change as commands for a person with root on the target ("The Rust helper").
+    It signs, approves and changes nothing, so an operator can run it.
+    It refuses a block whose guard delay does not fit its step (`bad_response`), because it never invents a delay and never leaves the timer out.
 *   **The limit of these rules.** They are rules of the command, not of the gateway or the target, which cannot see how a key file was used.
     They stop an accident, and an agent that runs as a user of its own.
     They do not stop software that runs as the approver.
@@ -2121,6 +2143,10 @@ It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root.
 *   `crates/helper/tests/fixtures/fix-calls.txt`: the calls, syncs, reasons and files of the three fixes, from the code before the recipes.
     The runs of `reverse` have a later order, with the restore before the stop of the timer.
     The unit test `calls_and_files_are_those_of_the_old_list` of `write.rs`, Linux only, compares the helper with this list, also with each call and each sync failing in turn.
+*   `crates/helper/src/write/by_hand_tests.rs`, Linux only: the commands of `seawall fix manual`, against the helper.
+    `same_calls` runs the printed text in `/bin/sh` with stand-ins for the programs, and compares its calls, inputs and files with those of the helper, but for the listed differences.
+    `a_broken_recipe_is_found` changes one word, line, mode or call at a time, and each change must fail that comparison.
+    Other tests there run the text a second time, after its undo and after its timer.
 *   `cargo run --locked -p xtask -- helper-build`: the helper and its checksums.
     The job `helper-compare` of `ci.yml` checks that the build is reproducible, as "Why the bytes match on every host" of [crates/xtask/README.md](../../crates/xtask/README.md) explains.
 *   `cargo run --locked -p xtask -- release-check`: builds the gateway as packaging builds it and fails when the binary contains any test-only name (`SEAWALL_TEST_NOW`, `SEAWALL_TEST_FAULT`, `SEAWALL_TEST_WATCH_INTERVAL_SECONDS`, and every later name with the `SEAWALL_TEST_` prefix), so the `test-faults` feature never reaches a release.
@@ -2155,10 +2181,11 @@ A plant that conflicts with another, such as "no time daemon runs" and "two time
 The Rust test `seawall-range-test --run <run folder> [--distribution <d>] [--case <name>] [--out <folder>] [--export <folder>] [--bless-expected]` (crate `crates/range-test`) holds the range cases, so the range has one test program.
 [crates/range-test/README.md](../../crates/range-test/README.md) gives each case.
 It talks to the gateway and the command line that it builds from the tree.
-The fix cases and `refused-forced` read each fact and `pending` through the helper's `inspect` as `seawall-read` over SSH, as the tool sees it, and `guard-reverse`, `firewall-persist`, `firewall-reload` and `state-kinds` apply their steps as `seawall-write` over SSH.
-Only `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `way-in`, `way-in-cut` and `way-in-old` use the admin channel of "Range formats", which exists only on range machines.
+The fix cases and `refused-forced` read each fact and `pending` through the helper's `inspect` as `seawall-read` over SSH, as the tool sees it, and `guard-reverse`, `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand` apply their steps as `seawall-write` over SSH.
+Only `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `way-in`, `way-in-cut` and `way-in-old` use the admin channel of "Range formats", which exists only on range machines.
 The first four and `state-kinds` read machine state through it, `hardware-keys-only` also changes the approvers file through it, `firewall-persist` reboots its machines, runs `systemctl` and replaces its table through it, and `firewall-reload` and the three cases of the way in run their scripts through it.
-After a failure, `firewall-persist` also reads the state of its machine through it.
+`by-hand` runs the printed commands through it, and reads and reboots its machines through it.
+After a failure, `firewall-persist` and `by-hand` also read the state of their machine through it.
 After a failed case, the program also reads the state of the apt jobs of the `default` machines through it.
 
 | Case | What passes | Status |
@@ -2177,6 +2204,7 @@ After a failed case, the program also reads the state of the apt jobs of the `de
 | `firewall-persist` | On each `planted` machine, a signed `firewall_restrict_port`: a reboot before `confirm` removes the rule. After `confirm`, the rule is in force after a reboot, after a start, a reload, a restart and a stop of `nftables.service`, in each of 2000 reads beside replacements of the table, and with a bad file beside its own. After `reverse` and a reboot, neither the table nor the file is left | built |
 | `firewall-reload` | On each `planted` machine, a confirmed `firewall_restrict_port`: no connection from an address outside the list gets through during 300 reloads and 40 restarts of `nftables.service`, first idle and then under load. No read of `listening` gives `allowed` beside them or beside 2,000 runs of `load-tables`. Without `00-seawall.conf`, connections must get through, so the case can see a gap. The operator's rules and the table load after each fault: a file with an error, a missing helper, a held lock, other drop-ins, a path of the operator and an `include` in a file outside `/etc`. With a table file or a table folder that its group can write, the table is missing after a reload, a restart, a stop and a start, the port is `allowed`, `seawall-firewall.service` is `failed` and the journal names the table, the port and the reason, while `nftables.service` does not fail. After the repair and a restart of the unit, the port is `restricted` with no reboot. With the drop-in from before, both services stay `active`, so the case can see the fault. When something deletes the table after a load, once or 5 times, it is loaded at the end and the unit is `active` | built |
 | `state-kinds` | On each `planted` machine: a block that is signed for one kind of fix is refused with `plan_mismatch` for the step of another kind, by `apply` and by `apply cancel`. A cancelled block of each kind is `used`. An applied plan of each kind has its state, its nonce and its name in the folders of its kind, with the owner and mode of each. `seawall-read`, `seawall-write` and `nobody` cannot open the lock. `pending` lists each plan until its reverse | built |
+| `by-hand` | On each `planted` machine, the three fixes of Seawall and then the commands of `seawall fix manual` for the same plans: the drop-in, the account, the rules and the facts are the same in both forms, after the change and after a reboot, and as before after each undo. The unconfirmed SSH and firewall commands are undone by their own timers. After the printed undo, no file of them is left | built |
 | `way-in` | On each machine: the sockets have the state, group and mode of helper/install.md. `seawall-read`, `seawall-write` and `nobody` reach only the sockets of their own, and no account can change its key file or login folder. A killed service gives exit 4. A live one has a time limit of 5 minutes. After 300 connections in 2 seconds, `seawall-check.socket` is active and answers | built |
 | `way-in-cut` | On each `planted` machine: the SSH connection of a signed `apply` with a guard delay breaks while the `apply` waits for the lock. The change appears, and the timer reverses it | built |
 | `way-in-old` | On one `planted` machine, with the key lines, the `sudo` rule and the home folders of an earlier version beside the new helper: every call over SSH exits 64 with the reason. The case puts the new way in back | built |
@@ -2230,12 +2258,12 @@ Ubuntu 26.04 LTS adds three machines.
     The cases `way-in`, `way-in-cut` and `way-in-old` run their scripts through it.
     The other cases read state over SSH.
     After a failed case, `seawall-range-test` also reads the state of `apt-daily-upgrade.service` and `unattended-upgrades.service` on the `default` machines through the agent, and prints it.
-    After a failure of `firewall-persist`, it reads and prints the state of the machine of that case too.
+    After a failure of `firewall-persist` or `by-hand`, it reads and prints the state of the machine of that case too.
     Its socket is `<run folder>/<machine>.qga` on the range host.
     `range/up.sh` adds a `virtio-serial` port `org.qemu.guest_agent.0`, and cloud-init installs `qemu-guest-agent` from the apt snapshot [Assumption A15].
     `crates/range-test/src/agent.rs` speaks the agent's JSON (`guest-exec`, `guest-exec-status`, `guest-file-open`, `guest-file-read`, `guest-file-write`, `guest-file-close`), after a `guest-sync` with a random id.
 *   **The QMP socket.** QEMU answers on `<run folder>/<machine>.qmp` of the range host, and `crates/range-test/src/qmp.rs` speaks its protocol.
-    After a failure, `firewall-persist` reads the state of its machine through it: whether the machine runs, the registers of its processors and the two values of the next point.
+    After a failure, `firewall-persist` and `by-hand` read the state of their machine through it: whether the machine runs, the registers of its processors and the two values of the next point.
     It prints them and decides nothing from them.
     No case resets a machine or starts it again, so a machine that does not come back within 180 seconds of its restart fails the case.
 *   **The values that a reset clears.** OVMF of edk2-stable202511, which the CI runner has, reads two values in RAM at its start: the page count of a memory map at `0x812008` and the number of processors at `0x8120c0`.

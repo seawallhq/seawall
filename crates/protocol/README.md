@@ -51,6 +51,10 @@ The helper runs the programs of the program table, reads the files and passes th
     `Recipe::text` writes down everything that a recipe says, and `Recipe::checksum` gives the checksum that a plan block holds.
     `checksum_of` gives it for the step of a block.
     A `judge_*` function decides whether a value that the helper read is right, and gives the reason when it is not.
+    `Recipe::differences` lists what is not the same when a person makes the change by hand.
+*   [src/by_hand.rs](src/by_hand.rs): `ByHand`, the commands for a person that `seawall fix manual` prints.
+    It takes their words, files and modes from the recipe of the plan.
+    Its unit tests check the quotes of a word and the start order of the unit that loads a hand-made firewall table.
 *   [src/tables.rs](src/tables.rs): the closed tables of the step types and of the facts, the account and `listening` tables, and `Program`, the programs that the helper runs, each with its absolute path.
     Each entry of a step type's table is a name, and its doc comment says the worst that the entry can do.
 *   [src/args.rs](src/args.rs): the `valid_*` functions for each word form, and `ArgError`.
