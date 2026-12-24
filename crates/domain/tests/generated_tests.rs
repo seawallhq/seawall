@@ -1,16 +1,22 @@
 //! The readers of signed states, the probe allowlist, the messages of the lookup service and of the
-//! probe, and root hints on generated input.
+//! probe, root hints, and the mail records of a domain on generated input.
 //! CONTRIBUTING.md, "Add a reader", says how to add one and how to run more inputs.
 
+use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr};
 
+use base64ct::{Base64, Encoding};
 use domain::allowlist;
 use domain::data::{ROOT_HINTS, parse_root_hints};
 use domain::decision::{Action, Override, State};
 use domain::line::{Line, read_line};
 use domain::lookup::{
-    Answers, MAX_ENTRIES, Mx, Rcode, RecordType, Request, Resolved, Response, parse_request,
-    parse_response,
+    Answers, Caa, MAX_ENTRIES, MAX_TEXT, Mx, Rcode, RecordType, Request, Resolved, Response,
+    parse_request, parse_response,
+};
+use domain::mail::{
+    Judged, Outcome, Reply, caa_record, dkim_keys, dmarc_policy, dmarc_record, mta_sts_record,
+    spf_all, spf_lookups, spf_names_needed, spf_record, spoofing_level,
 };
 use domain::protocol as probe;
 use generated_input::proptest::collection::{btree_map, vec};
@@ -363,4 +369,391 @@ fn a_line_is_whole_or_is_refused() {
             Ok(())
         },
     );
+}
+
+// --- Mail records -----------------------------------------------------------------------------
+
+const MAIL_DOMAIN: &str = "example.test";
+
+fn txt(name: &str, records: &[&str]) -> Reply {
+    let records = records.iter().map(|text| (*text).to_string()).collect();
+    Ok(Resolved {
+        name: name.to_string(),
+        rcode: Rcode::Noerror,
+        error: None,
+        answers: Answers {
+            txt: Some(records),
+            ..Answers::default()
+        },
+    })
+}
+
+/// The replies for the domain with this record and for these other names.
+fn zone(own: &str, others: &[(&str, &str)]) -> BTreeMap<String, Reply> {
+    [(MAIL_DOMAIN, own)]
+        .iter()
+        .chain(others)
+        .map(|(name, record)| (name.to_string(), txt(name, &[record])))
+        .collect()
+}
+
+/// The reply of a domain that takes mail, with a CAA record of this value.
+fn apex(caa: &str) -> Reply {
+    let mut reply = txt(MAIL_DOMAIN, &[]);
+    if let Ok(resolved) = &mut reply {
+        resolved.answers.mx = Some(vec![Mx {
+            preference: 10,
+            exchange: "mail.example.test".to_string(),
+        }]);
+        resolved.answers.caa = Some(vec![Caa {
+            flags: 0,
+            tag: "issue".to_string(),
+            value: caa.to_string(),
+        }]);
+    }
+    reply
+}
+
+/// Every rule on one text in every place.
+fn judge_all(text: &str) -> Vec<Outcome> {
+    let own = zone(text, &[]);
+    let to_text = "v=spf1 include:a.test redirect=a.test";
+    let behind = zone(to_text, &[("a.test", text)]);
+    let reply = txt("a.test", &[text]);
+    let reject = txt("a.test", &["v=DMARC1; p=reject"]);
+    let mut outcomes = vec![
+        dmarc_record(&reply),
+        dmarc_policy(&reply),
+        dkim_keys(&[("s1".to_string(), reply.clone())]),
+        mta_sts_record(&apex(text), &reply),
+        caa_record(&apex(text)),
+    ];
+    for replies in [&own, &behind] {
+        spf_names_needed(MAIL_DOMAIN, replies);
+        outcomes.extend([
+            spf_record(MAIL_DOMAIN, replies),
+            spf_all(MAIL_DOMAIN, replies),
+            spf_lookups(MAIL_DOMAIN, replies),
+            spoofing_level(MAIL_DOMAIN, replies, &reply),
+            spoofing_level(MAIL_DOMAIN, replies, &reject),
+        ]);
+    }
+    outcomes
+}
+
+/// A record comes from anyone, and its text goes to a terminal.
+#[test]
+fn edited_mail_records() {
+    let spki = include_str!("fixtures/mail/rsa-1024.spki.txt").trim();
+    let pkcs1 = include_str!("fixtures/mail/rsa-1024.pkcs1.txt").trim();
+    let ed25519 = include_str!("fixtures/mail/ed25519.txt").trim();
+    let texts = vec![
+        "v=spf1 a:a.test/24//64 -include:b.test ip4:192.0.2.0/24 exists:%{i2r/}.%%.c.test redirect=%{d}.d.test ~all".to_string(),
+        "v=DMARC1; p=reject; sp=none; np=none; t=y; pct=50; rua=mailto:a@example.test".to_string(),
+        "v=STSv1; id=20260101T000000;".to_string(),
+        format!("v=DKIM1; k=rsa; p={spki}"),
+        format!("v=DKIM1; k=rsa; p={pkcs1}"),
+        format!("v=DKIM1; k=ed25519; p={ed25519}"),
+    ];
+    check(CASES * 16, edited(texts), |text| {
+        for outcome in read("the mail rules", &text, || judge_all(&text)) {
+            let size: usize = outcome.evidence.iter().map(String::len).sum();
+            prop_assert!(size <= MAX_TEXT, "{:?}", text);
+            let hidden = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{feff}');
+            let shown = outcome.evidence.iter().any(|entry| entry.contains(hidden));
+            prop_assert!(!shown, "{:?}", text);
+        }
+        Ok(())
+    });
+}
+
+/// Upper case or not.
+fn in_case(text: &str, upper: bool) -> String {
+    if upper {
+        text.to_ascii_uppercase()
+    } else {
+        text.to_string()
+    }
+}
+
+/// What a term of a built SPF record does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Term {
+    Free,
+    Lookup,
+    /// Every server matches it.
+    Everyone,
+    /// Every server matches the record that it includes.
+    IncludesEveryone,
+}
+
+const TERMS: &[(&str, Term)] = &[
+    ("ip4:192.0.2.0/24", Term::Free),
+    ("ip6:2001:db8::/32", Term::Free),
+    ("a", Term::Lookup),
+    ("mx/24//64", Term::Lookup),
+    ("a:b.test", Term::Lookup),
+    ("ptr", Term::Lookup),
+    ("exists:%{i}.b.test", Term::Lookup),
+    ("include:closed.test", Term::Lookup),
+    ("include:open.test", Term::IncludesEveryone),
+    ("ip4:0.0.0.0/0", Term::Everyone),
+    ("ip6:::/0", Term::Everyone),
+];
+
+const QUALIFIERS: &[(&str, &str)] = &[
+    ("", "pass"),
+    ("+", "pass"),
+    ("-", "fail"),
+    ("~", "softfail"),
+    ("?", "neutral"),
+];
+
+/// No term is lost, wherever it stands and whatever stands beside it.
+#[test]
+fn spf_every_term_counts() {
+    let term = (select(QUALIFIERS), select(TERMS), any::<bool>(), 1..3_usize);
+    // The place of `all`, which can be behind the last term. Without it, a redirect can decide.
+    let end = prop::option::of((0..=12_usize, select(QUALIFIERS)));
+    let redirect = prop::option::of(select(&["closed.test", "open.test"][..]));
+    let inputs = (vec(term, 0..=12), end, redirect);
+    check(CASES * 4, inputs, |(terms, end, redirect)| {
+        let mut words = Vec::new();
+        let (mut lookups, mut everyone, mut included) = (0, false, false);
+        let all_at = end.map_or(usize::MAX, |(at, _)| at.min(terms.len()));
+        for (at, ((sign, value), (text, does), upper, spaces)) in terms.iter().enumerate() {
+            words.push(format!(
+                "{}{sign}{}",
+                " ".repeat(*spaces),
+                in_case(text, *upper)
+            ));
+            if at < all_at {
+                let passes = *value == "pass";
+                lookups += usize::from(matches!(does, Term::Lookup | Term::IncludesEveryone));
+                everyone |= passes && *does == Term::Everyone;
+                included |= passes && *does == Term::IncludesEveryone;
+            }
+        }
+        if let Some((_, (sign, _))) = end {
+            words.insert(all_at, format!(" {sign}all"));
+        }
+        if let Some(name) = redirect {
+            words.push(format!(" redirect={name}"));
+            lookups += usize::from(end.is_none());
+        }
+        let record = format!("v=spf1{}", words.concat());
+        let others = [("closed.test", "v=spf1 -all"), ("open.test", "v=spf1 +all")];
+        let replies = zone(&record, &others);
+
+        let over = lookups > 10;
+        let count = if over { "over_limit" } else { "within_limit" };
+        let got = read("spf_lookups", &record, || {
+            spf_lookups(MAIL_DOMAIN, &replies)
+        });
+        prop_assert_eq!(got.result, Judged::Value(count), "{}", record);
+
+        let last = match (end, redirect) {
+            (Some((_, (_, value))), _) => value,
+            (None, Some("open.test")) => "pass",
+            (None, Some(_)) => "fail",
+            (None, None) => "no_all",
+        };
+        // Over the limit, no included record is read.
+        let open = everyone || (included && !over);
+        let want = if open { "pass" } else { last };
+        let got = read("spf_all", &record, || spf_all(MAIL_DOMAIN, &replies));
+        prop_assert_eq!(got.result, Judged::Value(want), "{}", record);
+        Ok(())
+    });
+}
+
+/// No tag is lost, wherever it stands, and a repeated one leaves no policy.
+#[test]
+fn dmarc_every_tag_counts() {
+    let policy = || select(&["none", "quarantine", "reject"][..]);
+    let tags = (
+        policy(),
+        prop::option::of(policy()),
+        prop::option::of(policy()),
+        prop::option::of(select(&["y", "n"][..])),
+        prop::option::of(0..=100_u8),
+    );
+    let inputs = tags.prop_flat_map(|(p, sp, np, t, pct)| {
+        let optional = [
+            ("p", Some(p.to_string())),
+            ("sp", sp.map(str::to_string)),
+            ("np", np.map(str::to_string)),
+            ("t", t.map(str::to_string)),
+            ("pct", pct.map(|pct| pct.to_string())),
+            ("rua", Some("mailto:a@example.test".to_string())),
+            ("x", Some(String::new())),
+        ];
+        let written: Vec<(&str, String)> = optional
+            .into_iter()
+            .filter_map(|(name, value)| Some((name, value?)))
+            .collect();
+        let count = written.len();
+        (
+            Just((p, sp, np, t, pct)),
+            Just(written).prop_shuffle(),
+            vec((any::<bool>(), "[ \t]{0,2}"), count),
+            (0..count, 0..=count),
+        )
+    });
+    check(
+        CASES * 4,
+        inputs,
+        |((p, sp, np, t, pct), tags, forms, twice)| {
+            let mut parts: Vec<String> = tags
+                .iter()
+                .zip(&forms)
+                .map(|((name, value), (upper, space))| {
+                    format!(
+                        ";{space}{name}{space}={space}{}{space}",
+                        in_case(value, *upper)
+                    )
+                })
+                .collect();
+            let judge = |parts: &[String]| {
+                let record = format!("v=DMARC1{}", parts.concat());
+                let reply = txt("_dmarc.example.test", &[&record]);
+                let spf = zone("v=spf1 -all", &[]);
+                let outcomes = read("the DMARC rules", &record, || {
+                    let level = spoofing_level(MAIL_DOMAIN, &spf, &reply);
+                    (dmarc_policy(&reply).result, level.result)
+                });
+                (outcomes, record)
+            };
+            let testing = t == Some("y");
+            let partial = testing || pct.is_some_and(|pct| pct < 100);
+            let policy = match (p, partial) {
+                ("reject", true) => "reject_partial",
+                ("quarantine", true) => "quarantine_partial",
+                _ => p,
+            };
+            let open = p == "none" || (p == "quarantine" && testing);
+            let whole = policy == "reject" && sp != Some("none") && np != Some("none");
+            let level = match (open, whole) {
+                (true, _) => "high",
+                (false, true) => "low",
+                (false, false) => "medium",
+            };
+            let (got, record) = judge(&parts);
+            prop_assert_eq!(
+                got,
+                (Judged::Value(policy), Judged::Value(level)),
+                "{}",
+                record
+            );
+
+            let (from, to) = twice;
+            parts.insert(to, parts[from].clone());
+            let (got, record) = judge(&parts);
+            prop_assert_eq!(
+                got,
+                (Judged::Value("none"), Judged::Value("high")),
+                "{}",
+                record
+            );
+            Ok(())
+        },
+    );
+}
+
+/// A DER value with its tag and its length.
+fn der(tag: u8, content: &[u8]) -> Vec<u8> {
+    let length = content.len() as u16;
+    let [high, low] = length.to_be_bytes();
+    let head = match length {
+        0..0x80 => vec![tag, low],
+        0x80..0x100 => vec![tag, 0x81, low],
+        _ => vec![tag, 0x82, high, low],
+    };
+    [&head, content].concat()
+}
+
+/// The text of an RSA key whose modulus has this many bits, in one of the two encodings.
+fn rsa_key(bits: usize, info: bool) -> String {
+    let mut modulus = vec![0xff; bits.div_ceil(8)];
+    modulus[0] = 0xff >> ((8 - bits % 8) % 8);
+    if modulus[0] & 0x80 != 0 {
+        // A leading zero keeps the number positive.
+        modulus.insert(0, 0);
+    }
+    let numbers = [der(2, &modulus), der(2, &[1, 0, 1])].concat();
+    let mut key = der(0x30, &numbers);
+    if info {
+        // The object identifier of `rsaEncryption`, with NULL as its parameters.
+        let oid = der(6, &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 1]);
+        let algorithm = der(0x30, &[oid, der(5, &[])].concat());
+        key.insert(0, 0);
+        key = der(0x30, &[algorithm, der(3, &key)].concat());
+    }
+    Base64::encode_string(&key)
+}
+
+/// No weak key is lost, whatever its size and wherever it stands.
+#[test]
+fn dkim_every_weak_key_is_named() {
+    let bits = prop_oneof![256..=4096_usize, 2040..=2056_usize];
+    let key = (bits, any::<bool>(), any::<prop::sample::Index>());
+    let selectors = vec(vec(key, 0..3), 1..5);
+    check(CASES, selectors, |selectors| {
+        let (mut weak, mut strong, mut none) = (Vec::new(), Vec::new(), Vec::new());
+        let mut replies = Vec::new();
+        for (n, keys) in selectors.iter().enumerate() {
+            let name = format!("s{n}");
+            let mut records = Vec::new();
+            for (bits, info, cut) in keys {
+                let mut key = rsa_key(*bits, *info);
+                key.insert(cut.index(key.len()), ' ');
+                records.push(format!("v=DKIM1; p={key}"));
+                let list = if *bits < 2048 { &mut weak } else { &mut strong };
+                list.push(format!("{name}: RSA key of {bits} bits"));
+            }
+            if keys.is_empty() {
+                none.push(format!("{name}: no TXT record"));
+            }
+            let records: Vec<&str> = records.iter().map(String::as_str).collect();
+            replies.push((name.clone(), txt(&name, &records)));
+        }
+        let got = read("dkim_keys", &format!("{replies:?}"), || dkim_keys(&replies));
+        let clean = Judged::Value("strong");
+        if weak.is_empty() {
+            prop_assert_eq!(got.result == clean, !strong.is_empty(), "{:?}", replies);
+            weak = [strong, none].concat();
+        } else {
+            prop_assert_eq!(got.result, Judged::Value("weak_rsa"), "{:?}", replies);
+        }
+        prop_assert_eq!(got.evidence, weak, "{:?}", replies);
+        Ok(())
+    });
+}
+
+/// A record in the form of RFC 8461 is present, whatever its fields are, and a second `id` ends that.
+#[test]
+fn mta_sts_every_field_is_read() {
+    let name = "[A-Za-z0-9][A-Za-z0-9_.-]{0,31}".prop_filter("no id", |name| name != "id");
+    let field = (name, "[!-:<>-~]{1,12}").prop_map(|(name, value)| format!("{name}={value}"));
+    let between = "[ \t]{0,2};[ \t]{0,2}";
+    let inputs = (
+        "[A-Za-z0-9]{1,32}",
+        vec((between, field), 0..5),
+        (between, any::<prop::sample::Index>()),
+        prop_oneof![Just(String::new()), between],
+    );
+    check(CASES, inputs, |(id, fields, (space, at), end)| {
+        let mut parts: Vec<String> = fields.iter().map(|(b, f)| format!("{b}{f}")).collect();
+        let id = format!("{space}id={id}");
+        for want in ["present", "missing"] {
+            parts.insert(at.index(parts.len() + 1), id.clone());
+            let record = format!("v=STSv1{}{end}", parts.concat());
+            let reply = txt("_mta-sts.example.test", &[&record]);
+            let got = read("mta_sts_record", &record, || {
+                mta_sts_record(&apex(""), &reply)
+            });
+            prop_assert_eq!(got.result, Judged::Value(want), "{:?}", record);
+        }
+        Ok(())
+    });
 }
