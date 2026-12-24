@@ -135,7 +135,7 @@ A program cannot tell whether a text is true or clear. So each text has a review
 3.  A reader without that knowledge says in their own words what is wrong and what can happen. A wrong answer sends the text back.
 4.  The owner reads the texts of the SSH checks and sets the tone. The other areas do not have this step.
 
-Record each step in the pull request, under the heading `## Text review`: who did it, when, and the result. Write `open` for a step that nobody has done yet. If a text shows that a check is wrong, open a task for it. Never change the check in the same pull request.
+Record each step in the review records of the task. Give the person, the date and the result. Write `open` for a step that nobody has done yet. If a text shows that a check is wrong, open a task for it. Never change the check in the same pull request.
 
 ## Map a check to a benchmark
 
