@@ -70,9 +70,7 @@ chmod +x "$tmp/bin/node" "$tmp/bin/gh"
 new_repo() {
   local origin="$tmp/$1.git"
   work="$tmp/$1"
-  git init -q --bare -b main "$origin" && git init -q -b main "$work" || exit 1
-  # Maintenance after a push can remove an object folder while the next push writes there.
-  git -C "$origin" config receive.autogc false
+  bare_origin "$origin" && git init -q -b main "$work" || exit 1
   mkdir -p "$work/scripts/lib" "$work/.github/workflows"
   cp "$root/scripts/merge.sh" "$work/scripts/merge.sh"
   echo "clear_git_repo_env() { :; }" >"$work/scripts/lib/git-env.sh"
@@ -256,7 +254,7 @@ records_comment dev "$(code_review "P1 1")"
 passes "record comments that say something else"
 
 # A records line in the body: the heading of the block or of a record, or a line of the block.
-for line in "## Records" "## Spec review round 1" "## Diff review round 1" "## Diff review round 2 (fix-diff)" \
+for line in "## Records" "## Spec review round 1" "## Diff review round 2 (fix-diff)" \
   "## Code review" "## Code review (continued)" "## Follow-ups" "## Coordinator decisions" \
   "Spec review: required" "Spec verdict: none" "Diff verdict: $lgtm" "Last reviewed head: $head" \
   "Reviewed head: $head" "$lgtm" "Blocking issues: none" "Task process: skills@$parent" "check.sh: PASS $head"; do

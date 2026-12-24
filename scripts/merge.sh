@@ -287,7 +287,8 @@ for ((i = 0; i < comment_count; i++)); do
 done
 
 # In the mode private, the pull request body is a plain description (AGENTS.md rule 7): no line of the block and no
-# heading of a record. A heading counts only as a record has it, so "## Follow-up" or "## Code review notes" passes.
+# heading of a record. The pattern has the exact headings of AGENTS.md rule 3, because a plain heading such as
+# "## Follow-ups for the range" must pass. The record script also accepts a longer heading of that kind.
 if [ "$records_mode" = private ]; then
   record_headings='## ((Spec|Diff) review round .*|(Records|Follow-ups|Code review|Code review \(continued\)|Coordinator decisions)[[:space:]]*$)'
   body_line="$(grep -m 1 -E "^($record_headings|(Spec review|Spec verdict|Diff verdict|Last reviewed head|Reviewed head|Final verdict|Blocking issues|Task process|check\.sh):)" <<<"$body")"
