@@ -1612,7 +1612,7 @@ Crate order, each depending only on those before it: `evidence`.
 *   `crates/cli/tests/support/script.rs` (Create): writes a script that a test starts.
     A child process writes it, so the test program never has the file open for writing, and Linux never refuses to start the script with "Text file busy".
     The tests of `crates/range-test` use it too.
-*   `crates/cli/tests/support/terminal.py` (Create): starts a program on a pseudo-terminal, types at each prompt, and ends the program after 30 seconds.
+*   `crates/cli/tests/support/terminal.py` (Create): starts a program on a pseudo-terminal, types at each prompt, and ends the program after 120 seconds.
 
 #### 8. `packaging/`
 

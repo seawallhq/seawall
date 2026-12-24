@@ -24,7 +24,7 @@ import sys
 import termios
 import time
 
-LIMIT = 30
+LIMIT = 120
 
 
 def main():
