@@ -390,7 +390,8 @@ impl From<Malformed> for SourceError {
 }
 
 /// The network of an address, as its registry names it. Each text has 1 to [`MAX_OWNER_TEXT`]
-/// characters, no control character and none that hides or moves text, such as U+200B and U+202E.
+/// characters, no control character, none that hides or moves text, such as U+200B and U+202E, and
+/// no white space at either end.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Network {
     pub network: Option<String>,
@@ -424,6 +425,7 @@ impl fmt::Display for BadMessage {
 }
 
 impl std::error::Error for BadMessage {}
+
 impl From<serde_json::Error> for BadMessage {
     fn from(error: serde_json::Error) -> Self {
         BadMessage(error.to_string())
@@ -847,10 +849,11 @@ impl Network {
                 && !text
                     .chars()
                     .any(|c| c.is_control() || hides_or_moves_text(c))
+                && text.trim() == text
         };
         if ![&self.network, &self.owner].into_iter().flatten().all(good) {
             return bad(
-                "`network` or `owner` is empty, too long or has a control or invisible character",
+                "`network` or `owner` is empty, is too long, has a control or invisible character, or has white space at an end",
             );
         }
         Ok(())
@@ -1557,6 +1560,7 @@ mod tests {
             line(json!(""), null(), null()),
             line(json!("a\nb"), null(), null()),
             line(null(), json!("a\u{202e}b"), null()),
+            line(null(), json!("Owner "), null()),
             line(null(), json!(format!("{longest}a")), null()),
             json!({"ok": true, "network": null, "owner": null}),
             json!({"ok": true, "network": null, "owner": null, "reason": null, "x": 1}),

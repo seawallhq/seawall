@@ -150,10 +150,10 @@ impl Service {
         Arc::new(Cache::new(Resolver::new(self.config.clone())))
     }
 
-    /// The resolver for a request, with what it keeps. The request of a run is open until the caller drops the second
-    /// value. The requests of one run share its cache and do not wait for each other. Another run
-    /// than the current one takes over with an empty cache, or gets `None` while the current one has
-    /// an open request. A request without a run keeps no cache.
+    /// The resolver for a request, with what it keeps. The request of a run is open until the caller
+    /// drops the second value. The requests of one run share its cache and do not wait for each
+    /// other. Another run than the current one takes over with an empty cache, or gets `None` while
+    /// the current one has an open request. A request without a run keeps no cache.
     fn open(&self, run: Option<&str>) -> Option<(Arc<Cache>, Option<Open>)> {
         let Some(id) = run else {
             return Some((self.cache(), None));

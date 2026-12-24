@@ -125,13 +125,15 @@ impl<'de> Deserialize<'de> for Property {
 }
 
 /// The text without control characters and without those that [`hides_or_moves_text`], cut to the
-/// limit. `None` when nothing is left.
+/// limit, with no white space at either end. `None` when nothing is left.
 fn clean(text: &str) -> Option<String> {
-    let kept = text
+    let kept: String = text
         .chars()
-        .filter(|&c| !c.is_control() && !hides_or_moves_text(c));
-    let kept: String = kept.take(MAX_OWNER_TEXT).collect();
-    (!kept.is_empty()).then_some(kept)
+        .filter(|&c| !c.is_control() && !hides_or_moves_text(c))
+        .collect();
+    let cut: String = kept.trim_start().chars().take(MAX_OWNER_TEXT).collect();
+    let text = cut.trim_end();
+    (!text.is_empty()).then(|| text.to_owned())
 }
 
 /// Reads the answer of a registry: the name of the network, and the owner, which is the name of the

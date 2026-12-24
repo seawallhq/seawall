@@ -97,6 +97,18 @@ fn the_first_registrant_with_a_name_is_the_owner() {
             Some("Two"),
         ),
         (
+            json!([entity(&["registrant"], &full_name(" ")), two]),
+            Some("Two"),
+        ),
+        // The cut ends at the space.
+        (
+            json!([entity(
+                &["registrant"],
+                &full_name(&format!("{} b", &long[4..]))
+            )]),
+            Some(&long[4..]),
+        ),
+        (
             json!([entity(&["registrant"], &full_name(&long))]),
             Some(&long[2..]),
         ),

@@ -250,7 +250,8 @@ impl Sources {
     }
 
     /// Sends one request and reads its answer on a blocking thread, which keeps the turn until it
-    /// is done, also when the caller has given up. So two large answers are never read at once.
+    /// is done, also when the caller has given up. So two searches never read at once. The two
+    /// services of one search can, for a short time, when the first one runs out of time.
     async fn fetch<T: Send + 'static>(
         &self,
         url: &str,
