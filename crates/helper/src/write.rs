@@ -370,10 +370,10 @@ impl<'a> Plan<'a> {
         read_mark(self.target, &self.table)
     }
 
-    /// Writes the mark of the plan's table file, on the disk when it returns.
-    fn write_mark(&self, word: &str) -> Result<(), String> {
-        let mark = Place::TableMark(self.table.clone());
-        self.perform(&[Action::Write(mark, word.to_string())])
+    /// Writes the mark of the step's table file ([`Recipe::mark`]), on the disk when it returns. A
+    /// step with no table file has no mark, and nothing is written.
+    fn write_mark(&self, step: &Step, word: &str) -> Result<(), String> {
+        self.perform(step.recipe.mark(word).as_slice())
     }
 
     /// Stops a unit of the undo timer.
@@ -609,7 +609,7 @@ pub fn apply(
             return Ok(());
         }
         plan.perform(&recipe.keep)?;
-        plan.write_mark(CONFIRMED)
+        plan.write_mark(&step, CONFIRMED)
     });
     let Err(step_why) = done else {
         return Ok(());
@@ -838,7 +838,7 @@ pub fn confirm(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
     // A mark that cannot be changed does not keep the service: a reverse that waits would undo the
     // step. The table loads with the mark that is there.
     let mark_why = if firewall && plan.mark() != Mark::Confirmed {
-        plan.write_mark(CONFIRMED).err()
+        plan.write_mark(&step, CONFIRMED).err()
     } else {
         None
     };
@@ -881,7 +881,7 @@ fn keep_and_stop_timer(plan: &Plan<'_>, step: &Step) -> Result<(), Failure> {
             .perform(&step.recipe.keep)
             .and_then(|()| match plan.mark() {
                 Mark::Confirmed | Mark::Stopping => Ok(()),
-                Mark::Missing | Mark::Other => plan.write_mark(STOPPING),
+                Mark::Missing | Mark::Other => plan.write_mark(step, STOPPING),
             });
         if let Err(why) = marked {
             return quit(EXIT_CHANGED, why);

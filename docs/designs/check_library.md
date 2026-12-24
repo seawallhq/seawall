@@ -471,8 +471,9 @@ The write side of the helper has three parts:
 *   `crates/helper/src/saved.rs` holds the saved state of a plan.
 *   `crates/helper/src/write.rs` holds what every step type shares: the order of the modes, the locks, the nonce, the marks and the exit codes.
 
-`crates/helper/tests/runner_only.rs` reads the source of both crates and fails when another file can start a program or change a file.
-It holds each file to a table of the names that it can use.
+`crates/helper/tests/runner_only.rs` reads the source of both crates and holds each file to a table of the names that it can use.
+It fails when a file can change something that its entry in the table does not allow, and when `write.rs`, `saved.rs` or a new file can start a program.
+The files of `inspect/` also start programs, to read facts, and the test keeps `write.rs` and `saved.rs` from using them.
 A file that is not in the table can use none of the guarded names, so a new file is refused until the table lists it.
 The test reads text and knows no types.
 It catches a mistake, and it does not catch an author who hides a call on purpose, for example behind a function pointer that `runner.rs` gives out.

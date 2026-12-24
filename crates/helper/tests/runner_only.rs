@@ -786,6 +786,32 @@ fn a_test_file_is_read_when_its_mod_line_loses_the_attribute() {
     assert!(found.iter().any(|l| l.starts_with(file)), "{found:?}");
 }
 
+/// The names of the functions in production code that have any form of `pub`, such as
+/// `pub(crate) fn` or `pub const fn`.
+fn public_functions(source: &str) -> BTreeSet<String> {
+    let (tokens, _) = production(source);
+    let name_after = |visibility: usize| {
+        let mut i = visibility + 1;
+        if starts_with(&tokens, i, "(") {
+            i = after_bracket(&tokens, i);
+        }
+        while tokens.get(i).is_some_and(|t| {
+            matches!(
+                t.as_str(),
+                "const" | "async" | "unsafe" | "safe" | "extern" | "\"\""
+            )
+        }) {
+            i += 1;
+        }
+        let is_function = starts_with(&tokens, i, "fn");
+        tokens.get(i + 1).filter(|_| is_function).cloned()
+    };
+    (0..tokens.len())
+        .filter(|&i| tokens[i] == "pub")
+        .filter_map(name_after)
+        .collect()
+}
+
 /// A new function of `fsops` needs a place in one of the lists, so that a new way to change a file
 /// is never free by mistake.
 #[test]
@@ -795,13 +821,22 @@ fn every_function_of_fsops_is_in_a_list() {
         .iter()
         .find(|(name, _)| name == "helper/src/fsops.rs")
         .expect("fsops.rs");
-    let (tokens, _) = production(text);
-    let functions: BTreeSet<&str> = tokens
-        .windows(3)
-        .filter(|w| w[0] == "pub" && w[1] == "fn")
-        .map(|w| w[2].as_str())
-        .collect();
     // The method of `FsError`.
-    let listed: BTreeSet<&str> = writers().chain(READS).chain(["is_missing"]).collect();
-    assert_eq!(functions, listed);
+    let listed: BTreeSet<String> = writers()
+        .chain(READS)
+        .chain(["is_missing"])
+        .map(str::to_string)
+        .collect();
+    assert_eq!(public_functions(text), listed);
+    for form in [
+        "pub",
+        "pub(crate)",
+        "pub(super)",
+        "pub(in crate::inspect)",
+        "pub const",
+        "pub(crate) unsafe extern \"C\"",
+    ] {
+        let planted = format!("{form} fn wipe(p: &Path) {{ }}\n{text}");
+        assert!(public_functions(&planted).contains("wipe"), "{form}");
+    }
 }
