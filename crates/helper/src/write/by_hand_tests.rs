@@ -17,8 +17,8 @@ use crate::fsops;
 use crate::signature::testing;
 
 /// The programs that change or read the machine, as one script that looks at its own name. It writes
-/// down each call with the rules that `nft -f` loads and the drop-in and the files of `/etc` at that
-/// moment, and answers as the calls before left the machine. `@@` is the temporary folder.
+/// down each call with the rules that `nft -f` loads and the drop-in and the files of `/etc` and `/root`
+/// at that moment, and answers as the calls before left the machine. `@@` is the temporary folder.
 const STAND_IN: &str = r#"#!/bin/sh
 live=@@/live
 name=${0##*/}
@@ -29,7 +29,7 @@ cat "$live/phase" >"$entry/phase"
 printf %s "$name${*:+ $*}" >"$entry/call"
 drop_in=@@/etc/ssh/sshd_config.d/00-seawall.conf
 if [ -e "$drop_in" ]; then { stat -c %a "$drop_in"; cat "$drop_in"; } >"$entry/drop_in"; fi
-find @@/etc -type f -exec cksum {} + | sort >"$entry/etc"
+for dir in etc root; do find "@@/$dir" -type f -exec cksum {} + | sort >"$entry/$dir"; done
 no() { echo "$2" >&2; exit "$1"; }
 case "$name $*" in
 "sshd -T")
@@ -76,12 +76,15 @@ struct Entry {
 }
 
 /// The files of `/etc` that a call finds.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Etc {
     /// Those at the first call of its phase: the call comes before the writes and the removals.
     Before,
     /// Those at the last call of its phase: the call comes after them.
     After,
+    /// As [`Etc::Before`], and the files of `/root` are those at the last call of its phase: the undo
+    /// is written down, and nothing is changed.
+    Kept,
 }
 
 /// A call that only the text makes, with its place.
@@ -89,7 +92,7 @@ enum Etc {
 struct Alone {
     phase: &'static str,
     call: String,
-    /// The start of the call right before it.
+    /// The start of the call right before it. Empty for the first call of all.
     follows: String,
     etc: Etc,
 }
@@ -100,6 +103,8 @@ struct Side {
     calls: Vec<Entry>,
     /// For the text, the checksums of the files of `/etc` at each call. Empty for the helper.
     etc: Vec<String>,
+    /// The same for `/root`.
+    root: Vec<String>,
     table_file: Option<String>,
 }
 
@@ -247,12 +252,13 @@ impl Case {
 
     /// The calls that only the text makes, each once and in this order.
     fn hand_alone(&self) -> Vec<Alone> {
-        use Etc::{After, Before};
+        use Etc::{After, Before, Kept};
         let own_table = "nft list table inet manual-port-@";
         let calls: Vec<(&'static str, &str, &str, Etc)> = match self.step {
             StepType::AccountLock => vec![
                 ("apply", "id -un", "getent passwd ", Before),
                 ("apply", "logname", "id -un", Before),
+                ("apply", "sync -f /root", "getent shadow ", Kept),
             ],
             StepType::FirewallRestrictPort => vec![
                 (
@@ -290,6 +296,7 @@ impl Case {
                 ("undo", "sync -f /etc", "systemctl daemon-reload", After),
             ],
             _ => vec![
+                ("apply", "sync -f /root", "", Kept),
                 ("apply", "sync -f /etc", "systemd-run ", After),
                 (
                     "confirm",
@@ -331,6 +338,7 @@ impl Case {
         let mut side = Side {
             calls: Vec::new(),
             etc: Vec::new(),
+            root: Vec::new(),
             table_file: None,
         };
         for phase in ["apply", "confirm", "undo"] {
@@ -390,9 +398,13 @@ impl Case {
 
 /// The mode and the text of a file, or `None` without one.
 pub(super) fn file(path: &Path) -> Option<String> {
+    Some(format!("{:o}\n{}", mode(path)?, text(path)))
+}
+
+/// The mode of a file or a folder, or `None` without one.
+fn mode(path: &Path) -> Option<u32> {
     use std::os::unix::fs::PermissionsExt;
-    let mode = std::fs::metadata(path).ok()?.permissions().mode() & 0o7777;
-    Some(format!("{mode:o}\n{}", text(path)))
+    Some(std::fs::metadata(path).ok()?.permissions().mode() & 0o7777)
 }
 
 /// What the commands of one part exited with and printed.
@@ -401,6 +413,8 @@ type Answers = Vec<(Option<i32>, String)>;
 /// A machine in a temporary folder with the stand-ins, for the printed text.
 struct Machine {
     root: PathBuf,
+    /// The umask of the person.
+    umask: &'static str,
 }
 
 impl Machine {
@@ -411,7 +425,7 @@ impl Machine {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        let machine = Self { root };
+        let machine = Self { root, umask: "022" };
         // A shell writes the stand-ins. A program that this process has written cannot start while a
         // child of another test still holds the file open.
         let folders = "root etc/ssh/sshd_config.d etc/systemd/system live/log live/tables live/units \
@@ -447,7 +461,8 @@ impl Machine {
         self.at("/etc/ssh/sshd_config.d/00-seawall.conf")
     }
 
-    /// Runs one command as it is printed, with its paths under the folder of the machine.
+    /// Runs one command as it is printed, with its paths under the folder of the machine. The shell of
+    /// the person expands no pattern, as when only root can list the folder.
     fn sh(&self, phase: &str, command: &str) -> (Option<i32>, String) {
         std::fs::write(self.root.join("live/phase"), phase).unwrap();
         let mut command = command.to_string();
@@ -457,7 +472,7 @@ impl Machine {
         let command = command.replace('\u{1}', &format!("{}/", self.root.display()));
         let path = format!("{}:/usr/bin:/bin", self.root.join("usr/sbin").display());
         let out = Command::new("/bin/sh")
-            .args(["-c", &format!("umask 022\n{command}")])
+            .args(["-c", &format!("umask {}; set -f\n{command}", self.umask)])
             .env("PATH", path)
             .env("LC_ALL", "C")
             .output()
@@ -505,9 +520,9 @@ impl Machine {
         (0..count).map(entry).collect()
     }
 
-    /// The checksums of the files of `/etc` at each call.
-    fn etc(&self) -> Vec<String> {
-        let read = |number| text(&self.root.join(format!("live/log/{number:04}/etc")));
+    /// The checksums of the files of a folder, `etc` or `root`, at each call.
+    fn files(&self, dir: &str) -> Vec<String> {
+        let read = |number| text(&self.root.join(format!("live/log/{number:04}/{dir}")));
         (0..self.calls().len()).map(read).collect()
     }
 
@@ -542,7 +557,8 @@ fn hand(machine: &Machine, by_hand: &ByHand) -> Side {
     machine.run([undo]);
     Side {
         calls: machine.calls(),
-        etc: machine.etc(),
+        etc: machine.files("etc"),
+        root: machine.files("root"),
         table_file,
     }
 }
@@ -582,13 +598,14 @@ fn compare(case: &Case, helper: &Side, hand: &Side) -> Result<(), String> {
     }
     for (at, place) in alone.into_iter().zip(&places) {
         let before = at.checked_sub(1).map_or("", |at| &hand.calls[at].call);
-        let mut phase = (0..hand.calls.len()).filter(|at| hand.calls[*at].phase == place.phase);
-        let end = match place.etc {
-            Etc::Before => phase.next(),
-            Etc::After => phase.next_back(),
-        };
+        let in_phase = |at: &usize| hand.calls[*at].phase == place.phase;
+        let first = (0..=at).find(in_phase).unwrap_or(at);
+        let last = (at..hand.calls.len()).rfind(in_phase).unwrap_or(at);
+        let end = if place.etc == Etc::After { last } else { first };
         if !before.starts_with(&place.follows)
-            || end.is_none_or(|end| hand.etc[at] != hand.etc[end])
+            || place.follows.is_empty() != before.is_empty()
+            || hand.etc[at] != hand.etc[end]
+            || (place.etc == Etc::Kept && hand.root[at] != hand.root[last])
         {
             return Err(format!(
                 "{place:?} comes after {before:?} and finds {}",
@@ -660,16 +677,21 @@ fn same_calls() {
 }
 
 /// The first look stops a second run, and the undo makes a new run possible: after a whole run, and
-/// after the timer has undone the change. Each undo leaves the machine as it was.
+/// after the timer has undone the change. Each undo leaves the machine as it was. The person has a strict
+/// umask, and the first look of a person who is not root must still see into the folder of the rules.
 #[test]
 fn a_second_run_stops_and_the_undo_makes_room() {
     for case in Case::each() {
-        let machine = Machine::new(&case);
+        let mut machine = Machine::new(&case);
+        machine.umask = "027";
         let before = machine.state();
         let by_hand = case.by_hand();
         let (undo, change) = by_hand.parts.split_last().unwrap();
         let first = machine.run(change);
         assert_works(&first);
+        if case.step == StepType::FirewallRestrictPort {
+            assert_eq!(mode(&machine.at("/etc/seawall-manual")), Some(0o755));
+        }
         assert!(looks(&first).1, "{case:?}: {first:?}");
         let looked: Vec<_> = change.iter().filter(|p| p.kind == Kind::Look).collect();
         let second = machine.run(looked.iter().copied());
@@ -821,7 +843,7 @@ fn a_broken_recipe_is_found() {
         let has = |part: &Part| part.commands.iter().any(|c| c.starts_with(command));
         parts.iter().position(has).unwrap()
     }
-    let broken: [(&str, &Case, Break); 12] = [
+    let broken: [(&str, &Case, Break); 13] = [
         ("a word", &account, |p| replace(p, "-L -e 1 ", "-L -e 2 ")),
         ("a line of the drop-in", &ssh, |p| {
             replace(p, "KbdInteractiveAuthentication no\n", "")
@@ -854,6 +876,10 @@ fn a_broken_recipe_is_found() {
         ("the sync comes before the write", &ssh, |p| {
             let write = at(p, "sudo install");
             p[write].commands.rotate_right(1);
+        }),
+        ("the sync comes before the undo script", &account, |p| {
+            let script = at(p, "sudo tee /root/");
+            p[script].commands.rotate_right(1);
         }),
         ("the unit goes before its disable", &firewall, |p| {
             let commands = &mut p.last_mut().unwrap().commands;

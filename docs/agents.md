@@ -1066,6 +1066,10 @@ It sends `plan_show` for the plan and checks the block as `fix approve` does.
 The gateway answers for a plan in any state, and the command does not know the state.
 So the text tells the person not to run the commands when Seawall has applied the plan.
 
+The gateway keeps a waiting plan in memory only.
+After a restart of the gateway, the command answers `unknown_plan` for it and cannot print the text again.
+So the text tells the person to save it before the first step, because `UNDO` is in it.
+
 The text has these parts, in this order:
 
 *   The target, the change, the plan id and the end of the plan's validity.

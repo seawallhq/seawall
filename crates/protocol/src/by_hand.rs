@@ -25,8 +25,8 @@ const RULES_DIR: &str = "/etc/seawall-manual";
 const SSHD_CONFIG: &str = "/etc/ssh/sshd_config";
 /// The lines that can turn a password on again for some people, outside comments: those that
 /// `parse::sshd::match_flags` reads.
-const MATCH_LINES: &str = "'^[^#]*(match|include|passwordauthentication|\
-    kbdinteractiveauthentication|challengeresponseauthentication|skeyauthentication)'";
+const MATCH_LINES: &str = "\"^[^#]*(match|include|passwordauthentication|\
+    kbdinteractiveauthentication|challengeresponseauthentication|skeyauthentication)\"";
 /// The folder of the units of a server.
 const UNITS_DIR: &str = "/etc/systemd/system";
 /// The orders of the unit of a hand-made table: those of `helper/seawall-firewall.service`, whose
@@ -44,6 +44,8 @@ const STOP: &str = "It must say \"No such file\". Otherwise somebody ran these c
 const ENGLISH: &str = "export LC_ALL=C";
 /// Writes the changed files of `/etc` to the disk, as the helper does for each file.
 const SYNC: &str = "sync -f /etc";
+/// Writes the undo script and what it puts back to the disk.
+const SYNC_UNDO: &str = "sync -f /root";
 /// The longest line of a sentence in the text.
 const WIDTH: usize = 78;
 
@@ -168,6 +170,8 @@ impl ByHand {
             "BY HAND ON {}: {}\n\
              Plan {}, valid until {}. Later, ask for a new plan first.\n\
              Do not run these when Seawall has applied this plan.\n\
+             Save this whole text before step 1, because UNDO is in it. You cannot print it\n\
+             again after the gateway restarts.\n\
              Keep this session open until the end. Run the steps one by one.\n\n",
             self.target, self.title, self.plan_id, self.not_after
         );
@@ -195,7 +199,9 @@ impl ByHand {
             }
         }
         text.push_str(&format!(
-            "\nThen: seawall check --target {}\nShow this again: seawall fix manual {}\n",
+            "\nThen: seawall check --target {}\n\
+             Show this again: seawall fix manual {}\n\
+             This works only while the gateway holds the plan, so not after its restart.\n",
             self.target, self.plan_id
         ));
         text
@@ -417,7 +423,7 @@ impl Form<'_> {
         match check {
             // The helper refuses a drop-in that is a link, and the undo could not put it back.
             Check::DropInFolder => vec![
-                format!("ls -ld {DROP_IN_DIR}"),
+                format!("{who}ls -ld {DROP_IN_DIR}"),
                 format!("{who}ls -ld {}", Place::SshDropIn.path()),
             ],
             // The fact of the helper also reads the `Match` blocks, which `sshd -T` does not show.
@@ -426,7 +432,10 @@ impl Form<'_> {
                     "{who}{} | grep -E '^(password|kbdinteractive)authentication '",
                     line(Program::Sshd, &["-T".to_string()])
                 ),
-                format!("{who}grep -inE {MATCH_LINES} {SSHD_CONFIG} {DROP_IN_DIR}/*.conf"),
+                // The shell of root expands the pattern, because only root may see into the folder.
+                format!(
+                    "{who}/bin/sh -c 'grep -inE {MATCH_LINES} {SSHD_CONFIG} {DROP_IN_DIR}/*.conf'"
+                ),
             ],
             Check::AccountExists(account) => self.call(&Call::FindAccount(account.clone()), ""),
             Check::AccountLocked(account) => [
@@ -453,14 +462,14 @@ impl Form<'_> {
             Check::TableRemoved(_) => self.call(&Call::ListTables, who),
             // The unit and the drop-in of Seawall do not load the hand-made table.
             Check::TableLasts => Vec::new(),
-            // The rules file is in another folder, which `mkdir` makes where only root can write.
+            // The rules file is in another folder, which is made where only root can write.
             Check::TableFolder => Vec::new(),
             Check::NoFile(place) => match place {
-                Place::SshDropIn => vec![format!("ls {}", place.path())],
+                Place::SshDropIn => vec![format!("{who}ls {}", place.path())],
                 Place::TableFile(_) => {
                     vec![
-                        format!("ls {}", self.rules()),
-                        format!("ls {}", self.unit()),
+                        format!("{who}ls {}", self.rules()),
+                        format!("{who}ls {}", self.unit()),
                     ]
                 }
                 // Only the loader of Seawall reads a mark.
@@ -574,11 +583,12 @@ impl Form<'_> {
             Action::Run(call, _) | Action::Try(call) => self.call(call, who),
             Action::Check(check) => self.check(check, who),
             Action::MakeFolder(folder) => {
-                let path = match folder {
-                    Folder::DropIns | Folder::Accounts => folder.path(),
-                    Folder::Tables => RULES_DIR,
+                let command = match folder {
+                    Folder::DropIns | Folder::Accounts => format!("mkdir -p {}", folder.path()),
+                    // The mode does not depend on the umask of the person.
+                    Folder::Tables => format!("install -d -m 0755 {RULES_DIR}"),
                 };
-                vec![format!("{who}mkdir -p {path}")]
+                vec![format!("{who}{command}")]
             }
             Action::SyncFolder(folder) => vec![format!("{who}sync {}", folder.path())],
             Action::StartTimer(plan, delay) => {
@@ -634,9 +644,11 @@ impl Form<'_> {
             Kind::Step,
             &[
                 "Writes down the undo, and changes nothing yet.",
+                "The last command writes the files in /root to the disk, so that a power loss cannot \
+                 lose the undo.",
                 "After an error, stop here.",
             ],
-            vec![tee(&self.script(), text)],
+            vec![tee(&self.script(), text), format!("{SUDO}{SYNC_UNDO}")],
         )
     }
 
