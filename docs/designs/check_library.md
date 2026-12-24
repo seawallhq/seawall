@@ -503,6 +503,9 @@ The account has no timer, so the text asks for a second login with another accou
 The text writes the changed files to the disk with `sync -f /etc`, where the helper syncs each file and its folder.
 It sets `LC_ALL=C` first, because its sentences name English words and `ls` answers in the language of the session.
 It stops at an sshd drop-in that is a link, as the helper does.
+`sshd -T` shows only the global values, so before the reload a `grep` also shows the `Match` blocks, the `Include` lines and the keywords that `ssh_password_login` reads.
+The person goes to the undo when a `Match` block turns the password on, or holds an `Include`, which the helper refuses too.
+The text is stricter than the helper in one case: with `UsePAM no`, the helper accepts a block that turns on only keyboard-interactive login.
 
 The write side of the helper has three parts:
 
@@ -2147,7 +2150,8 @@ It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root.
     The unit test `calls_and_files_are_those_of_the_old_list` of `write.rs`, Linux only, compares the helper with this list, also with each call and each sync failing in turn.
 *   `crates/helper/src/write/by_hand_tests.rs`, Linux only: the commands of `seawall fix manual`, against the helper.
     `same_calls` runs the printed text in `/bin/sh` with stand-ins for the programs, and compares its calls, inputs and files with those of the helper, but for the listed differences.
-    `a_broken_recipe_is_found` changes one word, line, mode or call at a time, and each change must fail that comparison.
+    For a call that only the text makes, it checks the call before it and the files of `/etc` that it finds.
+    `a_broken_recipe_is_found` changes one word, line, mode, call or place at a time, and each change must fail that comparison.
     Other tests there run the text a second time, after its undo and after its timer.
 *   `cargo run --locked -p xtask -- helper-build`: the helper and its checksums.
     The job `helper-compare` of `ci.yml` checks that the build is reproducible, as "Why the bytes match on every host" of [crates/xtask/README.md](../../crates/xtask/README.md) explains.

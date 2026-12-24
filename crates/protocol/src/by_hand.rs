@@ -21,6 +21,12 @@ use crate::tables::Program;
 
 /// The folder of the rules files that a person writes.
 const RULES_DIR: &str = "/etc/seawall-manual";
+/// The main configuration file of the SSH server, which includes the files of [`DROP_IN_DIR`].
+const SSHD_CONFIG: &str = "/etc/ssh/sshd_config";
+/// The lines that can turn a password on again for some people, outside comments: those that
+/// `parse::sshd::match_flags` reads.
+const MATCH_LINES: &str = "'^[^#]*(match|include|passwordauthentication|\
+    kbdinteractiveauthentication|challengeresponseauthentication|skeyauthentication)'";
 /// The folder of the units of a server.
 const UNITS_DIR: &str = "/etc/systemd/system";
 /// The orders of the unit of a hand-made table: those of `helper/seawall-firewall.service`, whose
@@ -414,10 +420,14 @@ impl Form<'_> {
                 format!("ls -ld {DROP_IN_DIR}"),
                 format!("{who}ls -ld {}", Place::SshDropIn.path()),
             ],
-            Check::PasswordLoginOff => vec![format!(
-                "{who}{} | grep -E '^(password|kbdinteractive)authentication '",
-                line(Program::Sshd, &["-T".to_string()])
-            )],
+            // The fact of the helper also reads the `Match` blocks, which `sshd -T` does not show.
+            Check::PasswordLoginOff => vec![
+                format!(
+                    "{who}{} | grep -E '^(password|kbdinteractive)authentication '",
+                    line(Program::Sshd, &["-T".to_string()])
+                ),
+                format!("{who}grep -inE {MATCH_LINES} {SSHD_CONFIG} {DROP_IN_DIR}/*.conf"),
+            ],
             Check::AccountExists(account) => self.call(&Call::FindAccount(account.clone()), ""),
             Check::AccountLocked(account) => [
                 self.call(&Call::ReadPasswordStatus(account.clone()), who),
@@ -470,9 +480,15 @@ impl Form<'_> {
                  put a link back."
                     .to_string()
             }
-            Check::PasswordLoginOff => "It must print \"passwordauthentication no\" and \
-                \"kbdinteractiveauthentication no\". Otherwise go to UNDO."
-                .to_string(),
+            Check::PasswordLoginOff => {
+                "The first command must print \"passwordauthentication no\" and \
+                 \"kbdinteractiveauthentication no\". It does not show the \"Match\" blocks, which \
+                 can turn the password on again for some people. The second command shows them. Below \
+                 a \"Match\" line of the same file, there must be no line with \"yes\" and no \
+                 \"Include\" line. When an \"Include\" line names other files, run the second command \
+                 on them too. After an error or a wrong line, go to UNDO."
+                    .to_string()
+            }
             Check::AccountExists(_) => "It must print one line. Otherwise stop here.".to_string(),
             Check::AccountLocked(_) => {
                 "It must print \"L\" and then \"1\". Otherwise go to UNDO.".to_string()
@@ -639,10 +655,10 @@ impl Form<'_> {
     }
 
     /// The part that ends the undo timer. The timer stays loaded while its service runs, so the
-    /// service is stopped too, and the check says whether the undo came first.
+    /// service is stopped too, and the first command of the check says whether the undo came first.
     fn confirm(&self, when: &str, check: &Check, prints: &str) -> Part {
         let mut commands = self.stop_timer();
-        commands.extend(self.check(check, SUDO));
+        commands.extend(self.check(check, SUDO).into_iter().take(1));
         let undone = format!(
             "The first command must not say \"not loaded\", and the last one must print {prints}. \
              Otherwise the timer has undone the change. Go to UNDO, and then start again at step 1."
@@ -858,6 +874,7 @@ impl Form<'_> {
             &[
                 "Writes a unit that loads the rules after a restart of the server.",
                 "Without this step and the next one, the rules are gone then.",
+                "After an error, run this step again, or go to UNDO.",
             ],
             vec![tee(&unit, &unit_text)],
         ));
@@ -869,6 +886,7 @@ impl Form<'_> {
                 "The port is open for a moment while that service reloads. Seawall closes this gap, \
                  and these lines do not.",
                 "The last command writes the files to the disk, so that a power loss cannot lose them.",
+                "After an error, run this step again, or go to UNDO.",
             ],
             vec![
                 format!("{SUDO}mkdir -p {}", self.drop_in_dir()),

@@ -1076,6 +1076,9 @@ The text has these parts, in this order:
     The first step sets the messages of the session to English, because the text names English words.
     The next steps look whether somebody ran the commands before.
     For the SSH fix, the person also stops when its settings file is a link.
+    A `Match` block of the SSH server can keep password login on for some accounts.
+    So the person reads these blocks before the server loads the change.
+    If a block does that, the text sends the person to `UNDO`, as Seawall refuses the change.
     The SSH fix and the firewall fix start a timer that undoes the change when the person does not stop it.
     The account fix has no timer.
 *   `UNDO`, which takes the change back.
@@ -1090,6 +1093,8 @@ These differences from Seawall can come up, and no other:
     An SSH change that nobody confirmed then stays, and a firewall table that nobody confirmed is gone.
 *   Seawall saves nothing.
     The commands for SSH and for an account keep the earlier state in `/root`.
+*   The check of the `Match` blocks is stricter in one case.
+    With `UsePAM no`, the text goes to `UNDO` for a block that turns on only keyboard-interactive login, and Seawall accepts that block.
 
 The JSON has `plan_id`, `target`, `title`, `not_after`, `why`, `worst_effect`, `rights`, `differences` and `parts`.
 Each part has a `kind` (`look`, `step`, `check`, `confirm` or `undo`), a `number`, `sentences` and `commands`.

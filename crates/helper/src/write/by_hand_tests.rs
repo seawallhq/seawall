@@ -17,8 +17,8 @@ use crate::fsops;
 use crate::signature::testing;
 
 /// The programs that change or read the machine, as one script that looks at its own name. It writes
-/// down each call with the rules that `nft -f` loads and the drop-in at that moment, and answers as the
-/// calls before left the machine. `@@` is the temporary folder.
+/// down each call with the rules that `nft -f` loads and the drop-in and the files of `/etc` at that
+/// moment, and answers as the calls before left the machine. `@@` is the temporary folder.
 const STAND_IN: &str = r#"#!/bin/sh
 live=@@/live
 name=${0##*/}
@@ -29,6 +29,7 @@ cat "$live/phase" >"$entry/phase"
 printf %s "$name${*:+ $*}" >"$entry/call"
 drop_in=@@/etc/ssh/sshd_config.d/00-seawall.conf
 if [ -e "$drop_in" ]; then { stat -c %a "$drop_in"; cat "$drop_in"; } >"$entry/drop_in"; fi
+find @@/etc -type f -exec cksum {} + | sort >"$entry/etc"
 no() { echo "$2" >&2; exit "$1"; }
 case "$name $*" in
 "sshd -T")
@@ -74,10 +75,31 @@ struct Entry {
     drop_in: Option<String>,
 }
 
+/// The files of `/etc` that a call finds.
+#[derive(Debug, Clone, Copy)]
+enum Etc {
+    /// Those at the first call of its phase: the call comes before the writes and the removals.
+    Before,
+    /// Those at the last call of its phase: the call comes after them.
+    After,
+}
+
+/// A call that only the text makes, with its place.
+#[derive(Debug, Clone)]
+struct Alone {
+    phase: &'static str,
+    call: String,
+    /// The start of the call right before it.
+    follows: String,
+    etc: Etc,
+}
+
 /// What one side did: its calls, and the mode and the text of its table file after the confirm.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Side {
     calls: Vec<Entry>,
+    /// For the text, the checksums of the files of `/etc` at each call. Empty for the helper.
+    etc: Vec<String>,
     table_file: Option<String>,
 }
 
@@ -224,29 +246,74 @@ impl Case {
     }
 
     /// The calls that only the text makes, each once and in this order.
-    fn hand_alone(&self) -> Vec<(&'static str, String)> {
-        let calls: Vec<(&'static str, &str)> = match self.step {
-            StepType::AccountLock => vec![("apply", "id -un"), ("apply", "logname")],
+    fn hand_alone(&self) -> Vec<Alone> {
+        use Etc::{After, Before};
+        let own_table = "nft list table inet manual-port-@";
+        let calls: Vec<(&'static str, &str, &str, Etc)> = match self.step {
+            StepType::AccountLock => vec![
+                ("apply", "id -un", "getent passwd ", Before),
+                ("apply", "logname", "id -un", Before),
+            ],
             StepType::FirewallRestrictPort => vec![
-                ("apply", "nft -c -f /etc/seawall-manual/port-@.nft"),
-                ("confirm", "nft list table inet manual-port-@"),
-                ("confirm", "systemctl daemon-reload"),
-                ("confirm", "systemctl enable manual-port-@.service"),
-                ("confirm", "sync -f /etc"),
-                ("undo", "systemctl disable --now manual-port-@.service"),
-                ("undo", "systemctl daemon-reload"),
-                ("undo", "sync -f /etc"),
+                (
+                    "apply",
+                    "nft -c -f /etc/seawall-manual/port-@.nft",
+                    own_table,
+                    After,
+                ),
+                (
+                    "confirm",
+                    own_table,
+                    "systemctl stop undo-port-@.service",
+                    Before,
+                ),
+                ("confirm", "systemctl daemon-reload", own_table, After),
+                (
+                    "confirm",
+                    "systemctl enable manual-port-@.service",
+                    "systemctl daemon-reload",
+                    After,
+                ),
+                ("confirm", "sync -f /etc", "systemctl enable ", After),
+                (
+                    "undo",
+                    "systemctl disable --now manual-port-@.service",
+                    "systemctl stop undo-port-@.service",
+                    Before,
+                ),
+                (
+                    "undo",
+                    "systemctl daemon-reload",
+                    "systemctl disable ",
+                    After,
+                ),
+                ("undo", "sync -f /etc", "systemctl daemon-reload", After),
             ],
             _ => vec![
-                ("apply", "sync -f /etc"),
-                ("confirm", "sshd -T"),
-                ("undo", "sync -f /etc"),
+                ("apply", "sync -f /etc", "systemd-run ", After),
+                (
+                    "confirm",
+                    "sshd -T",
+                    "systemctl stop undo-p1.service",
+                    Before,
+                ),
+                (
+                    "undo",
+                    "sync -f /etc",
+                    "systemctl try-reload-or-restart ",
+                    After,
+                ),
             ],
         };
         let port = self.args.first().copied().unwrap_or_default();
         calls
-            .iter()
-            .map(|(phase, call)| (*phase, call.replace('@', port)))
+            .into_iter()
+            .map(|(phase, call, follows, etc)| Alone {
+                phase,
+                call: call.replace('@', port),
+                follows: follows.replace('@', port),
+                etc,
+            })
             .collect()
     }
 
@@ -263,6 +330,7 @@ impl Case {
         }
         let mut side = Side {
             calls: Vec::new(),
+            etc: Vec::new(),
             table_file: None,
         };
         for phase in ["apply", "confirm", "undo"] {
@@ -298,6 +366,7 @@ impl Case {
                 Event::Call(call, input) => (call, input, drop_ins.next().unwrap()),
             };
             let call = match call.as_str() {
+                // The text shows the `Match` blocks with `grep` (`a_match_block_is_seen`).
                 "fact ssh_password_login" => "sshd -T",
                 // The text asks for its own table by name.
                 "nft list tables" if phase == "apply" => "nft list table inet seawall-p1",
@@ -349,6 +418,7 @@ impl Machine {
             usr/sbin";
         let setup = format!(
             "set -e; umask 022; mkdir '{0}'; cd '{0}'; mkdir -p {folders}; echo '{1}' >live/letter; \
+             echo 'Include /etc/ssh/sshd_config.d/*.conf' >etc/ssh/sshd_config; \
              echo '{2}' >live/expiry; printf %s \"$1\" >usr/sbin/sudo; chmod 755 usr/sbin/sudo; \
              for name in {PROGRAMS}; do [ $name = sudo ] || ln usr/sbin/sudo usr/sbin/$name; done",
             machine.root.display(),
@@ -435,6 +505,12 @@ impl Machine {
         (0..count).map(entry).collect()
     }
 
+    /// The checksums of the files of `/etc` at each call.
+    fn etc(&self) -> Vec<String> {
+        let read = |number| text(&self.root.join(format!("live/log/{number:04}/etc")));
+        (0..self.calls().len()).map(read).collect()
+    }
+
     /// Everything that a form can leave: the files of the folders that it writes, the loaded tables
     /// and units, and the values of the account.
     fn state(&self) -> String {
@@ -466,22 +542,27 @@ fn hand(machine: &Machine, by_hand: &ByHand) -> Side {
     machine.run([undo]);
     Side {
         calls: machine.calls(),
+        etc: machine.etc(),
         table_file,
     }
 }
 
 /// The first thing that the text does not do as the helper does it.
 fn compare(case: &Case, helper: &Side, hand: &Side) -> Result<(), String> {
-    let split = |side: &Side, alone: &[(&'static str, String)]| -> (Vec<Entry>, Vec<Entry>) {
-        let mut calls = side.calls.iter().cloned();
-        calls.by_ref().partition(|e| {
-            alone
-                .iter()
-                .any(|(phase, call)| (*phase, call) == (e.phase, &e.call))
-        })
-    };
-    let (_, helper_calls) = split(helper, &case.helper_alone());
-    let (alone, hand_calls) = split(hand, &case.hand_alone());
+    let helper_alone = case.helper_alone();
+    let helper_calls: Vec<&Entry> = helper
+        .calls
+        .iter()
+        .filter(|e| !helper_alone.contains(&(e.phase, e.call.clone())))
+        .collect();
+    let places = case.hand_alone();
+    let (alone, both): (Vec<usize>, Vec<usize>) = (0..hand.calls.len()).partition(|at| {
+        let e = &hand.calls[*at];
+        places
+            .iter()
+            .any(|p| (p.phase, &p.call) == (e.phase, &e.call))
+    });
+    let hand_calls: Vec<&Entry> = both.iter().map(|at| &hand.calls[*at]).collect();
     for at in 0..helper_calls.len().max(hand_calls.len()) {
         let (helper, hand) = (helper_calls.get(at), hand_calls.get(at));
         if helper != hand {
@@ -490,9 +571,30 @@ fn compare(case: &Case, helper: &Side, hand: &Side) -> Result<(), String> {
             ));
         }
     }
-    let alone: Vec<_> = alone.into_iter().map(|e| (e.phase, e.call)).collect();
-    if alone != case.hand_alone() {
-        return Err(format!("the text alone does {alone:?}"));
+    let of_text = alone.iter().map(|at| &hand.calls[*at]);
+    if !of_text
+        .clone()
+        .map(|e| (e.phase, &e.call))
+        .eq(places.iter().map(|p| (p.phase, &p.call)))
+    {
+        let calls: Vec<_> = of_text.map(|e| (e.phase, &e.call)).collect();
+        return Err(format!("the text alone does {calls:?}"));
+    }
+    for (at, place) in alone.into_iter().zip(&places) {
+        let before = at.checked_sub(1).map_or("", |at| &hand.calls[at].call);
+        let mut phase = (0..hand.calls.len()).filter(|at| hand.calls[*at].phase == place.phase);
+        let end = match place.etc {
+            Etc::Before => phase.next(),
+            Etc::After => phase.next_back(),
+        };
+        if !before.starts_with(&place.follows)
+            || end.is_none_or(|end| hand.etc[at] != hand.etc[end])
+        {
+            return Err(format!(
+                "{place:?} comes after {before:?} and finds {}",
+                hand.etc[at]
+            ));
+        }
     }
     if helper.table_file != hand.table_file {
         return Err(format!(
@@ -663,6 +765,43 @@ fn a_drop_in_that_is_a_link_is_seen() {
     assert!(printed.any(|(_, line)| link(line)), "{answers:?}");
 }
 
+/// The check before the reload shows what turns a password on again for some people, which `sshd -T`
+/// alone does not show: the `Match` blocks of each file, and the `Include` lines that name more files.
+#[test]
+fn a_match_block_is_seen() {
+    let case = Case::ssh(false);
+    let by_hand = case.by_hand();
+    let reload = |part: &Part| {
+        part.commands
+            .concat()
+            .starts_with("sudo systemctl try-reload")
+    };
+    let reload = by_hand.parts.iter().position(reload).unwrap();
+    for (path, lines) in [
+        (
+            "/etc/ssh/sshd_config",
+            "Include more/*.conf\nMatch User guest\n    PasswordAuthentication yes\n",
+        ),
+        (
+            "/etc/ssh/sshd_config.d/50-local.conf",
+            "match all\n\tkbdinteractiveauthentication yes\n\tChallengeResponseAuthentication=yes\n\
+             \tSKeyAuthentication yes\n",
+        ),
+    ] {
+        let machine = Machine::new(&case);
+        std::fs::write(machine.at(path), lines).unwrap();
+        let answers = machine.run(&by_hand.parts[..reload]);
+        let checks = answers.iter().filter(|(part, _)| part.kind == Kind::Check);
+        let printed: String = checks
+            .flat_map(|(_, answers)| answers)
+            .map(|(_, printed)| printed.as_str())
+            .collect();
+        for line in lines.lines() {
+            assert!(printed.contains(line), "{path}: {line}: {printed}");
+        }
+    }
+}
+
 /// The comparison finds a text that differs from the recipe in one place.
 #[test]
 fn a_broken_recipe_is_found() {
@@ -682,7 +821,7 @@ fn a_broken_recipe_is_found() {
         let has = |part: &Part| part.commands.iter().any(|c| c.starts_with(command));
         parts.iter().position(has).unwrap()
     }
-    let broken: [(&str, &Case, Break); 9] = [
+    let broken: [(&str, &Case, Break); 12] = [
         ("a word", &account, |p| replace(p, "-L -e 1 ", "-L -e 2 ")),
         ("a line of the drop-in", &ssh, |p| {
             replace(p, "KbdInteractiveAuthentication no\n", "")
@@ -711,6 +850,21 @@ fn a_broken_recipe_is_found() {
             let reload = at(p, "sudo systemctl try-reload");
             let restart = "sudo systemctl restart ssh.service".to_string();
             p[reload].commands.push(restart);
+        }),
+        ("the sync comes before the write", &ssh, |p| {
+            let write = at(p, "sudo install");
+            p[write].commands.rotate_right(1);
+        }),
+        ("the unit goes before its disable", &firewall, |p| {
+            let commands = &mut p.last_mut().unwrap().commands;
+            let place = |word: &str| commands.iter().position(|c| c.starts_with(word));
+            let disable = place("sudo systemctl disable").unwrap();
+            let remove = place("sudo rm -f").unwrap();
+            commands.swap(disable, remove);
+        }),
+        ("the last look comes before the stop", &firewall, |p| {
+            let confirm = at(p, "sudo systemctl stop");
+            p[confirm].commands.rotate_right(1);
         }),
     ];
     for (name, case, change) in broken {
