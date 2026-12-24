@@ -500,10 +500,9 @@ fn enter_members<G: Send + 'static, M: Send + 'static>(
                         .recv();
                     let Ok(member) = next else { break };
                     if let Some(found) = identify(member)
-                        && found.certain
                         && let Some(role) = found.caller.role
                     {
-                        places.enter(found.caller.uid, role);
+                        places.enter(found.caller.uid, role, found.certain);
                     }
                 }
             }));
@@ -6596,8 +6595,11 @@ pub(crate) mod tests {
 
         door.lookups.release();
         door.wait_taken(PlaceKind::Lookup, None, 0);
-        // 8 of them got a place without a role.
-        assert_eq!(door.closed(), 2 + 32);
+        // 8 of them got a place without a role. A thread counts a closed connection after it gave
+        // the lookup place back.
+        wait_until("not every closed connection is counted", || {
+            door.closed() == 2 + 32
+        });
         drop(held);
         door.wait_taken(PlaceKind::Ordinary, None, 0);
         door.status(new).unwrap();
@@ -6659,22 +6661,24 @@ pub(crate) mod tests {
     #[test]
     fn the_members_have_their_lookup_places_from_the_start() {
         let door = Door::open("members");
-        // One member has lost the role, and the lookup of another fails.
+        // One member has lost the role. The lookup of two others fails, and gives a role for one.
         door.lookups.lost.lock().unwrap().insert(OPERATOR + 1);
-        let failing = (APPROVER + 1, Some(Role::Operator));
-        door.lookups.failing.lock().unwrap().extend([failing]);
+        let failing = [(APPROVER + 1, Some(Role::Operator)), (APPROVER + 2, None)];
+        door.lookups.failing.lock().unwrap().extend(failing);
         enter_test_members(
             &door.places,
             &door.lookups,
             [
                 vec![GUEST, OPERATOR + 1, OPERATOR],
-                vec![APPROVER + 1, APPROVER],
+                vec![APPROVER + 1, APPROVER + 2, APPROVER],
             ],
             Duration::from_secs(60),
         );
-        for uid in [GUEST, OPERATOR + 1, APPROVER + 1] {
+        for uid in [GUEST, OPERATOR + 1, APPROVER + 2] {
             assert_eq!(door.places.last_role(uid), None);
         }
+        // The role that was read counts, also when an error left it uncertain.
+        assert_eq!(door.places.last_role(APPROVER + 1), Some(Role::Operator));
 
         let others = GUEST + 1..GUEST + 9;
         door.lookups.hold(others.clone());

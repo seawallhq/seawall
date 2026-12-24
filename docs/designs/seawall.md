@@ -754,14 +754,17 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         Every connection gets a fresh lookup.
         The gateway keeps the last role of each user who had one, in memory only, and it decides only which lookup places the user has.
         A lookup that gives no role removes the entry.
+        So does a directory that reports a known user as missing, such as while it is offline.
         A lookup that ends with an error leaves the entry as it is, because the error does not show that the role is lost.
+        When there is no entry, it enters the role of the memberships that the gateway did read, if they give one.
         The connection then gets only the role of the memberships that the gateway did read.
         So users without a role cannot take the lookup places of an operator or an approver whom the gateway has seen.
     *   **The start.** Before the socket binds, the gateway looks up the role of each user that the member lists of the two groups name, so that a restart does not forget them.
         Each group has a thread for its member list and 8 threads for its members, so a lookup that hangs delays only its own member.
         When 8 lookups of one group hang, its later members wait until one ends, and the other group is not affected.
+        A lookup of a group that hangs holds up the members of both groups, because the role of each member needs both.
         The start waits for these threads for at most 5 seconds, and they then go on.
-        A failed lookup, a missing group and a user with no role add no entry and do not stop the start.
+        A lookup that gives no role and a missing group add no entry and do not stop the start.
         A member list does not name a user who has the group only as the primary group.
     *   **Stop places.** With the role, the lookup place becomes a place of the role in one step.
         A user with a role who finds none gets a stop place.

@@ -141,7 +141,7 @@ A count line has the kind `refusal`. Its `action`, `target`, `corr` and `state` 
 {"inputs":{"caller":{"role":null,"uid":1001,"user":"guest"},"request":null},"outputs":{"counted":499,"reason":"no_role"}}
 ```
 
-`counted` is the number of refused requests that have no line of their own. In the shared count, it also includes the closed connections. A shared count can hold closed connections only. It includes the requests that were too long, although `reason` is always `no_role`. In the line of the shared count, `uid` and `user` are `null` too. A count line has no `unread`.
+`counted` is the number of refused requests that have no line of their own. It includes the requests that were too long, although `reason` is always `no_role`. In the shared count, it also includes the closed connections. A shared count can also consist of closed connections alone. In the line of the shared count, `uid` and `user` are `null` too. A count line has no `unread`.
 
 SIGTERM and SIGINT stop the gateway. It writes the open counts first, also before the minute ends. SIGKILL, a crash or a power loss loses the open counts. They cover at most the last minute, unless writes to the record failed. For closed connections, they cover about the last 2 minutes.
 
