@@ -16,6 +16,8 @@ mod feed;
 mod full_pipe;
 #[path = "support/signing.rs"]
 mod signing;
+#[path = "../../cli/tests/support/skip.rs"]
+mod skip;
 #[path = "support/ssh_server.rs"]
 mod ssh_server;
 
@@ -6515,8 +6517,8 @@ fn a_fix_writes_no_line_to_another_record() {
 #[test]
 fn a_record_file_that_cannot_be_written_ends_the_start() {
     use std::os::unix::fs::PermissionsExt;
-    // The mode of a file does not hold for root.
     if nix::unistd::geteuid().is_root() {
+        skip::skip("root writes to a file of any mode");
         return;
     }
     let mut gw = approver_gateway();
