@@ -126,7 +126,7 @@ It does these steps in order:
 1.  Take the lock `target/xtask/web.lock`. When another `web-build` of the same worktree holds it, print `xtask: waiting for another web-build` and wait.
 2.  Remove `web/dist.new/` and `web/dist.old/`, which a run that was stopped can leave behind.
 3.  Install the packages in `web/` with `npm ci --ignore-scripts`.
-4.  With `--check`, run the tests of `web/test/build.test.mjs`.
+4.  With `--check`, run the tests of `web/test/build.test.mjs` and `web/test/session.test.mjs`.
 5.  Build the page into `web/dist.new/` with `node build.mjs`.
 6.  With `--check`, copy the sources to `target/xtask/web-second/`, install the packages there too, and build again. Compare every file of the two builds.
 7.  Rename `web/dist/` to `web/dist.old/` and `web/dist.new/` to `web/dist/`. Then remove `web/dist.old/`.

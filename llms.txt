@@ -13,6 +13,7 @@ The links are relative to the repository root. The specs in docs/designs/ descri
 ## Run Seawall
 
 - [docs/agents.md](docs/agents.md): the commands of seawall, the gateway socket protocol and the limits of an agent
+- [docs/page.md](docs/page.md): the guide for the person who opens the page with seawall web
 - [docs/evidence-schema.md](docs/evidence-schema.md): the record format and how to run the verifier
 - [helper/install.md](helper/install.md): the install steps of the helper on a target
 
@@ -52,9 +53,9 @@ The links are relative to the repository root. The specs in docs/designs/ descri
 - [crates/range-test/README.md](crates/range-test/README.md): the range test seawall-range-test, run on the machines of a range run or on the containers of the domain range
 - [crates/record-trace/README.md](crates/record-trace/README.md): the build-time converter seawall-record-trace, from the record of a run to traces for everystate conform
 - [specs/README.md](specs/README.md): the TLA+ models of the fix flow, signed plans and the record, their invariants and the trace conformance check
-- [crates/web/README.md](crates/web/README.md): the library that follows the record and folds it into the states of servers, runs and plans, for a later page
+- [crates/web/README.md](crates/web/README.md): the page of seawall web: its server, and the library that follows the record and folds it into the states of servers, runs and plans
 - [crates/xtask/README.md](crates/xtask/README.md): the build tool that builds and tests the static helper, writes helper/SHA256SUMS, compares a build with helper/SHA256SUMS.release, and builds the page of web/
-- [web/README.md](web/README.md): the source of the page, how to build and check it, and the form of its list of hashes. No program serves the page yet
+- [web/README.md](web/README.md): the source of the page, how to build and check it, and the form of its list of hashes
 - [helper/README.md](helper/README.md): the install files of the helper and the SHA-256 lines of its binaries
 - [scripts/README.md](scripts/README.md): the checks, the merge gate and the verifier
 - [range/README.md](range/README.md): the test range of six virtual machines

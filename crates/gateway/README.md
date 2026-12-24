@@ -146,6 +146,7 @@ The gateway never waits for it.
 *   [src/report.rs](src/report.rs): the current state of each target for `report`, from the record.
     "Current state" of [docs/designs/check_library.md](../../docs/designs/check_library.md) says which run counts.
     The module is in the library, because [crates/web](../web/README.md) uses the same rule.
+*   [src/role.rs](src/role.rs): the role of a user by group, for the gateway and for the page of [crates/web](../web/README.md).
 *   [src/run_line.rs](src/run_line.rs): one record line of a run, as `status`, `report` and [crates/web](../web/README.md) read it.
 *   [src/retest.rs](src/retest.rs): the pairs of target and check id that `retest` runs, from the record lines.
     A closed pair stays closed, so a weakness that returns after a fix is found again.

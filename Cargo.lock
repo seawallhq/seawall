@@ -354,6 +354,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "ssh-key",
+ "web",
 ]
 
 [[package]]
@@ -2669,8 +2670,12 @@ dependencies = [
  "checks",
  "evidence",
  "gateway",
+ "httparse",
+ "nix 0.32.0",
  "protocol",
+ "rand",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

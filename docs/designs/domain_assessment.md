@@ -104,7 +104,7 @@ The claims below cover check traffic, the traffic of the active checks toward ta
 *   No UDP port scan and no scan of a whole address range. Active checks go to confirmed addresses and a fixed port list.
 *   No code scanning, apart from a fixed list of exposed file paths (Q7).
 *   No managed probe. The probe runs on a machine the operator controls.
-*   No web interface.
+*   No result of domain assessment on the page of `seawall web`.
 *   No legal advice. Seawall records the authorisation. It does not judge it.
 
 ## What the tool claims

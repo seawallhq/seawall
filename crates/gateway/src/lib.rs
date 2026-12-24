@@ -16,7 +16,8 @@
 //! limit of a request to the executor, which the gateway uses, and the tests of the executor and of
 //! the command line. `report` holds the rule for the current state of a target, and `run_line` the
 //! lines of a run that it reads. The operation `report` and the library `web` use both, so they give
-//! the same states.
+//! the same states. `role` holds the rule for the role of a user, which the gateway and the page of
+//! `seawall web` share.
 
 pub mod approvers;
 pub mod config;
@@ -24,6 +25,7 @@ pub mod limits;
 pub mod lookup_client;
 pub mod read;
 pub mod report;
+pub mod role;
 pub mod run_line;
 pub mod scope;
 pub mod ssh;

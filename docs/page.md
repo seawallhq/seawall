@@ -1,0 +1,101 @@
+# Open the page
+
+You open the page in your browser, for yourself, with `seawall web`. It shows who you are and which role you have. It shows no server yet, and it changes nothing. Approve and undo fixes in the terminal, with the commands of [agents.md](agents.md).
+
+## Start the page
+
+1.  Sign in to the machine of Seawall as yourself. The page does not run as root.
+2.  Run `seawall web` and leave it running in the foreground.
+3.  Copy the address that it prints. Paste it into the address line of a browser on the same machine. The address works once, for 2 minutes.
+
+Do not click the address. A click can put it into the list of running programs. Every user of the machine can read that list.
+
+If your browser is on another computer, read "Use a browser on another computer" first.
+
+If the command says `page_missing`, your `seawall` was built without the page. Build the page, then build and install `seawall` again. [install.md](install.md), "1. Build and install the programs", gives the commands.
+
+## While the page is open
+
+*   **Reload.** The page stays open in the same tab after a reload.
+*   **A new address.** Press Enter in the terminal. The old address and the open page stop working. After Ctrl-D, Enter does nothing, and the program says so. Then press Ctrl-C and run `seawall web` again.
+*   **An end by itself.** The page stops working 8 hours after you last loaded it. It stops after 12 hours in any case.
+*   **The end.** Select "End this session" on the page, or press Ctrl-C in the terminal. Then close the tab.
+*   **No answer.** If Seawall does not answer for 30 seconds, the page says so. The session can still be open. Press Ctrl-C in the terminal, then close the tab. If `seawall web` runs in the background, run `fg` first.
+
+There is one open page at a time. If somebody uses the same address again, the page stops working and the terminal says:
+
+```text
+This address was used twice. Somebody else may have been first. The session is ended. Press Enter for a new address.
+```
+
+If you did not use the address twice yourself, another person has seen it. Find out who can see your terminal before you press Enter.
+
+On macOS and through a tunnel, somebody who used the address first can also hold back this warning. That person uses up the 16 connections of the page, and your own try does not reach it. If the page does not load at your first try, press Ctrl-C. That ends every session. Find out who can see your terminal before you start `seawall web` again.
+
+Do not start `seawall web` in the background of a shell with `&`. The system stops a background program that waits for the Enter key. The page then gives no answer until you run `fg`. `seawall web --json` does not wait for Enter, so it can run in the background.
+
+## Your role on the page
+
+The page looks for your user in the groups `seawall-operators` and `seawall-approvers`. If your gateway uses other group names, the page says that you have no role. The gateway still gives you your role, because it decides on each request by itself.
+
+## Use a browser on another computer
+
+Seawall answers only on its own machine. To open the page from another computer, use an SSH tunnel. In the command below, `<port>` is the number after `127.0.0.1:` in the address. `<user>` is your user on the machine of Seawall, and `<server>` is that machine.
+
+1.  On the machine of Seawall, run `seawall web`.
+2.  On your computer, start the tunnel with the same number twice:
+
+    ```sh
+    ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:<port>:127.0.0.1:<port> <user>@<server>
+    ```
+
+3.  If `ssh` ends with "Address already in use", do not open the address. Another program on your computer has this port. Start `seawall web` again, which gives another port, and go back to step 2.
+4.  While `ssh` runs, paste the address into the browser on your computer.
+
+If the 2 minutes are over while `ssh` runs, press Enter in the terminal of `seawall web`. The port stays the same, so the tunnel still works.
+
+Never leave out `ExitOnForwardFailure=yes` or the `127.0.0.1:` in front. Without one of them, `ssh` can go on when another user of your computer already has the port. Your browser then opens the program of that user, which can read the code in the address.
+
+### If the tunnel ends
+
+`ssh` can end while `seawall web` still runs, for example when your computer sleeps. The page does not end with the tunnel. Another user of your computer can then take the free port with a program. Your open tab sends that program the key of your page. That user can use the page with it, and nothing warns you.
+
+1.  Close the tab. Do not reload it.
+2.  Press Ctrl-C in the terminal of `seawall web`. The key stops working.
+3.  Run `seawall web` again, and start a tunnel with the new port.
+
+Do not start the tunnel again with the old port. A false page on that port can leave a script in your browser. That script can read the next address that you open there.
+
+## Who can reach the page
+
+What protects the page depends on where your browser is:
+
+| Where the browser is | Other users of the machine of Seawall | Other users of the computer with the browser |
+| --- | --- | --- |
+| On the machine of Seawall, with Linux | Get no page and no data, also with the address. They can make the page slow. When several programs connect without a pause, it takes some seconds to load. Before Linux 6.9, one program can stop the page for as long as it runs | The same people |
+| On the machine of Seawall, with macOS | Need the address before you use it. They can also use up the 16 connections of the page, and it then does not load | The same people |
+| On another computer, through a tunnel | As in the rows above, for Linux or macOS | Can reach the page through your tunnel. They need the address before you use it, or a tab that is still open when the tunnel ends. They can also use up the 16 connections |
+
+These rules hold everywhere:
+
+*   A website that you visit cannot read the page or use it.
+*   Nobody can use your address after you.
+*   If somebody uses your address before you, the terminal warns you when your own try reaches the page.
+*   A program that runs as your own user can do everything that you can do. The page does not protect you from it.
+
+### If another user stops the page on Linux
+
+Before Linux 6.9, every user of the machine of Seawall can stop the page with one program. That user still gets no page and no data. While the program runs, the page does not load. `seawall web` can also take long to start, or to end after Ctrl-C. The other commands of `seawall` do not need the page.
+
+Run `uname -r` to see your Linux version. Debian 13 has Linux 6.12, so it does not have this problem. Ubuntu 24.04 comes with Linux 6.8. If other people use that machine, install its newer kernel and restart the machine:
+
+```sh
+sudo apt install linux-generic-hwe-24.04
+```
+
+## Stay safe
+
+*   Close the tab when `seawall web` has ended. Another program can take the port later. It can then show a false page to a tab that you reload.
+*   When the tunnel ends, close the tab and stop `seawall web`. Then start both again, as "If the tunnel ends" says.
+*   On a computer that several people use, open the address in a private window. The browser then keeps nothing from an earlier program on the same port.
+*   The page never asks for a password or for the passphrase of your key. If it does, close it.

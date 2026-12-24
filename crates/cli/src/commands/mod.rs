@@ -3,7 +3,7 @@
 //! and `evidence anchor`), `check`, `status`, `report`, `fix` (`fix plan`, `fix approve` and
 //! `fix reverse`), `approve` (the signing of `fix approve`, and `fix export`), `control` (`stop`
 //! and `resume`), `probe` (`probe key`), `retest`, `advisories` (`advisories import` and
-//! `advisories status`) and `uninstall`.
+//! `advisories status`), `web` and `uninstall`.
 
 pub(crate) mod advisories;
 pub(crate) mod approve;
@@ -19,3 +19,4 @@ pub(crate) mod retest;
 pub(crate) mod scope;
 pub(crate) mod status;
 pub(crate) mod uninstall;
+pub(crate) mod web;

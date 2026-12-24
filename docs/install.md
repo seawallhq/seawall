@@ -26,6 +26,14 @@ cargo run --locked -p xtask -- helper-build
 
 It writes the helper binaries to `target/helper/` and their checksums to `helper/SHA256SUMS`. The gateway and the executor embed these checksums. Without this step, the next build fails and names the command. In the source tree of a release, add `--check-release`. The command then also fails when a binary is not the one of the release.
 
+`seawall web` serves a page for your browser. No other command needs the page, so you can skip this step. The step needs Node.js 22.12.0 or later, with its `npm`. Build the page before the programs, because `seawall` takes it in when it is built:
+
+```sh
+cargo run --locked -p xtask -- web-build
+```
+
+If you skip it, `seawall web` ends with `page_missing`. [page.md](page.md) describes the page.
+
 Then build the programs, and install them as root:
 
 ```sh

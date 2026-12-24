@@ -110,13 +110,14 @@ use gateway::limits::PAGE_BYTES;
 use gateway::lookup_client::LookupClient;
 use gateway::read::{self, ReadError};
 use gateway::report;
+use gateway::role::{self, Role, role_for};
 use gateway::run_line::{ListedTarget, RunLine, RunLineBody, Subject};
 use gateway::scope;
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg, OFlag, openat};
 use nix::sys::signal::{SigSet, Signal};
 use nix::sys::stat::Mode;
-use nix::unistd::{Group, Uid, User};
+use nix::unistd::{Uid, User};
 use protocol::plan_block::{PlanBlock, PlanError};
 use protocol::sums::{Arch, HelperSums, SumMatch};
 use russh::keys::PrivateKey;
@@ -305,8 +306,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> 
         approvers_revoked: approvers_revoked
             .ok_or("--approvers-revoked is required")?
             .into(),
-        operators_group: operators_group.unwrap_or_else(|| "seawall-operators".into()),
-        approvers_group: approvers_group.unwrap_or_else(|| "seawall-approvers".into()),
+        operators_group: operators_group.unwrap_or_else(|| role::OPERATORS_GROUP.into()),
+        approvers_group: approvers_group.unwrap_or_else(|| role::APPROVERS_GROUP.into()),
         config_file: config_file
             .unwrap_or_else(|| "/etc/seawall/config.toml".into())
             .into(),
@@ -327,39 +328,11 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> 
     })
 }
 
-/// The role of a caller.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Role {
-    Operator,
-    Approver,
-}
-
-impl Role {
-    fn name(self) -> &'static str {
-        match self {
-            Role::Operator => "operator",
-            Role::Approver => "approver",
-        }
-    }
-
-    /// Whether this role may run the known operation `op`.
-    fn allows(self, op: &str) -> bool {
-        match self {
-            Role::Approver => true,
-            Role::Operator => !APPROVER_ONLY.contains(&op),
-        }
-    }
-}
-
-/// The role from the group memberships: a member of the approvers group is an approver, also
-/// when it is in the operators group too.
-fn role_for(in_operators: bool, in_approvers: bool) -> Option<Role> {
-    if in_approvers {
-        Some(Role::Approver)
-    } else if in_operators {
-        Some(Role::Operator)
-    } else {
-        None
+/// Whether `role` may run the known operation `op`.
+fn allows(role: Role, op: &str) -> bool {
+    match role {
+        Role::Approver => true,
+        Role::Operator => !APPROVER_ONLY.contains(&op),
     }
 }
 
@@ -384,17 +357,12 @@ fn peer_uid(stream: &UnixStream) -> nix::Result<u32> {
     Ok(nix::unistd::getpeereid(stream)?.0.as_raw())
 }
 
-/// Whether `user` is in the group `group`: the group is the user's primary group, or the user
-/// name is in the group's member list. A group that does not exist has no members.
-fn in_group(user: &User, group: &str) -> bool {
-    match Group::from_name(group) {
-        Ok(Some(g)) => g.gid == user.gid || g.mem.contains(&user.name),
-        Ok(None) => false,
-        Err(e) => {
-            eprintln!("seawall-gatewayd: looking up group {group}: {e}");
-            false
-        }
-    }
+/// Whether `user` is in the group `group`. A failed lookup is logged and counts as no.
+fn is_member(user: &User, group: &str) -> bool {
+    role::in_group(user, group).unwrap_or_else(|e| {
+        eprintln!("seawall-gatewayd: looking up group {group}: {e}");
+        false
+    })
 }
 
 /// Looks up the user of `uid` and its role. An unknown user has no role.
@@ -408,8 +376,8 @@ fn identify(uid: u32, config: &Config) -> Caller {
     };
     let role = user.as_ref().and_then(|u| {
         role_for(
-            in_group(u, &config.operators_group),
-            in_group(u, &config.approvers_group),
+            is_member(u, &config.operators_group),
+            is_member(u, &config.approvers_group),
         )
     });
     Caller {
@@ -615,7 +583,7 @@ fn decide(line: &Line, role: Option<Role>) -> Decision {
     let verdict = match &action {
         None => Verdict::Refuse("malformed_request"),
         Some(op) if !OPERATIONS.contains(&op.as_str()) => Verdict::Refuse("unknown_operation"),
-        Some(op) if !role.allows(op) => Verdict::Refuse("not_allowed"),
+        Some(op) if !allows(role, op) => Verdict::Refuse("not_allowed"),
         Some(op) if matches!(op.as_str(), "scope_check" | "check" | "report") => {
             let string = |name: &str| match request.get(name) {
                 None => Ok(None),
@@ -3963,6 +3931,7 @@ pub(crate) mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use nix::fcntl::{FcntlArg, FdFlag, fcntl};
+    use nix::unistd::Group;
 
     use super::*;
 
@@ -4206,22 +4175,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn role_map_covers_each_pair_of_memberships() {
-        assert_eq!(role_for(false, false), None);
-        assert_eq!(role_for(true, false), Some(Role::Operator));
-        assert_eq!(role_for(false, true), Some(Role::Approver));
-        assert_eq!(role_for(true, true), Some(Role::Approver));
-    }
-
-    #[test]
     fn roles_allow_their_operations() {
         for op in OPERATIONS {
-            assert!(Role::Approver.allows(op), "{op}");
+            assert!(allows(Role::Approver, op), "{op}");
             let approver_only = matches!(
                 op,
                 "fix_approve" | "fix_reverse" | "resume" | "check_approve" | "check_withdraw"
             );
-            assert_eq!(Role::Operator.allows(op), !approver_only, "{op}");
+            assert_eq!(allows(Role::Operator, op), !approver_only, "{op}");
         }
     }
 

@@ -26,7 +26,6 @@ A closed finding means: a check that failed on this target now passes, at this t
 *   No fix applied without approval.
 *   No package upgrade applied by the tool.
 *   No copies of real servers.
-*   No web interface.
 *   No managed service, console or hosting by the author.
 *   No action on a target that is not in the scope file with a matching host key.
 
@@ -43,6 +42,7 @@ The tool does not address the gap "nobody is on watch when an attacker arrives".
 *   Re-test and uninstall: `seawall retest` runs the checks behind closed findings again, and those behind open findings that only a person can fix. It also runs every check with `retest = "always"`, such as the package check and the release check, on every target. `seawall uninstall` removes the tool's own files from its machine.
 *   Security data: `seawall-fetch` downloads what Debian and Ubuntu say they fixed, and the gateway imports it. `seawall advisories import` makes the gateway read new data at once. `seawall advisories status` prints how old the data of each release is. No check uses the data yet.
 *   The verifiable record: `seawall evidence verify` checks the chain of the record. It also checks a folder made for an auditor, on any machine that has the `seawall` binary. The command that writes such a folder is not built yet. `seawall evidence export` copies the record and checks the copy. `seawall evidence anchor` writes the last fingerprint to a file that you keep off the machine.
+*   The page: `seawall web` serves a page to the person who starts it. Today it shows who you are and your role, and no server yet. [docs/page.md](docs/page.md) says how to open it and what protects it.
 *   The helper on a target: a static Rust binary with six modes, `inspect`, `apply`, `confirm`, `reverse`, `load-tables` and `load-ruleset`. `load-tables` loads the confirmed firewall fixes again when the target boots. `load-ruleset` keeps them in force while `nftables.service` starts, reloads or stops.
 
 The range tests run these parts on a test range of twelve virtual machines. Each of the four distributions has a planted machine with a weakness for each check, a clean machine and a machine with the stock cloud image. CI runs them on each change that touches a file outside the light paths. [AGENTS.md](AGENTS.md), "The integration check", names the light paths: any `*.md` file, `docs/` and `.claude/`.
@@ -73,5 +73,6 @@ The specs in `docs/designs/` also describe parts that are not built yet. They co
 *   How to report a flaw: [SECURITY.md](SECURITY.md)
 *   The contribution terms, and how to add a check: [CONTRIBUTING.md](CONTRIBUTING.md)
 *   The rules for every change: [AGENTS.md](AGENTS.md)
+*   How to open the page: [docs/page.md](docs/page.md)
 *   How an agent runs Seawall, with every command and the gateway socket protocol: [docs/agents.md](docs/agents.md)
 *   The index of the documents, for agents: [llms.txt](llms.txt)
