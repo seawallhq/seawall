@@ -3304,7 +3304,7 @@ fn feed_dir(dir: &TempDir) -> String {
     format!("advisories.feed_dir = \"{}\"\n", dir.path("feed").display())
 }
 
-/// What the fake executor answers to one request.
+/// What the fake executor answers to one request. Null closes the connection with no answer.
 type Answer = Box<dyn Fn(&Value) -> Value + Send>;
 
 /// A fake executor on the socket `x.sock` of a gateway's folder. It keeps every request line
@@ -3333,7 +3333,9 @@ impl FakeExecutor {
                 let request: Value = serde_json::from_str(&line).unwrap();
                 let response = answer(&request);
                 kept.lock().unwrap().push(request);
-                let _ = (&stream).write_all(format!("{response}\n").as_bytes());
+                if !response.is_null() {
+                    let _ = (&stream).write_all(format!("{response}\n").as_bytes());
+                }
             }
         });
         FakeExecutor { requests }
@@ -3655,6 +3657,326 @@ fn failed_health_check_reverses() {
         evidence::verify_chain(&gw.record).unwrap(),
         response["fingerprint"]
     );
+}
+
+/// A target that keeps the used nonces and the applied plans as the helper does, and shows them on
+/// the test SSH server through the facts `nonce` and `pending`.
+struct SignedTarget {
+    server: Arc<SshServer>,
+    used: Mutex<Vec<String>>,
+    applied: Mutex<Vec<String>>,
+}
+
+impl SignedTarget {
+    fn new(server: &Arc<SshServer>) -> Arc<SignedTarget> {
+        server.set_reply("inspect pending", Reply::value("none"));
+        Arc::new(SignedTarget {
+            server: Arc::clone(server),
+            used: Mutex::default(),
+            applied: Mutex::default(),
+        })
+    }
+
+    /// Shows the nonce of the block of a request with this value.
+    fn show(&self, request: &Value, value: &str) {
+        let command = format!("inspect nonce {}", nonce_of(request));
+        self.server.set_reply(&command, Reply::value(value));
+    }
+
+    /// Runs `apply` or `apply cancel` with the block of the request. A used nonce is refused.
+    fn run(&self, request: &Value) -> Value {
+        let nonce = nonce_of(request);
+        let mut used = self.used.lock().unwrap();
+        if used.contains(&nonce) {
+            return failed_answer("helper_refused");
+        }
+        used.push(nonce);
+        self.show(request, "used");
+        if request["op"] == "apply" {
+            let id = request["plan_id"].as_str().unwrap();
+            self.applied.lock().unwrap().push(id.into());
+            self.server.set_reply("inspect pending", Reply::value(id));
+        }
+        ok_answer(request)
+    }
+
+    fn applied(&self) -> usize {
+        self.applied.lock().unwrap().len()
+    }
+}
+
+/// The nonce of the signed block of a request.
+fn nonce_of(request: &Value) -> String {
+    let block = request["block"].as_str().unwrap();
+    PlanBlock::parse(block.as_bytes()).unwrap().nonce
+}
+
+/// The executor's response to a request that it or the helper refused.
+fn failed_answer(reason: &str) -> Value {
+    json!({ "ok": false, "error": reason, "detail": null })
+}
+
+/// The outcome line of the plan of a failed apply, which is the last line of four.
+fn failed_apply_line(gw: &Gateway, id: &str) -> Value {
+    let lines = gw.records();
+    assert_eq!(lines.len(), 4);
+    let outcome = lines[3].clone();
+    assert_eq!(outcome["kind"], "outcome");
+    assert_eq!(outcome["action"], "apply");
+    assert_eq!(outcome["corr"], id);
+    assert_eq!(outcome["inputs"]["request"]["op"], "fix_approve");
+    assert!(outcome["outputs"].get("recovered").is_none());
+    outcome
+}
+
+/// Five minutes after the `not-after` of the block of a request.
+fn wait_until(request: &Value) -> String {
+    let block = request["block"].as_str().unwrap();
+    let not_after = PlanBlock::parse(block.as_bytes()).unwrap().not_after;
+    format_utc(not_after + 300).unwrap()
+}
+
+/// The request ends before the helper starts, so the block is not used. The gateway uses it up,
+/// and a copy that arrives late is refused.
+#[test]
+fn an_apply_that_ends_before_the_helper_starts_leaves_no_usable_block() {
+    let (gw, server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
+    let target = SignedTarget::new(&server);
+    let on_target = Arc::clone(&target);
+    let answer: Answer = Box::new(move |request| {
+        if request["op"] == "apply" {
+            on_target.show(request, "unused");
+            return failed_answer("unreachable");
+        }
+        on_target.run(request)
+    });
+    let executor = FakeExecutor::start(&gw, answer);
+    let mut client = gw.connect();
+    let id = plan_id(&mut client);
+    let before = server.commands().len();
+    let response = approve(&mut client, &id);
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(response["state"], "failed", "{response}");
+    for key in ["reason", "cancel_error", "wait_until"] {
+        assert!(response.get(key).is_none(), "{response}");
+    }
+
+    // The `cancel` has the same block and signature.
+    let requests = executor.requests();
+    assert_eq!(executor.ops(), ["apply", "cancel"]);
+    let mut cancel = requests[0].clone();
+    cancel["op"] = json!("cancel");
+    assert_eq!(requests[1], cancel);
+    assert_eq!(
+        server.commands()[before..],
+        [
+            "inspect helper_checksum".to_string(),
+            format!("inspect nonce {}", nonce_of(&cancel)),
+            "inspect pending".into(),
+        ]
+    );
+    let outcome = failed_apply_line(&gw, &id);
+    assert_eq!(outcome["state"], "failed");
+    assert_eq!(
+        outcome["outputs"],
+        json!({
+            "plan_id": id,
+            "apply": failed_answer("unreachable"),
+            "health": [],
+            "nonce": "used",
+            "cancel": ok_answer(&cancel),
+            "pending": [],
+            "reason": null,
+        })
+    );
+
+    // The late copy of the `apply`.
+    assert_eq!(target.run(&requests[0]), failed_answer("helper_refused"));
+    assert_eq!(target.applied(), 0);
+    // The target is free.
+    plan_id(&mut client);
+    evidence::verify_chain(&gw.record).unwrap();
+}
+
+/// An executor that answers `ok` to the `cancel` and uses nothing: the plan is not `failed`, so no
+/// line is wrong when the late copy applies.
+#[test]
+fn a_late_copy_of_a_block_that_was_not_used_up_finds_the_plan_unknown() {
+    let (gw, server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
+    let target = SignedTarget::new(&server);
+    let on_target = Arc::clone(&target);
+    let answer: Answer = Box::new(move |request| {
+        on_target.show(request, "unused");
+        match request["op"].as_str() {
+            Some("apply") => failed_answer("helper_refused"),
+            _ => ok_answer(request),
+        }
+    });
+    let executor = FakeExecutor::start(&gw, answer);
+    let mut client = gw.connect();
+    let id = plan_id(&mut client);
+    let response = approve(&mut client, &id);
+    let apply = &executor.requests()[0];
+    assert_eq!(executor.ops(), ["apply", "cancel"]);
+    assert_eq!(response["state"], "unknown", "{response}");
+    assert_eq!(response["reason"], "block_not_used");
+    assert!(response.get("cancel_error").is_none(), "{response}");
+    assert_eq!(response["wait_until"], wait_until(apply));
+    let outcome = failed_apply_line(&gw, &id);
+    assert_eq!(outcome["state"], "unknown");
+    assert_eq!(outcome["outputs"]["nonce"], "unused");
+    assert_eq!(outcome["outputs"]["cancel"]["ok"], true);
+    assert_eq!(outcome["outputs"]["pending"], Value::Null);
+    assert_eq!(outcome["outputs"]["reason"], "block_not_used");
+
+    assert_eq!(target.run(apply)["ok"], true);
+    assert_eq!(target.applied(), 1);
+    refused(&client.send(PLAN), "target_busy");
+    assert!(gw.records().iter().all(|line| line["state"] != "failed"));
+    evidence::verify_chain(&gw.record).unwrap();
+}
+
+#[test]
+fn a_failed_apply_on_a_target_that_is_not_reachable_settles_at_a_later_start() {
+    let (mut gw, server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
+    let target = SignedTarget::new(&server);
+    let on_target = Arc::clone(&target);
+    let answer: Answer = Box::new(move |request| {
+        if request["op"] == "apply" {
+            on_target.show(request, "unused");
+            on_target.server.reset_always();
+            return failed_answer("unreachable");
+        }
+        on_target.run(request)
+    });
+    let executor = FakeExecutor::start(&gw, answer);
+    let mut client = gw.connect();
+    let id = plan_id(&mut client);
+    let response = approve(&mut client, &id);
+    assert_eq!(response["state"], "unknown", "{response}");
+    assert_eq!(response["reason"], "unreachable");
+    assert!(response.get("cancel_error").is_none(), "{response}");
+    assert_eq!(response["wait_until"], wait_until(&executor.requests()[0]));
+    // The gate failed, so no `cancel` went out.
+    assert_eq!(executor.ops(), ["apply"]);
+    let outcome = failed_apply_line(&gw, &id);
+    assert_eq!(outcome["state"], "unknown");
+    for key in ["nonce", "cancel", "pending"] {
+        assert_eq!(outcome["outputs"][key], Value::Null, "{outcome}");
+    }
+    assert_eq!(outcome["outputs"]["reason"], "unreachable");
+    refused(&client.send(PLAN), "target_busy");
+
+    server.reset_next(0);
+    gw.restart(NO_GROUP, &primary_group());
+    assert_eq!(executor.ops(), ["apply", "cancel"]);
+    let last = gw.records().last().unwrap().clone();
+    assert_eq!(last["state"], "failed");
+    assert_eq!(last["outputs"]["recovered"], true);
+    assert_eq!(target.applied(), 0);
+    plan_id(&mut gw.connect());
+    evidence::verify_chain(&gw.record).unwrap();
+}
+
+#[test]
+fn a_key_that_is_revoked_during_the_apply_gets_no_cancel() {
+    let (gw, server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
+    let target = SignedTarget::new(&server);
+    let revoked = gw.dir.path("approvers-revoked");
+    let answer: Answer = Box::new(move |request| {
+        target.show(request, "unused");
+        fs::write(&revoked, format!("{}\n", signing::fingerprint(APPROVER))).unwrap();
+        failed_answer("busy")
+    });
+    let executor = FakeExecutor::start(&gw, answer);
+    let mut client = gw.connect();
+    let id = plan_id(&mut client);
+    let response = approve(&mut client, &id);
+    assert_eq!(executor.ops(), ["apply"]);
+    assert_eq!(response["state"], "unknown", "{response}");
+    assert_eq!(response["reason"], "block_not_used");
+    assert_eq!(response["cancel_error"], "key_revoked");
+    let outcome = failed_apply_line(&gw, &id);
+    assert_eq!(outcome["state"], "unknown");
+    assert_eq!(outcome["outputs"]["nonce"], "unused");
+    assert_eq!(outcome["outputs"]["cancel"], failed_answer("key_revoked"));
+    refused(&client.send(PLAN), "target_busy");
+    evidence::verify_chain(&gw.record).unwrap();
+}
+
+/// Not one byte of the block left the gateway, so nobody has to use it up.
+#[test]
+fn an_apply_without_an_executor_ends_failed_and_reads_nothing() {
+    let (gw, server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
+    let mut client = gw.connect();
+    let id = plan_id(&mut client);
+    let before = server.commands().len();
+    let response = approve(&mut client, &id);
+    assert_eq!(response["state"], "failed", "{response}");
+    assert!(response.get("wait_until").is_none(), "{response}");
+    assert_eq!(server.commands().len(), before);
+    let outcome = failed_apply_line(&gw, &id);
+    assert_eq!(outcome["state"], "failed");
+    let outputs = outcome["outputs"].as_object().unwrap();
+    assert_eq!(outputs["apply"]["error"], "executor_unreachable");
+    let keys: Vec<&String> = outputs.keys().collect();
+    assert_eq!(keys, ["apply", "health", "plan_id"]);
+    plan_id(&mut client);
+    evidence::verify_chain(&gw.record).unwrap();
+}
+
+/// The executor got the whole `apply` and gives no answer. The run can still go on, or have
+/// applied the step.
+#[test]
+fn a_lost_answer_settles_by_the_target() {
+    // What the `apply` did, then the nonce, whether `pending` lists the plan, the state and the
+    // reason.
+    let cases = [
+        ("nothing", "used", Some(false), "failed", None),
+        ("runs", "held", None, "unknown", Some("write_lock_held")),
+        ("applied", "used", Some(true), "unknown", None),
+    ];
+    for (did, nonce, listed, state, reason) in cases {
+        let (gw, server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
+        let target = SignedTarget::new(&server);
+        let answer: Answer = Box::new(move |request| {
+            match (request["op"].as_str(), did) {
+                (Some("apply"), "nothing") => target.show(request, "unused"),
+                (Some("apply"), "runs") => {
+                    target.used.lock().unwrap().push(nonce_of(request));
+                    target.show(request, "held");
+                }
+                (Some("apply"), _) => {
+                    target.run(request);
+                }
+                _ => return target.run(request),
+            }
+            Value::Null
+        });
+        let executor = FakeExecutor::start(&gw, answer);
+        let mut client = gw.connect();
+        let id = plan_id(&mut client);
+        let response = approve(&mut client, &id);
+        assert_eq!(executor.ops(), ["apply", "cancel"], "{did}");
+        assert_eq!(response["state"], state, "{did}: {response}");
+        assert_eq!(response["reason"].as_str(), reason, "{did}: {response}");
+        let refusal = (did != "nothing" && state == "unknown").then_some("helper_refused");
+        assert_eq!(response["cancel_error"].as_str(), refusal, "{did}");
+        let outcome = failed_apply_line(&gw, &id);
+        assert_eq!(outcome["state"], state, "{did}");
+        let outputs = &outcome["outputs"];
+        assert_eq!(outputs["apply"]["error"], "executor_no_response", "{did}");
+        assert_eq!(outputs["nonce"], nonce, "{did}");
+        assert_eq!(outputs["reason"].as_str(), reason, "{did}");
+        let pending = listed.map(|listed| if listed { json!([id]) } else { json!([]) });
+        assert_eq!(outputs["pending"], json!(pending), "{did}");
+        if state == "failed" {
+            plan_id(&mut client);
+        } else {
+            refused(&client.send(PLAN), "target_busy");
+        }
+        evidence::verify_chain(&gw.record).unwrap();
+    }
 }
 
 #[test]

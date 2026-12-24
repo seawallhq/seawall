@@ -300,13 +300,13 @@ A line that gives a reason has it in `outputs.reason`. Version 2 brings the reas
 | `plan_malformed` | `outcome` | The helper's refusal: the plan block is not in its form |
 | `plan_mismatch` | `outcome` | The helper's refusal: the plan block differs from the command |
 | `host_key_mismatch` | `refusal`, `outcome` | The target offered another host key, or the helper's refusal: the block names a host key that the target does not have |
-| `approvers_file_invalid` | `refusal`, `outcome` | The refusal of `fix_approve`: an approvers file of the tool's machine, `/etc/seawall/approvers` or `/etc/seawall/approvers-revoked`, is invalid. Or the reason why recovery sent no `cancel`. Or the helper's refusal: the approvers file on the target is invalid |
+| `approvers_file_invalid` | `refusal`, `outcome` | The refusal of `fix_approve`: an approvers file of the tool's machine, `/etc/seawall/approvers` or `/etc/seawall/approvers-revoked`, is invalid. Or the reason why the gateway sent no `cancel`. Or the helper's refusal: the approvers file on the target is invalid |
 | `key_unknown` | `refusal`, `outcome` | The signing key is not enrolled |
 | `key_not_yours` | `refusal` | The signing key belongs to another user |
-| `key_revoked` | `refusal`, `outcome` | The signing key is revoked. On an `outcome` line, recovery sent no `cancel` for this reason |
+| `key_revoked` | `refusal`, `outcome` | The signing key is revoked. On an `outcome` line, the gateway sent no `cancel` for this reason |
 | `signature_invalid` | `refusal`, `outcome` | The signature does not verify |
 | `plan_replayed` | `outcome` | The helper's refusal: the plan was already used |
-| `plan_in_use` | `outcome` | `unknown`: another run held the plan id or its nonce, and the apply exited 3. That run can apply the step, such as a copy of the same signed block. When the copy ended before the apply and left no saved state, the apply gets `plan_replayed` and the outcome `failed` instead. The target is then as before |
+| `plan_in_use` | `outcome` | `unknown`: another run held the plan id or its nonce, and the apply exited 3. That run can apply the step, such as a copy of the same signed block. When the copy ended before the apply and left no saved state, the apply gets `plan_replayed` instead. The outcome is `failed` when the settlement shows the block used, and the target is as before |
 | `not_allowed_here` | `outcome` | The helper's refusal: the target's allow file does not allow the step |
 | `allow_file_invalid` | `outcome` | The helper's refusal: the target's allow file is invalid |
 | `busy` | `outcome` | Another plan's saved state holds the same object |
@@ -354,7 +354,9 @@ At start, the gateway writes an `outcome` line for each fix action that the reco
 *   `outputs` `{"plan_id":"<id>","recovered":true,"nonce":<value or null>,"cancel":<response or null>,"pending":[<plan ids>] or null,"reason":<reason or null>}`.
 *   `state` `failed` for an apply and `reversed` for a reverse when the plan is settled, else `unknown`.
 
-The keys of `outputs` that recovery fills:
+A running gateway takes the same steps after an `apply` of `fix_approve` that the executor answered as failed, or whose answer was lost. The `outcome` line of that `apply` then has `nonce`, `cancel`, `pending` and `reason` in `outputs`, beside `plan_id`, `apply` and `health`. It has no `recovered`, and its `inputs` hold the caller and the request. Its `state` is `failed` when the plan is settled, else `unknown`. When the executor got no byte of the `apply`, the line has none of the four keys.
+
+The four keys of `outputs`:
 
 | Key | Value |
 | --- | --- |
@@ -374,19 +376,19 @@ The gateway gives these reasons in `cancel.error` when it sent no `cancel`:
 
 An executor response can hold the last three reasons too, but only in `detail`, after the `error` `helper_refused`.
 
-These values of `reason` appear only on such a line:
+These values of `reason` appear only on a line with these keys:
 
 | Reason | Meaning |
 | --- | --- |
 | `block_not_used` | `nonce` is `unused`, and the block's `not-after` passed less than 5 minutes ago or not yet |
 | `write_lock_held` | `nonce` is `held`: the block is used, and a run of the helper still holds the write lock of the target |
-| `recovery_timeout` | The 150 seconds for the target ended first |
+| `recovery_timeout` | The time for the steps ended first: 150 seconds for a target at a start, 220 seconds in `fix_approve` |
 
 Any other reason is the one of the gate or of the read that failed.
 
 A run of `domain_daily` with no `outcome` line gets one too, whether it was going or waiting. That line has `action` `run`, the run id as `corr`, `target` `null`, `inputs` `{}` and state `unknown`. Its `outputs` are those of "Lines of domain assessment". `domains` lists the domains that got their line before the gateway ended, so it is empty for a waiting run.
 
-[docs/agents.md](agents.md), "Recovery at start", gives the rules.
+[docs/agents.md](agents.md), "Recovery at start" and "A failed apply", gives the rules.
 
 ## Fingerprints and the chain
 

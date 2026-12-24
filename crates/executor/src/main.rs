@@ -432,7 +432,7 @@ async fn execute(
 /// The gate and the mode command of `execute`. Only the connect is tried again, so each command is
 /// sent at most once. The connect of an `apply` is not tried again: the gateway reads its stop flag
 /// before it sends the request, and the executor does not know the flag. Nor is that of a `cancel`,
-/// for which the gateway waits only a short time. `confirm` and `reverse` end a change that is
+/// which has a limit of its own in the gateway. `confirm` and `reverse` end a change that is
 /// already on the target.
 async fn gate_and_mode(
     target: &Target,
@@ -1106,6 +1106,14 @@ mod tests {
         let timeout = config.inactivity_timeout.unwrap();
         assert!(timeout >= MODE_TIMEOUT);
         assert!(MODE_TIMEOUT >= read::CALL_TIMEOUT + Duration::from_secs(60));
+    }
+
+    /// A request holds its connection for the gate and the mode, also when the gateway has gone. The
+    /// gateway must not give up a `cancel` before that.
+    #[test]
+    fn the_gateway_waits_for_a_cancel_longer_than_the_executor_works() {
+        let limit = Duration::from_secs(gateway::limits::SETTLE_CANCEL_SECONDS);
+        assert!(limit > read::CALL_TIMEOUT + MODE_TIMEOUT);
     }
 
     fn target(host: &str, port: u16) -> Target {

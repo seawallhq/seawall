@@ -23,7 +23,7 @@ Before each mode, the executor runs the gateway's gate on the same SSH session. 
 
 sshd takes no connection for a moment while it reloads. So the executor connects again for `confirm` and `reverse`. It does so when the target refuses, resets or closes the connection before it shows its host key. The attempts have the 30 seconds of the gate. After that, the request fails with `unreachable`.
 
-For `apply`, the executor connects once. The gateway checks for a `stop` before it sends `apply`, and the executor cannot see a later one. So a failed connection ends the `apply` with nothing sent to the target. For `cancel`, it connects once too, because the next start of the gateway asks again.
+For `apply`, the executor connects once. The gateway checks for a `stop` before it sends `apply`, and the executor cannot see a later one. So a failed connection ends the `apply` with nothing sent to the target. The gateway sends `cancel` after an `apply` that failed or gave no answer, and at its start. For `cancel`, the executor connects once too. When that fails, the plan stays open, and the next start of the gateway asks again.
 
 The executor tries nothing else again, so it sends each command at most once. With more than one attempt, the detail of a failure ends in their number, such as `, after 3 attempts to connect`.
 

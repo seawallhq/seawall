@@ -66,7 +66,7 @@ seawall-gatewayd --socket <path> --record <dir> --installation <id> --scope <fil
 | `--record` | Required | The record folder. The gateway locks `gateway.lock` in it. |
 | `--installation` | Required | The installation identifier that `seawall init` wrote |
 | `--scope` | Required | The scope file, read at each `scope_check`, `check`, `report`, `retest`, `fix_plan`, `fix_approve`, `fix_reverse`, `domain_add`, `domain_prove` and `domain_daily`, and at start when the record leaves plans open |
-| `--approvers` | Required | The approvers file of the tool's machine, `/etc/seawall/approvers` when packaged: one `<key id> <user> <key type> <base64 public key>` line for each approver key, at most 64, and `#` comments. It does not take the line `hardware-keys-only` of a target's file. It is read whole at each `fix_approve` and `scope_check`, and at start for each open plan that needs a `cancel`. It has at most 64 KiB and is not read through a link. |
+| `--approvers` | Required | The approvers file of the tool's machine, `/etc/seawall/approvers` when packaged: one `<key id> <user> <key type> <base64 public key>` line for each approver key, at most 64, and `#` comments. It does not take the line `hardware-keys-only` of a target's file. It is read whole at each `fix_approve` and `scope_check`, and before each `cancel`, at start and after a failed `apply`. It has at most 64 KiB and is not read through a link. |
 | `--approvers-revoked` | Required | The revoked keys, `/etc/seawall/approvers-revoked` when packaged: one `SHA256:<base64>` fingerprint for each line, and `#` comments. It is read as the approvers file is, so a revocation takes effect at the next `fix_approve` and the next start. The next `scope_check` lists each target that still holds the revoked key. |
 | `--read-key` | Required | The private key of `seawall-read`, read at each `scope_check`, `check`, `retest`, `fix_plan` and `fix_approve`, and at start when the record leaves plans open |
 | `--operators-group` | `seawall-operators` | The group of the operator role |
@@ -111,7 +111,7 @@ The gateway never waits for it.
 *   [src/domain_flow.rs](src/domain_flow.rs): `domain_add`, `domain_prove`, and the one function that writes a `proof` line and keeps the state of the domains with it.
     It reads that state from the record again only after a panic with the lock of the state held.
 *   [src/runs.rs](src/runs.rs): `domain_daily`, with the running and the waiting place, the thread of a run, its stop, and its `intent` and `outcome` lines.
-*   [src/approvers.rs](src/approvers.rs): the two approvers files of the tool's machine, and the check of a signature for `fix_approve` and for the recovery at start.
+*   [src/approvers.rs](src/approvers.rs): the two approvers files of the tool's machine, and the check of a signature for `fix_approve` and before each `cancel`.
 *   [src/config.rs](src/config.rs): the configuration file: its size limit, its keys, their ranges and their defaults.
     The loader of the table `[advisories]` is in [crates/advisories](../advisories/README.md).
 *   [src/advisories.rs](src/advisories.rs): the import of the security data, the data in use, the gateway's own copy, and the answers to `advisories_import` and `advisories_status`.
@@ -124,20 +124,21 @@ The gateway never waits for it.
     `call` sends every request to the executor, with one deadline for the connect, the write and the read together.
     A `confirm` or `reverse` waits inside that deadline while the backlog of the executor's socket is full.
     An `apply` does not wait.
+    `approve` settles a plan whose `apply` failed or gave no answer, through the steps of `src/recover.rs`, before it writes the outcome.
 *   [src/startup.rs](src/startup.rs): the one read of the record at start, for the recovery, the check files, the state of the domains and the imports of security data.
 *   [src/drafts.rs](src/drafts.rs): the drafts, the approved check files and the taken ids, built from the record lines.
     It holds the validation of a draft and the rules of `check_approve` and `check_withdraw`.
     It reads and writes no file.
 *   [src/content.rs](src/content.rs): the files of the content folder, written and read by digest.
     It also has the sweep of unfinished files at start.
-*   [src/recover.rs](src/recover.rs): the recovery at start.
+*   [src/recover.rs](src/recover.rs): the recovery at start, and the settlement of one plan after a failed `apply` of the running gateway.
     It scans the record for the fix actions with no settled outcome and for the stop state.
     It also finds the runs of `domain_daily` with no outcome, and the domains that have their line of the run.
     For each target, it runs the gate and uses up the signed blocks of the open plans with the executor's `cancel`.
     It sends no `cancel` for a block whose key the approvers files no longer accept, such as a revoked key.
     Then it reads the helper's facts `nonce` and `pending`.
     It settles a plan only when its block can never run again and `pending` does not list it.
-    It gives the outcome lines, and the plans to keep in the plan table.
+    At start, the module gives the outcome lines, and the plans to keep in the plan table.
 *   [src/check_flow.rs](src/check_flow.rs): the reads and the evaluation of the checks on one target that passed the gate.
     A run of `check` or `retest` reads a target with one batch, and `fix_plan` reads each fact with its own call.
 *   [src/clock.rs](src/clock.rs): the clock of the gateway, the one place that reads the time of the tool's machine.
@@ -179,6 +180,8 @@ The gateway never waits for it.
     The unit tests of `src/main.rs` use it too.
 *   [tests/support/feed.rs](tests/support/feed.rs): folders of security data as `seawall-fetch` writes them, with small made-up data.
     The unit tests of `src/advisories.rs` use it too.
+*   [tests/support/fix_approve_unknown.json](tests/support/fix_approve_unknown.json): the response of a `fix_approve` that ended `unknown`.
+    A unit test of `src/fix_flow.rs` builds it, and a test of [crates/cli](../cli/README.md) reads it.
 *   [tests/support/signing.rs](tests/support/signing.rs): approver keys made from fixed seeds, their approvers lines and their signatures over a block.
 *   [tests/support/ssh_server.rs](tests/support/ssh_server.rs): the test SSH server on `127.0.0.1`.
     The integration tests, the unit tests of `src/health.rs` and `src/read.rs`, and the unit tests of [crates/range-test](../range-test/README.md) share it.

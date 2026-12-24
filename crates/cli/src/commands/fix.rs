@@ -14,7 +14,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use protocol::args::{valid_plan_id, valid_port, valid_table_id, valid_unit_name};
-use protocol::plan_block::valid_target_name;
+use protocol::plan_block::{parse_utc, valid_target_name};
 use protocol::steps::HealthType;
 use serde_json::{Map, Value};
 
@@ -49,7 +49,8 @@ const FIX_PLAN_LIMITS: Limits = Limits {
 
 /// `fix approve`: the state of the target before the step, `apply`, the health checks, then
 /// `confirm` or `reverse`. The gateway crate gives the sum of their limits, 610 seconds, and a
-/// minute is added.
+/// minute is added. After a failed `apply` or a lost answer, the gateway uses up the signed block
+/// and reads the target in place of the last two (220): at most 510 seconds.
 const FIX_APPROVE_LIMITS: Limits = Limits {
     read_timeout: Duration::from_secs(gateway::limits::FIX_APPROVE_SECONDS + 60),
     max_response: MAX_RESPONSE,
@@ -359,6 +360,130 @@ impl Run {
     }
 }
 
+/// The command that restarts the gateway, which settles a plan in state `unknown`.
+const RESTART: &str = "restart the gateway: sudo systemctl restart seawall-gatewayd.service";
+
+/// The line before the advice when the gateway could not write the outcome of the plan.
+const REPAIR_RECORD: &str = "what to do first: repair the write of the record, because a gateway \
+                             that cannot write its recovery line does not start";
+
+/// Until when the signed block can still run.
+#[derive(Clone, Copy, PartialEq)]
+enum Wait {
+    /// The end of the plan does not help: what is wrong must be repaired in any case.
+    NoHelp,
+    /// Nothing can be repaired, so the person waits for the end of the plan.
+    Only,
+    /// The person can wait for the end of the plan in place of the repair.
+    Instead,
+}
+
+/// What a person does after a `fix approve` that ended `unknown`: one line for each `reason` and
+/// `cancel_error` of the response. docs/agents.md, "seawall fix approve", has the same table.
+fn unknown_advice(response: &Map<String, Value>) -> String {
+    let field = |key: &str| response.get(key).and_then(Value::as_str);
+    let cancel = field("cancel_error");
+    let (repair, wait) = match field("reason") {
+        None | Some("plan_in_use") => {
+            let id = str_of(response.get("plan_id"));
+            return format!(
+                "what to do: run seawall fix reverse {id} first. When that changes nothing, {RESTART}"
+            );
+        }
+        Some("block_not_used") => cancel_advice(cancel),
+        Some(reason) => (reason_advice(reason), Wait::NoHelp),
+    };
+    let until = match field("wait_until") {
+        Some(time) => time.to_string(),
+        // A gateway from before the field.
+        None => "5 minutes after the plan's not-after time".into(),
+    };
+    match wait {
+        Wait::NoHelp => format!("what to do: {repair}. Then {RESTART}"),
+        Wait::Only => format!("what to do: {repair}: wait until {until}. Then {RESTART}"),
+        Wait::Instead => format!(
+            "what to do: {repair}. Then {RESTART}. If this cannot be repaired, wait until {until} \
+             and then restart the gateway"
+        ),
+    }
+}
+
+/// The repair for a `reason` other than `block_not_used`: a step on the target failed.
+fn reason_advice(reason: &str) -> String {
+    match reason {
+        "scope_file_invalid" | "not_in_scope" => {
+            "repair the scope file, or put the target back into it"
+        }
+        "read_key_invalid" => "repair the read key on the tool's machine",
+        "unreachable" | "deadline" => "repair the connection to the target",
+        "host_key_mismatch" => {
+            "find out why the target has another host key before you change the pin"
+        }
+        "helper_checksum_mismatch" | "helper_too_old" => "install the current helper on the target",
+        "cannot_read" | "helper_refused" | "helper_failed" | "unexpected_value" => {
+            "repair the helper or its sudo rule on the target"
+        }
+        "write_lock_held" => {
+            "wait until the run of the helper on the target ends, and look at that process when it \
+             does not end"
+        }
+        "recovery_timeout" => {
+            "the target or the executor answers too slowly: repair the connection or the executor"
+        }
+        _ => {
+            return format!(
+                "the gateway did not settle the plan: {reason}. \"The scope_check operation\" of \
+                 docs/agents.md gives the cause: repair it"
+            );
+        }
+    }
+    .into()
+}
+
+/// The repair for a block that is not used, by the `error` of its `cancel`.
+fn cancel_advice(error: Option<&str>) -> (String, Wait) {
+    let repair = match error {
+        Some("key_revoked" | "key_unknown" | "signature_invalid") => {
+            return (
+                "the gateway sends no cancel for this key, and there is nothing to repair".into(),
+                Wait::Only,
+            );
+        }
+        Some("approvers_file_invalid") => "repair the approvers files on the tool's machine",
+        Some("write_key_invalid") => "repair the write key of the executor",
+        Some("scope_file_invalid" | "not_in_scope") => {
+            "repair the scope file that the executor reads"
+        }
+        Some("unreachable" | "host_key_mismatch") => {
+            "repair the executor's connection to the target, or find out why the host key differs"
+        }
+        Some("helper_checksum_mismatch" | "helper_too_old") => {
+            "install the current helper on the target"
+        }
+        Some("cannot_read" | "helper_failed") => {
+            "repair the helper or its sudo rule for the write account on the target"
+        }
+        Some("helper_refused") => {
+            "the target refused the signed plan: repair its approvers file or its clock"
+        }
+        Some("mode_failed" | "no_result") => {
+            "the helper failed to mark the plan as used: look at the target's disk and the helper"
+        }
+        Some("executor_unreachable" | "executor_no_response" | "busy") => {
+            "start or repair the executor service"
+        }
+        None => {
+            "the executor said that it used the plan up, but the target does not show it: look at \
+             the executor"
+        }
+        Some(error) => {
+            let repair = format!("the cancel of the plan failed with {error}: repair the cause");
+            return (repair, Wait::Instead);
+        }
+    };
+    (repair.into(), Wait::Instead)
+}
+
 /// The outcome of a `fix_approve` or `fix_reverse` response line.
 fn run_outcome(line: &[u8], run: Run) -> Outcome {
     let response = match parse_run(line, run) {
@@ -367,6 +492,7 @@ fn run_outcome(line: &[u8], run: Run) -> Outcome {
     };
     let id = str_of(response.get("plan_id"));
     let state = str_of(response.get("state"));
+    let unknown = run == Run::Approve && state == "unknown";
     if let Some(mut outcome) = refusal(&response, run.command()) {
         // `record_failed` after the intent: the flow finished, and the response says how.
         if response.contains_key("plan_id") {
@@ -374,6 +500,10 @@ fn run_outcome(line: &[u8], run: Run) -> Outcome {
         }
         if response.contains_key("state") {
             outcome.lines.push(format!("state: {state}"));
+        }
+        if unknown {
+            outcome.lines.push(REPAIR_RECORD.into());
+            outcome.lines.push(unknown_advice(&response));
         }
         return outcome;
     }
@@ -395,6 +525,9 @@ fn run_outcome(line: &[u8], run: Run) -> Outcome {
             format!("health {words} failed {reason}")
         });
     }
+    if unknown {
+        lines.push(unknown_advice(&response));
+    }
     let success = state == run.success();
     Outcome {
         json: response.clone(),
@@ -413,6 +546,13 @@ const PLAN_ID: Field = ("plan_id", valid_plan_id);
 /// A plan state is a lower-case word, as a refusal reason is.
 const STATE: Field = ("state", valid_table_id);
 
+/// The fields that an `unknown` end of `fix_approve` can have.
+const UNKNOWN_FIELDS: [Field; 3] = [
+    ("reason", valid_table_id),
+    ("cancel_error", valid_table_id),
+    ("wait_until", |time| parse_utc(time).is_ok()),
+];
+
 /// True when the value is a string of this form.
 fn has_form(value: Option<&Value>, form: fn(&str) -> bool) -> bool {
     value.and_then(Value::as_str).is_some_and(form)
@@ -420,11 +560,19 @@ fn has_form(value: Option<&Value>, form: fn(&str) -> bool) -> bool {
 
 /// Checks the form of a `fix_approve` or `fix_reverse` response: the form of every response, a
 /// `plan_id` and `state` in a refusal that has them, and in an accepted one a `plan_id`, `target`
-/// and `state`, and for `fix_approve` the health checks that ran. Each string that the command
+/// and `state`, and for `fix_approve` the health checks that ran. A `fix_approve` response of both
+/// kinds can also have the fields of [`UNKNOWN_FIELDS`]. Each string that the command
 /// prints has a closed form, so it cannot add or hide a line on a terminal. An error does not name
 /// the value.
 fn parse_run(line: &[u8], run: Run) -> Result<Map<String, Value>, String> {
     let map = parse_gateway(line)?;
+    if run == Run::Approve {
+        for (key, form) in UNKNOWN_FIELDS {
+            if map.contains_key(key) && !has_form(map.get(key), form) {
+                return Err(format!("the response's {key} does not have its form"));
+            }
+        }
+    }
     if map.get("ok") == Some(&Value::Bool(false)) {
         for (key, form) in [PLAN_ID, STATE] {
             if map.contains_key(key) && !has_form(map.get(key), form) {
@@ -828,6 +976,274 @@ mod tests {
         json!({"ok": true, "plan_id": ID, "target": "web-1", "state": state, "health": health, "fingerprint": FP})
     }
 
+    const RESTARTS: &str = "restart the gateway: sudo systemctl restart seawall-gatewayd.service";
+    const UNTIL: &str = "2026-12-25T10:05:00Z";
+
+    /// The response of a plan that ended `unknown`, with these fields.
+    fn unknown_response(reason: Option<&str>, cancel: Option<&str>, until: Option<&str>) -> Value {
+        let mut response = run_response("unknown", json!([]));
+        for (key, value) in [
+            ("reason", reason),
+            ("cancel_error", cancel),
+            ("wait_until", until),
+        ] {
+            if let Some(value) = value {
+                response[key] = json!(value);
+            }
+        }
+        response
+    }
+
+    /// The last line, which holds the advice.
+    fn advice_of(response: Value) -> String {
+        let o = approve_of(response);
+        assert_eq!(o.code, 1);
+        assert_eq!(
+            o.error_text,
+            Some(format!("fix approve: plan {ID} ended unknown"))
+        );
+        assert_eq!(o.lines.len(), 4, "{:?}", o.lines);
+        assert_eq!(o.lines[2], "state: unknown");
+        o.lines[3].clone()
+    }
+
+    #[test]
+    fn approve_unknown_says_what_to_repair_for_each_reason() {
+        // A reason that the plan's end does not repair has no time to wait until, whatever the
+        // `cancel` said.
+        let rows: [(&[&str], &str); 9] = [
+            (
+                &["scope_file_invalid", "not_in_scope"],
+                "repair the scope file, or put the target back into it",
+            ),
+            (
+                &["read_key_invalid"],
+                "repair the read key on the tool's machine",
+            ),
+            (
+                &["unreachable", "deadline"],
+                "repair the connection to the target",
+            ),
+            (
+                &["host_key_mismatch"],
+                "find out why the target has another host key before you change the pin",
+            ),
+            (
+                &["helper_checksum_mismatch", "helper_too_old"],
+                "install the current helper on the target",
+            ),
+            (
+                &[
+                    "cannot_read",
+                    "helper_refused",
+                    "helper_failed",
+                    "unexpected_value",
+                ],
+                "repair the helper or its sudo rule on the target",
+            ),
+            (
+                &["write_lock_held"],
+                "wait until the run of the helper on the target ends, and look at that process \
+                 when it does not end",
+            ),
+            (
+                &["recovery_timeout"],
+                "the target or the executor answers too slowly: repair the connection or the \
+                 executor",
+            ),
+            (
+                &["something_new"],
+                "the gateway did not settle the plan: something_new. \"The scope_check \
+                 operation\" of docs/agents.md gives the cause: repair it",
+            ),
+        ];
+        for (reasons, repair) in rows {
+            for reason in reasons {
+                for cancel in [None, Some("key_revoked"), Some("unreachable")] {
+                    assert_eq!(
+                        advice_of(unknown_response(Some(reason), cancel, Some(UNTIL))),
+                        format!("what to do: {repair}. Then {RESTARTS}")
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn approve_unknown_with_a_block_that_is_not_used_says_why_or_until_when_to_wait() {
+        for error in ["key_revoked", "key_unknown", "signature_invalid"] {
+            assert_eq!(
+                advice_of(unknown_response(
+                    Some("block_not_used"),
+                    Some(error),
+                    Some(UNTIL)
+                )),
+                format!(
+                    "what to do: the gateway sends no cancel for this key, and there is nothing \
+                     to repair: wait until {UNTIL}. Then {RESTARTS}"
+                )
+            );
+        }
+        let rows: [(&[Option<&str>], &str); 11] = [
+            (
+                &[Some("approvers_file_invalid")],
+                "repair the approvers files on the tool's machine",
+            ),
+            (
+                &[Some("write_key_invalid")],
+                "repair the write key of the executor",
+            ),
+            (
+                &[Some("scope_file_invalid"), Some("not_in_scope")],
+                "repair the scope file that the executor reads",
+            ),
+            (
+                &[Some("unreachable"), Some("host_key_mismatch")],
+                "repair the executor's connection to the target, or find out why the host key \
+                 differs",
+            ),
+            (
+                &[Some("helper_checksum_mismatch"), Some("helper_too_old")],
+                "install the current helper on the target",
+            ),
+            (
+                &[Some("cannot_read"), Some("helper_failed")],
+                "repair the helper or its sudo rule for the write account on the target",
+            ),
+            (
+                &[Some("helper_refused")],
+                "the target refused the signed plan: repair its approvers file or its clock",
+            ),
+            (
+                &[Some("mode_failed"), Some("no_result")],
+                "the helper failed to mark the plan as used: look at the target's disk and the \
+                 helper",
+            ),
+            (
+                &[
+                    Some("executor_unreachable"),
+                    Some("executor_no_response"),
+                    Some("busy"),
+                ],
+                "start or repair the executor service",
+            ),
+            (
+                &[None],
+                "the executor said that it used the plan up, but the target does not show it: \
+                 look at the executor",
+            ),
+            (
+                &[Some("bad_response")],
+                "the cancel of the plan failed with bad_response: repair the cause",
+            ),
+        ];
+        for (errors, repair) in rows {
+            for error in errors {
+                // A gateway from before the field sends no time.
+                for (until, words) in [
+                    (Some(UNTIL), UNTIL),
+                    (None, "5 minutes after the plan's not-after time"),
+                ] {
+                    assert_eq!(
+                        advice_of(unknown_response(Some("block_not_used"), *error, until)),
+                        format!(
+                            "what to do: {repair}. Then {RESTARTS}. If this cannot be repaired, \
+                             wait until {words} and then restart the gateway"
+                        )
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn approve_unknown_with_a_plan_that_can_be_applied_names_the_reverse_first() {
+        let advice = format!(
+            "what to do: run seawall fix reverse {ID} first. When that changes nothing, {RESTARTS}"
+        );
+        for reason in [None, Some("plan_in_use")] {
+            for until in [None, Some(UNTIL)] {
+                assert_eq!(advice_of(unknown_response(reason, None, until)), advice);
+            }
+        }
+        // The line comes after the health checks.
+        let health = json!([
+            {"health": "ssh_reconnect", "argument": null, "passed": true, "reason": null}
+        ]);
+        let o = approve_of(run_response("unknown", health));
+        assert_eq!(o.lines[3..], ["health ssh_reconnect passed".into(), advice]);
+        // A reverse has no advice.
+        let response = json!({"ok": true, "plan_id": ID, "target": "web-1", "state": "unknown", "fingerprint": FP});
+        assert_eq!(reverse_of(response).lines.len(), 3);
+    }
+
+    #[test]
+    fn record_failed_with_an_unknown_plan_names_the_record_first() {
+        for (reason, advice) in [
+            (
+                Some("unreachable"),
+                format!("what to do: repair the connection to the target. Then {RESTARTS}"),
+            ),
+            (
+                None,
+                format!(
+                    "what to do: run seawall fix reverse {ID} first. When that changes nothing, \
+                     {RESTARTS}"
+                ),
+            ),
+        ] {
+            let mut response = json!({"ok": false, "error": "record_failed", "plan_id": ID, "state": "unknown", "wait_until": UNTIL});
+            if let Some(reason) = reason {
+                response["reason"] = json!(reason);
+            }
+            let o = approve_of(response.clone());
+            assert_eq!(o.code, 1);
+            assert_eq!(
+                o.lines,
+                [
+                    format!("plan: {ID}"),
+                    "state: unknown".into(),
+                    "what to do first: repair the write of the record, because a gateway that \
+                     cannot write its recovery line does not start"
+                        .into(),
+                    advice,
+                ]
+            );
+            assert_eq!(
+                o.error_text.as_deref(),
+                Some("fix approve refused: record_failed")
+            );
+            assert_eq!(reverse_of(response).lines.len(), 2);
+        }
+    }
+
+    #[test]
+    fn a_field_of_an_unknown_end_with_another_form_is_a_bad_response() {
+        let refused =
+            json!({"ok": false, "error": "record_failed", "plan_id": ID, "state": "unknown"});
+        for base in [unknown_response(None, None, None), refused] {
+            for (key, value) in [
+                ("reason", json!("a\nstate: applied")),
+                ("reason", json!("")),
+                ("reason", Value::Null),
+                ("cancel_error", json!("Key revoked")),
+                ("cancel_error", json!(1)),
+                ("wait_until", json!("tomorrow")),
+                ("wait_until", json!("2026-12-25T10:05:00Z\n")),
+                ("wait_until", json!("2026-13-25T10:05:00Z")),
+                ("wait_until", json!(1_800_000_000)),
+            ] {
+                let mut response = base.clone();
+                response[key] = value;
+                let detail = bad_response(&approve_of(response));
+                assert_eq!(
+                    detail,
+                    format!("the response's {key} does not have its form")
+                );
+            }
+        }
+    }
+
     #[test]
     fn approve_each_plan_state() {
         let passed =
@@ -835,7 +1251,7 @@ mod tests {
         for state in ["applied", "reversed", "failed", "reverse_failed", "unknown"] {
             let o = approve_of(run_response(state, passed.clone()));
             assert_eq!(
-                o.lines,
+                o.lines[..4],
                 [
                     format!("plan: {ID}"),
                     "target: web-1".into(),
@@ -843,6 +1259,8 @@ mod tests {
                     "health ssh_reconnect passed".into(),
                 ]
             );
+            // Only `unknown` has advice.
+            assert_eq!(o.lines.len(), if state == "unknown" { 5 } else { 4 });
             assert_eq!(o.fingerprint.as_deref(), Some(FP));
             if state == "applied" {
                 assert_eq!(o.code, 0);

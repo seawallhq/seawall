@@ -18,6 +18,10 @@
 //! loader takes at most 12 reads. The largest such line has 4 reads of 64 KiB and 8 of 256 KiB, at
 //! most 18 MiB. A fact of 4 MiB, which no check reads yet, could pass it when
 //! every byte of its value is escaped. The command line then refuses the response and ends.
+//!
+//! [`SETTLE_CANCEL_SECONDS`] is no bound of an answer. It is the limit of the `cancel` that
+//! `fix_approve` sends after a failed apply, and lives here so that the tests of the executor can
+//! compare it with the executor's own times.
 
 use protocol::facts::Fact;
 
@@ -34,6 +38,13 @@ pub const CALL_SECONDS: u64 = 30;
 /// The rest is margin for a busy machine. A call that ends at this limit leaves its plan
 /// `unknown`, so a limit below the executor's own time would do that to a fix that still works.
 pub const EXECUTOR_SECONDS: u64 = 180;
+
+/// The seconds that the `cancel` after a failed apply takes at most. The executor works at most 120
+/// seconds on one request, 30 for the connect and the gate and 90 for the mode, and keeps the
+/// connection until its work ends, also when the gateway has gone. With 10 seconds more than that,
+/// the gateway never gives up a `cancel` that still holds a connection. So a plan that runs holds
+/// one connection of the executor at most, and the plans together stay within its limit.
+pub const SETTLE_CANCEL_SECONDS: u64 = 130;
 
 /// The most helper calls of one `fix_plan`: the gate, `os_release` and the reads of one check and
 /// of all its requirements, which the library loader bounds.

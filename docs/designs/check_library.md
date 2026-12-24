@@ -509,7 +509,7 @@ The signature is added on top, and the helper checks it, so a compromised gatewa
 *   **Rotation.** Enroll the new key on every target and on the tool's machine, sign with it, then remove the old lines.
     Both keys work in between.
 *   **Revocation.** Add the fingerprint to `/etc/seawall/approvers-revoked`, which makes the gateway refuse it at once with `key_revoked`, and remove the line from every target, which `scope check` then confirms.
-    The recovery at a start of the gateway sends no `cancel` for a block of a revoked key, so the target of such an open plan stays busy until the block expired ([seawall.md](seawall.md), "Unfinished actions").
+    The gateway sends no `cancel` for a block of a revoked key, neither at its start nor after a failed `apply`, so the target of such an open plan stays busy until the block expired ([seawall.md](seawall.md), "Unfinished actions").
     A plan signed with the key before the revocation can still reach a target until its `not-after` time if an attacker holds the executor, at most `plan_expiry_seconds` (up to 7 days).
     The fix card says so, and `helper/install.md` tells the operator to remove the line on the targets first when a key is lost.
 
@@ -602,7 +602,7 @@ It keeps the first lock during that wait and reads the clock once more after it.
 It refuses a block whose `not-after` has passed by then with `plan_expired`.
 The plan is used by then, so a wait that ends or a lock file that cannot be opened exits 1 with no second claim.
 The precondition of the step type comes after that, so a precondition that fails leaves a used plan.
-The gateway records such an `apply` as `failed`, and no copy of the block can run after it.
+The gateway records such an `apply` as `failed` once it has read that the nonce is used, and no copy of the block can run after it.
 A refusal before the lock leaves no nonce file, so the same signed plan can come again.
 An `apply` that does not get the first lock, because the wait ended or the lock file cannot be opened, claims the nonce without the lock.
 It exits 1, or 3 when another run claimed the nonce first.
@@ -624,7 +624,8 @@ A run that changes the target claims under the lock and holds it to its end, als
 So `used` means that the run which claimed has ended.
 The other order can see the lock free before a run takes it, claims and works, and then reports that run as ended.
 The read of the lock opens `/var/lib/seawall-target/.lock` read-only and tries a shared lock without waiting, so it creates and writes nothing.
-The gateway uses both at its start, before it settles a plan that the record leaves open ([seawall.md](seawall.md), "Unfinished actions").
+The gateway uses both after an `apply` that failed or whose reply was lost, before it writes the outcome ([seawall.md](seawall.md), `fix_approve`).
+It also uses both at its start, before it settles a plan that the record leaves open ([seawall.md](seawall.md), "Unfinished actions").
 
 The saved state of a signed `apply` holds the file `signature` with the lines `nonce <nonce>`, `key <key id>` and `block-sha256 <hex>`, which `confirm` and `reverse` do not read.
 The plan id `signed` names the nonce folder: `apply`, `confirm` and `reverse` refuse it with exit 1 before any change, and `pending` skips it.
@@ -1735,7 +1736,8 @@ The exit of `report` follows the same rule, and a target with no complete run gi
     It then writes one `approval` line per plan, answers with a `corr` for the group, and applies the plans one at a time through the base design's fix flow.
     The command line follows the group through `status` as it follows a run.
 *   **What stops the group.** A plan whose turn comes after its expiry gets an `outcome` line `not_started` with `plan_expired`, and the group goes on.
-    A plan that the helper or the executor refuses without a change (exit 64, or exit 1 such as `busy`) gets the outcome that the base design gives it, and the group goes on.
+    A plan that the helper or the executor refuses without a change (exit 64, or exit 1 such as `busy`) gets the outcome that the base design gives it, and the group goes on when that outcome is `failed`.
+    An outcome `unknown` stops the group, also after such a refusal: the block is not used up, so the plan can still change the target.
     A plan that changed the target, or can have changed it, and did not end `applied`: a reversed plan after a failed health check, exit 2, `no_result`, or `plan_in_use` (exit 3, `unknown`: another run can have changed the target), stops the group.
     Each plan after it gets an `outcome` line `not_started` with `run_stopped`, and its approval is withdrawn: a later run needs new signatures.
     `seawall stop` stops the group between two plans in the same way, with reason `stopped`.
@@ -1841,9 +1843,10 @@ It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root.
 *   The TLA+ model `specs/SignedPlans.tla`, with `specs/FixFlow.tla` and `specs/Record.tla`, checked by `everystate test specs/suite.json` in the step `specs` ([specs/README.md](../../specs/README.md)).
     `OnlyValidPlansApply`: an expired, altered, unsigned or replayed block never applies, also with two applies at once and a helper restart between the check and the apply.
     `OnlySignedBlocksClaim`: only a block that an enrolled key signed gets a nonce file.
-    `RevokedKeyStops`: the gateway sends no block of a revoked key, neither in `fix_approve` nor in the `cancel` of recovery.
+    `RevokedKeyStops`: the gateway sends no block of a revoked key, neither in `fix_approve` nor in a `cancel`, at a start or after a failed `apply`.
     Seeded configs show the violation of each: no signature check, no nonce file, no second clock read under the lock, the revoked keys read once, a recovery that does not read them, a `cancel` that claims nothing, and a `cancel` without the checks.
     `specs/FixFlow.tla` also models a restart of the gateway: a plan that recovery settles as `failed` or `reversed` has no step that stays applied.
+    It models the settlement of a failed `apply` in the running gateway too, and a seeded config without it shows a late copy that applies after `failed`.
 
 **In the `integration` job, before the range:** `scripts/check-integration.sh` runs `cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl`, with `qemu-aarch64` as the target runner and the binfmt entry of `qemu-user-binfmt` (`helper-test` in [crates/xtask/README.md](../../crates/xtask/README.md)), so the aarch64 helper runs its tests.
 

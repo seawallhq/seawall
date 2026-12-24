@@ -552,7 +552,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
 *   **The gateway service** is the only writer of the record.
     It runs checks itself over SSH as `seawall-read`.
     Two of its arguments name the scope file (`--scope <file>`) and the private key of `seawall-read` (`--read-key <file>`).
-    Two more name the approvers files of the tool's machine, `--approvers <file>` and `--approvers-revoked <file>`, read at each `fix_approve` and `scope_check` and before each `cancel` of the recovery ([check_library.md](check_library.md), "Approver-signed plans").
+    Two more name the approvers files of the tool's machine, `--approvers <file>` and `--approvers-revoked <file>`, read at each `fix_approve` and `scope_check` and before each `cancel` ([check_library.md](check_library.md), "Approver-signed plans").
     It reads the scope file at each `scope_check`, `check`, `report`, `retest`, `fix_plan`, `fix_approve` and `fix_reverse` request, and the read key at each `scope_check`, `check`, `retest`, `fix_plan` and `fix_approve` request.
     At start it reads neither, unless the record leaves plans open: recovery then reads both, and calls the executor, to settle them ("Unfinished actions").
     So an edit of the scope file needs no restart, and a missing file gives a refusal or a failed check instead of a failed start.
@@ -598,7 +598,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         Before each mode, on one SSH session as `seawall-write` with the write key, it runs the gate of `scope_check`: the host key must equal the pin, and `seawall-helper inspect helper_checksum` must equal the SHA-256 of the shipped helper.
         Same timeouts (connect 10 seconds, the gate 30 seconds), output limit (64 KiB) and exit mapping.
         For `confirm` and `reverse`, the executor tries its connection again by the rule of `ssh_reconnect`, inside the 30 seconds of the gate.
-        For `apply`, it makes one attempt ("Stop"), and for `cancel` too, because the next start of the gateway asks again.
+        For `apply`, it makes one attempt ("Stop"), and for `cancel` too, because a plan whose `cancel` failed stays open and the next start of the gateway asks again.
         It never tries again after the target shows its host key, so it sends each mode command at most once.
         As in `scope_check`, any one-line value that is not the checksum of the shipped helper is `helper_checksum_mismatch`, also a value that is not a checksum at all.
         A gate that fails runs no mode.
@@ -880,9 +880,26 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         The reverse runs even when its intent write fails, and no `confirm` goes out.
         So the guard timer of a plan with a guard delay is still armed, and a reverse that the state map gives `failed` is written `unknown` instead, with plan state `unknown` (CUJ 3).
     4.  An apply that is not `ok` writes one `outcome` line, action `apply`, with its state, and runs no health check, no `confirm` and no `reverse`.
+        Before that line, the gateway settles the plan when the executor answered that the target is not changed, or when the reply was lost.
+    *   Settlement of a failed apply.
+        A copy of the `apply` can still be on its way, or be kept by a compromised executor, and it can run until its block is used up or expired.
+        So the plan ends `failed` only by the rule of "Unfinished actions", with the same steps: the gate, the check of the key, `cancel`, `nonce` and `pending` (`settle` in `recover.rs`).
+        Everything else ends `unknown`, which keeps the target busy.
+        No reason of the executor is an exception, because a compromised executor can give any reason.
+        A reply is lost when the write of the request began and failed, or when no response of the right form came back.
+        The `apply` can then still run on the target, and `held` or `pending` shows it.
+        When not one byte of the request was written (a failed connect, or a stop before the apply), the plan ends `failed` with no `cancel` and no read: the executor does not have the block, and a `cancel` is then the first request to give it.
+        `mode_failed_changed`, `plan_in_use`, `no_result` and a reason that the gateway does not know get no settlement and end `unknown`.
+        The settlement has at most 220 seconds: 30 for the gate and for each read, and 130 for the `cancel`.
+        The executor works at most 120 seconds on one request, 30 for the gate and 90 for the mode.
+        So the gateway never gives up a `cancel` that still holds a connection of the executor, and each plan keeps to one executor connection at a time.
+        The connect is tried once, and the running gateway does not settle the plan again: `fix_reverse` or a later start does.
+        The plan stays running and its target busy meanwhile, with no lock of the plan table held.
     *   State map of an executor response: `ok` gives `applied` or `reversed`.
-        No connection to the executor socket, a refusal before the mode (`busy` included), `mode_failed` and `helper_refused` give `failed`: the target is as before the request.
-        `mode_failed_changed`, `plan_in_use`, `no_result`, another reason, a lost connection or a timeout after the request was sent, and a response of another form give `unknown`.
+        No connection to the executor socket, a refusal before the mode (`busy` included), `mode_failed` and `helper_refused` mean that the target is as before the request.
+        They give `failed`, except that an apply that the executor answered so is `failed` or `unknown` as its settlement finds.
+        A lost connection or a timeout after the request was sent, and a response of another form give `unknown` for `confirm` and `reverse`, and the result of the settlement for `apply`.
+        `mode_failed_changed`, `plan_in_use`, `no_result` and another reason give `unknown`.
         The gateway writes one line for each request and reads one line of at most 64 KiB.
         For `apply`, it makes one attempt to connect ("Stop").
         For `confirm` and `reverse`, it tries again every 250 milliseconds while the backlog of the socket is full, until the deadline, because they end a change that is already on the target.
@@ -895,24 +912,30 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         `fix_reverse` or a later start then settles the plan.
         A request that gets no connection sent nothing, also when the backlog stays full until the deadline.
         An `outcome` line's `outputs` hold `plan_id`, the executor responses and the health outputs.
+        After a settlement, they also hold `nonce`, `cancel`, `pending` and `reason`, as a recovery line does, and no `recovered`.
         The apply outcome of `plan_in_use` also holds `reason` `plan_in_use`: the plan ends `unknown` and keeps the target busy until `fix_reverse` or a later start settles it.
         The `fix_approve` response holds `reason` `plan_in_use` too.
         When the other run's step failed and was restored, the plan's `reverse` exits 1, the plan stays `unknown`, and only a start of the gateway can settle it.
     *   The guard timer on the target starts with the apply, and the health checks and `confirm` can outlast a short guard delay.
         Then the target reverses the step by itself, `confirm` fails, and the plan ends `unknown`.
-    *   Plan states at the end: `applied`, `reversed`, `failed` (the step is not applied), `reverse_failed` (a reverse failed, no guard timer can reverse the step, the step is still applied, and its `outcome` line has action `reverse` and state `failed`) and `unknown`.
+    *   Plan states at the end: `applied`, `reversed`, `failed` (the step is not applied, and no `apply` of the plan that the executor got can run later), `reverse_failed` (a reverse failed, no guard timer can reverse the step, the step is still applied, and its `outcome` line has action `reverse` and state `failed`) and `unknown`.
         `applied`, `reversed` and `failed` free the target.
         `reverse_failed` keeps it busy and the plan reversible by `fix_reverse`.
         `unknown` keeps it busy until `fix_reverse` or a later start settles it (`recover.rs`).
         A start that cannot prove that the plan's block is used up or expired leaves the plan `unknown` ("Unfinished actions").
     *   The response is `{"ok":true,"plan_id","target","state":<plan state>,"health":[...],"fingerprint"}`, with only the health checks that ran.
         When a write after the intent fails, the flow finishes and the response is `{"ok":false,"error":"record_failed","plan_id","state":<plan state>}`.
+        Both have three more fields when the plan ended `unknown`, each left out when it has no value.
+        `reason` is `plan_in_use` or the reason of the settlement.
+        `cancel_error` is the `error` of the settlement's `cancel`, or `bad_response` when an answer that is not `ok` has no error in the form of a reason.
+        `wait_until` is the plan's `not-after` plus 5 minutes, and every `unknown` end has it.
+        The command line makes its advice from them.
 *   **`fix_reverse`.** `{"op":"fix_reverse","plan_id":<id>}`, by an approver only.
     Refusals, with `corr` the plan id: `unknown_plan`, `plan_not_applied` (the plan is not `applied`, `reverse_failed` or `unknown`, which includes a running plan), `target_busy` (another plan of the target is pending or running), `scope_file_invalid`, `not_in_scope` and `executor_busy`.
     The plan then moves to running under the lock, which checks its state again and that fewer than 8 plans run (`executor_busy`).
     Then an `intent` line, action `reverse` (the reverse runs even when this write fails), `reverse` to the executor and an `outcome` line, action `reverse`, with the state map above.
     The plan ends `reversed`, `reverse_failed` or `unknown`.
-    The response is the one of `fix_approve` without `health`.
+    The response is the one of `fix_approve` without `health`, `reason`, `cancel_error` and `wait_until`.
     A plan in state `unknown` can be reversed, because its apply intent authorises the reverse ("Write order"), and without it a target whose plan ended `unknown` with a saved state and no timer (`account_lock`) stays busy for good.
     Such a plan can also have no saved state on the target (a lost reply to an `apply` that never ran, or a failed `confirm` that the timer then reversed), and the helper's `reverse` then exits 1, which the executor reports as `mode_failed`.
     So a reverse of a plan in state `unknown` that changes nothing ends `unknown` (outcome state `unknown`), as a reverse with the timer armed does, and not `reverse_failed`.
@@ -941,13 +964,14 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         The plan ends `unknown`, its target stays busy, and an approver can reverse it after `resume`.
     *   A stop holds back every change that is not sent yet.
         The executor does not know the flag, so it makes one attempt to connect for `apply` and never tries that connection again.
-        When the attempt fails, nothing was sent, the target is as before and the plan ends `failed`.
+        When the attempt fails, nothing was sent and the target is as before.
+        The plan is then settled as after any failed apply.
         So no change reaches the target from a later attempt, after a stop.
         An `apply` that the executor already has when the stop comes can still run when its one attempt opens.
         `confirm` and `reverse` connect again: they end a change that is already on the target.
         For the same reason, the gateway tries a `confirm` or a `reverse` again at a full backlog of the executor's socket, and never an `apply`.
         A `confirm` that already waits there when the stop comes is still sent.
-        A gateway that starts stopped still sends the `cancel` of its recovery, which only takes a permission away.
+        A stop does not hold back a `cancel`, neither the one of a settlement nor that of the recovery of a gateway that starts stopped: it only takes a permission away.
     *   The stop lasts over a restart, because the packaged unit restarts on failure: at start, the last `control` line of the record decides whether the gateway starts stopped.
         No other file holds the state.
 *   **One plan per target at a time.** The gateway refuses a second.
@@ -1017,7 +1041,7 @@ A hardware key there stops only the theft of the key.
     A read for `status`, `report` or `retest` starts with the same comparison, and it must end at the writer's last line.
     When the take-back fails, as on a file system that turned read-only, a read still goes on if the record has no byte after that line.
 *   **Unfinished actions.** At start, the gateway finds each intent with no outcome, uses up the signed block of the plan unless its key is revoked, asks the helper for `nonce` and `pending` on that target, writes an outcome from what it finds or `unknown` if it cannot tell, and refuses new plans for that target while the outcome is `unknown`.
-    `crates/gateway/src/recover.rs` does it:
+    `crates/gateway/src/recover.rs` does it, and settles one plan with the same steps and the same rule after a failed `apply` of the running gateway (`fix_approve`, "Settlement of a failed apply"):
     *   Start order.
         Lock the record folder, open the writer with the last file open for writing, read the whole record once with `evidence::read_chain` (`crates/gateway/src/startup.rs`, which also takes the approved check files, the taken ids and the imports of security data from it), set the stop state, run the recovery and write its lines, then bind the socket.
         The read must end at the writer's last line, or else another record came to the path and the start ends with code 1.
@@ -1034,7 +1058,7 @@ A hardware key there stops only the theft of the key.
         A plan is unsettled when its last fix line is an `intent` (an interrupted apply, confirm or reverse: `confirm` runs between the apply intent and its outcome, so it has no intent of its own) or an `outcome` with state `unknown`.
         The action of that last line is the action to resolve.
         A plan whose last fix line is an `outcome` apply `failed` whose `outputs.apply` is an executor response with `ok` true is unsettled too, with action `reverse`: a health check failed, and the gateway stopped before the reverse intent, or both reverse lines failed to write.
-        An `outcome` apply `failed` with no `ok` apply (a refused apply, or a stop before the apply) is settled.
+        An `outcome` apply `failed` with no `ok` apply (a failed apply that the gateway settled, one that the executor never got, or a stop before the apply) is settled.
         An `intent` that a later `intent` of the same plan follows is not resolved again.
     *   The map.
         For each target with an unsettled plan or a plan that ended `reverse_failed`, one target after the other, the gateway takes these steps:
@@ -1044,7 +1068,7 @@ A hardware key there stops only the theft of the key.
             The block is the one of the apply intent, and the signature the one of the last `approval` line before it.
             The request is left out once the block's `not-after` passed more than 5 minutes ago.
             It is also left out when `fix_approve` does not accept the key that signed the block: `key_revoked`, `key_unknown` (also for an approval with no signature), `signature_invalid` or `approvers_file_invalid`.
-            The gateway reads both approvers files again for each plan, and it does not check the owner of the key, because recovery has no caller.
+            The gateway reads both approvers files again for each plan, and it does not check the owner of the key, because recovery has no caller and `fix_approve` checked it before the `apply`.
             A person who revokes a key wants nothing that it signed to run, and the `cancel` can be the first to give the block to the executor.
             The other steps do not change, so such a plan is settled when its `nonce` is `used`, or by the expiry below.
         3.  `inspect nonce` as `seawall-read` for each plan with a block.
@@ -1479,7 +1503,7 @@ Crate order, each depending only on those before it: `evidence`.
 *   `crates/gateway/src/config.rs` (Create): the configuration file: its size limit, its keys, their ranges and their defaults, read at start and at each `check`, `retest`, `fix_plan`, `advisories_import` and `advisories_status`.
 *   `crates/gateway/src/advisories.rs` (Create): the import of the security data, the gateway's own copy of it, and the answers to `advisories_import` and `advisories_status` ([check_library_advisories.md](check_library_advisories.md), "Import").
 *   `crates/gateway/src/fix_flow.rs` (Create): plan, approval, intent, call to the executor, health check, outcome, reverse.
-    It holds the plan table with its reservation, expiry and busy targets, the plan id, the executor client, the state map and the run of `fix_approve` and `fix_reverse` against a trait for the executor, a trait for the health checks and a record write, so its unit tests fake each one.
+    It holds the plan table with its reservation, expiry and busy targets, the plan id, the executor client, the state map and the run of `fix_approve` and `fix_reverse` against a trait for the executor, a trait for the health checks, a settlement of a failed apply and a record write, so its unit tests fake each one.
     Every request to the executor, the `cancel` of the recovery included, goes through one function with one deadline for the connect, the write and the read.
     A plan holds the state of the target from before its step, for the health checks that compare it.
 *   `crates/gateway/src/retest.rs` (Create): the pairs of target and check id of the record that `retest` runs ("Re-test"), as a pure scan of the record lines, and the closed pairs whose check id names no built-in check.
@@ -1488,7 +1512,7 @@ Crate order, each depending only on those before it: `evidence`.
     `Step` is the small part of a line that the rule needs, so a reader can make the steps of several files side by side.
 *   `crates/gateway/src/run_line.rs` (Create): one record line of a run as `status`, `report` and `crates/web` read it, without the values that were read on the target.
 *   `crates/gateway/src/domain_flow.rs` and `crates/gateway/src/runs.rs` (Create): the ownership proof of a domain and the daily run, with their tests in `crates/gateway/tests/domain_tests.rs` and `crates/gateway/tests/lapse_tests.rs` ([domain_assessment.md](domain_assessment.md), "Runs").
-*   `crates/gateway/src/recover.rs` (Create): unfinished actions at start.
+*   `crates/gateway/src/recover.rs` (Create): unfinished actions at start, and the settlement of one plan after a failed apply.
     The scan of the record into the open runs of domains, the unsettled plans, the plans to keep and the stop state, and the map from a read of `pending` to an outcome state, against a trait for the read, so its unit tests fake it.
 *   `crates/gateway/src/startup.rs`, `crates/gateway/src/drafts.rs` and `crates/gateway/src/content.rs` (Create): the one read of the record at start, the state and the rules of the draft check files, and the content folder ([models_local_operation.md](models_local_operation.md), "Drafts, the content store and approval").
 *   `crates/gateway/src/approvers.rs` (Create): reads `/etc/seawall/approvers` and `/etc/seawall/approvers-revoked` at each `fix_approve` and checks the signature, the key's user and its revocation before any target call ([check_library.md](check_library.md), "Approver-signed plans", "The gateway").
@@ -1497,6 +1521,7 @@ Crate order, each depending only on those before it: `evidence`.
 *   `crates/gateway/tests/support/signing.rs` (Create): signs plan blocks for the tests of the gateway.
 *   `crates/gateway/tests/support/feed.rs` (Create): writes generations of made-up security data for the tests of the import.
 *   `crates/gateway/tests/support/full_pipe.rs` (Create): a full pipe whose reader does not read, for the tests of the gateway and of `main.rs`.
+*   `crates/gateway/tests/support/fix_approve_unknown.json` (Create): the response of a `fix_approve` that ended `unknown`, which a unit test of the gateway builds and a test of the command line reads.
 *   `crates/gateway/src/clock.rs` (Create): the time of the tool's machine and its day in UTC, for the record, the plans and the release check.
 *   `crates/gateway/src/health.rs` (Create): the five health types, each with its time limit and its outcome, and the read of the state before a step.
     Its unit tests cover a pass, a fail and a timeout of each against the test SSH server and a local listener.
@@ -1513,6 +1538,7 @@ Crate order, each depending only on those before it: `evidence`.
     The run cases: one connection and one `inspect batch` per target, the `run` and `read` lines, the `corr`, `profile` and `reads` of each line, the profile of the scope file and of the request, `profile_unknown` in `check` and `scope_check`, `config_invalid` and the deadline, `status` of a complete, running, stopped, interrupted and unknown run with the results of one target, the pages of a target of a hand-written record, `no_such_line`, a chain that breaks between two pages, `status` writing no line, a second `check` during a run, two `check` requests at once, and a `stop` during a run.
     The cases of `report`: the whole answer after a finding for both roles, a clean target, a target that was never checked, a target whose host key changed after its run, a target that the gate stopped, `not_in_scope`, `scope_file_invalid`, a `target` that is not a string, `record_unreadable`, and an answer that writes no line and connects to no target.
     The fix cases against the test SSH server and a fake executor on a Unix socket: non-approver approves, second plan for a busy target, record write fails before apply, a failed health check that reverses, connections reset after the apply that do not reverse the fix, passed health checks and a reverse, a plan that expires, a `fix_plan` with no finding and the `fix_plan` refusals.
+    The settlement of a failed apply, with a fake target that keeps the used nonces: a request that ends before the helper starts, a late copy of the `apply`, an executor that answers `ok` to the `cancel` and uses nothing, a target that is not reachable and settles at a later start, a key that is revoked during the apply, no executor, and a lost reply.
     The `fix_plan` of a human-only check: `not_reversible` with the advice, `not_a_finding` at or above the fixed version, and `argument_not_in_file` with no connection.
     Stop then resume comes with `stop` and `resume`: a stop by an operator, the `stopped` refusals, a restart on the same record that is still stopped and a resume by an approver.
     A resume by an operator is refused and recorded.
@@ -1671,15 +1697,19 @@ Crate order, each depending only on those before it: `evidence`.
         [docs/agents.md](../agents.md) gives the output and the refusals.
         `fix reverse <plan>` sends `{"op":"fix_reverse","plan_id"}`.
         `fix approve`, `fix export` and `fix reverse` are for a person in the approvers group.
-        The read timeouts are 670 seconds for `fix approve` (the state before the step 110, an executor request of at most 180 seconds for `apply`, `ssh_reconnect` 20, the checks that compare the target 120, and 180 for `confirm` or `reverse`, 610 in all, plus a minute) and 300 seconds for `fix reverse` (one executor request of at most 180 seconds), so the gateway answers first.
+        The read timeouts are 670 seconds for `fix approve` (the state before the step 110, an executor request of at most 180 seconds for `apply`, `ssh_reconnect` 20, the checks that compare the target 120, and 180 for `confirm` or `reverse`, 610 in all, plus a minute, while a failed apply and its settlement take at most 510 with the state before the step) and 300 seconds for `fix reverse` (one executor request of at most 180 seconds), so the gateway answers first.
         An accepted response has a `fingerprint`, a `plan_id`, a `target` and a `state`, and for `fix approve` `health`, an array of objects with a known health type as `health`, a port, `unit <unit>` or null as `argument`, a bool `passed` and a `reason` when `passed` is false.
         An `item` is null, absent or 1 to 300 characters: letters, digits, `@`, `.`, `_`, `:`, `/`, `\`, `-` and single spaces between words.
+        The response of `fix approve` can also have `reason` and `cancel_error`, each in the form of a refusal reason, and `wait_until`, a UTC time.
         Each string that the command prints has a closed form, so a line break or a control character in it is `bad_response`.
         An error does not print the value.
         They print `plan: <id>`, `target: <name>`, `state: <plan state>` and, for `fix approve`, one line `health <type> [<argument>] passed` or `health <type> [<argument>] failed <reason> [<item>]` for each health check that ran.
+        For a plan that ended `unknown`, `fix approve` then prints one line `what to do: <text>`: what to repair or until when to wait, and that the gateway needs a restart, or `seawall fix reverse` first when the target can hold the step.
+        [docs/agents.md](../agents.md), "seawall fix approve", has the text for each `reason` and `cancel_error`.
         Exit 0 only for state `applied` (`fix approve`) or `reversed` (`fix reverse`).
         Any other state exits 1 with `<command>: plan <id> ended <state>` on standard error.
         `record_failed` with `plan_id` and `state` prints `plan:` and `state:`, then the refusal, exit 1.
+        For `fix approve` with the state `unknown`, a line `what to do first:` about the write of the record and the line `what to do:` follow `state:`.
     *   `stop` sends `{"op":"stop"}` and `resume`, for a person in the approvers group, sends `{"op":"resume"}`, each with a read timeout of 60 seconds for one record write.
         An accepted response has a `fingerprint` and a bool `stopped`.
         They print `gateway: stopped` or `gateway: running` from `stopped`, exit 0.
@@ -1729,7 +1759,7 @@ Crate order, each depending only on those before it: `evidence`.
     `report` of several targets in text and `--json`, `--target`, a refusal, no gateway and malformed answers.
     `status` on a record from the evidence crate where a later run changes a state, with lines that do not count, all clean, empty, broken and missing, each in text and `--json`.
     Fixes: against the fake gateway, with the request line that it got, `fix plan` with a guard delay, with an argument and no guard delay, `not_a_finding`, `not_reversible` with and without `detail` and with `--json`, the refusals `stopped` and `target_busy`, no gateway and a bad response.
-    `fix approve` `applied`, `reversed` after a failed health check, `unknown`, the refusals `not_allowed`, `stopped` and `plan_expired`, and `record_failed` with `plan_id` and `state`.
+    `fix approve` `applied`, `reversed` after a failed health check, `unknown` with its advice, also for the response that a unit test of the gateway builds, the refusals `not_allowed`, `stopped` and `plan_expired`, and `record_failed` with `plan_id` and `state`.
     `fix approve` on a pseudo-terminal, with `tests/support/terminal.py`: a locked key, a wrong passphrase, Ctrl-C, an open key, a `.pub` file, and `--signer ssh-keygen` with a key path that is a symbolic link, and with an ssh-agent and an askpass program that must not sign.
     A passphrase on a pipe is `terminal_required` with no request.
     `fix reverse` `reversed`, `reverse_failed` and the refusals `not_allowed` and `plan_not_applied`.
@@ -1773,7 +1803,7 @@ Crate order, each depending only on those before it: `evidence`.
     A fourth service user, `seawall-lookup`, has the home `/`, and `m seawall-gw seawall-lookup` lets the gateway connect to the lookup socket.
     The gateway reads roles from the user database, not from the groups of the process.
 *   `packaging/approvers` and `packaging/approvers-revoked` (Create): installed as `/etc/seawall/approvers` and `/etc/seawall/approvers-revoked` (root, 0644), with comments only.
-    The approver keys of the tool's machine and the revoked keys, which the gateway reads at each `fix_approve` and before each `cancel` of the recovery (`--approvers`, `--approvers-revoked`).
+    The approver keys of the tool's machine and the revoked keys, which the gateway reads at each `fix_approve` and before each `cancel` (`--approvers`, `--approvers-revoked`).
 *   `packaging/config.toml` (Create): installed as `/etc/seawall/config.toml` (root, 0644): `guard_delay_seconds = 300`, `plan_expiry_seconds = 86400` (24 hours), `record_dir = "/var/lib/seawall/record"` and `record_file_bytes = 16777216` (16 MiB, the gateway's `RECORD_FILE_BYTES`).
     The gateway reads the check deadline and the table `[advisories]` at each `check` and `retest`, and the guard delay and the plan expiry at each `fix_plan` (`--config`), and allows and ignores the two record keys: it takes its record folder from `--record` and its file size from its constant.
     It also allows and checks the optional `check_deadline_seconds` (60 to 3600, default 900), the time of one target in a run of `check` or `retest` ([check_library.md](check_library.md), "Configuration file").
@@ -1931,7 +1961,7 @@ When a quiet machine with 8 cores misses the limit, a saved point to start from 
         The record of a CI run with signed approvals, and the reasons that the refused plans of the `signed-plans` range case returned in that run, are in `docs/runs/signed-plans/`.
     *   `scripts/verify_chain.py` accepts the exported record of each run and rejects a copy with one edited line.
 *   **Model checks**: the step `specs` of `scripts/check.sh` runs `everystate test specs/suite.json`.
-    It checks the TLA+ models of [specs/](../../specs/README.md) in every order and at every failure point of a small model: the fix flow on a target (no half-applied step, every applied step confirmed or reversed or held busy, also when a signed apply reaches the helper twice, a reverse restores the fact, one apply at a time, nothing acts after uninstall), the approver-signed plans (only a valid, unexpired, unused block applies, and the gateway sends no block of a revoked key) and the record (every applied step has its approval and intent lines before it).
+    It checks the TLA+ models of [specs/](../../specs/README.md) in every order and at every failure point of a small model: the fix flow on a target (no half-applied step, every applied step confirmed or reversed or held busy, also when a signed apply reaches the helper twice or after its plan failed, a reverse restores the fact, one apply at a time, nothing acts after uninstall), the approver-signed plans (only a valid, unexpired, unused block applies, and the gateway sends no block of a revoked key) and the record (every applied step has its approval and intent lines before it).
     A seeded config for each invariant shows that the invariant catches the bug it names.
 *   **Trace conformance**: after the range tests, `scripts/check-integration.sh` converts the record of the fix cases of the range test with `seawall-record-trace` and checks each plan against `specs/Record.tla` and `specs/FixFlow.tla` with `everystate conform` (step label `conform`).
     The `signed-plans` range case sends its plans to the helper directly as `seawall-write`, not through the gateway, so it writes no record line.

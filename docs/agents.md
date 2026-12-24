@@ -747,6 +747,7 @@ The write has a timeout of 60 seconds.
 The read has a timeout of 670 seconds.
 The reads before the step, the apply, the health checks and the confirm or reverse take at most 610 seconds.
 So the gateway answers first.
+A failed apply and its settlement take at most 510 seconds with these reads.
 The gateway waits at most 180 seconds for each executor request.
 When the executor does not answer in that time, the command prints `state: unknown` and exits 1, and the target stays busy.
 The state can also be `reverse_failed` when a reverse got no connection in that time.
@@ -761,12 +762,14 @@ target: <target>
 state: <plan state>
 health <type> [<argument>] passed
 health <type> [<argument>] failed <reason> [<item>]
+what to do: <text>
 fingerprint: <fp>
 ```
 
 There is one `health` line for each health check that ran.
 `<item>` is what `ports_unchanged`, `units_unchanged` or `fact_value` failed on, such as `tcp/5432` or `nginx.service`.
 "The fix_approve operation" describes it.
+When the state is `unknown`, a line `what to do: <text>` comes before the fingerprint.
 When the state is not `applied`, standard error has `seawall: fix approve: plan <plan id> ended <state>`.
 The plan states are in "The fix_approve operation".
 With `--json` and one plan, the output is the gateway's response, with any missing `error`, `detail` and `fingerprint` set to null.
@@ -785,10 +788,53 @@ An `item` can be absent or null.
 Any other `item` is a string of 1 to 300 characters.
 It can hold letters, digits, `@`, `.`, `_`, `:`, `/`, `\`, `-` and single spaces between words.
 `state` and `reason` have the form of a refusal reason.
+A response can also have `reason` and `cancel_error`, in the form of a refusal reason, and `wait_until`, a UTC time `YYYY-MM-DDTHH:MM:SSZ`.
 Any other form is `bad_response`, and the error does not print the value.
 
 When a record write fails after the intent, the gateway answers `record_failed` with `plan_id` and `state`.
 The command prints `plan:` and `state:`, then `seawall: fix approve refused: record_failed` on standard error, and the record misses a line.
+When the state is `unknown`, two more lines follow `state:`.
+The first is `what to do first: repair the write of the record, because a gateway that cannot write its recovery line does not start`.
+The second is the line `what to do:`.
+
+A plan that ends `unknown` keeps its target busy.
+The line `what to do:` says how the person ends that.
+It gives the text of this table, by the `reason` and the `cancel_error` of the response:
+
+| `reason` | `cancel_error` | What to do | Then |
+| --- | --- | --- | --- |
+| None, or `plan_in_use` | Any | run seawall fix reverse `<plan id>` first | When that changes nothing, restart |
+| `scope_file_invalid`, `not_in_scope` | Any | repair the scope file, or put the target back into it | Restart |
+| `read_key_invalid` | Any | repair the read key on the tool's machine | Restart |
+| `unreachable`, `deadline` | Any | repair the connection to the target | Restart |
+| `host_key_mismatch` | Any | find out why the target has another host key before you change the pin | Restart |
+| `helper_checksum_mismatch`, `helper_too_old` | Any | install the current helper on the target | Restart |
+| `cannot_read`, `helper_refused`, `helper_failed`, `unexpected_value` | Any | repair the helper or its sudo rule on the target | Restart |
+| `write_lock_held` | Any | wait until the run of the helper on the target ends, and look at that process when it does not end | Restart |
+| `recovery_timeout` | Any | the target or the executor answers too slowly: repair the connection or the executor | Restart |
+| Any other | Any | the gateway did not settle the plan: `<reason>`. "The scope_check operation" of docs/agents.md gives the cause: repair it | Restart |
+| `block_not_used` | `key_revoked`, `key_unknown`, `signature_invalid` | the gateway sends no cancel for this key, and there is nothing to repair | Wait, then restart |
+| `block_not_used` | `approvers_file_invalid` | repair the approvers files on the tool's machine | Restart, or wait |
+| `block_not_used` | `write_key_invalid` | repair the write key of the executor | Restart, or wait |
+| `block_not_used` | `scope_file_invalid`, `not_in_scope` | repair the scope file that the executor reads | Restart, or wait |
+| `block_not_used` | `unreachable`, `host_key_mismatch` | repair the executor's connection to the target, or find out why the host key differs | Restart, or wait |
+| `block_not_used` | `helper_checksum_mismatch`, `helper_too_old` | install the current helper on the target | Restart, or wait |
+| `block_not_used` | `cannot_read`, `helper_failed` | repair the helper or its sudo rule for the write account on the target | Restart, or wait |
+| `block_not_used` | `helper_refused` | the target refused the signed plan: repair its approvers file or its clock | Restart, or wait |
+| `block_not_used` | `mode_failed`, `no_result` | the helper failed to mark the plan as used: look at the target's disk and the helper | Restart, or wait |
+| `block_not_used` | `executor_unreachable`, `executor_no_response`, `busy` | start or repair the executor service | Restart, or wait |
+| `block_not_used` | None | the executor said that it used the plan up, but the target does not show it: look at the executor | Restart, or wait |
+| `block_not_used` | Any other | the cancel of the plan failed with `<cancel_error>`: repair the cause | Restart, or wait |
+
+The last column of the table means:
+
+*   "Restart": `restart the gateway: sudo systemctl restart seawall-gatewayd.service`.
+*   "Wait": wait until the time of `wait_until`.
+    A response without that field gives `5 minutes after the plan's not-after time`.
+*   "Restart, or wait": restart after the repair.
+    `If this cannot be repaired, wait until <time> and then restart the gateway`.
+
+The gateway does not settle the plan again while it runs, so each case needs the restart, unless `fix reverse` ended the plan.
 
 | Reason | Exit | When |
 | --- | --- | --- |
@@ -1812,7 +1858,8 @@ After the checks, the gateway writes these lines, each with `corr` the plan id, 
 3.  The gateway sends `apply` to the executor with the plan's step, words and guard delay, the block and the signature.
     The executor writes the block and the signature to the helper's standard input, and the helper checks them again before any change.
     A refusal of the helper, such as `plan_expired`, gives `helper_refused`.
-    When the apply fails, the gateway writes one `outcome` line, action `apply`, and stops.
+    When the apply fails, the gateway first settles the plan, as "A failed apply" below says.
+    Then it writes one `outcome` line, action `apply`, and stops.
 4.  After an applied step, the gateway runs the health checks of the plan in order, and stops at the first that fails.
     `ssh_reconnect` has a limit of 20 seconds and `tcp_connect` one of 10 seconds.
     `ports_unchanged`, `units_unchanged` and `fact_value` take at most 120 seconds together, a wait of 10 seconds included.
@@ -1886,25 +1933,49 @@ Make a new plan when no such transfer or client runs.
 The check still sees when such a port no longer listens.
 "Health types" in [designs/check_library.md](designs/check_library.md) lists the other ports and services that the checks leave out.
 
+#### A failed apply
+
+A copy of a failed `apply` can still reach the target later.
+The target accepts it until the plan's block is used up or expired.
+So the gateway settles the plan before it writes the outcome.
+It takes the steps of "Recovery at start": the gate, the executor's `cancel`, the fact `nonce` and the fact `pending`.
+It does so in two cases:
+
+*   The executor answered that the target is not changed.
+*   The gateway wrote at least one byte of the request, and got no answer of the right form.
+
+The plan ends `failed` when the target shows that the block can never run again and `pending` does not list the plan.
+In every other case it ends `unknown`.
+The answer to the `cancel` alone settles nothing.
+The settlement takes at most 220 seconds: 30 for the gate and for each of the two reads, and 130 for the `cancel`.
+Until the settlement ends, the plan counts as running and its target is busy.
+The gateway sends each request once.
+
+When the gateway wrote no byte of the request to the executor, the plan ends `failed` with no `cancel` and no read.
+The executor never got the block then.
+
 #### The outcome of a plan
 
 An `outcome` line's `outputs` hold `plan_id`, the executor responses under `apply`, `confirm` or `reverse`, and the results of the health checks under `health`.
 The apply outcome of a `plan_in_use` response also holds `reason` `plan_in_use`.
+After a settlement, the apply outcome also holds `nonce`, `cancel`, `pending` and `reason`, with the meaning that "Recovery at start" gives them.
 The gateway maps each executor response to an outcome state:
 
 | Executor response | Outcome state | The target |
 | --- | --- | --- |
 | `ok` | `applied` for an apply, `reversed` for a reverse | Changed as asked |
-| No connection to the executor socket, a refusal before the mode such as `busy`, `mode_failed` or `helper_refused` | `failed` | As before the request |
-| `mode_failed_changed`, `plan_in_use`, `no_result`, any other reason, a lost connection, a timeout after the request, or a response of another form | `unknown` | Not known |
+| No connection to the executor socket | `failed` | As before the request |
+| A refusal before the mode such as `busy`, `mode_failed` or `helper_refused` | `failed` for a reverse. For an apply, `failed` or `unknown`, as the settlement finds | As before the request, but a copy of the `apply` can still run when the state is `unknown` |
+| A lost connection, a timeout after the request, or a response of another form | `unknown` for a reverse. For an apply, `failed` or `unknown`, as the settlement finds | As before the request for `failed`, else not known |
+| `mode_failed_changed`, `plan_in_use`, `no_result` or any other reason | `unknown` | Not known |
 
 `plan_in_use` means that the helper's `apply` exited 3: another run of the helper held the plan id or its nonce.
 That run can apply the step, for example a copy of the same signed block that a compromised executor sent.
 The plan ends `unknown`, never `failed`, so the target stays busy.
 When the copy's step failed and was restored, `fix_reverse` changes nothing and leaves the plan `unknown`.
 A later start of the gateway settles it ("Recovery at start").
-A copy that ended before the apply and left no saved state gives `plan_replayed` and `failed` instead.
-The target is then as before.
+A copy that ended before the apply and left no saved state gives `plan_replayed` instead.
+The block is used then, so the settlement gives `failed`, and the target is as before.
 
 When the gateway cannot reach the executor, the response under `apply`, `confirm` or `reverse` is `{"ok":false,"error":"executor_unreachable","detail":"<text>"}`.
 When no response of the right form comes back, it is `{"ok":false,"error":"executor_no_response","detail":"<text>"}`.
@@ -1923,14 +1994,27 @@ The plan ends in one of five states:
 | --- | --- | --- |
 | `applied` | The step is applied and its health checks passed. | Free |
 | `reversed` | The step was reversed. | Free |
-| `failed` | The apply failed. The step is not applied. | Free |
+| `failed` | The apply failed. The step is not applied, and the target or the gateway showed that no `apply` of the plan is on its way. | Free |
 | `reverse_failed` | A reverse failed, and no guard timer can reverse the step. The step is still applied. Its `outcome` line has action `reverse` and state `failed`. `fix_reverse` can try again. | Busy |
 | `unknown` | The result is not known. | Busy until `fix_reverse`, or until a later start settles it |
 
 The response is `{"ok":true,"plan_id":"<id>","target":"<name>","state":"<plan state>","health":[],"fingerprint":"<fp>"}`.
 `health` lists only the checks that ran.
-A plan that ends `unknown` after `plan_in_use` also has `"reason":"plan_in_use"` in the response.
+The response of a plan that ends `unknown` can have three more fields.
+Each is left out when it has no value:
+
+| Field | Value |
+| --- | --- |
+| `reason` | `plan_in_use`, or the `reason` of the settlement |
+| `cancel_error` | The `error` of the `cancel` that the settlement asked for. An answer without an error of the right form gives `bad_response`. The record line has the whole answer |
+| `wait_until` | 5 minutes after the plan's `not-after`, as `YYYY-MM-DDTHH:MM:SSZ`. After that time, the block can never run |
+
+Every response of a plan that ends `unknown` has `wait_until`.
+When the settlement gives no `reason`, `pending` lists the plan, and `outputs.pending` of the record line has the plan id.
+The person then uses `fix_reverse`.
+"seawall fix approve" gives what the person does in each case.
 When a record write after the intent fails, the gateway finishes the flow and answers `{"ok":false,"error":"record_failed","plan_id":"<id>","state":"<plan state>"}`.
+With the state `unknown`, this response of `fix_approve` has the three fields too.
 The record then misses the line that failed.
 
 ### The fix_reverse operation
@@ -1955,7 +2039,7 @@ Then the gateway writes an `intent` line, action `reverse`, and sends `reverse` 
 It writes an `outcome` line, action `reverse`, with the state map of `fix_approve`.
 The reverse runs even when its intent write fails.
 The plan ends `reversed`, `reverse_failed` or `unknown`.
-The response is the one of `fix_approve` without `health`.
+The response is the one of `fix_approve` without `health`, `reason`, `cancel_error` and `wait_until`.
 
 A plan in state `unknown` can have no saved state on the target, for example when the apply never ran.
 The helper's `reverse` then changes nothing, and the executor answers `mode_failed`.
@@ -1976,7 +2060,8 @@ While the gateway is stopped:
     The gateway writes an `outcome` line, action `apply`, state `failed`, with `"stopped":true` in `outputs`, and the plan ends `failed`.
 *   A stop can come after the gateway sent `apply` to the executor.
     The executor makes only one attempt to connect for that `apply`.
-    When that attempt fails, the target did not change, and the plan ends `failed` with `unreachable`.
+    When that attempt fails, the target did not change, and the executor answers `unreachable`.
+    The stop does not hold back the settlement that follows ("A failed apply"), because its `cancel` only takes a permission away.
 *   When the stop comes after an `ok` apply, the gateway runs no further health check and sends no `confirm`.
     It writes an `outcome` line, action `apply`, state `unknown`, with `"stopped":true` and the health checks that ran in `outputs`.
     The plan ends `unknown`, and its target stays busy.
@@ -1986,7 +2071,7 @@ While the gateway is stopped:
 *   A failed health check still runs its reverse, because the reverse restores a state in which the tool was connected.
     `fix_reverse`, `scope_check`, `check` and `retest` still run.
 *   A start of the gateway still sends the executor the `cancel` of each open plan ("Recovery at start").
-    It only stops a signed plan from running later.
+    The `cancel` only stops a signed plan from running later.
 *   A run of `check` and a re-test that are going each stop before their next target.
     The target in progress ends first, within its deadline.
     The run writes its `run` line `stopped`.
@@ -2433,6 +2518,9 @@ The line has `inputs` `{"op":"recover"}`, because no caller asked for it, and `o
 `cancel` is the executor's response.
 When the gateway did not accept the signing key, it is `{"ok":false,"error":"<reason>","detail":<text or null>}`, with the reason `key_revoked`, `key_unknown`, `signature_invalid` or `approvers_file_invalid`.
 
+A running gateway takes the same steps after a failed `apply` of `fix_approve`, with its own time limits ("A failed apply").
+Its line has the caller and the request in `inputs`, and no `recovered`.
+
 A plan that ends `unknown` goes back into the plan table in plan state `unknown`, so its target stays busy.
 When the target holds a saved state of the plan, an approver can reverse it with `fix_reverse`.
 A plan that ended `reverse_failed` gets no new line when the gateway cannot settle it.
@@ -2442,15 +2530,16 @@ So a person who removed the saved state by hand frees the target with a restart.
 
 Without a saved state, `fix_reverse` changes nothing and leaves the plan `unknown`.
 Only another start of the gateway can then settle it.
-Tell the person what to do first, by the `reason` of the `outcome` line:
+Tell the person what to do first, by the `reason` of the `outcome` line.
+The table is also for an `outcome` line of `fix_approve` with state `unknown`.
+`outputs.cancel.error` is the `cancel_error` of the table in "seawall fix approve", which gives the repair for each error:
 
 | Reason | What to repair or wait for |
 | --- | --- |
-| `block_not_used` | `outputs.cancel` says why the block is not used. Start the executor, or repair the write access, the approvers file or the helper on the target. If that is not possible, wait until 5 minutes after the block's `not-after` time. With `key_revoked`, `key_unknown` or `signature_invalid` in `outputs.cancel.error`, the gateway sends no `cancel`, so wait until that time. With `approvers_file_invalid` there, repair the file that `outputs.cancel.detail` names. |
-| `write_lock_held` | A run of the helper works on the target. Wait until it ends. If it does not end, a person looks at that process on the target. |
+| `block_not_used` | `outputs.cancel` says why the block is not used. Start or repair the executor service, or repair the write key, the scope file, the approvers files, the helper or its sudo rule. If this cannot be repaired, wait until 5 minutes after the block's `not-after` time. With `key_revoked`, `key_unknown` or `signature_invalid` in `outputs.cancel.error`, the gateway sends no `cancel`, so wait until that time. With `approvers_file_invalid` there, repair the file that `outputs.cancel.detail` names. |
+| `write_lock_held` | Wait until the run of the helper on the target ends, and look at that process when it does not end. |
 | `recovery_timeout` | The target or the executor answers too slowly. Repair the connection or the executor. |
-| `helper_too_old` | Install the current helper on the target. |
-| Any other reason | Do what "The scope_check operation" says for that reason. |
+| Any other reason | Do what the table in "seawall fix approve" says for that reason. |
 
 When the key of an open plan is revoked, tell the person that the server stays busy until the plan expires.
 The gateway refuses every new fix for that server with `target_busy`.
