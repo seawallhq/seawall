@@ -458,7 +458,8 @@ The executor and `crates/checks` use the same functions and tables and keep no c
 
 `undo` gives the actions of the undo.
 For `account_lock`, they depend on the saved status letter and expiry date.
-Every program call of the write side is a variant of the closed enum `Call`, reads included, and no variant takes a free word.
+Every program call that the write side makes itself is a variant of the closed enum `Call`, reads included, and no variant takes a free word.
+The checks for password login and for the restricted port also read a fact through `inspect/`, which runs its own fixed programs.
 `sentence()` says in one sentence what an action does.
 `Rights` describes the folders and the capabilities that a fix needs.
 Nothing grants or limits rights with it yet, and the helper runs as full root.

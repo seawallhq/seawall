@@ -3,11 +3,11 @@
 //! (`crates/helper/src/runner.rs`) carries out this recipe and has no other description of a fix.
 //!
 //! A recipe is data. Nothing here runs a program, opens a file or asks a clock. [`Call`] is the
-//! closed list of the program calls, reads included, and no part of a call takes a free word: a
-//! plan id, an account, a table and an expiry date have types that check their form. A path names
-//! the place on a target ([`Place`], [`Folder`]), and the runner finds the place on the machine
-//! that it works on. What a read must say is judged here too, by the `judge_` functions, with the
-//! reason of a value that does not fit.
+//! closed list of the program calls of the write side, reads included, and no part of a call takes
+//! a free word: a plan id, an account, a table and an expiry date have types that check their form.
+//! A path names the place on a target ([`Place`], [`Folder`]), and the runner finds the place on
+//! the machine that it works on. What a read must say is judged here too, by the `judge_` functions,
+//! with the reason of a value that does not fit.
 //!
 //! The order of the lists, the locks, the signed plan, the saved state and the exit codes are the
 //! same for each fix, so they are not in a recipe. `crates/helper/src/write.rs` holds them.
@@ -246,7 +246,9 @@ impl Guard {
     }
 }
 
-/// One program call of the write side, reads included. The helper has no other.
+/// One program call that the write side makes itself, reads included. The checks
+/// [`Check::PasswordLoginOff`] and [`Check::PortRestricted`] also read a fact through the read side of
+/// the helper, which runs its own fixed programs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Call {
     /// Tests the configuration of the SSH server.

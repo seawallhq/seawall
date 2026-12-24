@@ -7533,9 +7533,13 @@ mod tests {
                 Ok(()) => writeln!(out, "  exit 0"),
                 Err(Failure { code, reason }) => {
                     let nonce = testing::block(None).nonce;
+                    // The C library of the build words an error code. The list has the words of musl,
+                    // which the helper is built with.
+                    let io_error = std::io::Error::from_raw_os_error(5).to_string();
                     let reason = reason
                         .replace(fake.root.to_str().unwrap(), "<root>")
-                        .replace(&nonce, "<nonce>");
+                        .replace(&nonce, "<nonce>")
+                        .replace(&io_error, "I/O error (os error 5)");
                     writeln!(out, "  exit {code}: {reason}")
                 }
             }

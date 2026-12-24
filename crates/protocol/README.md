@@ -45,7 +45,8 @@ The helper runs the programs of the program table, reads the files and passes th
 *   [src/recipe.rs](src/recipe.rs): the `Recipe` of each step type that the helper performs.
     Its lists of typed actions say what the step changes and how the helper undoes it.
     [crates/helper](../helper/README.md) carries out the actions.
-    `Call` is the closed list of the programs and words that the write side of the helper runs.
+    `Call` is the closed list of the programs and words that the write side of the helper runs itself.
+    A check can also read a fact through the read side of the helper, which runs its own fixed programs.
     A `judge_*` function decides whether a value that the helper read is right, and gives the reason when it is not.
 *   [src/tables.rs](src/tables.rs): the closed tables of the step types and of the facts, the account and `listening` tables, and `Program`, the programs that the helper runs, each with its absolute path.
     Each entry of a step type's table is a name, and its doc comment says the worst that the entry can do.
