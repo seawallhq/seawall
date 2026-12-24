@@ -227,14 +227,15 @@ fn parse_spf(text: &str) -> Spf<'_> {
         if let Some((name, value)) = modifier(word) {
             match name.to_ascii_lowercase().as_str() {
                 "redirect" => {
-                    spf.broken |= value.is_empty();
+                    spf.broken |= !valid_domain_spec(value);
                     spf.redirects.push(Target::new(word, value));
                 }
                 "exp" => {
-                    spf.broken |= value.is_empty();
+                    spf.broken |= !valid_domain_spec(value);
                     explanations += 1;
                 }
-                _ => {}
+                // Receivers ignore the modifier, but its macros are part of the grammar.
+                _ => spf.broken |= after_macros(value).is_none(),
             }
             continue;
         }
@@ -251,15 +252,8 @@ fn parse_spf(text: &str) -> Spf<'_> {
         let argument = rest.strip_prefix(':');
         let fits = match name.as_str() {
             "all" => rest.is_empty(),
-            // A macro can hold a `/`.
-            "include" | "exists" => {
-                argument.is_some_and(|a| !a.is_empty() && (a.contains('%') || !a.contains('/')))
-            }
-            "ptr" => {
-                rest.is_empty()
-                    || argument
-                        .is_some_and(|a| !a.is_empty() && (a.contains('%') || !a.contains('/')))
-            }
+            "include" | "exists" => argument.is_some_and(valid_domain_spec),
+            "ptr" => rest.is_empty() || argument.is_some_and(valid_domain_spec),
             "a" | "mx" => valid_host_term(rest),
             "ip4" => argument.is_some_and(|a| valid_network::<Ipv4Addr>(a, 32)),
             "ip6" => argument.is_some_and(|a| valid_network::<Ipv6Addr>(a, 128)),
@@ -303,20 +297,83 @@ fn modifier(word: &str) -> Option<(&str, &str)> {
 /// Whether the text after `a` or `mx` is an optional name with optional prefix lengths, such as
 /// `:mail.example/24//64`.
 fn valid_host_term(rest: &str) -> bool {
-    // A `/` inside a macro is part of the name.
-    let after_macros = rest.rfind('}').map_or(0, |at| at + 1);
-    let slash = rest
-        .get(after_macros..)
-        .and_then(|tail| tail.find('/'))
-        .map_or(rest.len(), |at| after_macros + at);
-    let (name, lengths) = rest.split_at(slash);
-    let (v4, v6) = match lengths.split_once("//") {
-        Some((v4, v6)) => (v4, Some(v6)),
-        None => (lengths, None),
+    // A name can hold a `/`, but it never ends in one with a number. So the lengths are read from
+    // the end, and a bad one stays in the name and makes it invalid.
+    let rest = without_prefix(rest, "//", 128);
+    let rest = without_prefix(rest, "/", 32);
+    rest.is_empty() || rest.strip_prefix(':').is_some_and(valid_domain_spec)
+}
+
+/// The text without a valid prefix length at its end.
+fn without_prefix<'a>(text: &'a str, separator: &str, longest: u8) -> &'a str {
+    match text.rsplit_once(separator) {
+        Some((before, length)) if valid_prefix(length, longest) => before,
+        _ => text,
+    }
+}
+
+/// Whether the text is a `domain-spec` (RFC 7208, section 7.1): it ends in a macro, or in a dot and
+/// a top label that is no number. One more dot can follow the label.
+///
+/// The RFC leaves open what receivers do with a name that has an empty or a too long label, and some
+/// answer `permerror`. So such a name is not valid here, unless a macro makes its length unknown.
+fn valid_domain_spec(text: &str) -> bool {
+    let Some(tail) = after_macros(text) else {
+        return false;
     };
-    (name.is_empty() || name.len() > 1)
-        && (v4.is_empty() || v4.strip_prefix('/').is_some_and(|n| valid_prefix(n, 32)))
-        && v6.is_none_or(|n| valid_prefix(n, 128))
+    if tail.is_empty() {
+        return !text.is_empty();
+    }
+    let name = tail.strip_suffix('.').unwrap_or(tail);
+    let ends_well = name
+        .rsplit_once('.')
+        .is_some_and(|(_, label)| valid_top_label(label));
+    let fixed = tail.len() == text.len();
+    let fits = name.len() <= 253 && name.split('.').all(|label| (1..=63).contains(&label.len()));
+    ends_well && (!fixed || fits)
+}
+
+/// Whether the text has only letters, digits and inner hyphens, and is no number.
+fn valid_top_label(label: &str) -> bool {
+    label
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        && label.bytes().any(|byte| !byte.is_ascii_digit())
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+}
+
+/// The text after its last macro, which is the whole text when it has none. `None` when a `%` starts
+/// no valid macro.
+fn after_macros(text: &str) -> Option<&str> {
+    let mut tail = text;
+    while let Some((_, from)) = tail.split_once('%') {
+        tail = match from.strip_prefix('{') {
+            Some(inside) => {
+                let (body, after) = inside.split_once('}')?;
+                valid_macro(body).then_some(after)?
+            }
+            None => from.strip_prefix(['%', '_', '-'])?,
+        };
+    }
+    Some(tail)
+}
+
+/// Whether the text between `%{` and `}` is a letter, an optional number that is not 0, an optional
+/// `r` and delimiters. The letters `c`, `r` and `t` are only for the text of an explanation (RFC
+/// 7208, section 7.2).
+fn valid_macro(body: &str) -> bool {
+    let Some(rest) = body.strip_prefix(|c: char| "slodiphv".contains(c.to_ascii_lowercase()))
+    else {
+        return false;
+    };
+    let delimiters = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+    let digits = rest.strip_suffix(delimiters).unwrap_or_default();
+    let delimiters = delimiters.strip_prefix(['r', 'R']).unwrap_or(delimiters);
+    (digits.is_empty() || digits.bytes().any(|digit| digit != b'0'))
+        && delimiters
+            .bytes()
+            .all(|byte| matches!(byte, b'.' | b'-' | b'+' | b',' | b'/' | b'_' | b'='))
 }
 
 /// Whether the text is an address with an optional prefix length.
@@ -555,6 +612,8 @@ fn is_dmarc(text: &str) -> bool {
 /// What one DMARC record asks receivers to do.
 struct Dmarc {
     policy: &'static str,
+    /// `t=y` turns `quarantine` into `none` for receivers that follow RFC 9989.
+    lowered_to_none: bool,
     /// The tags that leave subdomains open: `sp` or `np` with the value `none`.
     open_tags: Vec<&'static str>,
 }
@@ -570,7 +629,8 @@ fn parse_dmarc(text: &str) -> Dmarc {
         && subdomains
             .iter()
             .all(|(_, value)| value.as_deref().is_none_or(known));
-    let partial = word("t").as_deref() == Some("y")
+    let testing = word("t").as_deref() == Some("y");
+    let partial = testing
         || tag(&tags, "pct")
             .filter(|pct| pct.len() <= 3 && pct.bytes().all(|byte| byte.is_ascii_digit()))
             .and_then(|pct| pct.parse::<u16>().ok())
@@ -588,7 +648,11 @@ fn parse_dmarc(text: &str) -> Dmarc {
         .filter(|(_, value)| value.as_deref() == Some("none"))
         .map(|(name, _)| name)
         .collect();
-    Dmarc { policy, open_tags }
+    Dmarc {
+        policy,
+        lowered_to_none: testing && policy == "quarantine_partial",
+        open_tags,
+    }
 }
 
 /// `dmarc_record`, from the TXT reply of `_dmarc.<domain>`: whether it has exactly one DMARC record.
@@ -644,6 +708,11 @@ pub fn spoofing_level(domain: &str, replies: &BTreeMap<String, Reply>, dmarc: &R
         };
         return Outcome::new(Judged::Value("high"), [cause]);
     }
+    let records: Vec<Dmarc> = dmarc_records.into_iter().map(parse_dmarc).collect();
+    if records.iter().any(|record| record.lowered_to_none) {
+        let causes = [entry("dmarc_policy", policy), entry("t", "y")];
+        return Outcome::new(Judged::Value("high"), causes);
+    }
 
     let mut weak = Vec::new();
     let mut good = Vec::new();
@@ -652,8 +721,8 @@ pub fn spoofing_level(domain: &str, replies: &BTreeMap<String, Reply>, dmarc: &R
         list.push(entry(name, value));
     };
     add(policy == "reject", "dmarc_policy", policy);
-    for record in dmarc_records {
-        for open_tag in parse_dmarc(record).open_tags {
+    for record in records {
+        for open_tag in record.open_tags {
             add(false, open_tag, "none");
         }
     }

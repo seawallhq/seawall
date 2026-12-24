@@ -286,6 +286,52 @@ fn a_syntax_error_leaves_the_policy_without_an_end() {
         "exp=a.test exp=a.test",
         "a:ex\u{e4}mple.test",
         "mx\tptr",
+        // A name that is none: an address, one label, a number or a hyphen at its end.
+        "a:192.0.2.1",
+        "mx:192.0.2.1",
+        "include:192.0.2.1",
+        "exists:192.0.2.1",
+        "ptr:192.0.2.1",
+        "redirect=192.0.2.1",
+        "exp=192.0.2.1",
+        "a:localhost",
+        "include:localhost",
+        "redirect=localhost",
+        "exp=localhost",
+        "a:a.test-",
+        "a:a.-test",
+        "a:a.te_st",
+        "a:a.test..",
+        "a:a..test",
+        "a:.test",
+        "include:a..test",
+        // A macro out of its form.
+        "a:%zz",
+        "a:%",
+        "a:a.test%",
+        "exists:%{",
+        "exists:%{}",
+        "exists:%(i).a.test",
+        "exists:%{i.a.test",
+        "exists:%{x}.a.test",
+        "exists:%{c}.a.test",
+        "exists:%{i0}.a.test",
+        "exists:%{ri}.a.test",
+        "exists:%{i!}.a.test",
+        "exists:%{i}.",
+        "exists:%{i}a.1",
+        "include:%{d}/24",
+        "redirect=%{d",
+        "exp=%{d",
+        "unknown=%{d",
+        // A prefix length beside a stray `}`.
+        "a/24}",
+        "a/}24",
+        "mx/foo}",
+        "a:%{d}/33",
+        "a:a.test/24/16",
+        "a:a.test//64/24",
+        "a///64",
     ] {
         for record in [format!("v=spf1 {term} -all"), format!("v=spf1 -all {term}")] {
             assert_eq!(all_of(&[&record], &[]), Judged::Value("no_all"), "{record}");
@@ -302,6 +348,15 @@ fn a_syntax_error_leaves_the_policy_without_an_end() {
         "mx:a.test//128",
         "ptr",
         "ptr:a.test",
+        "a:%{d}",
+        "a:%{d}/24//64",
+        "mx:%{D2R.-+,/_=}//64",
+        "exists:%{l1r-}.%{o}.%%%_%-.a.test.",
+        "exists:a%%",
+        "include:_spf.a.xn--p1ai",
+        "a:a.1-2",
+        "a:a.t3st",
+        "a:a/24.test",
         "+ip4:192.0.2.1",
         "ip4:192.0.2.0/24",
         "ip6:2001:db8::/32",
@@ -311,9 +366,15 @@ fn a_syntax_error_leaves_the_policy_without_an_end() {
         "unknown=",
         "ip4=192.0.2.1",
         "x-tag.1_=any:thing/9",
+        "unknown=%{d}/9",
     ] {
         let record = format!("v=spf1 {term} -all");
         assert_eq!(all_of(&[&record], &[]), Judged::Value("fail"), "{record}");
+    }
+    // The longest label, and one that is longer.
+    for (length, expected) in [(63, "fail"), (64, "no_all")] {
+        let record = format!("v=spf1 a:{}.test -all", "a".repeat(length));
+        assert_eq!(all_of(&[&record], &[]), Judged::Value(expected), "{length}");
     }
 }
 
@@ -776,22 +837,23 @@ fn an_alias_to_a_name_that_does_not_exist_dangles() {
 fn every_combination_of_dmarc_and_spf_has_its_spoofing_level() {
     #[derive(Clone, Copy, PartialEq)]
     enum Policy {
-        /// No record, several, or a policy of `none`: the first rule.
+        /// No record, several, a policy of `none`, or one that `t=y` lowers to it: the first rule.
         Open,
         /// Not `p=reject` for all mail: the second rule.
         Partial,
         Reject,
     }
     let reject = "v=DMARC1; p=reject";
-    let dmarc: [(&[&str], Policy); 14] = [
+    let dmarc: [(&[&str], Policy); 15] = [
         (&[], Policy::Open),
         (&[reject, reject], Policy::Open),
         (&["v=DMARC1; p=none"], Policy::Open),
         (&["v=DMARC1; p=reject; p=reject"], Policy::Open),
         (&["v=DMARC1; p=none; sp=reject"], Policy::Open),
+        (&["v=DMARC1; p=quarantine; t=y"], Policy::Open),
+        (&["v=DMARC1; p=quarantine; t=y; pct=50"], Policy::Open),
         (&["v=DMARC1; p=quarantine"], Policy::Partial),
         (&["v=DMARC1; p=quarantine; pct=50"], Policy::Partial),
-        (&["v=DMARC1; p=quarantine; t=y"], Policy::Partial),
         (&["v=DMARC1; p=reject; pct=50"], Policy::Partial),
         (&["v=DMARC1; p=reject; t=y"], Policy::Partial),
         (&["v=DMARC1; p=reject; sp=none"], Policy::Partial),
@@ -804,7 +866,7 @@ fn every_combination_of_dmarc_and_spf_has_its_spoofing_level() {
     ];
     let over = format!("v=spf1 {} -all", a_terms(11));
     // Whether SPF holds: one record that ends in `-all` or `~all` within the limit.
-    let spf: [(&[&str], bool); 11] = [
+    let spf: [(&[&str], bool); 12] = [
         (&[], false),
         (&["v=spf1 -all", "v=spf1 -all"], false),
         (&["v=spf1 -all"], true),
@@ -813,6 +875,7 @@ fn every_combination_of_dmarc_and_spf_has_its_spoofing_level() {
         (&["v=spf1 +all"], false),
         (&["v=spf1 mx"], false),
         (&["v=spf1 nonsense -all"], false),
+        (&["v=spf1 a:192.0.2.1 -all"], false),
         (&[&over], false),
         (&["v=spf1 include:example.test -all"], false),
         (&["v=spf1 redirect=example.test"], false),
@@ -839,6 +902,11 @@ fn the_evidence_of_the_spoofing_level_names_what_set_it() {
             &["v=DMARC1; p=none"],
             "v=spf1 +all",
             &["dmarc_policy: none"],
+        ),
+        (
+            &["v=DMARC1; p=quarantine; t=y"],
+            "v=spf1 -all",
+            &["dmarc_policy: quarantine_partial", "t: y"],
         ),
         (
             &["v=DMARC1; p=reject; sp=none"],
@@ -1006,7 +1074,7 @@ fn a_cut_answer_is_not_judged() {
 
     // A selected record that can be cut at 4 KiB, and a long one that no rule selects.
     for (length, whole) in [(4092, true), (4093, false), (4096, false)] {
-        let start = "v=spf1 -all exp=";
+        let start = "v=spf1 -all x=";
         let long = format!("{start}{}", "a".repeat(length - start.len()));
         let expected = if whole { Judged::Value("fail") } else { failed };
         assert_eq!(all_of(&[&long], &[]), expected, "{length}");
@@ -1073,7 +1141,7 @@ fn judge_all(text: &str) -> Vec<Outcome> {
 #[test]
 fn no_text_causes_a_panic_or_reaches_a_terminal_unchanged() {
     let mut texts: Vec<String> = [
-        "v=spf1 a:a.test/24//64 -include:b.test ip4:192.0.2.0/24 exists:%{i}.c.test redirect=d.test ~all",
+        "v=spf1 a:a.test/24//64 -include:b.test ip4:192.0.2.0/24 exists:%{i2r/}.%%.c.test redirect=d.test ~all",
         "v=DMARC1; p=reject; sp=none; np=none; t=y; pct=50; rua=mailto:a@example.test",
         "v=STSv1; id=20260101T000000;",
         &rsa(RSA_1024),
@@ -1089,6 +1157,8 @@ fn no_text_causes_a_panic_or_reaches_a_terminal_unchanged() {
             "a",
             " a",
             " include:a.test",
+            "%{i}",
+            " a:%{",
             ";",
             "=",
             "\u{fffd}",

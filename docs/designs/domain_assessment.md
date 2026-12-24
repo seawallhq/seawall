@@ -676,7 +676,9 @@ not_checked = ""           # optional: text shown when the check is not_checked,
 *   A name in the chain does not have exactly one SPF record. The domain itself counts too.
 *   The chain leads back to itself or has more than 10 links.
 *   `redirect=` names no fixed DNS name, for example because it holds a macro.
-*   A record in the chain has a syntax error. Receivers then answer `permerror` and apply no end (RFC 7208, section 4.6), so `-all` in such a record refuses nothing. A syntax error is an unknown term without `=`, a missing or extra argument, a bad address or prefix length, a character outside printable ASCII, or a second `redirect=` or `exp=`.
+*   A record in the chain has a syntax error. Receivers then answer `permerror` and apply no end (RFC 7208, section 4.6), so `-all` in such a record refuses nothing. A syntax error is an unknown term without `=`, a missing or extra argument, a bad address or prefix length, a bad name, a bad macro, a character outside printable ASCII, or a second `redirect=` or `exp=`.
+
+A name in an SPF term must end in a macro, or in a dot and a top label with a letter or an inner hyphen (RFC 7208, section 7.1). So `a:192.0.2.1`, where `ip4:` is meant, and `a:localhost` are syntax errors. A name without a macro that has an empty label, a label of more than 63 characters or more than 253 characters counts as one too. The RFC leaves that case open, and some receivers answer `permerror`. A `%` must start a macro of section 7.1, in every modifier too. The macro letters `c`, `r` and `t` are valid only in the text of an explanation (section 7.2), which Seawall does not read.
 
 The code behind these rules is `crates/domain/src/mail.rs`. It is pure: it sends no query and takes DNS answers that are already parsed.
 
@@ -694,7 +696,7 @@ The code behind these rules is `crates/domain/src/mail.rs`. It is pure: it sends
 **DMARC policy.** A record counts when its first tag is `v=DMARC1`. The policy follows RFC 9989, and RFC 7489 only for `pct`, which RFC 9989 removed and a receiver can still apply.
 
 *   The value is `none` when receivers can apply no policy: `p=none`, several records, a missing or unknown `p`, an unknown `sp` or `np`, or a tag that occurs twice.
-*   `t=y` asks receivers to apply the policy one level lower. So it gives `reject_partial` or `quarantine_partial`, as `pct` below 100 does.
+*   `t=y` asks receivers to apply the policy one level lower. So it gives `reject_partial` or `quarantine_partial`, as `pct` below 100 does. For receivers that follow RFC 9989, `p=quarantine` with `t=y` has the effect of `p=none`, so the spoofing level is then `high`.
 *   An unknown `t`, and a `pct` that is not a number from 0 to 100, count as absent.
 
 **DKIM keys.** `dkim_keys` reads RSA and Ed25519 keys. The size of an RSA key is the bit length of its modulus, and an Ed25519 key is never weak. A revoked key (an empty `p`), a key of another type and a malformed record count as no key.
@@ -713,8 +715,8 @@ The code behind these rules is `crates/domain/src/mail.rs`. It is pure: it sends
 
 **The spoofing level.** The first rule that matches gives the level, so every combination has one:
 
-1.  `high`: no DMARC record, more than one, or the policy `none`.
-2.  `medium`: `p=quarantine`. Or `t=y` or `pct` below 100. Or SPF missing, more than one SPF record, permissive (`pass`, `neutral`, `no_all`), `over_limit` or `loop`. Or a subdomain policy `sp=none` or `np=none`. With `np=none`, anyone can send mail from a subdomain that does not exist.
+1.  `high`: no DMARC record, more than one, the policy `none`, or `p=quarantine` with `t=y`.
+2.  `medium`: `p=quarantine`. Or `p=reject` with `t=y`. Or `pct` below 100. Or SPF missing, more than one SPF record, permissive (`pass`, `neutral`, `no_all`), `over_limit` or `loop`. Or a subdomain policy `sp=none` or `np=none`. With `np=none`, anyone can send mail from a subdomain that does not exist.
 3.  `low`: both records are valid. The one DMARC record has `p=reject` for all mail, without `t=y`, `pct` below 100, `sp=none` or `np=none`. The one SPF record ends in `-all` or `~all` within the lookup limit.
 
 `spoofing-risk` summarises the other mail findings. Its guidance card lists the findings of the same run that set the level, and `seawall status` shows it after them as the domain's summary, so one weakness is fixed once.
