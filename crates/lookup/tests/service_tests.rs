@@ -12,12 +12,18 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use common::{Folder, PATIENCE};
-use domain::lookup::{MAX_REQUEST, Refusal, Request, Response, parse_response};
+use domain::lookup::{
+    MAX_REQUEST, Refusal, Request, Response, SourceError, SourceState, parse_response,
+};
 
 fn command(socket: &Path, more: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_seawall-lookupd"));
     command.arg("--socket").arg(socket).args(more);
     command.stdin(Stdio::null()).stderr(Stdio::piped());
+    // Each of the two makes the program print one more line at its start.
+    command
+        .env_remove("SSL_CERT_FILE")
+        .env_remove("SSL_CERT_DIR");
     command
 }
 
@@ -25,9 +31,13 @@ fn command(socket: &Path, more: &[&str]) -> Command {
 struct Daemon(Child);
 
 impl Daemon {
-    /// Starts the program and waits until its socket answers.
     fn start(socket: &Path, more: &[&str]) -> Self {
-        let mut daemon = Daemon(command(socket, more).spawn().expect("the program starts"));
+        Self::start_as(&mut command(socket, more), socket)
+    }
+
+    /// Starts the program and waits until its socket answers.
+    fn start_as(command: &mut Command, socket: &Path) -> Self {
+        let mut daemon = Daemon(command.spawn().expect("the program starts"));
         let start = Instant::now();
         while UnixStream::connect(socket).is_err() {
             if let Some(status) = daemon.0.try_wait().expect("the program") {
@@ -148,6 +158,35 @@ fn a_missing_socket_argument_is_a_usage_error() {
         .expect("the program")
         .status;
     assert_eq!(status.code(), Some(2));
+}
+
+/// The service refuses a store that a variable names. It then runs without the certificate services
+/// and the registries.
+#[test]
+fn a_refused_certificate_store_leaves_the_other_operations() {
+    let folder = Folder::new();
+    let mut command = command(&folder.socket(), &[]);
+    command.env("SSL_CERT_FILE", "unused");
+    let mut daemon = Daemon::start_as(&mut command, &folder.socket());
+    assert_eq!(end_run(&folder.socket()), "{\"ok\":true}\n");
+    let request = Request::Ct {
+        run: None,
+        domain: "example.org".into(),
+    };
+    let line = request.to_line().expect("line");
+    let answer = exchange(&folder.socket(), format!("{line}\n").as_bytes());
+    let Ok(Response::Ct(found)) = parse_response(&request, answer.trim_end().as_bytes()) else {
+        panic!("{answer}");
+    };
+    let failed = SourceState::Failed(SourceError::Unavailable);
+    assert_eq!(found.sources.crtsh, failed);
+    assert_eq!(found.sources.certspotter, failed);
+    daemon.kill();
+    let mut stderr = String::new();
+    let mut pipe = daemon.0.stderr.take().expect("standard error");
+    pipe.read_to_string(&mut stderr).expect("text");
+    assert!(stderr.contains("SSL_CERT_FILE is set"), "{stderr}");
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
 }
 
 #[test]
