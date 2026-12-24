@@ -229,7 +229,7 @@ The tool's file `/etc/seawall/approvers` takes the same fields in the order `<ke
 ### seawall probe key
 
 ```text
-seawall probe key [--keys <dir>] [--gateway-user <name>]
+seawall probe key [--etc <dir>] [--keys <dir>] [--gateway-user <name>]
 ```
 
 An agent never runs this command.
@@ -240,8 +240,9 @@ The probe is not built yet, and no program uses the key.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
+| `--etc` | `/etc/seawall` | The configuration folder of `init`. Its file `installation` marks a finished `init` |
 | `--keys` | `/var/lib/seawall/keys` | The key folder of `init`, which gets `gw/probe` and `probe.pub` |
-| `--gateway-user` | `seawall-gw` | The user of the gateway service, owner of the probe key. Give the same name as to `init` |
+| `--gateway-user` | `seawall-gw` | The user of the gateway service, owner of the probe key. It must own `<keys>/gw`, so give the same name as to `init` |
 
 The private key `gw/probe` has mode 0600 and belongs to the gateway user.
 It is an Ed25519 key in OpenSSH form with no passphrase, because a service uses it.
@@ -259,9 +260,10 @@ The JSON fields are `probe_key` and `public_key`, the two paths.
 | Reason | Exit | When |
 | --- | --- | --- |
 | None | 0 | The key pair is written. |
-| `not_initialised` | 1 | `<keys>/gw` is missing or is not a folder. Nothing is written. |
+| `not_initialised` | 1 | `<etc>/installation` is missing, because `init` did not run or has not finished. The reason is the same when `<keys>/gw` is missing or is not a folder. Nothing is written. |
 | `already_exists` | 1 | `<keys>/gw/probe` or `<keys>/probe.pub` exists. Nothing changes. |
 | `unknown_user` | 1 | The gateway user does not exist. Nothing is written. |
+| `wrong_user` | 1 | The user of `--gateway-user` does not own `<keys>/gw`, so the gateway cannot read a key of that user. Nothing is written. |
 | `io_error` | 1 | A look at a file, the user lookup or a write failed, for example because the command does not run as root. The run removes what it created. |
 
 ### seawall scope check

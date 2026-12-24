@@ -429,8 +429,9 @@ impl Init {
     }
 
     fn probe_args(&self, user: &str, extra: &[&str]) -> Vec<String> {
-        let keys = self.dir.path("keys").display().to_string();
-        let mut args = ["probe", "key", "--keys", &keys, "--gateway-user", user].to_vec();
+        let [etc, keys] = ["etc", "keys"].map(|p| self.dir.path(p).display().to_string());
+        let mut args = vec!["probe", "key", "--etc", &etc, "--keys", &keys];
+        args.extend(["--gateway-user", user]);
         args.extend(extra);
         args.iter().map(|s| s.to_string()).collect()
     }
@@ -440,10 +441,11 @@ impl Init {
         Command::new(BIN).args(args).output().unwrap()
     }
 
-    /// Runs `probe key`, which must refuse with `error`.
-    fn probe_refused(&self, error: &str) {
+    /// Runs `probe key`, which must refuse with `error`. Returns its message.
+    fn probe_refused(&self, error: &str) -> String {
         let out = self.probe(&[]);
         assert_refused(&out, error);
+        stderr(&out)
     }
 
     /// The bytes of the files that `init` made.
@@ -583,13 +585,22 @@ fn probe_key_refuses_when_one_file_exists() {
 #[test]
 fn probe_key_without_an_installation_creates_nothing() {
     let t = Init::new();
-    t.probe_refused("not_initialised");
+    let refused = |path: &str| {
+        let text = t.probe_refused("not_initialised");
+        let path = t.dir.path(path).display().to_string();
+        assert!(text.contains(&format!("{path} is ")), "{text}");
+    };
+    refused("etc/installation");
     assert!(missing(&t.dir.path("keys")));
 
+    fs::create_dir(t.dir.path("etc")).unwrap();
+    fs::write(t.dir.path("etc/installation"), "id\n").unwrap();
+    refused("keys/gw");
+    assert!(missing(&t.dir.path("keys")));
     fs::create_dir(t.dir.path("keys")).unwrap();
-    t.probe_refused("not_initialised");
+    refused("keys/gw");
     fs::write(t.dir.path("keys/gw"), "a file\n").unwrap();
-    t.probe_refused("not_initialised");
+    refused("keys/gw");
     assert_eq!(
         fs::read_to_string(t.dir.path("keys/gw")).unwrap(),
         "a file\n"
@@ -597,9 +608,27 @@ fn probe_key_without_an_installation_creates_nothing() {
     fs::remove_file(t.dir.path("keys/gw")).unwrap();
     fs::create_dir(t.dir.path("elsewhere")).unwrap();
     symlink(t.dir.path("elsewhere"), t.dir.path("keys/gw")).unwrap();
-    t.probe_refused("not_initialised");
+    refused("keys/gw");
     assert_eq!(fs::read_dir(t.dir.path("elsewhere")).unwrap().count(), 0);
     assert!(missing(&t.dir.path(PROBE_FILES[1])));
+}
+
+/// `init` writes the file `installation` last. Without it, `init` is still running or was killed.
+#[test]
+fn probe_key_before_init_has_finished_creates_nothing() {
+    let t = Init::installed();
+    let before = t.bytes();
+    let [mark, aside] = ["etc/installation", "aside"].map(|p| t.dir.path(p));
+    fs::rename(&mark, &aside).unwrap();
+    let text = t.probe_refused("not_initialised");
+    assert!(text.contains("etc/installation is missing"), "{text}");
+    t.assert_no_probe_key();
+    assert!(missing(&mark));
+    fs::rename(&aside, &mark).unwrap();
+    assert_eq!(t.bytes(), before);
+    let out = t.probe(&[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    probe_pair(&t);
 }
 
 #[test]
@@ -633,19 +662,27 @@ fn probe_key_rolls_back_when_the_second_file_fails() {
     probe_pair(&t);
 }
 
+/// The gateway could not read a key of another user than the owner of its folder.
 #[test]
-fn probe_key_rolls_back_when_the_owner_step_fails() {
+fn probe_key_for_a_user_that_does_not_own_the_folder_creates_nothing() {
     if id_of("-u") == "0" {
-        // Root can give a file to any user, so the owner step cannot fail this way.
+        // Root owns the folder here, so it is the right user.
         return;
     }
     let t = Init::installed();
     let before = t.bytes();
     let args = t.probe_args("root", &[]);
     let out = Command::new(BIN).args(args).output().unwrap();
-    assert_refused(&out, "io_error");
+    assert_refused(&out, "wrong_user");
+    let folder = t.dir.path("keys/gw").display().to_string();
+    for part in [folder.as_str(), "--gateway-user"] {
+        assert!(stderr(&out).contains(part), "{}", stderr(&out));
+    }
     t.assert_no_probe_key();
     assert_eq!(t.bytes(), before);
+    let out = t.probe(&[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    probe_pair(&t);
 }
 
 #[test]
@@ -664,10 +701,12 @@ fn probe_key_that_cannot_look_writes_nothing() {
         return;
     }
     let t = Init::installed();
-    t.set_mode("keys/gw", 0o000);
-    t.probe_refused("io_error");
-    t.set_mode("keys/gw", 0o700);
-    t.assert_no_probe_key();
+    for (path, bits) in [("keys/gw", 0o700), ("etc", 0o755)] {
+        t.set_mode(path, 0o000);
+        t.probe_refused("io_error");
+        t.set_mode(path, bits);
+        t.assert_no_probe_key();
+    }
 }
 
 // ---- scope check ----

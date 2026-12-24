@@ -293,10 +293,13 @@ enum ProbeCommand {
     /// Write a new SSH key pair for the gateway's connection to the probe, as root, after init.
     /// It never replaces a key. No program uses the key yet.
     Key {
+        /// The configuration folder of init, whose file `installation` marks a finished init.
+        #[arg(long, default_value = DEFAULT_ETC)]
+        etc: PathBuf,
         /// The key folder of init, which gets `gw/probe` and `probe.pub`.
         #[arg(long, default_value = DEFAULT_KEYS)]
         keys: PathBuf,
-        /// The user of the gateway service, owner of the probe key.
+        /// The user of the gateway service, owner of the probe key. It must own the folder `gw`.
         #[arg(long, default_value = DEFAULT_GATEWAY_USER)]
         gateway_user: String,
     },
@@ -403,8 +406,13 @@ fn main() -> ExitCode {
             KeyCommand::Show { key } => commands::key::show(key.as_deref()),
         },
         Command::Probe {
-            command: ProbeCommand::Key { keys, gateway_user },
-        } => commands::probe::key(&keys, &gateway_user),
+            command:
+                ProbeCommand::Key {
+                    etc,
+                    keys,
+                    gateway_user,
+                },
+        } => commands::probe::key(&etc, &keys, &gateway_user),
         Command::Scope {
             command: ScopeCommand::Check { target, socket },
         } => commands::scope::scope_check(&socket, target.as_deref()),
@@ -504,7 +512,16 @@ mod tests {
             &["key", "show"],
             &["key", "show", "--key", "k"],
             &["probe", "key"],
-            &["probe", "key", "--keys", "k", "--gateway-user", "u"],
+            &[
+                "probe",
+                "key",
+                "--etc",
+                "e",
+                "--keys",
+                "k",
+                "--gateway-user",
+                "u",
+            ],
             &["fix", "approve", "p1", "p2", "--key", "k"],
             &["fix", "approve", "p1", "--signer", "ssh-keygen"],
             &["fix", "approve", "p1", "--signatures", "sigs"],
@@ -653,6 +670,7 @@ mod tests {
             &["probe"],
             &["probe", "key", "extra"],
             &["probe", "key", "--keys"],
+            &["probe", "key", "--etc"],
             &["stop", "now"],
             &["resume", "now"],
             &["retest", "now"],
@@ -683,20 +701,38 @@ mod tests {
     #[test]
     fn probe_key_parses_with_and_without_options() {
         for (words, expected) in [
-            (&["probe", "key"][..], (DEFAULT_KEYS, DEFAULT_GATEWAY_USER)),
             (
-                &["probe", "key", "--keys", "k", "--gateway-user", "u"],
-                ("k", "u"),
+                &["probe", "key"][..],
+                (DEFAULT_ETC, DEFAULT_KEYS, DEFAULT_GATEWAY_USER),
+            ),
+            (
+                &[
+                    "probe",
+                    "key",
+                    "--etc",
+                    "e",
+                    "--keys",
+                    "k",
+                    "--gateway-user",
+                    "u",
+                ],
+                ("e", "k", "u"),
             ),
         ] {
             let Command::Probe {
-                command: ProbeCommand::Key { keys, gateway_user },
+                command:
+                    ProbeCommand::Key {
+                        etc,
+                        keys,
+                        gateway_user,
+                    },
             } = parse(words).unwrap().command
             else {
                 panic!("not probe key");
             };
-            assert_eq!(keys, PathBuf::from(expected.0));
-            assert_eq!(gateway_user, expected.1);
+            assert_eq!(etc, PathBuf::from(expected.0));
+            assert_eq!(keys, PathBuf::from(expected.1));
+            assert_eq!(gateway_user, expected.2);
         }
     }
 

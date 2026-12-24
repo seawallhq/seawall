@@ -107,7 +107,7 @@ pub(crate) fn roll_back(created: &[Created]) {
 /// A service user: its uid and its primary group.
 #[derive(Clone, Copy)]
 pub(crate) struct Owner {
-    uid: Uid,
+    pub(crate) uid: Uid,
     gid: Gid,
 }
 

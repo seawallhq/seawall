@@ -73,13 +73,15 @@ sudo seawall init
 
 `seawall init` writes the installation identifier to `/etc/seawall/installation`. It also creates two SSH key pairs: the read key for the gateway and the write key for the executor. It prints the identifier and both public key lines. Keep the public lines for the targets. They are also in `/var/lib/seawall/keys/read.pub` and `/var/lib/seawall/keys/write.pub`.
 
-The probe key is a third SSH key pair, for the gateway's connection to the probe of domain assessment. The probe is not built yet and no program uses the key, so this command can wait. It works on a new installation and on one that exists already. Run it only after `seawall init` has ended without an error:
+The probe key is a third SSH key pair, for the gateway's connection to the probe of domain assessment. The probe is not built yet and no program uses the key, so this command can wait. It works on a new installation and on one that exists already. It stops with `not_initialised` until `seawall init` has finished. After `seawall init` has ended without an error, run this command:
 
 ```sh
 sudo seawall probe key
 ```
 
 It writes the private key to `/var/lib/seawall/keys/gw/probe`, owned by `seawall-gw`, and the public key to `/var/lib/seawall/keys/probe.pub`. Then it prints both paths. It never replaces a key: a second run stops with `already_exists` and changes nothing.
+
+If you gave `seawall init` the option `--etc`, `--keys` or `--gateway-user`, give `seawall probe key` the same option. With a user that does not own the folder `gw`, it stops with `wrong_user` and writes nothing.
 
 A run that fails removes the files that it made. Two cases need a repair by hand:
 
@@ -89,7 +91,7 @@ A run that fails removes the files that it made. Two cases need a repair by hand
     sudo rm -f /var/lib/seawall/keys/gw/probe /var/lib/seawall/keys/probe.pub
     ```
 
-*   `seawall probe key` ran before `seawall init` had ended, and `seawall init` failed. The next `seawall init` then stops with `already_initialised`. If `/etc/seawall/installation` exists, keep the key folder, because it holds the keys of the installation. If that file does not exist, remove the whole key folder with this command, then run `sudo seawall init` and `sudo seawall probe key` again:
+*   `seawall init` did not finish, for example because of a power loss. `seawall probe key` then stops with `not_initialised`, and the next `seawall init` can stop with `already_initialised`. If `/etc/seawall/installation` exists, keep the key folder, because it holds the keys of the installation. If that file does not exist, remove the whole key folder with this command, then run `sudo seawall init` and `sudo seawall probe key` again:
 
     ```sh
     sudo rm -rf /var/lib/seawall/keys
