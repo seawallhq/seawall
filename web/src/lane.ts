@@ -142,7 +142,7 @@ export function lane(data: LaneData, o: LaneOptions): Shape[] {
     crosses += `M${round(cx - q)} ${round(yL - q)}l${2 * q} ${2 * q}m0 ${-2 * q}l${-2 * q} ${2 * q}`;
   };
   const bars = (c: string, a: number, b: number) => {
-    if (b - a > 0.8) rect(c, a + 0.5, b - 0.5, yL - bar / 2 + 0.5, bar - 1);
+    if (b - a > 1) rect(c, a + 0.5, b - 0.5, yL - bar / 2 + 0.5, bar - 1);
   };
   const shown = (checks: readonly number[]) => (o.daily ? daily(checks) : checks);
 

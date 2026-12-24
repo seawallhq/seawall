@@ -111,6 +111,14 @@ test("while Seawall does not answer, no lane goes on", () => {
     const box = shapes.find(({ c, x: a, w }) => c === "void" && a >= from - 1 && a + w >= x(null) - 1);
     assert.ok(box, `${name}: no box`);
   }
+  // No end that cuts a bar short gives a shape that no browser draws.
+  const fleet = saved("fleet");
+  for (const { name, data } of lanesOf(fleet)) {
+    for (const range of Object.values(RANGE)) {
+      const { shapes } = draw(data, fleet.now, range, { silence: { since: fleet.now - 45 * 60 } });
+      for (const { c, w } of shapes) assert.ok(w === undefined || w >= 0, `${name}: ${c} is ${w} wide`);
+    }
+  }
   // A lane that knows no time, as after a clock that was set back, and a program that knows none either.
   const { now } = saved("silent-from-start");
   const pieces = [{ kind: "gap", from: 0, to: null }, { kind: "since", word: "problem", from: null, to: null }];

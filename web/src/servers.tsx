@@ -4,7 +4,7 @@ import { Lane } from "./drawing";
 import { Icon, Sign, type SignName } from "./icon";
 import { lane, type LaneData, type LaneOptions, RANGES, windowOf } from "./lane";
 import { type Group, groups, now, type Part, row, shared } from "./state";
-import { checkedText, clockTime, count, day, midnight, says, title, troubleText, when, WORD } from "./words";
+import { checkedText, clockTime, count, day, midnight, quiet, says, title, troubleText, when, WORD } from "./words";
 
 const DAY = 86_400;
 /** How long the change of the range takes. */
@@ -203,8 +203,6 @@ function RowLane(props: { data: () => LaneData | undefined; sub?: boolean; optio
   );
 }
 
-const quietText = () => `No change in ${RANGES[range()]!.long}`;
-
 function PartRow(props: { part: Part }) {
   const items = () => props.part.items;
   return (
@@ -264,13 +262,7 @@ function ServerRow(props: { name: string }) {
     if (now.never) return { pieces: [], marks: [], empty: "Never checked. Nobody knows." };
     return { pieces: now.lane, marks: now.marks };
   });
-  const options = () => {
-    const now = known();
-    if (now?.word === "check_failed" && now.whole && now.since !== null) {
-      return { quiet: range() === 0 ? `No answer since ${when(now.since)}` : quietText() };
-    }
-    return { quiet: quietText() };
-  };
+  const options = () => ({ quiet: quiet(known(), range()) });
   const checking = () => shared()?.run?.checking.includes(props.name);
   return (
     <li>

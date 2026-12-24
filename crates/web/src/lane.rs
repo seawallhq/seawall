@@ -253,8 +253,12 @@ impl Builder {
 
     fn event(&mut self, event: &Event, now: u64) {
         // A plan names no machine. A line from before the first check of this machine is about another
-        // one, or about a time that nobody knows.
+        // one, or about a time that nobody knows, so it changes nothing in the lane. But when a fix that
+        // was kept then is undone later, nobody knows whether the server is still as it was checked.
         let Some(stretch) = &self.stretch else {
+            if event.what == What::Kept {
+                self.kept.insert(event.plan.clone());
+            }
             return;
         };
         let time = place(event.time, now, self.floor).unwrap_or(self.floor);
@@ -291,7 +295,8 @@ impl Builder {
                 {
                     self.turn(After::Unknown(time), time);
                 }
-                if own || self.part.remove(&event.plan) {
+                // Without a kept fix, the text about another one says too little.
+                if self.part.remove(&event.plan) || own || (was_kept && high) {
                     self.lane.fix = None;
                 }
             }

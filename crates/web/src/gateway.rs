@@ -376,19 +376,21 @@ mod tests {
             }
         });
         let mut gateway = gateway(socket.clone());
-        let mut looks = |id: &str, times: u64| {
+        let looks = |gateway: &mut Gateway, id: &str, times: u64| {
             for look in 0..times {
                 let live = gateway.look(&[id.to_string()], true, look);
                 assert_eq!((live.run, live.silence), (None, None), "{id}");
             }
         };
-        looks("slow", 3);
+        looks(&mut gateway, "slow", 3);
+        let open = gateway.question.as_ref().map(|question| question.looks);
+        assert_eq!(open, Some(3), "the looks of an open question");
         drop(release);
         // Longer than the first pause, so an answer that is thrown away shows too.
-        looks("slow", 20);
+        looks(&mut gateway, "slow", 20);
         assert_eq!(questions.try_iter().count(), 1, "a slow answer");
         // The first question, one after 12 looks and one after 24 more.
-        looks("closed", 37);
+        looks(&mut gateway, "closed", 37);
         assert_eq!(questions.try_iter().count(), 3, "a lost answer");
 
         // A gateway that hangs, and one that ends, each lose the open question.

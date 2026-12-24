@@ -7,7 +7,7 @@ import { bundle } from "./bundle.mjs";
 import { saved } from "./serve.mjs";
 
 const MODULE = await bundle(
-  'export * from "./src/state"; export { session, start, onOpen } from "./src/session"; export { says } from "./src/words"; export { flush } from "solid-js";',
+  'export * from "./src/state"; export { session, start, onOpen } from "./src/session"; export { quiet, says } from "./src/words"; export { flush } from "solid-js";',
 );
 let loads = 0;
 
@@ -126,4 +126,15 @@ test("the text about a fix hides nothing else that is wrong", async () => {
     ["a check that passed only with the fix", { word: "clean", fix: "undone" }, "Fix undone, not checked since"],
   ];
   for (const [name, row, text] of cases) assert.equal(says({ name: "web-01", count, parts: [], whole: null, ...row }), text, name);
+});
+
+test("a reason says only what happened to the server", async () => {
+  const { quiet, says } = await import(`${MODULE}#${loads++}`);
+  const row = (word, reason) => ({ name: "web-01", word, fix: null, parts: [], since: 0, whole: { state: word, reason } });
+  // A server with another host key did answer, and that can be an attack.
+  const refused = row("check_failed", "host_key_mismatch");
+  assert.equal(says(refused), "The server has another host key");
+  assert.equal(quiet(refused, 0), "No change in 24 hours");
+  for (const reason of ["unreachable", "deadline"]) assert.match(quiet(row("check_failed", reason), 0), /^No answer since /);
+  assert.equal(says(row("not_checked", "no_checks_for_distribution")), "Seawall has no checks for this distribution");
 });

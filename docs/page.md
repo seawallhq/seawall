@@ -41,7 +41,7 @@ The page puts each server of the scope file into one group. The worst group is a
 | Group | Meaning |
 | --- | --- |
 | Problem | A check found something that is wrong |
-| Check failed | Seawall tried to check the server or a part of it, and did not get an answer |
+| Check failed | Seawall tried to check the server or a part of it, and got no result |
 | Not checked | Nobody knows the state. The server had no complete check, or the last clean one is older than 36 hours. A part of a server that was not checked counts too |
 | Clean | Every check passed, and the last complete one is not older than 36 hours |
 

@@ -2181,7 +2181,9 @@ The data is a library that reads the record itself, checks every line and folds 
         It never changes the word, because only a check knows the state.
         The first line of a reverse ends the kept fix.
         When a kept fix of another check leaves, the high line ends too, and no fix makes a new one before the next check, because nobody knows then whether the server is clean.
-        A plan names the server and not its machine, so a line from before the first check of the present machine is left out.
+        When that reverse failed, the row also loses its text about the other fix, because nobody knows then what is still wrong.
+        A plan names the server and not its machine, so a line from before the first check of the present machine makes no mark.
+        A fix that was kept before that check still counts as kept, so a later reverse of it ends the high line like any other.
         A line of a plan for an old machine that comes after that check still counts, which is a known limit.
 *   `crates/web/src/list.rs` (Create): the answer about the servers, as a pure function of the view, the scope file, the library, the gateway and the time.
     A trouble gives the names of the servers and no word, moment, mark, count or time.
