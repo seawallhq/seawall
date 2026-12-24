@@ -753,7 +753,8 @@ mod tests {
     }
 
     /// The gateway waits longer for an answer than a request can take here. The 30 seconds cover the
-    /// close of the channel and of the session, 1 second each, and a busy machine.
+    /// close of the channel and of the session, 1 second each, and a busy machine. A `cancel` has the
+    /// same limit, so the gateway never gives up one that still holds a connection here.
     #[test]
     fn the_gateway_waits_longer_than_a_request_takes() {
         let limit = Duration::from_secs(gateway::limits::EXECUTOR_SECONDS);
@@ -1106,14 +1107,6 @@ mod tests {
         let timeout = config.inactivity_timeout.unwrap();
         assert!(timeout >= MODE_TIMEOUT);
         assert!(MODE_TIMEOUT >= read::CALL_TIMEOUT + Duration::from_secs(60));
-    }
-
-    /// A request holds its connection for the gate and the mode, also when the gateway has gone. The
-    /// gateway must not give up a `cancel` before that.
-    #[test]
-    fn the_gateway_waits_for_a_cancel_longer_than_the_executor_works() {
-        let limit = Duration::from_secs(gateway::limits::SETTLE_CANCEL_SECONDS);
-        assert!(limit > read::CALL_TIMEOUT + MODE_TIMEOUT);
     }
 
     fn target(host: &str, port: u16) -> Target {

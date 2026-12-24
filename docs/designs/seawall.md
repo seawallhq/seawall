@@ -894,8 +894,8 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         The plan then ends `unknown` with the reason `target_changed`.
         The recovery at a start cannot make this comparison, because the record does not keep the address: it takes the entry that has the name then.
         `mode_failed_changed`, `plan_in_use`, `no_result` and a reason that the gateway does not know get no settlement and end `unknown`.
-        The settlement has at most 220 seconds: 30 for the gate and for each read, and 130 for the `cancel`.
-        The executor works at most 120 seconds on one request, 30 for the gate and 90 for the mode.
+        The settlement has at most 270 seconds (`SETTLE_SECONDS`): 30 for the gate and for each read, and 180 for the `cancel`, the deadline of every request to the executor.
+        That is longer than the executor works on one request.
         So the gateway never gives up a `cancel` that still holds a connection of the executor, and each plan keeps to one executor connection at a time.
         The connect is tried once, and the running gateway does not settle the plan again: `fix_reverse` or a later start does.
         The plan stays running and its target busy meanwhile, with no lock of the plan table held.
@@ -912,8 +912,9 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         The executor needs at most 122 seconds for a request: 30 for the gate with its connects, 90 for the mode, and 1 each for the close of the channel and of the session.
         The rest is margin for a busy machine.
         `EXECUTOR_SECONDS` in `crates/gateway/src/limits.rs` holds the deadline, and tests of the executor and of the command line hold their own times to it.
-        A request that has a connection and no whole answer at the deadline gives `unknown`, never `failed`, because the executor can still finish it.
-        `fix_reverse` or a later start then settles the plan.
+        The executor can still finish a request that has a connection and no whole answer at the deadline.
+        So such a `confirm` or `reverse` gives `unknown`, never `failed`, and `fix_reverse` or a later start settles the plan.
+        Such an `apply` gets the settlement above.
         A request that gets no connection sent nothing, also when the backlog stays full until the deadline.
         An `outcome` line's `outputs` hold `plan_id`, the executor responses and the health outputs.
         After a settlement, they also hold `nonce`, `cancel`, `pending` and `reason`, as a recovery line does, and no `recovered`.
@@ -998,7 +999,9 @@ The remaining harm from a compromised machine is denial of service on targets.
 An attacker with the executor can undo signed changes or hold them back, and the gateway can lie about facts.
 The operator undoes the changes with their own access.
 An executor that hangs or is taken over can hold one call of the gateway for 180 seconds.
-The plan then ends `unknown`, and its target stays busy until `fix_reverse` or a later start of the gateway settles it.
+After a `confirm` or a `reverse`, the plan then ends `unknown`.
+After an `apply`, it ends `unknown` unless the target shows that the signed plan can no longer run.
+The target of an `unknown` plan stays busy until `fix_reverse` or a later start of the gateway settles it.
 When an approver signs on the machine, the attacker can also get its own plans signed.
 A hardware key there stops only the theft of the key.
 
@@ -1093,8 +1096,8 @@ A hardware key there stops only the theft of the key.
         `cancel` is the executor's response, or `{"ok":false,"error":"<reason>","detail":<text or null>}` when the gateway did not accept the signing key.
         The `cancel` has no line of its own.
     *   Time limits.
-        One target has at most 220 seconds: 30 for the gate and for each read, and 130 for a `cancel`, or what is left of the 220.
-        These are the limits of the settlement of a failed apply, so a `cancel` gets the whole time that the executor works on it.
+        One target has at most 270 seconds: 30 for the gate and for each read, and 180 for a `cancel`, or what is left of the 270.
+        These are the limits of the settlement of a failed apply, so a `cancel` has the deadline of every other request to the executor.
         When the time ends, the plans that are not settled stay open with `recovery_timeout`, and the next target starts.
         One deadline covers the connect, the write and the read of a `cancel`.
         The gateway starts right after the executor, whose socket can be missing for a moment.
@@ -1702,7 +1705,7 @@ Crate order, each depending only on those before it: `evidence`.
         [docs/agents.md](../agents.md) gives the output and the refusals.
         `fix reverse <plan>` sends `{"op":"fix_reverse","plan_id"}`.
         `fix approve`, `fix export` and `fix reverse` are for a person in the approvers group.
-        The read timeouts are 670 seconds for `fix approve` (the state before the step 110, an executor request of at most 180 seconds for `apply`, `ssh_reconnect` 20, the checks that compare the target 120, and 180 for `confirm` or `reverse`, 610 in all, plus a minute, while a failed apply and its settlement take at most 510 with the state before the step) and 300 seconds for `fix reverse` (one executor request of at most 180 seconds), so the gateway answers first.
+        The read timeouts are 670 seconds for `fix approve` (the state before the step 110, an executor request of at most 180 seconds for `apply`, `ssh_reconnect` 20, the checks that compare the target 120, and 180 for `confirm` or `reverse`, 610 in all, plus a minute, while the state before the step, a failed apply and its settlement take at most 560) and 300 seconds for `fix reverse` (one executor request of at most 180 seconds), so the gateway answers first.
         An accepted response has a `fingerprint`, a `plan_id`, a `target` and a `state`, and for `fix approve` `health`, an array of objects with a known health type as `health`, a port, `unit <unit>` or null as `argument`, a bool `passed` and a `reason` when `passed` is false.
         An `item` is null, absent or 1 to 300 characters: letters, digits, `@`, `.`, `_`, `:`, `/`, `\`, `-` and single spaces between words.
         The response of `fix approve` can also have `reason` and `cancel_error`, each in the form of a refusal reason, and `wait_until`, a UTC time.

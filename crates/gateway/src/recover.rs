@@ -265,8 +265,8 @@ pub struct Limits {
 /// Why the gateway accepts no `cancel` of a block: a reason of `fix_approve` and its detail.
 pub type KeyRefusal = (&'static str, Option<String>);
 
-/// The steps on a target, for the recovery at start and for `settle`, each with the time it may take at most. A step that fails
-/// gives its reason.
+/// The steps on a target, for the recovery at start and for `settle`, each with the time it may take
+/// at most. A step that fails gives its reason.
 pub trait Live {
     /// The gate of a read.
     fn gate(&mut self, target: &str, limit: Duration) -> Result<(), &'static str>;

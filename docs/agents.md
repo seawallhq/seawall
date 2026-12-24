@@ -746,11 +746,14 @@ It stops at the first plan that does not end `applied`, and sends no request for
 The write has a timeout of 60 seconds.
 The read has a timeout of 670 seconds.
 The reads before the step, the apply, the health checks and the confirm or reverse take at most 610 seconds.
+With an apply that fails, the reads before the step, the apply and the settlement take at most 560 seconds.
 So the gateway answers first.
-A failed apply and its settlement take at most 510 seconds with these reads.
 The gateway waits at most 180 seconds for each executor request.
-When the executor does not answer in that time, the command prints `state: unknown` and exits 1, and the target stays busy.
+When the executor does not answer an apply in that time, the gateway settles the plan, and the state is `failed` or `unknown`.
+Without an answer to a confirm or a reverse, the state is `unknown`.
 The state can also be `reverse_failed` when a reverse got no connection in that time.
+In each case, the command exits 1.
+Except in state `failed`, the target stays busy.
 "When the executor does not answer" says what to do.
 A response line over 1 MiB is `bad_response`.
 
@@ -814,14 +817,15 @@ It gives the text of this table, by the `reason` and the `cancel_error` of the r
 | `write_lock_held` | Any | wait until the run of the helper on the target ends, and look at that process when it does not end | Restart |
 | `recovery_timeout` | Any | the target or the executor answers too slowly: repair the connection or the executor | Restart |
 | Any other | Any | the gateway did not settle the plan: `<reason>`. "The scope_check operation" of docs/agents.md gives the cause: repair it | Restart |
-| `block_not_used` | `key_revoked`, `key_unknown`, `signature_invalid` | the gateway sends no cancel for this key, and there is nothing to repair | Wait, then restart |
+| `block_not_used` | `key_revoked`, `signature_invalid` | the gateway sends no cancel for this key, and there is nothing to repair | Wait, then restart |
+| `block_not_used` | `key_unknown` | the key is not in the approvers file of the tool's machine: put its line back if somebody removed it by mistake | Restart, or wait |
 | `block_not_used` | `approvers_file_invalid` | repair the approvers files on the tool's machine | Restart, or wait |
 | `block_not_used` | `write_key_invalid` | repair the write key of the executor | Restart, or wait |
 | `block_not_used` | `scope_file_invalid`, `not_in_scope` | repair the scope file that the executor reads | Restart, or wait |
 | `block_not_used` | `unreachable`, `host_key_mismatch` | repair the executor's connection to the target, or find out why the host key differs | Restart, or wait |
 | `block_not_used` | `helper_checksum_mismatch`, `helper_too_old` | install the current helper on the target | Restart, or wait |
 | `block_not_used` | `cannot_read`, `helper_failed` | repair the helper or its sudo rule for the write account on the target | Restart, or wait |
-| `block_not_used` | `helper_refused` | the target refused the signed plan: repair its approvers file or its clock | Restart, or wait |
+| `block_not_used` | `helper_refused` | the target refused the signed plan: outputs.cancel.detail of the record line says why. With plan_expired and a correct clock, only the wait helps. For any other reason, repair the target's approvers file, clock or host key | Restart, or wait |
 | `block_not_used` | `mode_failed`, `no_result` | the helper failed to mark the plan as used: look at the target's disk and the helper | Restart, or wait |
 | `block_not_used` | `executor_unreachable`, `executor_no_response`, `busy` | start or repair the executor service | Restart, or wait |
 | `block_not_used` | None | the executor said that it used the plan up, but the target does not show it: look at the executor | Restart, or wait |
@@ -836,6 +840,8 @@ The last column of the table means:
     `If this cannot be repaired, wait until <time> and then restart the gateway`.
 
 The gateway does not settle the plan again while it runs, so each case needs the restart, unless `fix reverse` ended the plan.
+A restart interrupts the fixes that run on other targets and drops every pending plan.
+So let the running fixes end first, and make the pending plans again after the restart.
 
 | Reason | Exit | When |
 | --- | --- | --- |
@@ -924,7 +930,9 @@ The `outcome` line of the plan id in the record gives its end.
 These steps are for a person in the approvers group who can use `sudo` on the tool's machine.
 An agent can help to read the record and the journal, and runs none of the other steps.
 
-A fix command can end with `state: unknown` or `state: reverse_failed` for several reasons, and its output does not name the reason.
+A fix command can end with `state: unknown` or `state: reverse_failed` for several reasons.
+The output of `fix approve` says what to repair for `state: unknown`, but it does not give the executor's answer.
+The record has that answer.
 The target stays busy, so `seawall fix plan` for it is refused with `target_busy` until the plan is settled.
 
 1.  Run `seawall evidence verify`, then read the last `outcome` line of the plan id in the record files.
@@ -1948,7 +1956,7 @@ It does so in two cases:
 The plan ends `failed` when the target shows that the block can never run again and `pending` does not list the plan.
 In every other case it ends `unknown`.
 The answer to the `cancel` alone settles nothing.
-The settlement takes at most 220 seconds: 30 for the gate and for each of the two reads, and 130 for the `cancel`.
+The settlement takes at most 270 seconds: 30 for the gate and for each of the two reads, and 180 for the `cancel`.
 Until the settlement ends, the plan counts as running and its target is busy.
 The gateway sends each request once.
 
@@ -1990,7 +1998,8 @@ For `confirm` and `reverse`, it tries again every 250 milliseconds while the exe
 Any other failed connection ends the call at once.
 A call that got no connection sent nothing, and its response is `executor_unreachable`.
 At the limit, a call that has a connection gives `executor_no_response` with the detail `no result within 180 seconds`.
-The state is then `unknown`, never `failed`, because the executor can still finish the request.
+The executor can still finish the request.
+So the state is `unknown` for a confirm or a reverse, and an apply gets the settlement of "A failed apply".
 "When the executor does not answer" gives the steps for a person.
 
 The plan ends in one of five states:
@@ -2515,7 +2524,7 @@ Then it writes one `outcome` line for each open action, with `corr` the plan id:
 | `pending` lists the plan id: the step is applied, or the timer can still reverse it | `unknown` |
 | `pending` does not list the plan id, and `nonce` is `used`, or `unused` more than 5 minutes after the `not-after` | `failed` for an apply, `reversed` for a reverse |
 
-The steps for one target take at most 220 seconds.
+The steps for one target take at most 270 seconds.
 After that, its open plans stay `unknown` with the reason `recovery_timeout`, and the next target starts.
 The gateway answers on its socket only after the last target.
 
@@ -2541,7 +2550,7 @@ The table is also for an `outcome` line of `fix_approve` with state `unknown`.
 
 | Reason | What to repair or wait for |
 | --- | --- |
-| `block_not_used` | `outputs.cancel` says why the block is not used. Start or repair the executor service, or repair the write key, the scope file, the approvers files, the helper or its sudo rule. If this cannot be repaired, wait until 5 minutes after the block's `not-after` time. With `key_revoked`, `key_unknown` or `signature_invalid` in `outputs.cancel.error`, the gateway sends no `cancel`, so wait until that time. With `approvers_file_invalid` there, repair the file that `outputs.cancel.detail` names. |
+| `block_not_used` | `outputs.cancel` says why the block is not used. Start or repair the executor service, or repair the write key, the scope file, the approvers files, the helper or its sudo rule. If this cannot be repaired, wait until 5 minutes after the block's `not-after` time. With `key_revoked` or `signature_invalid` in `outputs.cancel.error`, the gateway sends no `cancel`, so wait until that time. With `key_unknown` there, the key is not in the approvers file. If somebody removed its line by mistake, put it back. Otherwise, wait until that time. With `approvers_file_invalid` there, repair the file that `outputs.cancel.detail` names. |
 | `write_lock_held` | Wait until the run of the helper on the target ends, and look at that process when it does not end. |
 | `recovery_timeout` | The target or the executor answers too slowly. Repair the connection or the executor. |
 | Any other reason | Do what the table in "seawall fix approve" says for that reason. |

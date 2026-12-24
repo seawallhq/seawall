@@ -2459,7 +2459,7 @@ mod tests {
             &table,
             &running,
             &approval,
-            &mut SocketExecutor { socket },
+            &mut SocketExecutor::new(socket),
             &mut FakeHealth::default(),
             &mut |_, _| {
                 ran = true;
@@ -2521,13 +2521,12 @@ mod tests {
             }
         }
 
-        // An executor that closes at once: macOS then refuses the timeouts of the socket, before
-        // the first write. Elsewhere the write begins.
-        let (state, ran) = thread::scope(|scope| {
+        // An executor that closes at once: the gateway had a connection.
+        let state = thread::scope(|scope| {
             scope.spawn(|| drop(listener.accept().unwrap()));
             approve_at(&socket, 10, &answers[1].0)
         });
-        assert_eq!(state, if ran { "unknown" } else { "failed" });
+        assert_eq!(state, (json!("unknown"), true));
     }
 
     #[test]
@@ -3352,12 +3351,19 @@ mod tests {
         } else {
             let plan = table.start_approve(&plan.id, NOW, None).unwrap();
             let write = &mut |l| record.write(l);
+            // The settlement after an `apply` with no answer: the executor used nothing up.
+            let mut open = |_: &Plan, _: &str| {
+                assert_eq!(case.ops, ["apply"], "{name}");
+                let reason = json!("block_not_used");
+                settled(json!("unused"), Value::Null, Value::Null, reason)
+            };
             approve(
                 &table,
                 &plan,
                 &approval(),
                 &mut executor,
                 &mut health,
+                &mut open,
                 write,
             )
         };
@@ -3441,6 +3447,7 @@ mod tests {
                 &approval(),
                 &mut executor,
                 &mut FakeHealth::default(),
+                &mut no_settlement,
                 &mut |l| record.write(l),
             );
             let [(op, took)] = &executor.calls[..] else {

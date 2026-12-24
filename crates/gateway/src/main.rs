@@ -3849,13 +3849,13 @@ fn recover(config: &Config, scan: recover::Scan, writer: &mut Writer, plans: &fi
 /// holds the start for the time of one target at most, and never the next target.
 ///
 /// The time of one target is the sum of the steps of one plan: the gate, the `cancel` and the reads
-/// of `nonce` and `pending`. So a slow gate never cuts the time of the `cancel` below that of the
-/// executor ([`SETTLE_CANCEL_SECONDS`](gateway::limits::SETTLE_CANCEL_SECONDS)). At a start, a
-/// second plan of the same target gets what the first one left.
+/// of `nonce` and `pending`. So a slow gate never cuts the time of the `cancel` below that of every
+/// other request to the executor ([`EXECUTOR_SECONDS`](gateway::limits::EXECUTOR_SECONDS)). At a
+/// start, a second plan of the same target gets what the first one left.
 const RECOVERY_LIMITS: recover::Limits = recover::Limits {
-    target: Duration::from_secs(220),
+    target: Duration::from_secs(gateway::limits::SETTLE_SECONDS),
     read: read::CALL_TIMEOUT,
-    cancel: Duration::from_secs(gateway::limits::SETTLE_CANCEL_SECONDS),
+    cancel: Duration::from_secs(gateway::limits::EXECUTOR_SECONDS),
 };
 /// How long one start of the gateway waits for the socket of the executor, all targets together.
 /// At boot the executor can start listening after the gateway starts.
@@ -3990,8 +3990,6 @@ pub(crate) mod tests {
     #[test]
     fn the_recovery_and_the_settlement_leave_the_cancel_its_whole_time() {
         let limits = RECOVERY_LIMITS;
-        let executor = Duration::from_secs(gateway::limits::SETTLE_CANCEL_SECONDS);
-        assert!(limits.cancel >= executor);
         assert!(limits.target >= limits.read * 3 + limits.cancel);
     }
 

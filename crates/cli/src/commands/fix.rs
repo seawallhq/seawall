@@ -49,8 +49,8 @@ const FIX_PLAN_LIMITS: Limits = Limits {
 
 /// `fix approve`: the state of the target before the step, `apply`, the health checks, then
 /// `confirm` or `reverse`. The gateway crate gives the sum of their limits, 610 seconds, and a
-/// minute is added. After a failed `apply` or a lost answer, the gateway uses up the signed block
-/// and reads the target in place of the last two (220): at most 510 seconds.
+/// minute is added. The path of a failed `apply` or a lost answer is shorter, 560 seconds: the state
+/// before the step, `apply`, then `SETTLE_SECONDS`.
 const FIX_APPROVE_LIMITS: Limits = Limits {
     read_timeout: Duration::from_secs(gateway::limits::FIX_APPROVE_SECONDS + 60),
     max_response: MAX_RESPONSE,
@@ -447,11 +447,15 @@ fn reason_advice(reason: &str) -> String {
 /// The repair for a block that is not used, by the `error` of its `cancel`.
 fn cancel_advice(error: Option<&str>) -> (String, Wait) {
     let repair = match error {
-        Some("key_revoked" | "key_unknown" | "signature_invalid") => {
+        Some("key_revoked" | "signature_invalid") => {
             return (
                 "the gateway sends no cancel for this key, and there is nothing to repair".into(),
                 Wait::Only,
             );
+        }
+        Some("key_unknown") => {
+            "the key is not in the approvers file of the tool's machine: put its line back if \
+             somebody removed it by mistake"
         }
         Some("approvers_file_invalid") => "repair the approvers files on the tool's machine",
         Some("write_key_invalid") => "repair the write key of the executor",
@@ -468,7 +472,9 @@ fn cancel_advice(error: Option<&str>) -> (String, Wait) {
             "repair the helper or its sudo rule for the write account on the target"
         }
         Some("helper_refused") => {
-            "the target refused the signed plan: repair its approvers file or its clock"
+            "the target refused the signed plan: outputs.cancel.detail of the record line says why. \
+             With plan_expired and a correct clock, only the wait helps. For any other reason, \
+             repair the target's approvers file, clock or host key"
         }
         Some("mode_failed" | "no_result") => {
             "the helper failed to mark the plan as used: look at the target's disk and the helper"
@@ -1080,7 +1086,7 @@ mod tests {
 
     #[test]
     fn approve_unknown_with_a_block_that_is_not_used_says_why_or_until_when_to_wait() {
-        for error in ["key_revoked", "key_unknown", "signature_invalid"] {
+        for error in ["key_revoked", "signature_invalid"] {
             assert_eq!(
                 advice_of(unknown_response(
                     Some("block_not_used"),
@@ -1093,7 +1099,12 @@ mod tests {
                 )
             );
         }
-        let rows: [(&[Option<&str>], &str); 11] = [
+        let rows: [(&[Option<&str>], &str); 12] = [
+            (
+                &[Some("key_unknown")],
+                "the key is not in the approvers file of the tool's machine: put its line back if \
+                 somebody removed it by mistake",
+            ),
             (
                 &[Some("approvers_file_invalid")],
                 "repair the approvers files on the tool's machine",
@@ -1121,7 +1132,9 @@ mod tests {
             ),
             (
                 &[Some("helper_refused")],
-                "the target refused the signed plan: repair its approvers file or its clock",
+                "the target refused the signed plan: outputs.cancel.detail of the record line says \
+                 why. With plan_expired and a correct clock, only the wait helps. For any other \
+                 reason, repair the target's approvers file, clock or host key",
             ),
             (
                 &[Some("mode_failed"), Some("no_result")],

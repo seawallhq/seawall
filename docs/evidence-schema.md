@@ -327,11 +327,11 @@ An `outcome` line of a fix holds the executor's answer in `outputs.apply`, `outp
 | `error` | When | What it says of the target |
 | --- | --- | --- |
 | `executor_unreachable` | The gateway got no connection to the executor. For a `confirm` or a `reverse`, it waits up to 180 seconds while the executor's queue of waiting connections is full | Nothing was sent, so this request changed nothing |
-| `executor_no_response` | The gateway had a connection, and no whole answer came within 180 seconds, the connection was lost, or the answer had another form | The executor can still finish the request, so the `state` is `unknown` |
+| `executor_no_response` | The gateway had a connection, and no whole answer came within 180 seconds, the connection was lost, or the answer had another form | The executor can still finish the request. The `state` is `unknown` for a confirm or a reverse. For an apply, "Recovered outcome lines" gives it |
 
 After `executor_unreachable`, the `state` is `failed` for an apply and `unknown` for a confirm. For a reverse it is `failed`, or `unknown` when the guard timer is still armed or the plan was `unknown` before.
 
-`outputs.cancel` of a recovered line can hold the same two errors. A `cancel` has a limit of at most 60 seconds, and its answer does not decide the `state`. "Recovered outcome lines" gives the rule for that `state`.
+`outputs.cancel` can hold the same two errors, on a recovered line and on the line of a failed apply. A `cancel` has the limit of 180 seconds too, and its answer does not decide the `state`. "Recovered outcome lines" gives the rule for that `state`.
 
 ### Control lines
 
@@ -383,7 +383,7 @@ These values of `reason` appear only on a line with these keys:
 | `block_not_used` | `nonce` is `unused`, and the block's `not-after` passed less than 5 minutes ago or not yet |
 | `write_lock_held` | `nonce` is `held`: the block is used, and a run of the helper still holds the write lock of the target |
 | `target_changed` | The scope file now gives the target another host, port or host key than at the approval. The gateway read nothing from the target and sent no `cancel`. Only a line of `fix_approve` has this reason |
-| `recovery_timeout` | The time for the steps, 220 seconds for a target, ended first |
+| `recovery_timeout` | The time for the steps, 270 seconds for a target, ended first |
 
 Any other reason is the one of the gate or of the read that failed.
 
