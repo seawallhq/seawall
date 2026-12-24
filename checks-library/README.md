@@ -226,7 +226,7 @@ The checks of this table read the metadata of one file, or of each file that mat
 | `files-opasswd` | `/etc/security/opasswd` | `0600` | `root` | `root` |
 | `files-tls-private-keys` | `/etc/ssl/private` and the files in it | `0710` for the folder, `0640` for a file | `root` | Not read |
 | `files-auth-log` | `/var/log/auth.log` | `0640` | `root` on Debian, `root` or `syslog` on Ubuntu | `adm`, `root` |
-| `files-syslog` | `/var/log/syslog` | `0640` | `root` on Debian, `syslog` on Ubuntu | `adm`, `root` |
+| `files-syslog` | `/var/log/syslog` | `0640` | `root` on Debian, `root` or `syslog` on Ubuntu | `adm`, `root` |
 | `files-cloud-init-log` | `/var/log/cloud-init.log` | `0640` | `root` or `syslog` | Not read |
 | `files-var-log-dir` | `/var/log` | `0775` | `root` | `root`, `syslog` |
 | `files-journal-dirs` | The journal folders | `2755` | `root` | `root`, `systemd-journal` |

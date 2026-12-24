@@ -137,8 +137,8 @@ fn each_host_wide_trust_file_is_a_finding() {
     }
 }
 
-/// `root` is a safe owner of each log. rsyslog writes the login log as `syslog` on Ubuntu, and
-/// cloud-init gives its log to `syslog` on each release where that account exists.
+/// `root` is a safe owner of each log. rsyslog writes the login log and the system log as `syslog` on
+/// Ubuntu, and cloud-init gives its log to `syslog` on each release where that account exists.
 #[test]
 fn the_logs_have_a_safe_owner() {
     let library = built_in();
@@ -148,6 +148,9 @@ fn the_logs_have_a_safe_owner() {
             ("files-auth-log", "auth_log", "root", false),
             ("files-auth-log", "auth_log", "syslog", !ubuntu),
             ("files-auth-log", "auth_log", "1000", true),
+            ("files-syslog", "syslog_file", "root", false),
+            ("files-syslog", "syslog_file", "syslog", !ubuntu),
+            ("files-syslog", "syslog_file", "1000", true),
             ("files-cloud-init-log", "cloud_init_log", "root", false),
             ("files-cloud-init-log", "cloud_init_log", "syslog", false),
             ("files-cloud-init-log", "cloud_init_log", "1000", true),

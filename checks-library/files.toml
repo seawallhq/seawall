@@ -185,7 +185,7 @@ read = [
   { fact = "file_meta", argument = "auth_log", unset_is = "clean", finding_when = { any_line = { 4 = { group_not_in = ["adm", "root"] } } } },
 ]
 fix = { step = "file_restrict", path = "auth_log" }
-advice = "Users outside the group adm can read or change /var/log/auth.log, or its owner is neither root nor, on Ubuntu, syslog. It names accounts and addresses, and a changed log hides an attack. To fix it, run chmod 0640 /var/log/auth.log. When the owner is wrong, run chown syslog:adm if rsyslog writes the log on Ubuntu, and chown root:adm otherwise. Check the create line of logrotate and the file mode of rsyslog too, or the next log file is open again. A program that reads the log as another user needs the group adm."
+advice = "Users outside the group adm can read or change /var/log/auth.log, or its owner is neither root nor, on Ubuntu, syslog. It names accounts and addresses, and a changed log hides an attack. To fix it, run chmod 0640 /var/log/auth.log. When the owner or the group is wrong, run chown syslog:adm if rsyslog writes the log on Ubuntu, and chown root:adm otherwise. Check the create line of logrotate and the file mode of rsyslog too, or the next log file is open again. A program that reads the log as another user needs the group adm."
 refs = "cis-pending"
 
 # The cloud-init of Debian 12 keeps the mode 0644 with which it created the log, so a stock machine
@@ -247,17 +247,18 @@ read = [
 fix = { step = "file_restrict", path = "journalctl" }
 advice = "Another user than root can change /usr/bin/journalctl, and so hide lines of the journal or run code as whoever reads it. Reinstall the package with apt-get install --reinstall systemd, because the program can be changed already. Then run chown root /usr/bin/journalctl and chmod 0755 /usr/bin/journalctl. Nothing that a user needs stops working."
 
+# Ubuntu accepts both owners, as in files-auth-log.
 [[check]]
 id = "files-syslog"
 title = "The system log is closed to others"
 exposure = "detection"
 read = [
   { fact = "file_meta", argument = "syslog_file", unset_is = "clean", finding_when = { any_line = { 2 = { mode_exceeds = "0640" } } } },
-  { fact = "file_meta", argument = "syslog_file", unset_is = "clean", finding_when = { any_line = { 3 = { owner_not = "root" } } }, finding_when_by_distribution = { "ubuntu 24.04" = { any_line = { 3 = { owner_not = "syslog" } } }, "ubuntu 22.04" = { any_line = { 3 = { owner_not = "syslog" } } } } },
+  { fact = "file_meta", argument = "syslog_file", unset_is = "clean", finding_when = { any_line = { 3 = { owner_not = "root" } } }, finding_when_by_distribution = { "ubuntu 24.04" = { any_line = { 3 = { not_in = ["root", "syslog"] } } }, "ubuntu 22.04" = { any_line = { 3 = { not_in = ["root", "syslog"] } } } } },
   { fact = "file_meta", argument = "syslog_file", unset_is = "clean", finding_when = { any_line = { 4 = { group_not_in = ["adm", "root"] } } } },
 ]
 fix = { step = "file_restrict", path = "syslog_file" }
-advice = "Users outside the group adm can read or change /var/log/syslog, or it has another owner than the one that the distribution sets. To fix it, run chmod 0640 /var/log/syslog, and chown syslog:adm on Ubuntu or chown root:adm on Debian. Check the create line of logrotate and the file mode of rsyslog too, or the next log file is open again. A program that reads the log as another user needs the group adm."
+advice = "Users outside the group adm can read or change /var/log/syslog, or its owner is neither root nor, on Ubuntu, syslog. To fix it, run chmod 0640 /var/log/syslog. When the owner or the group is wrong, run chown syslog:adm if rsyslog writes the log on Ubuntu, and chown root:adm otherwise. Check the create line of logrotate and the file mode of rsyslog too, or the next log file is open again. A program that reads the log as another user needs the group adm."
 refs = "cis-pending"
 
 [[check]]
