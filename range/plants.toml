@@ -381,6 +381,7 @@ values = [
   { fact = "sshd_option", argument = "x11forwarding", planted_value = "yes", clean_value = "no" },
   { fact = "sshd_option", argument = "disableforwarding", planted_value = "no", clean_value = "no" },
   { fact = "package_version", argument = "openssh-server", planted_value = "1:10.0p1-7+deb13u4", clean_value = "1:10.0p1-7+deb13u4" },
+  { fact = "sshd_match_keywords", planted_value = "permitrootlogin", clean_value = "none" },
 ]
 
 [[plant]]

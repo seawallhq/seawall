@@ -283,19 +283,21 @@ refs = "cis-pending"
 id = "ssh-x11-forwarding-off"
 title = "SSH does not forward X11"
 problem = "Programs here can open windows on a person's screen"
-means = "A person who logs in over the network can see windows of programs that run on this server. This happens only when the person's computer asks for it. Another setting can stop this, and the check cannot always tell."
+means = "A person who logs in over the network can see windows of programs that run on this server. This happens only when the person's computer asks for it. Another setting can stop this for some people or for all, and the check cannot always tell."
 why = "The risk is for the person who connects in this way. Somebody who controls this server can then read what the person types and sees."
 # DisableForwarding yes stops X11 only from the fix of CVE-2025-32728 on, and sshd -T prints the same
-# on both sides of the fix. So the check trusts it only on a package with the fix.
+# on both sides of the fix. So the check trusts it only on a package with the fix. A Match block can
+# set it to no for some logins, which sshd -T does not show, so the check trusts it only without one.
 read = [
   { fact = "sshd_option", argument = "x11forwarding", finding_when = { not_equals = "no" }, unset_is = "finding" },
   { fact = "sshd_option", argument = "disableforwarding", finding_when = { not_equals = "yes" }, unset_is = "finding" },
   { fact = "package_version", argument = "openssh-server", finding_when = { version_below = "1:10.0p1-1" }, finding_when_by_distribution = { "debian 12" = { version_below = "1:9.2p1-2+deb12u6" }, "ubuntu 24.04" = { version_below = "1:9.6p1-3ubuntu13.11" }, "ubuntu 22.04" = { version_below = "1:8.9p1-3ubuntu0.13" } } },
   { fact = "package_version", argument = "openssh-server", finding_when = { equals = "not-installed" } },
+  { fact = "sshd_match_keywords", unset_is = "clean", finding_when = { any_line = { 1 = { equals = "disableforwarding" } } } },
 ]
 combine = "first-and-any"
 fix = { step = "sshd_set", setting = "x11forwarding-no" }
-advice = "SSH forwards X11, so a program on this server can read the keyboard and the screen of a person who signs in with X11 forwarding. To fix it, write X11Forwarding no in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. Graphical programs of this server no longer show on the client's screen. DisableForwarding yes is not enough when openssh-server is older than the fix of CVE-2025-32728 or is not installed as a package, because SSH can then still forward X11."
+advice = "SSH forwards X11, so a program on this server can read the keyboard and the screen of a person who signs in with X11 forwarding. To fix it, write X11Forwarding no in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. Graphical programs of this server no longer show on the client's screen. DisableForwarding yes is not enough in three cases: openssh-server is older than the fix of CVE-2025-32728, it is not installed as a package, or a Match block sets DisableForwarding again. SSH can then still forward X11."
 refs = "cis-pending"
 
 # Each comparison of the file checks is a read of its own, so a wrong mode or a wrong owner alone

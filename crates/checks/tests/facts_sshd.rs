@@ -256,6 +256,7 @@ fn the_sshd_checks_match_their_table() {
         };
         if id == "ssh-x11-forwarding-off" {
             reads.push(key(Fact::PackageVersion, &["openssh-server"]));
+            reads.push(key(Fact::SshdMatchKeywords, &[]));
         }
         assert_eq!(check.needed_reads(), reads, "{id}");
         // No sshd check becomes a plan: a person makes the change.
@@ -353,26 +354,28 @@ fn disable_forwarding_counts_only_where_the_server_applies_it() {
     use State::{Clean, Finding};
     let library = built_in();
     let fixed = "1:10.0p1-7+deb13u4";
+    // The release, the single option, disableforwarding, the package, the keyword that a `Match` block
+    // sets, and the states of TCP and X11.
     #[rustfmt::skip]
     let rows = [
+        // The block does not turn `DisableForwarding` off.
+        ("debian 13", "yes", "yes", fixed, "x11forwarding", Clean, Clean),
+        // The block can turn it off for its logins. TCP leaves that to `ssh-match-overrides`.
+        ("debian 13", "yes", "yes", fixed, "disableforwarding", Clean, Finding),
         // `local` and `remote` are values of `AllowTcpForwarding` only.
-        // The release, the single option, disableforwarding, the package, and the states of TCP and X11.
-        ("debian 13", "yes", "yes", fixed, Clean, Clean),
-        ("debian 13", "yes", "no", fixed, Finding, Finding),
-        ("debian 13", "local", "no", fixed, Finding, Finding),
-        ("debian 13", "remote", "no", fixed, Finding, Finding),
-        ("debian 13", "no", "no", fixed, Clean, Clean),
-        ("debian 13", "yes", "yes", "1:9.9p2-1", Clean, Finding),
-        ("debian 12", "yes", "yes", "1:9.2p1-2+deb12u5", Clean, Finding),
-        ("debian 12", "yes", "yes", "1:9.2p1-2+deb12u6", Clean, Clean),
-        ("ubuntu 24.04", "yes", "yes", "1:9.6p1-3ubuntu13.10", Clean, Finding),
-        ("ubuntu 24.04", "yes", "yes", "1:9.6p1-3ubuntu13.11", Clean, Clean),
-        ("ubuntu 22.04", "yes", "yes", "1:8.9p1-3ubuntu0.12", Clean, Finding),
-        ("ubuntu 22.04", "yes", "yes", "1:8.9p1-3ubuntu0.13", Clean, Clean),
+        ("debian 13", "local", "no", fixed, "none", Finding, Finding),
+        ("debian 13", "remote", "no", fixed, "none", Finding, Finding),
+        ("debian 13", "yes", "yes", "1:9.9p2-1", "none", Clean, Finding),
+        ("debian 12", "yes", "yes", "1:9.2p1-2+deb12u5", "none", Clean, Finding),
+        ("debian 12", "yes", "yes", "1:9.2p1-2+deb12u6", "none", Clean, Clean),
+        ("ubuntu 24.04", "yes", "yes", "1:9.6p1-3ubuntu13.10", "none", Clean, Finding),
+        ("ubuntu 24.04", "yes", "yes", "1:9.6p1-3ubuntu13.11", "none", Clean, Clean),
+        ("ubuntu 22.04", "yes", "yes", "1:8.9p1-3ubuntu0.12", "none", Clean, Finding),
+        ("ubuntu 22.04", "yes", "yes", "1:8.9p1-3ubuntu0.13", "none", Clean, Clean),
         // Nothing says which server runs.
-        ("debian 13", "yes", "yes", "not-installed", Clean, Finding),
+        ("debian 13", "yes", "yes", "not-installed", "none", Clean, Finding),
     ];
-    for (release, option, disabled, version, tcp, x11) in rows {
+    for (release, option, disabled, version, block, tcp, x11) in rows {
         for (id, want) in [
             ("ssh-tcp-forwarding-off", tcp),
             ("ssh-x11-forwarding-off", x11),
@@ -382,9 +385,10 @@ fn disable_forwarding_counts_only_where_the_server_applies_it() {
                 .needed_reads()
                 .into_iter()
                 .map(|read| {
-                    let value = match (read.fact, read.words[0].as_str()) {
+                    let value = match (read.fact, read.words.first().map(String::as_str)) {
                         (Fact::PackageVersion, _) => version,
-                        (_, "disableforwarding") => disabled,
+                        (Fact::SshdMatchKeywords, _) => block,
+                        (_, Some("disableforwarding")) => disabled,
                         _ => option,
                     };
                     (read, value)
@@ -394,7 +398,7 @@ fn disable_forwarding_counts_only_where_the_server_applies_it() {
             assert_eq!(
                 (state, reason),
                 (want, None),
-                "{id} {release} {option} {disabled} {version}"
+                "{id} {release} {option} {disabled} {version} {block}"
             );
         }
     }

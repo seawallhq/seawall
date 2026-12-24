@@ -415,7 +415,7 @@ The other checks of the SSH server's settings read `sshd_option` or `sshd_match_
 | `ssh-root-login-off` | `PermitRootLogin yes` | `sshd_option permitrootlogin`: `yes` | `PermitRootLogin no`: `no` |
 | `ssh-tcp-forwarding-off` | `AllowTcpForwarding yes` | `sshd_option allowtcpforwarding`: `yes`, and `disableforwarding`: `no` | `AllowTcpForwarding no`: `no` |
 | `ssh-use-pam` | `UsePAM no` | `sshd_option usepam`: `no` | `UsePAM yes`: `yes` |
-| `ssh-x11-forwarding-off` | `X11Forwarding yes` | `sshd_option x11forwarding`: `yes`, `disableforwarding`: `no`, and `package_version openssh-server`: the version of the image | `X11Forwarding no`: `no` |
+| `ssh-x11-forwarding-off` | `X11Forwarding yes` | `sshd_option x11forwarding`: `yes`, `disableforwarding`: `no`, `package_version openssh-server`: the version of the image, and `sshd_match_keywords`: `permitrootlogin` | `X11Forwarding no`: `no` |
 | `ssh-user-environment-off` | `PermitUserEnvironment yes` | `sshd_option permituserenvironment`: `yes` | `PermitUserEnvironment no`: `no` |
 | `ssh-log-level` | `LogLevel QUIET` | `sshd_option loglevel`: `SILENT` | `LogLevel VERBOSE`: `VERBOSE` |
 | `ssh-banner` | `Banner none` | `sshd_option banner`: `none` | `Banner /etc/issue.net`: `/etc/issue.net` |

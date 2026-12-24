@@ -1627,7 +1627,7 @@ The keys:
 *   `combine` is `any` (a finding when any read is a finding, the default), `all` or `first-and-any`.
     `first-and-any` is a finding when the first read and at least one other read are findings, and needs two or more reads.
     It serves `pam-pwquality-classes`: `minclass` is below 4, and one of the four credits does not ask for its class.
-    It also serves `ssh-x11-forwarding-off`: `X11Forwarding` is not `no`, and `DisableForwarding` is not `yes` or the `openssh-server` package is not known to apply it to X11.
+    It also serves `ssh-x11-forwarding-off`: `X11Forwarding` is not `no`, and one of these holds: `DisableForwarding` is not `yes`, the `openssh-server` package is not known to apply it to X11, or a `Match` block sets `DisableForwarding` again.
     `all` serves checks such as "no time daemon runs", which reads `unit chrony.service` and `unit systemd-timesyncd.service`.
 *   `retest` is `findings` (the default: the re-test timer re-runs the check when it has a closed finding, or an open one that only a person can fix, as "Re-test" in [seawall.md](seawall.md) says) or `always` (the re-test timer runs it on every target each time).
     `always` serves checks whose state can change without a fix: `boot-os-supported`, `firewall-seawall-tables-loaded`, `kernel-reboot-pending`, `package-below-fixed` and the advisory data checks.
