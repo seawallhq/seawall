@@ -199,7 +199,7 @@ struct Config {
     /// request.
     read_key: PathBuf,
     /// The tool-side approvers file, read at each `fix_approve` and `scope_check` request, and before
-    /// each `cancel` of the recovery.
+    /// each `cancel`, at a start and after a failed `apply`.
     approvers: PathBuf,
     /// The fingerprints of the revoked approver keys, read when `approvers` is.
     approvers_revoked: PathBuf,
@@ -960,7 +960,8 @@ enum Gate {
 /// it, because the executor applies a kept plan only with the current helper.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GateUse {
-    /// `scope_check`, `check`, `retest` and the recovery read of `pending` at start.
+    /// `scope_check`, `check`, `retest`, and the reads of `nonce` and `pending` in the recovery at
+    /// start and after a failed apply.
     Read,
     /// `fix_plan`, before any plan is kept.
     FixPlan,
@@ -1032,7 +1033,8 @@ fn gate_fields(sums: &HelperSums, matched: SumMatch) -> Map<String, Value> {
 
 /// The gate of one target: it reads `helper_checksum` with the pinned host key and compares it
 /// with the checksums of the helper that ships with the tool. `scope_check`, `check`,
-/// `retest`, `fix_plan` and the recovery all use it, so they never differ. The read ends after
+/// `retest`, `fix_plan`, `fix_approve` after a failed apply and the recovery all use it, so they
+/// never differ. The read ends after
 /// `limit`.
 fn gate(target: &scope::Target, ssh: &Ssh, use_: GateUse, limit: Duration) -> Gate {
     let result = match ssh {
@@ -3242,7 +3244,7 @@ impl<'a> Fix<'a> {
             }
         };
         let mut checks = LiveHealth {
-            target,
+            target: target.clone(),
             key,
             runtime: None,
             comparison: None,
@@ -3264,6 +3266,22 @@ impl<'a> Fix<'a> {
             signer,
             signature: signature.to_string(),
         };
+        // The files are read again: the apply can have taken minutes, and a key can be revoked since.
+        // The target stays the one of the apply: a changed entry can name another machine.
+        let mut settle = |plan: &fix_flow::Plan, signature: &str| {
+            with_ssh(&gateway.config.read_key, |ssh| {
+                let mut live = LiveRecovery {
+                    config: &gateway.config,
+                    scope: scope::load(&gateway.config.scope),
+                    applied: Some(&target),
+                    ssh,
+                    executor_wait: Duration::ZERO,
+                    start: Instant::now(),
+                    during: "fix_approve",
+                };
+                recover::settle(plan, signature, &mut live, RECOVERY_LIMITS)
+            })
+        };
         let mut write = |line: fix_flow::Line| self.write_line(&plan, line);
         fix_flow::approve(
             &gateway.plans,
@@ -3271,6 +3289,7 @@ impl<'a> Fix<'a> {
             &approval,
             &mut executor,
             &mut checks,
+            &mut settle,
             &mut write,
         )
     }
@@ -3617,21 +3636,33 @@ fn bind(socket: &Path) -> UnixListener {
     listener
 }
 
-/// The steps of the recovery on the targets of the scope file: the gate of `scope_check` and the
-/// reads as `seawall-read`, and the `cancel` through the executor.
+/// The steps of the recovery at start, and of the settlement of a failed apply, on the targets of
+/// the scope file: the gate of `scope_check` and the reads as `seawall-read`, and the `cancel`
+/// through the executor.
 struct LiveRecovery<'a> {
     config: &'a Config,
     scope: Result<scope::Scope, String>,
+    /// The target that the failed apply was for, as `fix_approve` resolved it. `None` for the
+    /// recovery at start: the record does not keep the address of a plan's target.
+    applied: Option<&'a scope::Target>,
     ssh: &'a Ssh,
     /// What is left of the time to wait for the executor's socket.
     executor_wait: Duration,
     start: Instant,
+    /// What runs the steps, for the lines on standard error: `recovery` or `fix_approve`.
+    during: &'static str,
 }
 
 impl LiveRecovery<'_> {
+    /// The target with this name. An entry with another host, port or host key than the target of
+    /// the failed apply gives `target_changed`: another machine says nothing about that apply.
     fn target(&self, name: &str) -> Result<&scope::Target, &'static str> {
         let scope = self.scope.as_ref().map_err(|_| "scope_file_invalid")?;
-        scope.get(name).ok_or("not_in_scope")
+        let entry = scope.get(name).ok_or("not_in_scope")?;
+        match self.applied {
+            Some(applied) if applied.identity() != entry.identity() => Err("target_changed"),
+            _ => Ok(entry),
+        }
     }
 
     /// Reads a fact on a target that passed the gate.
@@ -3650,7 +3681,8 @@ impl LiveRecovery<'_> {
         let call = read::inspect(target, Arc::clone(key), fact, argument, limit);
         runtime.block_on(call).map_err(|e| {
             eprintln!(
-                "seawall-gatewayd: recovery: reading {fact} on {name}: {}",
+                "seawall-gatewayd: {}: reading {fact} on {name}: {}",
+                self.during,
                 e.detail()
             );
             e.reason()
@@ -3663,7 +3695,10 @@ impl recover::Live for LiveRecovery<'_> {
         match gate(self.target(name)?, self.ssh, GateUse::Read, limit) {
             Gate::Passed { .. } => Ok(()),
             Gate::Stopped { reason, .. } => {
-                eprintln!("seawall-gatewayd: recovery: the gate of {name}: {reason}");
+                eprintln!(
+                    "seawall-gatewayd: {}: the gate of {name}: {reason}",
+                    self.during
+                );
                 Err(reason)
             }
         }
@@ -3685,7 +3720,8 @@ impl recover::Live for LiveRecovery<'_> {
             });
         if let Err((reason, detail)) = &checked {
             eprintln!(
-                "seawall-gatewayd: recovery: no cancel of plan {} on {}: {reason}{}",
+                "seawall-gatewayd: {}: no cancel of plan {} on {}: {reason}{}",
+                self.during,
                 block.plan_id,
                 block.target,
                 detail.as_ref().map_or(String::new(), |d| format!(": {d}"))
@@ -3704,8 +3740,12 @@ impl recover::Live for LiveRecovery<'_> {
         if fix_flow::effect(&reply) != fix_flow::Effect::Done {
             let outputs = reply.outputs();
             eprintln!(
-                "seawall-gatewayd: recovery: the cancel of plan {} on {}: {}: {}",
-                request["plan_id"], request["target"], outputs["error"], outputs["detail"]
+                "seawall-gatewayd: {}: the cancel of plan {} on {}: {}: {}",
+                self.during,
+                request["plan_id"],
+                request["target"],
+                outputs["error"],
+                outputs["detail"]
             );
         }
         reply
@@ -3770,9 +3810,11 @@ fn recover(config: &Config, scan: recover::Scan, writer: &mut Writer, plans: &fi
         let mut live = LiveRecovery {
             config,
             scope: scope::load(&config.scope),
+            applied: None,
             ssh,
             executor_wait: EXECUTOR_START_WAIT,
             start: Instant::now(),
+            during: "recovery",
         };
         recover::resolve(&scan.open, &mut live, RECOVERY_LIMITS)
     });
@@ -3802,13 +3844,18 @@ fn recover(config: &Config, scan: recover::Scan, writer: &mut Writer, plans: &fi
     }
 }
 
-/// The limits of the recovery. The start of the gateway waits for it, so a target or an executor
-/// that does not answer holds the start for the time of one target at most, and never the next
-/// target.
+/// The limits of the recovery at start, and of the steps after a failed apply in `fix_approve`. The
+/// start of the gateway waits for the recovery, so a target or an executor that does not answer
+/// holds the start for the time of one target at most, and never the next target.
+///
+/// The time of one target is the sum of the steps of one plan: the gate, the `cancel` and the reads
+/// of `nonce` and `pending`. So a slow gate never cuts the time of the `cancel` below that of every
+/// other request to the executor ([`EXECUTOR_SECONDS`](gateway::limits::EXECUTOR_SECONDS)). At a
+/// start, a second plan of the same target gets what the first one left.
 const RECOVERY_LIMITS: recover::Limits = recover::Limits {
-    target: Duration::from_secs(150),
+    target: Duration::from_secs(gateway::limits::SETTLE_SECONDS),
     read: read::CALL_TIMEOUT,
-    cancel: Duration::from_secs(60),
+    cancel: Duration::from_secs(gateway::limits::EXECUTOR_SECONDS),
 };
 /// How long one start of the gateway waits for the socket of the executor, all targets together.
 /// At boot the executor can start listening after the gateway starts.
@@ -3938,6 +3985,13 @@ pub(crate) mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
+
+    /// The gate and both reads can take their whole time, and the `cancel` still has all of its own.
+    #[test]
+    fn the_recovery_and_the_settlement_leave_the_cancel_its_whole_time() {
+        let limits = RECOVERY_LIMITS;
+        assert!(limits.target >= limits.read * 3 + limits.cancel);
+    }
 
     const CUR_X86: &str = "1111111111111111111111111111111111111111111111111111111111111111";
     const CUR_ARM: &str = "2222222222222222222222222222222222222222222222222222222222222222";

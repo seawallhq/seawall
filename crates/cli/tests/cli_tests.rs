@@ -3062,13 +3062,37 @@ fn fix_approve_reversed_after_a_failed_health_check() {
 
 #[test]
 fn fix_approve_unknown() {
-    let (out, _) = Approve::new().approve(run_response("unknown", json!([])), &[]);
+    let t = Approve::new();
+    let (out, _) = t.approve(run_response("unknown", json!([])), &[]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(stdout(&out).contains("state: unknown\n"));
     assert_eq!(
-        stderr(&out),
-        format!("seawall: fix approve: plan {PLAN_ID} ended unknown\n")
+        stdout(&out),
+        format!(
+            "{}plan: {PLAN_ID}\ntarget: web-1\nstate: unknown\nwhat to do: run seawall fix reverse {PLAN_ID} first. When that changes nothing, restart the gateway: sudo systemctl restart seawall-gatewayd.service\nfingerprint: {FP2}\n",
+            ssh_card()
+        )
     );
+    let ended = format!("seawall: fix approve: plan {PLAN_ID} ended unknown\n");
+    assert_eq!(stderr(&out), ended);
+
+    // The response that a unit test of the gateway builds.
+    let file = include_str!("../../gateway/tests/support/fix_approve_unknown.json");
+    let response: Value = serde_json::from_str(file).unwrap();
+    assert_eq!(response["plan_id"], PLAN_ID);
+    let fingerprint = response["fingerprint"].as_str().unwrap();
+    let (out, _) = t.approve(response.to_string(), &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "{}plan: {PLAN_ID}\ntarget: web-1\nstate: unknown\nwhat to do: install the current helper on the target. Then restart the gateway: sudo systemctl restart seawall-gatewayd.service. If this cannot be repaired, wait until 1970-01-12T13:52:41Z and then restart the gateway\nfingerprint: {fingerprint}\n",
+            ssh_card()
+        )
+    );
+    assert_eq!(stderr(&out), ended);
+    let (out, _) = t.approve(response.to_string(), &["--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(json_of(&out), as_printed(&response.to_string()));
 }
 
 #[test]
@@ -3124,6 +3148,22 @@ fn fix_approve_record_failed_with_the_plan_state() {
     assert_eq!(
         json_of(&out),
         json!({"ok": false, "error": "record_failed", "detail": null, "plan_id": PLAN_ID, "state": "applied", "fingerprint": null})
+    );
+
+    // A plan that ended `unknown`: the record first, then the target.
+    let response = json!({"ok": false, "error": "record_failed", "plan_id": PLAN_ID, "state": "unknown", "reason": "unreachable", "wait_until": "2026-12-25T10:05:00Z"});
+    let (out, _) = t.approve(response.to_string(), &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "{}plan: {PLAN_ID}\nstate: unknown\nwhat to do first: repair the write of the record, because a gateway that cannot write its recovery line does not start\nwhat to do: repair the connection to the target. Then restart the gateway: sudo systemctl restart seawall-gatewayd.service\nfingerprint: unknown\n",
+            ssh_card()
+        )
+    );
+    assert_eq!(
+        stderr(&out),
+        "seawall: fix approve refused: record_failed\n"
     );
 }
 

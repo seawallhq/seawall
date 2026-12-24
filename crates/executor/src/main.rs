@@ -16,8 +16,8 @@
 //! The target can refuse, reset or close the connection before it shows its host key, as sshd does
 //! while it reloads. For `confirm` and `reverse`, the executor then connects again, until the gate's
 //! time limit ends. For `apply` it connects once, so a change that the operator stopped does not
-//! reach the target on a later attempt. For `cancel` it connects once too, because the gateway
-//! gives that request a short limit of its own. It sends no command before the connection is open,
+//! reach the target on a later attempt. For `cancel` it connects once too, because that request
+//! has a limit of its own in the gateway. It sends no command before the connection is open,
 //! and it sends each command once.
 //!
 //! An `apply` request carries the plan block and the approver's armored signature over it. The
@@ -432,7 +432,7 @@ async fn execute(
 /// The gate and the mode command of `execute`. Only the connect is tried again, so each command is
 /// sent at most once. The connect of an `apply` is not tried again: the gateway reads its stop flag
 /// before it sends the request, and the executor does not know the flag. Nor is that of a `cancel`,
-/// for which the gateway waits only a short time. `confirm` and `reverse` end a change that is
+/// which has a limit of its own in the gateway. `confirm` and `reverse` end a change that is
 /// already on the target.
 async fn gate_and_mode(
     target: &Target,
@@ -753,7 +753,8 @@ mod tests {
     }
 
     /// The gateway waits longer for an answer than a request can take here. The 30 seconds cover the
-    /// close of the channel and of the session, 1 second each, and a busy machine.
+    /// close of the channel and of the session, 1 second each, and a busy machine. A `cancel` has the
+    /// same limit, so the gateway never gives up one that still holds a connection here.
     #[test]
     fn the_gateway_waits_longer_than_a_request_takes() {
         let limit = Duration::from_secs(gateway::limits::EXECUTOR_SECONDS);

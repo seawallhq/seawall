@@ -18,6 +18,9 @@
 //! loader takes at most 12 reads. The largest such line has 4 reads of 64 KiB and 8 of 256 KiB, at
 //! most 18 MiB. A fact of 4 MiB, which no check reads yet, could pass it when
 //! every byte of its value is escaped. The command line then refuses the response and ends.
+//!
+//! [`EXECUTOR_SECONDS`] and [`SETTLE_SECONDS`] are no bounds of an answer. They are the limits of one
+//! request to the executor and of the steps after a failed apply.
 
 use protocol::facts::Fact;
 
@@ -27,14 +30,21 @@ use crate::ssh::CLOSE_TIMEOUT;
 /// The seconds that one helper call takes at most.
 pub const CALL_SECONDS: u64 = 30;
 
-/// The seconds that one `apply`, `confirm` or `reverse` request to the executor takes at most, from
-/// the connect to the last byte of the answer.
+/// The seconds that one request to the executor takes at most, from the connect to the last byte of
+/// the answer: an `apply`, `confirm`, `reverse` or `cancel`.
 ///
 /// The executor itself needs at most 122 seconds after it has the request: 30 for the gate with its
 /// connects, 90 for the mode command, and 1 each for the close of the channel and of the session.
 /// The rest is margin for a busy machine. A call that ends at this limit leaves its plan
 /// `unknown`, so a limit below the executor's own time would do that to a fix that still works.
+///
+/// The executor counts a connection until its work ends, also when the gateway has gone. A `cancel`
+/// that the gateway gave up earlier would still hold one, next to the one of a new request.
 pub const EXECUTOR_SECONDS: u64 = 180;
+
+/// The seconds that the steps for one target take at most, after a failed apply and at a start: the
+/// gate, a `cancel`, and the reads of `nonce` and `pending`.
+pub const SETTLE_SECONDS: u64 = 3 * CALL_SECONDS + EXECUTOR_SECONDS;
 
 /// The most helper calls of one `fix_plan`: the gate, `os_release` and the reads of one check and
 /// of all its requirements, which the library loader bounds.
@@ -77,7 +87,8 @@ pub const PORTS_SECONDS: u64 =
 /// The seconds that the target calls of one `fix_approve` take at most: the state before the step,
 /// the apply, `ssh_reconnect`, the state after the step, then the confirm or the reverse.
 /// `tcp_connect` is not in the sum, because no step type has it together with a check that compares
-/// the two states.
+/// the two states. After a failed apply, the steps of [`SETTLE_SECONDS`] take the place of all that
+/// comes after the apply, and need less time.
 pub const FIX_APPROVE_SECONDS: u64 = HEALTH_READ_SECONDS
     + PORTS_SECONDS
     + EXECUTOR_SECONDS
@@ -86,6 +97,9 @@ pub const FIX_APPROVE_SECONDS: u64 = HEALTH_READ_SECONDS
     + HEALTH_READ_SECONDS
     + PORTS_SECONDS
     + EXECUTOR_SECONDS;
+const _: () = assert!(
+    HEALTH_READ_SECONDS + PORTS_SECONDS + EXECUTOR_SECONDS + SETTLE_SECONDS <= FIX_APPROVE_SECONDS
+);
 
 /// The most bytes of one result in an answer, as a multiple of the `max_output` of its fact.
 ///

@@ -1,5 +1,6 @@
 //! Recovery at start: the fix actions and the runs of domains that the record shows unfinished, and
-//! the stop state.
+//! the stop state. Also the settlement of a failed apply in the running gateway, which takes the
+//! same steps.
 //!
 //! At start, before the socket binds, the gateway reads the whole record (`startup.rs`) and gives
 //! each line to `Scanner`. It groups the fix lines (kinds `intent` and `outcome`, actions `apply` and
@@ -25,12 +26,16 @@
 //!
 //! `resolve` gives the `outcome` lines to write and the plans to keep in the plan table.
 //!
+//! `settle` runs the same steps for one plan while the gateway runs: when the executor answered the
+//! apply that the target is not changed, or when its answer was lost. `fix_flow::approve` calls it
+//! before it writes the outcome.
+//!
 //! A run of domains is open when its `intent` line has no `outcome` line, whether it was going or
 //! waiting. It gets the `outcome` `unknown` and does not start again: docs/designs/
 //! domain_assessment.md, "Runs".
 //!
 //! See docs/designs/seawall.md, "The helper" (the saved state and the timer), "Closed lists"
-//! (the fact `pending`), "Processes on the tool's machine" (Stop and "One plan per target at a
+//! (the fact `pending`), "Processes on the tool's machine" (`fix_approve`, Stop and "One plan per target at a
 //! time"), "Record" (kinds and states, fix lines, write order and unfinished actions) and
 //! "Detailed Implementation Plan", "5. `crates/gateway/`".
 
@@ -47,7 +52,7 @@ use crate::runs::{DOMAIN_DAILY, RUN};
 
 /// The seconds after its expiry from which a block that is not used counts as dead: the target
 /// refuses it by its own clock then, unless that clock is further behind the clock of the gateway.
-const EXPIRY_MARGIN: u64 = 5 * 60;
+pub const EXPIRY_MARGIN: u64 = 5 * 60;
 /// The reason of a plan whose block is not used and can still run.
 const BLOCK_NOT_USED: &str = "block_not_used";
 /// The reason of a plan whose nonce is used while a run of the helper holds the write lock.
@@ -246,7 +251,7 @@ impl Scanner {
     }
 }
 
-/// The longest time of each part of the recovery.
+/// The longest time of each part of the steps.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
     /// All steps for one target together.
@@ -260,8 +265,8 @@ pub struct Limits {
 /// Why the gateway accepts no `cancel` of a block: a reason of `fix_approve` and its detail.
 pub type KeyRefusal = (&'static str, Option<String>);
 
-/// The steps of the recovery on a target, each with the time it may take at most. A step that fails
-/// gives its reason.
+/// The steps on a target, for the recovery at start and for `settle`, each with the time it may take
+/// at most. A step that fails gives its reason.
 pub trait Live {
     /// The gate of a read.
     fn gate(&mut self, target: &str, limit: Duration) -> Result<(), &'static str>;
@@ -496,6 +501,49 @@ impl Steps {
     }
 }
 
+/// What the steps gave for one plan.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settled {
+    /// Whether the block can never run again and the target does not list the plan.
+    pub settled: bool,
+    /// `nonce`, `cancel`, `pending` and `reason`, as an `outcome` line keeps them.
+    pub outputs: Value,
+}
+
+impl Settled {
+    fn of(plan_id: &str, found: &Found, pending: Option<&[String]>) -> Settled {
+        let listed = pending.is_some_and(|ids| ids.iter().any(|id| id == plan_id));
+        Settled {
+            settled: found.open.is_none() && !listed,
+            outputs: json!({
+                "nonce": found.nonce,
+                "cancel": found.cancel,
+                "pending": pending,
+                "reason": found.open,
+            }),
+        }
+    }
+}
+
+/// Runs the steps for one plan whose apply failed or got no answer, with the approver's signature
+/// of its block.
+pub fn settle(plan: &Plan, signature: &str, live: &mut dyn Live, limits: Limits) -> Settled {
+    let open = OpenPlan {
+        plan_id: plan.id.clone(),
+        target: Some(plan.target.clone()),
+        open: Open::Unsettled("apply"),
+        plan: Some(plan.json()),
+        signature: Some(signature.to_string()),
+    };
+    let Steps { found, pending } = steps(&plan.target, &[&open], live, limits);
+    // One plan gives one `Found`. Without one, nothing shows that the block is used.
+    let found = found.into_iter().next().unwrap_or(Found {
+        open: Some(BLOCK_NOT_USED),
+        ..Found::default()
+    });
+    Settled::of(&plan.id, &found, pending.as_deref())
+}
+
 /// Runs the steps for each target of the open plans, one target after the other, and gives the
 /// lines and the plans to keep.
 pub fn resolve(open: &[OpenPlan], live: &mut dyn Live, limits: Limits) -> Resolution {
@@ -516,18 +564,12 @@ pub fn resolve(open: &[OpenPlan], live: &mut dyn Live, limits: Limits) -> Resolu
             None => Steps::failed(&plans, "no_target"),
         };
         for (plan, found) in plans.into_iter().zip(found) {
-            let listed = pending
-                .as_ref()
-                .is_some_and(|ids| ids.contains(&plan.plan_id));
-            let settled = found.open.is_none() && !listed;
-            let outputs = json!({
-                "plan_id": plan.plan_id,
-                "recovered": true,
-                "nonce": found.nonce,
-                "cancel": found.cancel,
-                "pending": pending,
-                "reason": found.open,
-            });
+            let Settled {
+                settled,
+                mut outputs,
+            } = Settled::of(&plan.plan_id, &found, pending.as_deref());
+            outputs["plan_id"] = json!(plan.plan_id);
+            outputs["recovered"] = json!(true);
             let (action, keep) = match plan.open {
                 Open::Unsettled(action) => (Some(action), PlanState::Unknown),
                 // The step can still be applied, as the last line of the plan says.
@@ -1086,6 +1128,119 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The plan of `open(id, target, ..)`, as the plan table holds it.
+    fn plan_in_table(id: &str, target: &str) -> Plan {
+        let mut plan = Plan::from_json(target, &plan_on(id, target)).unwrap();
+        plan.expires = EXPIRES;
+        plan
+    }
+
+    /// The settlement of one plan in the running gateway.
+    fn settle_one(live: &mut FakeLive) -> Settled {
+        settle(
+            &plan_in_table("p1", "web-1"),
+            "signature of p1",
+            live,
+            LIMITS,
+        )
+    }
+
+    #[test]
+    fn a_failed_apply_settles_as_the_recovery_settles_it() {
+        let nonces = [Ok("unused"), Ok("held"), Ok("used"), Err("helper_too_old")];
+        let margin = EXPIRES + EXPIRY_MARGIN;
+        let plans = [open("p1", "web-1", Open::Unsettled("apply"))];
+        for nonce in nonces {
+            for now in [NOW, EXPIRES + 1, margin, margin + 1] {
+                for listed in [false, true] {
+                    for pending in [Ok(()), Err("cannot_read")] {
+                        let case = format!("{nonce:?} {now} {listed} {pending:?}");
+                        let ids = if listed { vec!["p1".into()] } else { vec![] };
+                        let answers = Answers {
+                            nonce,
+                            pending: pending.map(|()| ids),
+                            ..Answers::default()
+                        };
+                        let mut at_start = FakeLive::new(&[("web-1", answers)]);
+                        at_start.now = now;
+                        let mut running = FakeLive::new(&[]);
+                        running.targets = at_start.targets.clone();
+                        running.now = now;
+                        let resolution = resolve(&plans, &mut at_start, LIMITS);
+                        let result = settle_one(&mut running);
+
+                        let line = &resolution.lines[0];
+                        assert_eq!(result.settled, line.state == State::Failed, "{case}");
+                        let mut outputs = result.outputs.clone();
+                        assert_eq!(outputs.as_object().unwrap().len(), 4, "{case}");
+                        outputs["plan_id"] = json!("p1");
+                        outputs["recovered"] = json!(true);
+                        assert_eq!(outputs, line.outputs, "{case}");
+                        assert_eq!(running.calls, at_start.calls, "{case}");
+                        assert_eq!(running.requests, at_start.requests, "{case}");
+
+                        let dead = nonce == Ok("used") || nonce == Ok("unused") && now > margin;
+                        let settles = dead && !listed && pending.is_ok();
+                        assert_eq!(result.settled, settles, "{case}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_settlement_sends_no_cancel_after_a_failed_gate_or_for_a_refused_key() {
+        let gate = Answers {
+            gate: Err("host_key_mismatch"),
+            ..Answers::default()
+        };
+        let mut live = FakeLive::new(&[("web-1", gate)]);
+        let result = settle_one(&mut live);
+        assert_eq!(live.calls, ["gate web-1"]);
+        assert!(!result.settled);
+        assert_eq!(
+            result.outputs,
+            json!({
+                "nonce": null,
+                "cancel": null,
+                "pending": null,
+                "reason": "host_key_mismatch",
+            })
+        );
+
+        for (nonce, settles) in [("used", true), ("unused", false)] {
+            let answers = Answers {
+                nonce: Ok(nonce),
+                ..Answers::default()
+            };
+            let mut live = FakeLive::new(&[("web-1", answers)]);
+            live.refused = HashMap::from([("signature of p1".into(), ("key_revoked", None))]);
+            let result = settle_one(&mut live);
+            assert!(live.requests.is_empty());
+            assert_eq!(live.calls[..2], ["gate web-1", "nonce 1"]);
+            assert_eq!(result.settled, settles);
+            assert_eq!(result.outputs["cancel"]["error"], "key_revoked");
+        }
+
+        // The time ends during the `cancel`.
+        let secs = Duration::from_secs;
+        let mut live = FakeLive::new(&[("web-1", Answers::default())]);
+        live.takes = HashMap::from([("gate", secs(30)), ("cancel", secs(60))]);
+        let limits = Limits {
+            target: secs(90),
+            ..LIMITS
+        };
+        let result = settle(
+            &plan_in_table("p1", "web-1"),
+            "signature of p1",
+            &mut live,
+            limits,
+        );
+        assert_eq!(live.calls, ["gate web-1", "cancel p1"]);
+        assert!(!result.settled);
+        assert_eq!(result.outputs["reason"], "recovery_timeout");
     }
 
     #[test]

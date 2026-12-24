@@ -66,6 +66,14 @@
     },
     {
       "spec": "FixFlow.tla",
+      "cfg": "FixFlow.SettleFailed.cfg",
+      "args": [
+        "-deadlock"
+      ],
+      "expect": "safety"
+    },
+    {
+      "spec": "FixFlow.tla",
       "cfg": "FixFlow.Recovery.cfg",
       "args": [
         "-deadlock"

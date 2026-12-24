@@ -6,8 +6,9 @@
 (* the expiry read before the lock and again under it, and the nonce file  *)
 (* created with O_EXCL as the first act under the lock, in a folder that   *)
 (* survives a restart and that apply prunes. apply cancel makes the same   *)
-(* checks and creates the file without the lock. The recovery at a start   *)
-(* of the gateway asks for it, and reads the revoked keys first.           *)
+(* checks and creates the file without the lock. The gateway asks for it   *)
+(* at its start, for an unfinished plan, and while it runs, after an apply *)
+(* that failed or got no answer. It reads the revoked keys first.          *)
 (*                                                                         *)
 (* It follows docs/designs/check_library.md, "Approver-signed plans", and  *)
 (* the code of crates/helper/src/signature.rs, crates/helper/src/write.rs, *)
@@ -35,7 +36,7 @@ CONSTANTS
     CancelClaims,           \* OnlyValidPlansApply: apply cancel creates the nonce file before it exits 0
     CancelChecks,           \* OnlySignedBlocksClaim: apply cancel makes the checks of apply first
     ReadRevokedEachApprove, \* RevokedKeyStops: the gateway reads the revoked keys at each fix_approve
-    RecoveryReadsRevoked    \* RevokedKeyStops: recovery reads the revoked keys before it sends a cancel
+    RecoveryReadsRevoked    \* RevokedKeyStops: the gateway reads the revoked keys before it sends a cancel
 
 ASSUME Blocks \subseteq Nat /\ Day \in Nat /\ MaxClock \in Nat
 
@@ -110,11 +111,13 @@ Approve(b, k) ==
     /\ gwBad' = (gwBad \/ k \in revoked)
     /\ UNCHANGED <<clock, revoked, signedBy, pc, msg, lock, nonces, used, applied>>
 
-\* Recovery at a start of the gateway: it reads the revoked keys and sends the
-\* block with the request cancel. The executor then has the block, also when
-\* fix_approve stopped before it sent it. A key that the gateway does not know
-\* and a list that it cannot read count as revoked. The model leaves out the
-\* record, so recovery can take any signed block.
+\* The recovery at a start of the gateway, and the settlement of a failed apply
+\* in the running gateway: it reads the revoked keys and sends the block with
+\* the request cancel. After a start, the executor can get the block for the
+\* first time then, when fix_approve stopped before it sent it. A key that the
+\* gateway does not know and a list that it cannot read count as revoked. The
+\* model leaves out the record and the outcome of the apply, so this action can
+\* take any signed block at any time.
 Recover(b, k) ==
     /\ <<b, k>> \in signedBy
     /\ clock <= NotAfter(b)
@@ -230,7 +233,8 @@ OnlyValidPlansApply == \A a \in applied : a.ok
 OnlySignedBlocksClaim == \A b \in nonces : \E x \in signedBy : x[1] = b
 
 \* Once a key is revoked, the gateway sends no block signed by it, neither in
-\* fix_approve nor in the cancel of recovery. A block that it sent before can still reach a target
+\* fix_approve nor in a cancel, at its start or after a failed apply. A block
+\* that it sent before can still reach a target
 \* through a compromised executor until its not-after: the design's known
 \* gap, which this invariant does not cover.
 RevokedKeyStops == ~gwBad

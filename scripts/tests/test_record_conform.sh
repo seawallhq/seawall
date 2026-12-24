@@ -10,7 +10,9 @@
 # conform to both specs: one written between the apply intent and the apply outcome, and one for
 # a plan id that the gateway does not hold. The gateway writes such a refusal in any plan state.
 # A record with two recovery lines after an unknown apply outcome, two restarts of the gateway,
-# must conform to both specs.
+# must conform to both specs. Four records of an apply that the gateway settled itself must conform to
+# both specs: the executor refused the apply, or its reply was lost (executor_no_response), each with
+# the outcome failed and with unknown.
 # Then the converter's --signed-plans mode converts the helper calls of the case signed-plans in
 # crates/record-trace/tests/fixtures/signed-plans.jsonl, and its trace must conform to
 # specs/SignedPlans.tla with the bound of the conform step. Five altered copies must not conform
@@ -94,7 +96,8 @@ done
 # altered <name> <seq>...: a record of the lines of docs/runs/fixes with these seq numbers, in
 # this order. refusal:<reason> stands for a refusal of fix_approve of the plan with that reason.
 # unknown:apply stands for its apply outcome with the state unknown, and recover:apply for the
-# same line written by the recovery at a start.
+# same line written by the recovery at a start. settled:<error>:<state> stands for the apply outcome
+# with this state after an apply with this error, with the fields of the settlement.
 # Lines 17 to 20 are the plan, approval, apply intent and applied outcome of plan
 # pce91868a6b071a52, and lines 65 and 66 its reverse intent and outcome.
 plan=pce91868a6b071a52
@@ -111,6 +114,18 @@ altered() {
         ;;
       unknown:apply)
         jq -c 'select(.seq == 20) | .state = "unknown"' docs/runs/fixes/evidence-000001.jsonl
+        ;;
+      settled:*)
+        jq -c --arg s "${seq##*:}" --arg e "$(cut -d : -f 2 <<<"$seq")" '
+          select(.seq == 20) | .state = $s | .outputs = {
+            plan_id: .corr,
+            apply: {ok: false, error: $e, detail: null},
+            health: [],
+            nonce: (if $s == "failed" then "used" else "unused" end),
+            cancel: {ok: ($s == "failed")},
+            pending: (if $s == "failed" then [] else null end),
+            reason: (if $s == "failed" then null else "block_not_used" end)
+          }' docs/runs/fixes/evidence-000001.jsonl
         ;;
       recover:apply)
         jq -c 'select(.seq == 20) | .state = "unknown" | .inputs = {op: "recover"}' \
@@ -140,6 +155,13 @@ conform FixFlow "$tmp/refusal-of-unknown-plan-traces/$plan.fixflow.jsonl" 0
 altered two-recoveries 17 18 19 unknown:apply recover:apply recover:apply 65 66
 conform Record "$tmp/two-recoveries-traces/$plan.record.jsonl" 0
 conform FixFlow "$tmp/two-recoveries-traces/$plan.fixflow.jsonl" 0
+for error in unreachable executor_no_response; do
+  for state in failed unknown; do
+    altered "$error-$state" 17 18 19 "settled:$error:$state"
+    conform Record "$tmp/$error-$state-traces/$plan.record.jsonl" 0
+    conform FixFlow "$tmp/$error-$state-traces/$plan.fixflow.jsonl" 0
+  done
+done
 
 # The signed-plans trace. signed <name> <line>...: a copy of the fixture with its lines in this
 # order, where <n>:applied is line n with exit 0, no standard error and the object changed.

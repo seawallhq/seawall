@@ -3,14 +3,20 @@
 //! This module holds the plan table, the plan id, the executor client,
 //! the map from an executor response to an outcome state, and the run of an approved plan and of
 //! a reverse. `main.rs` keeps the socket, the requests, the roles and the record writer, and
-//! calls this module. The run takes the executor, the health checks and the record write as
-//! arguments, so the unit tests fake each one and can fail one chosen record write.
+//! calls this module. The run takes the executor, the health checks, the settlement of a failed
+//! apply and the record write as arguments, so the unit tests fake each one and can fail one chosen
+//! record write.
+//!
+//! An apply that the gateway sent and that did not change the target ends `failed` only when its
+//! signed block is used up on the target. `approve` asks for that settlement (`recover::settle`)
+//! before it writes the outcome, and ends the plan `unknown` when the settlement leaves it open.
 //!
 //! The plans live in memory, under one lock, with the stop flag. A restart loses them, apart
 //! from the plans that `recover.rs` restores at start in plan state `unknown` or
 //! `reverse_failed` through `Table::restore`. While the gateway is stopped, the table makes no
 //! pending plan and moves no plan to running for an apply, and `approve` sends no further step
-//! of a running plan. See docs/designs/seawall.md, "CUJ 2: Approve and apply a reversible fix",
+//! of a running plan. The settlement of a failed apply still runs, because it only takes a
+//! permission away. See docs/designs/seawall.md, "CUJ 2: Approve and apply a reversible fix",
 //! "CUJ 3: A fix that can cut the tool's access", "Processes on the tool's machine" (the gateway
 //! service, the executor service, Stop and "One plan per target at a time"), "Record" (kinds
 //! and states, write order, unfinished actions) and "Detailed Implementation Plan", "5.
@@ -28,11 +34,13 @@ use evidence::{Kind, State};
 use gateway::approvers::Signer;
 use gateway::config::Settings;
 use gateway::limits::EXECUTOR_SECONDS;
-use protocol::plan_block::{PlanBlock, PlanError};
+use protocol::args::valid_table_id;
+use protocol::plan_block::{PlanBlock, PlanError, format_utc};
 use protocol::steps::HealthType;
 use serde_json::{Value, json};
 
 use crate::health::{Before, Outcome};
+use crate::recover::{EXPIRY_MARGIN, Settled};
 
 /// The longest executor response line, without its line feed.
 const MAX_RESPONSE: usize = 64 * 1024;
@@ -614,7 +622,9 @@ impl Reply {
 }
 
 /// The executor's reasons that leave the target as before the request: every refusal before the
-/// mode, `busy` (a connection over the executor's limit), `mode_failed` and `helper_refused`.
+/// mode, `busy` (a connection over the executor's limit), `mode_failed` and `helper_refused`. For
+/// an `apply` they are the executor's word alone, and its block can still be unused: `approve` ends
+/// the plan `failed` only after the settlement.
 const NOT_CHANGED: [&str; 15] = [
     "busy",
     "line_too_long",
@@ -911,7 +921,8 @@ fn apply_request(plan: &Plan, signature: &str) -> Value {
 }
 
 /// The executor's `cancel` request for a plan block and the approver's signature of it, with the
-/// fields of the `apply` request. `text` is the block that `block` was read from.
+/// fields of the `apply` request. The recovery at start and the settlement of a failed apply send
+/// it. `text` is the block that `block` was read from.
 pub fn cancel_request(block: &PlanBlock, text: &str, signature: &str) -> Value {
     json!({
         "op": "cancel",
@@ -949,12 +960,65 @@ fn not_sent(table: &Table, plan: &Plan, back: PlanState) -> Value {
     json!({ "ok": false, "error": "record_failed" })
 }
 
+/// Settles a plan whose apply failed or got no answer, with the approver's signature of its block:
+/// `recover::settle` on the live target.
+pub type SettleFailed<'a> = dyn FnMut(&Plan, &str) -> Settled + 'a;
+
+/// The response of `approve` at the end `end`. For an `unknown` end it also has what a person needs
+/// to go on: the `reason` of the outcome line `outputs`, the `error` of its `cancel` as
+/// `cancel_error`, and `wait_until`, the first second at which the block counts as dead by its
+/// expiry. A field without a value is left out.
+fn approve_response(
+    lines: Lines<'_, '_>,
+    plan: &Plan,
+    end: PlanState,
+    health: Vec<Value>,
+    outputs: &Value,
+) -> Value {
+    let mut response = lines.response(plan, end, Some(health));
+    if end != PlanState::Unknown {
+        return response;
+    }
+    if let Some(reason) = outputs.get("reason").and_then(Value::as_str) {
+        response["reason"] = json!(reason);
+    }
+    if let Some(error) = outputs.get("cancel").and_then(cancel_error) {
+        response["cancel_error"] = json!(error);
+    }
+    // The recovery takes the block as dead only after the margin, not at its last second.
+    if let Ok(time) = format_utc(plan.expires.saturating_add(EXPIRY_MARGIN + 1)) {
+        response["wait_until"] = json!(time);
+    }
+    response
+}
+
+/// The `error` of a `cancel` in an outcome line, or `None` when there was no `cancel` or its
+/// answer is `ok`. The executor chooses the text, so only the form of a reason passes.
+fn cancel_error(cancel: &Value) -> Option<&str> {
+    if cancel.is_null() || cancel.get("ok") == Some(&Value::Bool(true)) {
+        return None;
+    }
+    let error = cancel.get("error").and_then(Value::as_str);
+    Some(
+        error
+            .filter(|e| valid_table_id(e))
+            .unwrap_or("bad_response"),
+    )
+}
+
 /// Runs an approved plan that `Table::start_approve` moved to running: the approval and the
 /// intent lines, the apply, the health checks, then the confirm or the reverse, and the
 /// outcome lines. It sets the end state of the plan and returns the response.
 ///
+/// When the executor answered that the target is not changed, or its answer was lost, `settle`
+/// uses up the signed block and reads the target. The plan then ends `failed` when no copy of the
+/// block can run any more and the target does not list the plan, and `unknown` otherwise. An apply
+/// that found no connection to the executor ends `failed` with no `settle`: the executor never got
+/// the block. A write that failed after the connection opened counts as a lost answer.
+///
 /// It reads the stop flag before the apply, before each health check and before the confirm.
-/// A stop before the apply sends nothing and ends the plan `failed`. A stop after an `ok`
+/// A stop before the apply sends nothing and ends the plan `failed`. A stop does not hold back
+/// `settle`, which only takes a permission away. A stop after an `ok`
 /// apply runs no further health check and no confirm, and ends the plan `unknown`, so its
 /// target stays busy and a guard timer on it can still reverse the step. A failed health check
 /// still runs its reverse, because the reverse restores a state in which the tool was
@@ -965,6 +1029,7 @@ pub fn approve(
     approval: &Approval,
     executor: &mut dyn Executor,
     checks: &mut dyn HealthChecks,
+    settle: &mut SettleFailed<'_>,
     write: &mut WriteLine<'_>,
 ) -> Value {
     // The approval line names the key that signed the block and keeps the signature, so the
@@ -1001,38 +1066,47 @@ pub fn approve(
             state: Some(State::Failed),
         });
         table.set_state(&plan.id, PlanState::Failed);
-        return lines.response(plan, PlanState::Failed, Some(Vec::new()));
+        return approve_response(lines, plan, PlanState::Failed, Vec::new(), &Value::Null);
     }
     let apply = executor.send(&apply_request(plan, &approval.signature));
     let applied = effect(&apply);
     if applied != Effect::Done {
-        let state = outcome_state(applied, State::Applied);
         let mut outputs = json!({ "plan_id": plan.id, "apply": apply.outputs(), "health": [] });
         // Another run held the plan id or its nonce: the step can be applied by that run, so the
         // record and the response say why the outcome is `unknown`. A `fix_reverse` settles it when
         // the target holds a saved state of the plan. A start of the gateway settles it once the
         // target can no longer run the block (`recover.rs`).
-        let in_use = matches!(&apply, Reply::Response(value)
-            if value.get("error").and_then(Value::as_str) == Some(PLAN_IN_USE));
-        if in_use {
+        if matches!(&apply, Reply::Response(value)
+            if value.get("error").and_then(Value::as_str) == Some(PLAN_IN_USE))
+        {
             outputs["reason"] = json!(PLAN_IN_USE);
         }
+        let failed = match (&apply, applied) {
+            // The executor never got the block, and a `cancel` would be the first to give it.
+            (Reply::NotSent(_), _) => true,
+            // The executor has the block, or can have it. Only the target shows that it is dead.
+            (Reply::Lost(_), _) | (Reply::Response(_), Effect::NotChanged) => {
+                let settled = settle(plan, &approval.signature);
+                for key in ["nonce", "cancel", "pending", "reason"] {
+                    outputs[key] = settled.outputs[key].clone();
+                }
+                settled.settled
+            }
+            (Reply::Response(_), _) => false,
+        };
+        let (state, end) = if failed {
+            (State::Failed, PlanState::Failed)
+        } else {
+            (State::Unknown, PlanState::Unknown)
+        };
         lines.write(Line {
             kind: Kind::Outcome,
             action: "apply",
-            outputs,
+            outputs: outputs.clone(),
             state: Some(state),
         });
-        let end = match applied {
-            Effect::NotChanged => PlanState::Failed,
-            _ => PlanState::Unknown,
-        };
         table.set_state(&plan.id, end);
-        let mut response = lines.response(plan, end, Some(Vec::new()));
-        if in_use {
-            response["reason"] = json!(PLAN_IN_USE);
-        }
-        return response;
+        return approve_response(lines, plan, end, Vec::new(), &outputs);
     }
     let mut health = Vec::new();
     let mut passed = true;
@@ -1055,7 +1129,7 @@ pub fn approve(
     for check in &plan.health {
         if table.stopped() {
             let health = stopped(health, &mut lines);
-            return lines.response(plan, PlanState::Unknown, Some(health));
+            return approve_response(lines, plan, PlanState::Unknown, health, &Value::Null);
         }
         let outcome = checks.run(check);
         let (name, argument) = health_name(check);
@@ -1071,7 +1145,7 @@ pub fn approve(
         if plan.guard_delay.is_some() {
             if table.stopped() {
                 let health = stopped(health, &mut lines);
-                return lines.response(plan, PlanState::Unknown, Some(health));
+                return approve_response(lines, plan, PlanState::Unknown, health, &Value::Null);
             }
             let confirm = executor.send(&request("confirm", plan));
             if effect(&confirm) != Effect::Done {
@@ -1092,7 +1166,7 @@ pub fn approve(
             PlanState::Unknown
         };
         table.set_state(&plan.id, end);
-        return lines.response(plan, end, Some(health));
+        return approve_response(lines, plan, end, health, &Value::Null);
     }
     lines.write(Line {
         kind: Kind::Outcome,
@@ -1103,7 +1177,7 @@ pub fn approve(
     // No confirm went out, so the guard timer of a plan with a guard delay is still armed.
     let end = run_reverse(plan, plan.guard_delay.is_some(), executor, &mut lines);
     table.set_state(&plan.id, end);
-    lines.response(plan, end, Some(health))
+    approve_response(lines, plan, end, health, &Value::Null)
 }
 
 /// Runs a reverse of a plan that `Table::start_reverse` moved to running, with `plan` as it
@@ -1346,17 +1420,58 @@ mod tests {
         }
     }
 
+    /// A settlement with this result: the nonce, the reply of the `cancel`, `pending` and the
+    /// reason, as `recover::settle` gives them.
+    fn settled(nonce: Value, cancel: Value, pending: Value, reason: Value) -> Settled {
+        Settled {
+            settled: reason.is_null() && pending == json!([]),
+            outputs: json!({
+                "nonce": nonce,
+                "cancel": cancel,
+                "pending": pending,
+                "reason": reason,
+            }),
+        }
+    }
+
+    /// The settlement of a block that is used up while the target lists no plan.
+    fn used_up() -> Settled {
+        settled(json!("used"), ok().outputs(), json!([]), Value::Null)
+    }
+
+    /// The settlement of a run that must not ask for one.
+    fn no_settlement(_plan: &Plan, _signature: &str) -> Settled {
+        panic!("a settlement ran");
+    }
+
     fn run_approve(
         table: &Table,
         plan: &Plan,
-        executor: &mut FakeExecutor,
+        executor: &mut dyn Executor,
         health: &mut FakeHealth,
         record: &mut Record,
     ) -> Value {
+        run_approve_with(table, plan, executor, health, &mut no_settlement, record)
+    }
+
+    fn run_approve_with(
+        table: &Table,
+        plan: &Plan,
+        executor: &mut dyn Executor,
+        health: &mut FakeHealth,
+        settle: &mut SettleFailed<'_>,
+        record: &mut Record,
+    ) -> Value {
         let plan = table.start_approve(&plan.id, NOW, None).unwrap();
-        approve(table, &plan, &approval(), executor, health, &mut |l| {
-            record.write(l)
-        })
+        approve(
+            table,
+            &plan,
+            &approval(),
+            executor,
+            health,
+            settle,
+            &mut |l| record.write(l),
+        )
     }
 
     fn run_reverse(
@@ -1749,6 +1864,8 @@ mod tests {
             &mut record,
         );
         assert_eq!(response["state"], "unknown");
+        assert_eq!(response["wait_until"], WAIT_UNTIL);
+        assert!(response.get("reason").is_none());
         assert_eq!(record.lines[2].state, Some(State::Unknown));
         assert_eq!(
             table.reserve("web-1", NOW + 1_000).err(),
@@ -1921,6 +2038,7 @@ mod tests {
             &approval(),
             &mut executor,
             &mut health,
+            &mut no_settlement,
             &mut |l| record.write(l),
         );
         assert_eq!(executor.ops(), ["apply", "reverse"]);
@@ -1966,6 +2084,7 @@ mod tests {
             &approval(),
             &mut executor,
             &mut StopAtSecond(&table, 0),
+            &mut no_settlement,
             &mut |l| record.write(l),
         );
         assert_eq!(executor.ops(), ["apply"]);
@@ -2043,9 +2162,10 @@ mod tests {
     #[test]
     fn an_apply_that_is_not_ok_ends_the_plan() {
         for (reply, end, outcome) in [
-            (error("mode_failed"), "failed", State::Failed),
             (error("mode_failed_changed"), "unknown", State::Unknown),
             (error("plan_in_use"), "unknown", State::Unknown),
+            (error("no_result"), "unknown", State::Unknown),
+            (error("something_new"), "unknown", State::Unknown),
             (Reply::NotSent("no socket".into()), "failed", State::Failed),
         ] {
             let in_use = reply == error("plan_in_use");
@@ -2063,6 +2183,15 @@ mod tests {
             assert_eq!(record.lines[2].state, Some(outcome));
             assert_eq!(response["state"], end);
             assert_eq!(state(&table, "p1").name(), end);
+            // No settlement ran, so the line has none of its fields. The response of an `unknown`
+            // end says until when to wait.
+            let outputs = &record.lines[2].outputs;
+            for key in ["nonce", "cancel", "pending"] {
+                assert!(outputs.get(key).is_none(), "{outputs}");
+            }
+            assert!(response.get("cancel_error").is_none(), "{response}");
+            let until = (end == "unknown").then_some(WAIT_UNTIL);
+            assert_eq!(response["wait_until"].as_str(), until, "{response}");
             // Only `plan_in_use` puts a reason in the outcome and in the response.
             let reason = &record.lines[2].outputs["reason"];
             if in_use {
@@ -2070,7 +2199,7 @@ mod tests {
                 assert_eq!(response["reason"], "plan_in_use");
             } else {
                 assert_eq!(reason, &Value::Null);
-                assert_eq!(response["reason"], Value::Null);
+                assert!(response.get("reason").is_none(), "{response}");
             }
             if end == "unknown" {
                 // The target stays busy, and an approver can reverse the plan.
@@ -2081,6 +2210,323 @@ mod tests {
                 assert!(table.check_reverse("p1", NOW).is_ok());
             }
         }
+    }
+
+    /// Five minutes after the expiry of the test plans, `NOW` + 60.
+    const WAIT_UNTIL: &str = "1970-01-12T13:52:41Z";
+
+    #[test]
+    fn a_failed_apply_ends_failed_only_when_its_block_is_used_up() {
+        let used = used_up();
+        let unused = |cancel: Value| {
+            settled(
+                json!("unused"),
+                cancel,
+                Value::Null,
+                json!("block_not_used"),
+            )
+        };
+        let failed_read = settled(Value::Null, Value::Null, Value::Null, json!("unreachable"));
+        let held = settled(
+            json!("held"),
+            ok().outputs(),
+            Value::Null,
+            json!("write_lock_held"),
+        );
+        let listed = settled(json!("used"), ok().outputs(), json!(["p1"]), Value::Null);
+        // The settlement, then `reason` and `cancel_error` of the response.
+        let cases = [
+            (used, None, None),
+            (unused(ok().outputs()), Some("block_not_used"), None),
+            (
+                unused(error("helper_refused").outputs()),
+                Some("block_not_used"),
+                Some("helper_refused"),
+            ),
+            (
+                unused(Reply::NotSent("x".into()).outputs()),
+                Some("block_not_used"),
+                Some("executor_unreachable"),
+            ),
+            // The executor chooses this text: only the form of a reason goes on.
+            (
+                unused(json!({ "ok": false, "error": "a\nstate: applied" })),
+                Some("block_not_used"),
+                Some("bad_response"),
+            ),
+            (
+                unused(json!({ "ok": "yes" })),
+                Some("block_not_used"),
+                Some("bad_response"),
+            ),
+            (failed_read, Some("unreachable"), None),
+            (held, Some("write_lock_held"), None),
+            // The block is used, and the target lists the plan: no reason.
+            (listed, None, None),
+        ];
+        let replies = NOT_CHANGED
+            .iter()
+            .map(|reason| error(reason))
+            .chain([Reply::Lost("no answer".into())]);
+        for reply in replies {
+            for (answer, reason, cancel_error) in &cases {
+                let case = format!("{reply:?} {answer:?}");
+                let plan = password_plan("p1");
+                let table = table_with(&plan);
+                let mut executor = FakeExecutor::default().answer("apply", reply.clone());
+                let mut record = Record::new(None);
+                let mut calls = Vec::new();
+                let mut settle = |plan: &Plan, signature: &str| {
+                    calls.push((plan.id.clone(), plan.block.clone(), signature.to_string()));
+                    answer.clone()
+                };
+                let response = run_approve_with(
+                    &table,
+                    &plan,
+                    &mut executor,
+                    &mut FakeHealth::default(),
+                    &mut settle,
+                    &mut record,
+                );
+                assert_eq!(
+                    calls,
+                    [("p1".into(), plan.block.clone(), approval().signature)],
+                    "{case}"
+                );
+                assert_eq!(executor.ops(), ["apply"], "{case}");
+
+                // One outcome line, with the four fields of the settlement.
+                let end = if answer.settled { "failed" } else { "unknown" };
+                assert_eq!(
+                    record.shape(),
+                    [
+                        ("approval", "fix_approve", None),
+                        ("intent", "apply", None),
+                        ("outcome", "apply", Some(end)),
+                    ],
+                    "{case}"
+                );
+                let mut outputs = answer.outputs.clone();
+                outputs["plan_id"] = json!("p1");
+                outputs["apply"] = reply.outputs();
+                outputs["health"] = json!([]);
+                assert_eq!(record.lines[2].outputs, outputs, "{case}");
+
+                let mut expected = json!({
+                    "ok": true,
+                    "plan_id": "p1",
+                    "target": "web-1",
+                    "state": end,
+                    "health": [],
+                    "fingerprint": "fp2",
+                });
+                if end == "unknown" {
+                    expected["wait_until"] = json!(WAIT_UNTIL);
+                }
+                for (key, value) in [("reason", reason), ("cancel_error", cancel_error)] {
+                    if let Some(value) = value {
+                        expected[key] = json!(value);
+                    }
+                }
+                assert_eq!(response, expected, "{case}");
+                assert_eq!(state(&table, "p1").name(), end, "{case}");
+                let later = NOW + 1_000;
+                assert_eq!(table.reserve("web-1", later).is_ok(), answer.settled);
+                assert_eq!(table.check_reverse("p1", NOW).is_ok(), !answer.settled);
+            }
+        }
+    }
+
+    /// The command line reads the same file in its own test, so both sides use one form.
+    #[test]
+    fn the_response_of_an_unknown_end_is_the_one_that_the_command_line_reads() {
+        let file = include_str!("../tests/support/fix_approve_unknown.json");
+        let expected: Value = serde_json::from_str(file).unwrap();
+        let plan = password_plan("p0123456789abcdef");
+        let table = table_with(&plan);
+        let mut executor = FakeExecutor::default().answer("apply", error("unreachable"));
+        let mut settle = |_: &Plan, _: &str| {
+            settled(
+                json!("unused"),
+                error("helper_checksum_mismatch").outputs(),
+                Value::Null,
+                json!("block_not_used"),
+            )
+        };
+        let mut response = run_approve_with(
+            &table,
+            &plan,
+            &mut executor,
+            &mut FakeHealth::default(),
+            &mut settle,
+            &mut Record::new(None),
+        );
+        // The record of these tests gives no real fingerprint.
+        response["fingerprint"] = expected["fingerprint"].clone();
+        assert_eq!(response, expected);
+    }
+
+    #[test]
+    fn a_failed_outcome_write_after_the_settlement_answers_with_the_end_state() {
+        let open = settled(
+            json!("unused"),
+            error("busy").outputs(),
+            Value::Null,
+            json!("block_not_used"),
+        );
+        for (answer, expected) in [
+            (
+                used_up(),
+                json!({ "ok": false, "error": "record_failed", "plan_id": "p1", "state": "failed" }),
+            ),
+            (
+                open,
+                json!({
+                    "ok": false,
+                    "error": "record_failed",
+                    "plan_id": "p1",
+                    "state": "unknown",
+                    "reason": "block_not_used",
+                    "cancel_error": "busy",
+                    "wait_until": WAIT_UNTIL,
+                }),
+            ),
+        ] {
+            let plan = password_plan("p1");
+            let table = table_with(&plan);
+            let mut executor = FakeExecutor::default().answer("apply", error("unreachable"));
+            let mut record = Record::new(Some(2));
+            let response = run_approve_with(
+                &table,
+                &plan,
+                &mut executor,
+                &mut FakeHealth::default(),
+                &mut |_, _| answer.clone(),
+                &mut record,
+            );
+            assert_eq!(response, expected);
+            // The intent stays the last line, so the next start settles the plan.
+            assert_eq!(record.shape().last(), Some(&("intent", "apply", None)));
+            assert_eq!(state(&table, "p1").name(), expected["state"]);
+        }
+    }
+
+    #[test]
+    fn a_stop_does_not_hold_back_the_settlement_and_the_target_is_busy_meanwhile() {
+        let plan = password_plan("p1");
+        let table = table_with(&plan);
+        let mut executor = StopOnApply {
+            inner: FakeExecutor::default().answer("apply", error("unreachable")),
+            table: &table,
+        };
+        let mut record = Record::new(None);
+        let mut ran = false;
+        let mut settle = |_: &Plan, _: &str| {
+            ran = true;
+            assert!(table.stopped());
+            assert_eq!(state(&table, "p1"), PlanState::Running);
+            assert_eq!(table.reserve("web-1", NOW).err(), Some("target_busy"));
+            // Another target goes on: no lock of the table is held.
+            assert!(table.reserve("web-2", NOW).is_ok());
+            used_up()
+        };
+        let response = run_approve_with(
+            &table,
+            &plan,
+            &mut executor,
+            &mut FakeHealth::default(),
+            &mut settle,
+            &mut record,
+        );
+        assert!(ran);
+        assert_eq!(response["state"], "failed");
+        assert!(record.lines[2].outputs.get("stopped").is_none());
+    }
+
+    /// Runs an approval with a signature of this size through the real socket client: the state of
+    /// the plan, and whether a settlement with this result ran.
+    fn approve_at(socket: &Path, signature: usize, answer: &Settled) -> (Value, bool) {
+        let plan = password_plan("p1");
+        let table = table_with(&plan);
+        let running = table.start_approve("p1", NOW, None).unwrap();
+        let mut ran = false;
+        let approval = Approval {
+            signature: "s".repeat(signature),
+            ..approval()
+        };
+        let mut record = Record::new(None);
+        let response = approve(
+            &table,
+            &running,
+            &approval,
+            &mut SocketExecutor::new(socket),
+            &mut FakeHealth::default(),
+            &mut |_, _| {
+                ran = true;
+                answer.clone()
+            },
+            &mut |l| record.write(l),
+        );
+        let outputs = &record.lines[2].outputs;
+        assert_eq!(outputs.get("nonce").is_some(), ran, "{outputs}");
+        let error = if ran {
+            "executor_no_response"
+        } else {
+            "executor_unreachable"
+        };
+        assert_eq!(outputs["apply"]["error"], error, "{outputs}");
+        (response["state"].clone(), ran)
+    }
+
+    /// The border between a block that never left the gateway and one that can have.
+    #[test]
+    fn a_write_that_began_takes_the_settlement_and_an_apply_that_was_not_sent_does_not() {
+        let folder = peers::Folder::new("border");
+        let socket = folder.path("x.sock");
+        let listed = settled(json!("used"), ok().outputs(), json!(["p1"]), Value::Null);
+        let held = settled(
+            json!("held"),
+            ok().outputs(),
+            Value::Null,
+            json!("write_lock_held"),
+        );
+        // No socket: not one byte was written.
+        assert_eq!(approve_at(&socket, 10, &listed), (json!("failed"), false));
+
+        let answers = [
+            (used_up(), "failed"),
+            (listed, "unknown"),
+            (held, "unknown"),
+        ];
+        let listener = UnixListener::bind(&socket).unwrap();
+        // The executor reads this many bytes, or the whole request, and closes with no answer.
+        // A request of 4 MiB fits in no socket buffer, so its write fails after it began.
+        for (size, take) in [(4 * 1024 * 1024, Some(1)), (10, None)] {
+            for (answer, end) in &answers {
+                let state = thread::scope(|scope| {
+                    scope.spawn(|| {
+                        let (stream, _) = listener.accept().unwrap();
+                        match take {
+                            Some(n) => (&stream).read_exact(&mut vec![0; n]).unwrap(),
+                            None => {
+                                let mut line = String::new();
+                                BufReader::new(&stream).read_line(&mut line).unwrap();
+                                assert!(line.ends_with('\n'));
+                            }
+                        }
+                    });
+                    approve_at(&socket, size, answer)
+                });
+                assert_eq!(state, (json!(end), true), "{size}");
+            }
+        }
+
+        // An executor that closes at once: the gateway had a connection.
+        let state = thread::scope(|scope| {
+            scope.spawn(|| drop(listener.accept().unwrap()));
+            approve_at(&socket, 10, &answers[1].0)
+        });
+        assert_eq!(state, (json!("unknown"), true));
     }
 
     #[test]
@@ -2218,6 +2664,7 @@ mod tests {
             &approval(),
             &mut executor,
             &mut health,
+            &mut no_settlement,
             &mut |l| record.write(l),
         );
         assert!(executor.sent.is_empty());
@@ -2252,6 +2699,7 @@ mod tests {
             &approval(),
             &mut executor,
             &mut health,
+            &mut no_settlement,
             &mut |l| record.write(l),
         );
         assert_eq!(executor.inner.ops(), ["apply"]);
@@ -2261,6 +2709,7 @@ mod tests {
         assert_eq!(record.lines[2].outputs["stopped"], true);
         assert_eq!(record.lines[2].outputs["apply"]["ok"], true);
         assert_eq!(response["state"], "unknown");
+        assert_eq!(response["wait_until"], WAIT_UNTIL);
         assert_eq!(state(&table, "p1"), PlanState::Unknown);
         table.resume();
         assert_eq!(
@@ -2296,6 +2745,7 @@ mod tests {
             &approval(),
             &mut executor,
             &mut StopThenPass(&table),
+            &mut no_settlement,
             &mut |l| record.write(l),
         );
         assert_eq!(executor.ops(), ["apply"]);
@@ -2320,6 +2770,7 @@ mod tests {
             &approval(),
             &mut executor,
             &mut StopThenFail { table: &table },
+            &mut no_settlement,
             &mut |l| record.write(l),
         );
         assert_eq!(executor.ops(), ["apply", "reverse"]);
@@ -2900,12 +3351,19 @@ mod tests {
         } else {
             let plan = table.start_approve(&plan.id, NOW, None).unwrap();
             let write = &mut |l| record.write(l);
+            // The settlement after an `apply` with no answer: the executor used nothing up.
+            let mut open = |_: &Plan, _: &str| {
+                assert_eq!(case.ops, ["apply"], "{name}");
+                let reason = json!("block_not_used");
+                settled(json!("unused"), Value::Null, Value::Null, reason)
+            };
             approve(
                 &table,
                 &plan,
                 &approval(),
                 &mut executor,
                 &mut health,
+                &mut open,
                 write,
             )
         };
@@ -2989,6 +3447,7 @@ mod tests {
                 &approval(),
                 &mut executor,
                 &mut FakeHealth::default(),
+                &mut no_settlement,
                 &mut |l| record.write(l),
             );
             let [(op, took)] = &executor.calls[..] else {
