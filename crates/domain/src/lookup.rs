@@ -1561,6 +1561,7 @@ mod tests {
             line(json!("a\nb"), null(), null()),
             line(null(), json!("a\u{202e}b"), null()),
             line(null(), json!("Owner "), null()),
+            line(null(), json!(" Owner"), null()),
             line(null(), json!(format!("{longest}a")), null()),
             json!({"ok": true, "network": null, "owner": null}),
             json!({"ok": true, "network": null, "owner": null, "reason": null, "x": 1}),

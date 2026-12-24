@@ -48,7 +48,7 @@ A connection carries one JSON request line and one JSON response line. [crates/d
 *   Each service has a state. A `failed` service has a reason, and the names of its earlier pages stay. A failure does not stop the other service.
 *   `truncated` names the limit that cut a service: `names`, `pages` (10 pages) or `bytes` (a later page over 16 MiB). A first answer over 16 MiB is a failure with `too_large`.
 *   One search runs at a time. It ends within 80 seconds, and this time includes the wait for the search before it. The names found by then come back. crt.sh gets at most 60 seconds, and at least 20 stay for Cert Spotter.
-*   Cert Spotter limits requests without a key, and its vendor gives no number. On 2026-12-24, the answers showed a limit of 10. The vendor's free plan allows 10 requests an hour.
+*   Cert Spotter limits requests without a key, and its vendor gives no number. On 2026-12-24, the answers showed a limit of 10. The vendor's free plan allows 10 full-domain queries an hour, the kind that the service sends.
 *   Each page of Cert Spotter is one request, so a search that needs 10 pages can use up the hour. The next domain then gets `http_429` for Cert Spotter, and only the names from crt.sh. The service never waits for the next hour and never tries again.
 
 `rdap` asks the registry of an address for the name of its network and its owner:
