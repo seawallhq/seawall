@@ -3,8 +3,8 @@
 //! call as the shell helper does, in its order and with its reasons. [`parse_batch`] checks the
 //! standard input of `inspect batch`, a list of facts. On Linux, [`inspect`] reads the helper's
 //! facts, alone or as a batch, and [`write`] runs `apply`, `confirm` and `reverse` of the 3 step
-//! types, and `load-tables`. [`signature`] checks the signed plan block that `apply` reads on its
-//! standard input, and keeps the nonces of the blocks that it used.
+//! types, `apply cancel` and `load-tables`. [`signature`] checks the signed plan block that `apply`
+//! and `apply cancel` read on their standard input, and keeps the nonces of the used blocks.
 //!
 //! The argument checks and the checks of a signed plan are portable, so `cargo test --workspace`
 //! runs them on every host. The modules that run programs and read files are Linux only.
@@ -59,6 +59,19 @@ pub enum Command {
     },
     /// `apply <step type> <parameter>... <plan id> [<guard delay>]`
     Apply {
+        /// The step type.
+        step: StepType,
+        /// The parameter words of the step type, checked by [`check_step`].
+        words: Vec<String>,
+        /// The plan id.
+        plan_id: String,
+        /// The guard delay in seconds, from 30 to 3600.
+        delay: Option<u32>,
+    },
+    /// `apply cancel <step type> <parameter>... <plan id> [<guard delay>]`: uses up the signed
+    /// block of the same `apply` and changes nothing else. The fields are those of
+    /// [`Command::Apply`].
+    Cancel {
         /// The step type.
         step: StepType,
         /// The parameter words of the step type, checked by [`check_step`].
@@ -217,9 +230,35 @@ pub fn parse_batch(input: &[u8]) -> Result<Vec<BatchEntry>, Refusal> {
     Ok(entries)
 }
 
+/// The word after `apply` that asks for [`Command::Cancel`]. No step type has this name.
+pub const CANCEL: &str = "cancel";
+
+/// `apply`, or `apply cancel` with the same words after it.
+fn parse_apply(words: &[&str]) -> Result<Command, Refusal> {
+    if let Some((&CANCEL, rest)) = words.split_first() {
+        let (step, words, plan_id, delay) = apply_words(rest)?;
+        return Ok(Command::Cancel {
+            step,
+            words,
+            plan_id,
+            delay,
+        });
+    }
+    let (step, words, plan_id, delay) = apply_words(words)?;
+    Ok(Command::Apply {
+        step,
+        words,
+        plan_id,
+        delay,
+    })
+}
+
+/// The step type, its parameter words, the plan id and the guard delay of an `apply`.
+type ApplyWords = (StepType, Vec<String>, String, Option<u32>);
+
 /// The checks of `apply`, in the shell's order: a step type, a known step type, the number of
 /// words, the step's parameters ([`check_step`]), the plan id, then the guard delay.
-fn parse_apply(words: &[&str]) -> Result<Command, Refusal> {
+fn apply_words(words: &[&str]) -> Result<ApplyWords, Refusal> {
     let Some((&name, rest)) = words.split_first() else {
         return Err(Refusal::new("apply needs a step type"));
     };
@@ -249,12 +288,12 @@ fn parse_apply(words: &[&str]) -> Result<Command, Refusal> {
             }
         },
     };
-    Ok(Command::Apply {
+    Ok((
         step,
-        words: parameters.iter().map(|w| w.to_string()).collect(),
-        plan_id: plan_id.to_string(),
+        parameters.iter().map(|w| w.to_string()).collect(),
+        plan_id.to_string(),
         delay,
-    })
+    ))
 }
 
 /// The one plan id of `confirm` and `reverse`: the shell's `write_mode_plan` checks.

@@ -1,7 +1,8 @@
 # The Seawall gateway service. Install as /etc/systemd/system/seawall-gatewayd.service.
 # Run `seawall init` first: the service reads the installation identifier from
 # /etc/seawall/installation and the read key from /var/lib/seawall/keys/gw/read. It reads the
-# approvers files /etc/seawall/approvers and /etc/seawall/approvers-revoked at each fix_approve.
+# approvers files /etc/seawall/approvers and /etc/seawall/approvers-revoked at each fix_approve,
+# and at its start when the record leaves plans open.
 [Unit]
 Description=Seawall gateway
 Documentation=https://github.com/seawallhq/seawall/blob/main/docs/install.md
@@ -10,6 +11,9 @@ After=network-online.target
 # The gateway also runs without the lookup service.
 Wants=seawall-lookupd.service
 After=seawall-lookupd.service
+# At its start the gateway can send the executor requests for unfinished plans. It also runs without
+# the executor.
+After=seawall-executord.service
 AssertPathExists=/etc/seawall/installation
 
 [Service]

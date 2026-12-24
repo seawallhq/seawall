@@ -1,18 +1,19 @@
 //! The tool-side approver files of the gateway, and the check of an approver's signature before
-//! `fix_approve` sends a plan to the executor ("Approver-signed plans" of
+//! `fix_approve` or the recovery at start sends a plan to the executor ("Approver-signed plans" of
 //! docs/designs/check_library.md).
 //!
 //! `/etc/seawall/approvers` enrolls each approver's key with the user that may sign with it: lines
 //! `<key id> <user> <key type> <base64 public key>` and lines that start with `#`, at most
 //! [`MAX_APPROVERS`] key lines, with the key-type rules of the target's approvers file.
 //! `/etc/seawall/approvers-revoked` holds one `SHA256:<base64>` fingerprint per line of a revoked
-//! key, and lines that start with `#`. The gateway reads both files whole at each `fix_approve`,
-//! so a revocation takes effect at once.
+//! key, and lines that start with `#`. The gateway reads both files whole at each `fix_approve`
+//! and before each `cancel` of the recovery, so a revocation takes effect at once.
 //!
 //! [`Approvers::check`] verifies through `crates/protocol`, as the helper does on the target, and
 //! refuses in this order: `key_unknown` or `signature_invalid` (from `sshsig::verify`), then
 //! `key_revoked`, then `key_not_yours`. Revocation comes after the signature check, so a forged
-//! or unknown signature never tells whether a key is revoked.
+//! or unknown signature never tells whether a key is revoked. The recovery has no caller, so it uses
+//! [`Approvers::valid_key`], which makes the same checks without the last one.
 
 use std::fs::OpenOptions;
 use std::io::Read;
@@ -72,15 +73,9 @@ impl Approvers {
         })
     }
 
-    /// Checks the armored signature over the block for the caller's user, and gives the key
-    /// that signed it, or the refusal reason: `key_unknown`, `signature_invalid`, `key_revoked`
-    /// or `key_not_yours`, in this order. A caller with no user name owns no key.
-    pub fn check(
-        &self,
-        block: &[u8],
-        signature: &str,
-        user: Option<&str>,
-    ) -> Result<Signer, &'static str> {
+    /// Checks the armored signature over the block, and gives the enrolled key that signed it, or
+    /// the refusal reason: `key_unknown`, `signature_invalid` or `key_revoked`, in this order.
+    pub fn valid_key(&self, block: &[u8], signature: &str) -> Result<&Enrolled, &'static str> {
         let keys: Vec<Approver> = self.enrolled.iter().map(|e| e.approver.clone()).collect();
         let key_id = sshsig::verify(block, signature, &keys).map_err(|e| match e {
             SigError::KeyUnknown => "key_unknown",
@@ -91,16 +86,28 @@ impl Approvers {
             .iter()
             .find(|e| e.approver.id == key_id)
             .ok_or("key_unknown")?;
-        let fingerprint = enrolled.approver.key.fingerprint();
-        if self.revoked.contains(&fingerprint) {
+        if self.revoked.contains(&enrolled.approver.key.fingerprint()) {
             return Err("key_revoked");
         }
+        Ok(enrolled)
+    }
+
+    /// Checks the armored signature over the block for the caller's user, and gives the key
+    /// that signed it, or the refusal reason: one of [`Approvers::valid_key`], then
+    /// `key_not_yours`. A caller with no user name owns no key.
+    pub fn check(
+        &self,
+        block: &[u8],
+        signature: &str,
+        user: Option<&str>,
+    ) -> Result<Signer, &'static str> {
+        let enrolled = self.valid_key(block, signature)?;
         if user != Some(enrolled.user.as_str()) {
             return Err("key_not_yours");
         }
         Ok(Signer {
-            key_id: key_id.to_string(),
-            fingerprint,
+            key_id: enrolled.approver.id.to_string(),
+            fingerprint: enrolled.approver.key.fingerprint(),
         })
     }
 }
@@ -336,11 +343,22 @@ mod tests {
             a.check(BLOCK, "garbage", Some("bob")),
             Err("signature_invalid")
         );
+        // The check without a caller gives the same reasons.
+        assert_eq!(
+            a.valid_key(BLOCK, &sign(BLOCK, 3, NAMESPACE)),
+            Err("key_unknown")
+        );
+        assert_eq!(
+            a.valid_key(b"another block\n", &good),
+            Err("signature_invalid")
+        );
+        assert_eq!(a.valid_key(BLOCK, &good), Err("key_revoked"));
         // Revocation comes before ownership.
         assert_eq!(a.check(BLOCK, &good, Some("bob")), Err("key_revoked"));
         let a = approvers(&[]);
         assert_eq!(a.check(BLOCK, &good, Some("bob")), Err("key_not_yours"));
         assert_eq!(a.check(BLOCK, &good, None), Err("key_not_yours"));
+        assert_eq!(a.valid_key(BLOCK, &good).unwrap().user, "alice");
         // No key enrolled at all.
         assert_eq!(
             Approvers::default().check(BLOCK, &good, Some("alice")),

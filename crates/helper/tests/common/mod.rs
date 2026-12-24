@@ -61,8 +61,8 @@ pub fn refused() -> Vec<Refused> {
 /// How many of the cases of [`mode_refused`] have each first word. `None` counts the calls with no
 /// word or with an unknown mode.
 const MODE_COUNTS: [(Option<&str>, usize); 6] = [
-    (None, 16),
-    (Some("apply"), 206),
+    (None, 17),
+    (Some("apply"), 222),
     (Some("confirm"), 25),
     (Some("reverse"), 25),
     (Some("inspect"), 13),
@@ -82,7 +82,7 @@ pub fn check_counts() {
         let got = cases.iter().filter(|case| mode(case) == counted).count();
         assert_eq!(got, want, "the refused cases of the mode {counted:?}");
     }
-    assert_eq!(accepted_write().len(), 14);
+    assert_eq!(accepted_write().len(), 17);
     let facts = facts::all();
     for fact in Fact::ALL {
         let of_fact: Vec<&FactCases> = facts.iter().filter(|f| f.fact == *fact).collect();
@@ -263,6 +263,38 @@ fn mode_refused() -> Vec<Refused> {
         add(&["inspect", &m("pending")], "unknown fact");
     }
 
+    // The words behind `apply cancel` have the checks of `apply`.
+    add(&["cancel", SSH_STEP, "p1"], "unknown mode");
+    add(&["apply", "cancel"], "apply needs a step type");
+    for words in [
+        &["cancel", SSH_STEP, "p1"][..],
+        &["unknown_step", "p1"],
+        &["p1"],
+        &["", "p1"],
+    ] {
+        add(&[&["apply", "cancel"], words].concat(), "unknown step type");
+    }
+    add(&["apply", "Cancel", SSH_STEP, "p1"], "unknown step type");
+    add(&["apply", "cancel", SSH_STEP], &count(SSH_STEP, 0));
+    add(
+        &["apply", "cancel", SSH_STEP, "p1", "300", "extra"],
+        &count(SSH_STEP, 0),
+    );
+    add(
+        &["apply", "cancel", "account_lock", "admin"],
+        &count("account_lock", 1),
+    );
+    add(
+        &["apply", "cancel", "account_lock", "root", "p1"],
+        "the account root may not be locked",
+    );
+    add(&["apply", "cancel", FW_STEP, "0", "10.0.0.1", "p1"], PORT);
+    add(&["apply", "cancel", FW_STEP, "22", "any", "p1"], ADDRESSES);
+    add(&["apply", "cancel", SSH_STEP, "a/b"], PLAN_ID);
+    add(&["apply", "cancel", SSH_STEP, "300"], PLAN_ID);
+    add(&["apply", "cancel", SSH_STEP, "p1", "29"], DELAY);
+    add(&["apply", "cancel", SSH_STEP, "p1;id"], PLAN_ID);
+
     // `inspect` with no fact of the closed list.
     add(&["inspect"], "inspect needs a fact");
     add(&["inspect", "unknown_fact"], "unknown fact");
@@ -328,5 +360,8 @@ pub fn accepted_write() -> Vec<Vec<String>> {
         owned(&["apply", FW_STEP, "22", &sixteen, "p1"]),
         owned(&["confirm", &longest]),
         owned(&["reverse", &longest]),
+        owned(&["apply", "cancel", SSH_STEP, "p1"]),
+        owned(&["apply", "cancel", "account_lock", "admin", "p1", "300"]),
+        owned(&["apply", "cancel", FW_STEP, "22", "10.0.0.1,::1", "p1"]),
     ]
 }

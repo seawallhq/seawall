@@ -13,10 +13,10 @@
 # must conform to both specs.
 # Then the converter's --signed-plans mode converts the helper calls of the case signed-plans in
 # crates/record-trace/tests/fixtures/signed-plans.jsonl, and its trace must conform to
-# specs/SignedPlans.tla with the bound of the conform step. Four altered copies must not conform
-# (exit 20): the replayed plan applied, the unsigned plan applied, the expired plan applied, and
-# the unsigned plan applied right before the signed plan, whose block the gateway sent already, so
-# that an unlogged step of the signed block could stand in for it.
+# specs/SignedPlans.tla with the bound of the conform step. Five altered copies must not conform
+# (exit 20): the replayed plan applied, the cancelled plan applied, the unsigned plan applied, the
+# expired plan applied, and the unsigned plan applied right before the signed plan, whose block the
+# gateway sent already, so that an unlogged step of the signed block could stand in for it.
 # Without everystate, the test skips only when the specs step of scripts/check.sh skipped
 # (SEAWALL_SPECS_SKIPPED=1), so that check.sh reports the tool skip; otherwise it fails.
 set -uo pipefail
@@ -163,16 +163,18 @@ signed() {
   }
 }
 
-signed signed-plans 1 2 3 4 5 6 7 8
+signed signed-plans 1 2 3 4 5 6 7 8 9 10
 conform SignedPlans "$tmp/signed-plans-traces/signed-plans.signedplans.jsonl" 0
-signed replayed-applied 1 2 3 4 5 6 7 8:applied
+signed replayed-applied 1 2 3 4 5 6 7 8:applied 9 10
 conform SignedPlans "$tmp/replayed-applied-traces/signed-plans.signedplans.jsonl" 20
-signed unsigned-applied 1:applied 2 3 4 5 6 7 8
+signed unsigned-applied 1:applied 2 3 4 5 6 7 8 9 10
 conform SignedPlans "$tmp/unsigned-applied-traces/signed-plans.signedplans.jsonl" 20
-signed expired-applied 1 2 3:applied 4 5 6 7 8
+signed expired-applied 1 2 3:applied 4 5 6 7 8 9 10
 conform SignedPlans "$tmp/expired-applied-traces/signed-plans.signedplans.jsonl" 20
-signed unsigned-before-signed 2 3 4 5 1:applied 6 7 8
+signed unsigned-before-signed 2 3 4 5 1:applied 6 7 8 9 10
 conform SignedPlans "$tmp/unsigned-before-signed-traces/signed-plans.signedplans.jsonl" 20
+signed cancelled-applied 1 2 3 4 5 6 7 8 9 10:applied
+conform SignedPlans "$tmp/cancelled-applied-traces/signed-plans.signedplans.jsonl" 20
 
 if [ "$failures" -ne 0 ]; then
   echo "test_record_conform.sh: $failures case(s) failed"

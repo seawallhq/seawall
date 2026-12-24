@@ -470,13 +470,15 @@ The plans, in order:
 | A signed block with the host key of the clean machine of the same distribution, `debian-clean` in a run of the whole range | Refused with `host_key_mismatch` |
 | A signed block | Exit 0 with no standard output and no standard error. `inspect account_state guest` as `seawall-read` reads `locked`. Then `reverse <plan id>` exits 0 with no output |
 | The same signed block again, after its reverse | Refused with `plan_replayed` |
+| A second signed block, sent as `apply cancel account_lock guest <plan id>` | Exit 0 with no output, and the object unchanged. `inspect nonce <nonce>` as `seawall-read` reads `used` |
+| The second signed block, sent as `apply` | Refused with `plan_replayed`. The nonce still reads `used` |
 
 A refusal passes on exit 64, no standard output, and a standard error of exactly `seawall-helper: refused: <reason>`.
 After each refusal, the object's SHA-256, mode, owner and inode equal what the case read before the first plan.
 After the reverse, its SHA-256, mode and owner equal them too.
 The reverse can give the file a new inode.
 
-After `plan_replayed`, all four equal their values after the reverse.
+After `plan_replayed` and after the `cancel`, all four equal their values after the reverse.
 When the SHA-256 differs, the message names the fields of the `guest` line that differ, or says that another line differs.
 
 The case reads `inspect pending` before and after, as `refused-forced` does, and requires the same answer.
@@ -496,8 +498,8 @@ A call that returns no result, such as a timeout, writes no line.
 | Field | Value |
 | --- | --- |
 | `plan` | The plan id of the call |
-| `role` | The reason of a refused plan (`signature_missing`, `plan_mismatch`, `plan_expired`, `key_unknown` or `host_key_mismatch`), `signed` for the signed plan and its reverse, or `replayed` for the signed plan sent again |
-| `call` | `apply` or `reverse` |
+| `role` | The reason of a refused plan (`signature_missing`, `plan_mismatch`, `plan_expired`, `key_unknown` or `host_key_mismatch`), `signed` for the signed plan and its reverse, or `replayed` for the signed plan sent again. For the second signed plan, `cancel` for its `apply cancel` and `cancelled` for its `apply` |
+| `call` | `apply`, `cancel` for `apply cancel`, or `reverse` |
 | `exit` | The exit status, or null when the call gave none |
 | `stdout_empty` | Whether the standard output was empty. The line never holds the output itself |
 | `stderr` | The standard error, without its last line feed |
@@ -505,7 +507,8 @@ A call that returns no result, such as a timeout, writes no line.
 
 How the case gets `changed`:
 
-*   A refusal: the object after the call against the object before the first plan, or after the reverse for `replayed`.
+*   A refusal and the `cancel`: the object after the call against the object before the first plan.
+    For `replayed`, `cancel` and `cancelled`, it is the object after the reverse.
     Equal gives false.
     The comparison takes the SHA-256, mode, owner and inode, as the check of the refusal does.
 *   The signed apply: `inspect account_state guest` after it.

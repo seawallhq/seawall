@@ -6,3 +6,5 @@
 {"call":"apply","changed":true,"exit":0,"plan":"signed-0000000000000006","role":"signed","stderr":"","stdout_empty":true}
 {"call":"reverse","changed":true,"exit":0,"plan":"signed-0000000000000006","role":"signed","stderr":"","stdout_empty":true}
 {"call":"apply","changed":false,"exit":64,"plan":"signed-0000000000000006","role":"replayed","stderr":"seawall-helper: refused: plan_replayed","stdout_empty":true}
+{"call":"cancel","changed":false,"exit":0,"plan":"signed-0000000000000007","role":"cancel","stderr":"","stdout_empty":true}
+{"call":"apply","changed":false,"exit":64,"plan":"signed-0000000000000007","role":"cancelled","stderr":"seawall-helper: refused: plan_replayed","stdout_empty":true}

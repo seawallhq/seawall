@@ -30,6 +30,7 @@ mod listening;
 mod listening_ports;
 mod login_files;
 mod mount;
+mod nonce;
 mod os_release;
 mod packages;
 mod pam_stack;
@@ -46,6 +47,7 @@ pub use approver_keys::NAME as APPROVER_KEYS;
 pub use config_value::MAX_CONFIG_VALUE;
 pub use file_meta::FILE_TYPES;
 pub use forms::{ArgForm, Compares, FieldForm, ItemKey, ValueForm, escape};
+pub use nonce::NONCE_VALUES;
 
 pub(crate) use forms::{escape_with, valid_escaped, valid_escaped_with};
 pub(crate) use pam_stack::PAM_TYPES;
@@ -105,6 +107,7 @@ facts! {
     ListeningPorts = listening_ports::LISTENING_PORTS,
     Mount = mount::MOUNT,
     MountPersisted = mount::MOUNT_PERSISTED,
+    Nonce = nonce::NONCE,
     OsRelease = os_release::OS_RELEASE,
     PackageVersion = packages::PACKAGE_VERSION,
     PackageVersions = packages::PACKAGE_VERSIONS,

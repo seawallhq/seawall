@@ -23,9 +23,10 @@
 //!     range's approver key applies and reverses, and an unsigned plan, a plan with changed words,
 //!     an expired plan, a plan signed by a key that is not enrolled, a plan for another target's
 //!     host key and the signed plan sent again are each refused with their reason, with
-//!     `/etc/shadow` unchanged. With `--out <folder>`, it writes one line per helper call to
-//!     `<folder>/signed-plans.jsonl`, which `seawall-record-trace --signed-plans` converts into a
-//!     trace of `specs/SignedPlans.tla`.
+//!     `/etc/shadow` unchanged. `apply cancel` uses up a second signed plan with no change, and the
+//!     `apply` of that plan is refused too. With `--out <folder>`, it writes one line per helper
+//!     call to `<folder>/signed-plans.jsonl`, which `seawall-record-trace --signed-plans` converts
+//!     into a trace of `specs/SignedPlans.tla`.
 //! *   `verify-chain`: the export of both records of the run and `scripts/verify_chain.py` on
 //!     each.
 //!
@@ -567,6 +568,11 @@ fn apply_command(account: &str, plan_id: &str) -> String {
     format!("apply account_lock {account} {plan_id}")
 }
 
+/// The command of `apply cancel account_lock <account> <plan id>`.
+fn cancel_command(account: &str, plan_id: &str) -> String {
+    format!("apply cancel account_lock {account} {plan_id}")
+}
+
 /// A plan that the helper must refuse: the reason, the command and the standard input.
 struct RefusedPlan {
     reason: &'static str,
@@ -644,7 +650,8 @@ fn check_done(exit: Option<u32>, stdout: &[u8], stderr: &[u8]) -> Result<(), Str
 }
 
 /// One line of `signed-plans.jsonl`: one helper call of the case `signed-plans`. `role` is the
-/// reason of a refused plan, `signed` or `replayed`; `call` is `apply` or `reverse`. The
+/// reason of a refused plan, `signed`, `replayed`, `cancel` or `cancelled`; `call` is `apply`,
+/// `cancel` or `reverse`. The
 /// standard error goes in without its last line feed, and the standard output only as whether it
 /// was empty. `changed` says whether the object differs from its state before the call, and is
 /// null when the case did not read it. The keys are in name order, with or without the
@@ -1009,10 +1016,10 @@ mod linux {
     use super::connect::{self, Pin};
     use super::tools::{Ctx, Outcome, Role};
     use super::{
-        APT_UNITS, Account, Args, CallRecord, LOCKED, OBJECT, ObjectState, Refuser, Snapshot,
-        Target, VALID_FOR, account_lock_block, apply_command, apt_jobs_line, call_line, check_done,
-        check_refusal, compare, expected, host_key_fingerprint, load_scope, new_plan_id,
-        refused_plans, sent_cases, signed_input,
+        APT_UNITS, Account, Args, CallRecord, LOCKED, OBJECT, ObjectState, PlanBlock, Refuser,
+        Snapshot, Target, VALID_FOR, account_lock_block, apply_command, apt_jobs_line, call_line,
+        cancel_command, check_done, check_refusal, compare, expected, host_key_fingerprint,
+        load_scope, new_plan_id, refused_plans, sent_cases, signed_input,
     };
 
     /// How long one call may take.
@@ -1310,9 +1317,10 @@ mod linux {
     /// host key of the clean machine of that distribution as another target's: each refused plan
     /// is refused with its
     /// reason and leaves the object as it was, the signed plan applies and its reverse restores
-    /// the object, the same signed plan sent again is refused as replayed, and `inspect pending`
-    /// reads the same before and after. With `out`, each call writes its line to
-    /// `<out>/signed-plans.jsonl` as soon as the case has what the line needs.
+    /// the object, the same signed plan sent again is refused as replayed, a second signed plan is
+    /// cancelled and then refused as replayed, and `inspect pending` reads the same before and
+    /// after. With `out`, each call writes its line to `<out>/signed-plans.jsonl` as soon as the
+    /// case has what the line needs.
     pub async fn signed_plans(ctx: &Ctx, out: Option<&Path>) -> Result<Outcome, String> {
         // Emptied first, so that a run that fails before its first call leaves no earlier lines.
         let mut record = CallRecord::open(out)?;
@@ -1337,16 +1345,20 @@ mod linux {
         let now = now()?;
         let refused = refused_plans(machine, other, &approver, now)?;
         let plan_id = new_plan_id();
-        let block = account_lock_block(
-            &machine.name,
-            host_key_fingerprint(&machine.host_key),
-            &plan_id,
-            LOCKED,
-            now + VALID_FOR,
-        );
-        let signed = signed_input(&block, &approver)?;
+        let block = |plan_id: &str| {
+            account_lock_block(
+                &machine.name,
+                host_key_fingerprint(&machine.host_key),
+                plan_id,
+                LOCKED,
+                now + VALID_FOR,
+            )
+        };
+        let signed = signed_input(&block(&plan_id), &approver)?;
+        let cancelled = block(&new_plan_id());
+        let cancelled_input = signed_input(&cancelled, &approver)?;
         println!(
-            "range-test: signed-plans sends {} refused plans and one signed plan of account_lock {LOCKED} to {}",
+            "range-test: signed-plans sends {} refused plans and two signed plans of account_lock {LOCKED} to {}",
             refused.len(),
             machine.name
         );
@@ -1356,7 +1368,7 @@ mod linux {
         let before = pending(machine, Arc::clone(&read_key)).await?;
         let first = snapshot(&mut agent, &machine.name).await?;
         let mut session = Session::connect(machine, Account::Write, write_key).await?;
-        let result = signed_steps(
+        let mut result = signed_steps(
             &mut session,
             &mut agent,
             &mut record,
@@ -1368,6 +1380,18 @@ mod linux {
             &first,
         )
         .await;
+        if result.is_ok() {
+            result = cancel_steps(
+                &mut session,
+                &mut agent,
+                &mut record,
+                machine,
+                &read_key,
+                &cancelled,
+                &cancelled_input,
+            )
+            .await;
+        }
         session.disconnect().await;
         result?;
         let after = pending(machine, Arc::clone(&read_key)).await?;
@@ -1380,6 +1404,67 @@ mod linux {
             ));
         }
         Ok(Outcome::Done)
+    }
+
+    /// The last calls of `signed-plans`: `apply cancel` uses up a new signed plan with no change to
+    /// the object, `inspect nonce` as `seawall-read` then prints `used`, and the `apply` of the
+    /// same plan is refused as replayed.
+    async fn cancel_steps(
+        session: &mut Session,
+        agent: &mut Agent,
+        record: &mut CallRecord,
+        machine: &Target,
+        read_key: &Arc<PrivateKey>,
+        block: &PlanBlock,
+        signed: &[u8],
+    ) -> Result<(), String> {
+        let first = snapshot(agent, &machine.name).await?;
+        let plan_id = &block.plan_id;
+        for (role, call) in [("cancel", "cancel"), ("cancelled", "apply")] {
+            let command = match call {
+                "cancel" => cancel_command(LOCKED, plan_id),
+                _ => apply_command(LOCKED, plan_id),
+            };
+            let out = session.call(&command, Some(signed)).await?;
+            let now = snapshot(agent, &machine.name).await;
+            let changed = now
+                .as_ref()
+                .ok()
+                .map(|now| !first.state.differences(&now.state, true).is_empty());
+            record.write(&call_line(
+                plan_id,
+                role,
+                call,
+                out.exit,
+                &out.stdout,
+                &out.stderr,
+                changed,
+            ))?;
+            if call == "cancel" {
+                check_done(out.exit, &out.stdout, &out.stderr)
+            } else {
+                check_refusal(
+                    Refuser::Helper,
+                    "refused: plan_replayed",
+                    out.exit,
+                    &out.stdout,
+                    &out.stderr,
+                )
+            }
+            .map_err(|e| format!("{}: {command:?}: {e}", session.what))?;
+            compare(&machine.name, &format!("{command:?}"), &first, &now?, true)?;
+            let fact = format!("inspect nonce {}", block.nonce);
+            let value = inspect(machine, Arc::clone(read_key), &fact).await?;
+            if value != b"used\n" {
+                return Err(format!(
+                    "{}: {fact} after {command:?} is {:?}, not used",
+                    machine.name,
+                    String::from_utf8_lossy(&value)
+                ));
+            }
+        }
+        println!("range-test: signed-plans: the cancelled plan is used and refused");
+        Ok(())
     }
 
     /// How long the read of the apt jobs of one machine may take.
@@ -2268,7 +2353,8 @@ mod tests {
     }
 
     /// The calls of the case in the order of a CI run: five refused plans, the signed apply, its
-    /// reverse and the replayed apply, with the plan ids of the fixture.
+    /// reverse, the replayed apply, the cancel and the apply of the cancelled plan, with the plan
+    /// ids of the fixture.
     fn fixture_lines() -> Vec<String> {
         let id = |n: u32| format!("signed-{n:016}");
         let refused = |reason: &str| format!("seawall-helper: refused: {reason}\n");
@@ -2316,6 +2402,24 @@ mod tests {
         lines.push(call_line(
             &id(6),
             "replayed",
+            "apply",
+            Some(64),
+            b"",
+            stderr.as_bytes(),
+            Some(false),
+        ));
+        lines.push(call_line(
+            &id(7),
+            "cancel",
+            "cancel",
+            Some(0),
+            b"",
+            b"",
+            Some(false),
+        ));
+        lines.push(call_line(
+            &id(7),
+            "cancelled",
             "apply",
             Some(64),
             b"",

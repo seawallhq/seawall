@@ -24,9 +24,12 @@
 //!    only this one. It keeps a load apart from the three modes.
 //!
 //! No run takes the first lock while it holds the second, so no two runs wait for each other.
+//! `apply cancel` takes neither lock.
 //!
 //! `apply` first checks the signed plan block of its standard input, when one comes
-//! ([`crate::signature`]), and claims the block's nonce under the lock before its first change.
+//! ([`crate::signature`]), and claims the block's nonce as its first act under the first lock,
+//! before it waits for the second. So a check that fails later leaves a used block. `apply cancel`
+//! makes the same checks and claims the nonce, and does nothing else.
 //!
 //! The effects go through the [`Target`] trait: [`RealTarget`] for the binary, and a fake target
 //! with a temporary folder, a fake program runner and a fixed clock in the unit tests. Every file
@@ -45,7 +48,7 @@ use protocol::tables::Program;
 use protocol::{EXIT_CANNOT, EXIT_CHANGED, EXIT_IN_USE, EXIT_REFUSED};
 
 use crate::fsops;
-use crate::inspect::{self, HELPER_PATH, STATE_DIR, TABLES_DIR};
+use crate::inspect::{self, HELPER_PATH, LOCK_FILE, STATE_DIR, TABLES_DIR};
 use crate::run::{self, Output, RunError};
 use crate::signature::{self, Call, ClaimError, RealSigEnv, Reason, SIGNED_DIR, SigEnv};
 use crate::{Refusal, check_step};
@@ -254,7 +257,7 @@ fn enter_write_mode() {
 
 /// The lock file in the state folder, which each write mode takes first.
 fn lock_path(target: &dyn Target) -> PathBuf {
-    target.state_dir().join(".lock")
+    target.state_dir().join(LOCK_FILE)
 }
 
 /// The lock file of the table files, beside their folder. It is a file of root with mode 0600 and not
@@ -273,15 +276,13 @@ enum LockWait {
     Mode(Instant),
 }
 
-/// Takes an exclusive lock on `fd`, the open file `path`. A run whose wait ends exits `busy_code`:
-/// [`EXIT_IN_USE`] for `apply`, which [`lock_wait_ended`] then settles, [`EXIT_CANNOT`] for every
-/// other mode.
+/// Takes an exclusive lock on `fd`, the open file `path`. A run whose wait ends exits
+/// [`EXIT_CANNOT`].
 fn wait_for_lock(
     target: &dyn Target,
     fd: &OwnedFd,
     path: &Path,
     wait: LockWait,
-    busy_code: i32,
 ) -> Result<(), Failure> {
     let shown = path.display();
     let LockWait::Mode(start) = wait else {
@@ -291,7 +292,7 @@ fn wait_for_lock(
     let limit = target.lock_wait().saturating_sub(start.elapsed());
     if !matches!(fsops::lock_within(fd, limit), Ok(true)) {
         return quit(
-            busy_code,
+            EXIT_CANNOT,
             format!(
                 "another run of the helper held {shown} until the 60 seconds of the wait ended"
             ),
@@ -303,12 +304,12 @@ fn wait_for_lock(
 /// Takes the first lock ([`lock_path`]), so that a reverse started by the timer and a confirm or a
 /// manual reverse never run at the same time: the shell's `take_lock`. The caller keeps the
 /// descriptor, and with it the lock, until it returns to `main`, which exits.
-fn take_lock(target: &dyn Target, wait: LockWait, busy_code: i32) -> Result<OwnedFd, Failure> {
+fn take_lock(target: &dyn Target, wait: LockWait) -> Result<OwnedFd, Failure> {
     let path = lock_path(target);
     let Ok(fd) = fsops::open_lock(&path) else {
         return quit(EXIT_CANNOT, format!("cannot open {}", path.display()));
     };
-    wait_for_lock(target, &fd, &path, wait, busy_code)?;
+    wait_for_lock(target, &fd, &path, wait)?;
     Ok(fd)
 }
 
@@ -317,48 +318,85 @@ fn take_lock(target: &dyn Target, wait: LockWait, busy_code: i32) -> Result<Owne
 fn take_tables_lock(
     target: &dyn Target,
     wait: LockWait,
-    busy_code: i32,
     cannot_code: i32,
 ) -> Result<OwnedFd, Failure> {
     let path = tables_lock_path(target);
     let Ok(fd) = fsops::open_lock(&path) else {
         return quit(cannot_code, format!("cannot open {}", path.display()));
     };
-    wait_for_lock(target, &fd, &path, wait, busy_code)?;
+    wait_for_lock(target, &fd, &path, wait)?;
     Ok(fd)
 }
 
-/// The end of the 60-second lock wait of `apply`, for either lock. A lock is per target, so its
-/// holder can be a run of another plan, or a load. Only a run that claimed this block's nonce can
-/// apply this plan's step, so the wait ends by claiming the nonce, without the lock (`O_EXCL`
-/// decides between two runs). A claim that succeeds exits 1: no run applied the step, and a later
-/// copy of the block gets `plan_replayed`. A nonce that another run claimed exits
-/// [`EXIT_IN_USE`]: that run can apply the step. An unsigned plan has no nonce and exits 1.
-fn lock_wait_ended(
-    state_dir: &Path,
-    signed: Option<&signature::Signed>,
-    reason: String,
-) -> Failure {
+/// An `apply` that did not get the first lock, for the `reason` of [`take_lock`]: the lock file
+/// cannot be opened, or the 60-second wait ended. The lock is per target, so its holder can be a run
+/// of another plan. Only a run that claimed this block's nonce can apply this plan's step, so this
+/// run ends by claiming the nonce, without the lock (`O_EXCL` decides between two runs). A claim that
+/// succeeds exits 1: no run applied the step, and a later copy of the block gets `plan_replayed`.
+/// A nonce that another run claimed exits [`EXIT_IN_USE`]: that run can apply the step. An unsigned
+/// plan has no nonce and exits 1.
+///
+/// Never for the second lock: the run has claimed the nonce itself by then, and a second claim would
+/// take its own nonce for the one of another run.
+fn no_lock(state_dir: &Path, signed: Option<&signature::Signed>, reason: String) -> Failure {
+    let cannot = |reason| Failure {
+        code: EXIT_CANNOT,
+        reason,
+    };
     let Some(signed) = signed else {
-        return Failure {
-            code: EXIT_CANNOT,
-            reason,
-        };
+        return cannot(reason);
     };
     match signature::claim_nonce(state_dir, signed) {
-        Ok(()) => Failure {
-            code: EXIT_CANNOT,
-            reason,
-        },
+        Ok(()) => cannot(reason),
         Err(ClaimError::Replayed) => Failure {
             code: EXIT_IN_USE,
             reason: format!("{reason}, and the nonce of the plan is used"),
         },
-        Err(ClaimError::Cannot(why)) => Failure {
-            code: EXIT_CANNOT,
-            reason: why,
-        },
+        Err(ClaimError::Cannot(why)) => cannot(why),
     }
+}
+
+/// Claims the nonce of a block that passed its checks: exit 64 when the block is used, 1 when the
+/// claim cannot be made or cannot reach the disk.
+fn claim(state_dir: &Path, signed: &signature::Signed) -> Result<(), Failure> {
+    match signature::claim_nonce(state_dir, signed) {
+        Ok(()) => Ok(()),
+        Err(ClaimError::Replayed) => refused(Reason::PlanReplayed),
+        Err(ClaimError::Cannot(why)) => quit(EXIT_CANNOT, why),
+    }
+}
+
+/// The checks of `apply` and `apply cancel` before anything is written: the signed plan block of
+/// `input` against the call ([`signature::check`]), and the reserved plan id.
+fn checked(
+    target: &dyn Target,
+    call: &Call<'_>,
+    input: &[u8],
+) -> Result<Option<signature::Signed>, Failure> {
+    let signed = match signature::check(input, call, target) {
+        Ok(signed) => signed,
+        Err(reason) => return refused(reason),
+    };
+    if call.plan_id == SIGNED_DIR {
+        return reserved_plan_id();
+    }
+    Ok(signed)
+}
+
+/// The state folder, created with mode 0700 when it is absent.
+fn state_folder(target: &dyn Target) -> Result<PathBuf, Failure> {
+    let state_dir = target.state_dir();
+    let shown = state_dir.display();
+    if !fsops::is_directory(&state_dir) {
+        if fsops::exists_or_link(&state_dir) {
+            return quit(EXIT_CANNOT, format!("{shown} is not a directory"));
+        }
+        // Another first-time run can create it at the same time.
+        if fsops::make_private_dir(&state_dir).is_err() && !fsops::is_directory(&state_dir) {
+            return quit(EXIT_CANNOT, format!("cannot create {shown}"));
+        }
+    }
+    Ok(state_dir)
 }
 
 /// The shell's `fail_reverse`: leaves the marker `reverse-failed` in the saved state, then
@@ -1022,12 +1060,39 @@ fn restore(plan: &Plan<'_>, step: &Step) -> Option<String> {
     }
 }
 
+/// `apply cancel <step type> <parameter>... <plan id> [<guard delay>]`: uses up the signed block of
+/// `input`, so that no `apply` of it can change the target later. It makes the checks of [`apply`]
+/// on the block and claims its nonce. It takes no lock and waits for none, because the claim
+/// changes nothing on the target and `O_EXCL` decides between this run and an `apply` of the same
+/// block. It runs no program and touches no saved state, no timer and no old nonce file.
+pub fn cancel(
+    target: &dyn Target,
+    step: StepType,
+    words: &[String],
+    plan_id: &str,
+    delay: Option<u32>,
+    input: &[u8],
+) -> Result<(), Failure> {
+    let call = Call {
+        step,
+        words,
+        plan_id,
+        delay,
+    };
+    let Some(signed) = checked(target, &call, input)? else {
+        return refused(Reason::SignatureMissing);
+    };
+    enter_write_mode();
+    claim(&state_folder(target)?, &signed)
+}
+
 /// `apply <step type> <parameter>... <plan id> [<guard delay>]`, after [`crate::parse_args`]
 /// accepted the words, with `input`, the bytes of its standard input: checks the signed plan
 /// block of `input` before any change ([`signature::check`]), saves the prior state, schedules
 /// the reverse timer when a guard delay is given, then runs the step. A step that fails is
-/// restored at once. A signed block's nonce is claimed under the lock, right before the first
-/// change, and the saved state records the signature in its file `signature`.
+/// restored at once. A signed block's nonce is claimed as the first act under the first lock, so every
+/// check after it that fails leaves a used block. The saved state records the signature in its file
+/// `signature`.
 pub fn apply(
     target: &dyn Target,
     step: StepType,
@@ -1042,13 +1107,7 @@ pub fn apply(
         plan_id,
         delay,
     };
-    let signed = match signature::check(input, &call, target) {
-        Ok(signed) => signed,
-        Err(reason) => return refused(reason),
-    };
-    if plan_id == SIGNED_DIR {
-        return reserved_plan_id();
-    }
+    let signed = checked(target, &call, input)?;
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let step = match Step::new(step, &words) {
         Ok(step) => step,
@@ -1056,28 +1115,31 @@ pub fn apply(
         Err(Refusal(reason)) => return quit(EXIT_REFUSED, reason),
     };
     enter_write_mode();
-    let state_dir = target.state_dir();
-    let shown = state_dir.display();
-    if !fsops::is_directory(&state_dir) {
-        if fsops::exists_or_link(&state_dir) {
-            return quit(EXIT_CANNOT, format!("{shown} is not a directory"));
-        }
-        // Another first-time apply can create it at the same time.
-        if fsops::make_private_dir(&state_dir).is_err() && !fsops::is_directory(&state_dir) {
-            return quit(EXIT_CANNOT, format!("cannot create {shown}"));
-        }
-    }
+    let state_dir = state_folder(target)?;
     // From here on, a plan id that another run holds exits 3: that run, such as a copy of the same
     // signed block, can change the target.
-    let settle = |failure: Failure| {
-        if failure.code == EXIT_IN_USE {
-            lock_wait_ended(&state_dir, signed.as_ref(), failure.reason)
-        } else {
-            failure
+    // The first lock stays held to the end of this run, also during the wait for the second one. So
+    // a used nonce with a free lock says that the run which claimed it has ended.
+    let wait = LockWait::Mode(Instant::now());
+    let _lock = take_lock(target, wait)
+        .map_err(|failure| no_lock(&state_dir, signed.as_ref(), failure.reason))?;
+    // The nonce of a signed block, before every other check under the lock. The gateway records an
+    // exit 1 as a plan that failed, so a copy of the block must not run after it: the block is used
+    // from here on, also when a check below or the step fails, or the power is lost. The wait for
+    // the lock can outlast the block's `not-after`, so the clock is read again here, and an expired
+    // block is not claimed. The result counts only after the checks of the plan id, whose exit 3
+    // says more: another run can have changed the target.
+    let claimed = match &signed {
+        None => Ok(()),
+        Some(signed) => {
+            let now = target.now();
+            if now > signed.block.not_after {
+                refused(Reason::PlanExpired)
+            } else {
+                claim(&state_dir, signed).inspect(|()| signature::purge(&state_dir, now))
+            }
         }
     };
-    let wait = LockWait::Mode(Instant::now());
-    let _lock = take_lock(target, wait, EXIT_IN_USE).map_err(settle)?;
     let plan = Plan {
         target,
         plan_id,
@@ -1095,9 +1157,17 @@ pub fn apply(
             format!("plan {plan_id} already has a scheduled reverse"),
         );
     }
+    claimed?;
 
     let _tables_lock = if step.step == StepType::FirewallRestrictPort {
-        Some(take_tables_lock(target, wait, EXIT_IN_USE, EXIT_CANNOT).map_err(settle)?)
+        let lock = take_tables_lock(target, wait, EXIT_CANNOT)?;
+        // This wait can outlast the block's `not-after` too. The nonce stays used.
+        if let Some(signed) = &signed
+            && target.now() > signed.block.not_after
+        {
+            return refused(Reason::PlanExpired);
+        }
+        Some(lock)
     } else {
         None
     };
@@ -1148,24 +1218,6 @@ pub fn apply(
             Table::Failed => return quit(EXIT_CANNOT, "nft list tables failed"),
         },
         _ => return quit(EXIT_REFUSED, NOT_PERFORMED),
-    }
-
-    // The nonce of a signed block, after every check that changes nothing. A refusal before this
-    // point leaves no nonce file, so the same block can come again, except the end of the lock
-    // wait, which claims the nonce ([`lock_wait_ended`]). From here on, the block is used, also when
-    // its step fails or the power is lost: the claim is on the disk before the first change. The
-    // wait for the lock can outlast the block's `not-after`, so the clock is read again here.
-    if let Some(signed) = &signed {
-        let now = target.now();
-        if now > signed.block.not_after {
-            return refused(Reason::PlanExpired);
-        }
-        match signature::claim_nonce(&state_dir, signed) {
-            Ok(()) => {}
-            Err(ClaimError::Replayed) => return refused(Reason::PlanReplayed),
-            Err(ClaimError::Cannot(why)) => return quit(EXIT_CANNOT, why),
-        }
-        signature::purge(&state_dir, now);
     }
 
     // The prior state goes into a temporary folder, renamed when complete.
@@ -1317,7 +1369,7 @@ fn write_mode_plan<'a>(
     } else {
         LockWait::Mode(Instant::now())
     };
-    let lock = take_lock(target, wait, EXIT_CANNOT)?;
+    let lock = take_lock(target, wait)?;
     let plan = Plan {
         target,
         plan_id,
@@ -1415,7 +1467,7 @@ pub fn confirm(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
     };
     let firewall = step.step == StepType::FirewallRestrictPort;
     let _tables_lock = if firewall {
-        Some(take_tables_lock(target, wait, EXIT_CANNOT, EXIT_CHANGED)?)
+        Some(take_tables_lock(target, wait, EXIT_CHANGED)?)
     } else {
         None
     };
@@ -1551,7 +1603,7 @@ pub fn reverse(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
     // The undo does not depend on the second lock: without its file, it goes on. Only a wait that
     // ended stops a reverse that can be sent again.
     let _tables_lock = if step.step == StepType::FirewallRestrictPort {
-        match take_tables_lock(target, wait, EXIT_CANNOT, EXIT_CHANGED) {
+        match take_tables_lock(target, wait, EXIT_CHANGED) {
             Err(failure) if failure.code == EXIT_CANNOT && !timer_run => return Err(failure),
             lock => lock.ok(),
         }
@@ -2564,8 +2616,8 @@ mod tests {
         ]
     }
 
-    /// The syncs of a claim: the nonce file, the folder `signed` and the state folder.
-    const CLAIM: usize = 3;
+    /// The syncs of a claim: the nonce file, the folder `signed`, the state folder and its parent.
+    const CLAIM: usize = 4;
 
     /// The nonce file is on the disk with its whole text and both names. Then comes each file of the
     /// saved state with its whole text, then its folder, the state folder and the parent of that.
@@ -2677,10 +2729,11 @@ mod tests {
     ];
 
     /// The syncs of an `apply` before its step: the claim, the saved files, and three folders.
-    const SAVE: [&str; 7] = [
+    const SAVE: [&str; 8] = [
         "state/signed/<nonce>",
         "state/signed",
         "state",
+        "",
         "state/.p1.new/<file>",
         "state/.p1.new",
         "state",
@@ -3758,8 +3811,8 @@ mod tests {
             for delay in [None, Some(300)] {
                 assert_eq!(apply_fw(fake, delay), fail(1, reason));
             }
-            // Before the nonce, the saved state, the timer and the step.
-            assert!(!fake.state().join("signed").exists(), "{reason}");
+            // Each block is used, and no saved state, timer or step follows.
+            assert_eq!(entries(&fake.state().join("signed")), 2, "{reason}");
             assert!(!fake.saved().exists(), "{reason}");
             let calls = fake.calls();
             assert!(
@@ -3867,7 +3920,7 @@ mod tests {
             for delay in [None, Some(300)] {
                 assert_eq!(apply_fw(&fake, delay), fail(1, &reason));
             }
-            assert!(!fake.state().join("signed").exists(), "{reason}");
+            assert!(!fake.saved().exists(), "{reason}");
             assert!(!fake.called("nft -f -"), "{reason}");
             let mut fake = guarded("mount-confirm");
             fake.mounts = mounts;
@@ -5132,17 +5185,16 @@ mod tests {
         let step = StepType::FirewallRestrictPort;
         let input = signed_call(step, &args, Some(300));
         let send = || apply(&fake, step, &args, P, Some(300), &input);
-        // The wait claims the nonce, so no copy of the block can apply the step later.
+        // The run claimed the nonce before this wait, and does not claim it again at the end. So it
+        // exits 1, and no copy of the block can apply the step later.
         assert_eq!(send(), fail(1, &reason));
         assert_eq!(entries(&fake.state().join("signed")), 1);
-        assert_eq!(
-            send(),
-            fail(3, &format!("{reason}, and the nonce of the plan is used"))
-        );
+        assert_eq!(send(), fail(64, "refused: plan_replayed"));
         assert!(!fake.saved().exists());
         assert!(!fake.called("nft -f -"));
         drop(held);
         assert_eq!(send(), fail(64, "refused: plan_replayed"));
+        assert!(!fake.called("nft -f -"));
 
         let fake = kept("tables-lock-modes", Some(CONFIRMED));
         let held = hold(&fake.tables_lock());
@@ -5198,10 +5250,14 @@ mod tests {
             let reason = format!("cannot open {}", fake.tables_lock().display());
             (fake, reason)
         };
+        // The run claimed the nonce before it opened this file, so a copy cannot run after the repair.
         let (fake, reason) = blocked(fw("no-lock-apply"));
-        assert_eq!(apply_fw(&fake, None), fail(1, &reason));
-        assert!(!fake.state().join("signed").exists());
+        assert_eq!(apply_fw_block(&fake), fail(1, &reason));
+        assert!(nonce_file(&fake).exists());
+        std::fs::remove_file(fake.tables_lock()).unwrap();
+        assert_eq!(apply_fw_block(&fake), fail(64, "refused: plan_replayed"));
         assert!(!fake.saved().exists());
+        assert!(!fake.called("nft -f -"));
         for mark in [None, Some(CONFIRMED)] {
             let (fake, reason) = blocked(kept("no-lock-modes", mark));
             assert_eq!(confirm(&fake, P), fail(2, &reason));
@@ -5214,6 +5270,84 @@ mod tests {
         }
     }
 
+    /// While an `apply` waits for the second lock, its nonce is used and the first lock is held. The
+    /// first lock stays held during the change too, and is free after the run.
+    #[test]
+    fn an_apply_that_waits_for_the_lock_of_the_tables_holds_its_nonce() {
+        let mut fake = fw("tables-lock-held").on("nft -f -", |f| {
+            assert!(!fsops::lock_is_free(&lock_path(f)).unwrap());
+        });
+        fake.wait = Duration::from_secs(60);
+        let held = hold(&fake.tables_lock());
+        let (nonce, lock) = (nonce_file(&fake), lock_path(&fake));
+        let watcher = std::thread::spawn(move || {
+            let start = Instant::now();
+            while !nonce.exists() && start.elapsed() < Duration::from_secs(30) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+            let seen = (nonce.exists(), fsops::lock_is_free(&lock).unwrap());
+            drop(held);
+            seen
+        });
+        assert_eq!(apply_fw_block(&fake), Ok(()));
+        assert_eq!(watcher.join().unwrap(), (true, false));
+        assert!(fake.called("nft -f -"));
+        assert!(fsops::lock_is_free(&lock_path(&fake)).unwrap());
+    }
+
+    /// The clock is read again after the second wait. The nonce is used by then.
+    #[test]
+    fn a_block_that_expires_in_the_wait_for_the_lock_of_the_tables_is_refused() {
+        let mut fake = fw("tables-lock-late");
+        // The checks before the first lock and the claim read the clock at NOW.
+        fake.ticks.borrow_mut().extend([testing::NOW; 2]);
+        fake.now = testing::block(Some(300)).not_after + 1;
+        assert_eq!(apply_fw_block(&fake), fail(64, "refused: plan_expired"));
+        assert!(fake.ticks.borrow().is_empty());
+        assert!(nonce_file(&fake).exists());
+        assert!(!fake.saved().exists());
+        assert_eq!(fake.calls(), [LOAD_TIMER]);
+        fake.now = testing::NOW;
+        assert_eq!(apply_fw_block(&fake), fail(64, "refused: plan_replayed"));
+    }
+
+    /// A saved state or a loaded timer exits 3 with no look at the second lock, also when the nonce
+    /// is used or the block expired in the first wait.
+    #[test]
+    fn a_plan_id_in_use_is_told_before_the_lock_of_the_tables() {
+        type Change = fn(&mut Fake);
+        let nonces: [Change; 3] = [
+            |_| {},
+            |f| {
+                std::fs::create_dir_all(f.state().join("signed")).unwrap();
+                std::fs::write(nonce_file(f), "").unwrap();
+            },
+            |f| {
+                f.ticks.borrow_mut().push_back(testing::NOW);
+                f.now = testing::block(Some(300)).not_after + 1;
+            },
+        ];
+        for (i, nonce) in nonces.into_iter().enumerate() {
+            for (fake, reason) in [
+                (
+                    fw("tables-lock-saved").with_saved(&FW_SAVED),
+                    "plan p1 already has a saved state",
+                ),
+                (
+                    fw("tables-lock-timer").reply(LOAD_TIMER, &[(0, "loaded")]),
+                    "plan p1 already has a scheduled reverse",
+                ),
+            ] {
+                let mut fake = fake;
+                nonce(&mut fake);
+                let _held = hold(&fake.tables_lock());
+                assert_eq!(apply_fw_block(&fake), fail(3, reason), "{i}");
+                assert!(!fake.called("nft -f -"), "{i}");
+            }
+        }
+    }
+
     // --- signed plans -----------------------------------------------------------------------
 
     const NONCE: &str = "0123456789abcdef0123456789abcdef";
@@ -5221,6 +5355,24 @@ mod tests {
     /// The standard input of a signed `apply ssh_disable_password_login p1 <guard>`.
     fn signed(guard: Option<u64>) -> Vec<u8> {
         testing::input(&testing::block(guard), testing::APPROVER)
+    }
+
+    /// The one signed block of a firewall step with the nonce [`NONCE`], and its words.
+    fn firewall_block() -> (Vec<String>, Vec<u8>) {
+        let args = words(&["22", "10.0.0.1"]);
+        let block = protocol::plan_block::PlanBlock {
+            step: StepType::FirewallRestrictPort,
+            args: args.clone(),
+            ..testing::block(Some(300))
+        };
+        (args, testing::input(&block, testing::APPROVER))
+    }
+
+    /// `apply` of [`firewall_block`], so that a second call sends a copy of the same block.
+    fn apply_fw_block(fake: &Fake) -> Result<(), Failure> {
+        let (args, input) = firewall_block();
+        let step = StepType::FirewallRestrictPort;
+        apply(fake, step, &args, P, Some(300), &input)
     }
 
     fn apply_signed(fake: &Fake, delay: Option<u32>, input: &[u8]) -> Result<(), Failure> {
@@ -5397,20 +5549,196 @@ mod tests {
         );
     }
 
+    /// A check that fails under the lock leaves the block used, so that a copy of it that comes
+    /// after the repair changes nothing.
     #[test]
-    fn a_block_refused_before_its_nonce_can_come_again() {
+    fn a_check_that_fails_under_the_lock_uses_the_block() {
+        type Repair = fn(&mut Fake);
+        type Step = (StepType, Vec<String>);
+        type Case<'a> = (Fake, &'a Step, &'a str, Repair);
+        fn set(fake: &mut Fake, command: &str, code: i32, out: &str) {
+            fake.replies.borrow_mut().insert(
+                command.to_string(),
+                VecDeque::from([Reply::Exit(code, out.to_string())]),
+            );
+        }
+        let tables = |fake: &Fake| fake.tables().display().to_string();
+        let ssh = (StepType::SshDisablePasswordLogin, words(&[]));
+        let account = (StepType::AccountLock, words(&["admin"]));
+        let firewall = (StepType::FirewallRestrictPort, words(&["22", "10.0.0.1"]));
+
+        let no_folder = Fake::new("used-folder").fact("ssh_password_login", &["disabled"]);
+        std::fs::remove_dir(no_folder.drop_in_dir()).unwrap();
+        let folder = format!("{} is not a directory", no_folder.drop_in_dir().display());
+        let bad_tables = fw("used-tables").with_tables(&[]);
+        chmod(&bad_tables.tables(), 0o775);
+        let bad = format!(
+            "{} is writable by its group or by others",
+            tables(&bad_tables)
+        );
+        let old_file = fw("used-file").with_tables(&[("seawall-p1.nft", "old")]);
+        let old = format!("{} already exists", old_file.table_file().display());
+        let old_mark = fw("used-mark").with_marks(&[P]);
+        let mark = format!("{} already exists", old_mark.mark().display());
+        let mut no_mounts = fw("used-mounts");
+        no_mounts.mounts = None;
+        const GETENT: &str = "getent passwd admin";
+        let cases: [Case<'_>; 11] = [
+            (
+                Fake::new("used-show")
+                    .fact("ssh_password_login", &["disabled"])
+                    .reply(LOAD_TIMER, &[(1, "")]),
+                &ssh,
+                "systemctl show failed",
+                |f| set(f, LOAD_TIMER, 0, "not-found"),
+            ),
+            (no_folder, &ssh, &folder, |f| {
+                std::fs::create_dir(f.drop_in_dir()).unwrap();
+            }),
+            (
+                Fake::new("used-getent").reply(GETENT, &[(1, "")]),
+                &account,
+                "getent failed",
+                |f| set(f, GETENT, 0, ""),
+            ),
+            (
+                Fake::new("used-account").reply(GETENT, &[(2, "")]),
+                &account,
+                "the account admin does not exist",
+                |f| set(f, GETENT, 0, ""),
+            ),
+            (
+                fw("used-list").reply(LIST, &[(1, "")]),
+                &firewall,
+                "nft list tables failed",
+                |f| set(f, LIST, 0, ""),
+            ),
+            (
+                fw("used-table").reply(LIST, &[LOADED]),
+                &firewall,
+                "the table inet seawall-p1 already exists",
+                |f| set(f, LIST, 0, ""),
+            ),
+            (
+                fw("used-unit").reply(ENABLED, &[(1, "disabled")]),
+                &firewall,
+                "seawall-firewall.service is not enabled, so the table would not survive a restart",
+                |f| set(f, ENABLED, 0, "enabled"),
+            ),
+            (bad_tables, &firewall, &bad, |f| chmod(&f.tables(), 0o755)),
+            (old_file, &firewall, &old, |f| {
+                std::fs::remove_file(f.table_file()).unwrap();
+            }),
+            (old_mark, &firewall, &mark, |f| {
+                std::fs::remove_file(f.mark()).unwrap();
+            }),
+            (
+                no_mounts,
+                &firewall,
+                "cannot read /proc/self/mountinfo",
+                |f| f.mounts = Some(mounts(&["/", "/proc"])),
+            ),
+        ];
+        for (mut fake, (step, words), reason, repair) in cases {
+            let block = protocol::plan_block::PlanBlock {
+                step: *step,
+                args: words.clone(),
+                ..testing::block(None)
+            };
+            let input = testing::input(&block, testing::APPROVER);
+            let run = |fake: &Fake| apply(fake, *step, words, P, None, &input);
+            assert_eq!(run(&fake), fail(1, reason));
+            assert!(nonce_file(&fake).exists(), "{reason}");
+            assert!(!fake.saved().exists(), "{reason}");
+            repair(&mut fake);
+            fake.calls.borrow_mut().clear();
+            assert_eq!(run(&fake), fail(64, "refused: plan_replayed"), "{reason}");
+            assert_eq!(fake.calls(), [LOAD_TIMER], "{reason}");
+            assert!(!fake.saved().exists(), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_saved_state_uses_the_block() {
         let fake = Fake::new("signed-again")
             .with_saved(&[("step", &format!("{SSH}\n"))])
             .fact("ssh_password_login", &["disabled"]);
         let input = signed(Some(300));
+        let held = fail(3, "plan p1 already has a saved state");
+        assert_eq!(apply_signed(&fake, Some(300), &input), held);
+        assert!(nonce_file(&fake).exists());
+        // The nonce is used now, and the saved state still decides.
+        assert_eq!(apply_signed(&fake, Some(300), &input), held);
+        std::fs::remove_dir_all(fake.saved()).unwrap();
         assert_eq!(
             apply_signed(&fake, Some(300), &input),
-            fail(3, "plan p1 already has a saved state")
+            fail(64, "refused: plan_replayed")
         );
+        assert!(!fake.saved().exists());
+        assert!(!fake.drop_in().exists());
+    }
+
+    /// A plan id that another run holds exits 3 also when the nonce is used, and when the block
+    /// expired during the lock wait, which leaves it unused.
+    #[test]
+    fn a_held_plan_id_comes_before_the_reasons_of_the_nonce() {
+        for (name, reason) in [
+            ("held-saved", "plan p1 already has a saved state"),
+            ("held-timer", "plan p1 already has a scheduled reverse"),
+        ] {
+            for expired in [false, true] {
+                let mut fake = Fake::new(name);
+                if name == "held-saved" {
+                    fake = fake.with_saved(&[("step", &format!("{SSH}\n"))]);
+                } else {
+                    fake = fake.reply(LOAD_TIMER, &[(0, "loaded")]);
+                }
+                if expired {
+                    fake.ticks.borrow_mut().push_back(testing::NOW);
+                    fake.now = testing::block(Some(300)).not_after + 1;
+                } else {
+                    std::fs::create_dir_all(fake.state().join("signed")).unwrap();
+                    std::fs::write(nonce_file(&fake), "").unwrap();
+                }
+                assert_eq!(
+                    apply_signed(&fake, Some(300), &signed(Some(300))),
+                    fail(3, reason),
+                    "{expired}"
+                );
+                assert_eq!(nonce_file(&fake).exists(), !expired);
+            }
+        }
+    }
+
+    /// A lock file that cannot be opened: the run claims the nonce all the same, so the block
+    /// cannot run after the repair.
+    #[test]
+    fn a_lock_that_cannot_be_opened_uses_the_block() {
+        let fake = Fake::new("signed-nolock").fact("ssh_password_login", &["disabled"]);
+        let lock = fake.state().join(".lock");
+        std::fs::create_dir_all(&lock).unwrap();
+        let input = signed(Some(300));
+        let reason = format!("cannot open {}", lock.display());
+        // The claim fails too: its reason, and the block stays unused.
+        fsops::sync_log::no_new_file(true);
+        let result = apply_signed(&fake, Some(300), &input);
+        fsops::sync_log::no_new_file(false);
+        let create = format!("cannot create {}", nonce_file(&fake).display());
+        assert_eq!(result, fail(1, &create));
         assert!(!nonce_file(&fake).exists());
-        std::fs::remove_dir_all(fake.saved()).unwrap();
-        assert_eq!(apply_signed(&fake, Some(300), &input), Ok(()));
+        assert_eq!(apply_signed(&fake, Some(300), &input), fail(1, &reason));
         assert!(nonce_file(&fake).exists());
+        assert_eq!(
+            apply_signed(&fake, Some(300), &input),
+            fail(3, &format!("{reason}, and the nonce of the plan is used"))
+        );
+        std::fs::remove_dir(&lock).unwrap();
+        assert_eq!(
+            apply_signed(&fake, Some(300), &input),
+            fail(64, "refused: plan_replayed")
+        );
+        assert!(fake.calls().iter().all(|c| c == LOAD_TIMER));
+        assert!(!fake.drop_in().exists());
     }
 
     #[test]
@@ -5586,5 +5914,202 @@ mod tests {
         assert_eq!(reverse(&fake, "signed"), fail(1, reason));
         assert!(fake.calls().is_empty());
         assert!(fake.state().join("signed").exists());
+    }
+
+    // --- apply cancel -----------------------------------------------------------------------
+
+    fn cancel_signed(fake: &Fake, delay: Option<u32>, input: &[u8]) -> Result<(), Failure> {
+        cancel(
+            fake,
+            StepType::SshDisablePasswordLogin,
+            &[],
+            P,
+            delay,
+            input,
+        )
+    }
+
+    /// The names under the state folder, sorted, each folder with its files.
+    fn state_names(fake: &Fake) -> Vec<String> {
+        let mut names = Vec::new();
+        for entry in std::fs::read_dir(fake.state()).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap().to_string();
+            if path.is_dir() {
+                for file in std::fs::read_dir(&path).unwrap() {
+                    let file = file.unwrap().file_name().into_string().unwrap();
+                    names.push(format!("{name}/{file}"));
+                }
+            } else {
+                names.push(name);
+            }
+        }
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_cancel_uses_the_block_and_nothing_else() {
+        let fake = Fake::new("cancel").fact("ssh_password_login", &["disabled"]);
+        let input = signed(Some(300));
+        fsops::sync_log::start(0..0);
+        assert_eq!(cancel_signed(&fake, Some(300), &input), Ok(()));
+        assert_eq!(fsops::sync_log::synced().len(), CLAIM);
+        // The state folder was absent. No lock file, no saved state.
+        assert_eq!(state_names(&fake), [format!("signed/{NONCE}")]);
+        for dir in [fake.state(), fake.state().join("signed")] {
+            let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+            assert_eq!(mode & 0o7777, 0o700, "{}", dir.display());
+        }
+        assert_eq!(text(&nonce_file(&fake)), "not-after 2025-12-19T10:30:00Z\n");
+        assert_eq!(
+            cancel_signed(&fake, Some(300), &input),
+            fail(64, "refused: plan_replayed")
+        );
+        assert!(fake.calls().is_empty());
+        // The block can no longer change the target.
+        assert_eq!(
+            apply_signed(&fake, Some(300), &input),
+            fail(64, "refused: plan_replayed")
+        );
+        assert_eq!(fake.calls(), [LOAD_TIMER]);
+        assert!(!fake.saved().exists());
+        assert!(!fake.drop_in().exists());
+    }
+
+    /// The plan of the block is in place, its timer is armed, and a nonce file is old enough for
+    /// the purge.
+    #[test]
+    fn a_cancel_of_a_plan_that_is_in_place_touches_only_the_nonce() {
+        let fake = Fake::new("cancel-placed")
+            .with_saved(&[("step", &format!("{SSH}\n"))])
+            .reply(LOAD_TIMER, &[(0, "loaded")]);
+        std::fs::create_dir(fake.state().join("signed")).unwrap();
+        let old = signature::nonce_text(testing::NOW - KEEP - 1);
+        std::fs::write(fake.state().join("signed/old"), old).unwrap();
+        assert_eq!(cancel_signed(&fake, None, &signed(None)), Ok(()));
+        assert_eq!(
+            state_names(&fake),
+            [
+                "p1/step".to_string(),
+                format!("signed/{NONCE}"),
+                "signed/old".to_string()
+            ]
+        );
+        assert!(fake.calls().is_empty());
+    }
+
+    #[test]
+    fn a_cancel_takes_neither_lock() {
+        let (args, input) = firewall_block();
+        let step = StepType::FirewallRestrictPort;
+        let cancel_fw = |fake: &Fake| cancel(fake, step, &args, P, Some(300), &input);
+        let fake = Fake::new("cancel-no-lock");
+        assert_eq!(cancel_fw(&fake), Ok(()));
+        assert!(!lock_path(&fake).exists());
+        assert!(!fake.tables_lock().exists());
+
+        let mut fake = Fake::new("cancel-lock");
+        fake.wait = Duration::from_secs(60);
+        std::fs::create_dir(fake.state()).unwrap();
+        let _held = (hold(&lock_path(&fake)), hold(&fake.tables_lock()));
+        let start = Instant::now();
+        assert_eq!(cancel_fw(&fake), Ok(()));
+        assert!(start.elapsed() < Duration::from_secs(30));
+        assert!(nonce_file(&fake).exists());
+    }
+
+    #[test]
+    fn a_refused_cancel_leaves_the_block_unused() {
+        let good = signed(Some(300));
+        let block = testing::block(Some(300));
+        let bytes = block.to_bytes().unwrap();
+        let other = protocol::plan_block::PlanBlock {
+            nonce: "f".repeat(32),
+            ..block.clone()
+        };
+        let wrong_signature = [
+            bytes.as_slice(),
+            testing::sign(&other.to_bytes().unwrap(), testing::APPROVER).as_bytes(),
+        ]
+        .concat();
+        type Change = fn(&mut Fake);
+        let keep: Change = |_| {};
+        let cases: [(&str, &[u8], Option<u32>, Change); 9] = [
+            ("signature_missing", &[], Some(300), keep),
+            ("signature_missing", &bytes, Some(300), keep),
+            ("plan_malformed", b"seawall-plan 1\n", Some(300), keep),
+            ("plan_mismatch", &good, Some(301), keep),
+            ("host_key_mismatch", &good, Some(300), |f| f.hosts.clear()),
+            ("approvers_file_invalid", &good, Some(300), |f| {
+                f.approvers = Err(ApproversError::BadOwner);
+            }),
+            ("key_unknown", &good, Some(300), |f| {
+                f.approvers = Ok(testing::approvers("bob", testing::APPROVER + 1));
+            }),
+            ("signature_invalid", &wrong_signature, Some(300), keep),
+            ("plan_expired", &good, Some(300), |f| f.now += 3601),
+        ];
+        for (want, input, delay, change) in cases {
+            let mut fake = Fake::new("cancel-refused");
+            change(&mut fake);
+            assert_eq!(
+                cancel_signed(&fake, delay, input),
+                fail(64, &format!("refused: {want}")),
+                "{want}"
+            );
+            assert!(!fake.state().exists(), "{want}");
+            assert!(fake.calls().is_empty(), "{want}");
+        }
+        // The reserved plan id, as for `apply`.
+        let fake = Fake::new("cancel-reserved");
+        let block = protocol::plan_block::PlanBlock {
+            plan_id: "signed".to_string(),
+            ..testing::block(None)
+        };
+        let input = testing::input(&block, testing::APPROVER);
+        let step = StepType::SshDisablePasswordLogin;
+        assert_eq!(
+            cancel(&fake, step, &[], "signed", None, &input),
+            fail(1, "plan signed is a reserved name")
+        );
+        assert!(!fake.state().exists());
+    }
+
+    #[test]
+    fn a_cancel_whose_claim_fails_exits_1() {
+        let input = signed(None);
+        // No place for the claim: the block stays unused.
+        let fake = Fake::new("cancel-state-file");
+        std::fs::write(fake.state(), "").unwrap();
+        let reason = format!("{} is not a directory", fake.state().display());
+        assert_eq!(cancel_signed(&fake, None, &input), fail(1, &reason));
+        let fake = Fake::new("cancel-create");
+        fsops::sync_log::no_new_file(true);
+        let result = cancel_signed(&fake, None, &input);
+        fsops::sync_log::no_new_file(false);
+        let reason = format!("cannot create {}", nonce_file(&fake).display());
+        assert_eq!(result, fail(1, &reason));
+        assert!(!nonce_file(&fake).exists());
+        // The file is there and is not whole or not on the disk: the block is used.
+        let fake = Fake::new("cancel-full");
+        fsops::sync_log::full_disk(true);
+        let result = cancel_signed(&fake, None, &input);
+        fsops::sync_log::full_disk(false);
+        let reason = format!("cannot write {}", nonce_file(&fake).display());
+        assert_eq!(result, fail(1, &reason));
+        assert_eq!(text(&nonce_file(&fake)), "");
+        for fail_at in 0..CLAIM {
+            let fake = Fake::new("cancel-sync");
+            fsops::sync_log::start(fail_at..fail_at + 1);
+            let result = cancel_signed(&fake, None, &input);
+            fsops::sync_log::start(0..0);
+            let reason = format!("cannot sync {}", nonce_file(&fake).display());
+            assert_eq!(result, fail(1, &reason), "{fail_at}");
+            assert_eq!(
+                cancel_signed(&fake, None, &input),
+                fail(64, "refused: plan_replayed")
+            );
+        }
     }
 }

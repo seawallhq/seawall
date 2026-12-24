@@ -381,8 +381,8 @@ fn run(args: &[String]) -> Result<Vec<String>, (u8, String)> {
 /// The file of the signed-plans trace in the out folder.
 const SIGNED_PLANS_TRACE: &str = "signed-plans.signedplans.jsonl";
 
-/// The most blocks of the trace: `Blocks = {1, ..., 6}` of `specs/SignedPlans.conform.cfg`.
-const MAX_BLOCKS: u64 = 6;
+/// The most blocks of the trace: `Blocks = {1, ..., 7}` of `specs/SignedPlans.conform.cfg`.
+const MAX_BLOCKS: u64 = 7;
 
 /// The last clock of the trace: `MaxClock` of `specs/SignedPlans.conform.cfg`.
 const MAX_CLOCK: u64 = 6;
@@ -415,7 +415,7 @@ fn not_after(block: u64) -> u64 {
 struct HelperCall {
     plan: String,
     role: String,
-    /// `apply` or `reverse`.
+    /// `apply`, `cancel` for `apply cancel`, or `reverse`.
     call: String,
     exit: Option<u64>,
     stdout_empty: bool,
@@ -436,8 +436,12 @@ fn helper_call(line: &Value) -> Result<HelperCall, String> {
         return Err(format!("the plan {plan:?} is not a plan id"));
     }
     let call = string("call")?;
-    if call != "apply" && call != "reverse" {
-        return Err(format!("the call {call:?} is neither apply nor reverse"));
+    if !matches!(call, "apply" | "cancel" | "reverse") {
+        return Err(format!("the call {call:?} is not apply, cancel or reverse"));
+    }
+    let role = string("role")?;
+    if (call == "cancel") != (role == "cancel") {
+        return Err(format!("the call {call:?} has the role {role:?}"));
     }
     let exit = match line.get("exit") {
         None | Some(Value::Null) => None,
@@ -454,7 +458,7 @@ fn helper_call(line: &Value) -> Result<HelperCall, String> {
     };
     Ok(HelperCall {
         plan: plan.to_string(),
-        role: string("role")?.to_string(),
+        role: role.to_string(),
         call: call.to_string(),
         exit,
         stdout_empty,
@@ -463,15 +467,15 @@ fn helper_call(line: &Value) -> Result<HelperCall, String> {
     })
 }
 
-/// The message of an apply on the helper's standard input, from the role of the plan: the key
-/// that signed it and whether its block differs from what the key signed. The second value says
-/// whether an enrolled key signed the block, so that the trace signs and approves it first.
+/// The message of an apply or a cancel on the helper's standard input, from the role of the plan:
+/// the key that signed it and whether its block differs from what the key signed. The second value
+/// says whether an enrolled key signed the block, so that the trace signs and approves it first.
 /// `host_key_mismatch` is an altered block: the signature covers the host key fingerprint.
 fn message(role: &str) -> Result<(&'static str, bool, bool), String> {
     Ok(match role {
         "signature_missing" => (UNSIGNED, false, false),
         "plan_mismatch" | "host_key_mismatch" => (ENROLLED, true, true),
-        "plan_expired" | "signed" | "replayed" => (ENROLLED, false, true),
+        "plan_expired" | "signed" | "replayed" | "cancel" | "cancelled" => (ENROLLED, false, true),
         "key_unknown" => (ROGUE, false, false),
         _ => return Err(format!("the role {role:?} is not a role of the case")),
     })
@@ -484,9 +488,12 @@ enum Outcome {
     Refused,
     /// Exit 0, no output and the object changed.
     Applied,
+    /// Exit 0 of a cancel, no output and the object unchanged.
+    Cancelled,
 }
 
-/// The outcome of an apply. Any other combination of the fields is an error.
+/// The outcome of an apply or a cancel. Any other combination of the fields is an error, and so is
+/// a cancel that the helper refused.
 fn outcome(call: &HelperCall) -> Result<Outcome, String> {
     let Some(changed) = call.changed else {
         return Err("changed is null: the case did not read the object".into());
@@ -495,11 +502,13 @@ fn outcome(call: &HelperCall) -> Result<Outcome, String> {
         .stderr
         .strip_prefix(REFUSED)
         .is_some_and(|reason| !reason.is_empty() && !reason.contains(char::is_whitespace));
+    let cancel = call.call == "cancel";
     match (call.exit, call.stdout_empty, changed) {
-        (Some(64), true, false) if refusal => Ok(Outcome::Refused),
-        (Some(0), true, true) if call.stderr.is_empty() => Ok(Outcome::Applied),
+        (Some(64), true, false) if refusal && !cancel => Ok(Outcome::Refused),
+        (Some(0), true, true) if call.stderr.is_empty() && !cancel => Ok(Outcome::Applied),
+        (Some(0), true, false) if call.stderr.is_empty() && cancel => Ok(Outcome::Cancelled),
         _ => Err(format!(
-            "exit {:?}, standard output {}, standard error {:?} and changed {changed} are neither a refusal nor an applied step",
+            "exit {:?}, standard output {}, standard error {:?} and changed {changed} are not a refusal, an applied step or a cancelled plan",
             call.exit,
             if call.stdout_empty {
                 "empty"
@@ -522,8 +531,10 @@ struct HelperState {
 }
 
 impl HelperState {
-    /// The state of a line: the clock, and with `full` the variables of the helper too.
-    fn observed(&self, pc: Option<&str>, msg: Option<&Value>, full: bool) -> Value {
+    /// The state of a line: the clock, the applies and the nonces, and `pc` and `msg` where the
+    /// line gives them. Every line holds the applies and the nonces, so that no apply and no cancel
+    /// can stand between two lines.
+    fn observed(&self, pc: Option<&str>, msg: Option<&Value>) -> Value {
         let mut state = Map::new();
         state.insert("clock".into(), json!(self.clock));
         if let Some(pc) = pc {
@@ -532,17 +543,25 @@ impl HelperState {
         if let Some(msg) = msg {
             state.insert("msg".into(), json!({ SLOT.to_string(): msg }));
         }
-        if full {
-            let applied: Vec<Value> = self
-                .applied
-                .iter()
-                .map(|(b, ok)| json!({ "block": b, "ok": ok }))
-                .collect();
-            state.insert("applied".into(), Value::Array(applied));
-            state.insert("used".into(), json!(self.used));
-            state.insert("nonces".into(), json!(self.nonces));
-        }
+        let applied: Vec<Value> = self
+            .applied
+            .iter()
+            .map(|(b, ok)| json!({ "block": b, "ok": ok }))
+            .collect();
+        state.insert("applied".into(), Value::Array(applied));
+        state.insert("used".into(), json!(self.used));
+        state.insert("nonces".into(), json!(self.nonces));
         Value::Object(state)
+    }
+
+    /// `Cancel` of a block: its nonce file, and the block counts as used.
+    fn cancel(&mut self, block: u64) {
+        for set in [&mut self.used, &mut self.nonces] {
+            if !set.contains(&block) {
+                set.push(block);
+                set.sort_unstable();
+            }
+        }
     }
 
     /// `Claim` of a message that applies: the apply with `ok` as the model computes it (an
@@ -559,12 +578,7 @@ impl HelperState {
             self.applied.push((block, ok));
             self.applied.sort_unstable();
         }
-        for set in [&mut self.used, &mut self.nonces] {
-            if !set.contains(&block) {
-                set.push(block);
-                set.sort_unstable();
-            }
-        }
+        self.cancel(block);
         let clock = self.clock;
         self.nonces.retain(|c| clock <= not_after(*c) + DAY);
     }
@@ -591,15 +605,17 @@ struct SignedTrace {
 }
 
 /// Converts the calls of the case, in the order sent, into one trace in the actions of
-/// `specs/SignedPlans.tla`. Each plan id gets a block number in the order of its first apply.
+/// `specs/SignedPlans.tla`. Each plan id gets a block number in the order of its first apply
+/// or cancel.
 /// The blocks that the case signed with an enrolled key are signed and approved first, at clock 0.
 /// Before the call of the expired block, the clock ticks to its not-after plus one, so it is
 /// expired then and every other block is valid at its call. A refused call is a `Start` that
-/// leaves its slot idle, or for `replayed` a `Start`, `TakeLock` and a `Claim` that changes
-/// nothing; an applied call is a `Start`, `TakeLock` and a `Claim` that applies. `Start` is
-/// applied under an `\E` over a set that depends on the state, so everystate cannot name it: its
-/// line names `Next`, and its `pc` and `msg` say which step it is. The reverse call is not in
-/// the spec: it is checked and skipped.
+/// leaves its slot idle, or for `replayed` and `cancelled` a `Start`, `TakeLock` and a `Claim`
+/// that changes nothing; an applied call is a `Start`, `TakeLock` and a `Claim` that applies. A
+/// cancel is one `Cancel`. `Start` and `Cancel` are applied under an `\E` over a set that depends
+/// on the state, so everystate cannot name them: their lines name `Next`. The `pc` and `msg` of a
+/// `Start` and the new nonce of a `Cancel` say which step it is. The reverse call is not in the
+/// spec: it is checked and skipped.
 fn convert_signed_plans(lines: &[Value]) -> Result<SignedTrace, String> {
     let mut calls = Vec::new();
     for (n, line) in lines.iter().enumerate() {
@@ -612,7 +628,7 @@ fn convert_signed_plans(lines: &[Value]) -> Result<SignedTrace, String> {
     let mut signed: Vec<u64> = Vec::new();
     for (n, call) in calls.iter().enumerate() {
         let (_, _, enrolled) = message(&call.role).map_err(|e| format!("line {}: {e}", n + 1))?;
-        if call.call != "apply" || blocks.contains(&call.plan.as_str()) {
+        if call.call == "reverse" || blocks.contains(&call.plan.as_str()) {
             continue;
         }
         blocks.push(&call.plan);
@@ -628,9 +644,9 @@ fn convert_signed_plans(lines: &[Value]) -> Result<SignedTrace, String> {
         }
     }
     let mut state = HelperState::default();
-    let mut out = vec![json!({ "state": state.observed(Some("idle"), None, true) }).to_string()];
+    let mut out = vec![json!({ "state": state.observed(Some("idle"), None) }).to_string()];
     for block in &signed {
-        let clock = state.observed(None, None, false);
+        let clock = state.observed(None, None);
         out.push(signed_line("Sign", Some(json!([block])), clock.clone()));
         out.push(signed_line(
             "Approve",
@@ -682,20 +698,26 @@ fn convert_signed_plans(lines: &[Value]) -> Result<SignedTrace, String> {
             }
             while state.clock < not_after(block) + 1 {
                 state.clock += 1;
-                out.push(signed_line("Tick", None, state.observed(None, None, false)));
+                out.push(signed_line("Tick", None, state.observed(None, None)));
             }
         }
         let start = |state: &HelperState, pc: &str| {
-            signed_line("Next", None, state.observed(Some(pc), Some(&msg), false))
+            signed_line("Next", None, state.observed(Some(pc), Some(&msg)))
         };
         match outcome(call).map_err(at)? {
-            Outcome::Refused if call.role != "replayed" => out.push(start(&state, "idle")),
+            Outcome::Cancelled => {
+                state.cancel(block);
+                out.push(signed_line("Next", None, state.observed(None, None)));
+            }
+            Outcome::Refused if !matches!(call.role.as_str(), "replayed" | "cancelled") => {
+                out.push(start(&state, "idle"));
+            }
             outcome => {
                 out.push(start(&state, "checked"));
                 out.push(signed_line(
                     "TakeLock",
                     Some(json!([SLOT])),
-                    state.observed(None, None, false),
+                    state.observed(None, None),
                 ));
                 if outcome == Outcome::Applied {
                     state.claim(block, signer, altered);
@@ -703,7 +725,7 @@ fn convert_signed_plans(lines: &[Value]) -> Result<SignedTrace, String> {
                 out.push(signed_line(
                     "Claim",
                     Some(json!([SLOT])),
-                    state.observed(Some("idle"), Some(&msg), true),
+                    state.observed(Some("idle"), Some(&msg)),
                 ));
             }
         }
@@ -1209,7 +1231,7 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The calls of the fixture, the eight calls of the case in a CI run.
+    /// The calls of the fixture, the ten calls of the case.
     fn signed_fixture() -> Vec<Value> {
         include_str!("../tests/fixtures/signed-plans.jsonl")
             .lines()
@@ -1238,13 +1260,13 @@ mod tests {
     #[test]
     fn the_signed_plans_fixture_converts() {
         let t = convert_signed_plans(&signed_fixture()).unwrap();
-        assert_eq!((t.calls, t.blocks), (8, 6));
+        assert_eq!((t.calls, t.blocks), (10, 7));
         assert_eq!(
             t.lines[0],
             r#"{"state":{"applied":[],"clock":0,"nonces":[],"pc":{"1":"idle"},"used":[]}}"#
         );
         let mut want = Vec::new();
-        for _ in [2, 3, 5, 6] {
+        for _ in [2, 3, 5, 6, 7] {
             want.extend(["Sign", "Approve"]);
         }
         want.extend(["Next", "Next"]);
@@ -1252,19 +1274,25 @@ mod tests {
         want.extend(["Next", "Next", "Next"]);
         want.extend(["Next", "TakeLock", "Claim"]);
         want.extend(["Next", "TakeLock", "Claim"]);
+        // The cancel, and the apply of its block.
+        want.push("Next");
+        want.extend(["Next", "TakeLock", "Claim"]);
         assert_eq!(signed_actions(&t), want);
         assert_eq!(parsed(&t.lines[1])["params"], json!([2]));
         assert_eq!(parsed(&t.lines[2])["params"], json!([2, "k1"]));
         assert_eq!(
-            t.lines[9],
-            r#"{"action":"Next","state":{"clock":0,"msg":{"1":{"altered":false,"block":1,"signer":"none"}},"pc":{"1":"idle"}}}"#
+            t.lines[11],
+            r#"{"action":"Next","state":{"applied":[],"clock":0,"msg":{"1":{"altered":false,"block":1,"signer":"none"}},"nonces":[],"pc":{"1":"idle"},"used":[]}}"#
         );
-        assert_eq!(parsed(&t.lines[16])["state"], json!({ "clock": 6 }));
+        assert_eq!(
+            parsed(&t.lines[18])["state"],
+            json!({ "applied": [], "clock": 6, "nonces": [], "used": [] })
+        );
         let messages: Vec<Value> = t
             .lines
             .iter()
             .map(|l| parsed(l))
-            .filter(|l| l["action"] == "Next")
+            .filter(|l| l["action"] == "Next" && !l["state"]["msg"].is_null())
             .map(|l| l["state"]["msg"]["1"].clone())
             .collect();
         let msg = |b: u64, s: &str, a: bool| json!({ "block": b, "signer": s, "altered": a });
@@ -1278,6 +1306,7 @@ mod tests {
                 msg(5, "k1", true),
                 msg(6, "k1", false),
                 msg(6, "k1", false),
+                msg(7, "k1", false),
             ]
         );
         let applied = json!({
@@ -1288,8 +1317,26 @@ mod tests {
             "pc": { "1": "idle" },
             "used": [6],
         });
-        assert_eq!(parsed(&t.lines[22])["state"], applied);
-        assert_eq!(parsed(&t.lines[25])["state"], applied);
+        assert_eq!(parsed(&t.lines[24])["state"], applied);
+        assert_eq!(parsed(&t.lines[27])["state"], applied);
+        // The cancel uses the block and applies nothing, and the refused apply changes nothing.
+        let cancelled = json!({
+            "applied": [{ "block": 6, "ok": true }],
+            "clock": 6,
+            "nonces": [6, 7],
+            "used": [6, 7],
+        });
+        assert_eq!(parsed(&t.lines[28])["state"], cancelled);
+        let last = parsed(&t.lines[31]);
+        for key in ["applied", "nonces", "used"] {
+            assert_eq!(last["state"][key], cancelled[key]);
+        }
+        // Every line gives the applies and the nonces.
+        for line in &t.lines {
+            for key in ["applied", "nonces", "used"] {
+                assert!(parsed(line)["state"][key].is_array(), "{line}");
+            }
+        }
         assert_eq!(
             t.notes,
             [
@@ -1307,12 +1354,17 @@ mod tests {
             "key_unknown",
             "host_key_mismatch",
             "replayed",
+            "cancelled",
         ]
         .into_iter()
         .enumerate()
         {
             let mut calls = signed_fixture();
-            let at = if role == "replayed" { 7 } else { index };
+            let at = match role {
+                "replayed" => 7,
+                "cancelled" => 9,
+                _ => index,
+            };
             calls[at] = as_applied(calls[at].clone());
             let t = convert_signed_plans(&calls).unwrap();
             let claims: Vec<Value> = t
@@ -1323,18 +1375,20 @@ mod tests {
                 .collect();
             let first_claim = t.lines.iter().position(|l| parsed(l)["action"] == "Claim");
             let start = &parsed(&t.lines[first_claim.unwrap() - 2]);
-            if role == "replayed" {
-                // The signed apply first, then the replayed apply that adds an invalid entry.
-                assert_eq!(claims.len(), 2, "{role}");
-                assert_eq!(
-                    claims[1]["state"]["applied"],
-                    json!([{ "block": 6, "ok": false }, { "block": 6, "ok": true }])
-                );
+            // The signed apply comes first, and the apply of a used block adds an invalid entry.
+            let invalid = match role {
+                "replayed" => json!([{ "block": 6, "ok": false }, { "block": 6, "ok": true }]),
+                "cancelled" => json!([{ "block": 6, "ok": true }, { "block": 7, "ok": false }]),
+                _ => Value::Null,
+            };
+            if !invalid.is_null() {
+                assert_eq!(claims.len(), 3, "{role}");
+                assert_eq!(claims[2]["state"]["applied"], invalid, "{role}");
                 continue;
             }
             assert_eq!(start["action"], "Next", "{role}");
             assert_eq!(start["state"]["pc"]["1"], "checked", "{role}");
-            assert_eq!(claims.len(), 3, "{role}");
+            assert_eq!(claims.len(), 4, "{role}");
             let block = index as u64 + 1;
             assert_eq!(claims[0]["state"]["used"], json!([block]), "{role}");
             assert_eq!(
@@ -1394,6 +1448,19 @@ mod tests {
                 .unwrap_err()
                 .starts_with("line 7: the reverse of signed-0000000000000006 exited Some(2)")
         );
+        // A cancel that changed the object, that failed or that the helper refused.
+        for (key, value) in [
+            ("changed", json!(true)),
+            ("changed", json!(null)),
+            ("exit", json!(1)),
+            ("exit", json!(64)),
+            ("stderr", json!("warning")),
+        ] {
+            let mut calls = base.clone();
+            calls[8][key] = value.clone();
+            let e = convert_signed_plans(&calls).unwrap_err();
+            assert!(e.starts_with("line 9: "), "{key} {value}: {e}");
+        }
         for (key, value) in [
             ("changed", json!(false)),
             ("changed", json!(null)),
@@ -1422,9 +1489,11 @@ mod tests {
     #[test]
     fn a_malformed_call_fails() {
         let base = signed_fixture();
-        let cases: [(&str, Value); 7] = [
+        let cases: [(&str, Value); 8] = [
             ("role", json!("other")),
             ("call", json!("confirm")),
+            // The role of a cancel is `cancel`.
+            ("call", json!("cancel")),
             ("plan", json!("../x")),
             ("plan", json!(null)),
             ("exit", json!("64")),
@@ -1443,12 +1512,12 @@ mod tests {
         assert!(convert_signed_plans(&[]).is_err());
         let mut calls = base.clone();
         let mut extra = calls[0].clone();
-        extra["plan"] = json!("signed-0000000000000007");
+        extra["plan"] = json!("signed-0000000000000008");
         calls.push(extra);
         assert!(
             convert_signed_plans(&calls)
                 .unwrap_err()
-                .contains("more than 6 plans")
+                .contains("more than 7 plans")
         );
     }
 
@@ -1467,10 +1536,10 @@ mod tests {
         let output = run(&args).unwrap();
         assert_eq!(
             output.last().unwrap(),
-            "record-trace: signed-plans: 8 calls, 6 blocks"
+            "record-trace: signed-plans: 10 calls, 7 blocks"
         );
         let written = fs::read_to_string(out.join(SIGNED_PLANS_TRACE)).unwrap();
-        assert_eq!(written.lines().count(), 26);
+        assert_eq!(written.lines().count(), 32);
         assert_eq!(run(&args[..2]).unwrap_err().0, 2);
         assert_eq!(run(&["--other".into(), args[2].clone()]).unwrap_err().0, 2);
         fs::write(&file, "not json\n").unwrap();

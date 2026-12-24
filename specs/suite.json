@@ -57,6 +57,46 @@
       "expect": "safety"
     },
     {
+      "spec": "FixFlow.tla",
+      "cfg": "FixFlow.ClaimFirst.cfg",
+      "args": [
+        "-deadlock"
+      ],
+      "expect": "safety"
+    },
+    {
+      "spec": "FixFlow.tla",
+      "cfg": "FixFlow.Recovery.cfg",
+      "args": [
+        "-deadlock"
+      ],
+      "expect": "ok"
+    },
+    {
+      "spec": "FixFlow.tla",
+      "cfg": "FixFlow.RecoverUsed.cfg",
+      "args": [
+        "-deadlock"
+      ],
+      "expect": "safety"
+    },
+    {
+      "spec": "FixFlow.tla",
+      "cfg": "FixFlow.RecoverLock.cfg",
+      "args": [
+        "-deadlock"
+      ],
+      "expect": "safety"
+    },
+    {
+      "spec": "FixFlow.tla",
+      "cfg": "FixFlow.RecoverReads.cfg",
+      "args": [
+        "-deadlock"
+      ],
+      "expect": "safety"
+    },
+    {
       "spec": "SignedPlans.tla",
       "cfg": "SignedPlans.cfg",
       "args": [
@@ -91,6 +131,30 @@
     {
       "spec": "SignedPlans.tla",
       "cfg": "SignedPlans.ReadRevokedEachApprove.cfg",
+      "args": [
+        "-deadlock"
+      ],
+      "expect": "safety"
+    },
+    {
+      "spec": "SignedPlans.tla",
+      "cfg": "SignedPlans.RecoveryReadsRevoked.cfg",
+      "args": [
+        "-deadlock"
+      ],
+      "expect": "safety"
+    },
+    {
+      "spec": "SignedPlans.tla",
+      "cfg": "SignedPlans.CancelClaims.cfg",
+      "args": [
+        "-deadlock"
+      ],
+      "expect": "safety"
+    },
+    {
+      "spec": "SignedPlans.tla",
+      "cfg": "SignedPlans.CancelChecks.cfg",
       "args": [
         "-deadlock"
       ],

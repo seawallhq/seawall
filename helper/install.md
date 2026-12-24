@@ -298,8 +298,9 @@ After the install, step 7 prints the installed checksum, and `seawall scope chec
 | `listening` | A TCP port from 1 to 65535, with no leading zero | `not-listening`, `local-only`, `non-local firewall=allowed`, `non-local firewall=restricted` or `non-local firewall=blocked` |
 | `package_version` | A package name that matches `^[a-z0-9][a-z0-9+.-]+$` | The installed version, such as `1:10.0p1-7+deb13u4`, or `not-installed`. The `dpkg` states `installed`, `triggers-pending`, `triggers-awaited`, `half-configured` and `unpacked` count as installed. `not-installed` and `config-files` give `not-installed`. Any other state, such as `half-installed`, exits 1 |
 | `helper_checksum` | None | The 64 hex digits of the SHA-256 checksum of `/usr/local/sbin/seawall-helper` |
-| `pending` | None | The plan ids with a saved state or a scheduled reverse, one per line and sorted, or `none` |
+| `pending` | None | The plan ids with a saved state or a scheduled reverse, one per line and sorted, or `none`. When the folder of the saved states cannot be read, the helper exits 1 and never prints `none` |
 | `approver_keys` | None | `<key id> <SHA256 fingerprint>` for each key of `/etc/seawall-target/approvers`, one per line in file order, `none` when the file has no key line, or `invalid <reason>`. The reasons are `missing`, `not_regular`, `bad_owner`, `bad_mode`, `bad_line`, `too_many`, `duplicate_id`, `duplicate_key` and `too_big` (more than 64 KiB). Each value exits 0 |
+| `nonce` | The nonce of a signed plan: 32 lower-case hex digits | `unused` when no `apply` and no `apply cancel` claimed the nonce. `held` when it is claimed and a run of the helper holds the lock `/var/lib/seawall-target/.lock`, also a run of another plan. `used` when it is claimed and that lock is free, so the plan can change nothing any more |
 | `os_release` | None | The distribution as `<id> <version>`: the values of `ID` and `VERSION_ID` in `/etc/os-release`, such as `debian 13` or `ubuntu 24.04`. The helper reads only `/etc/os-release` and never falls back to `/usr/lib/os-release`. On Debian and Ubuntu the first is a link to the second. A missing file, a missing or repeated `ID` or `VERSION_ID`, or a value outside `^[a-z0-9._-]+$` exits 1. Debian testing and unstable have no `VERSION_ID`, so they exit 1 |
 | `sshd_option` | A keyword of the SSH server in lower case that matches `^[a-z][a-z0-9]{1,40}$`, such as `permitrootlogin` | The keyword's value in `sshd -T`. A keyword that `sshd -T` prints on several lines, such as `port` or `allowgroups`, gives one value per line in the same order. `unset` when `sshd -T` prints no line of the keyword. `setenv`, `forcecommand`, `authorizedkeyscommand`, `authorizedprincipalscommand` and `subsystem` give `set`, `none` or `unset`, never the value |
 | `sshd_match_keywords` | None | The keywords that the `Match` blocks of `/etc/ssh/sshd_config` and its `Include` files set, in lower case, one per line and sorted, or `none` |
@@ -403,6 +404,7 @@ The helper reads each fact with these commands, the same on each release:
 | `pending` | The folders under `/var/lib/seawall-target/`, then `systemctl list-units --all --plain --no-legend --no-pager --type=timer 'seawall-reverse-*.timer'` |
 | `os_release` | `/etc/os-release` |
 | `approver_keys` | `/etc/seawall-target/approvers`, opened with no link on its path |
+| `nonce <nonce>` | The entry of that name in `/var/lib/seawall-target/signed/`, then the lock on `/var/lib/seawall-target/.lock`. It tries the lock once and never waits. It runs no command |
 | `sshd_option <keyword>` | `sshd -T` |
 | `sshd_match_keywords` | `/etc/ssh/sshd_config` and its `Include` files. It runs no command |
 | `listening_ports` | `ss -Hlntup`, then `/proc/<pid>/cgroup` of each process that `ss` names, then `nft list ruleset` |
@@ -665,6 +667,7 @@ The batch exits 0 when it printed every header. When stdout cannot be written, i
 seawall-helper apply ssh_disable_password_login <plan id> [<guard delay>]
 seawall-helper apply account_lock <name> <plan id> [<guard delay>]
 seawall-helper apply firewall_restrict_port <port> <allowed addresses> <plan id> [<guard delay>]
+seawall-helper apply cancel <step type> <the words of its apply> <plan id> [<guard delay>]
 seawall-helper confirm <plan id>
 seawall-helper reverse <plan id>
 ```
@@ -687,7 +690,7 @@ What each step type does:
 
 With a guard delay, `apply` changes the running ruleset only, and `confirm` writes the table file and its mark. So a reboot before `confirm` removes the rule, and a reboot after it loads the rule again. Without a guard delay, `apply` writes both files itself, after its checks passed.
 
-`apply firewall_restrict_port` exits 1 before it changes anything in these cases:
+`apply firewall_restrict_port` exits 1 before it changes anything in these cases. The signed plan is used then, so make a new plan after the repair:
 
 *   `seawall-firewall.service` is not enabled.
 *   systemd has not loaded the drop-in `/etc/systemd/system/nftables.service.d/seawall.conf`. When systemd does not answer, the call ends after 90 seconds and counts as not loaded.
@@ -727,9 +730,13 @@ Before it changes anything, `apply` checks the signed plan in this order. It ref
 | `plan_expired` | The target's clock is past `not-after`, or `not-after` is more than 7 days and 5 minutes ahead |
 | `plan_replayed` | The block's nonce was used before |
 
-`plan_replayed` comes last, under the lock, right before the first change. By then `apply` found no saved state and no timer of the plan id, and checked the precondition of the step type. A saved state or a timer exits 3, as the list of exit codes below says. It also read the clock again, because the wait for the lock can last up to 60 seconds. A plan whose `not-after` passed during the wait gets `plan_expired`.
+`plan_replayed` comes last, under the first lock. The wait for the lock can last up to 60 seconds, so `apply` reads the clock again there. A plan whose `not-after` passed during the wait gets `plan_expired`. For `firewall_restrict_port`, `apply` reads the clock once more when it has the second lock, and the plan is used by then. A plan id that has a saved state or a timer exits 3 instead of both. The list of exit codes in "The saved states, the lock and the timers" says why.
 
-Then `apply` creates the nonce file `/var/lib/seawall-target/signed/<nonce>` and writes it to the disk before the first change. So a signed plan runs at most once, also when its step fails or the target loses power. When the file cannot reach the disk, such as on a full disk, `apply` exits 1 and changes nothing. The reason is `cannot write` or `cannot sync` with the path. Repair the cause, then make a new plan, because this one is used. A refusal before that point leaves no nonce file, and the same signed plan can come again. An `apply` whose wait for the lock ends creates the nonce file too, so a later copy gets `plan_replayed`.
+As its first act under the first lock, `apply` creates the nonce file `/var/lib/seawall-target/signed/<nonce>` and writes it to the disk. Then it checks the plan id and the precondition of the step type, and only then changes anything. So a signed plan runs at most once. This holds also when a check under the lock or the step fails, or the target loses power. After such an `apply`, repair the cause and make a new plan, because this one is used.
+
+When the file cannot reach the disk, such as on a full disk, `apply` exits 1 and changes nothing. The reason is `cannot write` or `cannot sync` with the path, and the plan is used too. When the helper cannot create the file, the reason is `cannot create` with the path, and the plan is not used. A refusal before the lock leaves no nonce file, and the same signed plan can come again. An `apply` that does not get the first lock creates the nonce file too, so a later copy gets `plan_replayed`.
+
+`apply cancel` uses up a signed plan and changes nothing else on the target. It takes the words and the standard input of the `apply` of that plan, makes the same checks and creates the nonce file. It takes neither lock. The gateway asks for it through the executor at its start, for the plans that the record leaves open. It does not ask for a plan whose key is revoked. Exit 0 means that the plan was not used before. A used plan exits 64 with `plan_replayed`, and a plan that fails another check exits 64 with the reason of the table. A nonce file that the helper cannot create or write gives exit 1. The form needs no sudoers rule of its own, because the rule of `seawall-write` allows every form of `apply`.
 
 ## The firewall boot unit
 
@@ -931,9 +938,9 @@ The limits on Debian 11 and Ubuntu 20.04 are:
 ## The saved states, the lock and the timers
 
 *   `apply` saves the prior state in `/var/lib/seawall-target/<plan id>/` before it changes anything. The directory is mode 0700 and owned by root. The whole saved state is on the disk before the first change, so `reverse` still works after a power loss. `reverse` removes it when the restored state is on the disk, and `confirm` keeps it. When a power loss cuts `reverse` off and `pending` still lists the plan id, run `reverse` again. After a signed plan, it also holds the file `signature`, with the lines `nonce <nonce>`, `key <key id>` and `block-sha256 <SHA-256 of the block>`.
-*   The folder `/var/lib/seawall-target/signed/` holds one file for each nonce of a signed plan that `apply` used, with the line `not-after <time>`. `apply` removes the files whose `not-after` passed more than a day ago. The plan id `signed` is reserved for this folder: `apply`, `confirm` and `reverse` refuse it with exit 1, and `pending` does not list it.
-*   `apply`, `confirm` and `reverse` take a lock on `/var/lib/seawall-target/.lock`. For `firewall_restrict_port`, they then take a second lock on `/etc/seawall-target/.lock`. `load-tables` takes only the second one, so it needs nothing in `/var`. A reverse that the timer starts waits for each lock with no time limit. `load-tables` waits at most 5 minutes, and every other run at most 60 seconds for both locks together. After that wait, `apply` claims the nonce of its plan without the lock and exits 1. It exits 3 when another run claimed the nonce first. `confirm` and `reverse` exit 1. `load-tables` loads nothing and exits 1.
-*   When the second lock file cannot be opened, `apply` exits 1, `confirm` exits 2 and `load-tables` exits 1. None of them changes anything. `reverse` goes on without the lock. When the file is missing, `load-tables` loads the tables without the lock, and the other modes make it.
+*   The folder `/var/lib/seawall-target/signed/` holds one file for each nonce of a signed plan that `apply` or `apply cancel` used, with the line `not-after <time>`. `apply` removes the files whose `not-after` passed more than a day ago. The plan id `signed` is reserved for this folder: `apply`, `confirm` and `reverse` refuse it with exit 1, and `pending` does not list it.
+*   `apply`, `confirm` and `reverse` take a lock on `/var/lib/seawall-target/.lock`. For `firewall_restrict_port`, they then take a second lock on `/etc/seawall-target/.lock`. `load-tables` takes only the second one, so it needs nothing in `/var`. A reverse that the timer starts waits for each lock with no time limit. `load-tables` waits at most 5 minutes, and every other run at most 60 seconds for both locks together. An `apply` whose wait for the first lock ends, or that cannot open that lock file, claims the nonce of its plan without the lock. It exits 1 then, or 3 when another run claimed the nonce first. An `apply` that waits for the second lock claimed the nonce before that wait, so it exits 1 when the wait ends. `confirm` and `reverse` exit 1. `load-tables` loads nothing and exits 1.
+*   When the second lock file cannot be opened, `apply` exits 1 with the nonce used, `confirm` exits 2 and `load-tables` exits 1. None of them changes anything else. `reverse` goes on without the lock. When the file is missing, `load-tables` loads the tables without the lock, and the other modes make it.
 *   With a guard delay, `apply` starts a transient timer `seawall-reverse-<plan id>.timer` with `systemd-run` before it does the step:
 
     ```text
@@ -967,7 +974,7 @@ The exit code of `apply`, `confirm` and `reverse` tells the result:
 *   0: the mode succeeded. It prints nothing.
 *   1: the mode failed and the target is as before: nothing changed, or the helper restored the saved state. `confirm` and `reverse` also exit 1 for a plan id with no saved state. `confirm` also exits 1 when the table of a `firewall_restrict_port` step is not loaded. It exits 2 for that when it removes a table file that no `confirm` has confirmed.
 *   2: the mode failed and the target can be changed. The saved state stays for a later `reverse`. `confirm` also exits 2 after a failed reverse of the plan, or after an `apply` of it that exited 2. It exits 2 too when it cannot make a firewall step last.
-*   3: `apply` only. Another run of the helper holds the plan id or its nonce. The plan id already has a saved state or a scheduled reverse. Or the 60-second wait for the lock ended, and another run had claimed the nonce of the plan. This run changed nothing, but the other run can change the target. A copy of the same signed plan that reached the helper first is one such run.
-*   64: the helper refused the input, as for `inspect`, or `apply` refused a signed plan ("A signed plan").
+*   3: `apply` only. Another run of the helper holds the plan id or its nonce. The plan id already has a saved state or a scheduled reverse. Or this run did not get the first lock, and another run had claimed the nonce of the plan. This run changed nothing, but the other run can change the target. A copy of the same signed plan that reached the helper first is one such run.
+*   64: the helper refused the input, as for `inspect`, or `apply` or `apply cancel` refused a signed plan ("A signed plan").
 
 Each exit code but 0 prints one line with the reason on stderr.

@@ -46,6 +46,7 @@ mod listening;
 mod listening_ports;
 mod login_files;
 mod mount;
+mod nonce;
 mod os_release;
 mod packages;
 mod pending;
@@ -59,6 +60,7 @@ mod units;
 
 pub use firewall::TABLES_DIR;
 pub use helper_checksum::HELPER_PATH;
+pub use nonce::LOCK_FILE;
 pub use pending::STATE_DIR;
 
 /// `UID_MIN` and `ENV_SUPATH`.
@@ -122,6 +124,10 @@ pub trait Host {
     fn cgroup(&self, pid: u32) -> Result<String, FsError>;
     /// The names in a folder with no link on its path: [`fsops::list_names`].
     fn list_names(&self, dir: &Path) -> Result<Vec<String>, FsError>;
+    /// Whether a folder holds an entry of any kind: [`fsops::has_entry`].
+    fn has_entry(&self, path: &Path) -> Result<bool, FsError>;
+    /// Whether no run holds the lock file: [`fsops::lock_is_free`].
+    fn lock_is_free(&self, path: &Path) -> Result<bool, FsError>;
 }
 
 /// The machine the helper runs on.
@@ -208,6 +214,14 @@ impl Host for RealHost {
     fn list_names(&self, dir: &Path) -> Result<Vec<String>, FsError> {
         fsops::list_names(dir)
     }
+
+    fn has_entry(&self, path: &Path) -> Result<bool, FsError> {
+        fsops::has_entry(path)
+    }
+
+    fn lock_is_free(&self, path: &Path) -> Result<bool, FsError> {
+        fsops::lock_is_free(path)
+    }
 }
 
 /// Reads the fact on this machine. The argument words are those that [`crate::parse_args`] checked.
@@ -251,6 +265,7 @@ pub fn run_on<T: AsRef<str>>(
         Fact::ListeningPorts => listening_ports::listening_ports(host),
         Fact::Mount => mount::mount(host, arg),
         Fact::MountPersisted => mount::mount_persisted(host, arg),
+        Fact::Nonce => nonce::nonce(host, arg),
         Fact::OsRelease => os_release::os_release(host),
         Fact::PackageVersion => packages::package_version(host, arg),
         Fact::PackageVersions => packages::package_versions(host),

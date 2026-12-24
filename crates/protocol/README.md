@@ -34,6 +34,7 @@ The helper runs the programs of the program table, reads the files and passes th
 *   [src/batch.rs](src/batch.rs): the input rules of `inspect batch` and their reasons, and the framing of its output, which it writes and reads back.
     "Batched reads" of [docs/designs/check_library.md](../../docs/designs/check_library.md) gives both.
 *   [src/plan_block.rs](src/plan_block.rs): `PlanBlock`, which writes and parses the nine lines of the plan block, and `format_utc` and `parse_utc` for its `not-after` time.
+    `valid_nonce` checks the form of a nonce, also for the argument of the fact `nonce`.
     Like the parsers, it asks no clock.
 *   [src/sshsig.rs](src/sshsig.rs): `verify`, which checks an `SSHSIG` signature over a plan block against the enrolled keys and returns the key id.
     `verify_in` does the same for the bytes of any namespace, such as `seawall-domain` for a domain state.
