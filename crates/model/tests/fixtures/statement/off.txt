@@ -6,7 +6,7 @@ a prompt holds: the model name, the output limit, the built-in instructions, the
 Seawall itself never puts into a prompt: the scope file, the keys, the record, target names
 limit of the filter: it refuses an advisory with a key or a scope value in a form that it knows. Another form passes.
 connection: the gateway and the executor connect to the targets of the scope file over SSH
-connection: the gateway opens a TCP connection to a port of a target as a health check of a fix, and sends nothing on it
+connection: the gateway opens TCP connections to ports of a target as health checks of a fix, and sends nothing on them
 connection: the gateway and the executor look up the host name of a target with the resolver of this machine
 connection: seawall-lookupd sends DNS queries to servers of the internet
 connection: seawall-fetch looks up the servers of the security feeds with the resolver of this machine, and downloads the feeds over HTTPS

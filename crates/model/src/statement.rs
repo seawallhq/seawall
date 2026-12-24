@@ -43,8 +43,8 @@ const PROMPT_LIMIT: &str = "it refuses an advisory with a key or a scope value i
 /// tool's machine, but the call to the model. A change to what a program sends changes this list.
 const CONNECTIONS: [&str; 5] = [
     "the gateway and the executor connect to the targets of the scope file over SSH",
-    "the gateway opens a TCP connection to a port of a target as a health check of a fix, and \
-     sends nothing on it",
+    "the gateway opens TCP connections to ports of a target as health checks of a fix, and sends \
+     nothing on them",
     "the gateway and the executor look up the host name of a target with the resolver of this \
      machine",
     "seawall-lookupd sends DNS queries to servers of the internet",
@@ -76,8 +76,8 @@ pub struct Unit {
 }
 
 impl Unit {
-    /// Reads the output of `systemctl show` for [`PROPERTIES`]. The order of the lines and of the
-    /// entries differs between releases of systemd, so a line is found by its key.
+    /// Reads the output of `systemctl show` for [`PROPERTIES`]. The lines do not follow the order of
+    /// the request, so a line is found by its key. The order of the entries differs from run to run.
     ///
     /// `None` when the output is over [`MAX_SHOW_BYTES`], is not UTF-8, has a control character in
     /// a line, or does not have each key exactly once.

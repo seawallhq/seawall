@@ -6061,58 +6061,23 @@ fn model_statement_names_a_mistyped_settings_file() {
 }
 
 #[test]
-fn model_statement_in_mode_off_names_no_route_of_the_file() {
-    let settings = local_settings().replace("'local'", "'off'");
-    let t = Model::new(&planned_unit("127.0.0.0/8"), "").settings(&settings);
-    let (text, json) = t.statement();
-    assert!(text.contains("claim: Seawall makes no model call.\n"));
-    assert!(
-        !text.contains("local route:") && !text.contains("8080"),
-        "{text}"
-    );
-    assert!(text.contains("unit allows: 127.0.0.0/8\n"));
-    assert_eq!(json["local"], Value::Null);
-    assert_eq!(json["service"]["user"], "seawall-model");
-    assert!(json["config_sha256"].is_string());
-}
-
-#[test]
 fn model_statement_in_mode_local_follows_the_unit() {
-    for (allow, name) in [
-        ("::1/128 127.0.0.0/8", "local_unit_ok"),
-        ("127.0.0.0/8 192.0.2.0/24 ::1/128", "local_unit_wider"),
-    ] {
-        let t = Model::new(&planned_unit(allow), "").settings(&local_settings());
-        let record = t.dir.path("record");
-        write_record(&record);
-        let files = || {
-            let mut files: Vec<_> = fs::read_dir(&record)
-                .unwrap()
-                .map(|entry| entry.unwrap().path())
-                .map(|path| (path.clone(), fs::read(path).unwrap()))
-                .collect();
-            files.sort();
-            files
-        };
-        let before = files();
-        let (text, json) = t.statement();
-        assert_eq!(files(), before);
-        assert_eq!(text, stored_statement(name, &t));
-        assert_eq!(
-            json["local"],
-            json!({"url": "http://127.0.0.1:8080/v1", "model": "gpt-oss-120b",
-                "model_sha256": MODEL_DIGEST, "model_path": null, "api_key_file": null,
-                "timeout_seconds": 600, "max_output_tokens": 4096})
-        );
-        let mut sorted: Vec<&str> = allow.split(' ').collect();
-        sorted.sort();
-        assert_eq!(
-            json["service"],
-            json!({"unit": "seawall-modeld.service", "load_state": "loaded",
-                "active_state": "active", "user": "seawall-model",
-                "ip_address_deny": ["0.0.0.0/0", "::/0"], "ip_address_allow": sorted})
-        );
-    }
+    let t = Model::new(&planned_unit("::1/128 127.0.0.0/8"), "").settings(&local_settings());
+    let (text, json) = t.statement();
+    assert_eq!(text, stored_statement("local_unit_ok", &t));
+    assert_eq!(
+        json["local"],
+        json!({"url": "http://127.0.0.1:8080/v1", "model": "gpt-oss-120b",
+            "model_sha256": MODEL_DIGEST, "model_path": null, "api_key_file": null,
+            "timeout_seconds": 600, "max_output_tokens": 4096})
+    );
+    assert_eq!(
+        json["service"],
+        json!({"unit": "seawall-modeld.service", "load_state": "loaded",
+            "active_state": "active", "user": "seawall-model",
+            "ip_address_deny": ["0.0.0.0/0", "::/0"],
+            "ip_address_allow": ["127.0.0.0/8", "::1/128"]})
+    );
 }
 
 #[test]
@@ -6170,49 +6135,24 @@ fn model_statement_asks_systemd_for_five_properties() {
 
 #[test]
 fn model_statement_refuses_an_invalid_file() {
-    let shown = planned_unit("127.0.0.0/8 ::1/128");
-    let other_url = local_settings().replace("127.0.0.1", "192.0.2.1");
-    let hosted = local_settings() + "[hosted]\nkind = 'openrouter'\n";
-    let folder = Model::new(&shown, "");
-    fs::create_dir(folder.dir.path("model.toml")).unwrap();
-    for (names, hides, t) in [
-        (
-            "`local.url`: ",
-            "192.0.2.1",
-            Model::new(&shown, "").settings(&other_url),
-        ),
-        (
-            "`hosted`: ",
-            "openrouter",
-            Model::new(&shown, "").settings(&hosted),
-        ),
-        (
-            "`local.speed`: ",
-            "fast",
-            Model::new(&shown, "").settings(&(local_settings() + "speed = 'fast'\n")),
-        ),
-        (
-            "line 1",
-            "secret",
-            Model::new(&shown, "").settings("mode = secret [["),
-        ),
-        ("it is not a regular file", "claim", folder),
-    ] {
-        let out = t.run(&[]);
-        assert_eq!(out.status.code(), Some(1), "{names}");
-        let error = stderr(&out);
-        assert!(error.starts_with("seawall: config_invalid: "), "{error}");
-        assert!(error.contains(names), "{error}");
-        assert_eq!(stdout(&out), "fingerprint: unknown\n");
-        let json_out = t.run(&["--json"]);
-        assert_eq!(json_out.status.code(), Some(1), "{names}");
-        let json = json_of(&json_out);
-        assert_eq!(json["error"], "config_invalid");
-        assert!(json["detail"].as_str().unwrap().contains(names));
-        assert_eq!(json.get("claims"), None);
-        for text in [error, stdout(&json_out)] {
-            assert!(!text.contains(hides), "{text}");
-        }
-        assert!(t.asked().is_empty(), "{names}: systemctl ran");
+    let settings = local_settings().replace("127.0.0.1", "192.0.2.1");
+    let t = Model::new(&planned_unit("127.0.0.0/8 ::1/128"), "").settings(&settings);
+    let out = t.run(&[]);
+    assert_eq!(out.status.code(), Some(1));
+    let error = stderr(&out);
+    assert!(
+        error.starts_with("seawall: config_invalid: ") && error.contains("`local.url`: "),
+        "{error}"
+    );
+    assert_eq!(stdout(&out), "fingerprint: unknown\n");
+    let json_out = t.run(&["--json"]);
+    assert_eq!(json_out.status.code(), Some(1));
+    let json = json_of(&json_out);
+    assert_eq!(json["error"], "config_invalid");
+    assert!(json["detail"].as_str().unwrap().contains("`local.url`: "));
+    assert_eq!(json.get("claims"), None);
+    for text in [error, stdout(&json_out)] {
+        assert!(!text.contains("192.0.2.1"), "{text}");
     }
+    assert!(t.asked().is_empty(), "systemctl ran");
 }

@@ -40,7 +40,7 @@ a prompt holds: the model name, the output limit, the built-in instructions, the
 Seawall itself never puts into a prompt: the scope file, the keys, the record, target names
 limit of the filter: it refuses an advisory with a key or a scope value in a form that it knows. Another form passes.
 connection: the gateway and the executor connect to the targets of the scope file over SSH
-connection: the gateway opens a TCP connection to a port of a target as a health check of a fix, and sends nothing on it
+connection: the gateway opens TCP connections to ports of a target as health checks of a fix, and sends nothing on them
 connection: the gateway and the executor look up the host name of a target with the resolver of this machine
 connection: seawall-lookupd sends DNS queries to servers of the internet
 connection: seawall-fetch looks up the servers of the security feeds with the resolver of this machine, and downloads the feeds over HTTPS
@@ -112,6 +112,15 @@ The statement reports the settings of the unit. It does not test that the kernel
 *   The kernel or the container manager does not support eBPF for control groups. systemd still prints the lists, and they deny nothing.
 
 The model service refuses an address of another machine in both cases, because that limit is in its own code.
+
+### The file that the service reads
+
+The statement describes the settings file that the command reads. The model service gets the path of its own file from the option `--config` in its unit, and the command does not compare the two paths. If the paths differ, the lines on the settings and the first claim can be wrong for the service. The same holds in mode `off`.
+
+To compare the paths after the unit is installed:
+
+1.  Run `systemctl cat seawall-modeld.service`, and find the path after `--config` in the last `ExecStart=` line.
+2.  Run `seawall model statement --config <path>` with that path.
 
 ## The settings file
 

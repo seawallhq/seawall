@@ -1,7 +1,7 @@
 //! The egress statement: its whole text for each claim, the reading of `systemctl show`, and the
 //! rule that picks the claim.
 //!
-//! The files in `fixtures/systemctl/` are the printed form of systemd, each named by its release:
+//! The files in `fixtures/systemctl/` are the output of `systemctl show`, each named by its release:
 //! systemd 257.13 of Debian 13, 252.39 of Debian 12, 255.4 of Ubuntu 24.04 and 249.11 of
 //! Ubuntu 22.04.
 

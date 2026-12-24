@@ -534,7 +534,7 @@ mod tests {
 
     #[test]
     fn json_goes_before_or_after_the_command_words() {
-        let commands: [&[&str]; 38] = [
+        let commands: [&[&str]; 40] = [
             &["init"],
             &["key", "create", "--id", "alice-laptop"],
             &["key", "show"],
