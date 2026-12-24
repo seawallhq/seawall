@@ -459,8 +459,8 @@ refs = "cis-pending"
 id = "ssh-x11-localhost"
 title = "Forwarded X11 binds to the loopback address only"
 problem = "A channel for program windows can be open to the network"
-means = "A server can show windows of its programs to a person who logs in over the network. If this server does that, it opens a channel that listens on all of its addresses, only while a person uses it. This check does not look whether it does."
-why = "While such a channel is open, other computers can try to connect to it. If one gets through, it can read what the person types and sees."
+means = "A server can show windows of its programs to a person who logs in over the network. If this server does that, it opens a channel for the windows while the person uses them. Other computers can try to connect to it, not only this server itself. This check does not look whether the server does that."
+why = "While such a channel is open, a stranger can try to connect to it from any computer that can reach it over the network. If they get through, they can read what the person types and sees."
 exposure = "hardening"
 profiles = ["strict"]
 read = [{ fact = "sshd_option", argument = "x11uselocalhost", finding_when = { not_equals = "yes" }, unset_is = "finding" }]
