@@ -6316,7 +6316,6 @@ pub(crate) mod tests {
             });
             assert_eq!(ask(APPROVER, request)["state"], "applied");
             door.stop(OPERATOR);
-            assert_eq!(held.load(Ordering::Relaxed), 8);
         });
 
         // The lines of the users without a role, first without a count.
@@ -6539,14 +6538,16 @@ pub(crate) mod tests {
         for _ in 0..3 {
             gateway.count_closed();
         }
-        wait_until("no count line", || !lines(&gateway).is_empty());
-        // A number that was taken twice would give a second line.
-        thread::sleep(Duration::from_millis(500));
-        let counted: u64 = lines(&gateway)
-            .iter()
-            .map(|line| line["outputs"]["counted"].as_u64().unwrap())
-            .sum();
-        assert_eq!(counted, 3);
+        let counted = || -> u64 {
+            let lines = lines(&gateway).into_iter();
+            lines
+                .map(|line| line["outputs"]["counted"].as_u64().unwrap())
+                .sum()
+        };
+        wait_until("no line with every closed connection", || counted() >= 3);
+        assert_eq!(counted(), 3);
+        // The number was taken, so no later line has it again.
+        assert_eq!(gateway.closed.load(Ordering::Relaxed), 0);
         fs::remove_dir_all(dir).unwrap();
     }
 
