@@ -1007,11 +1007,14 @@ If somebody removed `/var/lib/seawall-target` or the folder of a plan, the confi
 The folder can also be hidden, because a mount is missing. Check this before you run `reverse`:
 
 ```sh
-findmnt -n -o TARGET -T /var/lib/seawall-target
-findmnt --fstab -n -o TARGET -T /var/lib/seawall-target
+for dir in /var /var/lib /var/lib/seawall-target; do
+  if findmnt --fstab -n -o TARGET "$dir" >/dev/null && ! mountpoint -q "$dir"; then
+    echo "missing mount: $dir"
+  fi
+done
 ```
 
-The first command prints the mount that holds the folder now. The second one prints the mount that `/etc/fstab` gives for it. If the two differ, repair the mount first. If you mount `/var` without `/etc/fstab`, check that mount by hand.
+The loop prints each folder that has an entry in `/etc/fstab` and is not mounted now. If it prints a line, repair that mount first. No output means that no mount from `/etc/fstab` is missing for these folders. If you mount one of these folders without `/etc/fstab`, check that mount by hand.
 
 If you have a backup, restore `/var/lib/seawall-target` and `/var/lib/seawall-pending` together. Then `reverse` works again.
 
