@@ -647,6 +647,23 @@ print('ready', flush=True)
 sys.stdin.read()
 ";
 
+    /// Opens connections and closes them again without a pause, until its standard input ends.
+    const HAMMER: &str = "
+import socket, sys, threading
+address = ('127.0.0.1', int(sys.argv[1]))
+stop = []
+threading.Thread(target=lambda: (sys.stdin.read(), stop.append(1)), daemon=True).start()
+count = 0
+while not stop:
+    s = socket.socket()
+    s.setblocking(False)
+    s.connect_ex(address)
+    s.close()
+    count += 1
+    if count == 1000:
+        print('ready', flush=True)
+";
+
     #[test]
     fn gets_nothing_also_with_the_code() {
         let running = patient(&test_page());
@@ -682,6 +699,28 @@ sys.stdin.read()
             .unwrap();
         assert_eq!(line, "ready\n");
         running.assert_works("50 connections of another user");
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+    }
+
+    /// The check of one connection costs so much that connections without a pause fill the loop.
+    #[test]
+    fn cannot_stop_the_page_with_connections_without_a_pause() {
+        let running = patient(&test_page());
+        let port = running.name.split_once(':').unwrap().1;
+        let Some(mut child) = nobody(HAMMER, &[port]) else {
+            return;
+        };
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(line, "ready\n");
+        let from = Instant::now();
+        while from.elapsed() < Duration::from_secs(4) {
+            running.assert_works("connections of another user without a pause");
+            thread::sleep(Duration::from_millis(50));
+        }
         drop(child.stdin.take());
         assert!(child.wait().unwrap().success());
     }

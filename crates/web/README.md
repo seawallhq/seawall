@@ -79,7 +79,7 @@ Run the tests of this crate from the repository root:
 cargo test -p web --locked
 ```
 
-On Linux, two tests connect as the user `nobody`, with `sudo -n` and `python3`. Without a `sudo` that asks for nothing, they say that they did not run. With `CI=true`, they fail instead.
+On Linux, three tests connect as the user `nobody`, with `sudo -n` and `python3`. Without a `sudo` that asks for nothing, they say that they did not run. With `CI=true`, they fail instead.
 
 ## Checks by hand
 

@@ -5824,13 +5824,13 @@ fn web_serves_the_page_or_says_how_to_build_it() {
 
     let mut page = WebPage::start(&["web"]);
     let mut lines = BufReader::new(page.0.stdout.take().unwrap());
-    let mut next_address = || {
-        let address = WebPage::line(&mut lines);
-        assert!(WebPage::line(&mut lines).starts_with("Copy this address, do not click it."));
-        assert!(WebPage::line(&mut lines).starts_with("Enter gives a new address"));
+    let next_address = |lines: &mut BufReader<_>| {
+        let address = WebPage::line(lines);
+        assert!(WebPage::line(lines).starts_with("Copy this address, do not click it."));
+        assert!(WebPage::line(lines).starts_with("Enter gives a new address"));
         address
     };
-    let first = next_address();
+    let first = next_address(&mut lines);
     let (host, _) = host_and_code(&first);
     let (status, body) = sign_in(&first);
     assert_eq!(status, "200");
@@ -5841,18 +5841,27 @@ fn web_serves_the_page_or_says_how_to_build_it() {
     let state: Value = serde_json::from_str(&state).unwrap();
     assert_eq!(state["user"], id_of("-un"));
 
-    // Enter ends the session. The end of the input ends nothing.
+    // Enter ends the session. The end of the input ends nothing, and the program says that Enter does
+    // nothing from then on.
     let mut input = page.0.stdin.take().unwrap();
     input.write_all(b"\n").unwrap();
-    let second = next_address();
+    let second = next_address(&mut lines);
     assert_ne!(first, second);
     assert_eq!(ask_page(host, "GET /api/state", key, "").0, "403");
-    drop(input);
     assert_eq!(sign_in(&second).0, "200");
     assert_eq!(sign_in(&second).0, "403");
     let told = WebPage::line(&mut lines);
     assert!(told.starts_with("This address was used twice."), "{told}");
     assert!(told.ends_with("Press Enter for a new address."), "{told}");
+    input.write_all(b"\n").unwrap();
+    let third = next_address(&mut lines);
+    drop(input);
+    let told = WebPage::line(&mut lines);
+    assert!(told.starts_with("The input has ended"), "{told}");
+    assert_eq!(sign_in(&third).0, "200");
+    assert_eq!(sign_in(&third).0, "403");
+    let told = WebPage::line(&mut lines);
+    assert!(told.ends_with("Start seawall web again."), "{told}");
 
     let mut page = WebPage::start(&["web", "--json"]);
     let mut lines = BufReader::new(page.0.stdout.take().unwrap());

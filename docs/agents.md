@@ -1248,6 +1248,8 @@ Enter gives a new address and ends the session. Ctrl-C ends the page.
 
 Each line on standard input makes a new address, which ends the session of the old one.
 The end of the input ends nothing.
+One more line then says that a new address needs a new start.
+That line starts with `The input has ended`.
 When a code is used for the second time, the session ends, and one more line starts with `This address was used twice.`
 
 With `--json`, one object comes at the start:
@@ -1263,7 +1265,7 @@ Start the command again for a new address.
 | --- | --- | --- |
 | `is_root` | 1 | The real or the effective user is root. |
 | `page_missing` | 1 | The program was built without the page. `detail` gives the command that builds it. |
-| `user_check_failed` | 1 | On Linux, `/proc/net/tcp` or `/proc/net/tcp6` cannot be read. |
+| `user_check_failed` | 1 | On Linux, the kernel does not say who owns a connection (`NETLINK_SOCK_DIAG`). |
 | `bind_failed` | 1 | No port of 127.0.0.1 is free after 100 tries, or the system refuses one. |
 
 Any argument is a usage error with exit 2.

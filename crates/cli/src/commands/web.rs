@@ -10,6 +10,7 @@
 
 use std::io::{self, ErrorKind, Read, Write};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 use nix::unistd::Uid;
@@ -42,21 +43,28 @@ pub(crate) fn web(as_json: bool) -> Outcome {
             return Outcome::failure(error, e.to_string(), None);
         }
     };
+    // Whether the program still reads Enter.
+    let reads = Arc::new(AtomicBool::new(!as_json));
     if as_json {
         let address = Value::from(server.new_address());
         Outcome::success(vec![("address", address)], vec![], None).print(true);
     } else {
         print_address(&server);
-        let server = Arc::clone(&server);
+        let (server, reads) = (Arc::clone(&server), Arc::clone(&reads));
         // Without this thread, only Enter does not work.
-        let _ = thread::Builder::new()
-            .spawn(move || each_enter(io::stdin().lock(), || print_address(&server)));
+        let _ = thread::Builder::new().spawn(move || {
+            each_enter(io::stdin().lock(), || print_address(&server));
+            reads.store(false, Ordering::SeqCst);
+            let text = "The input has ended, so Enter does nothing now. For a new address, start \
+                        seawall web again.\n";
+            let _ = io::stdout().lock().write_all(text.as_bytes());
+        });
     }
     server.run(move || {
-        let next = if as_json {
-            "Start seawall web again."
-        } else {
+        let next = if reads.load(Ordering::SeqCst) {
             "Press Enter for a new address."
+        } else {
+            "Start seawall web again."
         };
         let text = format!(
             "This address was used twice. Somebody else may have been first. The session is ended. \

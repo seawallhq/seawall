@@ -14,6 +14,7 @@ use std::thread;
 use std::time::Duration;
 
 use gateway::role::{APPROVERS_GROUP, OPERATORS_GROUP, Role, in_group, role_for};
+use nix::sys::socket::{Backlog, listen};
 use nix::unistd::{Uid, User};
 use serde_json::{Value, json};
 
@@ -38,7 +39,7 @@ const CONTENT_POLICY: &str = "default-src 'none'; script-src 'self'; style-src '
 /// Why the server did not start.
 #[derive(Debug)]
 pub enum StartError {
-    /// The list of the connections of this machine cannot be read, so the user check cannot work.
+    /// The system does not say which user a connection belongs to, so the user check cannot work.
     UserCheck(io::Error),
     /// No port on 127.0.0.1.
     Bind(io::Error),
@@ -48,7 +49,7 @@ impl fmt::Display for StartError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             StartError::UserCheck(e) => {
-                write!(f, "the list of the connections of this machine: {e}")
+                write!(f, "the kernel does not say who owns a connection: {e}")
             }
             StartError::Bind(e) => write!(f, "a port on 127.0.0.1: {e}"),
         }
@@ -178,7 +179,7 @@ impl PageServer {
     }
 
     pub(crate) fn start_with(page: &Page, settings: Settings) -> Result<PageServer, StartError> {
-        caller::readable().map_err(StartError::UserCheck)?;
+        caller::works(settings.uid).map_err(StartError::UserCheck)?;
         // Not port 0: macOS then counts up. The next port must not be a number that another program
         // can guess and hold before, because that program can leave a service worker in the browser.
         let listener = bind(|| rand::random_range(32768..=65535)).map_err(StartError::Bind)?;
@@ -246,7 +247,14 @@ fn bind(mut next: impl FnMut() -> u16) -> io::Result<TcpListener> {
     loop {
         match TcpListener::bind((Ipv4Addr::LOCALHOST, next())) {
             Err(e) if e.kind() == ErrorKind::AddrInUse && tries < PORT_TRIES => tries += 1,
-            other => return other,
+            Err(e) => return Err(e),
+            Ok(listener) => {
+                // The standard library lets 128 connections wait. When another user fills that, the
+                // system drops the connection of the person, and the browser tries again only a
+                // second later. This takes the most that the system's headers name: 4096 on Linux.
+                listen(&listener, Backlog::MAXCONN)?;
+                return Ok(listener);
+            }
         }
     }
 }

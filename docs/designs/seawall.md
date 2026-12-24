@@ -1003,8 +1003,8 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
 | An area file of the check library in a merged pull request | Name a step that approvers then sign. Turn a finding into a false clean through a wrong comparison | Reach a target without the helper's rules and an approver's signature |
 | The helper has a flaw | Possibly run commands as root on that target | |
 | A website that the person visits, or a foreign name that points to 127.0.0.1 | Send a request to the page of `seawall web` | Read an answer or use the session |
-| Another user of the tool's machine, while a person has the page open | On macOS, use the code before the person does, and take every place of the page | On Linux, get more than a refusal or take a place. Elsewhere, use the code without a warning to the person |
-| Another user of the computer with the browser, through an SSH tunnel | The same as on macOS. Get the code, when this user holds the port before a tunnel that does not end on a taken port | Use the code without a warning to the person, or hold the port when the tunnel is started as `docs/page.md` says |
+| Another user of the tool's machine, while a person has the page open | Make the page slow by connecting without a pause. On macOS, use the code before the person does, and take every place of the page, which also holds back the warning about a second use | On Linux, get more than a refusal or take a place. Elsewhere, use the code without a warning when the person's own try reaches the page |
+| Another user of the computer with the browser, through an SSH tunnel | The same as on macOS. Get the code, when this user holds the port before a tunnel that does not end on a taken port. Take the port when the tunnel ends before the program, and get a key that still works from an open tab, with no warning. The key works until the person stops the program or asks for a new address | Use the code without a warning when the person's own try reaches the page, or hold the port when the tunnel is started as `docs/page.md` says |
 
 The remaining harm from a compromised machine is denial of service on targets.
 An attacker with the executor can undo signed changes or hold them back, and the gateway can lie about facts.
@@ -1378,7 +1378,7 @@ The versions were checked on 2026-12-18.
 | Plan signature check | `ed25519-dalek` | Yes | 3.0.0 with `default-features = false`, in `protocol`, and in the tests of the helper and the gateway |
 | Passphrase prompt without echo | `rpassword` | Yes | 7.5.5, in the command line |
 | Random keys, the installation identifier, and the port, the code and the key of the page | `rand` | Yes | 0.10.5. `rand::rng()` is a cryptographic generator seeded from the operating system |
-| Caller's user and groups, record lock, record files in the open folder, stop signals of the gateway, owners and modes of `init`, the clock of the page's session | `nix` | Yes | 0.32.0 with the feature `fs` in `evidence`, `fs`, `signal`, `socket` and `user` in the gateway, `socket` and `user` in the executor, `fs` and `user` in the command line, and `time` and `user` in `web` |
+| Caller's user and groups, record lock, record files in the open folder, stop signals of the gateway, owners and modes of `init`, the clock and the user check of the page | `nix` | Yes | 0.32.0 with the feature `fs` in `evidence`, `fs`, `signal`, `socket` and `user` in the gateway, `socket` and `user` in the executor, `fs` and `user` in the command line, and `socket`, `time` and `user` in `web` |
 | Head of an HTTP request to the page | `httparse` | Yes, already used through `ureq` | 1.10.1, checked on 2026-12-24. The server around it is own code in `crates/web`, because a framework brings more code than one page needs |
 
 The page of `web/` uses npm packages, which its lock file pins: `solid-js`, `@solidjs/web` and `@solidjs/signals` 2.0.6 in the browser, and `@solidjs/compiler` 2.0.5, `esbuild` 0.28.2 and `typescript` 7.1.2 for the build only.
@@ -1926,6 +1926,7 @@ No route gives this data yet.
         One request for each connection, HTTP/1.1 only, no chunked body, a head of at most 16 KiB and 64 fields, and a body of at most 4 KiB.
         A whole request has 10 seconds, and so has a whole answer.
         A connection without a place gets one write from the accept loop, which never waits for a client.
+        On Linux, up to 4096 connections wait for that loop, and not the 128 of the standard library, so one process of another user does not crowd out the person.
     *   The routes.
         The files of the page, `POST /api/session`, `GET /api/state` and `POST /api/end`.
         There is none for approve, undo, decline, stop or resume.
@@ -1940,8 +1941,11 @@ No route gives this data yet.
     A second use of a code ends the session and tells the terminal, also when the session has ended before.
     The clock also runs while the machine sleeps.
 *   `crates/web/src/caller.rs` (Create): the user check.
-    On Linux, `/proc/net/tcp` and `/proc/net/tcp6` name the owner of the client's end of a connection.
-    Only an established connection of the own user passes, because the system lists a closed one with user 0.
+    On Linux, the program asks the kernel for the client's end of the one connection, over `NETLINK_SOCK_DIAG`, by its exact addresses and ports.
+    It does not read `/proc/net/tcp`: the kernel walks its whole table for each read, and one process of another user that opens connections without a pause then stops the page.
+    Only an established connection of the own user passes, because the kernel gives user 0 for a closed one.
+    No entry and every error mean no.
+    At the start, the program asks for a connection to itself, and does not start when the kernel gives no answer or another user.
     macOS has no such check, and through an SSH tunnel every connection belongs to the person's login.
     The code and the key protect there.
 *   `crates/web/src/source.rs` (Create): `Source`, which reads and follows the record.
@@ -2041,7 +2045,7 @@ When a quiet machine with 8 cores misses the limit, a saved point to start from 
     Without Node.js, the step is a tool skip, which fails in CI.
 *   **Page server**: the tests of `crates/web` send each route a request with each wrong `Host`, `Origin`, `Sec-Fetch-Site`, code and key.
     They also send requests that are too long, too slow or in another form, and hold all places.
-    On Linux, a second real user connects through `sudo`, and with `CI=true` the test fails when that is not possible.
+    On Linux, a second real user connects through `sudo`, also without a pause, and with `CI=true` the test fails when that is not possible.
     A person tries the browsers and the SSH tunnel by hand.
 *   **Range tests**: scripted runs against `range/`, which need a machine with hardware virtualisation: in CI a GitHub-hosted Linux runner, and otherwise the SSH range on the owner's first node, as "Test range" says.
     On the range, the helper's six modes work on each distribution.
