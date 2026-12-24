@@ -180,20 +180,13 @@ Two pull requests that change the helper then merge without a rebase when their 
 
 ### Decided on 2026-12-24
 
-The owner decided when the comparison of the Linux and the macOS build of the helper is required.
-It replaces the part of the decision of 2026-12-23 that made the comparison a required check of each pull request.
+The owner decided two questions.
+The decision on Linux and macOS replaces the part of the decision of 2026-12-23 that made the comparison of the two builds a required check of each pull request.
 GitHub often has no macOS machine for hours, and a change that was right then failed.
 
 | Question | Decision | Trade-off accepted |
 | --- | --- | --- |
 | The comparison of Linux and macOS | A pull request, the merge queue and `main` need the Linux build only. A missing macOS build is shown as not compared, and a different one fails its own check without holding the merge. `release.yml` publishes nothing unless both builds equal `helper/SHA256SUMS.release` | A change that breaks the reproducible build can merge, and is then fixed before the next release. A release waits until GitHub has a macOS machine |
-
-### Decided on 2026-12-24
-
-The owner decided this question too.
-
-| Question | Decision | Trade-off accepted |
-| --- | --- | --- |
 | Who has the last word on the explanations of the checks | The owner reads the texts of the SSH checks before they merge and sets the tone. For every other area, two reviews are enough: a reviewer who knows Linux, then a reader without that knowledge | The owner does not read every text |
 
 ### Assumptions
