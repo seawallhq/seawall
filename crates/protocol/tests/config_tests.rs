@@ -1375,10 +1375,11 @@ fn rsyslog_file_mode() {
             ("*.* @host", "unset"),
             ("*.* |/w/a", "unset"),
             ("*.* :omusrmsg:*", "unset"),
-            ("$FileCreateMode 0640", "0640"),
-            ("$filecreatemode   0640   # closed", "0640"),
-            ("$FileCreateMode 0600\n$FileCreateMode 0040", "0640"),
+            // No action uses these modes.
+            ("$FileCreateMode 0640", "unset"),
+            ("$FileCreateMode 0600\n$FileCreateMode 0040", "unset"),
             ("$FileCreateMode 0640\n*.* /w/a", "0640"),
+            ("$filecreatemode   0640   # closed\n*.* /w/a", "0640"),
             // These actions create their files with the default mode, 0644.
             ("*.* /w/a\n$FileCreateMode 0600", "0644"),
             ("*.* -/w/a\n$FileCreateMode 0600", "0644"),
@@ -1389,7 +1390,7 @@ fn rsyslog_file_mode() {
                 "$FileCreateMode 0600\n$ResetConfigVariables\n*.* /w/a",
                 "0644",
             ),
-            ("$FileCreateMode 0600\n$ResetConfigVariables", "0600"),
+            ("$FileCreateMode 0600\n$ResetConfigVariables", "unset"),
             // These do not take their mode from the directive.
             (
                 "action(type=\"omfile\" file=\"/w/a\")\n$FileCreateMode 0600",
@@ -1397,9 +1398,9 @@ fn rsyslog_file_mode() {
             ),
             (
                 "*.* @host\n*.* :omusrmsg:*\n*.* |/w/a\n$FileCreateMode 0600",
-                "0600",
+                "unset",
             ),
-            ("# *.* /w/a\n$FileCreateMode 0600", "0600"),
+            ("# *.* /w/a\n$FileCreateMode 0600", "unset"),
         ],
     );
     for refused in [
@@ -1433,7 +1434,7 @@ fn the_mode_of_an_rsyslog_omfile_action() {
             (&own("0640"), "0640"),
             (&own("00640"), "0640"),
             (&own("01640"), "1640"),
-            (&format!("$FileCreateMode 0640\n{}", own("0600")), "0640"),
+            (&format!("$FileCreateMode 0640\n{}", own("0600")), "0600"),
             (&format!("$FileCreateMode 0600\n{PLAIN}"), "0644"),
             (
                 "action(type=\"omfile\" fileCreateMode=\"0600\" fileCreateMode=\"0040\")",
@@ -1551,6 +1552,49 @@ fn an_rsyslog_omfile_mode_that_is_not_known() {
             ),
         ],
     );
+}
+
+/// A `$FileCreateMode` counts only when a file gets its mode. Each value is the one that the packaged
+/// rsyslog of Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04 gave its files. The rows with
+/// `ROTATED` leave out Ubuntu 22.04, whose rsyslog does not know `rotation.sizeLimit`.
+#[test]
+fn an_rsyslog_mode_counts_only_when_a_file_gets_it() {
+    const CLOSED: &str = "$FileCreateMode 0640";
+    const WIDE: &str = "$FileCreateMode 0644";
+    const OWNER: &str = "$FileCreateMode 0600";
+    const FILE: &str = "*.* /w/a";
+    const REMOTE: &str = "*.* @192.0.2.10";
+    const OWN: &str = "action(type=\"omfile\" file=\"/w/a\" fileCreateMode=\"0600\")";
+    const ROTATED: &str = "action(type=\"omfile\" file=\"/w/a\" fileCreateMode=\"0600\" \
+                           rotation.sizeLimit=\"500\" rotation.sizeLimitCommand=\"/w/c\")";
+    const CHANNEL: &str = "$outchannel ch,/w/a,500,/w/c\n*.* :omfile:$ch";
+    let cases: [(&[&str], &str); 16] = [
+        // A mode that another line replaces before an action.
+        (&[WIDE, CLOSED, FILE], "0640"),
+        (&[CLOSED, WIDE, FILE], "0644"),
+        // A mode that an action uses.
+        (&[WIDE, FILE], "0644"),
+        (&[WIDE, FILE, CLOSED, "*.* /w/b"], "0644"),
+        // A wide mode after the last file action.
+        (&[CLOSED, FILE, WIDE], "0640"),
+        (&[CLOSED, "*.* ?Dyn", WIDE], "0640"),
+        (&[CLOSED, FILE, "& /w/b", WIDE], "0640"),
+        (&[CLOSED, "if $msg contains 'a' then /w/a", WIDE], "0640"),
+        // Actions that create no file.
+        (&[WIDE, REMOTE], "unset"),
+        (&[CLOSED, FILE, WIDE, REMOTE], "0640"),
+        (&[WIDE, "*.* :omusrmsg:*", "*.* |/w/p"], "unset"),
+        // An `omfile` action has its own mode, until a rotation by size.
+        (&[WIDE, OWN], "0600"),
+        (&[ROTATED, WIDE], "0644"),
+        (&[WIDE, ROTATED, CLOSED], "0640"),
+        // An output channel takes the mode at the action, then the mode at the end.
+        (&[OWNER, CHANNEL, CLOSED], "0640"),
+        (&[OWNER, CHANNEL, WIDE], "0644"),
+    ];
+    for (lines, want) in cases {
+        check_rsyslog("$FileCreateMode", &[(&lines.join("\n"), want)]);
+    }
 }
 
 /// The file after a rotation by size has the mode that the old syntax has at the end.
