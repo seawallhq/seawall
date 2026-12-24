@@ -144,7 +144,7 @@ The records of a task live outside the repository, so the repository holds the t
 
 The records are private: `"records": "private"` in `.agents/task.json`. Each record is a file of the record store, the folder `records/` of the task's round folder. `node <skill folder>/scripts/records.mjs post <round folder> <file>` of the global task skill posts it there and writes its sha256 to the index of the store. A record counts only when the index holds it with its sha256. No record goes to the pull request, whose comments are for people: an answer to a question, and the owner's acceptance of a gate change (rule 8).
 
-A task keeps the records mode that it began in, which `records.mjs mode <round folder>` prints. For a task that began before the records were private, process rule 2 of the global task skill says where its records are, in the mode `pull-request`.
+A task keeps the records mode that it began in. `records.mjs mode <round folder>` prints it as `records-mode: <mode>`. For a task that began before the records were private, process rule 2 of the global task skill says where its records are, in the mode `pull-request`.
 
 *   The checklist is `checklist.md` in the task's round folder, outside the worktree, which the coordinator passes to the runner. Nobody commits it. It has exactly one line `Spec review: required` or `Spec review: not required`.
 *   Each review round is one record: `## Spec review round N` or `## Diff review round N` (rule 4).
@@ -204,7 +204,7 @@ Rebase the task branch on `origin/main`. Never merge `main` into it.
 
 The pull request body is a normal description for a reader who does not know the task: what changed, why, how it was tested and its known limits.
 
-*   It has no review round, no finding and no line of the `## Records` block. `scripts/merge.sh` refuses a body with a line that starts as one of these.
+*   It has no review round, no finding and no line of the `## Records` block. `scripts/merge.sh` refuses a body with a line of that block, or with the heading of the block or of a record (rule 3), such as `## Follow-ups`. Another heading, such as `## Follow-up`, passes.
 *   When a gate file differs from `main` (rule 8), the body also has a `## Gate changes` section that names each changed gate file in backticks.
 
 The private `## Records` block (rule 3) has the `scripts/check.sh` result line for the head commit, run on a clean tree. That line is the last line of the output, exactly `check.sh: PASS <full sha>`, with no bullet, backticks or prefix. `scripts/merge.sh` matches it exactly. Update it after every push.
@@ -228,7 +228,7 @@ else
 fi
 ```
 
-`<mode>` is what `records.mjs mode <round folder>` prints for the task, `private` for each new one (rule 3). Both folders are absolute paths. Without `TASK_RECORDS`, the script takes the mode `pull-request`, so it refuses a private task. The list that follows describes the mode `private`, and the comments of the script describe the other one.
+`<mode>` is the word after `records-mode: ` in the line that `records.mjs mode <round folder>` prints for the task, `private` for each new one (rule 3). Both folders are absolute paths. Without `TASK_RECORDS`, the script takes the mode `pull-request`, so it refuses a private task. The list that follows describes the mode `private`, and the comments of the script describe the other one.
 
 Running the copy on `main` stops a pull request from changing the gate that judges it. The `integration` check cannot work that way: on a pull request it runs the pull request's own copy of `.github/workflows/integration.yml`, `scripts/check-integration.sh` and `scripts/lib/git-env.sh`. These three files are the gate files. So a change to a gate file needs the owner's approval, as the last item below says. `scripts/merge.sh` refuses, and prints why, unless all of these hold:
 
@@ -236,7 +236,7 @@ Running the copy on `main` stops a pull request from changing the gate that judg
 *   The pull request is not a draft.
 *   The branch is `task/<task-id>`, and the base is `main`.
 *   `records.mjs check` of the global task skill accepts the record store for the head commit, and each record still has the sha256 of the index when `scripts/merge.sh` reads it. So a record that is missing, cut off or changed refuses. The items below on the records are checked again by `scripts/merge.sh` itself.
-*   The private block has the clean PASS line for the head commit (rule 7), and the pull request body holds no records line.
+*   The private block has the clean PASS line for the head commit, and the pull request body holds no line of the block and no heading of a record (rule 7).
 *   The `## Records` block has exactly one `Spec review:` line. When it says required, `Spec verdict:` is `Final verdict: LGTM` or `Final verdict: known risks` and equals the last `Final verdict:` line of the last spec round, which for known risks has a `### Known risks` section.
 *   `Diff verdict:` is `Final verdict: LGTM` and equals the last `Final verdict:` line of the last diff round. That round's `Reviewed head:` equals `Last reviewed head:`, which is the head commit (rule 5).
 *   In every spec and diff round, the first line of the reviewer output is `[✅ LGTM]` exactly when the round ends with `Final verdict: LGTM` (rule 4).

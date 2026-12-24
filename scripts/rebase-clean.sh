@@ -108,7 +108,8 @@ if [ -n "$round" ] && ! [[ "$round" =~ ^[1-9][0-9]*$ ]]; then
   usage "--round is not a positive integer"
 fi
 
-# The records mode of the task, as "records.mjs mode <round folder>" of the task skill prints it.
+# The records mode of the task: the word after "records-mode: " in the line that "records.mjs mode <round folder>" of
+# the task skill prints.
 private=0
 case "${TASK_RECORDS:-pull-request}" in
   pull-request) ;;

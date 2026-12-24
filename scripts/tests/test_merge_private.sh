@@ -208,6 +208,9 @@ store_pass "$head"
 printf '{"seq":3' >>"$store/index.jsonl"
 refuses "a cut-off index line" "the index of the private records is missing or unreadable"
 store_pass "$head"
+jq -c 'del(.sha256)' "$store/index.jsonl" >"$store/index.new" && mv "$store/index.new" "$store/index.jsonl"
+refuses "an index without the sha256" "the index of the private records is missing or unreadable"
+store_pass "$head"
 rm "$store/block.md"
 refuses "no block" "the private block, block.md, is missing or unreadable"
 
@@ -233,13 +236,18 @@ SKILL_DIR="" refuses "no skill folder" "$need"
 ROUND_DIR="../round" refuses "a relative round folder" "$need"
 SKILL_DIR="$tmp/nothing" refuses "a skill folder that does not exist" "$need"
 MODE="secret" refuses "an unknown mode" "TASK_RECORDS is 'secret', not private or pull-request"
-# A PATH with the tools that the script needs up to the check of the records, but no node.
-mkdir "$tmp/no-node"
+# A PATH with the tools that the script needs up to the check of the records, but no node, and one that also has
+# node and cp, but neither sha256sum nor shasum.
+mkdir "$tmp/no-node" "$tmp/no-sha256"
 for tool in bash git jq sed awk grep tr head tail mktemp rm cat cmp dirname basename; do
   ln -s "$(command -v "$tool")" "$tmp/no-node/$tool"
+  ln -s "$(command -v "$tool")" "$tmp/no-sha256/$tool"
 done
 ln -s "$tmp/bin/gh" "$tmp/no-node/gh"
 USE_PATH="$tmp/no-node" refuses "no node" "the private records do not hold: node is not installed"
+ln -s "$tmp/bin/gh" "$tmp/bin/node" "$(command -v cp)" "$tmp/no-sha256/"
+USE_PATH="$tmp/no-sha256" refuses "no sha256 tool" \
+  "the private record 001-diff-round-1.comment.md does not have the sha256 of the index"
 
 # Comments on the pull request are no records.
 store_pass "$head"
@@ -247,13 +255,20 @@ records_comment dev "$(diff_round 2 "$parent" "[P1] A finding." "Final verdict: 
 records_comment dev "$(code_review "P1 1")"
 passes "record comments that say something else"
 
-# A records line in the body.
-for line in "## Records" "Spec review: required" "Spec verdict: none" "Diff verdict: $lgtm" "Last reviewed head: $head" \
+# A records line in the body: the heading of the block or of a record, or a line of the block.
+for line in "## Records" "## Spec review round 1" "## Diff review round 1" "## Diff review round 2 (fix-diff)" \
+  "## Code review" "## Code review (continued)" "## Follow-ups" "## Coordinator decisions" \
+  "Spec review: required" "Spec verdict: none" "Diff verdict: $lgtm" "Last reviewed head: $head" \
   "Reviewed head: $head" "$lgtm" "Blocking issues: none" "Task process: skills@$parent" "check.sh: PASS $head"; do
   store_pass "$head"
   printf '\n%s\n' "$line" >>"$GH_RECORDS/body"
   refuses "the body line '$line'" "the PR body has the records line '$line'"
 done
+# Headings of a plain description that only look like those of a record.
+store_pass "$head"
+printf '\n%s\n' "## Follow-up" "## Follow-ups for the range" "## Records of the range" "## Code review notes" \
+  "## Spec review" "## Diff review rounds" "## Coordinator" "### Follow-ups" "See ## Code review." >>"$GH_RECORDS/body"
+passes "headings that are not those of a record"
 
 # The mode of the task, and main's copy of the script.
 store_pass "$head"

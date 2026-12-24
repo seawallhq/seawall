@@ -12,8 +12,8 @@
 # requires by name. It prints "merge.sh: records hold for PR #<n>" and exits 0, or prints its refusals and
 # exits 1. It never merges. A rerun of a records run from before this repository had private records uses it.
 #
-# TASK_RECORDS names the records mode of the task, as "records.mjs mode <round folder>" of the task skill prints
-# it (AGENTS.md rule 3):
+# TASK_RECORDS names the records mode of the task. It is the word after "records-mode: " in the line that
+# "records.mjs mode <round folder>" of the task skill prints (AGENTS.md rule 3):
 #   private        The records are the files of the record store in TASK_ROUND_DIR. The script of the task skill,
 #                  TASK_SKILL_DIR/scripts/records.mjs, checks them, and then the checks below run on them too.
 #                  Both variables are absolute paths. The pull request holds only the "## Gate changes" section
@@ -286,9 +286,11 @@ for ((i = 0; i < comment_count; i++)); do
   rec_edited+=("$(jq -r --argjson i "$i" '.[$i] | if .updated == .created then "no" else "yes" end' <<<"$comments")")
 done
 
-# In the mode private, the pull request body is a plain description (AGENTS.md rule 7).
+# In the mode private, the pull request body is a plain description (AGENTS.md rule 7): no line of the block and no
+# heading of a record. A heading counts only as a record has it, so "## Follow-up" or "## Code review notes" passes.
 if [ "$records_mode" = private ]; then
-  body_line="$(grep -m 1 -E '^(## Records|(Spec review|Spec verdict|Diff verdict|Last reviewed head|Reviewed head|Final verdict|Blocking issues|Task process|check\.sh):)' <<<"$body")"
+  record_headings='## ((Spec|Diff) review round .*|(Records|Follow-ups|Code review|Code review \(continued\)|Coordinator decisions)[[:space:]]*$)'
+  body_line="$(grep -m 1 -E "^($record_headings|(Spec review|Spec verdict|Diff verdict|Last reviewed head|Reviewed head|Final verdict|Blocking issues|Task process|check\.sh):)" <<<"$body")"
   [ -z "$body_line" ] ||
     refuse_later "the PR body has the records line '$body_line', but the records of this task are private (AGENTS.md rule 7)"
 fi

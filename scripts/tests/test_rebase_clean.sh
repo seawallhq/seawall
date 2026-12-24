@@ -641,7 +641,7 @@ expect_result 1 "rebase-clean: ERROR records"
 expect_unchanged
 expect_store_unchanged
 
-# Cases: an unknown mode and a missing variable.
+# Cases: an unknown mode, a missing variable and no node, on a PATH with the tools that the script needs up to there.
 private_case "private: the variables"
 MODE=secret run_private t-1
 expect_result 1 "rebase-clean: ERROR mode: TASK_RECORDS is 'secret', not private or pull-request"
@@ -649,6 +649,12 @@ SKILL_DIR="" run_private t-1
 expect_result 1 "rebase-clean: ERROR mode: records mode private needs TASK_ROUND_DIR and TASK_SKILL_DIR"
 TASK_ROUND_DIR="" run_private t-1
 expect_result 1 "rebase-clean: ERROR mode: records mode private needs TASK_ROUND_DIR and TASK_SKILL_DIR"
+mkdir "$tmp/no-node"
+for tool in bash env git; do
+  ln -s "$(command -v "$tool")" "$tmp/no-node/$tool"
+done
+PATH="$tmp/no-node" run_private t-1
+expect_result 1 "rebase-clean: ERROR mode: records mode private needs node"
 expect_unchanged
 expect_store_unchanged
 
