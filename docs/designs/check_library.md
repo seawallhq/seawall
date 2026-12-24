@@ -1384,7 +1384,10 @@ The first libseccomp of Ubuntu 20.04 does not know `openat2`, so the filter refu
     `ExecStopPost=` also runs after a start that failed, such as one with a mistake in `/etc/nftables.conf`.
     The lines start with `-`, so an exit code of the helper or of `systemctl` never fails `nftables.service`.
     The restart has `--no-block`, because the unit comes after `nftables.service`, and a restart that waits for it never ends.
-    With `--job-mode=fail`, systemd refuses the restart while the unit has a stop job, so it never cancels a shutdown or a stop by a person.
+    With `--job-mode=fail`, systemd refuses the restart while a job that conflicts with it is queued, such as a stop of the unit or a shutdown, so it never cancels one.
+    `systemctl stop nftables.service seawall-firewall.service` stops the boot unit first, so no stop job is left when the load of `ExecStopPost=` runs.
+    If that load fails, the restart starts the boot unit again, and the unit is `failed` when its own load fails too.
+    This is accepted, because the unit loads only confirmed tables and a restart removes none.
     Neither drop-in has a `[Unit]` section.
     `nftables.service` comes before the network, so an order after a mount can make systemd drop its start, and the target then boots without the operator's rules.
     The unit sets `TimeoutStartSec=420`, which covers the 5 minutes that `load-tables` waits for the lock.
