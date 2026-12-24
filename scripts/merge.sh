@@ -10,7 +10,16 @@
 # repository allows auto-merge, and prints the merge command instead of running it.
 # --check-only runs the record checks only: every rule but the integration rule, which GitHub's merge queue
 # requires by name. It prints "merge.sh: records hold for PR #<n>" and exits 0, or prints its refusals and
-# exits 1. It never merges. The records workflow (.github/workflows/records.yml) runs this mode.
+# exits 1. It never merges. A rerun of a records run from before this repository had private records uses it.
+#
+# TASK_RECORDS names the records mode of the task. It is the word after "records-mode: " in the line that
+# "records.mjs mode <round folder>" of the task skill prints (AGENTS.md rule 3):
+#   private        The records are the files of the record store in TASK_ROUND_DIR. The script of the task skill,
+#                  TASK_SKILL_DIR/scripts/records.mjs, checks them, and then the checks below run on them too.
+#                  Both variables are absolute paths. The pull request holds only the "## Gate changes" section
+#                  and the owner's acceptance comment.
+#   pull-request   The records are comments and a block in the body of the pull request. This is also the mode
+#                  when TASK_RECORDS is not set, for the tasks that began before the private mode.
 set -uo pipefail
 
 orig_args=("$@")
@@ -44,6 +53,30 @@ refuse_now() {
   echo "merge.sh: refusing to merge PR #$pr"
   exit 1
 }
+
+# The records mode, before anything is fetched. The variables also reach main's copy of this script below.
+records_mode="${TASK_RECORDS:-pull-request}"
+case "$records_mode" in
+  pull-request)
+    # The words of the refusals: where the block is, what a record is and who has it.
+    block_name="the PR body"
+    block_scope=", in its '## Records' block or anywhere else in the body"
+    rec_word=comment
+    rec_name="record comment"
+    rec_owner="the PR"
+    ;;
+  private)
+    for dir in "${TASK_ROUND_DIR:-}" "${TASK_SKILL_DIR:-}"; do
+      [[ "$dir" == /* ]] && [ -d "$dir" ] || refuse_now "records mode private needs TASK_ROUND_DIR and TASK_SKILL_DIR"
+    done
+    block_name="the private block"
+    block_scope=""
+    rec_word=record
+    rec_name="private record"
+    rec_owner="the task"
+    ;;
+  *) refuse_now "TASK_RECORDS is '$records_mode', not private or pull-request" ;;
+esac
 
 root="$(git rev-parse --show-toplevel)" || refuse_now "run merge.sh inside the repository"
 cd "$root" || refuse_now "cd $root failed"
@@ -93,11 +126,6 @@ fetched="$(git rev-parse FETCH_HEAD)"
 # The body without carriage returns, as GitHub can store a body edited in the browser with CRLF line ends.
 body="$(tr -d '\r' <<<"$body")"
 
-# Rule 7: the PR body has the exact PASS line for the head commit.
-if ! grep -qx "check.sh: PASS $head" <<<"$body"; then
-  refuse_later "the PR body has no line 'check.sh: PASS $head' (AGENTS.md rule 7)"
-fi
-
 # gh_error <file>: gh's error lines from a stderr file, joined with spaces. It leaves out gh's "hint:" blocks,
 # their indented lines and empty lines.
 gh_error() {
@@ -111,9 +139,10 @@ have_commit() {
   git cat-file -e "$1^{commit}" 2>/dev/null
 }
 
-# The records of AGENTS.md rule 3 are the "## Records" block of the pull request body and the record comments
-# of the pull request. A record comment is one whose first line is a "## Spec review round ", "## Diff review
-# round ", "## Code review", "## Code review (continued)" or "## Coordinator decisions" heading, or whose whole
+# The records of AGENTS.md rule 3. In the mode private they are the files of the record store, loaded below, and
+# the only comment that counts is the owner's acceptance of a gate change. In the mode pull-request they are the
+# "## Records" block of the pull request body and the record comments of the pull request. A record comment is
+# one whose first line is a "## Spec review round ", "## Diff review round ", "## Code review", "## Code review (continued)" or "## Coordinator decisions" heading, or whose whole
 # body is "Accepted by: owner <full sha>". Every other comment is ignored. A record comment counts only when
 # its author is a user, not a bot, with the write, maintain or admin permission on the repository, so a
 # passer-by or a bot can neither post a round nor block a merge. A 404 of the permission lookup means "not a
@@ -172,16 +201,76 @@ permission_of() {
   permissions+="$login $perm"$'\n'
 }
 
-# The record comments that count, in posting order: $rec_tmp/<n> holds the body, and the arrays hold the kind,
-# the comment id, the author's permission and whether the comment was edited after it was posted.
+# The records that count, in posting order: $rec_tmp/<n> holds the text, and the arrays hold the kind, the
+# comment id or the file name in the record store, the author's permission and whether the comment was edited
+# after it was posted. The last two are only read for the owner's acceptance, which is always a comment.
 rec_kind=()
 rec_id=()
 rec_perm=()
 rec_edited=()
+
+# file_sha256 <file>: the sha256 of a file, or nothing when it cannot be read or no tool is installed.
+file_sha256() {
+  if command -v sha256sum >/dev/null; then
+    sha256sum <"$1"
+  else
+    shasum -a 256 <"$1"
+  fi 2>/dev/null | awk '{ print $1 }'
+}
+
+# load_store: sets block to the private block and adds each record of the record store to the arrays, after the
+# script of the task skill accepted the store for the head. A record can change between that check and this
+# read, so each one is copied first and the copy is compared with the sha256 of the index.
+load_store() {
+  local store="$TASK_ROUND_DIR/records" out status last entries want name file text kind n seq=0
+  command -v node >/dev/null || refuse_now "the private records do not hold: node is not installed"
+  out="$(node "$TASK_SKILL_DIR/scripts/records.mjs" check "$TASK_ROUND_DIR" --head "$head" --check-name check.sh \
+    2>"$rec_tmp/err" </dev/null)"
+  status=$?
+  last="$(tail -n 1 <<<"$out")"
+  if [ "$status" -ne 0 ] || [ "$last" != "check-records: OK $head" ]; then
+    [ -n "$last" ] || last="$(grep -m 1 . "$rec_tmp/err")"
+    refuse_now "the private records do not hold: ${last:-records.mjs printed nothing} (exit $status)"
+  fi
+  # One line "<sha256> <name>" for each record. The number of a record is its place in the index.
+  if ! entries="$(jq -rs 'to_entries[] | .key as $i | .value
+      | if type == "object" and .seq == $i + 1 and (.sha256 | type) == "string" and (.name | type) == "string"
+          and (.sha256 | test("^[0-9a-f]{64}$")) and (.name | test("^[^/\n]+$"))
+        then .sha256 + " " + .name else error("not a record entry") end' "$store/index.jsonl" 2>/dev/null)"; then
+    refuse_now "the index of the private records is missing or unreadable"
+  fi
+  while read -r want name; do
+    [ -n "$want" ] || continue
+    seq=$((seq + 1))
+    file="$(printf '%03d-%s' "$seq" "$name")"
+    cp "$store/$file" "$rec_tmp/copy" 2>/dev/null || refuse_now "the private record $file is missing or unreadable"
+    [ "$(file_sha256 "$rec_tmp/copy")" = "$want" ] ||
+      refuse_now "the private record $file does not have the sha256 of the index: it is cut off or changed"
+    text="$(tr -d '\r' <"$rec_tmp/copy")"
+    kind="$(record_kind "$text")"
+    # The owner's acceptance is a comment on the pull request, never a file.
+    [ -n "$kind" ] && [ "$kind" != accept ] || continue
+    n="${#rec_kind[@]}"
+    printf '%s\n' "$text" >"$rec_tmp/$n"
+    rec_kind+=("$kind")
+    rec_id+=("$file")
+    rec_perm+=(none)
+    rec_edited+=(no)
+  done <<<"$entries"
+  block="$(tr -d '\r' 2>/dev/null <"$store/block.md")" || refuse_now "the private block, block.md, is missing or unreadable"
+}
+
+if [ "$records_mode" = private ]; then
+  load_store
+else
+  block="$body"
+fi
+
 for ((i = 0; i < comment_count; i++)); do
   c_body="$(jq -r --argjson i "$i" '.[$i].body' <<<"$comments")"
   kind="$(record_kind "$c_body")"
   [ -n "$kind" ] || continue
+  [ "$records_mode" != private ] || [ "$kind" = accept ] || continue
   [ "$(jq -r --argjson i "$i" '.[$i].type' <<<"$comments")" = "User" ] || continue
   login="$(jq -r --argjson i "$i" '.[$i].login' <<<"$comments")"
   permission_of "$login"
@@ -197,7 +286,22 @@ for ((i = 0; i < comment_count; i++)); do
   rec_edited+=("$(jq -r --argjson i "$i" '.[$i] | if .updated == .created then "no" else "yes" end' <<<"$comments")")
 done
 
-# rounds_of <kind>: the indexes of the record comments of one kind, in posting order.
+# In the mode private, the pull request body is a plain description (AGENTS.md rule 7): no line of the block and no
+# heading of a record. The pattern has the exact headings of AGENTS.md rule 3, because a plain heading such as
+# "## Follow-ups for the range" must pass. The record script also accepts a longer heading of that kind.
+if [ "$records_mode" = private ]; then
+  record_headings='## ((Spec|Diff) review round .*|(Records|Follow-ups|Code review|Code review \(continued\)|Coordinator decisions)[[:space:]]*$)'
+  body_line="$(grep -m 1 -E "^($record_headings|(Spec review|Spec verdict|Diff verdict|Last reviewed head|Reviewed head|Final verdict|Blocking issues|Task process|check\.sh):)" <<<"$body")"
+  [ -z "$body_line" ] ||
+    refuse_later "the PR body has the records line '$body_line', but the records of this task are private (AGENTS.md rule 7)"
+fi
+
+# Rule 7: the block has the exact PASS line for the head commit.
+if ! grep -qx "check.sh: PASS $head" <<<"$block"; then
+  refuse_later "$block_name has no line 'check.sh: PASS $head' (AGENTS.md rule 7)"
+fi
+
+# rounds_of <kind>: the indexes of the records of one kind, in posting order.
 rounds_of() {
   local n
   for n in "${!rec_kind[@]}"; do
@@ -205,32 +309,33 @@ rounds_of() {
   done
 }
 
-# last_verdict <n>: the last "Final verdict:" line of a record comment.
+# last_verdict <n>: the last "Final verdict:" line of a record.
 last_verdict() {
   grep -E '^Final verdict: ' "$rec_tmp/$1" | tail -n 1
 }
 
-# reviewed_head <n>: the sha of the one "Reviewed head: <full sha>" line of a comment, or nothing.
+# reviewed_head <n>: the sha of the one "Reviewed head: <full sha>" line of a record, or nothing.
 reviewed_head() {
   local found
   found="$(grep -E '^Reviewed head: ' "$rec_tmp/$1")"
   if [[ "$found" =~ ^Reviewed\ head:\ ([0-9a-f]{40})$ ]]; then echo "${BASH_REMATCH[1]}"; fi
 }
 
-# block_value <label>: sets bv to the value of the one "<label>: " line of the whole body, or refuses.
+# block_value <label>: sets bv to the value of the one "<label>: " line of the whole block, or refuses. In
+# the mode pull-request, the block is the whole body.
 block_value() {
   local found count
   bv=""
-  found="$(grep -E "^$1: " <<<"$body")"
+  found="$(grep -E "^$1: " <<<"$block")"
   count="$(grep -c . <<<"$found")"
   if [ "$count" != 1 ]; then
-    refuse_later "the PR body needs exactly one '$1:' line, found $count, in its '## Records' block or anywhere else in the body (AGENTS.md rule 3)"
+    refuse_later "$block_name needs exactly one '$1:' line, found $count$block_scope (AGENTS.md rule 3)"
     return 1
   fi
   bv="${found#"$1: "}"
 }
 
-# Rule 4, the verdict rule, on every spec and diff round comment that counts: the reviewer's answer starts at
+# Rule 4, the verdict rule, on every spec and diff round that counts: the reviewer's answer starts at
 # the first non-blank line after the heading and its "Round date:" or "Reviewed head:" line. When that line is
 # [✅ LGTM], the last "Final verdict:" line is "Final verdict: LGTM", otherwise it is not.
 LGTM_LINE='[✅ LGTM]'
@@ -238,41 +343,41 @@ for n in $(rounds_of spec) $(rounds_of diff); do
   heading="$(head -n 1 "$rec_tmp/$n")"
   if ! [[ "$heading" =~ ^##\ Spec\ review\ round\ [1-9][0-9]*$ ||
     "$heading" =~ ^##\ Diff\ review\ round\ [1-9][0-9]*(\ \((decision|fix-diff|rebase)\))?$ ]]; then
-    refuse_later "the record comment ${rec_id[$n]} has the heading '$heading', not a round heading of AGENTS.md rule 4"
+    refuse_later "the $rec_name ${rec_id[$n]} has the heading '$heading', not a round heading of AGENTS.md rule 4"
     continue
   fi
   first="$(awk 'NR == 1 { next } /^(Round date|Reviewed head): / || !NF { next } { print; exit }' "$rec_tmp/$n")"
   verdict="$(last_verdict "$n")"
   if [ -z "$verdict" ]; then
-    refuse_later "the round comment '$heading' (${rec_id[$n]}) has no 'Final verdict:' line (AGENTS.md rule 4)"
+    refuse_later "the round $rec_word '$heading' (${rec_id[$n]}) has no 'Final verdict:' line (AGENTS.md rule 4)"
   elif [ "$first" = "$LGTM_LINE" ] && [ "$verdict" != "Final verdict: LGTM" ]; then
-    refuse_later "the round comment '$heading' (${rec_id[$n]}) opens with $LGTM_LINE but ends with '$verdict' (AGENTS.md rule 4)"
+    refuse_later "the round $rec_word '$heading' (${rec_id[$n]}) opens with $LGTM_LINE but ends with '$verdict' (AGENTS.md rule 4)"
   elif [ "$first" != "$LGTM_LINE" ] && [ "$verdict" = "Final verdict: LGTM" ]; then
-    refuse_later "the round comment '$heading' (${rec_id[$n]}) does not open with $LGTM_LINE but ends with 'Final verdict: LGTM' (AGENTS.md rule 4)"
+    refuse_later "the round $rec_word '$heading' (${rec_id[$n]}) does not open with $LGTM_LINE but ends with 'Final verdict: LGTM' (AGENTS.md rule 4)"
   fi
 done
 
 # Rule 3: the spec review.
-spec_lines="$(grep -cE '^Spec review: (required|not required)$' <<<"$body")"
+spec_lines="$(grep -cE '^Spec review: (required|not required)$' <<<"$block")"
 [ "$spec_lines" = "1" ] ||
-  refuse_later "the PR body needs exactly one 'Spec review:' line, found $spec_lines, in its '## Records' block or anywhere else in the body (AGENTS.md rule 3)"
+  refuse_later "$block_name needs exactly one 'Spec review:' line, found $spec_lines$block_scope (AGENTS.md rule 3)"
 if block_value "Spec verdict"; then
-  if grep -qx 'Spec review: required' <<<"$body"; then
+  if grep -qx 'Spec review: required' <<<"$block"; then
     last_spec="$(rounds_of spec | tail -n 1)"
     case "$bv" in
       "Final verdict: LGTM" | "Final verdict: known risks")
         if [ -z "$last_spec" ]; then
-          refuse_later "the PR has no '## Spec review round' comment, and the PR body says the spec review is required (AGENTS.md rule 3)"
+          refuse_later "$rec_owner has no '## Spec review round' $rec_word, and $block_name says the spec review is required (AGENTS.md rule 3)"
         elif [ "$(last_verdict "$last_spec")" != "$bv" ]; then
-          refuse_later "the PR body says 'Spec verdict: $bv', but the last spec round comment ends with '$(last_verdict "$last_spec")'"
+          refuse_later "$block_name says 'Spec verdict: $bv', but the last spec round $rec_word ends with '$(last_verdict "$last_spec")'"
         elif [ "$bv" = "Final verdict: known risks" ] && ! grep -q '^### Known risks' "$rec_tmp/$last_spec"; then
-          refuse_later "the last spec round ends with known risks, but its comment has no '### Known risks' section (AGENTS.md rule 14)"
+          refuse_later "the last spec round ends with known risks, but its $rec_word has no '### Known risks' section (AGENTS.md rule 14)"
         fi
         ;;
-      *) refuse_later "the spec verdict of the PR body is '$bv', not 'Final verdict: LGTM' or 'Final verdict: known risks'" ;;
+      *) refuse_later "the spec verdict of $block_name is '$bv', not 'Final verdict: LGTM' or 'Final verdict: known risks'" ;;
     esac
   elif [ "$bv" != none ]; then
-    refuse_later "the spec review is not required, so the PR body says 'Spec verdict: none', not 'Spec verdict: $bv'"
+    refuse_later "the spec review is not required, so $block_name says 'Spec verdict: none', not 'Spec verdict: $bv'"
   fi
 fi
 
@@ -282,23 +387,23 @@ last_reviewed=""
 if block_value "Last reviewed head"; then
   last_reviewed="$bv"
   [ "$last_reviewed" = "$head" ] ||
-    refuse_later "the last reviewed head $last_reviewed of the PR body is not the PR head $head (AGENTS.md rule 5)"
+    refuse_later "the last reviewed head $last_reviewed of $block_name is not the PR head $head (AGENTS.md rule 5)"
 fi
 if block_value "Diff verdict"; then
   if [ "$bv" != "Final verdict: LGTM" ]; then
-    refuse_later "the diff verdict of the PR body is '$bv', not 'Final verdict: LGTM'"
+    refuse_later "the diff verdict of $block_name is '$bv', not 'Final verdict: LGTM'"
   elif [ -z "$last_diff" ]; then
-    refuse_later "the PR has no '## Diff review round' comment (AGENTS.md rule 3)"
+    refuse_later "$rec_owner has no '## Diff review round' $rec_word (AGENTS.md rule 3)"
   elif [ "$(last_verdict "$last_diff")" != "$bv" ]; then
-    refuse_later "the PR body says 'Diff verdict: $bv', but the last diff round comment ends with '$(last_verdict "$last_diff")'"
+    refuse_later "$block_name says 'Diff verdict: $bv', but the last diff round $rec_word ends with '$(last_verdict "$last_diff")'"
   fi
 fi
 if [ -n "$last_diff" ]; then
   reviewed="$(reviewed_head "$last_diff")"
   if [ -z "$reviewed" ]; then
-    refuse_later "the last diff round comment has no one 'Reviewed head: <full sha>' line (AGENTS.md rule 4)"
+    refuse_later "the last diff round $rec_word has no one 'Reviewed head: <full sha>' line (AGENTS.md rule 4)"
   elif [ -n "$last_reviewed" ] && [ "$reviewed" != "$last_reviewed" ]; then
-    refuse_later "the last diff round comment reviewed $reviewed, but the PR body says 'Last reviewed head: $last_reviewed'"
+    refuse_later "the last diff round $rec_word reviewed $reviewed, but $block_name says 'Last reviewed head: $last_reviewed'"
   fi
 fi
 
@@ -308,21 +413,21 @@ fi
 # on main: any other answer of git merge-base --is-ancestor, also for a sha that is no commit, refuses.
 if block_value "Task process"; then
   if ! [[ "$bv" =~ ^([a-z0-9._-]+)@([0-9a-f]{40})$ ]]; then
-    refuse_later "the PR body says 'Task process: $bv', not '<source>@<full sha>' (AGENTS.md rule 3)"
+    refuse_later "$block_name says 'Task process: $bv', not '<source>@<full sha>' (AGENTS.md rule 3)"
   elif [ "${BASH_REMATCH[1]}" = "${pr_repo#*/}" ]; then
     process_sha="${BASH_REMATCH[2]}"
     git merge-base --is-ancestor "$process_sha" "$main_sha" 2>/dev/null ||
-      refuse_later "the PR body says 'Task process: $bv', but $process_sha is not a commit on main of $pr_repo (AGENTS.md rule 3)"
+      refuse_later "$block_name says 'Task process: $bv', but $process_sha is not a commit on main of $pr_repo (AGENTS.md rule 3)"
   elif [ "${BASH_REMATCH[1]}" != skills ]; then
-    refuse_later "the PR body says 'Task process: $bv', but its source is neither ${pr_repo#*/}, the repository of the pull request, nor skills (AGENTS.md rule 3)"
+    refuse_later "$block_name says 'Task process: $bv', but its source is neither ${pr_repo#*/}, the repository of the pull request, nor skills (AGENTS.md rule 3)"
   fi
 fi
 
-# Rule 3: the code review. The last "Blocking issues:" line of the code review comments counts.
+# Rule 3: the code review. The last "Blocking issues:" line of the code review records counts.
 code_rounds="$(rounds_of code)"
 first_code="$(head -n 1 <<<"$code_rounds")"
 if [ -z "$code_rounds" ] || [ "$(head -n 1 "$rec_tmp/$first_code")" != "## Code review" ]; then
-  refuse_later "the PR has no '## Code review' comment (AGENTS.md rule 3)"
+  refuse_later "$rec_owner has no '## Code review' $rec_word (AGENTS.md rule 3)"
 else
   blocking=""
   for n in $code_rounds; do
@@ -330,10 +435,10 @@ else
     [ -z "$line" ] || blocking="$line"
   done
   [ "$blocking" = "Blocking issues: none" ] ||
-    refuse_later "the last 'Blocking issues:' line of the code review comments is '$blocking', not 'Blocking issues: none'"
+    refuse_later "the last 'Blocking issues:' line of the code review ${rec_word}s is '$blocking', not 'Blocking issues: none'"
 fi
 if block_value "Blocking issues"; then
-  [ "$bv" = none ] || refuse_later "the PR body says 'Blocking issues: $bv', not 'Blocking issues: none'"
+  [ "$bv" = none ] || refuse_later "$block_name says 'Blocking issues: $bv', not 'Blocking issues: none'"
 fi
 
 # The gate files: the integration check on a pull request runs the pull request's own copy of the workflow and
@@ -576,7 +681,8 @@ integration_state() {
 
 # The carry of AGENTS.md rule 8: a passing integration run on an old head counts for a head that
 # scripts/rebase-clean.sh made from it by a clean rebase. The text of its "## Diff review round N (rebase)"
-# comment only names the commits: the script recomputes the clean claim, the gate files and the old run. The reviewed code of the old head stays a check of the review rounds (rule 6).
+# record only names the commits: the script recomputes the clean claim, the gate files and the old run. The
+# reviewed code of the old head stays a check of the review rounds (rule 6).
 # The patterns of scripts/rebase-clean.sh, copied because the copy on main runs from a temporary file and cannot
 # source another file. scripts/tests/test_merge_carry.sh checks that the two copies are the same.
 PAIR_RE='^ *([0-9]+|-): +[0-9a-f-]+ [<>] '
@@ -723,14 +829,14 @@ carry() {
       ;;
   esac
   for ((hop = 1; hop <= carry_max; hop++)); do
-    # 1. The round of h, a (rebase) round comment that scripts/rebase-clean.sh posted: on the first hop the last
-    # diff round comment, on a later hop the newest (rebase) round comment whose "New head:" is h.
+    # 1. The round of h, a (rebase) round that scripts/rebase-clean.sh posted: on the first hop the last diff
+    # round, on a later hop the newest (rebase) round whose "New head:" is h.
     rn=""
     if [ "$hop" -eq 1 ]; then
       if [ -n "$last_diff" ] && [[ "$(head -n 1 "$rec_tmp/$last_diff")" =~ ^##\ Diff\ review\ round\ [0-9]+\ \(rebase\)$ ]]; then
         rn="$last_diff"
       else
-        carry_reason="the last diff round comment is not a (rebase) round"
+        carry_reason="the last diff round $rec_word is not a (rebase) round"
         return 1
       fi
     else
@@ -741,7 +847,7 @@ carry() {
         fi
       done
       if [ -z "$rn" ]; then
-        carry_reason="no (rebase) round comment names $h as its new head"
+        carry_reason="no (rebase) round $rec_word names $h as its new head"
         return 1
       fi
     fi
@@ -755,12 +861,12 @@ carry() {
     if ! [[ "$rv_lines" =~ ^Reviewed\ head:\ [0-9a-f]{40}$ ]] || [ "$first" != "[✅ LGTM]" ] ||
       ! grep -q '^scripts/rebase-clean.sh checked the clean claim' <<<"$section" ||
       [ -z "$ob" ] || [ -z "$oh" ] || [ -z "$nb" ] || [ -z "$nh" ] || [ "$nh" != "${rv_lines#Reviewed head: }" ]; then
-      carry_reason="the (rebase) round comment ${rec_id[$rn]} is not a round of scripts/rebase-clean.sh"
+      carry_reason="the (rebase) round $rec_word ${rec_id[$rn]} is not a round of scripts/rebase-clean.sh"
       return 1
     fi
     # 2. The round's new head is h: records commits no longer exist, so nothing changed after the round (rule 5).
     if [ "$nh" != "$h" ]; then
-      carry_reason="the (rebase) round comment ${rec_id[$rn]} names the new head $nh, not $h"
+      carry_reason="the (rebase) round $rec_word ${rec_id[$rn]} names the new head $nh, not $h"
       return 1
     fi
     # 3. The old head and the old base are in the clone.

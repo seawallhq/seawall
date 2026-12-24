@@ -19,12 +19,12 @@ where the list item ends. A fence line has at most three spaces of indentation, 
 content of the list item that holds it. With more, the line is part of an indented code block.
 A block left open at the end of a file is a finding. In a review record, only an open example
 block is.
-Task records live in pull request comments and the round folder (AGENTS.md rule 3), and
-scripts/merge.sh checks the verdict rule of AGENTS.md rule 4 on the round comments.
-With --comment FILE, the script checks one pull request comment before it is posted
+Task records live in the round folder, outside the repository (AGENTS.md rule 3), and
+scripts/merge.sh checks the verdict rule of AGENTS.md rule 4 on the review rounds.
+With --comment FILE, the script checks one task record or pull request comment before it is posted
 (scripts/check-comment.sh): only the local path rule and the ai attribution rule, on every line,
-fenced code included, because a comment is published as written. The other wording rules stay off,
-because a round comment quotes the reviewer verbatim.
+fenced code included, because a record or a comment is posted as written. The other wording rules stay off,
+because a review round quotes the reviewer verbatim.
 Prints one line per problem as PATH:LINE: RULE: TEXT and exits 1 when it finds any.
 """
 

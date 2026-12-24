@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # check-comment.sh <file>
 #
-# Checks a pull request comment before it is posted: a comment on a public repository is published at once,
-# so it gets the scans that scripts/check.sh gives every tracked file. In order:
+# Checks a review record or a pull request comment before it is posted. A comment on a public repository is
+# published at once, so it gets the scans that scripts/check.sh gives every tracked file. A review record is a
+# file of the task's round folder (AGENTS.md rule 3) and gets the same scans. In order:
 #   1. gitleaks dir with the repository's .gitleaks.toml finds no secret.
 #   2. python3 scripts/check_docs.py --comment finds no local absolute path and no AI attribution line.
 #   3. The file has at most 65,536 characters, GitHub's limit for a comment body.
-# Every task step that posts a comment runs it first: the runner's steps, scripts/rebase-clean.sh and the
+# Every task step that posts a record or a comment runs it first: the runner's steps, scripts/rebase-clean.sh and the
 # manual flow of the global task skill.
 #
 # The last line is the result, with its exit code:

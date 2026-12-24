@@ -1478,12 +1478,6 @@ Crate order, each depending only on those before it: `evidence`.
 *   `.github/workflows/integration.yml` and `scripts/check-integration.sh` (Create): the `integration` workflow and its script.
     They run the range tests on a GitHub-hosted Linux runner, as "Test range" says, and the domain range of [domain_assessment.md](domain_assessment.md).
     They are gate files of AGENTS.md.
-*   `.github/workflows/records.yml` (Create): runs the record checks of `scripts/merge.sh` (`--check-only`, from the copy on `main`) on pull requests and in GitHub's merge queue, so that the queue refuses a pull request whose records do not hold.
-    The job is skipped while a pull request is a draft and runs when it is marked ready.
-    A new comment does not start it: `records-rerun.yml` reruns it.
-    `scripts/merge.sh` stays the gate.
-*   `.github/workflows/records-rerun.yml` and `scripts/records-rerun.sh` (Create): on each new pull request comment of the repository's owner, a member or a collaborator, rerun the newest non-skipped `pull_request` run of `records.yml` on the head, when it ended `failure`, `cancelled`, `timed_out` or `success`, so that an owner acceptance posted after the records job failed makes the check pass.
-    The job runs from `main` with `actions: write`, `contents: read` and `pull-requests: read`, never checks out the pull request and never reads the comment body.
 *   `specs/` (Create): TLA+ models of the fix flow, the approver-signed plans and the order of the record lines, with their TLC `.cfg` files, a seeded config for each invariant, `suite.json` and a README.
     `scripts/check.sh` checks them with everystate ([docs/dependencies.md](../dependencies.md)), a build-time tool that never ships.
 *   `web/` (Create): the source of the page, its lock file, its fonts, its build script `build.mjs` and its tests.

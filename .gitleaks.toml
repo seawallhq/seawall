@@ -24,7 +24,7 @@ paths = ['''(^|/)crates/protocol/tests/fixtures/''']
 regexes = ['''seawall-fixture-secret-[0-9]+''']
 
 # The cipher name chacha20-poly1305 in the checklist of TEST-2322 matches the generic-api-key rule. The file is
-# gone from the tree, and task records now live in pull request comments, but the gitleaks step of scripts/check.sh
+# gone from the tree, and task records now live outside the repository, but the gitleaks step of scripts/check.sh
 # scans the history of HEAD, which still holds it, so the allowlist stays.
 [[allowlists]]
 description = "the cipher name chacha20-poly1305 in the checklist of TEST-2322"

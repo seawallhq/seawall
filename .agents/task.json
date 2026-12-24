@@ -21,7 +21,7 @@
     "setup_hooks": "scripts/setup-hooks.sh"
   },
   "gate_files": [".github/workflows/integration.yml", "scripts/check-integration.sh", "scripts/lib/git-env.sh"],
-  "records": "pull-request",
+  "records": "private",
   "state_dir": ".claude/state",
   "writing_audit": {
     "skills": ["better-writing", "no-ai-slop", "humanizer"],
@@ -29,7 +29,6 @@
   },
   "workflows": {
     "ci": ".github/workflows/ci.yml",
-    "records": ".github/workflows/records.yml",
     "integration": ".github/workflows/integration.yml"
   }
 }
