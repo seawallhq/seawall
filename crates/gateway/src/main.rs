@@ -199,7 +199,7 @@ struct Config {
     /// request.
     read_key: PathBuf,
     /// The tool-side approvers file, read at each `fix_approve` and `scope_check` request, and before
-    /// each `cancel` of the recovery.
+    /// each `cancel`, at a start and after a failed `apply`.
     approvers: PathBuf,
     /// The fingerprints of the revoked approver keys, read when `approvers` is.
     approvers_revoked: PathBuf,
