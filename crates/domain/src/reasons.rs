@@ -92,11 +92,31 @@ pub enum Reason {
     ProbeAddressMismatch,
     /// The probe did not find the proof of the domain itself.
     ProbeNotProved,
+    /// The domain has no SPF record.
+    NoSpf,
+    /// The domain has no DMARC record.
+    NoDmarc,
+    /// No DKIM selector that was read holds a key.
+    NoSelector,
+    /// The domain takes no mail.
+    NoMx,
+    /// The host is not an alias.
+    NoCname,
+    /// No server replied in time.
+    Timeout,
+    /// A reply did not parse.
+    Malformed,
+    /// A limit ended the lookup, or cut its answer.
+    Limit,
+    /// No server gave a usable answer.
+    Servfail,
+    /// There is no answer for a name or a record type that the check needs.
+    NoAnswer,
 }
 
 impl Reason {
     /// Every reason of the list.
-    pub const ALL: [Reason; 42] = [
+    pub const ALL: [Reason; 52] = [
         Reason::Stopped,
         Reason::ChainQueued,
         Reason::ScopeFileInvalid,
@@ -139,6 +159,16 @@ impl Reason {
         Reason::EgressUnknown,
         Reason::ProbeAddressMismatch,
         Reason::ProbeNotProved,
+        Reason::NoSpf,
+        Reason::NoDmarc,
+        Reason::NoSelector,
+        Reason::NoMx,
+        Reason::NoCname,
+        Reason::Timeout,
+        Reason::Malformed,
+        Reason::Limit,
+        Reason::Servfail,
+        Reason::NoAnswer,
     ];
 
     /// The name that a record line and a response carry.
@@ -186,6 +216,16 @@ impl Reason {
             Reason::EgressUnknown => "egress_unknown",
             Reason::ProbeAddressMismatch => "probe_address_mismatch",
             Reason::ProbeNotProved => "probe_not_proved",
+            Reason::NoSpf => "no_spf",
+            Reason::NoDmarc => "no_dmarc",
+            Reason::NoSelector => "no_selector",
+            Reason::NoMx => "no_mx",
+            Reason::NoCname => "no_cname",
+            Reason::Timeout => "timeout",
+            Reason::Malformed => "malformed",
+            Reason::Limit => "limit",
+            Reason::Servfail => "servfail",
+            Reason::NoAnswer => "no_answer",
         }
     }
 }

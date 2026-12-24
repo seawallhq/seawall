@@ -2,7 +2,7 @@
 
 This crate is the shared library of domain assessment. It holds what the programs that look at a domain from the outside must agree on. [docs/designs/domain_assessment.md](../../docs/designs/domain_assessment.md) is its design, and "Overview" there says which parts are built.
 
-The lookup service, [crates/lookup](../lookup/README.md), and the gateway, [crates/gateway](../gateway/README.md), call it. The gateway uses the messages, the line reader, the address policy, the verdict on a proof and the proof state. It never uses the resolver. [crates/https](../https/README.md) and [crates/data-tool](../data-tool/README.md) use the resolver. Nothing uses the rules of the proof file, the signed state of a domain, the probe allowlist, the probe messages or the class of an address yet. `crates/cli` depends on it only for the feature `test-ranges`.
+The lookup service, [crates/lookup](../lookup/README.md), and the gateway, [crates/gateway](../gateway/README.md), call it. The gateway uses the messages, the line reader, the address policy, the verdict on a proof and the proof state. It never uses the resolver. [crates/https](../https/README.md) and [crates/data-tool](../data-tool/README.md) use the resolver. Nothing uses the rules of the proof file, the signed state of a domain, the probe allowlist, the probe messages or the class of an address yet. The mail rules have no caller yet. `crates/cli` depends on it only for the feature `test-ranges`.
 
 The crate opens no file and writes no record line. Only the resolver opens a network connection, and it asks the address policy first. An input from the network never causes a panic: every failure is a value.
 
@@ -22,6 +22,7 @@ The crate opens no file and writes no record line. Only the resolver opens a net
 *   [src/reasons.rs](src/reasons.rs): `Reason`, the names that say why something did not happen.
 *   [src/data.rs](src/data.rs): the built-in files of [checks-library/providers/](../../checks-library/README.md#provider-files), their parsers, and `data_sha256` over data files. `providers` gives the built-in provider list, and `parse_providers` reads another one.
 *   [src/classify.rs](src/classify.rs): `classify`, which gives an address of a host its class: `reserved`, `third_party`, `declared` or `unconfirmed`. The caller gives every CNAME target of the host that it knows. A later target can be the one at a provider.
+*   [src/mail.rs](src/mail.rs): the rules for the mail and DNS settings of a domain. A function such as `spf_all` or `spoofing_level` gives the value of one passive observation, from DNS answers that are already parsed. The module sends no query. `spf_names_needed` gives the names of SPF records that the caller must still ask for. A failed answer gives `Judged::Failed`, never a value. "Outside checks" of the design gives the rules.
 *   [tests/dns_tests.rs](tests/dns_tests.rs): the resolver against scripted DNS servers on 127.0.0.1 and ::1, for each rule and each limit. It runs only with the feature.
 *   [tests/proof_tests.rs](tests/proof_tests.rs): the proof against scripted DNS servers on 127.0.0.1 and ::1, and the verdict. It runs only with the feature.
 *   [tests/state_tests.rs](tests/state_tests.rs): the domain state from the sample records of [crates/evidence](../evidence/README.md) and from made lines, with and without the feature.
@@ -30,6 +31,8 @@ The crate opens no file and writes no record line. Only the resolver opens a net
 *   [tests/fixtures/decision/](tests/fixtures/decision/): a state, three signatures over it and the public keys `approver.pub` and `second.pub`. `ssh-keygen -Y sign -n seawall-domain` made `range.test.1.state.sig` with the first key and `second.sig` with the second. The first key also made `other-namespace.sig`, with `-n seawall-plan`. The repository holds no private key, so a change to the state needs new keys and new signatures.
 *   [tests/classify_tests.rs](tests/classify_tests.rs): the classes, their order, and which range or suffix gives the provider. It runs with and without the feature.
 *   [tests/generated_tests.rs](tests/generated_tests.rs): the readers of states, the probe allowlist, the messages of the lookup service and of the probe, and root hints on generated input. The readers of DNS messages are private, so their tests are in [src/dns/generated_tests.rs](src/dns/generated_tests.rs).
+*   [tests/mail_tests.rs](tests/mail_tests.rs): the mail rules on answers made by hand, also hostile ones. It compares their values with the closed list of [crates/checks](../checks/README.md). It runs with and without the feature.
+*   [tests/fixtures/mail/](tests/fixtures/mail/): public DKIM keys in base64, one key in each file. `openssl` made them. Each RSA key has one file for each encoding, `spki` and `pkcs1`. The repository holds no private key.
 *   [tests/net_tests.rs](tests/net_tests.rs): the edges of each reserved block, with and without the feature.
 *   [tests/policy_use.rs](tests/policy_use.rs): fails when a program of the workspace names `Policy::loopback_for_tests`.
 

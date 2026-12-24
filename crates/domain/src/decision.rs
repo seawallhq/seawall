@@ -763,7 +763,7 @@ fn valid_text(text: &str, least: usize, most: usize) -> bool {
 /// These are the characters of Unicode 18.0 with the general category `Cf`, `Zl` or `Zp`, or with the
 /// property `Default_Ignorable_Code_Point`. The table is fixed, so that the form of a state does not
 /// change with a toolchain.
-fn hides_or_moves_text(c: char) -> bool {
+pub(crate) fn hides_or_moves_text(c: char) -> bool {
     matches!(
         c,
         '\u{ad}'
