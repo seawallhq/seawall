@@ -529,7 +529,7 @@ The helper reads each fact with these commands, the same on each release:
 | `groups` | `/etc/group` |
 | `shells` | `/etc/shells` |
 | `root_path` | `ENV_SUPATH` in `/etc/login.defs`, `PATH` in `/etc/environment`, the names in `/etc/passwd` and `/etc/group`, and the owner and mode of each folder from `/` to each entry. Also the links on the way |
-| `shell_settings` | `/etc/profile` and the first of `.bash_profile`, `.bash_login` and `.profile` in `/root`. Also `/etc/bash.bashrc`, `/etc/profile.d/*.sh`, and `.bash_profile`, `.bash_login`, `.profile`, `.bashrc` and `.bash_aliases` in `/root`, each only when a command of the login sources it. For `/etc/byobu/autolaunch` and root's own `.bash_completion` and `.config/bash_completion`, only whether they exist |
+| `shell_settings` | `/etc/profile` and the first of `.bash_profile`, `.bash_login` and `.profile` in `/root`. Also `/etc/bash.bashrc`, `/etc/profile.d/*.sh`, and `.bash_profile`, `.bash_login`, `.profile`, `.bashrc` and `.bash_aliases` in `/root`, each only when a command of the login sources it. For `/etc/byobu/autolaunch`, only whether it exists. For root's own `.bash_completion` and `.config/bash_completion`, only whether they are empty |
 | `sudo_defaults` | `cvtsudoers -c '' -f sudoers /etc/sudoers` |
 | `sudo_rules` | The same command, the same with `-e`, which expands the aliases, and the first one again for each file of `/etc/sudoers.d/` that sudo reads |
 | `package_versions` | The numbered files of `/var/lib/dpkg/updates/`, then `/var/lib/dpkg/status`. It runs no command |
@@ -679,7 +679,7 @@ The fact also ends this way in these cases:
 *   A line changes `TMOUT` after `readonly TMOUT`, because bash then skips the rest of the login files.
 *   Two files of `/etc/profile.d` set the same value in different ways. The language of the login decides which one comes last.
 *   A line sets an alias, and a shipped file then reads a file of the package `bash-completion` or `byobu`. The alias can change what that file does. In `/etc/profile.d`, the two can stand in any order, because the language of the login decides the order of the files. The aliases `ll`, `la` and `l` of the shipped `.bashrc` do not count.
-*   One of root's own files for `bash-completion` exists, and a shipped file reads it.
+*   One of root's own files for `bash-completion` is not empty, and a shipped file reads it.
 *   `/etc/byobu/autolaunch` exists, and a shipped file tests for it. `byobu` then starts another program at the login.
 *   `/etc/profile` reads a file of `/etc/profile.d` whose name has other characters than letters, digits, `_`, `-` and `.`. The place is then the line of `/etc/profile`.
 *   A value of `PATH` does not start with `$PATH:`, and a shipped line with `run-parts`, `dircolors` or `lesspipe` comes later. Another folder can then hold another program of that name. The place is then the shipped line. `PATH=$PATH:/opt/bin` keeps the value, and `PATH=/opt/bin:$PATH` does not.
@@ -705,7 +705,7 @@ A real login can still differ from `shell_settings` in these cases:
 *   The environment before the login, such as a `TMOUT` in `/etc/environment`, is not in these files.
 *   A umask that PAM or the program of the login sets is not in these files.
 
-A file that cannot be read ends the fact only when the login reads it.
+A file that cannot be read ends the fact only when the login reads it. A folder, or a link to `/dev/null`, counts as an empty file, because bash continues after it. A named pipe ends the fact, unless the source command tests the file with `-f` first. bash then skips it.
 
 ### The package facts
 

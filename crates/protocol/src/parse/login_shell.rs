@@ -42,7 +42,7 @@ const PACKAGES: [&str; 3] = [
 ];
 
 /// Root's files that the package bash-completion reads. The package can be missing, so one that is
-/// there gives no value.
+/// there and not empty gives no value.
 const USER_COMPLETION: &str = "/root/.bash_completion";
 const CONFIG_COMPLETION: &str = "/root/.config/bash_completion";
 
@@ -128,8 +128,10 @@ const VARIABLES: [&str; 46] = [
 pub trait LoginFiles {
     /// Why a file cannot be read.
     type Error;
-    /// The text of a file, or `None` when there is none.
-    fn read(&mut self, path: &str) -> Result<Option<String>, Self::Error>;
+    /// The text of a file, or `None` when there is none. A folder and the null device have an empty
+    /// text, because bash goes on after them. With `only_regular`, as after a test with `-f`, any path
+    /// that is no regular file counts as none.
+    fn read(&mut self, path: &str, only_regular: bool) -> Result<Option<String>, Self::Error>;
     /// The names of `/etc/profile.d/*.sh`.
     fn profile_d(&mut self) -> Vec<String>;
 }
@@ -138,7 +140,7 @@ pub trait LoginFiles {
 impl LoginFiles for BTreeMap<String, String> {
     type Error = Infallible;
 
-    fn read(&mut self, path: &str) -> Result<Option<String>, Infallible> {
+    fn read(&mut self, path: &str, _only_regular: bool) -> Result<Option<String>, Infallible> {
         Ok(self.get(path).cloned())
     }
 
@@ -176,7 +178,7 @@ pub fn shell_settings<F: LoginFiles>(files: &mut F) -> Result<String, Stop<F::Er
         in_folder: false,
         package_in_folder: false,
     };
-    if let Some(text) = login.text(PROFILE)? {
+    if let Some(text) = login.text(PROFILE, false)? {
         login.script(PROFILE, &text)?;
     }
     let system = login.changes.len();
@@ -186,7 +188,7 @@ pub fn shell_settings<F: LoginFiles>(files: &mut F) -> Result<String, Stop<F::Er
         "not-readonly"
     };
     for path in ROOT_PROFILES {
-        if let Some(text) = login.text(path)? {
+        if let Some(text) = login.text(path, false)? {
             login.script(path, &text)?;
             break;
         }
@@ -294,8 +296,8 @@ struct Login<'a, F: LoginFiles> {
 type Read<T, F> = Result<T, Stop<<F as LoginFiles>::Error>>;
 
 impl<F: LoginFiles> Login<'_, F> {
-    fn text(&mut self, path: &str) -> Read<Option<String>, F> {
-        self.files.read(path).map_err(Stop::Read)
+    fn text(&mut self, path: &str, only_regular: bool) -> Read<Option<String>, F> {
+        self.files.read(path, only_regular).map_err(Stop::Read)
     }
 
     fn names(&mut self) -> &[String] {
@@ -323,8 +325,8 @@ impl<F: LoginFiles> Login<'_, F> {
                     count
                 }
                 Err(known) => {
-                    if let Some((count, target)) = guarded_source(rest) {
-                        self.follow(&target, &place(first))?;
+                    if let Some((count, target, only_regular)) = guarded_source(rest) {
+                        self.follow(&target, only_regular, &place(first))?;
                         count
                     } else if let Some(actions) = plain_line(first.text) {
                         for action in actions {
@@ -363,30 +365,35 @@ impl<F: LoginFiles> Login<'_, F> {
             self.folder(run_parts, place)?;
         }
         if line.contains(BYOBU_AUTOLAUNCH) {
-            self.no_file(BYOBU_AUTOLAUNCH, place)?;
+            // The shipped line tests it with `-e`, so an empty file counts too.
+            if self.text(BYOBU_AUTOLAUNCH, false)?.is_some() {
+                return Err(Stop::CannotTell(place.to_string()));
+            }
         }
         let target = match source {
             Some("/usr/share/bash-completion/bash_completion" | "/etc/bash_completion") => {
-                return self.no_file(USER_COMPLETION, place);
+                return self.no_text(USER_COMPLETION, place);
             }
             Some(r#""${XDG_CONFIG_HOME:-$HOME/.config}/bash_completion""#) => {
-                return self.no_file(CONFIG_COMPLETION, place);
+                return self.no_text(CONFIG_COMPLETION, place);
             }
             Some(source) => followed_path(source),
             None => None,
         };
         if let Some(target) = target {
-            self.follow(&target, place)?;
+            // Each shipped command tests such a file with `-f` first.
+            self.follow(&target, true, place)?;
         }
         self.path_changed |= line.starts_with("PATH=\"$HOME");
         self.any_size |= line.contains("dircolors");
         Ok(())
     }
 
-    fn no_file(&mut self, path: &str, place: &str) -> Read<(), F> {
-        match self.text(path)? {
-            Some(_) => Err(Stop::CannotTell(place.to_string())),
-            None => Ok(()),
+    /// Stops at a file that a package reads and the reader does not, unless it is empty.
+    fn no_text(&mut self, path: &str, place: &str) -> Read<(), F> {
+        match self.text(path, false)? {
+            Some(text) if !text.is_empty() => Err(Stop::CannotTell(place.to_string())),
+            _ => Ok(()),
         }
     }
 
@@ -403,7 +410,7 @@ impl<F: LoginFiles> Login<'_, F> {
         let start = self.changes.len();
         let mut ends = Vec::new();
         for name in names {
-            self.follow(&format!("{PROFILE_D}{name}"), place)?;
+            self.follow(&format!("{PROFILE_D}{name}"), false, place)?;
             ends.push(self.changes.len());
         }
         self.in_folder = false;
@@ -431,8 +438,8 @@ impl<F: LoginFiles> Login<'_, F> {
         Ok(())
     }
 
-    /// Reads the file of a source command.
-    fn follow(&mut self, path: &str, place: &str) -> Read<(), F> {
+    /// Reads the file of a source command, `only_regular` after a test with `-f`.
+    fn follow(&mut self, path: &str, only_regular: bool, place: &str) -> Read<(), F> {
         self.followed += 1;
         let known = match path.strip_prefix(PROFILE_D) {
             Some(name) => plain_name(name) && name.ends_with(".sh") && !name.starts_with('.'),
@@ -441,7 +448,7 @@ impl<F: LoginFiles> Login<'_, F> {
         if !known || self.followed > MAX_FILES {
             return Err(Stop::CannotTell(place.to_string()));
         }
-        match self.text(path)? {
+        match self.text(path, only_regular)? {
             Some(text) => self.script(path, &text),
             None => Ok(()),
         }
@@ -456,7 +463,7 @@ impl<F: LoginFiles> Login<'_, F> {
             }
             Action::Alias => self.aliased = true,
             Action::Copy => self.any_size = true,
-            Action::Source(path) => self.follow(&path, place)?,
+            Action::Source(path) => self.follow(&path, false, place)?,
             // bash stops reading the login files at a change of a read-only variable.
             Action::Set(Set::Tmout(_)) if self.readonly => {
                 return Err(Stop::CannotTell(place.to_string()));
@@ -488,10 +495,10 @@ fn form(lines: &[Line]) -> Result<usize, usize> {
     Err(known)
 }
 
-/// The file of `[ -f <file> ] && . <file>`, or of the same with `if`, and how many lines it has. Only
-/// a space and a tab separate words, as in bash. Any other blank is a part of a word there, so a line
-/// with one is not on the list.
-fn guarded_source(lines: &[Line]) -> Option<(usize, String)> {
+/// How many lines `[ -f <file> ] && . <file>`, or the same with `if`, has, the file, and whether the
+/// test is `-f`. Only a space and a tab separate words, as in bash. Any other blank is a part of a
+/// word there, so a line with one is not on the list.
+fn guarded_source(lines: &[Line]) -> Option<(usize, String, bool)> {
     let mut words: Vec<&str> = Vec::new();
     for (i, line) in lines.iter().take(5).enumerate() {
         if !line.text.bytes().all(|c| matches!(c, b'\t' | b' '..=b'~')) {
@@ -532,7 +539,7 @@ fn guarded_source(lines: &[Line]) -> Option<(usize, String)> {
             && matches!(test, "-e" | "-f" | "-r" | "-s")
             && matches!(source, "." | "source")
             && followed_path(again)? == path;
-        return same.then_some((i + 1, path));
+        return same.then_some((i + 1, path, test == "-f"));
     }
     None
 }

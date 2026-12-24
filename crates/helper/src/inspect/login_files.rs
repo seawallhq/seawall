@@ -9,8 +9,8 @@ use protocol::parse::login_shell::{self, Stop};
 use protocol::parse::{FileMeta, passwd_shadow, shell_settings};
 
 use super::accounts::{groups, passwd};
-use super::{Cannot, Host, LOGIN_DEFS, existing, optional, stat};
-use crate::fsops::FsError;
+use super::{Cannot, Host, LOGIN_DEFS, optional, stat};
+use crate::fsops::{FsError, Kind};
 
 /// The login shells.
 pub(super) const SHELLS: &str = "/etc/shells";
@@ -103,14 +103,22 @@ struct Login<'a>(&'a dyn Host);
 impl login_shell::LoginFiles for Login<'_> {
     type Error = Cannot;
 
-    fn read(&mut self, path: &str) -> Result<Option<String>, Cannot> {
-        existing(self.0, path).map_err(|cannot| {
-            if path.starts_with("/etc/profile.d/") {
-                Cannot::new("a file of /etc/profile.d cannot be read")
-            } else {
-                cannot
+    fn read(&mut self, path: &str, only_regular: bool) -> Result<Option<String>, Cannot> {
+        let file = Path::new(path);
+        match self.0.read_config(file) {
+            Ok(text) => Ok(Some(text)),
+            Err(e) if e.is_missing() => Ok(None),
+            Err(FsError::NotRegular) if only_regular => Ok(None),
+            Err(FsError::NotRegular)
+                if matches!(self.0.kind(file), Ok(Some(Kind::Folder | Kind::Null))) =>
+            {
+                Ok(Some(String::new()))
             }
-        })
+            Err(_) if path.starts_with("/etc/profile.d/") => {
+                Err(Cannot::new("a file of /etc/profile.d cannot be read"))
+            }
+            Err(_) => Err(Cannot(format!("{path} cannot be read"))),
+        }
     }
 
     fn profile_d(&mut self) -> Vec<String> {
@@ -188,19 +196,25 @@ mod tests {
         file_errors(&[
             (Fact::Shells, &[], &[SHELLS]),
             (Fact::RootPath, &[PASSWD, GROUP], &[LOGIN_DEFS, ENVIRONMENT]),
-            (
-                Fact::ShellSettings,
-                &[],
-                &[PROFILE, BASH_BASHRC, ROOT_BASHRC, "/root/.profile"],
-            ),
         ]);
-        // A file that the reader only looks for.
-        let autolaunch = "/etc/byobu/autolaunch";
-        let fake = clean_machine("ubuntu-24.04").denied(autolaunch);
-        assert_eq!(
-            fake.read(Fact::ShellSettings, None).unwrap_err(),
-            format!("{autolaunch} cannot be read")
-        );
+        for path in [
+            PROFILE,
+            BASH_BASHRC,
+            ROOT_BASHRC,
+            "/root/.profile",
+            // A file that the reader only looks for.
+            "/etc/byobu/autolaunch",
+        ] {
+            let fake = clean_machine("ubuntu-24.04").denied(path);
+            assert_eq!(
+                fake.read(Fact::ShellSettings, None).unwrap_err(),
+                format!("{path} cannot be read")
+            );
+        }
+        // An empty one is enough for byobu to start.
+        let fake = clean_machine("ubuntu-24.04").file("/etc/byobu/autolaunch", "");
+        let reason = fake.read(Fact::ShellSettings, None).unwrap_err();
+        assert!(reason.starts_with("cannot tell: "), "{reason}");
     }
 
     #[test]
@@ -544,12 +558,46 @@ fi
         let closed = machine().glob_to(PROFILE_D, &paths);
         for fake in [
             closed.denied(paths[1]),
-            machine().glob_to(PROFILE_D, &paths).null(paths[1]),
+            machine().glob_to(PROFILE_D, &paths).pipe(paths[1]),
         ] {
             assert_eq!(
                 fake.read(Fact::ShellSettings, None).unwrap_err(),
                 "a file of /etc/profile.d cannot be read"
             );
+        }
+        // bash reads the null device as an empty file, and goes on after a folder. A test with `-f`
+        // skips a named pipe, and without it the login waits for the pipe.
+        let aliases = "/root/.bash_aliases";
+        for (source, pipe) in [
+            (". ~/.bash_aliases", false),
+            ("[ -r ~/.bash_aliases ] && . ~/.bash_aliases", false),
+            ("[ -f ~/.bash_aliases ] && . ~/.bash_aliases", true),
+            (
+                "if [ -f ~/.bash_aliases ]; then\n. ~/.bash_aliases\nfi",
+                true,
+            ),
+        ] {
+            let sources = || machine().file(ROOT_BASHRC, &format!("{source}\numask 077\n"));
+            for (fake, reads) in [
+                (sources().null(aliases), true),
+                (sources().folder(aliases, &[]), true),
+                (sources().pipe(aliases), pipe),
+                (sources().denied(aliases), false),
+            ] {
+                let want = if reads {
+                    Ok("umask_system unset -\numask_root 077 -\ntmout unset not-readonly")
+                } else {
+                    Err("/root/.bash_aliases cannot be read")
+                };
+                let read = fake.read(Fact::ShellSettings, None);
+                assert_eq!(read.as_deref().map_err(String::as_str), want, "{source}");
+            }
+        }
+        // Such a first profile counts, so bash does not read the next one.
+        let first = "/root/.bash_profile";
+        for fake in [machine().null(first), machine().folder(first, &[])] {
+            let value = fake.read(Fact::ShellSettings, None).unwrap();
+            assert!(value.contains("\numask_root unset -\n"), "{value}");
         }
         // Only the first of root's profiles counts, also when it sources nothing.
         let first = machine().file("/root/.bash_login", "umask 007\n");

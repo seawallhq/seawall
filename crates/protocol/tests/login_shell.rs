@@ -239,6 +239,11 @@ fn source_commands() {
             "/etc/profile line 2",
         ),
         (&[(PROFILE, COMPLETION)], "unset unset unset not-readonly"),
+        // Root's own completion file changes nothing when it is empty.
+        (
+            &[(PROFILE, COMPLETION), ("/root/.bash_completion", "")],
+            "unset unset unset not-readonly",
+        ),
         // A shipped line reads this file through a variable.
         (
             &[(PROFILE, HOOK), ("/etc/profile.d/vte.sh", "umask 7")],
