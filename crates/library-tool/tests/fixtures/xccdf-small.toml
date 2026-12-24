@@ -1,0 +1,30 @@
+benchmark = "Canonical Ubuntu 24.04 LTS STIG"
+short = "stig-ubuntu-24.04-v99r9"
+version = "V99R9"
+distribution = "ubuntu 24.04"
+source_url = "https://stig.example/made-up.zip"
+source_sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+[[item]]
+id = "TEST-99-000003"
+vuln_id = "V-900001"
+rule_id = "SV-900001r100001_rule"
+severity = "CAT II"
+cci = ["CCI-900001", "CCI-900002"]
+status = "unreviewed"
+
+[[item]]
+id = "TEST-99-000001"
+vuln_id = "V-900002"
+rule_id = "SV-900002r100002_rule"
+severity = "CAT III"
+cci = ["CCI-900003"]
+status = "unreviewed"
+
+[[item]]
+id = "TEST-99-000002"
+vuln_id = "V-900003"
+rule_id = "SV-900003r100003_rule"
+severity = "CAT I"
+cci = ["CCI-900001"]
+status = "unreviewed"

@@ -8,7 +8,7 @@
 
 ## Overview
 
-This document designs how a defender builds a custom profile, how an approver accepts a finding on one target, how each check maps to DISA STIG and CIS Benchmark identifiers, and how Seawall publishes its coverage of each benchmark. It is one of the four documents of the check library of Seawall. The shared decisions are in [check_library.md](check_library.md) ("the core document" below): the check format, the built-in profiles `baseline` and `strict`, the exit codes, the record version and the range. `crates/checks` reads and resolves a custom profile ("Custom profiles"). It also has the form of a mapping file with its tests, and the marks `refs` and `refs_reason` of a check, with the list of the checks that wait for CIS ("Mapping files"). The library has no mapping file yet. The day and the clock of the gateway, with the test clock, are built as "The test clock and the test-only switches" says. The rest of this document is not built yet.
+This document designs how a defender builds a custom profile, how an approver accepts a finding on one target, how each check maps to DISA STIG and CIS Benchmark identifiers, and how Seawall publishes its coverage of each benchmark. It is one of the four documents of the check library of Seawall. The shared decisions are in [check_library.md](check_library.md) ("the core document" below): the check format, the built-in profiles `baseline` and `strict`, the exit codes, the record version and the range. `crates/checks` reads and resolves a custom profile ("Custom profiles"). It also has the form of a mapping file with its tests, and the marks `refs` and `refs_reason` of a check, with the list of the checks that wait for CIS ("Mapping files"). The library has no mapping file yet. `seawall-library import-stig` writes the mapping of a DISA STIG with every item `unreviewed` ("Mapping files", "From XCCDF"). The day and the clock of the gateway, with the test clock, are built as "The test clock and the test-only switches" says. The rest of this document is not built yet.
 
 ## Vocabulary
 
@@ -195,7 +195,13 @@ note = "<Seawall's own words>"
 
 **No place for benchmark text.** Every key has a closed set of values or a strict form, except `benchmark`, `note` and the `refs_reason` of a check, which have a length limit. No test can tell whose words a note holds. "Map a check to a benchmark" of [CONTRIBUTING.md](../../CONTRIBUTING.md) gives the rule, and the review checks it.
 
-**From XCCDF.** Not built yet. `seawall-library import-stig <xccdf file> --version <V1R6> --source-url <url> --source-sha256 <hex>` reads DISA's XCCDF with `quick-xml` (MIT) and writes a skeleton with every item `unreviewed`: `Group/@id` gives `vuln_id`, `Rule/@id` gives `rule_id`, `Rule/version` gives `id`, `Rule/@severity` `high`, `medium` and `low` give `CAT I`, `CAT II` and `CAT III`, and `Rule/ident` with `system="http://cyber.mil/cci"` gives `cci`. It copies no title, description, check or fix text.
+**From XCCDF.** `seawall-library import-stig <xccdf file> --version <V1R6> --source-url <url> --source-sha256 <hex>` reads DISA's XCCDF and writes a skeleton with every item `unreviewed` to standard output: `Group/@id` gives `vuln_id`, `Rule/@id` gives `rule_id`, `Rule/version` gives `id`, `Rule/@severity` `high`, `medium` and `low` give `CAT I`, `CAT II` and `CAT III`, and `Rule/ident` with `system="http://cyber.mil/cci"` gives `cci`. It copies no title, description, check or fix text.
+
+*   **The header.** The title of the benchmark must be `Canonical Ubuntu <release> LTS Security Technical Implementation Guide`. The command matches it and takes only the release from it, for `benchmark`, `short` and `distribution`. DISA has no STIG for Debian (PA2), so it refuses any other title. `--version` must be the version and release that the file gives, so a mapping never gets the name of another release. `source_sha256` is the checksum of DISA's archive. The command gets only the XML file, so it checks the form of this value and not the value.
+*   **No rule is forgotten.** The command refuses a file with a part that it does not expect. A `Group`, a `Rule` or an `ident` can stand only at its one place, also with a prefix. Each group has one rule, and each rule has one id, one of the three severities and at least one CCI. An `ident` of another system is refused, because it can hide a control number. DISA's profiles each select every group, so the command refuses a file whose groups differ from the selection of a profile. It also refuses a file that ends inside an element, and a document type declaration, whose entities it does not expand.
+*   **No value can add a key.** Each value from the file or an option is 1 to 300 printable ASCII characters without a blank, a quote and a backslash. An entity, a CDATA section or an element in a value is refused.
+*   **One owner of the form.** The command reads its complete output with `Mapping::parse` of `crates/checks/src/mapping.rs` before it prints the first byte. So a refusal prints no mapping, and the forms of the ids, the address and the checksum have one definition.
+*   **The dependency.** `quick-xml` is pure Rust under the MIT license. Without features it needs only `memchr`, which the workspace has already. Only `crates/library-tool` uses it, so it is in no program that ships.
 
 **Status test.** `crates/checks/tests/mapping_tests.rs` computes the status of each item with checks: `detected-and-fixable` when `Check::step_is_performed` holds for every listed check, and `detected` otherwise. It requires the file to have that status. So a change of a check or a step type that changes a status updates the file in the same change, as "Map a check to a benchmark" of [CONTRIBUTING.md](../../CONTRIBUTING.md) says. The same test refuses a listed check that is not in the library or does not run on the benchmark's distribution.
 
@@ -261,7 +267,7 @@ An approver can already approve any fix, so the exception operations add no powe
 *   `crates/gateway/tests/exceptions_tests.rs`: rebuild, replace, remove, expiry at the end of the date, `check_removed`, items, `covers` for full cover, partial cover, expired, removed, added after the run, and `requirement_not_met` through an excepted requirement.
 *   `crates/gateway/tests/gateway_tests.rs`: the roles of the three operations, every row of the exception refusal table, the `exceptions` and `uncovered_items` keys on check lines, dependents, `profile_invalid` and `profile_unknown`, `report` with a benchmark and `unknown_benchmark`, `SEAWALL_TEST_NOW` only under `test-faults` (built).
 *   `crates/cli/tests/cli_tests.rs`: the new commands and their exit codes.
-*   `crates/library-tool/tests/coverage_tests.rs`: `docs/coverage.md` is current. `crates/library-tool/tests/import_stig_tests.rs`: `import-stig` on `crates/library-tool/tests/fixtures/xccdf-small.xml`, a synthetic file of three rules.
+*   `crates/library-tool/tests/coverage_tests.rs`: `docs/coverage.md` is current. `crates/library-tool/tests/import_stig_tests.rs`: `import-stig` on `crates/library-tool/tests/fixtures/xccdf-small.xml`, a synthetic file of three rules. The whole output, its form, no text of the file in it, and the refusals on copies of the file with one change each.
 *   `cargo run --locked -p xtask -- release-check`: a gateway built without the feature holds no `SEAWALL_TEST_` name.
 *   Range, in `seawall-range-test`. Each case writes a scratch configuration with `profiles_dir = "<run>/profiles"` and a scratch scope file. The range gateway gives the operator and approver roles to one group, so the role refusals are tested in `gateway_tests.rs`, not on the range.
     *   `profile`: the custom profile `range-less` (base `strict`, `remove = ["ssh-x11-forwarding-off"]`) on `debian-planted` writes no line for the removed check, whose plant is a finding under `strict`. A profile with an unknown id gives `profile_invalid` and exit 1.
@@ -325,7 +331,7 @@ An approver can already approve any fix, so the exception operations add no powe
 
 ### Target Files
 
-Not built yet, except `clock.rs` with its feature, `crates/checks/src/profile.rs`, `crates/checks/src/mapping.rs` and `checks-library/cis-pending.txt`. Paths are relative to the repository root.
+Not built yet, except `clock.rs` with its feature, `crates/checks/src/profile.rs`, `crates/checks/src/mapping.rs`, `checks-library/cis-pending.txt` and `crates/library-tool/src/import_stig.rs`. Paths are relative to the repository root.
 
 *   `crates/gateway/src/clock.rs`: `now`, `today_utc`, `Date` and `SEAWALL_TEST_NOW` under the Cargo feature `test-faults` of `crates/gateway/Cargo.toml`.
 *   `crates/xtask/src/main.rs`: `release-check`.
@@ -335,7 +341,8 @@ Not built yet, except `clock.rs` with its feature, `crates/checks/src/profile.rs
 *   `crates/checks/src/mapping.rs`: the form of the mapping files. Built.
 *   `checks-library/mapping/`: the mapping files.
 *   `checks-library/cis-pending.txt`: the checks that wait for CIS. Built.
-*   `crates/library-tool/src/import_stig.rs` and `crates/library-tool/src/coverage.rs`: `import-stig` and `coverage`, which writes `docs/coverage.md`.
+*   `crates/library-tool/src/import_stig.rs`: `import-stig`. Built.
+*   `crates/library-tool/src/coverage.rs`: `coverage`, which writes `docs/coverage.md`.
 *   `crates/gateway/src/check_flow.rs` and `crates/cli/`: `report --benchmark`.
 *   `crates/range-test/src/main.rs`: the range cases `profile` and `exception`.
 
