@@ -343,8 +343,8 @@ refs = "cis-pending"
 id = "ssh-user-environment-off"
 title = "SSH does not let users set its environment"
 problem = "Users can change how programs start after a login"
-means = "People who log in over the network can set values that programs on this server read. The setting can allow all of these values, or only some of them."
-why = "Some accounts can run only one fixed command. If the setting allows the right value, a person can use it to get around that limit."
+means = "People who log in over the network can set values for the programs that they start here. Examples of such values are the language, and the list of folders where the server looks for programs. The setting can allow all such values, or only some of them."
+why = "Some accounts can run only one fixed command. If the setting allows a value such as the list of folders, a person can sometimes use it to start another program and get around that limit."
 exposure = "privilege-escalation"
 read = [{ fact = "sshd_option", argument = "permituserenvironment", finding_when = { not_equals = "no" }, unset_is = "finding" }]
 fix = { step = "sshd_set", setting = "permituserenvironment-no" }
