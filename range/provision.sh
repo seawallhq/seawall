@@ -82,12 +82,16 @@ esac
 . /etc/os-release
 
 # write_apt_conf: the apt settings of the role. The source list is a file of this script, so that /etc/apt
-# never names an archive that changes, and a default machine keeps the image's own lists and cache.
+# never names an archive that changes, and a default machine keeps the image's own lists and cache. apt tries a
+# download again up to 8 times, with pauses of 1, 2, 4, 8, 16 and then 30 seconds, when the server is
+# down or answers with an error such as 503. apt's own default, 3 new tries, ends after 7 seconds. A file that the
+# server does not have, or any other error, still fails at once.
 write_apt_conf() {
   mkdir -p "$stage/apt"
   {
     printf 'Dir::Etc::SourceList "%s";\n' "$stage/apt/sources.list"
     printf 'Dir::Etc::SourceParts "/nonexistent";\n'
+    printf 'Acquire::Retries "8";\n'
     if [ "$SEAWALL_ROLE" = default ]; then
       mkdir -p "$stage/apt/lists/partial" "$stage/apt/cache/archives/partial"
       printf 'Dir::State::Lists "%s";\n' "$stage/apt/lists"
