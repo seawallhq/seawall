@@ -7,6 +7,7 @@ Then it describes the fix operations of the gateway: `fix_plan`, `fix_approve` a
 Then it describes the operations `stop` and `resume`, and the recovery at start.
 Then it describes the commands that send these operations: `seawall fix plan`, `seawall fix approve`, `seawall fix reverse`, `seawall stop` and `seawall resume`.
 It also describes the operation `retest`, the command `seawall retest` that its timer runs, and `seawall uninstall`.
+It describes the command `seawall web`, which sends nothing to the gateway.
 For the security data of the distributions, it describes the operations `advisories_import` and `advisories_status`, and their commands `seawall advisories import` and `seawall advisories status`.
 The operations on check files, `draft_add`, `check_approve` and `check_withdraw`, have no command yet.
 Neither have the three operations of domain assessment, `domain_add`, `domain_prove` and `domain_daily`.
@@ -67,7 +68,7 @@ The files decide who can run them.
 
 The program is `seawall`.
 Its code is in [crates/cli/](../crates/cli/README.md), with one file for each command group in [crates/cli/src/commands/](../crates/cli/src/commands/mod.rs).
-It has twenty-one commands:
+It has twenty-two commands:
 
 | Command | What it does |
 | --- | --- |
@@ -91,6 +92,7 @@ It has twenty-one commands:
 | `seawall retest` | Asks the gateway to run again the checks behind closed findings and open findings that only a person can fix, and every check with `retest = "always"` on every target |
 | `seawall advisories import` | Makes the gateway read new security data of the distributions, and prints the result and the age of the data of each release |
 | `seawall advisories status` | Prints the time, the age and the source of the security data of each release |
+| `seawall web` | Serves a page on 127.0.0.1 that shows the user and the role, until a signal ends it |
 | `seawall uninstall` | Removes the tool's own files from this machine and prints the commands for each target. For the person who installed the tool only |
 
 There is no other command.
@@ -107,12 +109,14 @@ Each command prints in one of two forms:
     It has `ok` (true or false), `error` (a reason or null), `detail` (text or null), the fields of the command and `fingerprint` (64 lower-case hexadecimal characters, or null when unknown).
     Each character outside printable ASCII is written as `\uXXXX`.
 
+`seawall web` is the one exception: it runs until a signal ends it, so a run that started prints no fingerprint line.
+
 A refusal reason of the gateway has the form `^[a-z][a-z0-9_]{0,63}$`.
 A refusal with any other reason is `bad_response`.
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | The command did what it asked. For `scope check`, every target is `clean`, with no approver key line. For `retest`, the run completed and every result is `clean`. For `status`, every result is `clean`. For `check` and `status --run`, the run's `exit` is 0. For `report`, the answer's `exit` is 0. For `fix plan`, the gateway made a plan. For `key create`, the key pair is written, and for `key show`, the line is printed. For `probe key`, the key pair is written. For `fix approve`, every plan ended `applied`. For `fix export`, every file is written. For `fix reverse`, the plan state is `reversed`. For `stop` and `resume`, the gateway accepted the request. For `advisories import` and `advisories status`, every release has data that is not stale. For `uninstall`, every removal and command succeeded. |
+| 0 | The command did what it asked. For `scope check`, every target is `clean`, with no approver key line. For `retest`, the run completed and every result is `clean`. For `status`, every result is `clean`. For `check` and `status --run`, the run's `exit` is 0. For `report`, the answer's `exit` is 0. For `fix plan`, the gateway made a plan. For `key create`, the key pair is written, and for `key show`, the line is printed. For `probe key`, the key pair is written. For `fix approve`, every plan ended `applied`. For `fix export`, every file is written. For `fix reverse`, the plan state is `reversed`. For `stop` and `resume`, the gateway accepted the request. For `advisories import` and `advisories status`, every release has data that is not stale. For `uninstall`, every removal and command succeeded. `web` never ends with 0. |
 | 1 | Any other result. `error` gives the reason. For `fix approve` and `fix reverse`, `state` gives the result when `error` is null. |
 | 2 | A usage error, such as an unknown command or a missing argument |
 
@@ -1218,6 +1222,51 @@ What to do about the output of both commands:
 | `advisory_parse_failed` | Read `cause` and `detail` in the `refusal` line of the record with action `import`, and report both to the person. The person runs `seawall-fetch` again. When `feed_dir` is a link, the person must name the real folder in the configuration file |
 | `no_advisory_data` with data in use | The import found no data of the release. Do the same as for `missing`. When the result stays, make sure that `feed_dir` is the folder that `seawall-fetch` writes, and that `sources` names the release |
 | `older_than` | Older data replaced newer data. Tell the person, and give both times |
+
+### seawall web
+
+```text
+seawall web
+```
+
+The command serves the page of Seawall on 127.0.0.1 to the user who runs it.
+The page shows the user and the role: `operator`, `approver` or none.
+It shows no server yet, and it sends nothing to the gateway.
+[page.md](page.md) is the guide for a person.
+
+An agent can run this command as its own user, and gets a page with the role of that user.
+An agent never opens the address of a person.
+The command has no option for an address, a port or a folder.
+
+As text, the output is the address and two lines that explain it:
+
+```text
+http://127.0.0.1:<port>/#code=<32 hex>
+Copy this address, do not click it. It works once, for 2 minutes.
+Enter gives a new address and ends the session. Ctrl-C ends the page.
+```
+
+Each line on standard input makes a new address, which ends the session of the old one.
+The end of the input ends nothing.
+When a code is used for the second time, the session ends, and one more line starts with `This address was used twice.`
+
+With `--json`, one object comes at the start:
+
+```json
+{"ok":true,"error":null,"detail":null,"address":"http://127.0.0.1:<port>/#code=<32 hex>","fingerprint":null}
+```
+
+The command then does not read standard input, and it writes the line about a second use to standard error.
+Start the command again for a new address.
+
+| Reason | Exit | When |
+| --- | --- | --- |
+| `is_root` | 1 | The real or the effective user is root. |
+| `page_missing` | 1 | The program was built without the page. `detail` gives the command that builds it. |
+| `user_check_failed` | 1 | On Linux, `/proc/net/tcp` or `/proc/net/tcp6` cannot be read. |
+| `bind_failed` | 1 | No port of 127.0.0.1 is free after 100 tries, or the system refuses one. |
+
+Any argument is a usage error with exit 2.
 
 ### seawall uninstall
 

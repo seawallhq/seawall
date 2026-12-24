@@ -84,7 +84,6 @@ It does not address gap 2.
 *   No fix applied without approval.
 *   No package upgrade applied by the tool.
 *   No copies of real servers.
-*   No web interface.
 *   No managed service, console or hosting by the author.
 *   No action on a target that is not in the scope file with a matching host key.
 
@@ -1003,6 +1002,9 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
 | An approver's key, with its passphrase | Sign any plan for every target where the key is enrolled, until a person removes its line there | Reach a target without the gateway's and the executor's keys. Apply a step outside the helper's step types |
 | An area file of the check library in a merged pull request | Name a step that approvers then sign. Turn a finding into a false clean through a wrong comparison | Reach a target without the helper's rules and an approver's signature |
 | The helper has a flaw | Possibly run commands as root on that target | |
+| A website that the person visits, or a foreign name that points to 127.0.0.1 | Send a request to the page of `seawall web` | Read an answer or use the session |
+| Another user of the tool's machine, while a person has the page open | On macOS, use the code before the person does, and take every place of the page | On Linux, get more than a refusal or take a place. Elsewhere, use the code without a warning to the person |
+| Another user of the computer with the browser, through an SSH tunnel | The same as on macOS. Get the code, when this user holds the port before a tunnel that does not end on a taken port | Use the code without a warning to the person, or hold the port when the tunnel is started as `docs/page.md` says |
 
 The remaining harm from a compromised machine is denial of service on targets.
 An attacker with the executor can undo signed changes or hold them back, and the gateway can lie about facts.
@@ -1299,7 +1301,7 @@ The SSH range on the first node is for local and builder runs only.
 *   **Pros**: Fast queries.
 *   **Cons**: Nothing in the tool needs them.
 *   **Reason for Rejection**: Deferred until an interface needs it.
-    The library `crates/web` for a later page does not need one: it folds the record in memory and keeps nothing on disk ("11. `crates/web/`").
+    The library `crates/web` for the page does not need one: it folds the record in memory and keeps nothing on disk ("11. `crates/web/`").
 
 #### All eight product behaviors designed in one document
 
@@ -1375,8 +1377,9 @@ The versions were checked on 2026-12-18.
 | SSH keys of `init`, the approver's key, plan signatures | `ssh-key` | Yes, already used through `russh` | 0.7.0 with `default-features = false` and the features `std` and `ed25519`, and in the command line `encryption` for the passphrase of the approver's key |
 | Plan signature check | `ed25519-dalek` | Yes | 3.0.0 with `default-features = false`, in `protocol`, and in the tests of the helper and the gateway |
 | Passphrase prompt without echo | `rpassword` | Yes | 7.5.5, in the command line |
-| Random keys and the installation identifier | `rand` | Yes | 0.10.5. `rand::rng()` is a cryptographic generator seeded from the operating system |
-| Caller's user and groups, record lock, record files in the open folder, stop signals of the gateway, owners and modes of `init` | `nix` | Yes | 0.32.0 with the feature `fs` in `evidence`, `fs`, `signal`, `socket` and `user` in the gateway, `socket` and `user` in the executor, and `fs` and `user` in the command line |
+| Random keys, the installation identifier, and the port, the code and the key of the page | `rand` | Yes | 0.10.5. `rand::rng()` is a cryptographic generator seeded from the operating system |
+| Caller's user and groups, record lock, record files in the open folder, stop signals of the gateway, owners and modes of `init`, the clock of the page's session | `nix` | Yes | 0.32.0 with the feature `fs` in `evidence`, `fs`, `signal`, `socket` and `user` in the gateway, `socket` and `user` in the executor, `fs` and `user` in the command line, and `time` and `user` in `web` |
+| Head of an HTTP request to the page | `httparse` | Yes, already used through `ureq` | 1.10.1, checked on 2026-12-24. The server around it is own code in `crates/web`, because a framework brings more code than one page needs |
 
 The page of `web/` uses npm packages, which its lock file pins: `solid-js`, `@solidjs/web` and `@solidjs/signals` 2.0.6 in the browser, and `@solidjs/compiler` 2.0.5, `esbuild` 0.28.2 and `typescript` 7.1.2 for the build only.
 The versions were checked on 2026-12-24, and [docs/dependencies.md](../dependencies.md) lists them with the fonts and Node.js.
@@ -1394,7 +1397,7 @@ Crate order, each depending only on those before it: `evidence`.
 `gateway` (uses `advisories`, `checks`, `domain`, `evidence` and `protocol`).
 `executor` (uses `gateway` and `protocol`).
 `web` (uses `checks`, `evidence`, `gateway` and `protocol`).
-`cli` (uses `domain`, `evidence`, `gateway` and `protocol`).
+`cli` (uses `checks`, `domain`, `evidence`, `gateway`, `protocol` and `web`).
 `helper` (uses `protocol`).
 `range-test` (uses `checks` and `protocol`).
 `library-tool` (uses `advisories`, `checks` and `protocol`).
@@ -1513,7 +1516,7 @@ Crate order, each depending only on those before it: `evidence`.
 
 *   `crates/gateway/Cargo.toml` (Create): crate definition, with the binary `seawall-gatewayd` and a library target.
 *   `crates/gateway/build.rs` (Create): refuses missing helper checksums, and in a release build checksums of other helper sources.
-*   `crates/gateway/src/lib.rs` (Create): the library target with the public modules `scope` and `read`, which the gateway's binary and the executor share, so both check a target the same way, `ssh`, the SSH client that `read` uses, `approvers`, `config` and `lookup_client`, which only the gateway and its tests use, and `report` and `run_line`, which the gateway and `crates/web` share.
+*   `crates/gateway/src/lib.rs` (Create): the library target with the public modules `scope` and `read`, which the gateway's binary and the executor share, so both check a target the same way, `ssh`, the SSH client that `read` uses, `approvers`, `config` and `lookup_client`, which only the gateway and its tests use, and `report`, `run_line` and `role`, which the gateway and `crates/web` share.
 *   `crates/gateway/README.md` (Create): the arguments of `seawall-gatewayd`, the files of the crate, its test command and its design sections.
 *   `crates/gateway/src/main.rs` (Create): the service, its socket, caller identity, the record writer, the refusals, the thread that writes the counts of `no_role.rs`, and the stop by SIGTERM or SIGINT.
     Its unit tests cover two users without a role that send 500 requests each, the shared count, an operator who is served meanwhile, a line that is too long, a count line that cannot be written, and the thread.
@@ -1615,6 +1618,7 @@ Crate order, each depending only on those before it: `evidence`.
     Checks: `check [--target <name>]`, `status`, `report [--target <name>]`.
     Fixes and control: `fix plan <target> <check> [<argument>]`, `fix approve <plan>...`, `fix export <plan>... --out <folder>`, `fix reverse <plan>`, `retest`, `stop`, `resume`, `uninstall`.
     Security data: `advisories import`, `advisories status`.
+    Page: `web`.
     Every command accepts `--json`.
     The commands work as follows:
     *   Output.
@@ -1770,6 +1774,15 @@ Crate order, each depending only on those before it: `evidence`.
         When the second request fails, the lines of the import stay, `releases` is null, and standard error says that the import ended.
         A refusal prints `advisories import refused: <reason>` or `advisories status refused: <reason>`, and an answer that is not of the gateway's form is `bad_response`.
         Exit 0 only when every release of the last answer has data that is not stale.
+*   `crates/cli/src/commands/web.rs` (Create): `web`, which serves the page of `crates/web` to the person who started it.
+    It has no option, so nobody can choose another address, port or folder.
+    It refuses with `is_root`, `page_missing`, `user_check_failed` or `bind_failed`, each with exit 1.
+    It prints the address, says to copy it and not to click it, and starts no browser.
+    A browser that it starts has the address in the list of processes, which every user can read.
+    Enter makes a new address and ends the session.
+    It runs until a signal ends it, so a run that started prints no fingerprint line.
+    That is the one exception to the output rule.
+    With `--json`, it prints its one object at the start, does not read the input, and writes a later message to standard error.
 *   `crates/cli/src/commands/uninstall.rs` (Create): `uninstall [--root <dir>]`.
     It runs as root on the tool's machine.
     `--root`, default `/`, goes before every path and to `userdel --root` and `groupdel --root`, for tests only, since `systemctl` and `chown` still act on the live host.
@@ -1883,17 +1896,54 @@ Crate order, each depending only on those before it: `evidence`.
 *   `docs/agents.md` (Create): how an agent runs Seawall for a person.
     Every command of `seawall` with its arguments, output and exit codes, the gateway socket protocol with its fields and refusal reasons, what an agent leaves to a person, and how it checks its own work with the record and `scripts/verify_chain.py`.
     It covers the code on `main` and grows with each feature.
+*   `docs/page.md` (Create): the guide for the person who opens the page, with the SSH tunnel and what protects the page on Linux, on macOS and through a tunnel.
 *   `docs/runs/fixes/` (Create): the record of one CI run of the fix range test, accepted by `scripts/verify_chain.py`, with a README that names the run and its commits.
 *   `docs/runs/signed-plans/` (Create): the record of one CI run of the fix range test with signed approvals, accepted by `scripts/verify_chain.py`, with a README that names the run and gives the reason that each refused plan of the `signed-plans` case returned.
 
 #### 11. `crates/web/`
 
-The data of a later page: a library that reads the record itself, checks every line and folds the lines into states.
-No program uses it yet, and it has no screen, no route and no command.
-It has no thread, socket or timer of its own that outlives a call: its caller calls `Source::advance` again and again, with a pause of 500 ms when there is nothing to do.
+The page: the small server behind `seawall web`, and the data for it.
+The server shows who the person is and the role.
+The data is a library that reads the record itself, checks every line and folds the lines into states.
+No route gives this data yet.
+`Source` has no thread, socket or timer of its own that outlives a call: its caller calls `Source::advance` again and again, with a pause of 500 ms when there is nothing to do.
 
 *   `crates/web/Cargo.toml` and `crates/web/README.md` (Create): the crate definition, and the files, the use and the tests of the crate.
 *   `crates/web/src/lib.rs` (Create): the public items.
+*   `crates/web/build.rs`, `crates/web/src/page_list.rs` and `crates/web/src/page.rs` (Create): the page as a fixed list of files in the program.
+    The build script takes the files that `web/dist/SHA256SUMS` lists, and ends the build when a name or a SHA-256 does not fit.
+    Without that list, everything still builds, and the program has no page.
+    No path of a request ever becomes the name of a file.
+*   `crates/web/src/server.rs` and `crates/web/src/request.rs` (Create): the server.
+    *   The address.
+        It binds 127.0.0.1 and a random port from 32768 to 65535, and tries another number when one is in use, at most 100 times.
+        A program that had a port before can leave a service worker in the browser, so nobody can choose the port or guess the next one.
+    *   The checks.
+        Each connection and each request passes these checks in this order, before any route: the user of the connection, one of 16 places, the form of the head, `Host`, `Origin`, `Sec-Fetch-Site`, and for every path under `/api/` a valid key, or for `POST /api/session` a valid code.
+        A failed one gives a bare 403, a missing place a 503, and a wrong form a 400, 413 or 431.
+        One list holds all routes, and the test of the checks is made from it.
+    *   The form.
+        One request for each connection, HTTP/1.1 only, no chunked body, a head of at most 16 KiB and 64 fields, and a body of at most 4 KiB.
+        A whole request has 10 seconds, and so has a whole answer.
+        A connection without a place gets one write from the accept loop, which never waits for a client.
+    *   The routes.
+        The files of the page, `POST /api/session`, `GET /api/state` and `POST /api/end`.
+        There is none for approve, undo, decline, stop or resume.
+    *   The headers.
+        Each answer has a content policy that allows the page only its own files and its own server.
+        There is no cookie, because a cookie belongs to an address and not to a port, so the browser also sends it to the programs of other users.
+*   `crates/web/src/session.rs` (Create): the code and the session.
+    The code has 128 random bits and works once, for 2 minutes.
+    It gives a key of 256 random bits.
+    The program keeps only the SHA-256 of both.
+    There is one session, and it ends 8 hours after the last action of the person, 12 hours after its start, with `/api/end`, with a new code and with the program.
+    A second use of a code ends the session and tells the terminal, also when the session has ended before.
+    The clock also runs while the machine sleeps.
+*   `crates/web/src/caller.rs` (Create): the user check.
+    On Linux, `/proc/net/tcp` and `/proc/net/tcp6` name the owner of the client's end of a connection.
+    Only an established connection of the own user passes, because the system lists a closed one with user 0.
+    macOS has no such check, and through an SSH tunnel every connection belongs to the person's login.
+    The code and the key protect there.
 *   `crates/web/src/source.rs` (Create): `Source`, which reads and follows the record.
     *   The first load.
         It reads the newest files first, as many side by side as the machine has cores, from 2 to 8.
@@ -1962,6 +2012,7 @@ It has no thread, socket or timer of its own that outlives a call: its caller ca
     "Failed" says that the apply failed, or that a gateway that started again found that the fix is not applied.
     In that second case, the fix never ran or the timer undid it, so the server can have had the fix for a time.
 *   `crates/web/tests/source_tests.rs` and `crates/web/tests/fold_tests.rs` (Create): a record that changes while the source follows it, the first load, and the tables of states, lanes and plans.
+*   `crates/web/src/server_tests.rs` and `crates/web/tests/page/` (Create): the tests of the server on a real socket, and the small page that they serve.
 *   `crates/web/tests/by_hand.rs` (Create): the time to check 1 GB, and the comparison with `report` on a record of the test range.
 
 The first states of a record of 1 GB must be there within 10 seconds on a machine with 8 cores.
@@ -1988,6 +2039,10 @@ When a quiet machine with 8 cores misses the limit, a saved point to start from 
     The tests in `web/test/` plant each of these faults.
     The step prints the SHA-256 of each file, so a person can compare a CI run on Linux with a build on macOS.
     Without Node.js, the step is a tool skip, which fails in CI.
+*   **Page server**: the tests of `crates/web` send each route a request with each wrong `Host`, `Origin`, `Sec-Fetch-Site`, code and key.
+    They also send requests that are too long, too slow or in another form, and hold all places.
+    On Linux, a second real user connects through `sudo`, and with `CI=true` the test fails when that is not possible.
+    A person tries the browsers and the SSH tunnel by hand.
 *   **Range tests**: scripted runs against `range/`, which need a machine with hardware virtualisation: in CI a GitHub-hosted Linux runner, and otherwise the SSH range on the owner's first node, as "Test range" says.
     On the range, the helper's six modes work on each distribution.
     *   The check cases of the range test `seawall-range-test` (`crates/range-test`) check that each check that the base machines plant reports `finding` for its planted weakness and `clean` on a machine without it.

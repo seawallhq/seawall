@@ -5742,3 +5742,127 @@ fn uninstall_goes_on_after_a_file_of_the_probe_key_could_not_be_removed() {
         [public, "removed <root>/var/lib/seawall/keys".to_string()]
     );
 }
+
+/// A running `seawall web`, killed on drop.
+struct WebPage(Child);
+
+impl WebPage {
+    fn start(args: &[&str]) -> WebPage {
+        let child = Command::new(BIN)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        WebPage(child)
+    }
+
+    /// Reads one line of a stream of the program.
+    fn line(from: &mut impl BufRead) -> String {
+        let mut line = String::new();
+        from.read_line(&mut line).unwrap();
+        line.trim_end().to_string()
+    }
+}
+
+impl Drop for WebPage {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The host and the code of an address of the page.
+fn host_and_code(address: &str) -> (&str, &str) {
+    let address = address.strip_prefix("http://").unwrap();
+    address.split_once("/#code=").unwrap()
+}
+
+/// Sends one request as the page does, and gives the status and the body.
+fn ask_page(host: &str, line: &str, key: &str, body: &str) -> (String, String) {
+    let mut stream = std::net::TcpStream::connect(host).unwrap();
+    write!(
+        stream,
+        "{line} HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\n\
+         Authorization: Bearer {key}\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let answer = std::io::read_to_string(stream).unwrap();
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+    let status = head.split(' ').nth(1).unwrap();
+    (status.to_string(), body.to_string())
+}
+
+fn sign_in(address: &str) -> (String, String) {
+    let (host, code) = host_and_code(address);
+    let body = json!({"code": code}).to_string();
+    ask_page(host, "POST /api/session", "", &body)
+}
+
+/// Whether the page is built in depends on `web/dist/` at the build, so this checks the case that
+/// holds.
+#[test]
+fn web_serves_the_page_or_says_how_to_build_it() {
+    if web::Page::built().is_none() {
+        let out = run(&["web"]);
+        assert_eq!(out.status.code(), Some(1));
+        let error = stderr(&out);
+        assert!(error.starts_with("seawall: page_missing: "), "{error}");
+        let command = "cargo run --locked -p xtask -- web-build";
+        assert!(error.contains(command), "{error}");
+        assert_eq!(stdout(&out), "fingerprint: unknown\n");
+        let out = run(&["web", "--json"]);
+        assert_eq!(out.status.code(), Some(1));
+        let json = json_of(&out);
+        assert_eq!(json["error"], "page_missing");
+        assert!(json["detail"].as_str().unwrap().contains(command));
+        assert_eq!(json["fingerprint"], Value::Null);
+        return;
+    }
+
+    let mut page = WebPage::start(&["web"]);
+    let mut lines = BufReader::new(page.0.stdout.take().unwrap());
+    let mut next_address = || {
+        let address = WebPage::line(&mut lines);
+        assert!(WebPage::line(&mut lines).starts_with("Copy this address, do not click it."));
+        assert!(WebPage::line(&mut lines).starts_with("Enter gives a new address"));
+        address
+    };
+    let first = next_address();
+    let (host, _) = host_and_code(&first);
+    let (status, body) = sign_in(&first);
+    assert_eq!(status, "200");
+    let key = serde_json::from_str::<Value>(&body).unwrap()["key"].clone();
+    let key = key.as_str().unwrap();
+    let (status, state) = ask_page(host, "GET /api/state", key, "");
+    assert_eq!(status, "200");
+    let state: Value = serde_json::from_str(&state).unwrap();
+    assert_eq!(state["user"], id_of("-un"));
+
+    // Enter ends the session. The end of the input ends nothing.
+    let mut input = page.0.stdin.take().unwrap();
+    input.write_all(b"\n").unwrap();
+    let second = next_address();
+    assert_ne!(first, second);
+    assert_eq!(ask_page(host, "GET /api/state", key, "").0, "403");
+    drop(input);
+    assert_eq!(sign_in(&second).0, "200");
+    assert_eq!(sign_in(&second).0, "403");
+    let told = WebPage::line(&mut lines);
+    assert!(told.starts_with("This address was used twice."), "{told}");
+    assert!(told.ends_with("Press Enter for a new address."), "{told}");
+
+    let mut page = WebPage::start(&["web", "--json"]);
+    let mut lines = BufReader::new(page.0.stdout.take().unwrap());
+    let json: Value = serde_json::from_str(&WebPage::line(&mut lines)).unwrap();
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["fingerprint"], Value::Null);
+    let address = json["address"].as_str().unwrap();
+    assert_eq!(sign_in(address).0, "200");
+    assert_eq!(sign_in(address).0, "403");
+    let mut errors = BufReader::new(page.0.stderr.take().unwrap());
+    let told = WebPage::line(&mut errors);
+    assert!(told.ends_with("Start seawall web again."), "{told}");
+}

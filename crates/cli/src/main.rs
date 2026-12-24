@@ -13,7 +13,8 @@
 //! asks the gateway to run again the checks behind closed findings and open findings that only a
 //! person can fix, and every check with `retest = "always"` on every target, and `uninstall`, which removes the
 //! tool's own files. The commands of the security data are `advisories import`, which makes the
-//! gateway read new data, and `advisories status`, which shows how old the data in use is. Every command accepts `--json` and ends by printing the latest
+//! gateway read new data, and `advisories status`, which shows how old the data in use is. `web` serves the page to the person who started it, until
+//! a signal ends it. Every command accepts `--json`, and every one but a `web` that started ends by printing the latest
 //! fingerprint: `fingerprint: <64 hex>` as the last line of standard output, or
 //! `fingerprint: unknown` when the command did not learn it. With `--json`, standard output is
 //! one JSON object on one line with `ok`, `error`, `detail`, the fields of the command and
@@ -172,6 +173,10 @@ enum Command {
         #[command(subcommand)]
         command: AdvisoriesCommand,
     },
+    /// Open the page for yourself: print an address of 127.0.0.1 that works once, for 2 minutes,
+    /// in a browser on this machine. The page says who you are and your role. It runs until Ctrl-C,
+    /// and it has no option for another address or port.
+    Web,
     /// Remove the tool's own files from this machine, as root, and print the commands that
     /// remove what the tool placed on each target. The record stays.
     Uninstall {
@@ -490,6 +495,7 @@ fn main() -> ExitCode {
             AdvisoriesCommand::Import { socket } => commands::advisories::import(&socket),
             AdvisoriesCommand::Status { socket } => commands::advisories::status(&socket),
         },
+        Command::Web => commands::web::web(cli.json),
         Command::Uninstall { root } => commands::uninstall::uninstall(&root),
     };
     outcome.print(cli.json);
@@ -506,7 +512,7 @@ mod tests {
 
     #[test]
     fn json_goes_before_or_after_the_command_words() {
-        let commands: [&[&str]; 37] = [
+        let commands: [&[&str]; 38] = [
             &["init"],
             &["key", "create", "--id", "alice-laptop"],
             &["key", "show"],
@@ -570,6 +576,7 @@ mod tests {
             &["retest"],
             &["advisories", "import"],
             &["advisories", "status", "--socket", "s"],
+            &["web"],
             &["uninstall"],
             &["uninstall", "--root", "t"],
         ];
@@ -689,6 +696,8 @@ mod tests {
             &["report", "web-1"],
             &["report", "--target"],
             &["report", "--run", "r1"],
+            &["web", "--port", "1"],
+            &["web", "0.0.0.0"],
             &["uninstall", "now"],
             &["uninstall", "--root"],
             &[],
