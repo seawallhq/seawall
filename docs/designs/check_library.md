@@ -1798,6 +1798,7 @@ It talks to the gateway and the command line that it builds from the tree.
 The fix cases and `refused-forced` read each fact and `pending` through the helper's `inspect` as `seawall-read` over SSH, as the tool sees it, and `guard-reverse` and `firewall-persist` apply their steps as `seawall-write` over SSH.
 Only `signed-plans`, `hardware-keys-only`, `one-sudo`, `time` and `firewall-persist` use the admin channel of "Range formats", which exists only on range machines.
 The first four read machine state through it, `hardware-keys-only` also changes the approvers file through it, and `firewall-persist` reboots its machines, runs `systemctl` and replaces its table through it.
+After a failure, `firewall-persist` also reads the state of its machine through it.
 After a failed case, the program also reads the state of the apt jobs of the `default` machines through it.
 
 | Case | What passes | Status |
@@ -1862,6 +1863,7 @@ Ubuntu 26.04 LTS adds three machines.
 *   **The admin channel.** The cases `signed-plans`, `hardware-keys-only`, `one-sudo` and `time` of `seawall-range-test` read machine state through the QEMU guest agent, so the SSH and sudo fixes cannot cut them off and the machines carry no extra account or sudo rule.
     The other cases read state over SSH.
     After a failed case, `seawall-range-test` also reads the state of `apt-daily-upgrade.service` and `unattended-upgrades.service` on the `default` machines through the agent, and prints it.
+    After a failure of `firewall-persist`, it reads and prints the state of the machine of that case too.
     Its socket is `<run folder>/<machine>.qga` on the range host.
     `range/up.sh` adds a `virtio-serial` port `org.qemu.guest_agent.0`, and cloud-init installs `qemu-guest-agent` from the apt snapshot [Assumption A15].
     `crates/range-test/src/agent.rs` speaks the agent's JSON (`guest-exec`, `guest-exec-status`, `guest-file-open`, `guest-file-read`, `guest-file-write`, `guest-file-close`), after a `guest-sync` with a random id.
@@ -2119,7 +2121,7 @@ Ubuntu 26.04 LTS adds three machines.
 ### Target Files
 
 Paths are relative to the repository root.
-The parts of the check library live in `crates/protocol`, `crates/helper`, `crates/xtask`, the range test `crates/range-test` (`src/main.rs`, `src/connect.rs`, `src/tools.rs`, `src/inspect.rs`, `src/expected.rs`, `src/fixes.rs` and `src/agent.rs`) with the expected files in `checks-library/expected/`, the area-file format and library API of `crates/checks` (`build.rs`, `src/areas.txt`, `src/format.rs`, `src/compare.rs`, `src/library.rs` and `src/profile.rs`), the form of a benchmark mapping in `src/mapping.rs` of the same crate, the loader of the outside check files (`src/outside.rs` of the same crate), the plants of the range in `range/plants.toml`, their loader `crates/checks/src/plants.rs` and the tool `crates/library-tool`, `helper/SHA256SUMS.release`, `helper/SHA256SUMS.previous`, `crates/gateway/build.rs`, `scripts/helper-sums.sh`, `.github/workflows/release.yml`, and the approvers files and the admin channel of `range/up.sh` and `range/provision.sh`.
+The parts of the check library live in `crates/protocol`, `crates/helper`, `crates/xtask`, the range test `crates/range-test` (`src/main.rs`, `src/connect.rs`, `src/tools.rs`, `src/inspect.rs`, `src/expected.rs`, `src/fixes.rs`, `src/agent.rs`, `src/console.rs` and `src/qmp.rs`) with the expected files in `checks-library/expected/`, the area-file format and library API of `crates/checks` (`build.rs`, `src/areas.txt`, `src/format.rs`, `src/compare.rs`, `src/library.rs` and `src/profile.rs`), the form of a benchmark mapping in `src/mapping.rs` of the same crate, the loader of the outside check files (`src/outside.rs` of the same crate), the plants of the range in `range/plants.toml`, their loader `crates/checks/src/plants.rs` and the tool `crates/library-tool`, `helper/SHA256SUMS.release`, `helper/SHA256SUMS.previous`, `crates/gateway/build.rs`, `scripts/helper-sums.sh`, `.github/workflows/release.yml`, and the approvers files and the admin channel of `range/up.sh` and `range/provision.sh`.
 The configuration loader lives in `crates/gateway/src/config.rs`.
 Runs, profiles and `status` of a run live in `crates/gateway/src/main.rs`, `crates/gateway/src/check_flow.rs`, `crates/gateway/src/scope.rs`, `crates/cli/src/commands/check.rs` and `crates/cli/src/commands/status.rs`.
 The current state and `report` live in `crates/gateway/src/report.rs` and `crates/cli/src/commands/report.rs`.
