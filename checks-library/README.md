@@ -270,6 +270,19 @@ The checks of this table read the metadata of one file, or of each file that mat
 *   A stock cloud image has job folders with mode 0755 and no `/etc/cron.allow`. So `cron-allow-exists`, `cron-d-perms`, `cron-daily-perms` and `cron-weekly-perms` are findings on each of the four releases. The Debian images have no `cron`. On the Ubuntu images, `cron-crontab-perms`, `cron-hourly-perms` and `cron-monthly-perms` are findings too.
 *   The range plants `cron-allow-exists` with the variant `no-cron-allow`, and the others on each planted machine.
 
+## Explanations
+
+An explanation says what a finding means to a person without security knowledge. It is in the area file, beside the check:
+
+*   `problem`: the problem in a few words.
+*   `problem_one`: the problem of a single item, with `{item}` in the place of its name. Only some checks have it.
+*   `means`: what is true on the server.
+*   `why`: what somebody can do because of it.
+
+The checks of [ssh.toml](ssh.toml) have their explanations. [explanation-missing.txt](explanation-missing.txt) lists the other checks, one check id per line. A new check brings its explanation and never gets a line there, so the list only gets shorter. No program shows the explanations yet.
+
+[CONTRIBUTING.md](../CONTRIBUTING.md), "Explain a check", gives the rules and the review of a text.
+
 ## Mapping files
 
 A mapping file lists every rule of one version of a benchmark, a DISA STIG or a CIS Benchmark, by its identifier. For each rule it gives a status, the checks that cover it and a note in Seawall's own words. It holds no text of the benchmark. The files go into the folder `checks-library/mapping/`. The library has no mapping file yet, so the folder does not exist.
@@ -389,7 +402,7 @@ What the range plants on each machine is in [range/README.md](../range/README.md
 
 ## Test
 
-`crates/checks/tests/library_tests.rs` loads the area files of this folder and holds the checks of each profile. The files `crates/checks/tests/facts_*.rs` hold each check to its expected states. `crates/checks/tests/plant_tests.rs` evaluates each check on the values of its plant. `crates/checks/tests/mapping_tests.rs` compares the mapping files and `cis-pending.txt` with the checks. `crates/checks/tests/outside_library_tests.rs` checks the files of `outside/` against the design. `crates/checks/tests/nuclei_templates.rs` checks the nuclei template set. Run them from the repository root:
+`crates/checks/tests/library_tests.rs` loads the area files of this folder and holds the checks of each profile. The files `crates/checks/tests/facts_*.rs` hold each check to its expected states. `crates/checks/tests/plant_tests.rs` evaluates each check on the values of its plant. `crates/checks/tests/mapping_tests.rs` compares the mapping files and `cis-pending.txt` with the checks. `crates/checks/tests/explanation_tests.rs` checks the wording of the explanations and the list of the missing ones. `crates/checks/tests/outside_library_tests.rs` checks the files of `outside/` against the design. `crates/checks/tests/nuclei_templates.rs` checks the nuclei template set. Run them from the repository root:
 
 ```sh
 cargo test -p checks --locked

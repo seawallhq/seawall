@@ -5,7 +5,9 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use checks::{ACCOUNTS, Class, Fact, FormatError, HEALTH_TYPES, Library, Refs, STEP_TYPES};
+use checks::{
+    ACCOUNTS, Class, Explanation, Fact, FormatError, HEALTH_TYPES, Library, Refs, STEP_TYPES,
+};
 use protocol::steps::{HealthType, IMPLEMENTED_STEPS, StepType};
 
 fn repo() -> PathBuf {
@@ -1913,6 +1915,109 @@ fn a_check_file_cannot_name_a_health_check() {
             ),
             "{to}"
         );
+    }
+}
+
+#[test]
+fn area_explanation() {
+    // The four keys as TOML lines, without those that are `None`.
+    let keys = |values: [Option<&str>; 4]| -> String {
+        ["problem", "problem_one", "means", "why"]
+            .iter()
+            .zip(values)
+            .filter_map(|(key, value)| Some(format!("{key} = \"{}\"\n", value?)))
+            .collect()
+    };
+    let area = |keys: &str| {
+        with(
+            SSH_AREA,
+            "advice = \"Confirm",
+            &format!("{keys}advice = \"Confirm"),
+        )
+    };
+    let explanation = |keys: &str| {
+        let library = Library::parse_area("ssh", &area(keys)).unwrap_or_else(|e| panic!("{e}"));
+        // An explanation is about its own check only.
+        let other = library.check("ssh-password-login").unwrap();
+        assert_eq!(other.explanation(), None);
+        let check = library.check("ssh-no-pending-plan").unwrap();
+        check.explanation().cloned()
+    };
+    assert_eq!(explanation(""), None);
+    // The limits count characters, so a letter of two bytes counts once.
+    let long = |n: usize| "é".repeat(n);
+    let (short_text, long_text) = (long(60), long(300));
+    let one = format!("{}{{item}}", long(54));
+    for problem_one in [None, Some(one.as_str())] {
+        let text = keys([
+            Some(&short_text),
+            problem_one,
+            Some(&long_text),
+            Some(&long_text),
+        ]);
+        assert_eq!(
+            explanation(&text),
+            Some(Explanation {
+                problem: short_text.clone(),
+                problem_one: problem_one.map(str::to_string),
+                means: long_text.clone(),
+                why: long_text.clone(),
+            })
+        );
+    }
+
+    let refused = |values: [Option<&str>; 4], key: &str, detail: &str| {
+        let names = ["ssh: ssh-no-pending-plan", &format!(": {key}: "), detail];
+        let error = area_refused("ssh", &area(&keys(values)), &names);
+        assert!(
+            matches!(error, FormatError::BadExplanation(_)),
+            "{values:?}"
+        );
+    };
+    let good = [Some("P"), Some("P {item}"), Some("M"), Some("W")];
+    assert!(explanation(&keys(good)).is_some());
+    let (over_60, over_300) = (long(61), long(301));
+    let one_over = format!("{}{{item}}", long(55));
+    for (i, key, over, limit) in [
+        (0, "problem", &over_60, "1 to 60"),
+        (1, "problem_one", &one_over, "1 to 60"),
+        (2, "means", &over_300, "1 to 300"),
+        (3, "why", &over_300, "1 to 300"),
+    ] {
+        for bad in ["", over.as_str(), "a\\nb {item}", " a {item}", "a {item} "] {
+            let mut values = good;
+            values[i] = Some(bad);
+            refused(values, key, limit);
+        }
+        if key != "problem_one" {
+            let mut values = good;
+            values[i] = None;
+            refused(values, key, "missing");
+            for bad in ["a {item}", "a {", "a }"] {
+                values[i] = Some(bad);
+                refused(values, key, "brace");
+            }
+        }
+    }
+    refused([None, Some("P {item}"), None, None], "problem", "missing");
+    for (bad, detail) in [
+        ("P", "not 0 times"),
+        ("{item} {item}", "not 2 times"),
+        ("{item} {", "brace"),
+    ] {
+        refused(
+            [good[0], Some(bad), good[2], good[3]],
+            "problem_one",
+            detail,
+        );
+    }
+
+    // Each check carries its own explanation.
+    for key in ["problem", "problem_one", "means", "why"] {
+        let defaults = format!("[defaults]\n{key} = \"a\"\n");
+        let text = with(SSH_AREA, "[defaults]\n", &defaults);
+        let error = area_refused("ssh", &text, &[key, "unknown field"]);
+        assert!(matches!(error, FormatError::Toml(_)), "{key}");
     }
 }
 

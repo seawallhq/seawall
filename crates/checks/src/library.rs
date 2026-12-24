@@ -20,6 +20,9 @@ use crate::profile::CustomProfile;
 /// The area files that build.rs embeds: the name of the area and the text of its file.
 const AREAS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/areas.rs"));
 
+/// The ids of the built-in checks that have no explanation yet, one per line, in order.
+const EXPLANATION_MISSING: &str = include_str!("../../../checks-library/explanation-missing.txt");
+
 /// The id of a pattern `<id> *` of `distributions`, which stands for every release of the id.
 /// `None` for an exact release: no value of `os_release` holds a `*`.
 pub(crate) fn pattern_id(distribution: &str) -> Option<&str> {
@@ -48,9 +51,12 @@ pub struct Library {
 }
 
 impl Library {
-    /// The library of the area files in checks-library/, embedded at build time.
+    /// The library of the area files in checks-library/, embedded at build time. Each check has an
+    /// explanation or a line in checks-library/explanation-missing.txt.
     pub fn built_in() -> Result<Library, FormatError> {
-        Self::from_areas(AREAS)
+        let library = Self::from_areas(AREAS)?;
+        check_explanations(&library.checks, EXPLANATION_MISSING)?;
+        Ok(library)
     }
 
     /// A library of one area file: `name` is the area, `text` the TOML of its file.
@@ -108,6 +114,46 @@ impl Library {
     /// The ids of the checks, in order.
     pub fn ids(&self) -> impl Iterator<Item = &str> {
         self.checks.keys().map(String::as_str)
+    }
+}
+
+/// Checks that the list names exactly the checks without an explanation: one id per line, in order.
+fn check_explanations(checks: &BTreeMap<String, Check>, list: &str) -> Result<(), FormatError> {
+    let refused = |line: &str, detail: &str| {
+        Err(FormatError::NoExplanation(format!(
+            "explanation-missing.txt: {line:?}: {detail}"
+        )))
+    };
+    if !list.is_empty() && !list.ends_with('\n') {
+        return refused(
+            list.lines().last().unwrap_or(""),
+            "the last line has no line end",
+        );
+    }
+    let mut listed = BTreeSet::new();
+    let mut last = "";
+    // Split at the line feed, because `str::lines` also takes away a carriage return.
+    for id in list.split_terminator('\n') {
+        match checks.get(id) {
+            None => return refused(id, "not the id of a check"),
+            Some(check) if check.explanation.is_some() => {
+                return refused(id, "the check has an explanation, so remove the line");
+            }
+            Some(_) if id <= last => return refused(id, "twice or out of order"),
+            Some(_) => {}
+        }
+        listed.insert(id);
+        last = id;
+    }
+    let missing = checks
+        .values()
+        .find(|c| c.explanation.is_none() && !listed.contains(c.id.as_str()));
+    match missing {
+        Some(check) => Err(FormatError::NoExplanation(format!(
+            "{}: {}: problem: a new check needs problem, means and why",
+            check.area, check.id
+        ))),
+        None => Ok(()),
     }
 }
 
@@ -254,6 +300,20 @@ pub enum Refs {
     CisPending,
 }
 
+/// What a finding of a check says to a person without security knowledge: the keys `problem`,
+/// `problem_one`, `means` and `why`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Explanation {
+    /// The problem in a few words.
+    pub problem: String,
+    /// The problem of a single item, with `{item}` in the place of its name.
+    pub problem_one: Option<String>,
+    /// What is true on the server.
+    pub means: String,
+    /// What somebody can do because of it.
+    pub why: String,
+}
+
 /// A check of an area file, with the keys it inherits from `[defaults]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Check {
@@ -271,6 +331,7 @@ pub struct Check {
     pub(crate) fix: Option<Fix>,
     pub(crate) advice: String,
     pub(crate) refs: Option<Refs>,
+    pub(crate) explanation: Option<Explanation>,
 }
 
 /// What the gateway knows of a target when it evaluates a check.
@@ -558,6 +619,11 @@ impl Check {
     /// Why no benchmark mapping lists the check. `None` for a check without the key `refs`.
     pub fn refs(&self) -> Option<&Refs> {
         self.refs.as_ref()
+    }
+
+    /// The explanation. `None` for a check whose file has none.
+    pub fn explanation(&self) -> Option<&Explanation> {
+        self.explanation.as_ref()
     }
 
     /// The reads of the check, in read order, with no read twice. The stack of `module_line` comes
@@ -1221,6 +1287,45 @@ mod tests {
         }
         entries.sort_unstable();
         assert_eq!(entries, ["cron", "logrotate-timer", "rsyslog"]);
+    }
+
+    #[test]
+    fn the_list_and_the_explanations_agree() {
+        let check = |id: &str, explanation: &str| {
+            format!(
+                r#"[[check]]
+id = "{id}"
+title = "A title"
+area = "ssh"
+{explanation}
+class = "human-only"
+exposure = "hardening"
+distributions = ["debian 13"]
+profiles = ["strict"]
+read = [{{ fact = "ssh_password_login", finding_when = {{ equals = "enabled" }} }}]
+advice = "Change it."
+"#
+            )
+        };
+        let explained = "problem = \"P\"\nmeans = \"M\"\nwhy = \"W\"";
+        let text = [check("a", ""), check("b", explained), check("c", "")].concat();
+        let library = Library::parse_area("ssh", &text).unwrap();
+        assert_eq!(check_explanations(&library.checks, "a\nc\n"), Ok(()));
+        for (list, detail) in [
+            ("", "ssh: a: problem: a new check needs"),
+            ("a\n", "ssh: c: problem: a new check needs"),
+            ("a\nb\nc\n", "\"b\": the check has an explanation"),
+            ("a\nc\nd\n", "\"d\": not the id of a check"),
+            ("a\na\nc\n", "\"a\": twice or out of order"),
+            ("c\na\n", "\"a\": twice or out of order"),
+            ("a\n\nc\n", "\"\": not the id of a check"),
+            ("a\r\nc\n", "\"a\\r\": not the id of a check"),
+            ("a\nc", "\"c\": the last line has no line end"),
+        ] {
+            let error = check_explanations(&library.checks, list).unwrap_err();
+            assert!(matches!(error, FormatError::NoExplanation(_)), "{list:?}");
+            assert!(error.to_string().contains(detail), "{list:?}: {error}");
+        }
     }
 
     /// The loader refuses `any_line` on every fact that takes an argument, except `unit`,

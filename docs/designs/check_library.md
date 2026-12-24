@@ -178,6 +178,14 @@ Two pull requests that change the helper then merge without a rebase when their 
 | --- | --- | --- |
 | The checksums of the helper in Git | `helper/SHA256SUMS` is a build output that Git ignores. Git holds the lines of a release only, in `helper/SHA256SUMS.release`. The comparison of a Linux and a macOS build becomes a required check | `main` holds no reviewed value between releases. Somebody who installs from `main` trusts their own build, and can compare it with the summary of the check |
 
+### Decided on 2026-12-24
+
+The owner decided this question too.
+
+| Question | Decision | Trade-off accepted |
+| --- | --- | --- |
+| Who has the last word on the explanations of the checks | The owner reads the texts of the SSH checks before they merge and sets the tone. For every other area, two reviews are enough: a reviewer who knows Linux, then a reader without that knowledge | The owner does not read every text |
+
 ### Assumptions
 
 Each is marked where the document relies on it.
@@ -252,8 +260,9 @@ The journeys of custom profiles, exceptions, benchmarks and packages are in the 
 ### CUJ 5: A contributor adds a check
 
 *   **Given**: A contributor wants a check for an SSH setting that an existing fact and setting id cover.
-*   **When**: The contributor adds an entry to `checks-library/ssh.toml`, a plant to `range/plants.toml`, the expected state to `checks-library/expected/` and the identifiers to the mapping files, and runs `scripts/check.sh`.
+*   **When**: The contributor adds an entry with its explanation to `checks-library/ssh.toml`, a plant to `range/plants.toml`, the expected state to `checks-library/expected/` and the identifiers to the mapping files, and runs `scripts/check.sh`.
 *   **Then**: The table-driven tests load the entry, evaluate it on its planted and clean values, check its profile and its mapping, and name a missing plant.
+    The loader refuses the library when the new check has no explanation, and a test refuses its id in the list of the missing ones.
     The contributor writes no new test, but adds the check to the tests that hold a fixed list of the checks, which "Add a check" of [CONTRIBUTING.md](../../CONTRIBUTING.md) names.
     The `integration` job plants and checks it on each distribution.
 
@@ -1619,6 +1628,24 @@ The keys:
 *   `refs` and `refs_reason` say why no benchmark mapping lists the check.
     "Mapping files" of [check_library_profiles.md](check_library_profiles.md) defines them.
     `[defaults]` refuses both.
+*   `problem`, `means`, `why` and the optional `problem_one` are the explanation of the check, for a person without security knowledge.
+    `problem` names the problem in at most 60 characters.
+    `means` says what is true on the server, in at most 300 characters.
+    `why` says what somebody can do because of it, in at most 300 characters.
+    `problem_one` names the problem of a single item in at most 60 characters, with `{item}` once in the place of its name.
+    `{item}` counts as six characters.
+    Each text is one line with no blank at either end, and has no other brace.
+    A check has the first three together, or none of the four keys.
+    `[defaults]` refuses all four, because each check has its own.
+
+`checks-library/explanation-missing.txt` lists the built-in checks that have no explanation yet, one id per line, in order.
+`Library::built_in()` refuses the library when a check has neither an explanation nor a line in the list.
+It also refuses a line whose check has an explanation or does not exist.
+`Library::parse_area` accepts a check without an explanation, because a draft has none.
+The list can only get shorter: `tests/explanation_tests.rs` refuses an id that a frozen copy of the first list does not have.
+The same tests hold every built-in explanation to the wording rules, which "Explain a check" of [CONTRIBUTING.md](../../CONTRIBUTING.md) gives.
+No test can tell whether a text says more than its check reads, so each text has a review too.
+No program shows the explanations yet.
 
 The comparisons are a general closed list.
 Facts arrive normalised, so no comparison parses a file:
@@ -2311,6 +2338,7 @@ Ubuntu 26.04 LTS adds three machines.
 
 Paths are relative to the repository root.
 The parts of the check library live in `crates/protocol`, `crates/helper`, `crates/xtask`, the range test `crates/range-test` (`src/main.rs`, `src/connect.rs`, `src/tools.rs`, `src/inspect.rs`, `src/expected.rs`, `src/fixes.rs`, `src/agent.rs`, `src/console.rs` and `src/qmp.rs`) with the expected files in `checks-library/expected/`, the area-file format and library API of `crates/checks` (`build.rs`, `src/areas.txt`, `src/format.rs`, `src/compare.rs`, `src/library.rs` and `src/profile.rs`), the form of a benchmark mapping in `src/mapping.rs` of the same crate, the loader of the outside check files (`src/outside.rs` of the same crate), the plants of the range in `range/plants.toml`, their loader `crates/checks/src/plants.rs` and the tool `crates/library-tool`, `helper/SHA256SUMS.release`, `helper/SHA256SUMS.previous`, `crates/gateway/build.rs`, `scripts/helper-sums.sh`, `.github/workflows/release.yml`, and the approvers files and the admin channel of `range/up.sh` and `range/provision.sh`.
+The explanations of the checks live in the area files, the list of the missing ones in `checks-library/explanation-missing.txt`, and their wording rules in `crates/checks/tests/explanation_tests.rs`.
 The configuration loader lives in `crates/gateway/src/config.rs`.
 Runs, profiles and `status` of a run live in `crates/gateway/src/main.rs`, `crates/gateway/src/check_flow.rs`, `crates/gateway/src/scope.rs`, `crates/cli/src/commands/check.rs` and `crates/cli/src/commands/status.rs`.
 The current state and `report` live in `crates/gateway/src/report.rs` and `crates/cli/src/commands/report.rs`.
