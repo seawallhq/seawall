@@ -912,7 +912,7 @@ It gives the text of this table, by the `reason` and the `cancel_error` of the r
 | `block_not_used` | `helper_checksum_mismatch`, `helper_too_old` | do the whole of "Replace an earlier helper" in helper/install.md on the target, with the steps of the way in | Restart, or wait |
 | `block_not_used` | `cannot_read`, `helper_failed` | repair the helper or the sockets of the write account on the target | Restart, or wait |
 | `block_not_used` | `helper_refused` | the target refused the signed plan: outputs.cancel.detail of the record line says why. With plan_expired and a correct clock, only the wait helps. When it names an earlier version, do "Replace an earlier helper" in helper/install.md. For any other reason, repair the target's approvers file, clock or host key | Restart, or wait |
-| `block_not_used` | `mode_failed`, `no_result` | the helper failed to mark the plan as used: look at the target's disk and the helper | Restart, or wait |
+| `block_not_used` | `mode_failed`, `no_result` | the helper failed to mark the plan as used: look at the sockets of the write account, the helper and the disk on the target | Restart, or wait |
 | `block_not_used` | `executor_unreachable`, `executor_no_response`, `busy` | start or repair the executor service | Restart, or wait |
 | `block_not_used` | None | the executor said that it used the plan up, but the target does not show it: look at the executor | Restart, or wait |
 | `block_not_used` | Any other | the cancel of the plan failed with `<cancel_error>`: repair the cause | Restart, or wait |

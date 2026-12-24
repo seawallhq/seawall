@@ -486,7 +486,8 @@ fn cancel_advice(error: Option<&str>) -> (String, Wait) {
              repair the target's approvers file, clock or host key"
         }
         Some("mode_failed" | "no_result") => {
-            "the helper failed to mark the plan as used: look at the target's disk and the helper"
+            "the helper failed to mark the plan as used: look at the sockets of the write account, \
+             the helper and the disk on the target"
         }
         Some("executor_unreachable" | "executor_no_response" | "busy") => {
             "start or repair the executor service"
@@ -1150,8 +1151,8 @@ mod tests {
             ),
             (
                 &[Some("mode_failed"), Some("no_result")],
-                "the helper failed to mark the plan as used: look at the target's disk and the \
-                 helper",
+                "the helper failed to mark the plan as used: look at the sockets of the write \
+                 account, the helper and the disk on the target",
             ),
             (
                 &[
