@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
 use protocol::CANNOT_TELL;
-use protocol::parse::login_shell::{self, Stop};
+use protocol::parse::login_shell::{self, COMPLETION_FOLDERS, Stop};
 use protocol::parse::{FileMeta, passwd_shadow, shell_settings};
 
 use super::accounts::{groups, passwd};
@@ -114,10 +114,20 @@ impl login_shell::LoginFiles for Login<'_> {
             {
                 Ok(Some(String::new()))
             }
-            Err(_) if path.starts_with("/etc/profile.d/") => {
-                Err(Cannot::new("a file of /etc/profile.d cannot be read"))
+            // A socket cannot be opened, so its read fails in another way.
+            Err(_) if only_regular && matches!(self.0.kind(file), Ok(Some(Kind::Other))) => {
+                Ok(None)
             }
-            Err(_) => Err(Cannot(format!("{path} cannot be read"))),
+            Err(_) => {
+                // The name of a file in one of these folders is not printed.
+                let folder = file.parent().and_then(Path::to_str).filter(|folder| {
+                    *folder == "/etc/profile.d" || COMPLETION_FOLDERS.contains(folder)
+                });
+                Err(Cannot(match folder {
+                    Some(folder) => format!("a file of {folder} cannot be read"),
+                    None => format!("{path} cannot be read"),
+                }))
+            }
         }
     }
 
@@ -134,6 +144,13 @@ impl login_shell::LoginFiles for Login<'_> {
             name.to_string_lossy().into_owned()
         };
         paths.iter().map(name).collect()
+    }
+
+    fn completion_files(&mut self, folder: &str) -> Result<Vec<String>, Cannot> {
+        match self.0.list_config(Path::new(folder)) {
+            Err(e) if e.is_missing() => Ok(Vec::new()),
+            names => names.map_err(|_| Cannot(format!("{folder} cannot be read"))),
+        }
     }
 }
 
@@ -530,6 +547,15 @@ mod tests {
 fi
 ";
 
+    const COMPLETION: &str = "if ! shopt -oq posix; then
+  if [ -f /usr/share/bash-completion/bash_completion ]; then
+    . /usr/share/bash-completion/bash_completion
+  elif [ -f /etc/bash_completion ]; then
+    . /etc/bash_completion
+  fi
+fi
+";
+
     #[test]
     fn shell_settings_reads_the_login_files() {
         let machine = || {
@@ -565,10 +591,21 @@ fi
                 "a file of /etc/profile.d cannot be read"
             );
         }
+        // bash goes on after a folder and after the null device there.
+        for fake in [
+            machine().glob_to(PROFILE_D, &paths).folder(paths[1], &[]),
+            machine().glob_to(PROFILE_D, &paths).null(paths[1]),
+        ] {
+            assert_eq!(
+                fake.read(Fact::ShellSettings, None).unwrap(),
+                "umask_system 027 -\numask_root 077 -\ntmout 600 readonly"
+            );
+        }
         // bash reads the null device as an empty file, and goes on after a folder. A test with `-f`
-        // skips a named pipe, and without it the login waits for the pipe.
+        // skips a named pipe and a socket, and without it the login waits for the pipe. A path whose
+        // kind cannot be read is not guessed.
         let aliases = "/root/.bash_aliases";
-        for (source, pipe) in [
+        for (source, skips) in [
             (". ~/.bash_aliases", false),
             ("[ -r ~/.bash_aliases ] && . ~/.bash_aliases", false),
             ("[ -f ~/.bash_aliases ] && . ~/.bash_aliases", true),
@@ -581,7 +618,10 @@ fi
             for (fake, reads) in [
                 (sources().null(aliases), true),
                 (sources().folder(aliases, &[]), true),
-                (sources().pipe(aliases), pipe),
+                (sources().pipe(aliases), skips),
+                (sources().socket(aliases), skips),
+                (sources().null(aliases).no_kind(aliases), skips),
+                (sources().socket(aliases).no_kind(aliases), false),
                 (sources().denied(aliases), false),
             ] {
                 let want = if reads {
@@ -675,6 +715,39 @@ fi
                 .unwrap_err(),
             "cannot tell: /etc/profile line 2"
         );
+        // The files of bash-completion: the first unknown one by its name, those that are no regular
+        // file, and a folder or a file that cannot be read.
+        let folder = "/etc/bash_completion.d";
+        let completion = |names: &[&str]| {
+            Fake::new()
+                .file(PROFILE, COMPLETION)
+                .file("/usr/share/bash-completion/bash_completion", "x\n")
+                .file("/etc/bash_completion.d/a", "umask 022\n")
+                .file("/etc/bash_completion.d/b", "umask 022\n")
+                .pipe("/etc/bash_completion.d/pipe")
+                .folder(folder, names)
+        };
+        for (fake, want) in [
+            (
+                completion(&["b", "a"]),
+                Err("cannot tell: /etc/bash_completion.d/a line 1"),
+            ),
+            (
+                completion(&["pipe", "gone"]),
+                Ok("umask_system unset -\numask_root unset -\ntmout unset not-readonly"),
+            ),
+            (
+                completion(&[]).denied(folder),
+                Err("/etc/bash_completion.d cannot be read"),
+            ),
+            (
+                completion(&["a"]).denied("/etc/bash_completion.d/a"),
+                Err("a file of /etc/bash_completion.d cannot be read"),
+            ),
+        ] {
+            let read = fake.read(Fact::ShellSettings, None);
+            assert_eq!(read.as_deref().map_err(String::as_str), want);
+        }
         let only = machine();
         only.read(Fact::ShellSettings, None).unwrap();
         let reads = only.read.borrow();

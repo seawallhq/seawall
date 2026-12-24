@@ -98,13 +98,18 @@ Look at the file and the line that the check names, such as `/etc/profile line 1
 
 If the check names a line that Debian or Ubuntu ships in that file, leave the line as it is. The cause is an earlier line, or a file that the shipped line looks for. [helper/install.md](../helper/install.md), "The account and login files", lists these cases after "The fact also ends this way in these cases".
 
+If the check names a line in `/etc/bash_completion.d` or `/usr/etc/bash_completion.d`, the helper does not know that file. It compares the whole file there, and names the first line that is neither empty nor a comment. A change of that line does not help.
+
+Move the file as [helper/install.md](../helper/install.md), "The account and login files", says. Or keep the file and read the values yourself.
+
 The check names only the first such line. After you change it, run the check again, because a later line can stop it too.
 
-Three causes are common:
+Four causes are common:
 
 *   A version manager, such as one for Node.js or Python, added lines to the `.bashrc` of `root`.
 *   A line exports a variable that is not on the list, such as `export APP_ENV=production`.
 *   A line puts a folder first in `PATH`, such as `export PATH=/usr/local/go/bin:$PATH`. The check then names a later shipped line, such as the one with `lesspipe` in the `.bashrc` of `root`. If the order of the folders does not matter to you, write `export PATH=$PATH:/usr/local/go/bin`.
+*   A person put a completion file that a program generated into `/etc/bash_completion.d`.
 
 ### The login stack checks
 

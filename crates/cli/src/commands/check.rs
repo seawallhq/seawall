@@ -245,14 +245,20 @@ pub(crate) fn check_line(item: &Value) -> String {
     let check = item.get("check").and_then(Value::as_str).unwrap_or("-");
     let state = str_of(item.get("state"));
     let text = with_reason(format!("{name} {check} {state}"), item);
-    match cannot_tell_place(item.get("results")) {
+    let reason = item.get("reason").and_then(Value::as_str);
+    match cannot_tell_place(reason, item.get("results")) {
         Some(place) => format!("{text} {place}"),
         None => text,
     }
 }
 
-/// The file and the line of the first read that ended with `cannot_tell`.
-pub(crate) fn cannot_tell_place(results: Option<&Value>) -> Option<&str> {
+/// The file and the line of the first read that ended with `cannot_tell`, when that is the reason of
+/// the check too.
+pub(crate) fn cannot_tell_place<'a>(
+    reason: Option<&str>,
+    results: Option<&'a Value>,
+) -> Option<&'a str> {
+    reason.filter(|reason| *reason == "cannot_tell")?;
     let read = results?
         .as_array()?
         .iter()
@@ -326,7 +332,7 @@ mod tests {
     #[test]
     fn a_run_with_a_finding_and_a_gate_entry() {
         let results = results_of(&format!(
-            r#"{{"target":"web-1","check":"ssh-password-login","state":"finding","reason":null,"results":[],"fingerprint":"{FP}"}},{{"target":"web-1","check":"open-port","state":"check_failed","reason":"read_failed","results":[{{"argument":null}}],"fingerprint":"{FP}"}},{{"target":"db-1","check":null,"state":"refused","reason":"host_key_mismatch","results":[],"fingerprint":"{FP}"}},{{"target":"db-1","check":"accounts-root-umask","state":"check_failed","reason":"cannot_tell","results":[{{"read_reason":"cannot_tell","detail":"seawall-helper: cannot read shell_settings: cannot tell: /root/.bashrc line 12"}}],"fingerprint":"{FP}"}}"#
+            r#"{{"target":"web-1","check":"ssh-password-login","state":"finding","reason":null,"results":[{{"read_reason":"cannot_tell","detail":"seawall-helper: cannot read shell_settings: cannot tell: /etc/profile line 3"}}],"fingerprint":"{FP}"}},{{"target":"web-1","check":"open-port","state":"check_failed","reason":"read_failed","results":[{{"argument":null}}],"fingerprint":"{FP}"}},{{"target":"db-1","check":null,"state":"refused","reason":"host_key_mismatch","results":[],"fingerprint":"{FP}"}},{{"target":"db-1","check":"accounts-root-umask","state":"check_failed","reason":"cannot_tell","results":[{{"read_reason":"cannot_tell","detail":"seawall-helper: cannot read shell_settings: cannot tell: /root/.bashrc line 12"}}],"fingerprint":"{FP}"}}"#
         ));
         let lines: Vec<String> = results.entries.iter().map(check_line).collect();
         assert_eq!(

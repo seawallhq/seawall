@@ -68,6 +68,9 @@ The helper runs the programs of the program table, reads the files and passes th
     It knows a closed list of lines and stops at any other one with the file and the number of the line.
     [src/parse/login_forms.txt](src/parse/login_forms.txt) holds the commands of the files that the releases ship.
     When a release changes one of these files, add its new commands there and the file to `tests/fixtures/login_files/`.
+    [src/parse/completion_files.txt](src/parse/completion_files.txt) holds the SHA-256 of each file that a package ships in `/etc/bash_completion.d`.
+    Before you add a file, source it in bash of its release and check that the umask and `TMOUT` stay the same.
+    Then add the line that `sha256sum` prints, with the file name alone.
     The caller gives the files through the trait `LoginFiles`.
     [tests/login_shell_generated.rs](tests/login_shell_generated.rs) compares the reader with recorded results of seven versions of bash, and its module comment says how to record them again.
 *   [src/parse/dpkg_status.rs](src/parse/dpkg_status.rs): `package_version` from `dpkg-query`.

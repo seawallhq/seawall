@@ -4,17 +4,23 @@
 //! closed list of lines: plain `umask` and `TMOUT` commands, plain source commands, a few commands
 //! that change neither value, and the text of `login_forms.txt`, which holds the commands of the files
 //! that the supported releases ship. At any other line it stops with [`Stop::CannotTell`], because
-//! that line can change every line after it.
+//! that line can change every line after it. The files that bash-completion sources are known as a
+//! whole, by the digests of `completion_files.txt`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::sync::LazyLock;
 
 use super::{all_digits, decimal, word};
+use crate::sums::sha256_hex;
 
 /// The commands of the shipped login files, without blanks at the start of a line and without
 /// comments. An empty line stands between two commands.
 const FORMS: &str = include_str!("login_forms.txt");
+
+/// The files that packages of the supported releases ship in `/etc/bash_completion.d`, as `sha256sum`
+/// prints them. None of them changes the umask or `TMOUT`. Only the digest counts, not the name.
+const COMPLETION_FILES: &str = include_str!("completion_files.txt");
 
 const PROFILE: &str = "/etc/profile";
 const PROFILE_D: &str = "/etc/profile.d/";
@@ -33,13 +39,15 @@ const FOLLOWED: [&str; 7] = [
     "/root/.bash_aliases",
 ];
 
+/// The file of the package bash-completion that sources the files of [`COMPLETION_FOLDERS`].
+const COMPLETION: &str = "/usr/share/bash-completion/bash_completion";
+
+/// The folders whose files bash-completion sources, in its order. Only version 2.16 knows the second.
+pub const COMPLETION_FOLDERS: [&str; 2] = ["/etc/bash_completion.d", "/usr/etc/bash_completion.d"];
+
 /// The files of the packages bash-completion and byobu that the shipped files source. The reader does
-/// not read them.
-const PACKAGES: [&str; 3] = [
-    "/usr/share/bash-completion/bash_completion",
-    "/etc/bash_completion",
-    "/usr/bin/byobu-launch",
-];
+/// not evaluate them. It reads the files of [`COMPLETION_FOLDERS`] when [`COMPLETION`] exists.
+const PACKAGES: [&str; 3] = [COMPLETION, "/etc/bash_completion", "/usr/bin/byobu-launch"];
 
 /// Root's files that the package bash-completion reads. The package can be missing, so one that is
 /// there and not empty gives no value.
@@ -134,6 +142,8 @@ pub trait LoginFiles {
     fn read(&mut self, path: &str, only_regular: bool) -> Result<Option<String>, Self::Error>;
     /// The names of `/etc/profile.d/*.sh`.
     fn profile_d(&mut self) -> Vec<String>;
+    /// The names in one of [`COMPLETION_FOLDERS`], in any order. None without the folder.
+    fn completion_files(&mut self, folder: &str) -> Result<Vec<String>, Self::Error>;
 }
 
 /// Files by their paths.
@@ -149,6 +159,15 @@ impl LoginFiles for BTreeMap<String, String> {
         let mut names: Vec<_> = self.keys().filter_map(name).collect();
         names.retain(|name| name.ends_with(".sh") && !name.starts_with('.'));
         names
+    }
+
+    fn completion_files(&mut self, folder: &str) -> Result<Vec<String>, Infallible> {
+        let name = |path: &String| {
+            path.strip_prefix(folder)?
+                .strip_prefix('/')
+                .map(str::to_string)
+        };
+        Ok(self.keys().filter_map(name).collect())
     }
 }
 
@@ -177,6 +196,7 @@ pub fn shell_settings<F: LoginFiles>(files: &mut F) -> Result<String, Stop<F::Er
         any_size: false,
         in_folder: false,
         package_in_folder: false,
+        completion_read: false,
     };
     if let Some(text) = login.text(PROFILE, false)? {
         login.script(PROFILE, &text)?;
@@ -291,6 +311,8 @@ struct Login<'a, F: LoginFiles> {
     in_folder: bool,
     /// One of these files sourced a file of a package. An alias of another one can come before it.
     package_in_folder: bool,
+    /// The files of [`COMPLETION_FOLDERS`] are read. A second read finds nothing new.
+    completion_read: bool,
 }
 
 type Read<T, F> = Result<T, Stop<<F as LoginFiles>::Error>>;
@@ -371,7 +393,8 @@ impl<F: LoginFiles> Login<'_, F> {
             }
         }
         let target = match source {
-            Some("/usr/share/bash-completion/bash_completion" | "/etc/bash_completion") => {
+            Some(COMPLETION | "/etc/bash_completion") => {
+                self.completion(place)?;
                 return self.no_text(USER_COMPLETION, place);
             }
             Some(r#""${XDG_CONFIG_HOME:-$HOME/.config}/bash_completion""#) => {
@@ -386,6 +409,39 @@ impl<F: LoginFiles> Login<'_, F> {
         }
         self.path_changed |= line.starts_with("PATH=\"$HOME");
         self.any_size |= line.contains("dircolors");
+        Ok(())
+    }
+
+    /// Reads the files that bash-completion sources, once for each login. Without the package, the
+    /// login does not read them. The reader takes no value from them: a file that is not on the list
+    /// stops it at the first command. The names are sorted, so that the place is the same each time.
+    fn completion(&mut self, place: &str) -> Read<(), F> {
+        if self.completion_read || self.text(COMPLETION, true)?.is_none() {
+            return Ok(());
+        }
+        self.completion_read = true;
+        for folder in COMPLETION_FOLDERS {
+            let mut names = self.files.completion_files(folder).map_err(Stop::Read)?;
+            names.retain(|name| !skipped_completion(name));
+            names.sort();
+            for name in names {
+                self.followed += 1;
+                if !plain_name(&name) || self.followed > MAX_FILES {
+                    return Err(Stop::CannotTell(place.to_string()));
+                }
+                let path = format!("{folder}/{name}");
+                let Some(text) = self.text(&path, true)? else {
+                    continue;
+                };
+                if SHIPPED_COMPLETION.contains(sha256_hex(text.as_bytes()).as_str()) {
+                    continue;
+                }
+                if let Some(first) = lines(&text).first() {
+                    let place = format!("{path} line {}", first.number);
+                    return Err(Stop::CannotTell(place));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -565,6 +621,18 @@ fn run_parts_name(name: &str) -> bool {
         && name.ends_with(".sh")
         && plain_name(name)
         && !name.starts_with(['.', '-'])
+}
+
+/// Whether every supported version of bash-completion skips a file of this name. A name that only
+/// some versions skip does not count.
+fn skipped_completion(name: &str) -> bool {
+    const ENDS: [&str; 8] = [
+        "~", ".bak", ".orig", ".rej", ".swp", ".rpmorig", ".rpmnew", ".rpmsave",
+    ];
+    name.starts_with('.')
+        || name.starts_with("Makefile")
+        || name.contains(".dpkg-")
+        || ENDS.iter().any(|end| name.ends_with(end))
 }
 
 /// Whether the name has no character that a shell or a terminal can read in another way.
@@ -794,6 +862,12 @@ fn is_name(name: &str) -> bool {
 static SHIPPED: LazyLock<Vec<Vec<&str>>> = LazyLock::new(|| {
     let forms = FORMS.trim_end().split("\n\n");
     forms.map(|form| form.lines().collect()).collect()
+});
+
+/// The digests of [`COMPLETION_FILES`].
+static SHIPPED_COMPLETION: LazyLock<BTreeSet<&str>> = LazyLock::new(|| {
+    let words = COMPLETION_FILES.lines().map(str::split_whitespace);
+    words.filter_map(|mut words| words.next()).collect()
 });
 
 /// The parts of a text between the characters that a name of a variable cannot have.

@@ -140,6 +140,10 @@ pub(crate) struct Fake {
     pub(crate) null: HashSet<PathBuf>,
     /// Paths that lead to a named pipe.
     pub(crate) pipes: HashSet<PathBuf>,
+    /// Paths that lead to a socket, which cannot be opened.
+    pub(crate) sockets: HashSet<PathBuf>,
+    /// Paths whose kind cannot be read.
+    pub(crate) no_kind: HashSet<PathBuf>,
     /// Files that their owner can execute.
     pub(crate) executable: HashSet<PathBuf>,
     /// Files whose mode cannot be read, although their text can.
@@ -197,6 +201,8 @@ impl Fake {
             denied: HashSet::new(),
             null: HashSet::new(),
             pipes: HashSet::new(),
+            sockets: HashSet::new(),
+            no_kind: HashSet::new(),
             executable: HashSet::new(),
             no_mode: HashSet::new(),
             stats: HashMap::new(),
@@ -285,6 +291,16 @@ impl Fake {
 
     pub(crate) fn pipe(mut self, path: &str) -> Self {
         self.pipes.insert(PathBuf::from(path));
+        self
+    }
+
+    pub(crate) fn socket(mut self, path: &str) -> Self {
+        self.sockets.insert(PathBuf::from(path));
+        self
+    }
+
+    pub(crate) fn no_kind(mut self, path: &str) -> Self {
+        self.no_kind.insert(PathBuf::from(path));
         self
     }
 
@@ -424,6 +440,9 @@ impl Host for Fake {
         {
             return Err(FsError::NotRegular);
         }
+        if self.sockets.contains(path) {
+            return Err(rustix::io::Errno::NXIO.into());
+        }
         if self.denied.contains(path) {
             return Err(FsError::Io(io::ErrorKind::PermissionDenied.into()));
         }
@@ -472,11 +491,14 @@ impl Host for Fake {
     fn kind(&self, path: &Path) -> Result<Option<Kind>, FsError> {
         // A path with a slash at its end is the same folder.
         let path: PathBuf = path.components().collect();
+        if self.no_kind.contains(&path) {
+            return Err(FsError::Io(io::ErrorKind::PermissionDenied.into()));
+        }
         Ok(if self.folders.contains_key(&path) {
             Some(Kind::Folder)
         } else if self.null.contains(&path) {
             Some(Kind::Null)
-        } else if self.pipes.contains(&path) {
+        } else if self.pipes.contains(&path) || self.sockets.contains(&path) {
             Some(Kind::Other)
         } else if self.files.contains_key(&path) || self.denied.contains(&path) {
             Some(Kind::File)
