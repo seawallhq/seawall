@@ -128,7 +128,7 @@ When the line that the caller sent is over 64 KiB or is not a JSON object, `requ
 
 The gate is the gateway's comparison of the helper installed on a target with the helpers that ship with the tool. When the target passes, the gate writes a `check` line with state `clean`. Otherwise it writes a `refusal` line with `helper_checksum_mismatch` or `helper_too_old`. From version 2 on, these lines carry three fields in `outputs`:
 
-*   `expected`: the lines of `helper/SHA256SUMS` and `helper/SHA256SUMS.previous` by architecture, `{"current":{"x86_64":"<hex>","aarch64":"<hex>"},"previous":{"x86_64":"<hex>","aarch64":"<hex>"}}`. `previous` is `{}` while `helper/SHA256SUMS.previous` has no line.
+*   `expected`: the lines of `helper/SHA256SUMS` and `helper/SHA256SUMS.previous` by architecture, `{"current":{"x86_64":"<hex>","aarch64":"<hex>"},"previous":{"x86_64":"<hex>","aarch64":"<hex>"}}`. `previous` is `{}` while `helper/SHA256SUMS.previous` has no line. The build of the helper generates `helper/SHA256SUMS`, and the gateway embeds it. So `current` holds the lines that the gateway was built with.
 *   `helper_arch`: the architecture of the line that the installed checksum matched, `x86_64` or `aarch64`, or `none` when it matched no line.
 *   `helper_version`: `current` or `previous`, the file of the matched line, or `none`.
 

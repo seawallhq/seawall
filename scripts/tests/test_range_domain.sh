@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tests range/domain/up.sh and range/domain/down.sh with a stub docker first on PATH, so no container
-# starts, and with the real openssl. It checks the files of <run folder>/run/ with their modes, the lock
+# Tests range/domain/up.sh and range/domain/down.sh with a stub docker and a stub cargo first on PATH, so no
+# container starts and no helper is built, and with the real openssl. It checks the files of <run folder>/run/ with their modes, the lock
 # <run folder>/run.lock (two starts at once, a mkdir that lies about who made run/, a killed start, and that
 # no start, refusal or signal leaves the lock), each failing step, signals, the time limits of up.sh and
 # down.sh, and that a failed cleanup keeps run/ for a second try.
@@ -54,7 +54,20 @@ case "$word" in
 esac
 exit 0
 EOF
-chmod +x "$tmp/bin/docker"
+# The stub cargo of the helper build. It writes "helper" to $STUB_CALLS, and its folder, umask and arguments
+# to $STUB_CALLS.helper. STUB_FAIL and STUB_HANG work as in the stub docker, with the word helper.
+cat >"$tmp/bin/cargo" <<'EOF'
+#!/usr/bin/env bash
+echo "helper " >>"$STUB_CALLS"
+printf '%s\n' "$(pwd -P)" "$(umask)" "$*" >"$STUB_CALLS.helper"
+if [ "${STUB_HANG:-}" = helper ]; then
+  trap '' TERM
+  echo "$$" >"$STUB_CALLS.hanging"
+  sleep 60
+fi
+[ "${STUB_FAIL:-}" != helper ] || { echo "xtask: cargo build failed" >&2; exit 1; }
+EOF
+chmod +x "$tmp/bin/docker" "$tmp/bin/cargo"
 export PATH="$tmp/bin:$PATH" STUB_CALLS="$tmp/calls"
 unset SEAWALL_DOMAIN_OWNER SEAWALL_DOWN_LIMIT SEAWALL_WAIT_LIMIT
 
@@ -96,7 +109,7 @@ case_of() {
   export STUB_RUN="$dir/run"
   : >"$tmp/calls"
   rm -f "$tmp/calls.hanging" "$tmp/calls.sleeps" "$tmp/calls.term" "$tmp/calls.held" "$tmp/calls.hung" \
-    "$tmp/calls.limiting"
+    "$tmp/calls.limiting" "$tmp/calls.helper"
 }
 cases=0
 # check <what> <command>...: fails the case when the command fails.
@@ -123,6 +136,13 @@ ends() {
 gone() { [ ! -e "$dir/run" ] && [ ! -e "$dir/run.lock" ]; }
 lock_alone() { [ -f "$dir/run.lock" ] && [ ! -e "$dir/run" ]; }
 range_alone() { [ -f "$dir/run/compose.env" ] && [ ! -e "$dir/run.lock" ]; }
+# helper_built <umask>: whether up.sh built the helper once, for both architectures, from the root of the
+# repository, with this umask, and before the images.
+helper_built() {
+  [ "$(grep -c '^helper ' "$tmp/calls")" = 1 ] &&
+    [ "$(cut -d ' ' -f 1 "$tmp/calls" | grep -xE 'helper|build' | tr '\n' ' ')" = "helper build " ] &&
+    [ "$(cat "$tmp/calls.helper")" = "$(printf '%s\n' "$root" "0$1" "run --locked -p xtask -- helper-build")" ]
+}
 calls_are() { [ "$(cut -d ' ' -f 1 "$tmp/calls" | tr '\n' ' ')" = "$1 " ]; }
 mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
 # wait_for <command>...: waits at most 10 seconds until the command passes.
@@ -176,6 +196,7 @@ for mask in 077 002; do
   echo kept >"$dir/export/record"
   ends 0 "$(up_line)" with_umask "$mask" env SEAWALL_DOMAIN_OWNER=token-1 COMPOSE_PROJECT_NAME=wrong "$up" "$dir" lookup
   check "the modes" modes_hold
+  check "the helper build" helper_built "$mask"
   check "no run.lock is left" [ ! -e "$dir/run.lock" ]
   check "no old log" [ ! -e "$dir/logs/old.log" ]
   check "the owner" grep -qxF "SEAWALL_DOMAIN_OWNER=token-1" "$dir/run/compose.env"
@@ -273,6 +294,16 @@ case_of "no Compose"
 ends 1 "up.sh: FAIL setup" env STUB_FAIL=version "$up" "$dir" lookup
 check "nothing is made" [ ! -e "$dir" ]
 
+# A PATH with every program that up.sh can need before the check, but no cargo.
+mkdir "$tmp/no-cargo"
+for tool in bash dirname cat openssl docker; do
+  ln -s "$(command -v "$tool")" "$tmp/no-cargo/$tool"
+done
+case_of "no cargo"
+ends 1 "up.sh: FAIL setup" env PATH="$tmp/no-cargo" "$up" "$dir" lookup
+check "it is named" grep -qxF "up.sh: cargo is not installed" "$tmp/out"
+check "nothing is made" [ ! -e "$dir" ]
+
 case_of "TERM while run/ is made"
 ends 1 "up.sh: FAIL interrupted" env STUB_MKDIR=term "$up" "$dir" lookup
 check "run/ and run.lock are gone" gone
@@ -318,6 +349,12 @@ for step in build start; do
   check "down.sh ran" grep -q '^down ' "$tmp/calls"
   ends 0 "$(up_line)" "$up" "$dir" lookup
 done
+case_of "a failing helper build"
+ends 1 "up.sh: FAIL build" env STUB_FAIL=helper "$up" "$dir" lookup
+check "its reason stays" grep -qxF "xtask: cargo build failed" "$tmp/out"
+check "no image is built and nothing starts" not grep -qE '^(build|start) ' "$tmp/calls"
+check "run/ and run.lock are gone" gone
+ends 0 "$(up_line)" "$up" "$dir" lookup
 case_of "a container that ended"
 ends 1 "up.sh: FAIL wait" env STUB_FAIL=exec STUB_EXITED=tool "$up" "$dir" lookup
 check "it is named" grep -q "ended by itself: tool" "$tmp/out"
@@ -369,8 +406,8 @@ for limit in 0 2m -1; do
   check "nothing is made" [ ! -e "$dir" ]
 done
 
-# TERM while the docker call hangs: the trap runs at once.
-for step in build start exec; do
+# TERM while the helper build or a docker call hangs: the trap runs at once.
+for step in helper build start exec; do
   case_of "TERM during $step"
   start=$SECONDS
   PATH="$tmp/noted-sleep:$PATH" STUB_HANG=$step "$up" "$dir" lookup >"$tmp/out" 2>&1 &

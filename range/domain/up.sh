@@ -20,7 +20,10 @@
 # up.sh waits at most 120 seconds until each container answers, also when a docker call hangs.
 # SEAWALL_WAIT_LIMIT, in seconds, replaces the 120.
 #
-# It needs docker with Compose v2, and openssl: OpenSSL 3 or later, or the LibreSSL of macOS.
+# Before it builds the images, up.sh runs cargo run --locked -p xtask -- helper-build in the repository, which
+# writes helper/SHA256SUMS. The image builder compiles the gateway, and the gateway embeds that file.
+#
+# It needs cargo, docker with Compose v2, and openssl: OpenSSL 3 or later, or the LibreSSL of macOS.
 #
 # Exit 0 when the range is up. On any failure, and on HUP, INT or TERM, it runs down.sh when it made run/.
 # The last line is then "up.sh: FAIL <step>", with exit 1. The steps are setup, keys, build, start, wait and
@@ -29,6 +32,7 @@
 # Bash, for the process groups of set -m: each docker call runs in a group of its own, so a signal ends it
 # at once.
 set -uo pipefail
+caller_umask=$(umask)
 umask 077
 exec 3>&1 4>&2
 
@@ -121,7 +125,7 @@ esac
 case "$wait_limit" in
   0* | *[!0-9]*) setup_failed "SEAWALL_WAIT_LIMIT is not a number of seconds above 0: $wait_limit" ;;
 esac
-for tool in docker openssl; do
+for tool in cargo docker openssl; do
   command -v "$tool" >/dev/null 2>&1 || setup_failed "$tool is not installed"
 done
 run docker compose version || setup_failed "docker compose does not work"
@@ -251,6 +255,13 @@ make_files || finish keys
 # ---------------------------------------------------------------------------------------
 # The containers.
 
+# build_helper: the helper and its sums, for the context of the image builder. The files are of the
+# repository and not of the run, so they get the umask of the caller.
+build_helper() {
+  cd "$here/../.." && umask "$caller_umask" && exec cargo run --locked -p xtask -- helper-build
+}
+
+run build_helper || finish build
 compose build || finish build
 compose up -d --no-build || finish start
 

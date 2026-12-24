@@ -32,6 +32,9 @@ serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 tokio = { version = "1.55.0", features = ["rt", "net", "time", "sync", "macros", "io-util"] }
 toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }
 
+[build-dependencies]
+xtask = { path = "../xtask" }
+
 [dev-dependencies]
 ed25519-dalek = { version = "3.0.0", default-features = false }
 rand = "0.10.5"

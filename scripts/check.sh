@@ -39,6 +39,16 @@ tool_skip() {
   tool_skips="${tool_skips:+$tool_skips,}$1"
 }
 
+# helper-build writes helper/SHA256SUMS and its digest for each tree, and .gitignore lists them. A tracked copy
+# would make every two changes to the helper conflict. Git holds helper/SHA256SUMS.release instead.
+step helper-sums-untracked
+tracked="$(git ls-files -- helper/SHA256SUMS helper/SHA256SUMS.inputs)" || fail helper-sums-untracked
+if [ -n "$tracked" ]; then
+  echo "helper-sums-untracked: Git tracks a generated file, run git rm --cached on it:" >&2
+  echo "$tracked" >&2
+  fail helper-sums-untracked
+fi
+
 # The Rust workspace is shipped code, so a missing cargo fails the step instead of skipping it.
 if [ -f Cargo.toml ]; then
   if ! command -v cargo >/dev/null 2>&1; then
@@ -47,6 +57,10 @@ if [ -f Cargo.toml ]; then
   fi
   step fmt
   cargo fmt --all --check || fail fmt
+  # The static helper of crates/helper for both musl targets, and its sums, which the gateway, the command
+  # line, the executor and the range test embed. So it comes before every step that compiles them.
+  step helper-build
+  cargo run --locked -p xtask -- helper-build || fail helper-build
   step clippy
   cargo clippy --workspace --all-targets --locked -- -D warnings || fail clippy
   step test
@@ -124,16 +138,6 @@ for test in scripts/tests/*.sh; do
   [ -e "$test" ] || continue
   bash "$test" || fail "shell-tests ($test)"
 done
-
-# The static helper of crates/helper for both musl targets, compared with helper/SHA256SUMS.
-# The build is reproducible on macOS and on Linux (AGENTS.md, "Before you begin"), so the
-# step runs the same on both.
-if [ -f Cargo.toml ]; then
-  step helper-build
-  cargo run --locked -p xtask -- helper-build --check || fail helper-build
-else
-  skip helper-build "no Cargo.toml"
-fi
 
 # The test hooks of domain assessment sit behind the Cargo feature test-ranges
 # (docs/designs/domain_assessment.md, "Test hooks"). The steps above build without it. This one

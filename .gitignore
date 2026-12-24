@@ -1,3 +1,8 @@
 /target/
 .claude/state/
 /range/local.env
+# Written by xtask helper-build. Git holds the sums of a release only, in helper/SHA256SUMS.release.
+/helper/SHA256SUMS
+/helper/SHA256SUMS.inputs
+/helper/SHA256SUMS.new
+/helper/SHA256SUMS.inputs.new

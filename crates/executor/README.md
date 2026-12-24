@@ -35,6 +35,8 @@ The executor tries nothing else again, so it sends each command at most once. Wi
 
 ## Test
 
+The build needs `helper/SHA256SUMS`. In a new clone, write it first with `cargo run --locked -p xtask -- helper-build`.
+
 Run the tests of this crate from the repository root:
 
 ```sh

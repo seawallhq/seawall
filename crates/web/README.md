@@ -39,6 +39,8 @@ The record cannot say whether a started run still goes, or whether a plan still 
 
 ## Test
 
+The build needs `helper/SHA256SUMS`. In a new clone, write it first with `cargo run --locked -p xtask -- helper-build`.
+
 Run the tests of this crate from the repository root:
 
 ```sh

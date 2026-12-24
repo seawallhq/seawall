@@ -8,7 +8,7 @@ Run the steps from the root of a copy of this repository. The steps that write u
 
 *   A Debian 13 or Ubuntu 24.04 machine with systemd. It needs SSH access to each target.
 *   For the lookup service, outbound DNS to the internet: UDP and TCP port 53 to any public address. A local resolver is not enough, because the service asks the authoritative servers itself. Without this access every lookup fails, while the unit still shows as active.
-*   The Rust toolchain that `rust-toolchain.toml` pins, to build the programs. rustup installs it.
+*   The Rust toolchain that `rust-toolchain.toml` pins, to build the programs and the helper. rustup installs it.
 
 The gateway and the command line are small. A test run measured these figures, with an `aarch64` Linux build of `cargo build --release --locked`. An `x86_64` build can differ, and the executor was not part of the run.
 
@@ -18,7 +18,15 @@ The gateway and the command line are small. A test run measured these figures, w
 
 ## 1. Build and install the programs
 
-Build as your own user, then install as root:
+Build the helper first, as your own user:
+
+```sh
+cargo run --locked -p xtask -- helper-build
+```
+
+It writes the helper binaries to `target/helper/` and their checksums to `helper/SHA256SUMS`. The gateway and the executor embed these checksums. Without this step, the next build fails and names the command. In the source tree of a release, add `--check-release`. The command then also fails when a binary is not the one of the release.
+
+Then build the programs, and install them as root:
 
 ```sh
 cargo build --release --locked

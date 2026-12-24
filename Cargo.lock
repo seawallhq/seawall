@@ -871,6 +871,7 @@ dependencies = [
  "sha2",
  "tokio",
  "toml",
+ "xtask",
 ]
 
 [[package]]
@@ -1724,6 +1725,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "toml",
+ "xtask",
 ]
 
 [[package]]

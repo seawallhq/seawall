@@ -1,17 +1,17 @@
 # crates/xtask
 
-This crate is the build tool of the workspace. The program `xtask` builds the static helper `seawall-helper` for the two musl targets and runs its tests. It also writes and checks [helper/SHA256SUMS](../../helper/SHA256SUMS), the SHA-256 sums of the two binaries.
+This crate is the build tool of the workspace. The program `xtask` builds the static helper `seawall-helper` for the two musl targets and runs its tests. It writes `helper/SHA256SUMS`, the SHA-256 sums of the two binaries, or compares the binaries with [helper/SHA256SUMS.release](../../helper/SHA256SUMS.release). Its library tells the build script of [crates/gateway](../gateway/README.md) whether the sums belong to the sources.
 
 "Reproducible builds" in "The Rust helper" of [docs/designs/check_library.md](../../docs/designs/check_library.md) gives the flags.
 
-`scripts/check.sh` runs `helper-build --check`, and `range/up.sh` runs `helper-build` for x86_64. `scripts/check-integration.sh` runs `helper-test` for aarch64 before the range starts. [helper/install.md](../../helper/install.md) tells a person to build and check the binaries with `helper-build`.
+`scripts/check.sh`, `range/up.sh`, `range/domain/up.sh` and `ci.yml` run `helper-build`, and `release.yml` runs `helper-build --check-release`. `scripts/check-integration.sh` runs `helper-test` for aarch64 before the range starts. [helper/install.md](../../helper/install.md) tells a person to build and check the binaries with `helper-build`.
 
 ## Commands
 
 Run each command from the repository root:
 
 ```sh
-cargo run --locked -p xtask -- helper-build [--target <triple>] [--check]
+cargo run --locked -p xtask -- helper-build [--target <triple>] [--check-release]
 cargo run --locked -p xtask -- helper-test --target <triple>
 ```
 
@@ -41,17 +41,34 @@ The profile `helper` of the root `Cargo.toml` inherits `release` and sets `opt-l
 
 What happens next depends on the options:
 
-*   With no option, `helper-build` writes `helper/SHA256SUMS`. The file has exactly two lines, x86_64 first, each ending in a newline. `helper-build` writes it to `helper/SHA256SUMS.new` and then renames it over the file.
-*   With `--target` alone, `helper-build` leaves `helper/SHA256SUMS` alone. A file with one fresh line and one stale line passes no check.
-*   With `--check`, `helper-build` reads `helper/SHA256SUMS` and never writes it. Without `--target`, the file must be exactly the two lines of the build. With `--target`, the line of that target must be one of the file's lines, word for word.
+*   With no option, `helper-build` writes `helper/SHA256SUMS` and `helper/SHA256SUMS.inputs`, as "The generated files" says.
+*   With `--target` alone, it writes neither file, because it knows the line of one target only.
+*   With `--check-release`, it compares the build with `helper/SHA256SUMS.release`, which it never writes. Without `--target`, the file must be exactly the two lines of the build. With `--target`, the line of that target must be one of the file's lines, word for word. When a line differs, it writes nothing. When everything matches and `--target` is absent, it then writes the two generated files, because the build of the tool needs them.
 
-For each target whose line differs, `--check` prints this line on standard error:
+For each target whose line differs, `--check-release` prints this line on standard error:
 
 ```text example
-xtask: the SHA-256 of seawall-helper-<arch> is <hex>, helper/SHA256SUMS says <hex or "no line">
+xtask: the SHA-256 of seawall-helper-<arch> is <hex>, helper/SHA256SUMS.release says <hex or "no line">
 ```
 
-When both lines match but the file holds more, `--check` prints `xtask: helper/SHA256SUMS is not exactly the 2 lines of the build`.
+When both lines match but the file holds more, `--check-release` prints `xtask: helper/SHA256SUMS.release is not exactly the 2 lines of the build`.
+
+#### The generated files
+
+Git ignores both files:
+
+*   `helper/SHA256SUMS` has exactly two lines, x86_64 first, each ending in a newline. The gateway, the executor and the tests embed it.
+*   `helper/SHA256SUMS.inputs` has one line: the digest of the sources that the sums were built from.
+
+The digest covers `Cargo.lock`, `Cargo.toml`, `rust-toolchain.toml` and every file below `crates/helper`, `crates/protocol` and `crates/xtask`. Markdown files and names that start with a dot stay out. A symbolic link among the inputs is an error. The digest holds the relative path, the length and the bytes of each file, and no time or mode. So a copy of the tree gives the same value. `ci.yml` has the same list of inputs, and a test compares the two.
+
+`helper-build` computes the digest before and after the build. When a source changed in between, it writes neither file and exits 1.
+
+The build settings are part of the program `xtask`, so the program embeds the files of `crates/xtask` that it was compiled from. Before the build, `helper-build` compares them with the tree. A file can differ because it changed while the run waited for another one. `helper-build` then prints `xtask: the running xtask was built from another <file>: run helper-build again` and exits 1. The next `cargo run` compiles the changed program first. If the same line comes back, the file has an old modification time, and cargo did not see the change. In that case, run `touch <file>` and then `helper-build`.
+
+`helper-build` writes each file to a `.new` file first and then renames it. When the sums change, it removes the old digest before it replaces them and writes the new digest last. So after a run that was cut short, the build of the gateway takes the sums as old. A file that already has the right text stays untouched, so cargo does not rebuild the crates that embed it.
+
+One `helper-build` runs at a time in a folder. It holds a lock on `target/xtask/helper-build.lock`, and a second run prints `xtask: another helper-build is running, waiting for it`.
 
 ### helper-test
 
@@ -72,14 +89,14 @@ On an `x86_64` Linux host, the packages `qemu-user` and `qemu-user-binfmt` give 
 | Code | When |
 | --- | --- |
 | 0 | The command succeeded. |
-| 1 | A `cargo` run failed, an output is missing, `helper/SHA256SUMS` cannot be read or written, a `--check` line differs, or `helper-test` runs off Linux. |
+| 1 | A `cargo` run failed, an output is missing, a source changed during the build, the running `xtask` was built from other sources, a file cannot be read, written or locked, a `--check-release` line differs, or `helper-test` runs off Linux. |
 | 2 | A usage error: no subcommand, an unknown subcommand or option, a repeated option, a missing or unknown triple, or `helper-test` without `--target`. |
 
 Each failure prints one `xtask: <reason>` line on standard error, after the output of the `cargo` run. A usage error also prints the usage. The standard output and standard error of the child `cargo` go through to the caller.
 
 ## Why the bytes match on every host
 
-`rust-lld` and the self-contained musl of the pinned toolchain link a static binary for both targets, on macOS as on Linux. On `x86_64`, the binary is a static PIE: `file` says `static-pie linked`. A static PIE loads no shared library, the same as a plain static binary. So `helper-build --check` runs the same on both systems.
+`rust-lld` and the self-contained musl of the pinned toolchain link a static binary for both targets, on macOS as on Linux. On `x86_64`, the binary is a static PIE: `file` says `static-pie linked`. A static PIE loads no shared library, the same as a plain static binary. So `helper-build` runs the same on both systems, and the check `helper-sums` of `ci.yml` compares the two results.
 
 With only the static flags, each build host gave other bytes, whatever the folder of the clone. Two causes made the difference, and the next sections remove both:
 
@@ -136,7 +153,7 @@ Cargo rebuilds a crate when its flags change, but it does not read the linker sc
 *   `CARGO_TARGET_DIR` and `CARGO_BUILD_TARGET_DIR`. The explicit `--target-dir` wins anyway, so their removal only keeps the environment plain.
 *   `RUSTUP_TOOLCHAIN` and `CARGO`, so that `rust-toolchain.toml` picks the toolchain.
 
-The caller's wrapper still runs. `xtask` passes the value of `RUSTC_WRAPPER`, else of `CARGO_BUILD_RUSTC_WRAPPER`, to its wrapper in `XTASK_INNER_RUSTC_WRAPPER`, and its wrapper runs rustc through it. `ci.yml` sets `RUSTC_WRAPPER` to `sccache`. It caches by the full rustc arguments, after the metadata change, and gives the same bytes. `--check` catches any difference.
+The caller's wrapper still runs. `xtask` passes the value of `RUSTC_WRAPPER`, else of `CARGO_BUILD_RUSTC_WRAPPER`, to its wrapper in `XTASK_INNER_RUSTC_WRAPPER`, and its wrapper runs rustc through it. `ci.yml` sets `RUSTC_WRAPPER` to `sccache`. It caches by the full rustc arguments, after the metadata change, and gives the same bytes. The job `helper-build` of `ci.yml` builds without it.
 
 ### Settings that still change the bytes
 
@@ -146,12 +163,14 @@ A `.cargo/config.toml` in a parent folder of the clone, or in the cargo home, ca
 *   `target.<triple>.linker`
 *   `build.rustc-wrapper` and `build.rustc`
 
-Its `rustflags` settings cannot, because Cargo uses `CARGO_ENCODED_RUSTFLAGS` before any of them. Its `build.target-dir` cannot move the outputs, because of the explicit `--target-dir`. The comparison of `--check` assumes that no such file sets these settings.
+Its `rustflags` settings cannot, because Cargo uses `CARGO_ENCODED_RUSTFLAGS` before any of them. Its `build.target-dir` cannot move the outputs, because of the explicit `--target-dir`. The comparison of two builds assumes that no such file sets these settings.
 
 ## Files
 
 *   [Cargo.toml](Cargo.toml): the package `xtask`, not published, with `sha2` as its only dependency.
 *   [no-comment.ld](no-comment.ld): the linker script that drops the `.comment` section. `xtask` passes a copy of it under `target/xtask/`.
+*   [src/lib.rs](src/lib.rs): the library, with the SHA-256 in hex form.
+*   [src/inputs.rs](src/inputs.rs): the inputs of the helper, their digest, and the verdict on `helper/SHA256SUMS`: fresh, missing or old.
 *   [src/main.rs](src/main.rs): the program, and the rustc wrapper of the child `cargo`. The pure parts have unit tests in the same file, and the parts that run `cargo` and rustc stay thin.
 
 ## Test

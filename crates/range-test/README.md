@@ -322,7 +322,8 @@ Run it from the repository root, on Linux or macOS:
 cargo run --release --locked -p range-test -- --suite domain --run <run folder> [--stage lookup]... [--case <name>]
 ```
 
-It needs Docker with Compose v2, `openssl` and `python3`.
+It needs Docker with Compose v2, `cargo`, `openssl` and `python3`.
+`range/domain/up.sh` builds the helper with `cargo` before it builds the images.
 The run folder is outside the repository, and the suite creates it when it is missing.
 
 *   `--stage <name>` chooses a stage.
@@ -590,7 +591,7 @@ The case writes no line to `signed-plans.jsonl`.
 *   [src/domain/lookup.rs](src/domain/lookup.rs): the cases of the stage `lookup`.
 *   [src/domain/capture.rs](src/domain/capture.rs): the reader of the capture and the rule for where a packet can go.
 *   [src/domain/request.rs](src/domain/request.rs): `--lookup-request`.
-*   [src/domain/range_files.rs](src/domain/range_files.rs): unit tests of the files of `range/domain/`, such as the Rust version of `pins.env`.
+*   [src/domain/range_files.rs](src/domain/range_files.rs): unit tests of the files of `range/domain/`, such as the Rust version of `pins.env` and the build context of the image `builder`.
 *   [src/tools.rs](src/tools.rs): the machines file, the scratch folder, the builds, the gateway and executor processes, the calls of the command line and the scratch scope files.
 *   [src/inspect.rs](src/inspect.rs): the check cases, with the checks of their JSON and of the text form as functions that the unit tests call.
     The states that `detect` expects come from `range/plants.toml`, through the loader of `crates/checks`.
@@ -620,6 +621,9 @@ The SSH client follows `connect_again` and `run_command` of [crates/gateway/src/
 The cases test the gateway from this program, through the binaries that `build` makes, so the test does not link the code it tests.
 
 ## Test
+
+The build needs `helper/SHA256SUMS`.
+In a new clone, write it first with `cargo run --locked -p xtask -- helper-build`.
 
 ```sh
 cargo test -p range-test --locked

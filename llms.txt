@@ -52,7 +52,7 @@ The links are relative to the repository root. The specs in docs/designs/ descri
 - [crates/record-trace/README.md](crates/record-trace/README.md): the build-time converter seawall-record-trace, from the record of a run to traces for everystate conform
 - [specs/README.md](specs/README.md): the TLA+ models of the fix flow, signed plans and the record, their invariants and the trace conformance check
 - [crates/web/README.md](crates/web/README.md): the library that follows the record and folds it into the states of servers, runs and plans, for a later page
-- [crates/xtask/README.md](crates/xtask/README.md): the build tool that builds and tests the static helper and writes or checks helper/SHA256SUMS
+- [crates/xtask/README.md](crates/xtask/README.md): the build tool that builds and tests the static helper, writes helper/SHA256SUMS and compares a build with helper/SHA256SUMS.release
 - [helper/README.md](helper/README.md): the install files of the helper and the SHA-256 lines of its binaries
 - [scripts/README.md](scripts/README.md): the checks, the merge gate and the verifier
 - [range/README.md](range/README.md): the test range of six virtual machines

@@ -1522,7 +1522,7 @@ mod tests {
         assert!(zero_helper_line(&sums.replace("bbbb", "BBBB")).is_err());
     }
 
-    /// The edits match the committed files exactly once.
+    /// The edits match the files of this tree exactly once.
     #[test]
     fn the_changes_match_the_tree() {
         for (change, text) in CHANGES.iter().zip([
@@ -1577,6 +1577,30 @@ mod tests {
         assert!(modified > old);
         assert!(copy_tree(&from, &to, &[]).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The build script of the gateway compares the digest of the helper's sources. A copy of the
+    /// build must give the value of the tree, also after its edit, or its release build fails.
+    #[test]
+    fn a_tree_copy_has_the_digest_of_the_tree() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let want = xtask::inputs::digest(&root).unwrap();
+        let scratch = Scratch::new().unwrap();
+        let copy = scratch.path.join("tree");
+        let skip = ["target", ".git"].map(PathBuf::from);
+        copy_tree(&root, &copy, &skip).unwrap();
+        assert_eq!(xtask::inputs::digest(&copy).unwrap(), want);
+        for change in &CHANGES {
+            let file = copy.join(change.file);
+            let text = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(&file, (change.edit)(&text).unwrap()).unwrap();
+            assert_eq!(
+                xtask::inputs::digest(&copy).unwrap(),
+                want,
+                "{}",
+                change.file
+            );
+        }
     }
 
     /// A text call with `/bin/sh -c <script>` as the program. The shell takes `--socket` and the
