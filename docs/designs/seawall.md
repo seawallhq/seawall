@@ -1071,7 +1071,8 @@ A hardware key there stops only the theft of the key.
         Each file has a stamp from its last read: device, inode, length and ctime.
         ctime counts and mtime does not, because an edit can put mtime back.
         A file that was replaced, a last file that is shorter than what was checked, an older file with another stamp, or fewer files mean that the whole record is read again.
-        When only the ctime of the last file changed, that file is read again and must end as before, because a partial write that the gateway took back looks like this.
+        When the last file changed and has no new line, that file is read again and its checked lines must end as before, because a partial write that the gateway took back looks like this.
+        That holds also when the file grew by half a line, so half a line does not hide an edit.
         When a new file appears, the file before it is checked once more as a whole.
         So an edit of an earlier line that came together with new lines is found then at the latest, and until then the states come from the lines as they were when they were checked.
         Something that does not fit is read once more after 100 ms.
@@ -1081,6 +1082,8 @@ A hardware key there stops only the theft of the key.
         When the last known line is gone or is another line, and the line before it is the one that it followed, the reader gives a note and no alarm.
         That line before is settled from then on, and its loss is an alarm.
         So a person who can write to the record folder can remove one newest line and cause only a note.
+        For this reason, new lines do not end the note.
+        It stays until the caller asks for a new check, and a later line that is taken back replaces it.
         The gateway can also take back a line while the whole record is read, and its next line can go into a file that was read already.
         So when a line does not fit during that read, and the stamp of a file that was read before it is another one, the read begins again and gives no alarm.
     *   Reading a part again.
@@ -1785,10 +1788,26 @@ It has no thread, socket or timer of its own that outlives a call: its caller ca
         `Broken` names the file, the line and the reason.
         `Lost` means that the last known line is not in the record ("Following the record").
         Both stay until the caller asks for a new check with `check_again`.
-        `Unreadable` is an I/O error, and the next call tries again.
+        `check_again` also clears the note of a line that was taken back, so it can clear one that nobody has seen yet.
+        It keeps the last known line, so another record in the same folder stays `Lost`.
+        To accept that record, such as a new one after a damaged folder was moved aside, the caller makes a new `Source`.
+        Only a person decides that, because the new source knows no earlier line and cannot see a loss from before.
+        `Unreadable` is an I/O error.
+        It loses no work: the next call does the same step again, and the first one that works shows the same view as before.
+        After the error, the source lists the folder.
+        When a file that it knows is missing, no new try can read it, so the source begins again and then gives `Broken`, `Lost` or the states.
+        A folder that cannot be listed is an error to wait for.
+        Another record with as many files can also be in the folder after the error.
+        So during the first load, the source looks for changes before it does the step again.
+        When something that was checked changed, it begins again and compares no line of the new record with an old one.
+        New lines of the gateway are added, and no work is lost.
     *   Values.
         The fold holds no value that was read on a server.
         `Source::lines` reads the lines of a part again and checks that they are the lines that the states come from.
+        A line that does not match hides every state, and the source begins again.
+        An I/O error gives `Unreadable` to the caller and changes nothing, because the states come from lines that were checked.
+        `Source::advance` reports only what it meets itself, and it does not read older files while it follows the record.
+        So an older file that cannot be read gives the error at each call of `Source::lines`, while the view stays open.
 *   `crates/web/src/fold.rs` (Create): `Fold`, the states of servers, their lanes and the runs.
     *   Two answers for a server.
         `Fold::report` is the answer of the operation `report` when the view is whole.
@@ -1798,6 +1817,9 @@ It has no thread, socket or timer of its own that outlives a call: its caller ca
         A check that did not run because of its requirement stays Not checked until the check itself has a newer line, also when a re-test makes the requirement clean.
         A clean server whose last complete run is more than 36 hours old is Not checked.
         The time of that run comes with it only when the run itself was clean, and not when only a later re-test made the server clean.
+        A run whose time is more than 5 minutes after now, or cannot be read, also counts as old.
+        Its time names no day on which the server was clean, so it does not come with the word.
+        5 minutes is the difference that the gateway also allows between its clock and the one of a target ("Unfinished actions").
         An old problem keeps its word and is marked as old, because hiding a known problem is worse than an old date.
         While the older files are not read, a server with no complete run so far has the answer "not read yet" and no word.
     *   Lanes.
@@ -1817,6 +1839,10 @@ It has no thread, socket or timer of its own that outlives a call: its caller ca
     A refusal is a line of its plan and leaves the state as it is, with two exceptions: `stopped` of `fix_plan` means that the gateway kept no plan, and `plan_expired` of `fix_approve` that it removed a waiting plan.
     "Planned" says only that the plan was made.
     Whether it still waits is a question to the gateway (`plan_show`), because a gateway that starts again forgets a waiting plan and writes no line.
+    "Approved" says only that the approval was written.
+    What became of the plan is the same question, because a plan whose `intent` line cannot be written waits again.
+    "Failed" says that the apply failed, or that a gateway that started again found that the fix is not applied.
+    In that second case, the fix never ran or the timer undid it, so the server can have had the fix for a time.
 *   `crates/web/tests/source_tests.rs` and `crates/web/tests/fold_tests.rs` (Create): a record that changes while the source follows it, the first load, and the tables of states, lanes and plans.
 *   `crates/web/tests/by_hand.rs` (Create): the time to check 1 GB, and the comparison with `report` on a record of the test range.
 

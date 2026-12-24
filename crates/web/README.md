@@ -17,14 +17,22 @@ No program uses the crate yet. It has no screen and no command, it opens no sock
 | --- | --- | --- |
 | `Reading` | The first read, or a read of the whole record after something in it changed | The next calls of `Source::advance` |
 | `Broken` | A line does not fit. The trouble names the file, the line and the reason | `Source::check_again`, after a person has looked at the record |
-| `Lost` | The record is whole, but the last known line is not in it | `Source::check_again`, when the record that has the line is back |
-| `Unreadable` | The record cannot be read | The next call of `Source::advance` that can read it |
+| `Lost` | The record is whole, but the last known line is not in it | `Source::check_again`, when the record that has the line is back. To accept another record, make a new `Source` |
+| `Unreadable` | An I/O error. The source keeps what it has read | The next call of `Source::advance` that can read the record. If a file is gone, the source reads the whole record again |
+
+A new `Source` accepts the record that is in the folder, for example after a damaged folder was moved aside. It cannot see a loss from before, so a person must decide this.
+
+`Source::lines` can also give `Unreadable`. The view then stays open, and you can ask again.
 
 The gateway takes back its newest line when the disk refuses it. The view then has a note in `taken_back`, and there is no trouble.
 
+A person who removes the newest line causes the same note, so new lines do not end it. `Source::check_again` clears the note, even if nobody has seen it. To hide the note without a new read, remember the `seq` that you have shown.
+
 While `whole` is false, the view has only the newest files. A server with no complete run in them has the answer `NotReadYet`.
 
-The record cannot say whether a started run still goes, or whether a plan still waits. Ask the gateway, with `status` and `plan_show`.
+A run counts as old after 36 hours. A run whose time is more than 5 minutes after now also counts as old, because its time cannot be right. A clean server with an old run is Not checked.
+
+The record cannot say whether a started run still goes, whether a plan still waits, or what became of an approved plan. Ask the gateway, with `status` and `plan_show`.
 
 ## Files
 

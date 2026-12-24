@@ -129,9 +129,9 @@ fn a_server_has_the_word_of_its_worst_line() {
         (vec![], Word::NotChecked),
     ];
     for (checks, word) in words {
-        let fold = fold(&complete(TIME, "r1", "web-1", &checks));
-        assert_eq!(server(&fold, HOURS_36).word, word, "{checks:?}");
-        let old = server(&fold, HOURS_36 + 1);
+        let on_time = fold(&complete(TIME, "r1", "web-1", &checks));
+        assert_eq!(server(&on_time, HOURS_36).word, word, "{checks:?}");
+        let old = server(&on_time, HOURS_36 + 1);
         assert!(old.old);
         let clean = word == Word::Clean;
         assert_eq!(
@@ -140,6 +140,23 @@ fn a_server_has_the_word_of_its_worst_line() {
             "{checks:?}"
         );
         assert_eq!(old.clean_until, clean.then(|| TIME.to_string()));
+
+        // A run after now: 5 minutes are the difference of two clocks, and more is no time of a run.
+        for (time, ahead) in [
+            ("2026-12-20T12:05:00Z", false),
+            ("2026-12-20T12:05:01Z", true),
+        ] {
+            let run = server(&fold(&complete(time, "r1", "web-1", &checks)), 0);
+            assert_eq!(run.old, ahead, "{checks:?} {time}");
+            let own = if ahead && clean {
+                Word::NotChecked
+            } else {
+                word
+            };
+            assert_eq!(run.word, own, "{checks:?} {time}");
+            assert_eq!(run.clean_until, None, "{checks:?} {time}");
+            assert_eq!(run.checked.as_deref(), Some(time));
+        }
     }
     for (state, word) in [
         ("refused", Word::CheckFailed),
@@ -155,7 +172,8 @@ fn a_server_has_the_word_of_its_worst_line() {
     }
     let mut odd = complete(TIME, "r1", "web-1", &[(LOGIN, "clean")]);
     odd[2].time = "yesterday".to_string();
-    assert_eq!(server(&fold(&odd), 0).word, Word::NotChecked);
+    let odd = server(&fold(&odd), 0);
+    assert_eq!((odd.word, odd.clean_until), (Word::NotChecked, None));
     assert_eq!(server(&Fold::default(), 0).checked, None);
 
     // A re-test after the run, of the same machine and of another one under the same name.

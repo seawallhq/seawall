@@ -27,7 +27,9 @@ pub enum PlanState {
     Applying,
     /// The fix was applied and its health checks passed.
     Applied,
-    /// The apply failed and changed nothing.
+    /// The apply failed, or a gateway that started again found that the fix is not applied. In that
+    /// second case, the fix never ran or the timer of the server undid it, so the server can have had
+    /// the fix for a time.
     Failed,
     /// The apply ran and a health check failed, so the reverse comes next.
     ReverseDue,
