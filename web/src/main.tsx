@@ -1,7 +1,10 @@
 import { render, setTrustedTypesPolicy } from "@solidjs/web";
 import { App } from "./app";
-import { start, startAtNewAddress } from "./session";
+import { onOpen, start, startAtNewAddress } from "./session";
+import { follow, tick } from "./state";
 
+onOpen((answer) => void follow(answer));
+setInterval(tick, 1000);
 void start();
 addEventListener("hashchange", startAtNewAddress);
 

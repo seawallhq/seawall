@@ -201,7 +201,7 @@ enum Command {
         command: AdvisoriesCommand,
     },
     /// Open the page for yourself: print an address of 127.0.0.1 that works once, for 2 minutes,
-    /// in a browser on this machine. The page says who you are and your role. It runs until Ctrl-C,
+    /// in a browser on this machine. The page shows the state of your servers. It runs until Ctrl-C,
     /// and it has no option for another address or port.
     Web,
     /// Say what Seawall sends to a model.
@@ -540,7 +540,14 @@ fn main() -> ExitCode {
             AdvisoriesCommand::Import { socket } => commands::advisories::import(&socket),
             AdvisoriesCommand::Status { socket } => commands::advisories::status(&socket),
         },
-        Command::Web => commands::web::web(cli.json),
+        Command::Web => {
+            let paths = web::Paths {
+                record: DEFAULT_RECORD.into(),
+                scope: std::path::Path::new(DEFAULT_ETC).join("scope.toml"),
+                socket: DEFAULT_SOCKET.into(),
+            };
+            commands::web::web(paths, cli.json)
+        }
         Command::Model {
             command: ModelCommand::Statement { config },
         } => commands::model::statement(&config),

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Tests the step web of scripts/check.sh in temporary repositories that hold web/package.json. Without
 # node on PATH, the step is a tool skip in the result line. With node and npm, a failing
-# `xtask web-build --check` fails check.sh. PATH holds only the real bash and git, and stand-ins for the
-# other commands. The repositories have no Cargo.toml, specs/suite.json or scripts/tests/*.sh, so the other
-# steps skip or run nothing.
+# `xtask web-build --check` fails check.sh, and a build that passes without a Chrome is a tool skip. PATH
+# holds only the real bash and git, and stand-ins for the other commands. The repositories have no
+# Cargo.toml, specs/suite.json or scripts/tests/*.sh, so the other steps skip or run nothing.
 set -uo pipefail
 
 root="$(git rev-parse --show-toplevel)" || exit 1
@@ -77,6 +77,18 @@ fi
 args="$(cat "$work/cargo-args" 2>/dev/null)"
 if [ "$args" != "run --locked -p xtask -- web-build --check" ]; then
   echo "FAIL check web (failing build): cargo got '$args'"
+  failures=$((failures + 1))
+fi
+
+# Case 3: the build passes, and web/test/chrome.mjs finds no Chrome. The page was not tested in a browser,
+# so the result line is not a clean PASS.
+new_tools "$work/no-chrome"
+stand_in "$work/no-chrome/node" "[ \"\$*\" != web/test/chrome.mjs ]"
+stand_in "$work/no-chrome/npm" "exit 0"
+stand_in "$work/no-chrome/cargo" "exit 0"
+run_check "$work/no-chrome"
+if [ "$status" -ne 0 ] || [ "$last" != "$want" ]; then
+  echo "FAIL check web (no Chrome): exit $status, last line '$last', want '$want'"
   failures=$((failures + 1))
 fi
 

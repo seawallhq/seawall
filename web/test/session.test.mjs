@@ -5,22 +5,10 @@
 // holds the real server to the same routes, fields and codes.
 
 import assert from "node:assert/strict";
-import { join } from "node:path";
 import { test } from "node:test";
-import { build } from "esbuild";
+import { bundle } from "./bundle.mjs";
 
-const bundled = await build({
-  stdin: {
-    contents: 'export * from "./src/session"; export { flush } from "solid-js";',
-    resolveDir: join(import.meta.dirname, ".."),
-  },
-  write: false,
-  bundle: true,
-  format: "esm",
-  conditions: ["browser"],
-  define: { "process.env.NODE_ENV": '"production"' },
-});
-const MODULE = Buffer.from(bundled.outputFiles[0].contents).toString("base64");
+const MODULE = await bundle('export * from "./src/session"; export { flush } from "solid-js";');
 
 /** One tab with one server. `load` loads the page again, as a reload does. */
 function tab() {
@@ -58,7 +46,7 @@ function tab() {
     return new Response(null, { status: 204 });
   };
   const load = async () => {
-    const page = await import(`data:text/javascript;base64,${MODULE}#${Math.random()}-${loads++}`);
+    const page = await import(`${MODULE}#${Math.random()}-${loads++}`);
     const session = () => {
       page.flush();
       return page.session();

@@ -10,18 +10,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use checks::{CheckLine, Covers, Library, State, counts_as_accepted};
-use gateway::report::{self, Action, Lines, Scanner, StepBody, TargetLine, Whole};
+use gateway::report::{self, Action, Current, Lines, Scanner, StepBody, TargetLine, Whole};
 use protocol::plan_block::parse_utc;
 use serde_json::Value;
 
 use crate::plans::{Plan, PlanStep, Plans};
 
 /// A complete run says something about now for this many seconds.
-const FRESH_SECONDS: u64 = 36 * 60 * 60;
+pub(crate) const FRESH_SECONDS: u64 = 36 * 60 * 60;
 
 /// The time of a run can be this many seconds after `now`, because two clocks differ a little. The
 /// gateway allows a target the same difference (`EXPIRY_MARGIN` in `crates/gateway/src/recover.rs`).
-const CLOCK_DIFFERENCE: u64 = 5 * 60;
+pub(crate) const CLOCK_DIFFERENCE: u64 = 5 * 60;
 
 /// The place of a line in the record, and its time.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,9 +96,36 @@ pub struct Server {
     /// also `None` when the time is more than 5 minutes after now or cannot be read, because such a
     /// time names no day on which the server was clean.
     pub clean_until: Option<String>,
+    /// Whether the word is `NotChecked` only because the last complete run is old. No line says
+    /// that something was not checked.
+    pub clean_but_old: bool,
     /// The line of each check that gives its state, with its `seq`, and the line that stands for
     /// the whole server.
     pub lines: Lines,
+}
+
+/// One check of a whole server, with the word that [`Fold::server`] gave right after it.
+///
+/// A complete run of `check` is one, and so is a run of `retest` that has the line of a check, from
+/// its first line on. A re-test that only has a gate line looked at nothing and is none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Moment {
+    /// The `seq` of its last line.
+    pub seq: u64,
+    /// The time of that line in Unix seconds, or `None` when it cannot be read.
+    pub time: Option<u64>,
+    /// The word at that time.
+    pub word: Word,
+    /// [`Server::clean_but_old`] at that time.
+    pub clean_but_old: bool,
+    /// The time of the complete run that the word rests on. A re-test does not move it.
+    pub run_time: Option<u64>,
+    /// Whether it is a complete run of `check`.
+    pub complete: bool,
+    /// The check whose line is the only one that does not count as accepted, when there is one.
+    pub only: Option<String>,
+    /// The run, by the `seq` of its `started` line.
+    pub run: u64,
 }
 
 /// A stretch of lines of one check that say the same.
@@ -313,6 +340,8 @@ pub struct Fold {
     retest_changes: BTreeMap<(String, String), Vec<Change>>,
     /// By server name, machine and profile.
     lanes: BTreeMap<(String, String, String), Lanes>,
+    /// By server name, machine and profile, in the order of `seq`.
+    moments: BTreeMap<(String, String, String), Vec<Moment>>,
     runs: Vec<Run>,
     open_check: Option<OpenRun>,
     open_retest: Option<OpenRun>,
@@ -328,6 +357,7 @@ impl Default for Fold {
             retests: BTreeMap::new(),
             retest_changes: BTreeMap::new(),
             lanes: BTreeMap::new(),
+            moments: BTreeMap::new(),
             runs: Vec::new(),
             open_check: None,
             open_retest: None,
@@ -461,14 +491,72 @@ impl Fold {
             target.before = self.lanes.get(&key).cloned();
         }
         let first = (name.to_string(), machine.clone(), String::new());
+        let mut profiles = Vec::new();
         for (key, lanes) in self.lanes.range_mut(first..) {
             if key.0 != name || key.1 != machine {
                 break;
             }
             lanes.take(&change);
+            profiles.push(key.2.clone());
+        }
+        if matches!(line, TargetLine::Check(_)) {
+            for profile in profiles {
+                self.moment(name, &machine, &profile, run, &change.at, false);
+            }
         }
         let key = (name.to_string(), machine);
         self.retest_changes.entry(key).or_default().push(change);
+    }
+
+    /// Adds the moment of a run, or moves the one that the run has. The scanner has the line already.
+    fn moment(
+        &mut self,
+        name: &str,
+        machine: &str,
+        profile: &str,
+        run: u64,
+        at: &At,
+        complete: bool,
+    ) {
+        let time = parse_utc(&at.time).ok();
+        // The key of a machine is its identity as text.
+        let identity: Value = serde_json::from_str(machine).unwrap_or_default();
+        let Some(current) = self.scanner.current(name, profile, &identity) else {
+            return;
+        };
+        let lines = self.with_retests(name, Some(machine), current);
+        // No time is before every run, so a clean word does not count without one.
+        let server = known(current, lines, time.unwrap_or_default());
+        let mut bad = unaccepted(&server.lines, &current.lines);
+        let only = match (&server.lines.no_checks, bad.next(), bad.next()) {
+            (None, Some((check, _)), None) => Some(check.clone()),
+            _ => None,
+        };
+        drop(bad);
+        let moment = Moment {
+            seq: at.seq,
+            time,
+            word: server.word,
+            clean_but_old: server.clean_but_old,
+            run_time: parse_utc(&current.time).ok(),
+            complete,
+            only,
+            run,
+        };
+        let key = (name.to_string(), machine.to_string(), profile.to_string());
+        let moments = self.moments.entry(key).or_default();
+        // A run of `check` can end between two lines of one re-test.
+        let own = moments
+            .iter()
+            .enumerate()
+            .rev()
+            .take_while(|(_, moment)| moment.seq > run)
+            .find(|(_, moment)| moment.run == run)
+            .map(|(index, _)| index);
+        if let Some(index) = own {
+            moments.remove(index);
+        }
+        moments.push(moment);
     }
 
     /// Puts the lines of a complete run of `check` into the lanes of its servers. Lines of a re-test
@@ -479,6 +567,7 @@ impl Fold {
             let (Some(profile), Some(machine)) = (target.profile, target.machine) else {
                 continue;
             };
+            self.moment(&name, &machine, &profile, open.started, at, true);
             let others: BTreeSet<String> = target
                 .lines
                 .iter()
@@ -549,14 +638,20 @@ impl Fold {
                 old: false,
                 checked: None,
                 clean_until: None,
+                clean_but_old: false,
                 lines: Lines::default(),
             });
         };
-        let run_was_clean = word(&current.lines, &current.lines) == Word::Clean;
+        let lines = self.with_retests(name, machine(identity).as_deref(), current);
+        Answer::Known(known(current, lines, now))
+    }
+
+    /// The lines of the run, each with the newer line of a re-test of this machine in its place.
+    fn with_retests(&self, name: &str, machine: Option<&str>, current: &Current) -> Lines {
         let mut lines = current.lines.clone();
-        if let Some(machine) = machine(identity) {
+        if let Some(machine) = machine {
             for (check, line) in &mut lines.checks {
-                let key = (name.to_string(), machine.clone(), check.clone());
+                let key = (name.to_string(), machine.to_string(), check.clone());
                 if let Some((seq, retest)) = self.retests.get(&key)
                     && let Some(own) = lines.seqs.get_mut(check)
                     && *seq > *own
@@ -566,25 +661,34 @@ impl Fold {
                 }
             }
         }
-        // `None` when the time cannot be read or is after now, so it does not say when the run was.
-        let time = parse_utc(&current.time)
-            .ok()
-            .filter(|time| *time <= now.saturating_add(CLOCK_DIFFERENCE));
-        let old = time.is_none_or(|time| now > time.saturating_add(FRESH_SECONDS));
-        let mut word = word(&lines, &current.lines);
-        let mut clean_until = None;
-        if word == Word::Clean && old {
-            word = Word::NotChecked;
-            // A newer line of a re-test says nothing about the time of the run.
-            clean_until = (run_was_clean && time.is_some()).then(|| current.time.clone());
-        }
-        Answer::Known(Server {
-            word,
-            old,
-            checked: Some(current.time.clone()),
-            clean_until,
-            lines,
-        })
+        lines
+    }
+
+    /// The checks of a server with this name, profile and `scope::Target::identity`, in the order of
+    /// the record. While the older files are not read, the first ones are missing.
+    pub fn moments(&self, name: &str, profile: &str, identity: &Value) -> &[Moment] {
+        machine(identity)
+            .and_then(|machine| {
+                let key = (name.to_string(), machine, profile.to_string());
+                self.moments.get(&key)
+            })
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// The lines of the state of a server that do not count as accepted, by check id.
+    pub fn unaccepted(
+        &self,
+        name: &str,
+        profile: &str,
+        identity: &Value,
+        server: &Server,
+    ) -> Vec<CheckLine> {
+        let Some(current) = self.scanner.current(name, profile, identity) else {
+            return Vec::new();
+        };
+        unaccepted(&server.lines, &current.lines)
+            .map(|(_, line)| line.clone())
+            .collect()
     }
 
     /// The lanes of a server with this name, profile and `scope::Target::identity`, or `None` when
@@ -624,19 +728,51 @@ fn word(lines: &Lines, run: &Lines) -> Word {
         None if lines.checks.is_empty() => Word::NotChecked,
         None => Word::Clean,
     };
-    let none = BTreeMap::new();
-    lines
-        .checks
-        .iter()
-        .filter(|(check, line)| {
-            let of_run = lines.seqs.get(*check) == run.seqs.get(*check);
-            let beside = if of_run { &run.checks } else { &none };
-            !counts_as_accepted(line, beside, &Covers::default())
-        })
+    unaccepted(lines, run)
         .map(|(_, line)| match line.state {
             State::Finding => Word::Problem,
             State::CheckFailed => Word::CheckFailed,
             State::NotChecked | State::Skipped | State::Clean => Word::NotChecked,
         })
         .fold(whole, Word::min)
+}
+
+/// The lines that do not count as accepted, by the rule of [`word`].
+fn unaccepted<'a>(
+    lines: &'a Lines,
+    run: &'a Lines,
+) -> impl Iterator<Item = (&'a String, &'a CheckLine)> {
+    static NONE: BTreeMap<String, CheckLine> = BTreeMap::new();
+    lines.checks.iter().filter(|(check, line)| {
+        let of_run = lines.seqs.get(*check) == run.seqs.get(*check);
+        let beside = if of_run { &run.checks } else { &NONE };
+        !counts_as_accepted(line, beside, &Covers::default())
+    })
+}
+
+/// The state of a server at `now` from its latest complete run and from `lines`, which are the lines
+/// of that run with newer ones of re-tests over them.
+fn known(current: &Current, lines: Lines, now: u64) -> Server {
+    // `None` when the time cannot be read or is after now, so it does not say when the run was.
+    let time = parse_utc(&current.time)
+        .ok()
+        .filter(|time| *time <= now.saturating_add(CLOCK_DIFFERENCE));
+    let old = time.is_none_or(|time| now > time.saturating_add(FRESH_SECONDS));
+    let mut word = word(&lines, &current.lines);
+    let mut clean_until = None;
+    let clean_but_old = word == Word::Clean && old;
+    if clean_but_old {
+        word = Word::NotChecked;
+        // A newer line of a re-test says nothing about the time of the run.
+        let run_was_clean = self::word(&current.lines, &current.lines) == Word::Clean;
+        clean_until = (run_was_clean && time.is_some()).then(|| current.time.clone());
+    }
+    Server {
+        word,
+        old,
+        checked: Some(current.time.clone()),
+        clean_until,
+        clean_but_old,
+        lines,
+    }
 }

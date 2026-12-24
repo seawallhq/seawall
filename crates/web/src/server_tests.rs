@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use nix::unistd::Uid;
 use serde_json::{Value, json};
 
+use crate::follow::Paths;
 use crate::page::{File, Page};
 use crate::page_list;
 use crate::request::Method;
@@ -51,8 +52,16 @@ fn start(page: &Page, read: Duration, write: Duration) -> Running {
         read,
         write,
         close: Duration::from_secs(1),
+        wait: Duration::from_secs(50),
     };
-    let server = Arc::new(PageServer::start_with(page, settings).unwrap());
+    // There is no scope file, so the list says that, and nothing in it changes later.
+    let nothing = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/no-such-folder");
+    let paths = Paths {
+        record: nothing.join("record"),
+        scope: nothing.join("scope.toml"),
+        socket: nothing.join("socket"),
+    };
+    let server = Arc::new(PageServer::start_with(page, settings, paths).unwrap());
     let address = server.new_address();
     let name = address
         .strip_prefix("http://")
@@ -263,8 +272,14 @@ fn every_route_makes_every_check() {
     let own = running.name.as_str();
     let port = own.split_once(':').unwrap().1;
     let ended_key = running.new_key();
-    let routes = routes(&page);
+    let mut routes = routes(&page);
     assert_eq!(routes.len(), 3 + 4);
+    // The page sends this one by itself. A version that nobody knows gets the whole list at once.
+    routes.push(Route {
+        method: Method::Get,
+        path: "/api/state?since=other-1".to_string(),
+        action: Action::State,
+    });
 
     for Route {
         method,
@@ -386,6 +401,14 @@ fn every_route_makes_every_check() {
                     known.contains(role) && state.get("role").is_some(),
                     "{state}"
                 );
+                assert_eq!(
+                    (&state["names"], &state["servers"]),
+                    (&json!([]), &json!([]))
+                );
+                assert!(
+                    state["version"].is_string() && state["trouble"].is_object(),
+                    "{state}"
+                );
             }
             Action::End => {
                 assert_eq!(answer.status, 204);
@@ -401,6 +424,12 @@ fn every_route_makes_every_check() {
         (Method::Get, "/api/fix/approve", &key[..], 404),
         (Method::Get, "/api/session", "", 403),
         (Method::Post, "/api/state", &key, 405),
+        (Method::Get, "/api/state?", &key, 404),
+        (Method::Get, "/api/state?since=", &key, 404),
+        (Method::Get, "/api/state?since=a&since=b", &key, 404),
+        (Method::Get, "/api/state?other=a", &key, 404),
+        (Method::Post, "/api/end?since=a", &key, 404),
+        (Method::Get, "/?since=a", "", 404),
         (Method::Post, "/", "", 405),
         (Method::Get, "/index.html", "", 404),
         (Method::Get, "/../Cargo.toml", "", 404),
@@ -537,6 +566,56 @@ fn a_slow_client_is_cut_off() {
     wait_for_a_place(&running);
     running.assert_works("clients that never read");
     drop(deaf);
+}
+
+/// Requests that wait take every place, keep the session alive, or go on after its end.
+#[test]
+fn waiting_requests_leave_places_and_end_with_the_session() {
+    let running = patient(&test_page());
+    let key = running.new_key();
+    let ask = |since: &str| {
+        let path = format!("/api/state?since={since}");
+        running.right(Method::Get, &path, "", &key)
+    };
+    // The first list is there when the thread has looked at the scope file.
+    let mut answer = running.send(&ask("none")).json();
+    while answer["trouble"]["kind"] != "scope" {
+        answer = running
+            .send(&ask(answer["version"].as_str().unwrap()))
+            .json();
+    }
+    let version = answer["version"].as_str().unwrap();
+    let before = running.server.last_action();
+    let mut waiting: Vec<TcpStream> = (0..4)
+        .map(|_| {
+            let mut stream = running.connect();
+            stream.write_all(ask(version).text().as_bytes()).unwrap();
+            stream
+        })
+        .collect();
+    let from = Instant::now();
+    while running.server.waiting() < 4 {
+        assert!(
+            from.elapsed() < Duration::from_secs(30),
+            "the requests wait"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(running.send(&ask(version)).status, 503);
+    // Without a place, a page still gets the news that it does not have.
+    assert_eq!(running.send(&ask("none")).status, 200);
+    running.assert_works("four waiting requests");
+    assert!(before.is_some());
+    assert_eq!(running.server.last_action(), before, "a wait is an action");
+
+    let from = Instant::now();
+    let end = running.right(Method::Post, "/api/end", "", &key);
+    assert_eq!(running.send(&end).status, 204);
+    for stream in &mut waiting {
+        assert_eq!(read_answer(stream).unwrap().status, 403);
+    }
+    assert!(from.elapsed() < SOON, "{:?}", from.elapsed());
+    assert_eq!(running.server.waiting(), 0);
 }
 
 /// Waits until a silent connection is not refused at once.

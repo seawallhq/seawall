@@ -40,7 +40,7 @@ const EXPOSURES: [&str; 4] = [
 const UNKNOWN: &str = "unknown";
 
 /// The rank of an exposure: 1 to 4, and 5 for any other name.
-fn rank(exposure: &str) -> usize {
+pub fn rank(exposure: &str) -> usize {
     EXPOSURES
         .iter()
         .position(|e| *e == exposure)

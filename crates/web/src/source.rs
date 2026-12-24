@@ -171,6 +171,12 @@ impl Source {
         })
     }
 
+    /// The bytes of the lines that are checked, and the bytes of the record at the last look. It says
+    /// how far a read is while there is no view.
+    pub fn progress(&self) -> (u64, u64) {
+        self.follower.as_ref().map_or((0, 0), Follower::bytes)
+    }
+
     /// Does the next piece of work. `now` is the clock in Unix seconds. It picks where the first
     /// view opens, and never what is checked. Returns whether there is more to do at once. When not,
     /// the caller waits for [`POLL`].

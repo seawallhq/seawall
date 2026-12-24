@@ -31,11 +31,19 @@ pub fn web_build(workspace: &Path, check: bool) -> Result<(), String> {
         run(
             &web,
             "node",
-            &["--test", "test/build.test.mjs", "test/session.test.mjs"],
+            &[
+                "--test",
+                "test/build.test.mjs",
+                "test/lane.test.mjs",
+                "test/session.test.mjs",
+                "test/state.test.mjs",
+            ],
         )?;
     }
     run(&web, "node", &["build.mjs", "dist.new"])?;
     if check {
+        // Without a Chrome this test says so and passes, unless CI is set.
+        run(&web, "node", &["--test", "test/browser.test.mjs"])?;
         let second = work.join("web-second");
         remove_folder(&second)?;
         copy_folder(&web, &second, &NOT_COPIED)?;

@@ -246,6 +246,8 @@ elif ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
 else
   step web
   cargo run --locked -p xtask -- web-build --check || fail web
+  # Without a Chrome the build skips the test of the page in a browser, and the rest of it counts.
+  node web/test/chrome.mjs || tool_skip web "Chrome is not installed, so no browser tested the page"
 fi
 
 if [ -n "$tool_skips" ]; then
