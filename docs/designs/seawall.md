@@ -829,7 +829,8 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     The plan checks are made under the lock, the others with no lock held.
     Only then does the plan move from pending to running, under the lock.
     The move checks again that the plan is pending and not expired, then that the gateway is not stopped (`stopped`), then that fewer than 8 plans run (`executor_busy`), so a refusal leaves the plan pending.
-    Each run holds at most one executor connection at a time, so the gateway stays within the executor's limit of 8.
+    Each run holds at most one executor connection at a time, so the gateway itself holds at most the 8 that the executor serves.
+    An executor that hangs can still count a connection that the gateway closed at its deadline, and then answers a later request with `busy`.
     Then, in this order:
     1.  An `approval` line, action `fix_approve`, `outputs` the plan with the signer's `key_id`, `key_fingerprint` and `signature`.
         An `intent` line, action `apply`, `outputs` the plan.
@@ -846,7 +847,17 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     *   State map of an executor response: `ok` gives `applied` or `reversed`.
         No connection to the executor socket, a refusal before the mode (`busy` included), `mode_failed` and `helper_refused` give `failed`: the target is as before the request.
         `mode_failed_changed`, `plan_in_use`, `no_result`, another reason, a lost connection or a timeout after the request was sent, and a response of another form give `unknown`.
-        The gateway connects once for each request, writes one line and reads one line of at most 64 KiB, with a write timeout of 60 seconds and a read timeout of 180 seconds (the executor's 10, 30 and 90 seconds, plus margin).
+        The gateway writes one line for each request and reads one line of at most 64 KiB.
+        For `apply`, it makes one attempt to connect ("Stop").
+        For `confirm` and `reverse`, it tries again every 250 milliseconds while the backlog of the socket is full, until the deadline, because they end a change that is already on the target.
+        Any other connect error, such as a missing socket, ends each of the three at once.
+        One deadline of 180 seconds covers the connect, the write and the read together, so an executor that hangs or sends its answer one byte at a time cannot hold a plan in state running.
+        The executor needs at most 122 seconds for a request: 30 for the gate with its connects, 90 for the mode, and 1 each for the close of the channel and of the session.
+        The rest is margin for a busy machine.
+        `EXECUTOR_SECONDS` in `crates/gateway/src/limits.rs` holds the deadline, and tests of the executor and of the command line hold their own times to it.
+        A request that has a connection and no whole answer at the deadline gives `unknown`, never `failed`, because the executor can still finish it.
+        `fix_reverse` or a later start then settles the plan.
+        A request that gets no connection sent nothing, also when the backlog stays full until the deadline.
         An `outcome` line's `outputs` hold `plan_id`, the executor responses and the health outputs.
         The apply outcome of `plan_in_use` also holds `reason` `plan_in_use`: the plan ends `unknown` and keeps the target busy until `fix_reverse` or a later start settles it.
         The `fix_approve` response holds `reason` `plan_in_use` too.
@@ -898,6 +909,8 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         So no change reaches the target from a later attempt, after a stop.
         An `apply` that the executor already has when the stop comes can still run when its one attempt opens.
         `confirm` and `reverse` connect again: they end a change that is already on the target.
+        For the same reason, the gateway tries a `confirm` or a `reverse` again at a full backlog of the executor's socket, and never an `apply`.
+        A `confirm` that already waits there when the stop comes is still sent.
         A gateway that starts stopped still sends the `cancel` of its recovery, which only takes a permission away.
     *   The stop lasts over a restart, because the packaged unit restarts on failure: at start, the last `control` line of the record decides whether the gateway starts stopped.
         No other file holds the state.
@@ -919,6 +932,8 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
 The remaining harm from a compromised machine is denial of service on targets.
 An attacker with the executor can undo signed changes or hold them back, and the gateway can lie about facts.
 The operator undoes the changes with their own access.
+An executor that hangs or is taken over can hold one call of the gateway for 180 seconds.
+The plan then ends `unknown`, and its target stays busy until `fix_reverse` or a later start of the gateway settles it.
 When an approver signs on the machine, the attacker can also get its own plans signed.
 A hardware key there stops only the theft of the key.
 
@@ -1421,6 +1436,7 @@ Crate order, each depending only on those before it: `evidence`.
 *   `crates/gateway/src/advisories.rs` (Create): the import of the security data, the gateway's own copy of it, and the answers to `advisories_import` and `advisories_status` ([check_library_advisories.md](check_library_advisories.md), "Import").
 *   `crates/gateway/src/fix_flow.rs` (Create): plan, approval, intent, call to the executor, health check, outcome, reverse.
     It holds the plan table with its reservation, expiry and busy targets, the plan id, the executor client, the state map and the run of `fix_approve` and `fix_reverse` against a trait for the executor, a trait for the health checks and a record write, so its unit tests fake each one.
+    Every request to the executor, the `cancel` of the recovery included, goes through one function with one deadline for the connect, the write and the read.
 *   `crates/gateway/src/retest.rs` (Create): the pairs of target and check id of the record that `retest` runs ("Re-test"), as a pure scan of the record lines, and the closed pairs whose check id names no built-in check.
 *   `crates/gateway/src/report.rs` (Create): the current state of each target for `report`, from its latest complete run with the profile of the scope file, as a pure scan of the record lines, with the counts by area and exposure, the ranked findings and the exit code.
     `crates/web` uses the same rule, so a page and `seawall report` give the same states.
@@ -1605,7 +1621,7 @@ Crate order, each depending only on those before it: `evidence`.
         [docs/agents.md](../agents.md) gives the output and the refusals.
         `fix reverse <plan>` sends `{"op":"fix_reverse","plan_id"}`.
         `fix approve`, `fix export` and `fix reverse` are for a person in the approvers group.
-        The read timeouts are 570 seconds for `fix approve` (an executor request of at most 240 seconds for `apply`, the health checks' 20 and 10 seconds, and 240 for `confirm` or `reverse`, 510 in all, plus a minute) and 300 seconds for `fix reverse` (one executor request, plus a minute).
+        The read timeouts are 570 seconds for `fix approve` (an executor request of at most 180 seconds for `apply`, the health checks' 20 and 10 seconds, and 180 for `confirm` or `reverse`, 390 in all) and 300 seconds for `fix reverse` (one executor request of at most 180 seconds), so the gateway answers first.
         An accepted response has a `fingerprint`, a `plan_id`, a `target` and a `state`, and for `fix approve` `health`, an array of objects with a known health type as `health`, a port or null as `argument`, a bool `passed` and a `reason` when `passed` is false.
         Each string that the command prints has a closed form, so a line break or a control character in it is `bad_response`.
         An error does not print the value.

@@ -47,16 +47,16 @@ const FIX_PLAN_LIMITS: Limits = Limits {
     timeout_hint: REQUEST_HINT,
 };
 
-/// `fix approve`: `apply` (an executor request of at most 240 seconds, a write of 60 and a read
-/// of 180), the health checks (`ssh_reconnect` 20 and `tcp_connect` 10), then `confirm` or
-/// `reverse` (240): 510 seconds, plus a minute.
+/// `fix approve`: `apply` (an executor request of at most `EXECUTOR_SECONDS`, 180), the health
+/// checks (`ssh_reconnect` 20 and `tcp_connect` 10), then `confirm` or `reverse` (180): at most 390
+/// seconds, so 570 leaves room.
 const FIX_APPROVE_LIMITS: Limits = Limits {
     read_timeout: Duration::from_secs(570),
     max_response: MAX_RESPONSE,
     timeout_hint: PLAN_HINT,
 };
 
-/// `fix reverse`: one executor request of at most 240 seconds, plus a minute.
+/// `fix reverse`: one executor request of at most 180 seconds, so 300 leaves room.
 const FIX_REVERSE_LIMITS: Limits = Limits {
     read_timeout: Duration::from_secs(300),
     max_response: MAX_RESPONSE,
@@ -660,6 +660,19 @@ mod tests {
         use gateway::limits::{CALL_SECONDS, FIX_PLAN_CALLS};
         let longest = Duration::from_secs(FIX_PLAN_CALLS * CALL_SECONDS + 60);
         assert!(FIX_PLAN_LIMITS.read_timeout >= longest);
+    }
+
+    /// The limits are at least the longest `fix_approve` and `fix_reverse`, plus a minute, so the
+    /// gateway answers before the command gives up.
+    #[test]
+    fn the_approve_and_reverse_limits_cover_the_gateway() {
+        use gateway::limits::EXECUTOR_SECONDS;
+        // `ssh_reconnect` has 20 seconds and `tcp_connect` 10. A plan has each at most once.
+        let health = 20 + 10;
+        let approve = Duration::from_secs(2 * EXECUTOR_SECONDS + health + 60);
+        assert!(FIX_APPROVE_LIMITS.read_timeout >= approve);
+        let reverse = Duration::from_secs(EXECUTOR_SECONDS + 60);
+        assert!(FIX_REVERSE_LIMITS.read_timeout >= reverse);
     }
 
     #[test]

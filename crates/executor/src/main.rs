@@ -752,6 +752,14 @@ mod tests {
         }
     }
 
+    /// The gateway waits longer for an answer than a request can take here. The 30 seconds cover the
+    /// close of the channel and of the session, 1 second each, and a busy machine.
+    #[test]
+    fn the_gateway_waits_longer_than_a_request_takes() {
+        let limit = Duration::from_secs(gateway::limits::EXECUTOR_SECONDS);
+        assert!(limit >= read::CALL_TIMEOUT + MODE_TIMEOUT + Duration::from_secs(30));
+    }
+
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
     }

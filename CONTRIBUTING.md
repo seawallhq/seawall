@@ -70,7 +70,7 @@ A new fact, step type or entry in a closed list of the helper needs a task of it
         *   `ACCOUNT_CHECKS` in `accounts.rs`, for a new check of `accounts`
         *   `FILES_CHECKS` in `files.rs`, for a check of `files` that reads a mode
     *   `machine_selection` in `crates/checks/tests/plant_tests.rs`, when the check has a plant
-    *   The unit tests of `crates/gateway/src/check_flow.rs`. A test there holds the limits of `crates/gateway/src/limits.rs`
+    *   The unit tests of `crates/gateway/src/check_flow.rs`. A test there holds the limits of the answers in `crates/gateway/src/limits.rs`
     *   In `crates/gateway/tests/gateway_tests.rs`: for a check that a test gives a state of its own, `check_server`, `check_batch`, `assert_check_lines` with its callers, and one of two lists. `CHECKS`, sorted by id, holds a check of `baseline`, and `STRICT_ONLY` one of `strict` only. The clean values of every other check come from `range/plants.toml`. Checks that share a read must have the same clean value there. The totals of `status` and `report` count all of them
     *   `CHECKS`, sorted by id, in `crates/range-test/src/inspect.rs`, and the line count in its unit test `a_full_check`. A check with `not_on_range` also goes into `NOT_PLANTED` of the same file, or into `VARIANT_ONLY` when a variant plants it
     *   `REVERSIBLE` in `crates/range-test/src/fixes.rs`, for a reversible check that the range plants and whose step the helper performs. The fix cases then run its fix. A check with `not_on_range` or with a step that the helper does not perform yet stays out of the list. For a check that leaves out a distribution, also change the cases `check`, `fix-closes`, `reverse` and `health-fails`

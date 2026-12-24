@@ -740,7 +740,11 @@ Last, it sends `{"op":"fix_approve","plan_id":"<plan>","signature":"<armored SSH
 It stops at the first plan that does not end `applied`, and sends no request for the plans after it.
 The write has a timeout of 60 seconds.
 The read has a timeout of 570 seconds.
-The apply, the health checks and the confirm or reverse take at most 510 seconds, and the command adds a minute.
+The apply, the health checks and the confirm or reverse take at most 390 seconds, so the gateway answers first.
+The gateway waits at most 180 seconds for each executor request.
+When the executor does not answer in that time, the command prints `state: unknown` and exits 1, and the target stays busy.
+The state can also be `reverse_failed` when a reverse got no connection in that time.
+"When the executor does not answer" says what to do.
 A response line over 1 MiB is `bad_response`.
 
 The text output:
@@ -835,7 +839,10 @@ The gateway refuses it to an operator with `not_allowed`.
 The command sends `{"op":"fix_reverse","plan_id":"<plan>"}` and reads one response line.
 The write has a timeout of 60 seconds.
 The read has a timeout of 300 seconds.
-One executor request takes at most 240 seconds, and the command adds a minute.
+The one executor request takes at most 180 seconds, so the gateway answers first.
+When the executor does not answer in that time, the command prints `state: unknown` and exits 1, and the target stays busy.
+The state can also be `reverse_failed` when the reverse got no connection in that time.
+"When the executor does not answer" says what to do.
 A response line over 1 MiB is `bad_response`.
 
 The text output is that of `fix approve` without the `health` lines.
@@ -853,6 +860,64 @@ An accepted response has a `fingerprint`, a `plan_id`, a `target` and a `state`,
 
 After a timeout, the plan can still be running.
 The `outcome` line of the plan id in the record gives its end.
+
+### When the executor does not answer
+
+These steps are for a person in the approvers group who can use `sudo` on the tool's machine.
+An agent can help to read the record and the journal, and runs none of the other steps.
+
+A fix command can end with `state: unknown` or `state: reverse_failed` for several reasons, and its output does not name the reason.
+The target stays busy, so `seawall fix plan` for it is refused with `target_busy` until the plan is settled.
+
+1.  Run `seawall evidence verify`, then read the last `outcome` line of the plan id in the record files.
+    Go on only when `outputs.apply`, `outputs.confirm` or `outputs.reverse` has one of these errors:
+    *   `executor_no_response`
+    *   `executor_unreachable` with a `detail` that ends in `no result within 180 seconds`
+
+    For any other answer, see "The fix_approve operation".
+2.  Look at the executor:
+
+    ```sh
+    systemctl status seawall-executord.service
+    sudo journalctl -u seawall-executord.service
+    ```
+
+3.  If somebody can have taken over the executor, stop and disable it, then go to step 6:
+
+    ```sh
+    sudo systemctl disable --now seawall-executord.service
+    ```
+
+    A disabled executor stays stopped when the machine starts again.
+
+4.  If the executor hangs, restart it:
+
+    ```sh
+    sudo systemctl restart seawall-executord.service
+    ```
+
+    The executor then holds no request, but a command that already runs on the target can still finish.
+    The plan keeps its state until step 5 or step 6 settles it.
+5.  With the executor running, run `seawall fix reverse <plan>`.
+    When the step was applied, this undoes the fix, also when only the `confirm` got no answer.
+    To get the fix back, make a new plan and approve it.
+    If the plan ends `unknown` or `reverse_failed`, go to step 6.
+6.  Restart the gateway:
+
+    ```sh
+    sudo systemctl restart seawall-gatewayd.service
+    ```
+
+    A restart loses the pending plans of all servers, so those need a new plan.
+    With the executor stopped, the gateway settles the plan only in one case.
+    The plan's block is used, or expired more than 5 minutes ago, and the target lists no saved state.
+    If the plan is not settled, "Recovery at start" says what to repair or wait for.
+    With the executor stopped, the person can repair the target only with their own access.
+7.  If you disabled the executor in step 3, enable it again only after the tool's machine is repaired:
+
+    ```sh
+    sudo systemctl enable --now seawall-executord.service
+    ```
 
 ### seawall stop
 
@@ -1763,9 +1828,16 @@ A later start of the gateway settles it ("Recovery at start").
 A copy that ended before the apply and left no saved state gives `plan_replayed` and `failed` instead.
 The target is then as before.
 
-When the gateway cannot reach the executor, the response under `apply` or `reverse` is `{"ok":false,"error":"executor_unreachable","detail":"<text>"}`.
+When the gateway cannot reach the executor, the response under `apply`, `confirm` or `reverse` is `{"ok":false,"error":"executor_unreachable","detail":"<text>"}`.
 When no response of the right form comes back, it is `{"ok":false,"error":"executor_no_response","detail":"<text>"}`.
-The gateway waits up to 180 seconds for a response.
+One limit of 180 seconds covers the whole call, from the connect to the last byte of the response.
+For `apply`, the gateway tries the connection once.
+For `confirm` and `reverse`, it tries again every 250 milliseconds while the executor's queue of waiting connections is full, until the limit.
+Any other failed connection ends the call at once.
+A call that got no connection sent nothing, and its response is `executor_unreachable`.
+At the limit, a call that has a connection gives `executor_no_response` with the detail `no result within 180 seconds`.
+The state is then `unknown`, never `failed`, because the executor can still finish the request.
+"When the executor does not answer" gives the steps for a person.
 
 The plan ends in one of five states:
 
@@ -1830,6 +1902,7 @@ While the gateway is stopped:
 *   When the stop comes after an `ok` apply, the gateway runs no further health check and sends no `confirm`.
     It writes an `outcome` line, action `apply`, state `unknown`, with `"stopped":true` and the health checks that ran in `outputs`.
     The plan ends `unknown`, and its target stays busy.
+    A `confirm` that already waits for a connection to the executor when the stop comes is still sent.
     With a guard delay, the timer on the target reverses the step.
     After `resume`, an approver can reverse the plan with `fix_reverse`.
 *   A failed health check still runs its reverse, because the reverse restores a state in which the tool was connected.

@@ -18,8 +18,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
-use std::os::unix::net::UnixStream;
+use std::io::{self, ErrorKind, Read};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -28,6 +27,7 @@ use checks::{HealthSpec, PlanSpec, StepType};
 use evidence::{Kind, State};
 use gateway::approvers::Signer;
 use gateway::config::Settings;
+use gateway::limits::EXECUTOR_SECONDS;
 use protocol::plan_block::{PlanBlock, PlanError};
 use serde_json::{Value, json};
 
@@ -36,13 +36,10 @@ use crate::health::Outcome;
 /// The longest executor response line, without its line feed.
 const MAX_RESPONSE: usize = 64 * 1024;
 /// The most plans that run at once. Each run holds at most one executor connection at a time, so
-/// the gateway stays within the executor's limit of 8 connections.
+/// the gateway itself holds at most the 8 connections that the executor serves. An executor that
+/// hangs can still count a connection that the gateway closed at its limit, and then answers a later
+/// request with `busy`.
 const MAX_RUNNING: usize = 8;
-/// How long a request to the executor may wait for the executor to take it.
-const EXECUTOR_WRITE_TIMEOUT: Duration = Duration::from_secs(60);
-/// How long the gateway waits for the executor's response: the executor's connect (10 s), gate
-/// (30 s) and mode (90 s), plus margin.
-const EXECUTOR_READ_TIMEOUT: Duration = Duration::from_secs(180);
 /// How long [`call`] waits before it tries to connect again.
 const CONNECT_PAUSE: Duration = Duration::from_millis(250);
 
@@ -514,7 +511,7 @@ impl Drop for Reservation<'_> {
 /// What came back from one executor request.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reply {
-    /// The request never reached the executor: the socket did not connect.
+    /// Nothing was sent to the executor: no connection to its socket was made.
     NotSent(String),
     /// The request may have reached the executor, and no response of the right form came back:
     /// a lost connection, a timeout, a line over 64 KiB or a line that is not a JSON object.
@@ -605,35 +602,75 @@ pub trait HealthChecks {
     fn run(&mut self, check: &HealthSpec) -> Outcome;
 }
 
-/// The executor at a Unix socket: one connection per request, one JSON line out and one in.
+/// The executor at a Unix socket: one [`call`] per request. An `apply` tries the connect once: the
+/// gateway reads the stop flag before it sends `apply`, and a later attempt could send a change after
+/// a stop. `confirm` and `reverse` end a change that is already on the target, so they wait for a
+/// place in a full backlog.
 pub struct SocketExecutor<'a> {
-    pub socket: &'a Path,
+    socket: &'a Path,
+    /// The longest time of one request. Only a test sets another one than `EXECUTOR_SECONDS`.
+    limit: Duration,
+}
+
+impl<'a> SocketExecutor<'a> {
+    pub fn new(socket: &'a Path) -> SocketExecutor<'a> {
+        SocketExecutor {
+            socket,
+            limit: Duration::from_secs(EXECUTOR_SECONDS),
+        }
+    }
 }
 
 impl Executor for SocketExecutor<'_> {
     fn send(&mut self, request: &Value) -> Reply {
-        let stream = match UnixStream::connect(self.socket) {
-            Ok(stream) => stream,
-            Err(e) => {
-                return Reply::NotSent(format!("connecting to {}: {e}", self.socket.display()));
-            }
+        let retry = match request["op"].as_str() {
+            Some("confirm" | "reverse") => Retry::FullBacklog,
+            _ => Retry::Never,
         };
-        let timeouts = stream
-            .set_write_timeout(Some(EXECUTOR_WRITE_TIMEOUT))
-            .and_then(|()| stream.set_read_timeout(Some(EXECUTOR_READ_TIMEOUT)));
-        if let Err(e) = timeouts {
-            return Reply::NotSent(format!("setting the socket timeouts: {e}"));
-        }
-        let mut text = request.to_string();
-        text.push('\n');
-        // A write that fails can still have a response to read: the executor answers a caller
-        // that it refuses before it reads the request.
-        let written = (&stream).write_all(text.as_bytes());
-        let response = read_response(&stream);
-        match (written, response) {
-            (_, Ok(value)) => Reply::Response(value),
-            (Err(e), Err(_)) => Reply::Lost(format!("sending the request: {e}")),
-            (Ok(()), Err(detail)) => Reply::Lost(detail),
+        call(self.socket, request, self.limit, retry)
+    }
+}
+
+/// Which failed connects [`call`] tries again, every [`CONNECT_PAUSE`] and never after its limit.
+pub enum Retry<'a> {
+    /// None: the connect is tried once.
+    Never,
+    /// A full backlog. Another error, such as the missing socket of a stopped executor, ends the
+    /// call at once. macOS refuses a connect to a full backlog like one to a stale socket, so only
+    /// Linux waits.
+    FullBacklog,
+    /// Each error of an executor that starts: a socket that is missing, refuses the connection, has
+    /// a full backlog or has a mode that keeps the gateway out. Each new try takes its pause from
+    /// this time, which the caller can keep for its next call. With nothing left, the connect is
+    /// tried once.
+    Start(&'a mut Duration),
+}
+
+impl Retry<'_> {
+    /// Whether to try again after this error.
+    fn again(&mut self, error: ErrorKind) -> bool {
+        // A full backlog is `WouldBlock` on Linux and `ConnectionRefused` on macOS. The executor
+        // opens the mode of its socket after the bind, so a connect in between is
+        // `PermissionDenied`.
+        match self {
+            Retry::Never => false,
+            Retry::FullBacklog => error == ErrorKind::WouldBlock,
+            Retry::Start(left) => {
+                let passes = matches!(
+                    error,
+                    ErrorKind::NotFound
+                        | ErrorKind::ConnectionRefused
+                        | ErrorKind::WouldBlock
+                        | ErrorKind::PermissionDenied
+                );
+                match left.checked_sub(CONNECT_PAUSE) {
+                    Some(rest) if passes => {
+                        **left = rest;
+                        true
+                    }
+                    _ => false,
+                }
+            }
         }
     }
 }
@@ -645,12 +682,10 @@ const RESPONSE_BYTES: u64 = MAX_RESPONSE as u64 + 1;
 /// write and the read end together after `limit`, whatever the executor does: also when it accepts
 /// no connection, takes no request or sends its answer one byte at a time.
 ///
-/// The connect does not wait for a place in the backlog. A socket that is missing, refuses the
-/// connection, has a full backlog or has a mode that keeps the gateway out is tried again every
-/// [`CONNECT_PAUSE`], and each new try takes that pause from `retry`, which the caller can keep for
-/// its next call. With nothing left in `retry` the connect is tried once. Once a connection exists,
-/// the request is sent once.
-pub fn call(socket: &Path, request: &Value, limit: Duration, retry: &mut Duration) -> Reply {
+/// One attempt to connect does not wait for a place in the backlog. `retry` says which failed
+/// attempts are made again. Once a connection exists, the request is sent once, and every end without
+/// a whole answer is [`Reply::Lost`]: the executor can still run the request.
+pub fn call(socket: &Path, request: &Value, limit: Duration, retry: Retry<'_>) -> Reply {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .enable_time()
@@ -680,32 +715,21 @@ pub fn call(socket: &Path, request: &Value, limit: Duration, retry: &mut Duratio
 }
 
 /// The connection of [`call`].
-async fn connect(socket: &Path, retry: &mut Duration) -> Result<tokio::net::UnixStream, String> {
+async fn connect(socket: &Path, mut retry: Retry<'_>) -> Result<tokio::net::UnixStream, String> {
     loop {
         let error = match tokio::net::UnixStream::connect(socket).await {
             Ok(stream) => return Ok(stream),
             Err(e) => e,
         };
-        // A full backlog is `WouldBlock` on Linux and `ConnectionRefused` on macOS. The executor
-        // opens the mode of its socket after the bind, so a connect in between is
-        // `PermissionDenied`.
-        let again = matches!(
-            error.kind(),
-            ErrorKind::NotFound
-                | ErrorKind::ConnectionRefused
-                | ErrorKind::WouldBlock
-                | ErrorKind::PermissionDenied
-        );
-        match retry.checked_sub(CONNECT_PAUSE) {
-            Some(left) if again => *retry = left,
-            _ => return Err(error.to_string()),
+        if !retry.again(error.kind()) {
+            return Err(error.to_string());
         }
         tokio::time::sleep(CONNECT_PAUSE).await;
     }
 }
 
-/// The write and the read of [`call`]. As in `SocketExecutor`, a write that fails can still have a
-/// response to read.
+/// The write and the read of [`call`]. A write that fails can still have a response to read: the
+/// executor answers a caller that it refuses before it reads the request.
 async fn exchange(mut stream: tokio::net::UnixStream, request: &[u8]) -> Result<Value, String> {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
     let written = stream.write_all(request).await;
@@ -720,16 +744,6 @@ async fn exchange(mut stream: tokio::net::UnixStream, request: &[u8]) -> Result<
         (Err(e), Err(_)) => Err(format!("sending the request: {e}")),
         (_, response) => response,
     }
-}
-
-/// Reads one response line of at most `MAX_RESPONSE` bytes that holds a JSON object.
-fn read_response(stream: &UnixStream) -> Result<Value, String> {
-    let mut line = Vec::new();
-    BufReader::new(stream)
-        .take(RESPONSE_BYTES)
-        .read_until(b'\n', &mut line)
-        .map_err(|e| format!("reading the response: {e}"))?;
-    parse_response(line)
 }
 
 /// The response in what was read of a response line, up to `RESPONSE_BYTES`.
@@ -1076,6 +1090,7 @@ mod tests {
 
     use std::collections::VecDeque;
     use std::fs;
+    use std::io::{BufRead, BufReader, Write};
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
     use std::thread;
@@ -2105,7 +2120,8 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let socket = dir.join("x.sock");
-        let mut executor = SocketExecutor { socket: &socket };
+        let mut executor = SocketExecutor::new(&socket);
+        assert_eq!(executor.limit, Duration::from_secs(EXECUTOR_SECONDS));
         assert!(matches!(executor.send(&json!({})), Reply::NotSent(_)));
 
         let listener = UnixListener::bind(&socket).unwrap();
@@ -2145,8 +2161,7 @@ mod tests {
 
     /// A call that tries the connect once.
     fn call_once(socket: &Path, request: &Value, limit: Duration) -> Reply {
-        let mut retry = Duration::ZERO;
-        call(socket, request, limit, &mut retry)
+        call(socket, request, limit, Retry::Never)
     }
 
     #[test]
@@ -2176,11 +2191,11 @@ mod tests {
         let request = json!({ "op": "cancel", "target": "web-1", "plan_id": "p1" });
         let mut retry = SOON;
         assert_eq!(
-            call(&socket, &request, SOON, &mut retry),
+            call(&socket, &request, SOON, Retry::Start(&mut retry)),
             Reply::Response(json!({ "ok": true }))
         );
         for _ in 0..4 {
-            let reply = call(&socket, &request, SOON, &mut retry);
+            let reply = call(&socket, &request, SOON, Retry::Start(&mut retry));
             assert!(matches!(reply, Reply::Lost(_)), "{reply:?}");
         }
         assert_eq!(retry, SOON);
@@ -2211,7 +2226,12 @@ mod tests {
             (&stream).write_all(b"{\"ok\":true}\n").unwrap();
         });
         let mut retry = Duration::from_secs(10);
-        let reply = call(&socket, &json!({}), Duration::from_secs(20), &mut retry);
+        let reply = call(
+            &socket,
+            &json!({}),
+            Duration::from_secs(20),
+            Retry::Start(&mut retry),
+        );
         assert_eq!(reply, Reply::Response(json!({ "ok": true })));
         assert!(retry <= Duration::from_secs(9), "{retry:?}");
         server.join().unwrap();
@@ -2232,7 +2252,7 @@ mod tests {
         // A socket that stays closed ends the wait.
         let mut retry = CONNECT_PAUSE * 3;
         let start = Instant::now();
-        let reply = call(&socket, &json!({}), SOON * 2, &mut retry);
+        let reply = call(&socket, &json!({}), SOON * 2, Retry::Start(&mut retry));
         assert!(matches!(reply, Reply::NotSent(_)), "{reply:?}");
         assert_eq!(retry, Duration::ZERO);
         assert!(start.elapsed() >= CONNECT_PAUSE * 3);
@@ -2250,7 +2270,12 @@ mod tests {
         });
         let request = json!({ "op": "cancel" });
         let mut retry = Duration::from_secs(10);
-        let reply = call(&socket, &request, Duration::from_secs(20), &mut retry);
+        let reply = call(
+            &socket,
+            &request,
+            Duration::from_secs(20),
+            Retry::Start(&mut retry),
+        );
         assert_eq!(reply, Reply::Response(json!({ "ok": true })));
         assert!(retry < Duration::from_secs(10), "{retry:?}");
         assert_eq!(server.join().unwrap(), format!("{request}\n"));
@@ -2262,21 +2287,21 @@ mod tests {
         let socket = folder.path("x.sock");
         let mut retry = CONNECT_PAUSE * 3;
         let start = Instant::now();
-        let reply = call(&socket, &json!({}), SOON * 2, &mut retry);
+        let reply = call(&socket, &json!({}), SOON * 2, Retry::Start(&mut retry));
         assert!(matches!(reply, Reply::NotSent(_)), "{reply:?}");
         assert!(start.elapsed() >= CONNECT_PAUSE * 3);
         assert!(start.elapsed() < SOON);
         assert_eq!(retry, Duration::ZERO);
         // The next call tries once.
         let start = Instant::now();
-        let reply = call(&socket, &json!({}), SOON, &mut retry);
+        let reply = call(&socket, &json!({}), SOON, Retry::Start(&mut retry));
         assert!(matches!(reply, Reply::NotSent(_)), "{reply:?}");
         assert!(start.elapsed() < CONNECT_PAUSE);
 
         // The limit of the call ends the wait too.
         let mut retry = Duration::from_secs(60);
         let start = Instant::now();
-        let reply = call(&socket, &json!({}), SHORT, &mut retry);
+        let reply = call(&socket, &json!({}), SHORT, Retry::Start(&mut retry));
         assert!(matches!(reply, Reply::NotSent(_)), "{reply:?}");
         assert!(start.elapsed() < SOON);
     }
@@ -2287,7 +2312,12 @@ mod tests {
         // A path below a file.
         fs::write(folder.path("file"), "").unwrap();
         let mut retry = SOON;
-        let reply = call(&folder.path("file/x.sock"), &json!({}), SOON, &mut retry);
+        let reply = call(
+            &folder.path("file/x.sock"),
+            &json!({}),
+            SOON,
+            Retry::Start(&mut retry),
+        );
         assert!(matches!(reply, Reply::NotSent(_)), "{reply:?}");
         assert_eq!(retry, SOON);
     }
@@ -2329,7 +2359,7 @@ mod tests {
         let _full = runtime.block_on(crate::backlog::full_backlog(&socket));
         let mut retry = Duration::from_secs(60);
         let start = Instant::now();
-        let reply = call(&socket, &json!({}), SHORT, &mut retry);
+        let reply = call(&socket, &json!({}), SHORT, Retry::Start(&mut retry));
         assert!(matches!(reply, Reply::NotSent(_)), "{reply:?}");
         assert!(start.elapsed() >= SHORT);
         assert!(start.elapsed() < SOON, "{:?}", start.elapsed());
@@ -2340,13 +2370,336 @@ mod tests {
         assert!(matches!(reply, Reply::NotSent(_)), "{reply:?}");
         assert!(start.elapsed() < CONNECT_PAUSE);
     }
+
+    /// `apply` ends at once at a full backlog. `confirm` and `reverse` get the place that comes free
+    /// after a moment, and send their request once. Only Linux tells a full backlog from a stale
+    /// socket.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_confirm_and_a_reverse_wait_for_a_place_in_the_backlog() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .unwrap();
+        let folder = peers::Folder::new("place");
+        for op in ["confirm", "reverse"] {
+            let socket = folder.path(&format!("{op}.sock"));
+            let (listener, waiting) = runtime.block_on(crate::backlog::full_backlog(&socket));
+            let mut executor = SocketExecutor {
+                socket: &socket,
+                limit: Duration::from_secs(20),
+            };
+            let start = Instant::now();
+            let reply = executor.send(&json!({ "op": "apply" }));
+            assert!(matches!(reply, Reply::NotSent(_)), "{reply:?}");
+            assert!(start.elapsed() < CONNECT_PAUSE);
+
+            let listener = listener.into_std().unwrap();
+            listener.set_nonblocking(false).unwrap();
+            let server = thread::spawn(move || {
+                thread::sleep(SHORT);
+                // The connections that filled the backlog end without a request.
+                drop(waiting);
+                loop {
+                    let (stream, _) = listener.accept().unwrap();
+                    let mut line = String::new();
+                    BufReader::new(&stream).read_line(&mut line).unwrap();
+                    if !line.is_empty() {
+                        (&stream).write_all(b"{\"ok\":true}\n").unwrap();
+                        return (listener, line);
+                    }
+                }
+            });
+            let request = json!({ "op": op, "target": "web-1", "plan_id": "p1" });
+            let start = Instant::now();
+            let reply = executor.send(&request);
+            assert_eq!(reply, Reply::Response(json!({ "ok": true })), "{op}");
+            assert!(start.elapsed() >= SHORT, "{op}: {:?}", start.elapsed());
+            let (listener, line) = server.join().unwrap();
+            assert_eq!(line, format!("{request}\n"));
+            listener.set_nonblocking(true).unwrap();
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                ErrorKind::WouldBlock,
+                "{op}: a request went out twice"
+            );
+        }
+    }
+
+    /// A backlog that stays full ends `confirm` and `reverse` at the limit, with nothing sent.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_confirm_and_a_reverse_at_a_backlog_that_stays_full_end_at_the_limit() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .unwrap();
+        let folder = peers::Folder::new("stays");
+        let socket = folder.path("x.sock");
+        let _full = runtime.block_on(crate::backlog::full_backlog(&socket));
+        let limit = Duration::from_secs(1);
+        for op in ["confirm", "reverse"] {
+            let mut executor = SocketExecutor {
+                socket: &socket,
+                limit,
+            };
+            let start = Instant::now();
+            let reply = executor.send(&json!({ "op": op }));
+            assert!(start.elapsed() >= limit, "{op}: {:?}", start.elapsed());
+            assert!(start.elapsed() < SOON, "{op}: {:?}", start.elapsed());
+            let Reply::NotSent(detail) = reply else {
+                panic!("{op}: {reply:?}");
+            };
+            assert!(detail.ends_with("no result within 1 seconds"), "{detail}");
+        }
+    }
+
+    /// The wait is for a full backlog only: a stopped executor ends every request at once.
+    #[test]
+    fn a_confirm_and_a_reverse_do_not_wait_for_a_stopped_executor() {
+        let folder = peers::Folder::new("stopped");
+        let stale = folder.path("stale.sock");
+        drop(UnixListener::bind(&stale).unwrap());
+        for socket in [stale, folder.path("missing.sock")] {
+            for op in ["confirm", "reverse"] {
+                let start = Instant::now();
+                let reply = SocketExecutor::new(&socket).send(&json!({ "op": op }));
+                assert!(matches!(reply, Reply::NotSent(_)), "{op}: {reply:?}");
+                assert!(start.elapsed() < SOON, "{op}: {:?}", start.elapsed());
+            }
+        }
+    }
+
+    /// The limit of the calls to an executor that hangs. It also holds for the calls that the peer
+    /// answers with `ok`, so it leaves a busy machine time for them.
+    const HANG_LIMIT: Duration = Duration::from_secs(5);
+
+    /// The executor at a socket with a short limit, and the operation and the time of each call.
+    struct TimedExecutor<'a> {
+        inner: SocketExecutor<'a>,
+        calls: Vec<(String, Duration)>,
+    }
+
+    impl TimedExecutor<'_> {
+        fn new(socket: &Path) -> TimedExecutor<'_> {
+            TimedExecutor {
+                inner: SocketExecutor {
+                    socket,
+                    limit: HANG_LIMIT,
+                },
+                calls: Vec::new(),
+            }
+        }
+    }
+
+    impl Executor for TimedExecutor<'_> {
+        fn send(&mut self, request: &Value) -> Reply {
+            let start = Instant::now();
+            let reply = self.inner.send(request);
+            let op = request["op"].as_str().unwrap().to_string();
+            self.calls.push((op, start.elapsed()));
+            reply
+        }
+    }
+
+    /// A case of `an_executor_that_hangs_leaves_the_plan_unknown`.
+    struct HangCase {
+        plan: Plan,
+        /// The plan is applied, and the case is its reverse. Otherwise the case is its approval.
+        applied: bool,
+        /// The first health check fails.
+        unhealthy: bool,
+        /// The operations that go to the executor. The peer answers all but the last with `ok`.
+        ops: &'static [&'static str],
+        /// The health checks that run.
+        health: usize,
+        /// The record lines.
+        lines: &'static [(&'static str, &'static str, Option<&'static str>)],
+    }
+
+    fn hang_cases() -> [HangCase; 4] {
+        // The step of the account lock has no guard delay, so no armed timer explains an `unknown`.
+        let account = || plan_of("default-account-unlocked", Some("guest"), "web-1", "p1");
+        [
+            HangCase {
+                plan: password_plan("p1"),
+                applied: false,
+                unhealthy: false,
+                ops: &["apply"],
+                health: 0,
+                lines: &[
+                    ("approval", "fix_approve", None),
+                    ("intent", "apply", None),
+                    ("outcome", "apply", Some("unknown")),
+                ],
+            },
+            HangCase {
+                plan: password_plan("p1"),
+                applied: false,
+                unhealthy: false,
+                ops: &["apply", "confirm"],
+                health: 1,
+                lines: &[
+                    ("approval", "fix_approve", None),
+                    ("intent", "apply", None),
+                    ("outcome", "apply", Some("unknown")),
+                ],
+            },
+            HangCase {
+                plan: account(),
+                applied: true,
+                unhealthy: false,
+                ops: &["reverse"],
+                health: 0,
+                lines: &[
+                    ("intent", "reverse", None),
+                    ("outcome", "reverse", Some("unknown")),
+                ],
+            },
+            HangCase {
+                plan: account(),
+                applied: false,
+                unhealthy: true,
+                ops: &["apply", "reverse"],
+                health: 1,
+                lines: &[
+                    ("approval", "fix_approve", None),
+                    ("intent", "apply", None),
+                    ("outcome", "apply", Some("failed")),
+                    ("intent", "reverse", None),
+                    ("outcome", "reverse", Some("unknown")),
+                ],
+            },
+        ]
+    }
+
+    fn check_hang(case: &HangCase, socket: &Path, name: &str) {
+        let plan = &case.plan;
+        let mut executor = TimedExecutor::new(socket);
+        let mut health = FakeHealth::default();
+        if case.unhealthy {
+            health.fail = plan.health.clone();
+        }
+        let mut record = Record::new(None);
+        let table = table_with(plan);
+        let response = if case.applied {
+            table.set_state(&plan.id, PlanState::Applied);
+            let plan = table.start_reverse(&plan.id, NOW).unwrap();
+            reverse(&table, &plan, &mut executor, &mut |l| record.write(l))
+        } else {
+            let plan = table.start_approve(&plan.id, NOW).unwrap();
+            let write = &mut |l| record.write(l);
+            approve(
+                &table,
+                &plan,
+                &approval(),
+                &mut executor,
+                &mut health,
+                write,
+            )
+        };
+
+        let ops: Vec<&str> = executor.calls.iter().map(|(op, _)| op.as_str()).collect();
+        assert_eq!(ops, case.ops, "{name}");
+        let (op, took) = executor.calls.last().unwrap();
+        assert!(*took >= HANG_LIMIT, "{name}: {took:?}");
+        assert!(
+            *took < HANG_LIMIT + Duration::from_secs(10),
+            "{name}: {took:?}"
+        );
+        assert_eq!(health.ran.len(), case.health, "{name}");
+
+        assert_eq!(record.shape(), case.lines, "{name}");
+        let outputs = &record.lines.last().unwrap().outputs;
+        assert_eq!(
+            outputs[op.as_str()],
+            json!({
+                "ok": false,
+                "error": "executor_no_response",
+                "detail": "no result within 5 seconds",
+            }),
+            "{name}"
+        );
+        if op == "confirm" {
+            assert_eq!(outputs["apply"]["ok"], true, "{name}");
+        }
+
+        assert_eq!(response["state"], "unknown", "{name}");
+        assert_eq!(state(&table, &plan.id), PlanState::Unknown, "{name}");
+        assert_eq!(
+            table.reserve(&plan.target, NOW).err(),
+            Some("target_busy"),
+            "{name}"
+        );
+        assert!(table.check_reverse(&plan.id, NOW).is_ok(), "{name}");
+    }
+
+    #[test]
+    fn an_executor_that_hangs_leaves_the_plan_unknown() {
+        let folder = peers::Folder::new("hang");
+        let mut cases = Vec::new();
+        for hang in [
+            peers::Hang::NoAccept,
+            peers::Hang::NoAnswer,
+            peers::Hang::SingleBytes,
+        ] {
+            for case in hang_cases() {
+                let name = format!("{hang:?} {}", case.ops.join(" "));
+                let socket = folder.path(&format!("{}.sock", cases.len()));
+                peers::answer_then_hang(&socket, case.ops.len() - 1, hang);
+                cases.push((case, socket, name));
+            }
+        }
+        thread::scope(|scope| {
+            for (case, socket, name) in &cases {
+                scope.spawn(move || check_hang(case, socket, name));
+            }
+        });
+    }
+
+    #[test]
+    fn a_request_that_was_never_sent_is_not_unknown() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .unwrap();
+        let folder = peers::Folder::new("unsent");
+        let full = folder.path("full.sock");
+        let _full = runtime.block_on(crate::backlog::full_backlog(&full));
+        for socket in [full, folder.path("missing.sock")] {
+            let plan = password_plan("p1");
+            let table = table_with(&plan);
+            let plan = table.start_approve(&plan.id, NOW).unwrap();
+            let mut executor = TimedExecutor::new(&socket);
+            let mut record = Record::new(None);
+            let response = approve(
+                &table,
+                &plan,
+                &approval(),
+                &mut executor,
+                &mut FakeHealth::default(),
+                &mut |l| record.write(l),
+            );
+            let [(op, took)] = &executor.calls[..] else {
+                panic!("{:?}", executor.calls);
+            };
+            assert_eq!(op, "apply");
+            assert!(*took < HANG_LIMIT / 2, "{socket:?}: {took:?}");
+            let line = record.lines.last().unwrap();
+            assert_eq!(line.state, Some(State::Failed), "{socket:?}");
+            assert_eq!(line.outputs["apply"]["error"], "executor_unreachable");
+            assert_eq!(response["state"], "failed", "{socket:?}");
+            assert_eq!(state(&table, "p1"), PlanState::Failed);
+            assert!(table.reserve("web-1", NOW).is_ok(), "{socket:?}");
+        }
+    }
 }
 
 /// Peers at the executor's socket, for the tests of the call and of the recovery.
 #[cfg(test)]
 pub mod peers {
     use std::fs;
-    use std::io::Write;
+    use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
     use std::path::{Path, PathBuf};
     use std::thread;
@@ -2377,11 +2730,44 @@ pub mod peers {
     /// Accepts one connection at the path and sends it one byte every 50 ms, with no line feed,
     /// until the other side closes.
     pub fn send_single_bytes(socket: &Path) {
+        answer_then_hang(socket, 0, Hang::SingleBytes);
+    }
+
+    /// How a peer hangs.
+    #[derive(Debug, Clone, Copy)]
+    pub enum Hang {
+        /// It accepts no further connection and keeps its listener.
+        NoAccept,
+        /// It accepts one more connection and sends nothing.
+        NoAnswer,
+        /// It accepts one more connection and sends one byte every 50 ms, with no line feed.
+        SingleBytes,
+    }
+
+    /// Listens at the path, answers the first `answers` requests with `ok` and then hangs. The
+    /// socket is there when this returns.
+    pub fn answer_then_hang(socket: &Path, answers: usize, hang: Hang) {
         let listener = UnixListener::bind(socket).unwrap();
         thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            while stream.write_all(b" ").is_ok() {
-                thread::sleep(Duration::from_millis(50));
+            for _ in 0..answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                stream.write_all(b"{\"ok\":true}\n").unwrap();
+            }
+            let mut stream = match hang {
+                Hang::NoAccept => None,
+                Hang::NoAnswer | Hang::SingleBytes => Some(listener.accept().unwrap().0),
+            };
+            if let (Hang::SingleBytes, Some(stream)) = (hang, &mut stream) {
+                while stream.write_all(b" ").is_ok() {
+                    thread::sleep(Duration::from_millis(50));
+                }
+                return;
+            }
+            // The listener and the stream stay open until the test process ends.
+            loop {
+                thread::park();
             }
         });
     }

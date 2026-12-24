@@ -112,8 +112,11 @@ The gateway never waits for it.
 *   [src/limits.rs](src/limits.rs): the limits of one page of results, of the line of one check, of a response line and of the calls of a `fix_plan`.
     The command line takes its limits from them.
     They follow from the limits of one check, so a new check does not change them.
+    It also holds the limit of one request to the executor, with its reason.
 *   [src/fix_flow.rs](src/fix_flow.rs): the plan table, the stop flag, the plan block with its nonce, the executor client, and the run of `fix_approve` and `fix_reverse`.
-    `call` sends one request to the executor with one deadline for the connect, the write and the read together.
+    `call` sends every request to the executor, with one deadline for the connect, the write and the read together.
+    A `confirm` or `reverse` waits inside that deadline while the backlog of the executor's socket is full.
+    An `apply` does not wait.
 *   [src/startup.rs](src/startup.rs): the one read of the record at start, for the recovery, the check files, the state of the domains and the imports of security data.
 *   [src/drafts.rs](src/drafts.rs): the drafts, the approved check files and the taken ids, built from the record lines.
     It holds the validation of a draft and the rules of `check_approve` and `check_withdraw`.

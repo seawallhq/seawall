@@ -1,6 +1,9 @@
 //! The bounds of the answers to `status` and `fix_plan`, which the command line uses for its read
-//! timeouts and its longest response line. They live here because the command line depends on this
-//! crate and not on `checks`. None of them follows from the number of the checks: the tests of
+//! timeouts and its longest response line, and the limit of a request to the executor. They live
+//! here because the command line depends on this crate and not on `checks`. The tests of the
+//! executor and of the command line hold their own times to the limit of the executor.
+//!
+//! None of the bounds of the answers follows from the number of the checks: the tests of
 //! `check_flow.rs` hold a library of 400 checks to them, and the built-in library.
 //!
 //! `status` gives the results of a target in pages of whole lines, so its longest answer follows
@@ -20,6 +23,15 @@ use protocol::facts::Fact;
 
 /// The seconds that one helper call takes at most.
 pub const CALL_SECONDS: u64 = 30;
+
+/// The seconds that one `apply`, `confirm` or `reverse` request to the executor takes at most, from
+/// the connect to the last byte of the answer.
+///
+/// The executor itself needs at most 122 seconds after it has the request: 30 for the gate with its
+/// connects, 90 for the mode command, and 1 each for the close of the channel and of the session.
+/// The rest is margin for a busy machine. A call that ends at this limit leaves its plan
+/// `unknown`, so a limit below the executor's own time would do that to a fix that still works.
+pub const EXECUTOR_SECONDS: u64 = 180;
 
 /// The most helper calls of one `fix_plan`: the gate, `os_release` and the reads of one check and
 /// of all its requirements, which the library loader bounds.
