@@ -649,7 +649,9 @@ fn settle_outcome(line: &[u8], target: &str) -> Outcome {
         .collect();
     for id in &failed {
         lines.extend(plan_lines(id, "reverse_failed"));
-        lines.push(format!("what to do: run seawall fix reverse {id}"));
+        lines.push(format!(
+            "what to do: run seawall fix reverse {id}. When that changes nothing, {RESTART}"
+        ));
     }
     if !failed.is_empty() {
         let ids = failed.join(" ");
@@ -1505,7 +1507,9 @@ mod tests {
             format!("plan: {other}"),
             "target: web-1".into(),
             "state: reverse_failed".into(),
-            format!("what to do: run seawall fix reverse {other}"),
+            format!(
+                "what to do: run seawall fix reverse {other}. When that changes nothing, {RESTART}"
+            ),
         ];
         let busy = format!("web-1 is still busy, reverse failed: {other}");
         let mut response = json!({"ok": true, "target": "web-1", "plans": []});
@@ -1544,7 +1548,7 @@ mod tests {
         assert_eq!(o.lines, [format!("next try: {UNTIL}")]);
 
         // The first plan got its line. The steps settled the second one, whose line failed. The target
-        // lists the third one, so only a reverse ends it.
+        // lists the third one, so another settlement does not end it.
         let other = "pfedcba9876543210";
         let listed = "p00112233aabbccdd";
         let o = settle_of(

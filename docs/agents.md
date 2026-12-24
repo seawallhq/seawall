@@ -1214,7 +1214,7 @@ The state is `failed` when the step is not applied, `reversed` when it is revers
 An `unknown` plan has the line `what to do:`, with the text of the table in "seawall fix approve".
 
 The command does not settle a plan with the state `reverse_failed`, but such a plan keeps the target busy.
-The output lists each such plan last, with the line `what to do: run seawall fix reverse <plan id>`.
+The output lists each such plan last, with the line `what to do: run seawall fix reverse <plan id>. When that changes nothing, restart the gateway: sudo systemctl restart seawall-gatewayd.service`.
 When the target has no plan to settle and no plan with a failed reverse, the output is `no plan of <target> has an unknown end`.
 
 The fingerprint line comes last.

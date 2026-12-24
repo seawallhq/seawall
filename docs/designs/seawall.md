@@ -1142,7 +1142,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         When neither the plan table nor the scope file has the target, the answer is the refusal `not_in_scope`, so a mistyped name does not look like a free target.
         `scope_file_invalid` is the refusal when the scope file cannot be read there.
     *   The response is `{"ok":true,"target","plans":[{"plan_id","state"}],"fingerprint"}`, and a plan that stays `unknown` has the three more fields of `fix_approve`.
-        It also has `listed` true when `pending` lists it, because only a `fix_reverse` ends such a plan.
+        It also has `listed` true when `pending` lists it: another `fix_settle` does not end such a plan until a `fix_reverse` or the timer takes it off the list.
         `record_failed` has `target` and `plans` too, and `settle_wait` has `next_try`, a UTC time.
 *   **Stop.** `seawall stop` makes the gateway refuse new plans and finish no further steps of running ones, and stops a run of `check` and a run of `retest` before their next target.
     `seawall resume`, by an approver, clears it.
@@ -2005,7 +2005,7 @@ Crate order, each depending only on those before it: `evidence`.
         The read timeout is 390 seconds: 60 for the read of the record, 270 for the steps and a minute.
         It prints `plan:`, `target:` and `state:` for each plan and, for one that is still `unknown`, the line `what to do:` of `fix approve`.
         After `record_failed`, a plan with neither `reason` nor `listed` has the advice to run the command again.
-        A plan in `reverse_failed` gets the same lines, with the advice to run `seawall fix reverse`.
+        A plan in `reverse_failed` gets the same lines, with the advice to run `seawall fix reverse`, and to restart the gateway when that changes nothing.
         Exit 0 when no plan of the target is `unknown` or `reverse_failed`, also when there was nothing to settle, else 1.
         `settle_wait` prints `next try: <time>`, exit 1.
     *   `stop` sends `{"op":"stop"}` and `resume`, for a person in the approvers group, sends `{"op":"resume"}`, each with a read timeout of 60 seconds for one record write.

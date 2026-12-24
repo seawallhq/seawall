@@ -103,7 +103,7 @@ mod skip;
 mod startup;
 mod unchanged;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
@@ -4315,7 +4315,6 @@ pub(crate) mod tests {
     use std::os::fd::AsRawFd;
     use std::sync::atomic::{AtomicBool, AtomicU32};
 
-    use crate::health::ssh_server::{Reply, SshServer, helper_checksum, random_key};
     use nix::fcntl::{FcntlArg, FdFlag, fcntl};
     use nix::sys::socket::{AddressFamily, SockFlag, SockType, UnixAddr, connect, socket};
     use russh::keys::ssh_key::LineEnding;

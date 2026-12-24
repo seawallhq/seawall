@@ -364,8 +364,8 @@ pub struct OutcomeLine {
 }
 
 impl OutcomeLine {
-    /// Whether the target lists the plan in `pending`. Such a plan is not settled, and only a reverse
-    /// ends it.
+    /// Whether the target lists the plan in `pending`. Such a plan is not settled until a reverse or the
+    /// timer takes it off the list.
     pub fn listed(&self) -> bool {
         let pending = self.outputs.get("pending").and_then(Value::as_array);
         pending.is_some_and(|ids| ids.iter().any(|id| *id == self.plan_id))
