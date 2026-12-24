@@ -97,10 +97,10 @@ A run that fails removes the files that it made. Two cases need a repair by hand
 
     If the file `installation` exists, remove nothing, because the key folder holds the keys of the installation. Run `sudo seawall probe key` again with the same `--etc`, `--keys` and `--gateway-user` as `seawall init`.
 
-    If the file does not exist, remove the key files and the folders `gw` and `exec` with these commands. If you gave `--keys`, put your folder in the first line:
+    If the file does not exist, remove the key files and the folders `gw` and `exec` with these commands. If you gave `--keys`, put your folder between the quotes in the first line:
 
     ```sh
-    keys=/var/lib/seawall/keys
+    keys="/var/lib/seawall/keys"
     sudo rm -f "$keys/gw/read" "$keys/gw/probe" "$keys/exec/write" "$keys/read.pub" "$keys/write.pub" "$keys/probe.pub"
     sudo rmdir "$keys/gw" "$keys/exec"
     ```
