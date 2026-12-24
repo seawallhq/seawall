@@ -8,6 +8,8 @@
 mod backlog;
 #[path = "support/feed.rs"]
 mod feed;
+#[path = "support/full_pipe.rs"]
+mod full_pipe;
 #[path = "support/signing.rs"]
 mod signing;
 #[path = "support/ssh_server.rs"]
@@ -444,11 +446,22 @@ fn a_stop_with_no_counts_writes_nothing() {
     assert_eq!(gw.records().len(), 1);
 }
 
-/// The count cannot be written, and the message about it cannot be printed.
 #[test]
 fn a_stop_ends_with_a_broken_standard_error() {
     let (reader, stderr) = std::io::pipe().unwrap();
     drop(reader);
+    a_stop_ends_with(stderr);
+}
+
+/// The reader is open and does not read, so a write to standard error blocks.
+#[test]
+fn a_stop_ends_with_a_full_standard_error() {
+    let (_reader, stderr) = full_pipe::full_pipe();
+    a_stop_ends_with(stderr);
+}
+
+/// Stops a gateway whose count cannot be written, and whose message about it cannot be printed.
+fn a_stop_ends_with(stderr: std::io::PipeWriter) {
     let mut gw = stoppable_gateway(stderr.into());
     let mut client = gw.connect();
     refused(&client.send("{}"), "no_role");

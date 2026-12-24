@@ -1,0 +1,199 @@
+//! The error messages of the threads that a slow standard error must not hold up.
+//!
+//! A write to a full pipe blocks until its reader reads again, and the callers here can hold a lock.
+//! So one thread prints the messages, and a caller only puts its message into a short queue. A
+//! message that finds the queue full is lost. The next one that gets a place names the number of the
+//! lost ones. A standard error that cannot be written, such as a pipe with no reader, loses its
+//! messages with no number.
+
+use std::fmt::Display;
+use std::io::{self, Write};
+use std::sync::mpsc::{self, SyncSender};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::thread;
+use std::time::Duration;
+
+/// The most messages that wait for the thread.
+const QUEUE: usize = 64;
+
+/// The log of this process.
+static LOG: OnceLock<Log> = OnceLock::new();
+
+struct Message {
+    /// The number of messages that were lost just before this one.
+    lost: u64,
+    text: String,
+}
+
+impl Message {
+    fn lines(&self) -> String {
+        let text = format!("seawall-gatewayd: {}\n", self.text);
+        match self.lost {
+            0 => text,
+            lost => format!("seawall-gatewayd: messages lost before the next one: {lost}\n{text}"),
+        }
+    }
+}
+
+#[derive(Default)]
+struct State {
+    /// The messages in the queue, and the one that the thread prints.
+    waiting: usize,
+    /// The messages that were lost since the last one that got a place.
+    lost: u64,
+}
+
+#[derive(Default)]
+struct Shared {
+    state: Mutex<State>,
+    printed: Condvar,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+struct Log {
+    queue: SyncSender<Message>,
+    shared: Arc<Shared>,
+}
+
+impl Log {
+    /// Starts the thread that prints to `out`. It never holds the lock while it prints.
+    fn start(mut out: impl Write + Send + 'static) -> io::Result<Log> {
+        let (queue, messages) = mpsc::sync_channel::<Message>(QUEUE);
+        let shared = Arc::new(Shared::default());
+        let printer = Arc::clone(&shared);
+        thread::Builder::new().spawn(move || {
+            for message in messages {
+                let _ = out.write_all(message.lines().as_bytes());
+                printer.lock().waiting -= 1;
+                printer.printed.notify_all();
+            }
+        })?;
+        Ok(Log { queue, shared })
+    }
+
+    fn send(&self, text: String) {
+        let mut state = self.shared.lock();
+        let lost = state.lost;
+        if self.queue.try_send(Message { lost, text }).is_ok() {
+            state.waiting += 1;
+            state.lost = 0;
+        } else {
+            state.lost += 1;
+        }
+    }
+
+    fn wait(&self, limit: Duration) -> bool {
+        let printed = &self.shared.printed;
+        let waited =
+            printed.wait_timeout_while(self.shared.lock(), limit, |state| state.waiting > 0);
+        waited.unwrap_or_else(PoisonError::into_inner).0.waiting == 0
+    }
+}
+
+/// Starts the thread of the log. The thread gets the signal mask of the caller.
+pub fn start() -> io::Result<()> {
+    if LOG.get().is_none() {
+        // When two callers start one at the same time, the thread of the second ends at once.
+        let _ = LOG.set(Log::start(io::stderr())?);
+    }
+    Ok(())
+}
+
+/// Prints the message without ever waiting for standard error. Only when the thread of the log
+/// cannot start does the caller print it itself, and that ends the start of the gateway.
+pub fn error(message: impl Display) {
+    // The error of a failed start is the empty `LOG`.
+    let _ = start();
+    match LOG.get() {
+        Some(log) => log.send(message.to_string()),
+        None => {
+            let _ = writeln!(io::stderr(), "seawall-gatewayd: {message}");
+        }
+    }
+}
+
+/// Waits until every message is printed, but not longer than `limit`. It says whether they are.
+pub fn wait(limit: Duration) -> bool {
+    LOG.get().is_none_or(|log| log.wait(limit))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::{Receiver, Sender};
+
+    const LONG: Duration = Duration::from_secs(10);
+
+    /// Tells the test about each write, then blocks until the test lets it go on.
+    struct Stalled {
+        arrived: Sender<()>,
+        go_on: Receiver<()>,
+        text: Arc<Mutex<String>>,
+    }
+
+    impl Write for Stalled {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let _ = self.arrived.send(());
+            // An error means that the test let every write go on.
+            let _ = self.go_on.recv();
+            let text = std::str::from_utf8(bytes).unwrap();
+            self.text.lock().unwrap().push_str(text);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_full_queue_loses_messages_and_names_their_number() {
+        let (arrived, arrivals) = mpsc::channel();
+        let (go, go_on) = mpsc::channel();
+        let text = Arc::new(Mutex::new(String::new()));
+        let log = Log::start(Stalled {
+            arrived,
+            go_on,
+            text: Arc::clone(&text),
+        })
+        .unwrap();
+        log.send("0".into());
+        // The thread holds the first message, so the queue has all its places.
+        arrivals.recv_timeout(LONG).unwrap();
+        for i in 1..=QUEUE + 3 {
+            log.send(i.to_string());
+        }
+        assert!(!log.wait(Duration::from_millis(10)));
+        drop(go);
+        assert!(log.wait(LONG));
+        log.send("after".into());
+        log.send("last".into());
+        assert!(log.wait(LONG));
+
+        let mut expected: Vec<String> = (0..=QUEUE).map(|i| i.to_string()).collect();
+        expected.push("messages lost before the next one: 3".into());
+        expected.extend(["after".into(), "last".into()]);
+        let text = text.lock().unwrap();
+        let lines: Vec<&str> = text
+            .lines()
+            .map(|line| line.strip_prefix("seawall-gatewayd: ").unwrap())
+            .collect();
+        assert_eq!(lines, expected);
+    }
+
+    #[test]
+    fn a_broken_output_ends_no_wait() {
+        let (reader, writer) = io::pipe().unwrap();
+        drop(reader);
+        let log = Log::start(writer).unwrap();
+        for i in 0..3 {
+            log.send(i.to_string());
+        }
+        assert!(log.wait(LONG));
+    }
+}

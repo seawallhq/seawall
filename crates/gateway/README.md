@@ -96,6 +96,8 @@ The gateway never waits for it.
 *   [src/main.rs](src/main.rs): the service, its socket, the caller's role, the refusals and the record writes.
     It also holds the thread of a run, `status` of a run with its pages, and the `report` request.
     Its run table has one place for a run of `check` and one for a run of `retest`.
+*   [src/log.rs](src/log.rs): the messages about failed record writes on standard error, printed by a thread of their own.
+    A standard error that blocks holds up neither the counts nor the stop.
 *   [src/no_role.rs](src/no_role.rs): which refused requests of users without a role get a record line, and the counts of the others.
 *   [src/scope.rs](src/scope.rs): the scope file and its checks, the profile of each target, the `[[domain]]` tables, the host-key pin and the expected helper checksum.
     It also compares the approver keys of a target with those of the tool's machine.
@@ -163,6 +165,8 @@ The gateway never waits for it.
     Each test ends with a check of the record by [scripts/verify_chain.py](../../scripts/verify_chain.py).
 *   [tests/support/backlog.rs](tests/support/backlog.rs): a socket whose backlog is full, for the tests on Linux.
     The unit tests of `src/fix_flow.rs` use it too.
+*   [tests/support/full_pipe.rs](tests/support/full_pipe.rs): a full pipe whose reader does not read, for a standard error that blocks.
+    The unit tests of `src/main.rs` use it too.
 *   [tests/support/feed.rs](tests/support/feed.rs): folders of security data as `seawall-fetch` writes them, with small made-up data.
     The unit tests of `src/advisories.rs` use it too.
 *   [tests/support/signing.rs](tests/support/signing.rs): approver keys made from fixed seeds, their approvers lines and their signatures over a block.

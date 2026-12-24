@@ -648,7 +648,11 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     *   One thread writes the counts.
         SIGTERM and SIGINT write every open count, then end the gateway with code 0.
         A failed write of a count ends neither the thread nor the stop, also when standard error cannot take the message about it.
-        SIGKILL, a crash or a power loss loses the counts of at most the last minute.
+        Another thread prints the messages about failed writes from a queue of 64, so a standard error that blocks holds up neither of them.
+        A message that finds the queue full is lost, and the next one that gets a place names the number of the lost ones.
+        The stop waits at most 2 seconds until the messages are printed.
+        SIGKILL, a crash or a power loss loses the open counts.
+        They cover at most the last minute, unless writes to the record failed.
     *   The counts have a lock of their own, which a request of a user with a role never takes.
 
     The gateway reads the caller's user when it accepts a connection.
@@ -1423,6 +1427,7 @@ Crate order, each depending only on those before it: `evidence`.
 *   `crates/gateway/README.md` (Create): the arguments of `seawall-gatewayd`, the files of the crate, its test command and its design sections.
 *   `crates/gateway/src/main.rs` (Create): the service, its socket, caller identity, the record writer, the refusals, the thread that writes the counts of `no_role.rs`, and the stop by SIGTERM or SIGINT.
     Its unit tests cover two users without a role that send 500 requests each, the shared count, an operator who is served meanwhile, a line that is too long, a count line that cannot be written, and the thread.
+*   `crates/gateway/src/log.rs` (Create): the thread that prints the messages about failed record writes and the error that ends a start, with its queue ("Messages").
 *   `crates/gateway/src/no_role.rs` (Create): the windows and the counts of the refused requests without a role ("Messages"), with no record and no thread, so its unit tests give the time.
 *   `crates/gateway/src/scope.rs` (Create): the scope file and its checks, the profile of each target, the domains, the lookup by name, the host-key pin and its SHA-256 fingerprint, and the expected helper checksums: `expected_helper_checksums()` gives the lines of `helper/SHA256SUMS` and `helper/SHA256SUMS.previous`, built into the gateway.
 *   `crates/gateway/src/read.rs` (Create): runs `seawall-helper inspect` over SSH as `seawall-read` for any fact of the closed list.
@@ -1452,6 +1457,7 @@ Crate order, each depending only on those before it: `evidence`.
 *   `crates/gateway/tests/scope_domain_tests.rs` and `crates/gateway/tests/test_hooks_off.rs` (Create): the rules of the `[[domain]]` tables, and a build without the feature `test-ranges` that has no test hook ([domain_assessment.md](domain_assessment.md), "Test hooks").
 *   `crates/gateway/tests/support/signing.rs` (Create): signs plan blocks for the tests of the gateway.
 *   `crates/gateway/tests/support/feed.rs` (Create): writes generations of made-up security data for the tests of the import.
+*   `crates/gateway/tests/support/full_pipe.rs` (Create): a full pipe whose reader does not read, for the tests of the gateway and of `main.rs`.
 *   `crates/gateway/src/clock.rs` (Create): the time of the tool's machine and its day in UTC, for the record, the plans and the release check.
 *   `crates/gateway/src/health.rs` (Create): the two health types, `ssh_reconnect` and `tcp_connect`, each with its time limit and its outcome.
     Its unit tests cover a pass, a fail and a timeout of each against the test SSH server and a local listener.
@@ -1471,7 +1477,8 @@ Crate order, each depending only on those before it: `evidence`.
     Stop then resume comes with `stop` and `resume`: a stop by an operator, the `stopped` refusals, a restart on the same record that is still stopped and a resume by an approver.
     A resume by an operator is refused and recorded.
     The end by SIGTERM and by SIGINT: the open count is in the record, the exit code is 0 and the gateway starts again on the record, and with nothing counted the end writes no line.
-    A record and a standard error that both cannot be written: the end by SIGTERM still has the exit code 0, and the thread writes the count once the record is back.
+    A record that cannot be written, with a standard error that has no reader or is full: the end by SIGTERM still has the exit code 0.
+    For the same two, a unit test of `main.rs` checks that the thread writes the count once the record is back.
     An unfinished action found at start: an apply intent with no outcome, settled `unknown` or `failed` from `nonce` and `pending`, and `unknown` for a target that is not reachable.
     `retest`: the answer before the run ends, a second `retest` and two at once, a `check` and a `stop` beside it, a restart and a failed record write during it, `config_invalid`, `report` and `fix_plan` after it, a weakness that returns after a fix (CUJ 5), with the exact batch, an `always` check on every target at each `retest` and a `findings` check only with a closed finding, an empty scope file, a package finding that `retest` reports until the version changes (CUJ 4), a check id with no built-in check (`skipped_checks`), a target that left the scope file (`skipped`), a target that fails the gate with and without a line in the record, `scope_file_invalid`, `retest` while stopped and `record_unreadable`.
     Another record at the path (an empty folder, an older copy, a foreign record): no operation writes to it, also not in the middle of a run or a fix, and the gateway goes on when the right folder is back.

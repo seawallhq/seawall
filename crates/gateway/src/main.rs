@@ -71,7 +71,11 @@ mod content;
 mod domain_flow;
 mod drafts;
 mod fix_flow;
+#[cfg(test)]
+#[path = "../tests/support/full_pipe.rs"]
+mod full_pipe;
 mod health;
+mod log;
 mod no_role;
 mod recover;
 mod retest;
@@ -120,6 +124,8 @@ use crate::content::Stored;
 use crate::drafts::{Approvals, Draft, DraftFile, Refused};
 use crate::no_role::{Answer, Count, Refusals};
 
+/// How long the end of the gateway waits for standard error to take the last messages.
+const LOG_WAIT: Duration = Duration::from_secs(2);
 /// The longest request line, without its line feed.
 const MAX_LINE: usize = 64 * 1024;
 /// The size at which the record starts a new file.
@@ -1490,7 +1496,7 @@ impl Gateway {
             state: None,
         };
         let write = || self.write_inputs(None, inputs, None, entry).is_some();
-        // A panic poisons the writer lock, so the next append opens the record again.
+        // The writer takes back what a panic left of the line before it writes the next one.
         panic::catch_unwind(AssertUnwindSafe(write)).unwrap_or(false)
     }
 
@@ -1527,14 +1533,15 @@ impl Gateway {
 
     /// Writes every open count and ends the process with code 0. It holds the lock of the counts to
     /// the end, so no request is counted after the last line. A count that cannot be written goes
-    /// to standard error.
+    /// to standard error, which has [`LOG_WAIT`] to take it.
     fn stop(&self) -> ! {
         let refusals = self.lock_refusals();
         for count in refusals.all() {
             if !self.write_count(&count) {
-                log_error(format_args!("not in the record: {count}"));
+                log::error(format_args!("not in the record: {count}"));
             }
         }
+        log::wait(LOG_WAIT);
         process::exit(0);
     }
 
@@ -1867,7 +1874,7 @@ impl Gateway {
         match self.append(&mut event, prepare) {
             Ok(fingerprint) => Some(fingerprint),
             Err(e) => {
-                log_error(format_args!("writing the record: {e}"));
+                log::error(format_args!("writing the record: {e}"));
                 None
             }
         }
@@ -3450,15 +3457,10 @@ impl Drop for Slot {
     }
 }
 
-/// Prints the error, and ignores a standard error that cannot be written, such as a pipe with no
-/// reader. `eprintln!` panics there, which would end a thread that the gateway needs to the end.
-fn log_error(message: impl std::fmt::Display) {
-    let _ = writeln!(io::stderr(), "seawall-gatewayd: {message}");
-}
-
-/// Prints the error and exits with code 1.
+/// Prints the error, after the messages before it, and exits with code 1.
 fn fail(message: impl std::fmt::Display) -> ! {
-    log_error(message);
+    log::error(message);
+    log::wait(LOG_WAIT);
     process::exit(1);
 }
 
@@ -3764,13 +3766,9 @@ fn strict_profile(library: &Library) -> Result<(), String> {
 /// Waits for one of the signals, which every thread blocks, and stops the gateway. Before the
 /// gateway is ready there is nothing to write.
 fn stop_on_signal(signals: &SigSet, gateway: &OnceLock<Arc<Gateway>>) -> ! {
-    loop {
-        match signals.wait() {
-            Ok(_) => break,
-            Err(Errno::EINTR) => {}
-            Err(e) => fail(format_args!("waiting for a signal: {e}")),
-        }
-    }
+    // There is no error to handle. `sigwait` returns its error number, and `SigSet::wait` looks for
+    // -1 only, so it never gives an `Err`. The set is fixed and valid, so `sigwait` has no error.
+    let _ = signals.wait();
     match gateway.get() {
         Some(gateway) => gateway.stop(),
         None => process::exit(0),
@@ -3790,6 +3788,9 @@ fn main() {
     let signals = SigSet::from_iter([Signal::SIGTERM, Signal::SIGINT]);
     if let Err(e) = signals.thread_block() {
         fail(format_args!("blocking the stop signals: {e}"));
+    }
+    if let Err(e) = log::start() {
+        fail(format_args!("starting the thread of the log: {e}"));
     }
     let ready = Arc::new(OnceLock::new());
     let for_stop = Arc::clone(&ready);
@@ -5808,28 +5809,63 @@ pub(crate) mod tests {
         }
     }
 
-    /// The test runs itself again in a child process, because the standard error of this process
-    /// belongs to every test.
+    /// Set in the child process of a test that runs itself again.
+    const CHILD: &str = "SEAWALL_TEST_CHILD";
+
+    /// Runs the test of this name again in a child process with this standard error, because the
+    /// one of this process belongs to every test. A child whose standard error is full cannot print
+    /// a failed assertion and hangs, so it has a time limit.
+    fn run_again(name: &str, stderr: io::PipeWriter) {
+        let mut child = process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("tests::{name}"), "--nocapture"])
+            .env(CHILD, "1")
+            .stdout(process::Stdio::piped())
+            .stderr(stderr)
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        let mut in_time = true;
+        while child.try_wait().unwrap().is_none() {
+            if start.elapsed() > Duration::from_secs(60) {
+                in_time = false;
+                child.kill().unwrap();
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let output = child.wait_with_output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(in_time, "the child process did not end: {stdout}");
+        assert!(output.status.success(), "{stdout}");
+        assert!(stdout.contains("1 passed"), "{stdout}");
+    }
+
     #[test]
     fn the_counts_go_on_with_a_broken_standard_error() {
-        const CHILD: &str = "SEAWALL_TEST_BROKEN_STDERR";
         if std::env::var_os(CHILD).is_none() {
             let (reader, stderr) = io::pipe().unwrap();
             drop(reader);
-            let name = "tests::the_counts_go_on_with_a_broken_standard_error";
-            let output = process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", name, "--nocapture"])
-                .env(CHILD, "1")
-                .stderr(stderr)
-                .output()
-                .unwrap();
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(output.status.success(), "{stdout}");
-            assert!(stdout.contains("1 passed"), "{stdout}");
+            run_again("the_counts_go_on_with_a_broken_standard_error", stderr);
             return;
         }
         assert!(writeln!(io::stderr(), "no reader").is_err());
-        let (gateway, dir) = test_gateway("no-role-stderr");
+        the_counts_go_on("no-role-broken-stderr");
+    }
+
+    #[test]
+    fn the_counts_go_on_with_a_full_standard_error() {
+        if std::env::var_os(CHILD).is_none() {
+            let (_reader, stderr) = full_pipe::full_pipe();
+            run_again("the_counts_go_on_with_a_full_standard_error", stderr);
+            return;
+        }
+        the_counts_go_on("no-role-full-stderr");
+        // The messages about the failed writes still wait for the reader.
+        assert!(!log::wait(Duration::from_millis(10)));
+    }
+
+    /// The thread of the counts writes a count once the record is back, after a try that failed.
+    fn the_counts_go_on(name: &str) {
+        let (gateway, dir) = test_gateway(name);
         *gateway.lock_refusals() = Refusals::new(Duration::from_millis(100));
         let record = &gateway.config.record;
         let saved = dir.join("saved");

@@ -188,7 +188,7 @@ A run writes its `intent` line, one `proof` or `refusal` line for each domain, a
 | `failed` | A record write failed, or the run was not able to start | `null` |
 | `unknown` | The gateway ended first, or it was not able to write the line. Its next start writes the line | `null` |
 
-A `refusal` line has one of these reasons. A request refused before its operation starts can also have a reason that all operations share, such as `no_role`.
+A `refusal` line has one of these reasons. A request refused before its operation starts can also have a reason that all operations share, such as `malformed_request`. The `no_role` line of a user without a role names no operation ([Requests without a role](#requests-without-a-role)).
 
 | Reason | `action` | When |
 | --- | --- | --- |
