@@ -1,0 +1,24 @@
+; lookups.test: an SPF record with 11 lookups, one over the limit, and wildcard DNS. stub-ct makes its
+; certificate names.
+; up.sh replaces the marker between the at signs.
+$ORIGIN lookups.test.
+$TTL 60
+@ IN SOA ns-a.range.test. host.range.test. 1 60 60 60 60
+@ IN NS ns-a.range.test.
+@ IN NS ns-b.range.test.
+_seawall-proof IN TXT "seawall-proof=@PROOF_LOOKUPS@"
+; One record of two strings, because a string holds at most 255 bytes. A reader joins them without a space.
+@ IN TXT "v=spf1 include:spf-01.lookups.test include:spf-02.lookups.test include:spf-03.lookups.test include:spf-04.lookups.test include:spf-05.lookups.test include:spf-06.lookups.test " "include:spf-07.lookups.test include:spf-08.lookups.test include:spf-09.lookups.test include:spf-10.lookups.test include:spf-11.lookups.test -all"
+spf-01 IN TXT "v=spf1 ip4:10.89.0.22 -all"
+spf-02 IN TXT "v=spf1 ip4:10.89.0.22 -all"
+spf-03 IN TXT "v=spf1 ip4:10.89.0.22 -all"
+spf-04 IN TXT "v=spf1 ip4:10.89.0.22 -all"
+spf-05 IN TXT "v=spf1 ip4:10.89.0.22 -all"
+spf-06 IN TXT "v=spf1 ip4:10.89.0.22 -all"
+spf-07 IN TXT "v=spf1 ip4:10.89.0.22 -all"
+spf-08 IN TXT "v=spf1 ip4:10.89.0.22 -all"
+spf-09 IN TXT "v=spf1 ip4:10.89.0.22 -all"
+spf-10 IN TXT "v=spf1 ip4:10.89.0.22 -all"
+spf-11 IN TXT "v=spf1 ip4:10.89.0.22 -all"
+* IN A 10.89.0.20
+* IN AAAA 2001:db8:89::20

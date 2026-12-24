@@ -4,11 +4,13 @@
 #
 # Usage: up.sh <run folder> <stage>...
 #
-# The one stage is lookup. The run folder is outside the repository. up.sh makes these in it:
-#   run/    the keys, the certificates, the filled zones, the capture and compose.env, which holds what
-#           docker compose needs for this range: the project, compose.yaml, the profiles, the pins, the
-#           run folder and the user. down.sh removes run/. When run/ exists,
-#           another range can be live there, so up.sh stops and changes nothing.
+# The stages are lookup and discovery. discovery also starts the containers of lookup. The run folder is
+# outside the repository. up.sh makes these in it:
+#   run/    the keys, the certificates, the filled zones, the folder switch/ for the switch files of
+#           stub-ct, the capture and compose.env, which holds what docker compose needs for this range:
+#           the project, compose.yaml, the profiles, the pins, the run folder and the user. down.sh
+#           removes run/. When run/ exists, another range can be live there, so up.sh stops and changes
+#           nothing.
 #   run.lock  the lock, an empty file next to run/, only while up.sh makes run/. When another start holds
 #           it, up.sh stops and changes nothing. A start that gets KILL in that moment leaves it. Remove it
 #           then, when no other start is running.
@@ -114,8 +116,13 @@ setup_failed() {
 [ "$#" -ge 2 ] || setup_failed "usage: up.sh <run folder> <stage>..."
 dir=$1
 shift
+profiles=lookup
 for stage in "$@"; do
-  [ "$stage" = lookup ] || setup_failed "unknown stage: $stage"
+  case "$stage" in
+    lookup) ;;
+    discovery) profiles=lookup,discovery ;;
+    *) setup_failed "unknown stage: $stage" ;;
+  esac
 done
 owner=${SEAWALL_DOMAIN_OWNER:-}
 case "$owner" in
@@ -178,7 +185,7 @@ project=seawall-domain-$(printf '%s' "$dir" | cksum | cut -d ' ' -f 1)
   grep -E '^[A-Z_]+=' "$here/pins.env" &&
     echo "COMPOSE_PROJECT_NAME=$project" &&
     echo "COMPOSE_FILE='$here/compose.yaml'" &&
-    echo "COMPOSE_PROFILES=lookup" &&
+    echo "COMPOSE_PROFILES=$profiles" &&
     echo "SEAWALL_DOMAIN_RUN='$run'" &&
     echo "SEAWALL_DOMAIN_UID=$(id -u)" &&
     echo "SEAWALL_DOMAIN_GID=$(id -g)" &&
@@ -218,7 +225,7 @@ dkim() {
 }
 
 make_files() {
-  local f name proof_range proof_clean
+  local f name proof markers=()
   mkdir "$work" &&
     certificate ca "Seawall domain range CA" "basicConstraints=critical,CA:TRUE
 keyUsage=critical,keyCertSign,cRLSign
@@ -232,21 +239,26 @@ subjectAltName=DNS:stub-ct,IP:10.89.0.5,IP:2001:db8:89::5" &&
     openssl req -new -key "$work/stub-ct.key" -config "$work/stub-ct.cnf" -out "$work/stub-ct.csr" &&
     openssl x509 -req -in "$work/stub-ct.csr" -CA "$work/ca.crt" -CAkey "$work/ca.key" -set_serial 2 \
       -sha256 -days 7 -extfile "$work/stub-ct.cnf" -extensions v3 -out "$work/stub-ct.crt" 2>/dev/null &&
-    dkim dkim-range 1024 && dkim dkim-clean 2048 &&
-    proof_range=$(openssl rand -hex 32) && proof_clean=$(openssl rand -hex 32) || return 1
+    dkim dkim-range 1024 && dkim dkim-clean 2048 || return 1
+  for name in RANGE CLEAN BARE MULTI LOOKUPS; do
+    proof=$(openssl rand -hex 32) || return 1
+    markers+=(-e "s|@PROOF_$name@|$proof|")
+  done
 
   install -d -m 0755 "$run/capture" "$run/config" "$run/config/providers" "$run/fixtures" \
-    "$run/fixtures/crtsh" "$run/fixtures/certspotter" "$run/tls" "$run/zones" &&
+    "$run/fixtures/crtsh" "$run/fixtures/certspotter" "$run/fixtures/rdap" "$run/switch" \
+    "$run/tls" "$run/zones" &&
     install -m 0644 "$here/config/scope.toml" "$here/config/root-hints.txt" "$work/ca.crt" "$run/config/" &&
     install -m 0644 "$here"/config/providers/*.txt "$run/config/providers/" &&
     install -m 0644 "$here"/fixtures/crtsh/*.json "$run/fixtures/crtsh/" &&
     install -m 0644 "$here"/fixtures/certspotter/*.json "$run/fixtures/certspotter/" &&
+    install -m 0644 "$here"/fixtures/rdap/*.json "$run/fixtures/rdap/" &&
     install -m 0644 "$work/stub-ct.crt" "$run/tls/" &&
     install -m 0600 "$work/stub-ct.key" "$run/tls/" || return 1
   for f in "$here"/zones/*.zone; do
     name=${f##*/}
     sed -e "s|@DKIM_RANGE@|$(cat "$work/dkim-range.txt")|" -e "s|@DKIM_CLEAN@|$(cat "$work/dkim-clean.txt")|" \
-      -e "s|@PROOF_RANGE@|$proof_range|" -e "s|@PROOF_CLEAN@|$proof_clean|" "$f" >"$run/zones/$name" &&
+      "${markers[@]}" "$f" >"$run/zones/$name" &&
       chmod 0644 "$run/zones/$name" || return 1
   done
 }
@@ -277,7 +289,13 @@ answers() {
     stub-ct)
       compose exec -T tool curl -fsS --fail-early --max-time 5 -o /dev/null \
         'https://10.89.0.5:8441/?q=%25.range.test&output=json' \
-        -o /dev/null 'https://[2001:db8:89::5]:8442/v1/issuances?domain=range.test'
+        -o /dev/null 'https://[2001:db8:89::5]:8442/v1/issuances?domain=range.test' \
+        -o /dev/null 'https://10.89.0.5:8443/ip/10.89.0.24'
+      ;;
+    # From inside the container, because nothing in tool may send it a packet.
+    web-planted)
+      compose exec -T web-planted curl -fsS --fail-early --max-time 5 -o /dev/null http://10.89.0.20/ \
+        -o /dev/null 'http://[2001:db8:89::20]/'
       ;;
     tool)
       compose exec -T -u range-operator tool seawall --json status ;;
@@ -295,7 +313,9 @@ before_deadline() {
 
 deadline=$((SECONDS + wait_limit))
 : >"$run/answer"
-for service in root ns-a ns-b sink capture-tool tool stub-ct; do
+services=(root ns-a ns-b sink capture-tool tool stub-ct)
+case "$profiles" in *discovery*) services+=(web-planted) ;; esac
+for service in "${services[@]}"; do
   before_deadline
   until answers "$service" >"$run/answer" 2>&1; do
     before_deadline

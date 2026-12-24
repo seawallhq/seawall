@@ -81,14 +81,29 @@ services:
       additional_contexts:
         builder: "service:builder"
     user: "${SEAWALL_DOMAIN_UID}:${SEAWALL_DOMAIN_GID}"
-    command: ["seawall-stub-ct", "--fixtures", "/fixtures", "--cert", "/tls/stub-ct.crt", "--key", "/tls/stub-ct.key"]
+    command: ["seawall-stub-ct", "--fixtures", "/fixtures", "--cert", "/tls/stub-ct.crt", "--key", "/tls/stub-ct.key", "--switches", "/run/stub", "--many", "lookups.test"]
     volumes:
       - {type: bind, source: "${SEAWALL_DOMAIN_RUN}/fixtures", target: /fixtures, read_only: true}
       - {type: bind, source: "${SEAWALL_DOMAIN_RUN}/tls", target: /tls, read_only: true}
+      - {type: bind, source: "${SEAWALL_DOMAIN_RUN}/switch", target: /run/stub, read_only: true}
     networks:
       domain-range:
         ipv4_address: 10.89.0.5
         ipv6_address: "2001:db8:89::5"
+
+  # A web server that a passive run must never reach. No program of tool sends it anything, so its checks
+  # run inside it.
+  web-planted:
+    <<: *common
+    profiles: [discovery]
+    build:
+      <<: *build
+      dockerfile: images/web/Dockerfile
+    command: ["nginx", "-c", "/etc/nginx/planted.conf"]
+    networks:
+      domain-range:
+        ipv4_address: 10.89.0.20
+        ipv6_address: "2001:db8:89::20"
 
   # The programs under test. NET_ADMIN is for the default routes through sink. The DNS server is sink too,
   # so Docker's own resolver has no server outside the range to ask.

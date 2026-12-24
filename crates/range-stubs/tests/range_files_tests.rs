@@ -19,6 +19,17 @@ fn the_root_hints_of_the_range_hold_both_addresses_of_root() {
 
 #[test]
 fn the_provider_list_of_the_range_holds_shop_and_its_suffix() {
+    let zone = include_str!("../../../range/domain/zones/range.test.zone");
+    let shop: Vec<&str> = zone
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split(' ');
+            let is_shop = words.next() == Some("shop") && words.next() == Some("IN");
+            let kind = words.next().filter(|kind| matches!(*kind, "A" | "AAAA"));
+            kind.filter(|_| is_shop).and(words.next())
+        })
+        .collect();
+    assert_eq!(shop.len(), 2, "one address of each family: {shop:?}");
     let list = domain::data::parse_providers(
         include_str!("../../../range/domain/config/providers/ranges.txt"),
         include_str!("../../../range/domain/config/providers/cname-suffixes.txt"),
@@ -28,8 +39,7 @@ fn the_provider_list_of_the_range_holds_shop_and_its_suffix() {
         let address = address.parse().expect("an address");
         classify(address, chain, &[], &list, Policy::standard())
     };
-    // The addresses of shop.range.test.
-    for address in ["10.89.0.24", "2001:db8:89::24"] {
+    for address in shop {
         assert_eq!(class(address, &[]), Class::ThirdParty("range-cdn"));
     }
     let chain = ["shop.cdn.range-infra".to_owned()];

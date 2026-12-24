@@ -1,0 +1,8 @@
+; bare.test: the proof record and nothing else, so it has no mail record.
+; up.sh replaces the marker between the at signs.
+$ORIGIN bare.test.
+$TTL 60
+@ IN SOA ns-a.range.test. host.range.test. 1 60 60 60 60
+@ IN NS ns-a.range.test.
+@ IN NS ns-b.range.test.
+_seawall-proof IN TXT "seawall-proof=@PROOF_BARE@"

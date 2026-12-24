@@ -1,0 +1,44 @@
+{
+  "rdapConformance": [
+    "rdap_level_0"
+  ],
+  "objectClassName": "ip network",
+  "handle": "RANGE-CDN-IPV6",
+  "startAddress": "2001:db8:89::24",
+  "endAddress": "2001:db8:89::24",
+  "ipVersion": "v6",
+  "name": "RANGE-CDN-IPV6",
+  "country": "XX",
+  "entities": [
+    {
+      "objectClassName": "entity",
+      "handle": "RANGE-TEST-CDN",
+      "roles": [
+        "registrant"
+      ],
+      "vcardArray": [
+        "vcard",
+        [
+          [
+            "version",
+            {},
+            "text",
+            "4.0"
+          ],
+          [
+            "fn",
+            {},
+            "text",
+            "Range Test CDN"
+          ],
+          [
+            "kind",
+            {},
+            "text",
+            "org"
+          ]
+        ]
+      ]
+    }
+  ]
+}

@@ -21,7 +21,8 @@ trap 'rm -rf "$tmp"' EXIT
 # The stub docker. It writes each call to $STUB_CALLS, with the profiles of its environment.
 # STUB_FAIL=<word> fails the compose call with that word. STUB_HANG=<word> makes it ignore TERM and wait,
 # with its process id in $STUB_CALLS.hanging. A call of docker run empties the folder as the real one does.
-# The arguments of a curl call go to $STUB_CALLS.curl, one on each line.
+# The arguments of a curl call in tool go to $STUB_CALLS.curl, one on each line, and those of one in
+# web-planted to $STUB_CALLS.web.
 mkdir -p "$tmp/bin"
 cat >"$tmp/bin/docker" <<'EOF'
 #!/usr/bin/env bash
@@ -38,7 +39,10 @@ case "$*" in
   run\ *) word=run ;;
 esac
 echo "$word ${COMPOSE_PROFILES:-}" >>"$STUB_CALLS"
-case "$*" in *" tool curl "*) printf '%s\n' "$@" >"$STUB_CALLS.curl" ;; esac
+case "$*" in
+  *" tool curl "*) printf '%s\n' "$@" >"$STUB_CALLS.curl" ;;
+  *" web-planted curl "*) printf '%s\n' "$@" >"$STUB_CALLS.web" ;;
+esac
 if [ "${STUB_HANG:-}" = "$word" ]; then
   trap '' TERM
   echo "$$" >"$STUB_CALLS.hanging"
@@ -108,7 +112,7 @@ case_of() {
   dir="$tmp/range $((++cases))"
   export STUB_RUN="$dir/run"
   : >"$tmp/calls"
-  rm -f "$tmp/calls.hanging" "$tmp/calls.sleeps" "$tmp/calls.term" "$tmp/calls.held" "$tmp/calls.hung" \
+  rm -f "$tmp/calls.web" "$tmp/calls.hanging" "$tmp/calls.sleeps" "$tmp/calls.term" "$tmp/calls.held" "$tmp/calls.hung" \
     "$tmp/calls.limiting" "$tmp/calls.helper"
 }
 cases=0
@@ -180,7 +184,7 @@ modes_hold() {
       *) if [ -d "$f" ]; then want=755; else want=644; fi ;;
     esac
     [ "$(mode "$f")" = "$want" ] || { echo "$f has the mode $(mode "$f"), not $want" >>"$tmp/out"; return 1; }
-  done < <(find "$dir/run/zones" "$dir/run/config" "$dir/run/fixtures" "$dir/run/tls" "$dir/run/capture")
+  done < <(find "$dir/run/zones" "$dir/run/config" "$dir/run/fixtures" "$dir/run/tls" "$dir/run/capture" "$dir/run/switch")
   [ "$(mode "$dir/run")" = 700 ] && [ "$(mode "$dir/run/keys")" = 700 ] || return 1
   while IFS= read -r f; do
     [ "$(mode "$f")" = 600 ] || return 1
@@ -280,6 +284,7 @@ done
 case_of "wrong arguments"
 ends 1 "up.sh: FAIL setup" "$up" "$dir"
 ends 1 "up.sh: FAIL setup" "$up" "$dir" proof
+ends 1 "up.sh: FAIL setup" "$up" "$dir" discovery proof
 check "nothing is made" [ ! -e "$dir" ]
 case_of "a repository path with a colon"
 mkdir -p "$tmp/a:b" && cp -R "$root/range/domain" "$tmp/a:b/domain"
@@ -381,7 +386,7 @@ case_of "the watchers of a start"
 ends 0 "$(up_line)" env PATH="$tmp/noted-sleep:$PATH" "$up" "$dir" lookup
 check "none is left" wait_for sleeps_gone
 
-# asks_stub <first URL> <second URL>: the curl call of up.sh for stub-ct, with these URLs.
+# asks_stub <first URL> <second URL> <third URL>: the curl call of up.sh for stub-ct, with these URLs.
 asks_stub() {
   local arg args=() seen=0
   while IFS= read -r arg; do
@@ -389,6 +394,7 @@ asks_stub() {
       curl) seen=1; continue ;;
       https://*:8441/*) arg=$1 ;;
       https://*:8442/*) arg=$2 ;;
+      https://*:8443/*) arg=$3 ;;
     esac
     [ "$seen" = 0 ] || args+=("$arg")
   done <"$tmp/calls.curl"
@@ -397,9 +403,29 @@ asks_stub() {
 case_of "the check of stub-ct"
 ends 0 "$(up_line)" "$up" "$dir" lookup
 echo answer >"$tmp/answer"
-check "two services that answer pass" asks_stub "file://$tmp/answer" "file://$tmp/answer"
-check "a broken first service fails" not asks_stub "file://$tmp/missing" "file://$tmp/answer"
-check "a broken second service fails" not asks_stub "file://$tmp/answer" "file://$tmp/missing"
+good=file://$tmp/answer
+broken=file://$tmp/missing
+check "three services that answer pass" asks_stub "$good" "$good" "$good"
+check "a broken first service fails" not asks_stub "$broken" "$good" "$good"
+check "a broken second service fails" not asks_stub "$good" "$broken" "$good"
+check "a broken third service fails" not asks_stub "$good" "$good" "$broken"
+
+# The stage lookup never asks web-planted, and discovery starts and asks it, with lookup or without.
+case_of "the stage lookup"
+ends 0 "$(up_line)" "$up" "$dir" lookup
+check "web-planted is not asked" [ ! -e "$tmp/calls.web" ]
+for stages in "discovery" "lookup discovery" "discovery lookup"; do
+  case_of "the stages $stages"
+  read -ra words <<<"$stages"
+  ends 0 "$(up_line)" "$up" "$dir" "${words[@]}"
+  check "the profiles" grep -qxF "COMPOSE_PROFILES=lookup,discovery" "$dir/run/compose.env"
+  check "web-planted is asked over IPv4" grep -qxF "http://10.89.0.20/" "$tmp/calls.web"
+  check "web-planted is asked over IPv6" grep -qxF "http://[2001:db8:89::20]/" "$tmp/calls.web"
+  check "tool does not ask it" not grep -qF "10.89.0.20" "$tmp/calls.curl"
+  check "the switch folder is empty" [ -z "$(ls -A "$dir/run/switch")" ]
+  ends 0 "$(down_line)" "$down" "$dir"
+  check "run/ and run.lock are gone" gone
+done
 for limit in 0 2m -1; do
   case_of "the wait limit '$limit'"
   ends 1 "up.sh: FAIL setup" env SEAWALL_WAIT_LIMIT="$limit" "$up" "$dir" lookup

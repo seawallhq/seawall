@@ -379,7 +379,7 @@ The suite starts the containers of [range/domain/](../../range/domain/README.md)
 Run it from the repository root, on Linux or macOS:
 
 ```sh
-cargo run --release --locked -p range-test -- --suite domain --run <run folder> [--stage lookup]... [--case <name>]
+cargo run --release --locked -p range-test -- --suite domain --run <run folder> [--stage <lookup|discovery>]... [--case <name>]
 ```
 
 It needs Docker with Compose v2, `cargo`, `openssl` and `python3`.
@@ -388,7 +388,8 @@ The run folder is outside the repository, and the suite creates it when it is mi
 
 *   `--stage <name>` chooses a stage.
     Without it, every stage runs.
-    `lookup` is the only stage today.
+    The stages are `lookup` and `discovery`.
+    `discovery` also starts the containers of `lookup`.
 *   `--case <name>` runs one case, after the cases that it needs.
 
 The cases run in this order:
@@ -401,6 +402,13 @@ The cases run in this order:
 | `lookup-planted` | One packet to 192.0.2.1 and one to 2001:db8:ffff::1 leave `tool`, and `sink` logs both |
 | `lookup-record` | The exported record has at least one line, and `scripts/verify_chain.py` accepts it. The case needs `lookup-scope-check` |
 | `lookup-capture` | The capture of `tool` shows no packet to an address outside the range, apart from the two planted ones. `tcpdump` reports 0 dropped packets. The case needs `lookup-resolve` and `lookup-planted` |
+| `discovery-zones` | Each address of both name servers gives the proof record of all five test domains. The lookup service gives the planted records of `bare.test`, `multi.test` and `lookups.test` |
+| `discovery-stubs` | Each stub fails with the switch `fail` and answers again with `ok`. Cert Spotter gives pages of 125 entries with `paged`. RDAP gives the network of `shop.range.test`. `web-planted` logs a request on each of its two addresses |
+
+No case runs a discovery yet.
+The two cases of `discovery` check what the range serves.
+They run without a capture check, because `lookup-capture` stops the capture of `tool` before them.
+The requests to `web-planted` start inside its own container, so `tool` never sends it a packet.
 
 A case that passes prints `ok <case>`.
 The first failure prints `FAIL <case>: <what differed>`, and the suite stops the containers.
@@ -649,9 +657,10 @@ The case writes no line to `signed-plans.jsonl`.
 *   [src/domain/mod.rs](src/domain/mod.rs): the domain suite: its arguments, the run of the scripts and the cases, the time limits and the signals.
     [src/domain/tests.rs](src/domain/tests.rs) runs it with stub scripts.
 *   [src/domain/lookup.rs](src/domain/lookup.rs): the cases of the stage `lookup`.
+*   [src/domain/discovery.rs](src/domain/discovery.rs): the cases of the stage `discovery`.
 *   [src/domain/capture.rs](src/domain/capture.rs): the reader of the capture and the rule for where a packet can go.
 *   [src/domain/request.rs](src/domain/request.rs): `--lookup-request`.
-*   [src/domain/range_files.rs](src/domain/range_files.rs): unit tests of the files of `range/domain/`, such as the Rust version of `pins.env` and the build context of the image `builder`.
+*   [src/domain/range_files.rs](src/domain/range_files.rs): unit tests of the files of `range/domain/`, such as the Rust version of `pins.env`, the build context of the image `builder` and the records of the zone files.
 *   [src/tools.rs](src/tools.rs): the machines file, the scratch folder, the builds, the gateway and executor processes, the calls of the command line and the scratch scope files.
 *   [src/inspect.rs](src/inspect.rs): the check cases, with the checks of their JSON and of the text form as functions that the unit tests call.
     The states that `detect` expects come from `range/plants.toml`, through the loader of `crates/checks`.

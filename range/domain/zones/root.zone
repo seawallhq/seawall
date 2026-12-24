@@ -1,5 +1,6 @@
 ; The root zone of the range. It delegates the six test zones and the two reverse zones to ns-a and ns-b.
-; file.test, bare.test, multi.test and lookups.test have no zone file yet, so both servers refuse them.
+; file.test has no zone file, so both servers refuse it. A scope file holds five domains, and the other five
+; test zones take them all.
 $ORIGIN .
 $TTL 60
 @ IN SOA root.range-infra. host.range-infra. 1 60 60 60 60

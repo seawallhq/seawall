@@ -17,13 +17,14 @@ use tokio::sync::watch;
 use tokio::time::timeout;
 
 mod capture;
+mod discovery;
 mod lookup;
 #[cfg(test)]
 mod range_files;
 pub mod request;
 
 /// The usage lines of the two forms.
-pub const USAGE: &str = "usage: seawall-range-test --suite domain --run <run folder> [--stage lookup]... [--case <name>]
+pub const USAGE: &str = "usage: seawall-range-test --suite domain --run <run folder> [--stage <lookup|discovery>]... [--case <name>]
        seawall-range-test --lookup-request <socket>";
 
 /// One case of a stage.
@@ -35,7 +36,7 @@ struct Case {
 }
 
 /// The stages in their order, each with its cases in their order. A stage needs every stage before it.
-const STAGES: [(&str, &[Case]); 1] = [("lookup", &lookup::CASES)];
+const STAGES: [(&str, &[Case]); 2] = [("lookup", &lookup::CASES), ("discovery", &discovery::CASES)];
 
 /// The arguments of the suite.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -319,12 +320,35 @@ impl Suite {
 
     async fn run_cases(&self, cases: &[&'static str]) -> Result<(), String> {
         for case in cases {
-            match lookup::run_case(self, case).await {
+            match self.run_case(case).await {
                 Ok(()) => say(&format!("ok {case}")),
                 Err(why) => return Err(failure(case, &why)),
             }
         }
         Ok(())
+    }
+
+    /// Runs one case with the module of its stage.
+    async fn run_case(&self, name: &str) -> Result<(), String> {
+        let holds = |cases: &[Case]| cases.iter().any(|case| case.name == name);
+        match STAGES.iter().find(|(_, cases)| holds(cases)) {
+            Some(("lookup", _)) => lookup::run_case(self, name).await,
+            Some(("discovery", _)) => discovery::run_case(self, name).await,
+            _ => Err("no stage has the case".to_owned()),
+        }
+    }
+
+    /// Sets the switch of a service of `stub-ct`. The rename shows the stub the old word or the new
+    /// one, never a part.
+    fn set_switch(&self, service: &str, word: &str) -> Result<(), String> {
+        let folder = self.run_folder().join("switch");
+        let (new, file) = (
+            folder.join(format!("{service}.new")),
+            folder.join(format!("{service}.mode")),
+        );
+        std::fs::write(&new, format!("{word}\n"))
+            .and_then(|()| std::fs::rename(&new, &file))
+            .map_err(|error| format!("{}: {error}", file.display()))
     }
 
     /// Runs `up.sh`. The second value says whether the range runs, also when a signal came just

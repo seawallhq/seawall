@@ -49,22 +49,31 @@ fn parse(args: &[&str]) -> Result<Args, String> {
     parse_args(&strings(&[&["--suite", "domain"], args].concat()))
 }
 
-const ALL: [&str; 6] = [
+const ALL: [&str; 8] = [
     "lookup-resolve",
     "lookup-refused-key",
     "lookup-scope-check",
     "lookup-planted",
     "lookup-record",
     "lookup-capture",
+    "discovery-zones",
+    "discovery-stubs",
 ];
 
 #[test]
 fn the_arguments_of_the_suite() {
     let args = parse(&["--run", "/r"]).expect("arguments");
     assert_eq!(args.run, Path::new("/r"));
-    assert_eq!(args.stages, ["lookup"]);
+    assert_eq!(args.stages, ["lookup", "discovery"]);
     assert_eq!(args.cases, ALL);
-    assert_eq!(parse(&["--stage", "lookup", "--run", "/r"]), Ok(args));
+    // The stages run in their own order.
+    let both = ["--stage", "discovery", "--run", "/r", "--stage", "lookup"];
+    assert_eq!(parse(&both), Ok(args));
+    for (stage, cases) in [("lookup", &ALL[..6]), ("discovery", &ALL[6..])] {
+        let args = parse(&["--run", "/r", "--stage", stage]).expect("arguments");
+        assert_eq!(args.stages, [stage]);
+        assert_eq!(args.cases, cases);
+    }
     for (case, cases) in [
         ("lookup-resolve", &["lookup-resolve"][..]),
         ("lookup-record", &["lookup-scope-check", "lookup-record"]),
@@ -72,6 +81,7 @@ fn the_arguments_of_the_suite() {
             "lookup-capture",
             &["lookup-resolve", "lookup-planted", "lookup-capture"],
         ),
+        ("discovery-stubs", &["discovery-stubs"]),
     ] {
         let args = parse(&["--run", "/r", "--case", case]).expect("arguments");
         assert_eq!(args.cases, cases);
@@ -88,6 +98,14 @@ fn every_other_argument_is_a_usage_error() {
         &["--run", "/r", "--suite", "domain"],
         &["--run", "/r", "--stage", "proof"],
         &["--run", "/r", "--stage", "lookup", "--stage", "lookup"],
+        &[
+            "--run",
+            "/r",
+            "--stage",
+            "lookup",
+            "--case",
+            "discovery-zones",
+        ],
         &["--run", "/r", "--case", "full-check"],
         &[
             "--run",
@@ -251,6 +269,36 @@ async fn a_case_runs_between_up_and_down() {
         assert_eq!(stubs.run().await, Ok(()));
         assert_eq!(stubs.calls(), calls);
         assert!(!stubs.run_stays());
+    }
+}
+
+/// Without a run folder, each case ends at its first step, with an error of its own module.
+#[tokio::test]
+async fn each_case_reaches_the_module_of_its_stage() {
+    let stubs = Stubs::new(UP, DOWN, ANSWER);
+    for (_, cases) in STAGES {
+        for case in cases {
+            let why = stubs.suite.run_case(case.name).await.expect_err("no range");
+            let folder = stubs.suite.run_folder();
+            assert!(why.contains(&folder.display().to_string()), "{why}");
+        }
+    }
+    let why = stubs.suite.run_case("proof-lapse").await;
+    assert_eq!(why, failed("no stage has the case"));
+}
+
+#[test]
+fn a_switch_is_replaced_whole() {
+    let stubs = Stubs::new(UP, DOWN, ANSWER);
+    let folder = stubs.suite.run_folder().join("switch");
+    let why = stubs.suite.set_switch("rdap", "ok").expect_err("no folder");
+    assert!(why.contains("rdap.mode"), "{why}");
+    fs::create_dir_all(&folder).expect("folder");
+    for word in ["huge", "ok", "ok"] {
+        assert_eq!(stubs.suite.set_switch("rdap", word), Ok(()));
+        let text = fs::read_to_string(folder.join("rdap.mode")).expect("read");
+        assert_eq!(text, format!("{word}\n"));
+        assert_eq!(fs::read_dir(&folder).expect("read").count(), 1);
     }
 }
 
