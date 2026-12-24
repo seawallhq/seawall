@@ -703,7 +703,8 @@ while not stop:
         assert!(child.wait().unwrap().success());
     }
 
-    /// The check of one connection costs so much that connections without a pause fill the loop.
+    /// The check of one connection costs so much that connections without a pause fill the loop. The
+    /// known limit before Linux 6.9 (`caller.rs`) is another one, and this test does not look for it.
     #[test]
     fn cannot_stop_the_page_with_connections_without_a_pause() {
         let running = patient(&test_page());

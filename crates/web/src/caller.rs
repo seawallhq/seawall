@@ -6,6 +6,10 @@
 //! `/proc/net/tcp`: the kernel walks its whole table for each read of that, and another user who
 //! opens connections without a pause then stops the page.
 //!
+//! Before Linux 6.9, one lock of the whole machine guards these questions, and every user can hold it
+//! for many seconds with one call. The question then waits, and the page with it. Another thread
+//! would wait for the same lock. This is a known limit: nobody gets in, and docs/page.md names it.
+//!
 //! macOS has no such answer for a program without root rights. There, only the code and the key
 //! protect.
 
@@ -119,7 +123,8 @@ mod system {
         }
     }
 
-    /// Asks the kernel. It answers during the send, so nothing here waits.
+    /// Asks the kernel. It answers during the send, so nothing here waits for an answer. Before Linux
+    /// 6.9, the send itself can wait for another user (see the top of this file).
     fn ask(local: SocketAddrV4, remote: SocketAddrV4, uid: u32) -> io::Result<bool> {
         let kernel = socket(
             AddressFamily::Netlink,

@@ -1003,7 +1003,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
 | An area file of the check library in a merged pull request | Name a step that approvers then sign. Turn a finding into a false clean through a wrong comparison | Reach a target without the helper's rules and an approver's signature |
 | The helper has a flaw | Possibly run commands as root on that target | |
 | A website that the person visits, or a foreign name that points to 127.0.0.1 | Send a request to the page of `seawall web` | Read an answer or use the session |
-| Another user of the tool's machine, while a person has the page open | Make the page slow by connecting without a pause. On macOS, use the code before the person does, and take every place of the page, which also holds back the warning about a second use | On Linux, get more than a refusal or take a place. Elsewhere, use the code without a warning when the person's own try reaches the page |
+| Another user of the tool's machine, while a person has the page open | Make the page slow by connecting without a pause. Before Linux 6.9, stop it for as long as one program holds the lock of the user check. On macOS, use the code before the person does, and take every place of the page, which also holds back the warning about a second use | On Linux, get more than a refusal or take a place. Elsewhere, use the code without a warning when the person's own try reaches the page |
 | Another user of the computer with the browser, through an SSH tunnel | The same as on macOS. Get the code, when this user holds the port before a tunnel that does not end on a taken port. Take the port when the tunnel ends before the program, and get a key that still works from an open tab, with no warning. The key works until the person stops the program or asks for a new address | Use the code without a warning when the person's own try reaches the page, or hold the port when the tunnel is started as `docs/page.md` says |
 
 The remaining harm from a compromised machine is denial of service on targets.
@@ -1943,6 +1943,11 @@ No route gives this data yet.
 *   `crates/web/src/caller.rs` (Create): the user check.
     On Linux, the program asks the kernel for the client's end of the one connection, over `NETLINK_SOCK_DIAG`, by its exact addresses and ports.
     It does not read `/proc/net/tcp`: the kernel walks its whole table for each read, and one process of another user that opens connections without a pause then stops the page.
+    Before Linux 6.9, one lock of the whole machine (`sock_diag_mutex`) guards the question, and any user can hold it for many seconds with one call.
+    The page then waits until that program ends, and nobody gets in.
+    This is a known limit: Debian 13 has Linux 6.12, and Ubuntu 24.04 has 6.8 with a newer kernel to install.
+    A question from another thread waits for the same lock.
+    One read of `/proc/net/tcp` for many connections needs no lock, but one process that connects without a pause still stopped the page in a trial.
     Only an established connection of the own user passes, because the kernel gives user 0 for a closed one.
     No entry and every error mean no.
     At the start, the program asks for a connection to itself, and does not start when the kernel gives no answer or another user.

@@ -78,7 +78,7 @@ What protects the page depends on where your browser is:
 
 | Where the browser is | Other users of the machine of Seawall | Other users of the computer with the browser |
 | --- | --- | --- |
-| On the machine of Seawall, with Linux | Get no page and no data, also with the address. They can make the page slow. When several programs connect without a pause, it takes some seconds to load | The same people |
+| On the machine of Seawall, with Linux | Get no page and no data, also with the address. They can make the page slow. When several programs connect without a pause, it takes some seconds to load. Before Linux 6.9, one program can stop the page for as long as it runs | The same people |
 | On the machine of Seawall, with macOS | Need the address before you use it. They can also use up the 16 connections of the page, and it then does not load | The same people |
 | On another computer, through a tunnel | As in the rows above, for Linux or macOS | Can reach the page through your tunnel. They need the address before you use it, or a tab that is still open when the tunnel ends. They can also use up the 16 connections |
 
@@ -88,6 +88,16 @@ These rules hold everywhere:
 *   Nobody can use your address after you.
 *   If somebody uses your address before you, the terminal warns you when your own try reaches the page.
 *   A program that runs as your own user can do everything that you can do. The page does not protect you from it.
+
+### If another user stops the page on Linux
+
+Before Linux 6.9, every user of the machine of Seawall can stop the page with one program. That user still gets no page and no data. While the program runs, the page does not load. `seawall web` can also take long to start, or to end after Ctrl-C. The other commands of `seawall` do not need the page.
+
+Run `uname -r` to see your Linux version. Debian 13 has Linux 6.12, so it does not have this problem. Ubuntu 24.04 comes with Linux 6.8. If other people use that machine, install its newer kernel and restart the machine:
+
+```sh
+sudo apt install linux-generic-hwe-24.04
+```
 
 ## Stay safe
 
