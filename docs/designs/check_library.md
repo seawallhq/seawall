@@ -1044,6 +1044,12 @@ The matches of a jump count for every rule that it leads to.
 When the helper is unsure, each field has the value that gives a finding: policy `accept`, `loopback_guard`, `ssh_limit` and `ruled` `no`, unit `-`, and table `missing`.
 A ruleset or `ss` output of another structure exits 1.
 
+Another program can change the rules while `nft` lists them.
+`nft` 1.0.2 of Ubuntu 22.04 then sometimes exits 1 with no text, and `nft` 1.1.3 of Debian 13 sometimes exits 0 with a listing that has a table twice and lacks rules.
+So the helper drops a listing that failed or that has the same table twice, and lists the rules again, at most 10 times with 200 ms between two tries.
+After the last try, the four facts exit 1, and the reason has the exit code, the first line of `nft`'s standard error and the number of tries.
+When `nft` cannot start, there is no second try.
+
 The text differs between nftables versions.
 nftables 1.0.2 of Ubuntu 22.04 prints a match that it does not know as a comment, such as `# recent: SET name: ...`, and newer versions print `xt match recent`.
 The helper reads both forms of `recent`, and it keeps a rule whose line starts with such a comment.
@@ -1787,7 +1793,7 @@ The Rust test `seawall-range-test --run <run folder> [--distribution <d>] [--cas
 It talks to the gateway and the command line that it builds from the tree.
 The fix cases and `refused-forced` read each fact and `pending` through the helper's `inspect` as `seawall-read` over SSH, as the tool sees it, and `guard-reverse` and `firewall-persist` apply their steps as `seawall-write` over SSH.
 Only `signed-plans`, `hardware-keys-only`, `one-sudo`, `time` and `firewall-persist` use the admin channel of "Range formats", which exists only on range machines.
-The first four read machine state through it, `hardware-keys-only` also changes the approvers file through it, and `firewall-persist` reboots its machines through it.
+The first four read machine state through it, `hardware-keys-only` also changes the approvers file through it, and `firewall-persist` reboots its machines, runs `systemctl` and replaces its table through it.
 After a failed case, the program also reads the state of the apt jobs of the `default` machines through it.
 
 | Case | What passes | Status |
@@ -1803,7 +1809,7 @@ After a failed case, the program also reads the state of the apt jobs of the `de
 | `scan` | The planted setuid, world-writable, sticky, unowned and `DynamicUser` files give the right classes. 200000 planted files under `/srv` give `complete` within 240 seconds. An excluded path is not walked | not built yet |
 | `fix-<step type>` | For every step type, the base design's three included: the fix closes the finding. The reverse restores the fact and the SHA-256, mode, owner and inode of every object. A forced failure of each health type reverses it | not built yet |
 | `guard-reboot` | A signed `sysctl_set` of a `net.` key and a signed `firewall_default_drop` without the tool's port, each followed by a reboot inside the guard delay: after the boot, the change is reversed and the tool's port answers | not built yet |
-| `firewall-persist` | On each `planted` machine, a signed `firewall_restrict_port`: a reboot before `confirm` removes the rule. After `confirm`, the rule is in force after a reboot, after a start, a reload and a restart of `nftables.service`, and with a bad file beside its own. After `reverse` and a reboot, neither the table nor the file is left | built |
+| `firewall-persist` | On each `planted` machine, a signed `firewall_restrict_port`: a reboot before `confirm` removes the rule. After `confirm`, the rule is in force after a reboot, after a start, a reload, a restart and a stop of `nftables.service`, in each of 2000 reads beside replacements of the table, and with a bad file beside its own. After `reverse` and a reboot, neither the table nor the file is left | built |
 | `two-keys` | Two `config_set` plans on two keys of `login.defs`: the second gets `busy` until the first is confirmed, and each reverse restores its own bytes | not built yet |
 | `group-run` | Three signed plans with a forced health failure in the second: the first applied, the second reversed, the third `not_started` | not built yet |
 | `allow-file` | With an allow file that lists one setting id, the helper refuses another with `not_allowed_here`. An invalid allow file refuses every `apply` | not built yet |
@@ -1855,6 +1861,11 @@ Ubuntu 26.04 LTS adds three machines.
     Its socket is `<run folder>/<machine>.qga` on the range host.
     `range/up.sh` adds a `virtio-serial` port `org.qemu.guest_agent.0`, and cloud-init installs `qemu-guest-agent` from the apt snapshot [Assumption A15].
     `crates/range-test/src/agent.rs` speaks the agent's JSON (`guest-exec`, `guest-exec-status`, `guest-file-open`, `guest-file-read`, `guest-file-write`, `guest-file-close`), after a `guest-sync` with a random id.
+*   **The QMP socket.** QEMU answers on `<run folder>/<machine>.qmp` of the range host, and `crates/range-test/src/qmp.rs` speaks its protocol.
+    `firewall-persist` resets a machine through it at most once for each reboot, with a line in the log.
+    It does so only when the console ends with the kernel's line `reboot: Restarting system`, alone or followed by `reboot: machine restart`, and has been silent for 60 seconds.
+    Linux has ended then, and nothing of the next start has run, so the reset hides no fault of Seawall.
+    Any other machine that does not come back fails the case.
 *   **`range/plants.toml`.** One `[[plant]]` per check id, with optional `distributions` and `variant`, `planted` and `clean` (lists of actions) and `values` (per read, `planted_value` and `clean_value`, which `plant_tests.rs` evaluates), or `not_on_range` with its reason and `values` only.
     The actions are a closed list: `write_file` (path, content, mode, owner, group), `append_line` (path, line), `chmod` (path, mode), `set_field` (path, name, field, value), `chown`, `remove` (path), `sysctl` (key, value), `systemctl` (verb `enable-now`, `disable`, `disable-now`, `try-reload-or-restart`, `mask-now` or `unmask`, unit), `useradd` (name, uid, shell, password `empty` or `locked`), `groupadd` (name), `install_package` (name, snapshot version), `remove_package` (name), which purges a package that the image has, `modprobe`, `second_disk` (mount point, file system, options), `boot_kernel` (version), `create_files` (folder, count), `move_aside` (path), `crash_unit` (name, seconds).
     Its loader is `crates/checks/src/plants.rs`.

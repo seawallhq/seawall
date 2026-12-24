@@ -465,6 +465,14 @@ The helper reads each fact with these commands, the same on each release:
 
 Debian and Ubuntu use nftables as the firewall tool. On Ubuntu 22.04 and 24.04, and on Debian with `ufw` installed, an enabled `ufw` writes its rules through `iptables-nft`. `nft list ruleset` shows them as the tables `ip filter` and `ip6 filter`, and the helper reads them there.
 
+When another program changes the rules while `nft` lists them, the listing can fail or miss rules. The helper then lists the rules again, at most 10 times in about 2 seconds. When the last try fails too, the fact exits 1 with a line such as this one:
+
+```text
+seawall-helper: cannot read listening: nft list ruleset failed: exit 1 (10 tries, the rules may have changed during each of them)
+```
+
+After the exit code comes the error text of `nft`, when it printed one. With an error text, solve that error first. Without one, look for a program that changes the rules all the time, and read the fact again. When `nft` is missing, the helper tries only once, and the line ends with the system's error.
+
 `ssh_password_login` and `sshd_option` run `sshd -T`, which needs the folder `/run/sshd` that the `ssh` service creates. When `ssh` is not running, both facts exit 1. `sshd_match_keywords` does not need the folder. A read over SSH always finds `ssh` running, also on Ubuntu 24.04, where the first connection starts it.
 
 ### Configuration files

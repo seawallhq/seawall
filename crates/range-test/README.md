@@ -9,7 +9,8 @@ The fix cases and `refused-forced` read each fact and `pending` as `seawall-read
 `guard-reverse` and `firewall-persist` apply their steps as `seawall-write`.
 Only `signed-plans`, `hardware-keys-only`, `one-sudo`, `time` and `firewall-persist` use the admin channel, the QEMU guest agent of each machine.
 The first four read machine state through it.
-`hardware-keys-only` also changes the approvers file through it, and `firewall-persist` reboots its machines and runs `systemctl` through it.
+`hardware-keys-only` also changes the approvers file through it.
+`firewall-persist` reboots its machines, runs `systemctl` and replaces a firewall table through it.
 After a failed case, the program also reads the state of the apt jobs of the default machines through it.
 
 With `--suite domain`, the program runs the domain suite instead, on the containers of [range/domain/](../../range/domain/README.md).
@@ -76,6 +77,7 @@ Without `--out` and `--export`, the program writes no file outside its scratch f
 
 Each case that passes prints `ok <case>`, and a skipped case `skip <case>: <reason>`.
 The first failure prints `FAIL <case>: <what differed>` and stops the run.
+For a wrong check line, the message has the items, the reason and the details of the results, such as the port of a finding.
 After it come the last 20 lines of the output of the gateway and of the executor, when they wrote any.
 Then comes one line for each default machine of the chosen distributions, with the state of its apt jobs ("The apt jobs after a failure" below).
 The last line is `range-test: PASS` or `range-test: FAIL <case>`.
@@ -261,7 +263,7 @@ Each response of the command line must have a fingerprint.
 | `reverse` | `fix reverse` of each of those plans | The plan state is `reversed`. The fact equals its value before the plan, and `pending` does not list the plan id |
 | `health-fails` | With `gateway-ssh-health`, `fix plan` and `fix approve` for each of those checks on each planted machine | `fix approve` exits 1. The plan state is `reversed`, and the one `ssh_reconnect` line failed with `timeout`. The fact equals its value before the plan, and `pending` does not list the plan id |
 | `guard-reverse` | On each planted machine, `ssh_disable_password_login`, `account_lock guest` and `firewall_restrict_port 8080 10.0.0.0/8`, applied as `seawall-write` with a guard delay of 30 seconds and no `confirm` | Each apply exits 0, and each fact changes. Within 120 seconds of the last apply, `pending` lists none of the plan ids, and each fact equals its value before the apply. The case reads `pending` every 5 seconds |
-| `firewall-persist` | On each planted machine, `firewall_restrict_port 8080 10.0.0.0/8`, applied as `seawall-write` with a guard delay of 600 seconds. First with a reboot before `confirm`, then with `confirm` and a reboot, then with `reverse` and a reboot | The port is open after the first reboot, `confirm` exits 1 and `reverse` exits 0. The port is restricted after the second reboot, and after a start, a reload and a restart of `nftables.service`. After `reverse` and the third reboot, the port is open, and neither the table nor its files are left |
+| `firewall-persist` | On each planted machine, `firewall_restrict_port 8080 10.0.0.0/8`, applied as `seawall-write` with a guard delay of 600 seconds. First with a reboot before `confirm`, then with `confirm` and a reboot, then with `reverse` and a reboot | The port is open after the first reboot, `confirm` exits 1 and `reverse` exits 0. The port is restricted after the second reboot, after a start, a reload, a restart and a stop of `nftables.service`, and in each of 2000 reads while the table is replaced. After `reverse` and the third reboot, the port is open, and neither the table nor its files are left |
 
 `guard-reverse` stands for a tool that is gone.
 The case sends the steps itself and never confirms them, so the target's own timer reverses them.
@@ -277,7 +279,29 @@ The record holds no line of it.
 The guard delay is longer than a reboot, so the timer cannot be what removed the rule.
 For each reboot, the case reads `/proc/sys/kernel/random/boot_id` through the admin channel and runs `systemctl --no-block reboot`.
 It then waits up to 180 seconds for a new boot id and for the planted listener.
-A machine that does not come back fails the case with its name.
+A machine that does not come back fails the case.
+
+A machine can stop between the end of Linux and its next start, where nothing of Seawall runs.
+The case resets such a machine once for each reboot, and then waits up to 180 seconds again.
+The reset goes through QEMU, on the socket `<run folder>/<machine>.qmp`.
+It does so only when both of these hold:
+
+*   The console ends with the kernel's line `reboot: Restarting system`, alone or followed by `reboot: machine restart`.
+*   Nothing came after that line for 60 seconds.
+
+The log then has this line, with the state that QEMU gives:
+
+```text
+range-test: firewall-persist: debian-planted wrote nothing after the kernel's restart line for 60 seconds, QEMU says running: reset once
+```
+
+A machine that halts, hangs in its shutdown or writes anything after that line gets no reset.
+There, the change under test can be the cause.
+
+When the case fails, its message ends with the machine and the step.
+Before it come the last 20 lines of the machine's console.
+After a start, a reload, a restart or a stop of `nftables.service`, the case checks the port.
+When that check fails, the case also prints the last 40 journal lines of that service and of `seawall-firewall.service`, and the output of `nft list ruleset`.
 
 A planted machine has `nftables.service` enabled and the table file `seawall-range.nft`.
 That file has no mark, so a boot does not load it and `seawall-firewall.service` ends `failed`.
@@ -294,6 +318,13 @@ So the rule was in the kernel before the network started.
 The case then removes the drop-ins and the files.
 The case then starts, reloads, restarts and stops `nftables.service`.
 The table must be there after each one.
+
+With the service stopped, a script on the machine replaces the table with `nft -f` again and again.
+Beside it, the script runs `seawall-helper inspect listening 8080` as root, 500 times in each of 4 runs.
+Each replacement is one transaction, so the rule is always in force.
+Each read must succeed and find the port restricted.
+The case also fails with fewer than 500 replacements, because then the reads and the changes did not overlap enough.
+The log has the counts of each machine.
 
 The third reboot tests a server with two firewall services that conflict.
 The range does not install firewalld, so the unit `seawall-range-firewall.service` stands in for it.
@@ -599,6 +630,8 @@ The case writes no line to `signed-plans.jsonl`.
 *   [src/fixes.rs](src/fixes.rs): the fix cases, with the checks of their JSON, the plan blocks of the direct steps and the check of a boot id.
 *   [src/agent.rs](src/agent.rs): the client of the admin channel.
     Its socket part is Linux only.
+*   [src/qmp.rs](src/qmp.rs): the client of QEMU's own socket, which gives the state of a machine and resets it.
+*   [src/console.rs](src/console.rs): the console file of a machine: its last lines, and the rule for a reset.
 
 `src/main.rs` reads the refused cases from `crates/helper/tests/common/mod.rs` and the folder `facts/` next to it, with `#[path]`.
 The helper's tests `refused_input.rs` and `binary.rs` read the same files, so the three runs use one list.
