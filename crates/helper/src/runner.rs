@@ -1,0 +1,497 @@
+//! Carries out the recipes of `protocol::recipe` on the machine: the only file of the write side
+//! that starts a program, reads a fact or changes a file of a fix. [`crate::saved`] changes the
+//! folders of the saved states and of their names, and [`crate::write`] makes the two lock files.
+//!
+//! [`perform`] does one [`Action`], [`perform_all`] a list of them and [`undo`] the second list of
+//! a recipe. The program calls are those of the closed list [`Call`], and the paths come from a
+//! [`Place`] or a [`Folder`], resolved to the folders of the [`Target`]. `protocol::recipe` judges
+//! what a read gave. `tests/runner_only.rs` fails for another file that starts a program or changes
+//! a file.
+//!
+//! [`RealTarget`] is the machine of the binary. The unit tests of [`crate::write`] use a fake one,
+//! with a temporary folder, a fake program runner and a fixed clock. Every file change goes through
+//! [`crate::fsops`], and every program through [`crate::run`].
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use protocol::facts::Fact;
+use protocol::parse::approvers::ApproversError;
+use protocol::parse::passwd_shadow::Letter;
+use protocol::recipe::{
+    self, ACCOUNT_DIR, Account, Action, Call, Check, DROP_IN_DIR, Expiry, Folder, Guard, Keep,
+    Place, PlanId, Ruleset, TABLES_DIR, Table, Undo,
+};
+use protocol::tables::Program;
+
+use crate::fsops;
+use crate::inspect::{self, PENDING_DIR, STATE_DIR};
+use crate::run::{self, Output, RunError};
+use crate::saved::Saved;
+use crate::signature::{RealSigEnv, SigEnv};
+use crate::write::{LOAD_LOCK_WAIT, LOCK_WAIT, RULESET_LOCK_WAIT};
+
+/// What the write modes need from the machine, the checks of a signed plan included.
+pub trait Target: SigEnv {
+    /// Runs a program and captures its standard output: [`run::run`].
+    fn capture(&self, program: Program, args: &[&str]) -> Result<Output, RunError>;
+    /// Runs a program with its standard output to `/dev/null`: [`run::status`].
+    fn status(&self, program: Program, args: &[&str]) -> Result<Option<i32>, RunError>;
+    /// Runs a program with `input` on its standard input: [`run::run_with_input`].
+    fn status_with_input(
+        &self,
+        program: Program,
+        args: &[&str],
+        input: &[u8],
+    ) -> Result<Option<i32>, RunError>;
+    /// The folder of the lock and of the folders of the kinds, [`STATE_DIR`].
+    fn state_dir(&self) -> PathBuf;
+    /// The folder of the names of the waiting plans, [`PENDING_DIR`].
+    fn pending_dir(&self) -> PathBuf;
+    /// The folder of the sshd drop-ins, [`DROP_IN_DIR`].
+    fn drop_in_dir(&self) -> PathBuf;
+    /// The folder of the account files that the shadow tools change, [`ACCOUNT_DIR`].
+    fn account_dir(&self) -> PathBuf;
+    /// The folder of the table files, [`TABLES_DIR`].
+    fn tables_dir(&self) -> PathBuf;
+    /// The owner and group of the drop-in, of the table files, of their folder and of the folders
+    /// of the names of the waiting plans: root:root.
+    fn file_owner(&self) -> (u32, u32);
+    /// The value of an `inspect` fact, or an empty value when it cannot be read: the shell's
+    /// `read_fact`, which drops the reason.
+    fn read_fact(&self, fact: Fact, argument: Option<&str>) -> String;
+    /// The text of `/proc/self/cgroup`, or `None` when it cannot be read.
+    fn self_cgroup(&self) -> Option<String>;
+    /// The text of `/proc/self/mountinfo`, or `None` when it cannot be read.
+    fn mounts(&self) -> Option<String>;
+    /// The longest wait for the locks of a mode, the timer's own reverse left out, [`LOCK_WAIT`].
+    fn lock_wait(&self) -> Duration;
+    /// The longest wait of `load-tables` for its lock, [`LOAD_LOCK_WAIT`].
+    fn load_lock_wait(&self) -> Duration;
+    /// The longest wait of `load-ruleset` for its lock, [`RULESET_LOCK_WAIT`].
+    fn ruleset_lock_wait(&self) -> Duration;
+    /// Waits before a new round of `load-tables`.
+    fn pause(&self, time: Duration);
+    /// The clock that the time of the rounds of `load-tables` is measured with.
+    fn instant(&self) -> Instant;
+}
+
+/// The machine the helper runs on.
+pub struct RealTarget;
+
+impl SigEnv for RealTarget {
+    fn host_key_files(&self) -> Vec<Vec<u8>> {
+        RealSigEnv.host_key_files()
+    }
+
+    fn approvers_file(&self) -> Result<Vec<u8>, ApproversError> {
+        RealSigEnv.approvers_file()
+    }
+
+    fn now(&self) -> u64 {
+        RealSigEnv.now()
+    }
+}
+
+impl Target for RealTarget {
+    fn capture(&self, program: Program, args: &[&str]) -> Result<Output, RunError> {
+        run::run(program, args)
+    }
+
+    fn status(&self, program: Program, args: &[&str]) -> Result<Option<i32>, RunError> {
+        run::status(program, args)
+    }
+
+    fn status_with_input(
+        &self,
+        program: Program,
+        args: &[&str],
+        input: &[u8],
+    ) -> Result<Option<i32>, RunError> {
+        run::run_with_input(program, args, input)
+    }
+
+    fn state_dir(&self) -> PathBuf {
+        PathBuf::from(STATE_DIR)
+    }
+
+    fn pending_dir(&self) -> PathBuf {
+        PathBuf::from(PENDING_DIR)
+    }
+
+    fn drop_in_dir(&self) -> PathBuf {
+        PathBuf::from(DROP_IN_DIR)
+    }
+
+    fn account_dir(&self) -> PathBuf {
+        PathBuf::from(ACCOUNT_DIR)
+    }
+
+    fn tables_dir(&self) -> PathBuf {
+        PathBuf::from(TABLES_DIR)
+    }
+
+    fn file_owner(&self) -> (u32, u32) {
+        (0, 0)
+    }
+
+    fn read_fact(&self, fact: Fact, argument: Option<&str>) -> String {
+        inspect::run(fact, argument.as_slice()).unwrap_or_default()
+    }
+
+    fn self_cgroup(&self) -> Option<String> {
+        fsops::read_self_cgroup().ok()
+    }
+
+    fn mounts(&self) -> Option<String> {
+        fsops::read_self_mounts().ok()
+    }
+
+    fn lock_wait(&self) -> Duration {
+        LOCK_WAIT
+    }
+
+    fn load_lock_wait(&self) -> Duration {
+        LOAD_LOCK_WAIT
+    }
+
+    fn ruleset_lock_wait(&self) -> Duration {
+        RULESET_LOCK_WAIT
+    }
+
+    fn pause(&self, time: Duration) {
+        std::thread::sleep(time);
+    }
+
+    fn instant(&self) -> Instant {
+        Instant::now()
+    }
+}
+
+/// The standard output of a call that exited 0, else `None`: the shell's `x=$(...) || ...`.
+fn output(target: &dyn Target, call: &Call) -> Option<String> {
+    let words = call.words();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    match target.capture(call.program(), &words) {
+        Ok(out) if out.success() => Some(out.text()),
+        _ => None,
+    }
+}
+
+/// The exit code of a call, with its input when it has one. `None` when the program did not start,
+/// a signal ended it, or its input was not written whole.
+fn exit_code(target: &dyn Target, call: &Call) -> Option<i32> {
+    let words = call.words();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    match call.input() {
+        Some(input) => target.status_with_input(call.program(), &words, input),
+        None => target.status(call.program(), &words),
+    }
+    .ok()
+    .flatten()
+}
+
+/// Whether a call started and exited 0.
+fn works(target: &dyn Target, call: &Call) -> bool {
+    exit_code(target, call) == Some(0)
+}
+
+/// The path of a folder of a recipe on this machine.
+fn folder_path(target: &dyn Target, folder: Folder) -> PathBuf {
+    match folder {
+        Folder::DropIns => target.drop_in_dir(),
+        Folder::Accounts => target.account_dir(),
+        Folder::Tables => target.tables_dir(),
+    }
+}
+
+/// The path of a file of a recipe on this machine.
+pub fn path_of(target: &dyn Target, place: &Place) -> PathBuf {
+    folder_path(target, place.folder()).join(place.name())
+}
+
+/// Does each action in order and stops at the first one that fails, with its reason.
+pub fn perform_all(target: &dyn Target, saved: &Saved, actions: &[Action]) -> Result<(), String> {
+    actions
+        .iter()
+        .try_for_each(|action| perform(target, saved, action))
+}
+
+/// Does one action. `saved` is the saved state of the plan, for [`Action::Keep`] and
+/// [`Action::PutBack`].
+pub fn perform(target: &dyn Target, saved: &Saved, action: &Action) -> Result<(), String> {
+    match action {
+        Action::Keep(what) => keep(target, saved, what),
+        Action::Write(place, text) => write(target, place, text),
+        Action::Remove(place) => remove(target, place),
+        Action::PutBack(place) => put_back(target, saved, place)?.map_or(Ok(()), Err),
+        Action::Run(call, reason) => {
+            if works(target, call) {
+                Ok(())
+            } else {
+                Err((*reason).to_string())
+            }
+        }
+        Action::Try(call) => {
+            let _ = exit_code(target, call);
+            Ok(())
+        }
+        Action::Check(what) => check(target, what),
+        Action::MakeFolder(folder) => {
+            // This syncs the folder and its parent in every run. An earlier run can have failed or
+            // been killed before its own sync, also after the rename of a file in it.
+            let dir = folder_path(target, *folder);
+            fsops::ensure_owned_dir(&dir, target.file_owner(), 0o755)
+                .map_err(|e| format!("{} {e}", dir.display()))
+        }
+        Action::SyncFolder(folder) => {
+            let dir = folder_path(target, *folder);
+            fsops::sync_dir(&dir).map_err(|_| format!("cannot sync {}", dir.display()))
+        }
+        Action::StartTimer(plan, delay) => {
+            if works(target, &Call::StartTimer(plan.clone(), *delay)) {
+                return Ok(());
+            }
+            // systemd-run can fail after it created the units, which would block a retry.
+            stop(target, plan, Guard::Timer);
+            stop(target, plan, Guard::Service);
+            Err("systemd-run failed, so the step did not run".to_string())
+        }
+        Action::Stop(plan, guard) => {
+            if stop(target, plan, *guard) {
+                return Ok(());
+            }
+            let unit = match guard {
+                Guard::Timer => "timer",
+                Guard::Service => "service",
+            };
+            Err(format!("cannot stop the reverse {unit} of {plan}"))
+        }
+        Action::Fail(reason) => Err((*reason).to_string()),
+    }
+}
+
+/// Does the second list of a recipe, and gives the reason of what is not restored. A sync that
+/// fails never stops it: the rest comes first, then the reason names the sync, and a later reverse
+/// does it again.
+pub fn undo(target: &dyn Target, saved: &Saved, undo: &Undo) -> Result<(), String> {
+    if undo.goes_on {
+        let (mut files, mut table) = (Vec::new(), None);
+        for action in &undo.actions {
+            match (perform(target, saved, action), action) {
+                (Ok(()), _) => {}
+                (Err(why), Action::Remove(_)) => files.push(why),
+                (Err(why), _) => table = Some(why),
+            }
+        }
+        return recipe::table_undo_reason(&files, table.as_deref()).map_or(Ok(()), Err);
+    }
+    let mut not_synced = None;
+    for action in &undo.actions {
+        match action {
+            Action::PutBack(place) => not_synced = put_back(target, saved, place)?,
+            action => perform(target, saved, action)?,
+        }
+    }
+    not_synced.map_or(Ok(()), Err)
+}
+
+/// Stops a unit of the undo timer: the shell's `stop_unit`. A unit that is not loaded counts as
+/// stopped.
+fn stop(target: &dyn Target, plan: &PlanId, guard: Guard) -> bool {
+    works(target, &Call::StopUnit(plan.clone(), guard))
+        || output(target, &Call::ReadLoadState(plan.clone(), guard))
+            .is_some_and(|state| state == "not-found")
+}
+
+/// Whether the undo timer of the plan is loaded, or `None` when systemd does not say.
+pub fn timer_loaded(target: &dyn Target, plan: &PlanId) -> Option<bool> {
+    output(target, &Call::ReadLoadState(plan.clone(), Guard::Timer)).map(|state| state == "loaded")
+}
+
+/// The main process of the undo service, as systemd prints it. An empty text when it does not say.
+pub fn main_pid(target: &dyn Target, plan: &PlanId) -> String {
+    output(target, &Call::ReadMainPid(plan.clone())).unwrap_or_default()
+}
+
+/// Whether the table is loaded, or `None` when `nft` does not say.
+pub fn table_loaded(target: &dyn Target, table: &Table) -> Option<bool> {
+    output(target, &Call::ListTables).map(|tables| recipe::lists_table(&tables, table))
+}
+
+/// Loads the bytes of a table file. A table that is loaded stays in place ([`Ruleset::in_place`]).
+/// When `nft` refuses that form, for example over a chain with another priority, or when the text
+/// is not whole, it gets the text as written. `nft` accepts an empty file, so the table must also
+/// be there after the load.
+pub fn load_table(target: &dyn Target, table: &Table, file: &[u8]) -> bool {
+    (Ruleset::in_place(table, file).is_some_and(|rules| load_rules(target, rules))
+        || load_rules(target, Ruleset::of_file(file)))
+        && works(target, &Call::FindTable(table.clone()))
+}
+
+/// Loads rules as one transaction, and gives whether `nft` took them.
+pub fn load_rules(target: &dyn Target, rules: Ruleset) -> bool {
+    works(target, &Call::LoadRules(rules))
+}
+
+/// Whether `nft` would take the rules. Nothing is loaded.
+pub fn test_rules(target: &dyn Target, rules: Ruleset) -> bool {
+    works(target, &Call::TestRules(rules))
+}
+
+/// The status letter of the account, or `None` when `passwd -S` fails or prints another form.
+fn letter(target: &dyn Target, account: &Account) -> Option<Letter> {
+    let out = output(target, &Call::ReadPasswordStatus(account.clone()))?;
+    recipe::letter_of(&out, account)
+}
+
+/// The expiry date of the account, or `None` when `getent` fails or prints another form.
+fn expiry(target: &dyn Target, account: &Account) -> Option<Expiry> {
+    let out = output(target, &Call::ReadExpiry(account.clone()))?;
+    recipe::expiry_of(&out, account)
+}
+
+/// Checks the target. A check of two values reads the second one only when the first one fits.
+fn check(target: &dyn Target, check: &Check) -> Result<(), String> {
+    match check {
+        Check::DropInFolder => {
+            let dir = folder_path(target, Folder::DropIns);
+            if fsops::is_dir_no_follow(&dir) {
+                Ok(())
+            } else {
+                Err(format!("{} is not a directory", dir.display()))
+            }
+        }
+        Check::PasswordLoginOff => {
+            recipe::judge_password_login(&target.read_fact(Fact::SshPasswordLogin, None))
+        }
+        Check::AccountExists(account) => {
+            let code = exit_code(target, &Call::FindAccount(account.clone()));
+            recipe::judge_account(code, account)
+        }
+        Check::AccountLocked(account) => {
+            let what = "usermod -L -e 1";
+            recipe::judge_letter(letter(target, account), Letter::L, what)?;
+            recipe::judge_expiry(expiry(target, account).as_ref(), &Expiry::day_one(), what)
+        }
+        Check::AccountAsSaved(account, saved, date) => {
+            let what = "the restore";
+            recipe::judge_letter(letter(target, account), *saved, what)?;
+            match date {
+                Some(date) => recipe::judge_expiry(expiry(target, account).as_ref(), date, what),
+                None => Ok(()),
+            }
+        }
+        Check::PortRestricted(port) => {
+            let value = target.read_fact(Fact::Listening, Some(&port.to_string()));
+            recipe::judge_port(&value, *port)
+        }
+        Check::TableAbsent(table) => {
+            recipe::judge_table_absent(output(target, &Call::ListTables).as_deref(), table)
+        }
+        Check::TableLoaded(table) => {
+            recipe::judge_table_loaded(works(target, &Call::FindTable(table.clone())), table)
+        }
+        Check::TableRemoved(table) => {
+            recipe::judge_table_removed(output(target, &Call::ListTables).as_deref(), table)
+        }
+        Check::TableLasts => {
+            recipe::judge_boot_unit(output(target, &Call::ReadBootUnit).as_deref())?;
+            recipe::judge_drop_ins(output(target, &Call::ReadDropIns).as_deref())?;
+            recipe::judge_mounts(target.mounts().as_deref())
+        }
+        Check::TableFolder => {
+            let dir = folder_path(target, Folder::Tables);
+            fsops::check_owned_dir(&dir, target.file_owner().0)
+                .map_err(|e| format!("{} {e}", dir.display()))
+        }
+        Check::NoFile(place) => {
+            let path = path_of(target, place);
+            if fsops::exists_or_link(&path) {
+                Err(format!("{} already exists", path.display()))
+            } else {
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Reads what the undo needs and gives it to the saved state, one line in each file.
+fn keep(target: &dyn Target, saved: &Saved, what: &Keep) -> Result<(), String> {
+    match what {
+        Keep::DropIn => {
+            let path = path_of(target, &Place::SshDropIn);
+            if !fsops::exists_or_link(&path) {
+                return Ok(());
+            }
+            if fsops::is_link(&path) || !fsops::is_file(&path) {
+                return Err(format!("{} is not a regular file", path.display()));
+            }
+            saved
+                .copy_drop_in(&path)
+                .map_err(|_| format!("cp of {} failed", path.display()))
+        }
+        Keep::Account(account) => {
+            let letter =
+                letter(target, account).ok_or("passwd -S failed or printed an unexpected form")?;
+            let expiry = expiry(target, account).ok_or("cannot read the expiry date")?;
+            saved.add("status", &format!("{}\n", recipe::letter_word(letter)))?;
+            // An empty line for never.
+            saved.add("expire", &format!("{}\n", expiry.as_str()))
+        }
+        Keep::Table(table) => saved.add("table", &format!("{table}\n")),
+    }
+}
+
+/// Writes a file, on the disk when it returns. After a failed write, a new drop-in is gone. A table
+/// file that already holds the text stays as it is. A failure never removes a table file or a mark:
+/// the caller does, when the plan is not confirmed.
+fn write(target: &dyn Target, place: &Place, text: &str) -> Result<(), String> {
+    let dir = folder_path(target, place.folder());
+    let path = path_of(target, place);
+    let (name, bytes, owner) = (place.name(), text.as_bytes(), target.file_owner());
+    let written = match place {
+        Place::SshDropIn => fsops::write_replace(&dir, &name, bytes, owner, place.mode()),
+        Place::TableFile(_)
+            if fsops::read_owned_file(&path, owner.0, bytes.len()).is_ok_and(|b| b == bytes) =>
+        {
+            Ok(())
+        }
+        Place::TableFile(_) | Place::TableMark(_) => {
+            fsops::write_replace_keep(&dir, &name, bytes, owner, place.mode())
+        }
+    };
+    written.map_err(|_| format!("cannot write {}", path.display()))
+}
+
+/// Removes a file and syncs its folder, and before that a temporary file that a killed run left.
+/// Only the first can fail the removal, because nothing reads the temporary name.
+fn remove(target: &dyn Target, place: &Place) -> Result<(), String> {
+    let path = path_of(target, place);
+    let _ = fsops::remove_file(&path.with_file_name(fsops::temporary_name(&place.name())));
+    fsops::remove_synced(&path)
+        .map_err(|_| format!("cannot remove {} or sync its folder", path.display()))
+}
+
+/// Puts the kept copy of a file back, or removes the file of the step when none was kept.
+/// `Ok(Some)` is the reason of a failed sync: the file is as before, but a power loss can bring the
+/// step back.
+fn put_back(target: &dyn Target, saved: &Saved, place: &Place) -> Result<Option<String>, String> {
+    let dir = folder_path(target, place.folder());
+    let path = path_of(target, place);
+    let synced = if let Some(copy) = saved.drop_in_copy() {
+        fsops::restore_copy(&copy, &dir, &place.name())
+            .map_err(|_| format!("cannot put back {}", path.display()))?
+    } else {
+        if fsops::remove_file(&path).is_err() || fsops::exists(&path) {
+            return Err(format!("cannot remove {}", path.display()));
+        }
+        fsops::sync_dir(&dir).is_ok()
+    };
+    Ok((!synced).then(|| {
+        format!(
+            "cannot sync {}, so a power loss can undo the restore",
+            path.display()
+        )
+    }))
+}

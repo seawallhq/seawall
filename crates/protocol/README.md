@@ -42,6 +42,12 @@ The helper runs the programs of the program table, reads the files and passes th
 *   [src/steps.rs](src/steps.rs): `STEP_TYPES`, `IMPLEMENTED_STEPS` and `StepType`, with the form of each step's words, its health types and the text of its fix card.
     `StepType::implemented` finds only a step type that the helper performs, so every part that takes a step type by its name refuses the others.
     Also `HEALTH_TYPES` and `HealthType`.
+*   [src/recipe.rs](src/recipe.rs): the `Recipe` of each step type that the helper performs.
+    Its lists of typed actions say what the step changes and how the helper undoes it.
+    [crates/helper](../helper/README.md) carries out the actions.
+    `Call` is the closed list of the programs and words that the write side of the helper runs itself.
+    A check can also read a fact through the read side of the helper, which runs its own fixed programs.
+    A `judge_*` function decides whether a value that the helper read is right, and gives the reason when it is not.
 *   [src/tables.rs](src/tables.rs): the closed tables of the step types and of the facts, the account and `listening` tables, and `Program`, the programs that the helper runs, each with its absolute path.
     Each entry of a step type's table is a name, and its doc comment says the worst that the entry can do.
 *   [src/args.rs](src/args.rs): the `valid_*` functions for each word form, and `ArgError`.
@@ -96,6 +102,8 @@ The helper runs the programs of the program table, reads the files and passes th
     [tests/common/mod.rs](tests/common/mod.rs) reads the fixtures for them.
 *   [tests/config_tests.rs](tests/config_tests.rs) and [tests/pam_tests.rs](tests/pam_tests.rs): the rules of each configuration syntax, of the PAM files and of the limits files, on the files of the default machines and on made ones.
 *   [tests/generated_tests.rs](tests/generated_tests.rs): every parser on generated input, from edited fixtures and from built texts whose right value is known.
+*   [tests/recipe_tests.rs](tests/recipe_tests.rs): the programs, words, texts, files and modes of each recipe and its undo, compared with literal values.
+    Also the step types and words that have no recipe.
 *   [tests/batch_tests.rs](tests/batch_tests.rs): each input refusal at its edge, the round trip of the framing for each status, and each refused output.
 *   [tests/plan_block_tests.rs](tests/plan_block_tests.rs): the exact bytes of a block, the round trip both ways, each refused form and the UTC times at their edges.
 *   [tests/sshsig_tests.rs](tests/sshsig_tests.rs): the `ssh-keygen` signatures, each refused signature with its reason, a signature in another namespace, hardware-key signatures built from a fixed seed, and the fingerprints of an RSA and an Ed25519 public key file.

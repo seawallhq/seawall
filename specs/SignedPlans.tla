@@ -11,12 +11,12 @@
 (* apply that failed or got no answer. It reads the revoked keys first.    *)
 (*                                                                         *)
 (* It follows docs/designs/check_library.md, "Approver-signed plans", and  *)
-(* the code of crates/helper/src/signature.rs, crates/helper/src/write.rs, *)
-(* crates/gateway/src/approvers.rs and crates/gateway/src/recover.rs. The  *)
-(* adversary is a compromised gateway or executor: it can send any signed  *)
-(* block it saw again, alter a block, drop or replace its signature, run   *)
-(* two applies at once, and restart the helper between the check and the   *)
-(* apply.                                                                  *)
+(* the code of crates/helper/src/signature.rs, write.rs, runner.rs and     *)
+(* saved.rs, of crates/protocol/src/recipe.rs, and of                      *)
+(* crates/gateway/src/approvers.rs and recover.rs. The adversary is a      *)
+(* compromised gateway or executor: it can send any signed block it saw    *)
+(* again, alter a block, drop or replace its signature, run two applies at *)
+(* once, and restart the helper between the check and the apply.           *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 

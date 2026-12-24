@@ -200,6 +200,7 @@ The tool never installs or updates the helper.
 
 The helper is the trust boundary.
 It is a static Rust binary, built for `x86_64` and `aarch64` and checked against `helper/SHA256SUMS` ([check_library.md](check_library.md), "The Rust helper").
+One recipe in `crates/protocol` describes what each step type changes and how the change is undone, and the helper carries out that recipe ([check_library.md](check_library.md), "The Rust helper").
 It keeps the modes, arguments and exit codes of the shell script it replaced, adds exit 3 and the form `apply cancel` to `apply`, and adds `inspect batch`, `load-tables` and `load-ruleset`.
 It has six modes:
 

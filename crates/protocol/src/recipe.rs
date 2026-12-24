@@ -1,0 +1,1147 @@
+//! The recipe of each fix: one description of what a step type of the helper changes on a target
+//! and how it takes the change back, as a list of typed actions. The runner of the helper
+//! (`crates/helper/src/runner.rs`) carries out this recipe and has no other description of a fix.
+//!
+//! A recipe is data. Nothing here runs a program, opens a file or asks a clock. [`Call`] is the
+//! closed list of the program calls of the write side, reads included, and no part of a call takes
+//! a free word: a plan id, an account, a table and an expiry date have types that check their form.
+//! The input of `nft` can also hold the bytes of a table file and the path of the operator's own
+//! ruleset, which the caller has checked ([`Ruleset`]). A path names the place on a target
+//! ([`Place`], [`Folder`]), and the runner finds the place on the machine that it works on. What a
+//! read must say is judged here too, by the `judge_` functions, with the reason of a value that
+//! does not fit.
+//!
+//! The order of the lists, the locks, the signed plan, the saved state and the exit codes are the
+//! same for each fix, so they are not in a recipe. `crates/helper/src/write.rs` holds them.
+
+use std::fmt;
+use std::path::Path;
+
+use crate::args::{valid_plan_id, valid_seawall_table};
+use crate::parse::passwd_shadow::{self, Letter};
+use crate::steps::{IMPLEMENTED_STEPS, StepType, WordForm};
+use crate::tables::Program;
+
+/// The folder of the sshd drop-ins.
+pub const DROP_IN_DIR: &str = "/etc/ssh/sshd_config.d";
+/// The name of the drop-in of `ssh_disable_password_login` in [`DROP_IN_DIR`].
+pub const DROP_IN_NAME: &str = "00-seawall.conf";
+/// The text of the drop-in. On OpenSSH 8.2 and 8.4, `ChallengeResponseAuthentication` is a keyword
+/// of its own that is on by default, and it turns keyboard-interactive login on whatever
+/// `KbdInteractiveAuthentication` says. Newer releases read it as another name of
+/// `KbdInteractiveAuthentication`.
+pub const DROP_IN_TEXT: &str = "PasswordAuthentication no\nKbdInteractiveAuthentication no\n\
+    ChallengeResponseAuthentication no\n";
+/// The folder of `/etc/shadow`, which `usermod`, `chage` and `passwd` replace by a rename.
+pub const ACCOUNT_DIR: &str = "/etc";
+/// The folder of the Seawall firewall files, one `<table>.nft` for each table and its mark.
+pub const TABLES_DIR: &str = "/etc/seawall-target/nftables";
+/// The installed helper, which the reverse timer starts.
+pub const HELPER_PATH: &str = "/usr/local/sbin/seawall-helper";
+/// The unit that loads the table files after a restart, before the network services start:
+/// `helper/seawall-firewall.service`. It waits for no mount.
+pub const BOOT_UNIT: &str = "seawall-firewall.service";
+/// The unit whose start and stop remove every table, and so the tables of Seawall too.
+pub const NFTABLES_UNIT: &str = "nftables.service";
+/// The drop-in of [`NFTABLES_UNIT`] that loads the table files again after it starts, reloads or
+/// stops, `helper/nftables-seawall.conf`.
+pub const NFTABLES_DROP_IN: &str = "/etc/systemd/system/nftables.service.d/seawall.conf";
+/// The mark of a table file from right before the stop of the timer. Every check of `confirm` has
+/// passed by then, and the timer can be gone from then on. The table loads.
+pub const STOPPING: &str = "stopping-timer";
+/// The mark of a table file whose timer is stopped, or whose `apply` had no guard. The table loads.
+pub const CONFIRMED: &str = "confirmed";
+
+/// The unit that runs the SSH server.
+const SSH_UNIT: &str = "ssh.service";
+
+/// A plan id of a valid form ([`valid_plan_id`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanId(String);
+
+impl PlanId {
+    /// The plan id, or `None` for a word of another form.
+    pub fn new(word: &str) -> Option<Self> {
+        valid_plan_id(word).then(|| Self(word.to_string()))
+    }
+
+    /// The word.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for PlanId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// An account that `account_lock` may lock ([`WordForm::LockableAccount`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Account(String);
+
+impl Account {
+    /// The account, or `None` for a word that the step type refuses.
+    pub fn new(word: &str) -> Option<Self> {
+        WordForm::LockableAccount
+            .check(word)
+            .then(|| Self(word.to_string()))
+    }
+}
+
+impl fmt::Display for Account {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The name of a Seawall table in the family `inet`: `seawall-<plan id>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Table(String);
+
+impl Table {
+    /// The table of the plan.
+    pub fn of_plan(plan: &PlanId) -> Self {
+        Self(format!("seawall-{plan}"))
+    }
+
+    /// The table of this name, or `None` for a name of another form ([`valid_seawall_table`]).
+    pub fn named(name: &str) -> Option<Self> {
+        valid_seawall_table(name).then(|| Self(name.to_string()))
+    }
+
+    /// The name.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for Table {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The expiry date of an account: field 8 of its shadow line, a number of days after 1970-01-01, or
+/// empty for never.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Expiry(String);
+
+impl Expiry {
+    /// The date, or `None` for a text that is not empty and not a number.
+    pub fn new(field: &str) -> Option<Self> {
+        field
+            .bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| Self(field.to_string()))
+    }
+
+    /// Day 1, which `account_lock` sets: a date that has passed.
+    pub fn day_one() -> Self {
+        Self("1".to_string())
+    }
+
+    /// Field 8 as it is written there.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The word of `chage -E`, `-1` for never.
+    fn word(&self) -> &str {
+        if self.0.is_empty() { "-1" } else { &self.0 }
+    }
+}
+
+impl fmt::Display for Expiry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(if self.0.is_empty() { "never" } else { &self.0 })
+    }
+}
+
+/// The line that removes every rule of the machine in a transaction.
+const FLUSH_ALL: &str = "flush ruleset\n";
+
+/// What `nft -f -` reads: the rules of a step, a table file, or the operator's file with tables.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ruleset(Vec<u8>);
+
+impl Ruleset {
+    /// The bytes of a table file as they are. The caller has checked the owner, the mode and the
+    /// size of the file, and its mark, here and in the two functions below.
+    pub fn of_file(file: &[u8]) -> Self {
+        Self(file.to_vec())
+    }
+
+    /// The text of a table file with `flush table` in place of `delete table`. The load then keeps
+    /// a table that is loaded, with its chain and the drop policy of the chain. A load that deletes
+    /// and creates the table leaves the port open for a moment.
+    ///
+    /// `None` for a text that is not whole: the two lines of [`table_file_text`], then one table
+    /// block up to its last `}`. A text that is cut after the two lines would empty a loaded table,
+    /// and the chain would drop all new traffic.
+    pub fn in_place(table: &Table, file: &[u8]) -> Option<Self> {
+        let rules = std::str::from_utf8(file)
+            .ok()?
+            .strip_prefix(&table_file_head(&table.0))?;
+        let whole =
+            rules.starts_with(&format!("table inet {table} {{\n")) && rules.ends_with("\n}\n");
+        whole.then(|| {
+            Self(format!("table inet {table}\nflush table inet {table}\n{rules}").into_bytes())
+        })
+    }
+
+    /// [`Ruleset::in_place`] with a last rule that drops the rest. `nft` can apply the drop policy
+    /// of a new chain a moment after its rules, and the rule closes that moment.
+    pub fn closed(table: &Table, file: &[u8]) -> Option<Self> {
+        let mut rules = Self::in_place(table, file)?;
+        let last = format!("add rule inet {table} input drop\n");
+        rules.0.extend_from_slice(last.as_bytes());
+        Some(rules)
+    }
+
+    /// The operator's own ruleset `file` and then the tables, as one transaction. Without a file,
+    /// the operator's rules go. The caller has checked the form of the path, which has no quote,
+    /// and the `include` lines of the file.
+    pub fn with_operator_file(file: Option<&str>, tables: &[Self]) -> Self {
+        // Without the empty line, a file with no newline at its end breaks the line after it.
+        let mut rules = match file {
+            Some(file) => format!("include \"{file}\"\n\n"),
+            None => FLUSH_ALL.to_string(),
+        }
+        .into_bytes();
+        for table in tables {
+            rules.extend_from_slice(&table.0);
+        }
+        Self(rules)
+    }
+
+    /// These rules over an empty ruleset, for [`Call::TestRules`]. The flush keeps the loaded
+    /// tables out of the test: `nft` refuses a good table over a loaded chain with another
+    /// priority.
+    pub fn alone(&self) -> Self {
+        Self::with_operator_file(None, std::slice::from_ref(self))
+    }
+}
+
+/// The unit of the undo timer of a plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Guard {
+    /// `seawall-reverse-<plan id>.timer`
+    Timer,
+    /// `seawall-reverse-<plan id>.service`, which runs the reverse.
+    Service,
+}
+
+impl Guard {
+    /// The word of the unit in a reason.
+    fn word(self) -> &'static str {
+        match self {
+            Self::Timer => "timer",
+            Self::Service => "service",
+        }
+    }
+
+    /// The name of the unit of the plan.
+    pub fn unit(self, plan: &PlanId) -> String {
+        format!("seawall-reverse-{plan}.{}", self.word())
+    }
+}
+
+/// One program call that the write side makes itself, reads included. The checks
+/// [`Check::PasswordLoginOff`] and [`Check::PortRestricted`] also read a fact through the read side
+/// of the helper, which runs its own fixed programs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Call {
+    /// Tests the configuration of the SSH server.
+    TestSshd,
+    /// Makes a running SSH server read its configuration again.
+    ReloadSsh,
+    /// Starts the undo timer of the plan, with the delay in seconds.
+    StartTimer(PlanId, u32),
+    /// Stops a unit of the undo timer.
+    StopUnit(PlanId, Guard),
+    /// Reads whether a unit of the undo timer is loaded.
+    ReadLoadState(PlanId, Guard),
+    /// Reads the main process of the undo service.
+    ReadMainPid(PlanId),
+    /// Reads whether the boot unit is enabled.
+    ReadBootUnit,
+    /// Reads the drop-ins of `nftables.service`.
+    ReadDropIns,
+    /// Looks the account up.
+    FindAccount(Account),
+    /// Reads the expiry date of the account.
+    ReadExpiry(Account),
+    /// Reads the status letter of the password.
+    ReadPasswordStatus(Account),
+    /// Locks the password and expires the account.
+    LockAccount(Account),
+    /// Unlocks the password.
+    UnlockPassword(Account),
+    /// Takes the lock off an account that had no password.
+    ClearPassword(Account),
+    /// Sets the expiry date.
+    SetExpiry(Account, Expiry),
+    /// Loads rules.
+    LoadRules(Ruleset),
+    /// Tests rules and loads nothing.
+    TestRules(Ruleset),
+    /// Looks a loaded table up.
+    FindTable(Table),
+    /// Reads the names of the loaded tables.
+    ListTables,
+    /// Removes a loaded table.
+    DeleteTable(Table),
+}
+
+impl Call {
+    /// The program.
+    pub fn program(&self) -> Program {
+        match self {
+            Self::TestSshd => Program::Sshd,
+            Self::StartTimer(..) => Program::SystemdRun,
+            Self::ReloadSsh
+            | Self::StopUnit(..)
+            | Self::ReadLoadState(..)
+            | Self::ReadMainPid(_)
+            | Self::ReadBootUnit
+            | Self::ReadDropIns => Program::Systemctl,
+            Self::FindAccount(_) | Self::ReadExpiry(_) => Program::Getent,
+            Self::ReadPasswordStatus(_) | Self::ClearPassword(_) => Program::Passwd,
+            Self::LockAccount(_) | Self::UnlockPassword(_) => Program::Usermod,
+            Self::SetExpiry(..) => Program::Chage,
+            Self::LoadRules(_)
+            | Self::TestRules(_)
+            | Self::FindTable(_)
+            | Self::ListTables
+            | Self::DeleteTable(_) => Program::Nft,
+        }
+    }
+
+    /// The words after the program.
+    pub fn words(&self) -> Vec<String> {
+        let words = |fixed: &[&str]| fixed.iter().map(|w| w.to_string()).collect();
+        match self {
+            Self::TestSshd => words(&["-t"]),
+            Self::ReloadSsh => words(&["try-reload-or-restart", SSH_UNIT]),
+            Self::StartTimer(plan, delay) => words(&[
+                &format!("--unit=seawall-reverse-{plan}"),
+                &format!("--on-active={delay}s"),
+                "--timer-property=AccuracySec=1s",
+                "--timer-property=RemainAfterElapse=no",
+                "--collect",
+                HELPER_PATH,
+                "reverse",
+                plan.as_str(),
+            ]),
+            Self::StopUnit(plan, guard) => words(&["stop", &guard.unit(plan)]),
+            Self::ReadLoadState(plan, guard) => {
+                words(&["show", "-p", "LoadState", "--value", &guard.unit(plan)])
+            }
+            Self::ReadMainPid(plan) => {
+                let service = Guard::Service.unit(plan);
+                words(&["show", "-p", "MainPID", "--value", &service])
+            }
+            Self::ReadBootUnit => words(&["is-enabled", BOOT_UNIT]),
+            Self::ReadDropIns => words(&["show", "-p", "DropInPaths", "--value", NFTABLES_UNIT]),
+            Self::FindAccount(account) => words(&["passwd", &account.0]),
+            Self::ReadExpiry(account) => words(&["shadow", &account.0]),
+            Self::ReadPasswordStatus(account) => words(&["-S", &account.0]),
+            Self::LockAccount(account) => words(&["-L", "-e", "1", &account.0]),
+            Self::UnlockPassword(account) => words(&["-U", &account.0]),
+            Self::ClearPassword(account) => words(&["-d", &account.0]),
+            Self::SetExpiry(account, expiry) => words(&["-E", expiry.word(), &account.0]),
+            Self::LoadRules(_) => words(&["-f", "-"]),
+            Self::TestRules(_) => words(&["-c", "-f", "-"]),
+            Self::FindTable(table) => words(&["list", "table", "inet", &table.0]),
+            Self::ListTables => words(&["list", "tables"]),
+            Self::DeleteTable(table) => words(&["delete", "table", "inet", &table.0]),
+        }
+    }
+
+    /// The standard input, for a call that gets one.
+    pub fn input(&self) -> Option<&[u8]> {
+        match self {
+            Self::LoadRules(rules) | Self::TestRules(rules) => Some(&rules.0),
+            _ => None,
+        }
+    }
+
+    /// What the call does, in one sentence.
+    pub fn sentence(&self) -> String {
+        match self {
+            Self::TestSshd => "Tests the configuration of the SSH server.".to_string(),
+            Self::ReloadSsh => {
+                "Makes the SSH server read its configuration again, and open sessions stay open."
+                    .to_string()
+            }
+            Self::StartTimer(plan, delay) => {
+                format!("Starts a timer that undoes plan {plan} after {delay} seconds.")
+            }
+            Self::StopUnit(plan, guard) => {
+                format!("Stops the undo {} of plan {plan}.", guard.word())
+            }
+            Self::ReadLoadState(plan, guard) => {
+                format!(
+                    "Reads whether the undo {} of plan {plan} is loaded.",
+                    guard.word()
+                )
+            }
+            Self::ReadMainPid(plan) => {
+                format!("Reads the main process of the undo service of plan {plan}.")
+            }
+            Self::ReadBootUnit => format!("Reads whether {BOOT_UNIT} is enabled."),
+            Self::ReadDropIns => format!("Reads which drop-ins of {NFTABLES_UNIT} are loaded."),
+            Self::FindAccount(account) => format!("Looks up the account {account}."),
+            Self::ReadExpiry(account) => format!("Reads the expiry date of the account {account}."),
+            Self::ReadPasswordStatus(account) => {
+                format!("Reads whether the password of the account {account} is locked.")
+            }
+            Self::LockAccount(account) => {
+                format!("Locks the password of the account {account} and expires the account.")
+            }
+            Self::UnlockPassword(account) => {
+                format!("Unlocks the password of the account {account}.")
+            }
+            Self::ClearPassword(account) => {
+                format!("Gives the account {account} its empty password back.")
+            }
+            Self::SetExpiry(account, expiry) => {
+                format!("Sets the expiry date of the account {account} to {expiry}.")
+            }
+            Self::LoadRules(_) => "Loads the firewall rules.".to_string(),
+            Self::TestRules(_) => "Tests firewall rules and loads nothing.".to_string(),
+            Self::FindTable(table) => format!("Looks up the loaded firewall table {table}."),
+            Self::ListTables => "Reads the names of the loaded firewall tables.".to_string(),
+            Self::DeleteTable(table) => format!("Removes the firewall table {table}."),
+        }
+    }
+}
+
+/// A folder that a fix writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Folder {
+    /// [`DROP_IN_DIR`]
+    DropIns,
+    /// [`ACCOUNT_DIR`]
+    Accounts,
+    /// [`TABLES_DIR`]
+    Tables,
+}
+
+impl Folder {
+    /// The path on a target.
+    pub fn path(self) -> &'static str {
+        match self {
+            Self::DropIns => DROP_IN_DIR,
+            Self::Accounts => ACCOUNT_DIR,
+            Self::Tables => TABLES_DIR,
+        }
+    }
+}
+
+/// A file that a fix writes or removes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Place {
+    /// The sshd drop-in.
+    SshDropIn,
+    /// The file of a firewall table, which the fact `seawall_tables` and `load-tables` read.
+    TableFile(Table),
+    /// The mark of a table file. A plan id has no dot, so it is never the name of a table file.
+    TableMark(Table),
+}
+
+impl Place {
+    /// The folder of the file.
+    pub fn folder(&self) -> Folder {
+        match self {
+            Self::SshDropIn => Folder::DropIns,
+            Self::TableFile(_) | Self::TableMark(_) => Folder::Tables,
+        }
+    }
+
+    /// The name of the file in its folder.
+    pub fn name(&self) -> String {
+        match self {
+            Self::SshDropIn => DROP_IN_NAME.to_string(),
+            Self::TableFile(table) => format!("{table}.nft"),
+            Self::TableMark(table) => format!("{table}.mark"),
+        }
+    }
+
+    /// The path on a target.
+    pub fn path(&self) -> String {
+        format!("{}/{}", self.folder().path(), self.name())
+    }
+
+    /// The mode of the file. The owner is root:root. The check `ssh-dropin-perms` finds a drop-in
+    /// with a mode over 0600.
+    pub fn mode(&self) -> u32 {
+        match self {
+            Self::SshDropIn => 0o600,
+            Self::TableFile(_) | Self::TableMark(_) => 0o644,
+        }
+    }
+}
+
+/// What must hold on the target before or after a change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Check {
+    /// The folder of the sshd drop-ins is a folder with no link on its path. The drop-in and its
+    /// restore open it that way.
+    DropInFolder,
+    /// The fact `ssh_password_login` is `disabled`.
+    PasswordLoginOff,
+    /// The account exists.
+    AccountExists(Account),
+    /// The password is locked and the account expired on day 1.
+    AccountLocked(Account),
+    /// The account has the saved letter and expiry date. A saved state with no date comes from a
+    /// helper that never changed it, so the date is then not checked.
+    AccountAsSaved(Account, Letter, Option<Expiry>),
+    /// The fact `listening` says that the port is restricted, or that nothing listens for other
+    /// machines.
+    PortRestricted(u16),
+    /// No table of this name is loaded yet.
+    TableAbsent(Table),
+    /// The table is loaded after the step.
+    TableLoaded(Table),
+    /// The table is gone after its removal.
+    TableRemoved(Table),
+    /// The table would last over a restart: the boot unit is enabled, the drop-in of
+    /// `nftables.service` is loaded, and neither the helper nor the table files are on a mount that
+    /// the boot unit does not wait for.
+    TableLasts,
+    /// The folder of the table files is one that only root can change, or it can be made.
+    TableFolder,
+    /// No file is at the place.
+    NoFile(Place),
+}
+
+impl Check {
+    /// What the check looks at, in one sentence.
+    pub fn sentence(&self) -> String {
+        match self {
+            Self::DropInFolder => {
+                format!("Checks that {DROP_IN_DIR} is a folder with no link on its path.")
+            }
+            Self::PasswordLoginOff => {
+                "Checks that the SSH server refuses a login with a password.".to_string()
+            }
+            Self::AccountExists(account) => format!("Checks that the account {account} exists."),
+            Self::AccountLocked(account) => {
+                format!("Checks that the account {account} is locked and expired.")
+            }
+            Self::AccountAsSaved(account, _, Some(_)) => format!(
+                "Checks that the account {account} has its earlier password state and expiry date."
+            ),
+            Self::AccountAsSaved(account, _, None) => {
+                format!("Checks that the account {account} has its earlier password state.")
+            }
+            Self::PortRestricted(port) => format!(
+                "Checks that only the allowed addresses can open a connection to port {port}."
+            ),
+            Self::TableAbsent(table) => {
+                format!("Checks that no firewall table has the name {table} yet.")
+            }
+            Self::TableLoaded(table) => {
+                format!("Checks that the firewall table {table} is loaded.")
+            }
+            Self::TableRemoved(table) => format!("Checks that the firewall table {table} is gone."),
+            Self::TableLasts => {
+                "Checks that the firewall table would be loaded again after a restart.".to_string()
+            }
+            Self::TableFolder => {
+                format!("Checks that only root can change the folder {TABLES_DIR}.")
+            }
+            Self::NoFile(place) => format!("Checks that {} does not exist yet.", place.path()),
+        }
+    }
+}
+
+/// What a fix keeps for its undo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Keep {
+    /// A copy of the sshd drop-in, when there is one.
+    DropIn,
+    /// The status letter and the expiry date of the account.
+    Account(Account),
+    /// The name of the table.
+    Table(Table),
+}
+
+/// One thing that the helper does for a fix.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// Keeps a copy or a value for the undo.
+    Keep(Keep),
+    /// Writes the file with this text.
+    Write(Place, String),
+    /// Removes the file.
+    Remove(Place),
+    /// Puts the kept copy of the file back, or removes the file when none was kept.
+    PutBack(Place),
+    /// Runs the call, with its input. The text is the reason of a call that does not exit 0.
+    Run(Call, &'static str),
+    /// Runs the call and goes on whatever it exits. A later check looks at the result.
+    Try(Call),
+    /// Checks the target.
+    Check(Check),
+    /// Makes the folder when it is missing.
+    MakeFolder(Folder),
+    /// Writes the names of the folder to the disk.
+    SyncFolder(Folder),
+    /// Starts the undo timer of the plan, with the delay in seconds.
+    StartTimer(PlanId, u32),
+    /// Stops a unit of the undo timer. A unit that is not loaded counts as stopped.
+    Stop(PlanId, Guard),
+    /// Ends the list with this reason, because the saved state does not say how to go on.
+    Fail(&'static str),
+}
+
+impl Action {
+    /// What the action does, in one sentence.
+    pub fn sentence(&self) -> String {
+        match self {
+            Self::Keep(Keep::DropIn) => format!(
+                "Keeps a copy of {} for the undo when the file exists.",
+                Place::SshDropIn.path()
+            ),
+            Self::Keep(Keep::Account(account)) => format!(
+                "Keeps the password state and the expiry date of the account {account} for the undo."
+            ),
+            Self::Keep(Keep::Table(table)) => {
+                format!("Keeps the name of the firewall table {table} for the undo.")
+            }
+            Self::Write(place, _) => format!("Writes the file {}.", place.path()),
+            Self::Remove(place) => format!("Removes the file {}.", place.path()),
+            Self::PutBack(place) => format!(
+                "Puts the kept copy of {} back, or removes the file when there was none before.",
+                place.path()
+            ),
+            Self::Run(call, _) | Self::Try(call) => call.sentence(),
+            Self::Check(check) => check.sentence(),
+            Self::MakeFolder(folder) => {
+                format!("Makes the folder {} when it is missing.", folder.path())
+            }
+            Self::SyncFolder(folder) => {
+                format!(
+                    "Writes the names in the folder {} to the disk.",
+                    folder.path()
+                )
+            }
+            Self::StartTimer(plan, delay) => Call::StartTimer(plan.clone(), *delay).sentence(),
+            Self::Stop(plan, guard) => Call::StopUnit(plan.clone(), *guard).sentence(),
+            Self::Fail(why) => format!("Stops, because {why}."),
+        }
+    }
+}
+
+/// The rights that a fix needs, beside its saved state and its undo timer.
+///
+/// Nothing grants or limits a right with this data yet. The helper runs as full root today, so a
+/// fix can do more than this says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rights {
+    /// The folders in which the fix writes, makes or removes a file or a folder.
+    pub folders: &'static [&'static str],
+    /// The capabilities that the fix needs, beside the user id of root.
+    pub capabilities: &'static [&'static str],
+    /// What somebody who controls the fix can do, in one sentence.
+    pub sentence: &'static str,
+}
+
+/// What the saved state says about an account before its lock: the texts of its files `status` and
+/// `expire`. The other step types have neither.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Prior {
+    /// The status letter, or an empty text.
+    pub status: String,
+    /// The expiry date, or `None` with no file `expire`.
+    pub expire: Option<String>,
+}
+
+/// The second list of a recipe: how to take the change back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Undo {
+    /// The actions, in order.
+    pub actions: Vec<Action>,
+    /// Whether an action that fails does not stop the ones after it.
+    pub goes_on: bool,
+}
+
+/// What a step changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Subject {
+    Ssh,
+    Account(Account),
+    Table(Table),
+}
+
+/// The description of one fix with its parameters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recipe {
+    /// Why a person wants the fix, in one sentence.
+    pub why: &'static str,
+    /// The worst that the fix can do: [`StepType::worst_effect`].
+    pub worst_effect: &'static str,
+    /// The rights that the fix needs.
+    pub rights: Rights,
+    /// What must hold before anything is changed or saved.
+    pub before: Vec<Action>,
+    /// What is kept for the undo.
+    pub save: Vec<Action>,
+    /// The change, with the checks that it took effect.
+    pub change: Vec<Action>,
+    /// What makes a change of the running system last over a restart, without a mark. It is empty
+    /// for a fix whose change lasts by itself. The table file loads only with a mark
+    /// ([`Recipe::mark`]), whose word depends on the undo timer.
+    pub keep: Vec<Action>,
+    /// How to take [`Recipe::keep`] back: the mark goes first.
+    pub take_back: Vec<Action>,
+    subject: Subject,
+}
+
+impl Recipe {
+    /// The recipe of a step of the plan. `None` for a step type that the helper does not perform,
+    /// for words that the step type refuses, and for a plan id of another form.
+    pub fn new(step: StepType, words: &[&str], plan_id: &str) -> Option<Self> {
+        if !IMPLEMENTED_STEPS.contains(&step) || step.check_words(words).is_err() {
+            return None;
+        }
+        let plan = PlanId::new(plan_id)?;
+        match (step, words) {
+            (StepType::SshDisablePasswordLogin, []) => Some(Self::ssh()),
+            (StepType::AccountLock, [name]) => Some(Self::account(Account::new(name)?)),
+            (StepType::FirewallRestrictPort, [port, addresses]) => Some(Self::firewall(
+                Table::of_plan(&plan),
+                port.parse().ok()?,
+                addresses,
+            )),
+            _ => None,
+        }
+    }
+
+    fn ssh() -> Self {
+        Self {
+            why: "Anyone who reaches the SSH server can try passwords.",
+            worst_effect: StepType::SshDisablePasswordLogin.worst_effect(),
+            rights: Rights {
+                folders: &[DROP_IN_DIR],
+                capabilities: &[],
+                sentence: "This fix is as strong as root, because who writes the configuration of \
+                           the SSH server can let anyone log in as root.",
+            },
+            before: vec![Action::Check(Check::DropInFolder)],
+            save: vec![Action::Keep(Keep::DropIn)],
+            change: vec![
+                Action::Write(Place::SshDropIn, DROP_IN_TEXT.to_string()),
+                Action::Run(Call::TestSshd, "sshd -t refused the configuration"),
+                Action::Check(Check::PasswordLoginOff),
+                Action::Run(Call::ReloadSsh, RELOAD_FAILED),
+            ],
+            keep: Vec::new(),
+            take_back: Vec::new(),
+            subject: Subject::Ssh,
+        }
+    }
+
+    /// The step locks the password and expires the account in one shadow write. sshd checks the
+    /// expiry date through PAM also for a key login, so the account takes no new login. The shadow
+    /// tools sync the new `/etc/shadow`, but not its folder, so without the last action a power
+    /// loss can bring the old file back.
+    fn account(account: Account) -> Self {
+        Self {
+            why: "An account with a well-known name that can log in is a target for guessed \
+                  passwords and forgotten keys.",
+            worst_effect: StepType::AccountLock.worst_effect(),
+            rights: Rights {
+                folders: &[ACCOUNT_DIR],
+                capabilities: &["CAP_CHOWN"],
+                sentence: "This fix is as strong as root, because who writes /etc/shadow can set \
+                           the password of root.",
+            },
+            before: vec![Action::Check(Check::AccountExists(account.clone()))],
+            save: vec![Action::Keep(Keep::Account(account.clone()))],
+            change: vec![
+                Action::Run(Call::LockAccount(account.clone()), "usermod -L -e 1 failed"),
+                Action::Check(Check::AccountLocked(account.clone())),
+                Action::SyncFolder(Folder::Accounts),
+            ],
+            keep: Vec::new(),
+            take_back: Vec::new(),
+            subject: Subject::Account(account),
+        }
+    }
+
+    /// The table drops new TCP connections to the port from addresses outside the list, and accepts
+    /// every other packet. nftables drops a packet that any base chain drops, so the other tables
+    /// keep their own rules.
+    ///
+    /// A table that a restart removes is no fix, so the step needs a target on which the table
+    /// lasts. An old mark of the same name would confirm the new file, and an old file would load
+    /// with the new mark, so neither may be there.
+    fn firewall(table: Table, port: u16, addresses: &str) -> Self {
+        let rules = firewall_rules(table.as_str(), port, addresses);
+        let file = Place::TableFile(table.clone());
+        let mark = Place::TableMark(table.clone());
+        Self {
+            why: "Addresses that do not need the port can open a connection to it.",
+            worst_effect: StepType::FirewallRestrictPort.worst_effect(),
+            rights: Rights {
+                // The lock of the table files is in the first folder, and so is the second folder.
+                folders: &["/etc/seawall-target", TABLES_DIR],
+                capabilities: &["CAP_NET_ADMIN"],
+                sentence: "This fix can change every firewall rule, network address and route of \
+                           the machine.",
+            },
+            before: vec![
+                Action::Check(Check::TableAbsent(table.clone())),
+                Action::Check(Check::TableLasts),
+                Action::Check(Check::TableFolder),
+                Action::Check(Check::NoFile(file.clone())),
+                Action::Check(Check::NoFile(mark.clone())),
+            ],
+            save: vec![Action::Keep(Keep::Table(table.clone()))],
+            change: vec![
+                Action::Run(
+                    Call::LoadRules(Ruleset(rules.clone().into_bytes())),
+                    "nft -f refused the table",
+                ),
+                Action::Check(Check::TableLoaded(table.clone())),
+                Action::Check(Check::PortRestricted(port)),
+            ],
+            keep: vec![
+                Action::Check(Check::TableLasts),
+                Action::MakeFolder(Folder::Tables),
+                Action::Write(file.clone(), table_file_text(table.as_str(), &rules)),
+            ],
+            take_back: vec![Action::Remove(mark), Action::Remove(file)],
+            subject: Subject::Table(table),
+        }
+    }
+
+    /// The write of the mark of the table file: [`STOPPING`] or [`CONFIRMED`]. `None` for a fix
+    /// that has no table file.
+    pub fn mark(&self, word: &str) -> Option<Action> {
+        match &self.subject {
+            Subject::Table(table) => Some(Action::Write(
+                Place::TableMark(table.clone()),
+                word.to_string(),
+            )),
+            _ => None,
+        }
+    }
+
+    /// How to take the change back. Only the undo of an account depends on what was saved.
+    pub fn undo(&self, prior: &Prior) -> Undo {
+        let actions = match &self.subject {
+            // The reload comes also after a sync that fails: the timer runs its reverse once, and a
+            // person whom the step locks out needs the password login now.
+            Subject::Ssh => vec![
+                Action::PutBack(Place::SshDropIn),
+                Action::Run(Call::TestSshd, "sshd -t refused the restored configuration"),
+                Action::Run(Call::ReloadSsh, RELOAD_FAILED),
+            ],
+            Subject::Account(account) => account_undo(account, prior),
+            // The mark and the file go before the table, so that a run killed half way never leaves
+            // files that bring a removed table back at a restart. A file that cannot be removed
+            // does not keep the table: a client that the rule locks out needs the port open now. A
+            // file or a table that is already gone counts as restored.
+            Subject::Table(table) => {
+                let mut actions = self.take_back.clone();
+                actions.push(Action::Try(Call::DeleteTable(table.clone())));
+                actions.push(Action::Check(Check::TableRemoved(table.clone())));
+                actions
+            }
+        };
+        Undo {
+            actions,
+            goes_on: matches!(self.subject, Subject::Table(_)),
+        }
+    }
+}
+
+/// The reason of a failed [`Call::ListTables`].
+pub const TABLES_FAILED: &str = "nft list tables failed";
+/// The reason of a failed [`Call::ReloadSsh`].
+const RELOAD_FAILED: &str = "systemctl try-reload-or-restart ssh.service failed";
+
+/// The saved letter says how to restore the password lock. `L` changes nothing. Then `chage -E`
+/// puts back the saved expiry date. The check compares both with the saved values exactly. A saved
+/// state with no expiry date comes from a helper before the date, which never changed it, so it
+/// stays as it is. A damaged date fails after the unlock and not before it, so that the password
+/// works again.
+fn account_undo(account: &Account, prior: &Prior) -> Vec<Action> {
+    let mut actions = Vec::new();
+    let letter = match prior.status.as_str() {
+        "L" => Letter::L,
+        "P" => {
+            let unlock = Call::UnlockPassword(account.clone());
+            actions.push(Action::Run(unlock, "usermod -U failed"));
+            Letter::P
+        }
+        "NP" => {
+            let clear = Call::ClearPassword(account.clone());
+            actions.push(Action::Run(clear, "passwd -d failed"));
+            Letter::Np
+        }
+        _ => {
+            return vec![Action::Fail("the saved status letter is not L, P or NP")];
+        }
+    };
+    let expiry = match &prior.expire {
+        None => None,
+        Some(text) => {
+            let Some(expiry) = Expiry::new(text) else {
+                actions.push(Action::Fail(
+                    "the saved expiry date is not empty or a number of days",
+                ));
+                return actions;
+            };
+            let set = Call::SetExpiry(account.clone(), expiry.clone());
+            actions.push(Action::Run(set, "chage -E failed"));
+            Some(expiry)
+        }
+    };
+    actions.push(Action::Check(Check::AccountAsSaved(
+        account.clone(),
+        letter,
+        expiry,
+    )));
+    actions.push(Action::SyncFolder(Folder::Accounts));
+    actions
+}
+
+/// The rules of the table of `firewall_restrict_port`, as `nft -f -` reads them.
+pub fn firewall_rules(table: &str, port: u16, addresses: &str) -> String {
+    let other = match port {
+        1 => "0, 2-65535".to_string(),
+        65535 => "0-65534".to_string(),
+        _ => format!("0-{}, {}-65535", port - 1, port + 1),
+    };
+    let (v6, v4): (Vec<&str>, Vec<&str>) = addresses.split(',').partition(|a| a.contains(':'));
+    let mut rules = format!(
+        "table inet {table} {{\n\
+         \tchain input {{\n\
+         \t\ttype filter hook input priority -10; policy drop;\n\
+         \t\tiif \"lo\" accept\n\
+         \t\tct state established,related accept\n\
+         \t\tmeta l4proto {{ 0-5, 7-255 }} accept\n\
+         \t\ttcp dport {{ {other} }} accept"
+    );
+    if !v4.is_empty() {
+        rules.push_str(&format!(
+            "\n\t\ttcp dport {port} ip saddr {{ {} }} accept",
+            v4.join(", ")
+        ));
+    }
+    if !v6.is_empty() {
+        rules.push_str(&format!(
+            "\n\t\ttcp dport {port} ip6 saddr {{ {} }} accept",
+            v6.join(", ")
+        ));
+    }
+    rules.push_str("\n\t}\n}\n");
+    rules
+}
+
+/// The first two lines of a table file, which [`table_file_text`] explains.
+fn table_file_head(table: &str) -> String {
+    format!("table inet {table}\ndelete table inet {table}\n")
+}
+
+/// The text of a table file. `nft` runs it as one transaction: the first two lines remove a table
+/// that is loaded already, and make sure that the removal finds one. So a load never doubles the
+/// rules. The loads give `nft` the text of [`Ruleset::in_place`] first.
+pub fn table_file_text(table: &str, rules: &str) -> String {
+    format!("{}{rules}", table_file_head(table))
+}
+
+// --- What a read must say -----------------------------------------------------------------------
+
+/// The word of a status letter, as `passwd -S` prints it.
+pub fn letter_word(letter: Letter) -> &'static str {
+    match letter {
+        Letter::L => "L",
+        Letter::P => "P",
+        Letter::Np => "NP",
+    }
+}
+
+/// The status letter in the output of [`Call::ReadPasswordStatus`].
+pub fn letter_of(output: &str, account: &Account) -> Option<Letter> {
+    passwd_shadow::status_letter(output, &account.0).ok()
+}
+
+/// The expiry date in the output of [`Call::ReadExpiry`], as it is written there. `None` when the
+/// line does not have the form of [`passwd_shadow::expiry`].
+pub fn expiry_of(output: &str, account: &Account) -> Option<Expiry> {
+    passwd_shadow::expiry(output, &account.0).ok()?;
+    // The parser checked one line of 9 fields, so its field 8 is there.
+    Expiry::new(output.split('\n').next()?.split(':').nth(7)?)
+}
+
+/// The fact `ssh_password_login` after the step. An empty value could not be read.
+pub fn judge_password_login(value: &str) -> Result<(), String> {
+    match value {
+        "disabled" => Ok(()),
+        _ => Err(format!(
+            "ssh_password_login is {} after the step, not disabled",
+            if value.is_empty() {
+                "unreadable"
+            } else {
+                value
+            }
+        )),
+    }
+}
+
+/// The exit code of [`Call::FindAccount`], or `None` when the program did not run to its end.
+pub fn judge_account(code: Option<i32>, account: &Account) -> Result<(), String> {
+    match code {
+        Some(0) => Ok(()),
+        Some(2) => Err(format!("the account {account} does not exist")),
+        _ => Err("getent failed".to_string()),
+    }
+}
+
+/// The status letter `got` after `what`.
+pub fn judge_letter(got: Option<Letter>, want: Letter, what: &str) -> Result<(), String> {
+    if got == Some(want) {
+        return Ok(());
+    }
+    let want = letter_word(want);
+    Err(format!("passwd -S does not give {want} after {what}"))
+}
+
+/// The expiry date `got` after `what`. The texts must be the same.
+pub fn judge_expiry(got: Option<&Expiry>, want: &Expiry, what: &str) -> Result<(), String> {
+    if got == Some(want) {
+        return Ok(());
+    }
+    Err(format!("the expiry date is not {want} after {what}"))
+}
+
+/// The fact `listening` after the step. An empty value could not be read. `blocked`: the list holds
+/// no entry of any family that the listener serves, so no served family has a counted accept under
+/// the table's policy drop chain.
+pub fn judge_port(value: &str, port: u16) -> Result<(), String> {
+    match value {
+        "" => Err(format!("listening {port} cannot be read after the step")),
+        "non-local firewall=restricted" | "non-local firewall=blocked" => Ok(()),
+        _ if value.starts_with("non-local") => Err(format!(
+            "listening {port} is {value} after the step, not non-local firewall=restricted or \
+             blocked"
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Whether the output of [`Call::ListTables`] names the table.
+pub fn lists_table(output: &str, table: &Table) -> bool {
+    let line = format!("table inet {table}");
+    output.split('\n').any(|l| l == line)
+}
+
+/// The output of [`Call::ListTables`] before the step, or `None` for a failed call.
+pub fn judge_table_absent(output: Option<&str>, table: &Table) -> Result<(), String> {
+    match output {
+        Some(tables) if lists_table(tables, table) => {
+            Err(format!("the table inet {table} already exists"))
+        }
+        Some(_) => Ok(()),
+        None => Err(TABLES_FAILED.to_string()),
+    }
+}
+
+/// Whether [`Call::FindTable`] found the table after the step.
+pub fn judge_table_loaded(found: bool, table: &Table) -> Result<(), String> {
+    if found {
+        return Ok(());
+    }
+    Err(format!(
+        "nft list table found no table {table} after the step"
+    ))
+}
+
+/// The output of [`Call::ListTables`] after the removal of the table, or `None` for a failed call.
+pub fn judge_table_removed(output: Option<&str>, table: &Table) -> Result<(), String> {
+    match output {
+        Some(tables) if lists_table(tables, table) => Err("nft delete table failed".to_string()),
+        Some(_) => Ok(()),
+        None => Err(TABLES_FAILED.to_string()),
+    }
+}
+
+/// The output of [`Call::ReadBootUnit`], or `None` for a failed call. The unit must be enabled for
+/// every boot. The printed word decides, because `systemctl is-enabled` also exits 0 for a unit
+/// that is enabled until the next restart only.
+pub fn judge_boot_unit(output: Option<&str>) -> Result<(), String> {
+    if output == Some("enabled") {
+        return Ok(());
+    }
+    Err(format!(
+        "{BOOT_UNIT} is not enabled, so the table would not survive a restart"
+    ))
+}
+
+/// The output of [`Call::ReadDropIns`], or `None` for a failed call. systemd is asked, not the file
+/// system, because a file that systemd has not loaded protects nothing. A failed call counts as not
+/// loaded.
+pub fn judge_drop_ins(output: Option<&str>) -> Result<(), String> {
+    if output.is_some_and(|paths| paths.split_whitespace().any(|p| p == NFTABLES_DROP_IN)) {
+        return Ok(());
+    }
+    Err(format!(
+        "the drop-in {NFTABLES_DROP_IN} is not loaded, so a start or reload of {NFTABLES_UNIT} \
+         would remove the table"
+    ))
+}
+
+/// The text of `/proc/self/mountinfo`, or `None` when it cannot be read. The boot unit must not
+/// start before the helper or the table files are there. It waits for no mount, because a mount can
+/// need the network, and the unit comes before it.
+pub fn judge_mounts(mounts: Option<&str>) -> Result<(), String> {
+    let Some(mounts) = mounts else {
+        return Err("cannot read /proc/self/mountinfo".to_string());
+    };
+    for path in [HELPER_PATH, TABLES_DIR] {
+        if let Some(at) = own_mount(mounts, path) {
+            return Err(format!(
+                "{at} is a mount of its own and {BOOT_UNIT} waits for no mount, so the table would \
+                 not survive a restart. Move {at} to the root file system, or restrict the port by \
+                 hand"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The mount of its own that holds `dir`, from the text of `/proc/self/mountinfo`. The mounts at
+/// `/`, `/usr` and `/etc` do not count: the system has them before it starts any unit.
+fn own_mount<'a>(mounts: &'a str, dir: &str) -> Option<&'a str> {
+    mounts
+        .lines()
+        .filter_map(|line| line.split(' ').nth(4))
+        .filter(|at| !matches!(*at, "/" | "/usr" | "/etc") && Path::new(dir).starts_with(at))
+        .max_by_key(|at| at.len())
+}
+
+/// The reason of the undo of a firewall step, from the reasons of the files that it could not
+/// remove and the reason of a table that is left. The table does not load any more once one of the
+/// two files is gone from the disk.
+pub fn table_undo_reason(files: &[String], table: Option<&str>) -> Option<String> {
+    let left = files.join(", and ");
+    match (files.len(), table) {
+        (0, table) => table.map(str::to_string),
+        (_, Some(table)) => Some(format!("{left}, and {table}")),
+        (1, None) => Some(format!(
+            "{left}. The table is removed, and no restart loads it"
+        )),
+        (_, None) => Some(format!(
+            "{left}, so a restart can load the table again. The table is removed"
+        )),
+    }
+}

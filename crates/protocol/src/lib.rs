@@ -4,7 +4,8 @@
 //! turn the raw outputs behind the helper's facts into their values, and the parser of the
 //! approvers file. [`plan_block`] writes and parses the plan block that an approver signs, and
 //! [`sshsig`] checks the approver's `SSHSIG` signature over it or over a domain state. [`SIGNED_PLANS_REQUIRED`] says
-//! that the helper's `apply` refuses a plan that comes with no signature. [`batch`] holds the input
+//! that the helper's `apply` refuses a plan that comes with no signature. [`recipe`] describes each
+//! fix as a list of actions, which the helper carries out. [`batch`] holds the input
 //! rules and the output framing of the helper's `inspect batch`.
 //!
 //! The values are the helper's, from "Closed lists" and "The helper" of docs/designs/seawall.md.
@@ -21,6 +22,7 @@ pub mod debver;
 pub mod facts;
 pub mod parse;
 pub mod plan_block;
+pub mod recipe;
 pub mod sshsig;
 pub mod steps;
 pub mod sums;
