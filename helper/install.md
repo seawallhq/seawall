@@ -435,7 +435,7 @@ A check reads the words `unset`, `absent` and `not-found` as not set. When a val
 
 The firewall part of `listening` reads `nft list ruleset` for the address families that the listener serves. A table with `flags dormant` filters nothing and does not count. It is `blocked` when an input chain with `policy drop` has no accept rule for the port. It is `restricted` when every such accept rule carries a source-address match. Otherwise it is `allowed`. A `ct state` verdict map that accepts only `established` and `related` does not count as an accept rule. A rule limited to one address family by an `ip` or `ip6` header match, such as `ip6 saddr`, counts only for that family. When the helper is unsure, it reports `allowed`.
 
-While another program replaces the ruleset, `nft list ruleset` can show an input chain for a moment without its `policy drop`. So the helper reads the ruleset a second time when the first read gives `allowed`, and prints the result of the second. The other facts read it once. During a load, `firewall_input` can give the policy `accept` by mistake.
+While another program replaces the ruleset, `nft list ruleset` can show an input chain for a moment without its `policy drop`. So the helper reads the ruleset a second time when the first read gives `allowed`, and prints the result of the second. The other facts have no such second read. During a load, `firewall_input` can give the policy `accept` by mistake.
 
 `firewall_input` describes all the rules for incoming traffic:
 
@@ -514,7 +514,7 @@ The helper reads each fact with these commands, the same on each release:
 
 Debian and Ubuntu use nftables as the firewall tool. On Ubuntu 22.04 and 24.04, and on Debian with `ufw` installed, an enabled `ufw` writes its rules through `iptables-nft`. `nft list ruleset` shows them as the tables `ip filter` and `ip6 filter`, and the helper reads them there.
 
-When another program changes the rules while `nft` lists them, the listing can fail or miss rules. The helper then lists the rules again, at most 10 times in all. The new tries of one call take about 5 seconds together at most, so a slow listing gets fewer tries. When the last try fails too, the fact exits 1 with a line such as this one:
+When another program changes the rules while `nft` lists them, the listing can fail or miss rules. The helper then lists the rules again, at most 10 times for each read. The new tries of one call take about 5 seconds together at most, so a slow listing gets fewer tries. When the last try fails too, the fact exits 1 with a line such as this one:
 
 ```text
 seawall-helper: cannot read listening: nft list ruleset failed: exit 1 (10 tries, the rules may have changed during each of them)

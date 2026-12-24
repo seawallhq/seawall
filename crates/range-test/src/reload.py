@@ -125,8 +125,8 @@ def connect(stop, result):
 
 
 def listen(stop, result):
-    """Reads of the fact, one after the other. On Ubuntu 22.04, `nft` sometimes cannot list a ruleset
-    that changes. The helper then exits 1 and gives no value, so such a read counts as `no_value`."""
+    """Reads of the fact, one after the other. `nft` sometimes cannot list a ruleset that changes. When
+    the last try of the helper fails too, it exits 1 and gives no value: the read counts as `no_value`."""
     reads = allowed = other = no_value = 0
     while not os.path.exists(stop):
         done = run(HELPER, "inspect", "listening", str(PORT))
@@ -253,7 +253,7 @@ class Case:
             self.saved[path] = (read(path), os.stat(path).st_mode & 0o7777) if there else None
 
     def put_back(self):
-        """Every saved file as it was, then a restart that loads them."""
+        """Every saved file as it was. The caller then restarts the service."""
         for path, saved in self.saved.items():
             if saved is None:
                 remove(path)

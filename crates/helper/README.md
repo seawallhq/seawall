@@ -61,6 +61,7 @@ A process that has gone gives the unit `-`, and the fact is still printed.
 When another program changes the rules during the listing, `nft` can fail.
 `nft` 1.0.2 of Ubuntu 22.04 then sometimes exits 1 with no text.
 `nft` 1.1.3 of Debian 13 sometimes exits 0, but prints a table twice and leaves out rules.
+When its first read gives `allowed`, `listening` reads the ruleset a second time and prints that result.
 
 The helper drops the listing in each of these cases:
 
@@ -68,7 +69,7 @@ The helper drops the listing in each of these cases:
 *   A signal ends `nft`.
 *   The output has the same table twice.
 
-It then runs `nft` again after 200 ms, at most 10 times in all.
+It then runs `nft` again after 200 ms, at most 10 times for each read.
 The new tries of one helper call, a batch included, take about 5 seconds together at most.
 The helper starts a new try only when one as long as the last fits into the rest of that time.
 When too little of that time is left, a fact makes one try.
