@@ -14,10 +14,21 @@ pub struct ClosedPort {
 
 impl ClosedPort {
     pub fn new() -> ClosedPort {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
+        ClosedPort::close(TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port"))
+    }
+
+    /// Closes the listener and keeps its port.
+    pub fn close(listener: TcpListener) -> ClosedPort {
         let address = listener.local_addr().expect("an address");
         let client = TcpStream::connect(address).expect("a connection");
-        let (server, _) = listener.accept().expect("the connection");
+        let own = client.local_addr().expect("an address");
+        // Connections that came before can still wait in the backlog.
+        let server = loop {
+            let (server, peer) = listener.accept().expect("the connection");
+            if peer == own {
+                break server;
+            }
+        };
         ClosedPort {
             address,
             _client: client,

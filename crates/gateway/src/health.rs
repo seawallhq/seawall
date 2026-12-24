@@ -554,7 +554,6 @@ mod ssh_server;
 mod tests {
     use std::net::TcpListener;
     use std::thread;
-    use std::time::Instant;
 
     #[cfg(target_os = "linux")]
     use nix::sys::socket::{Backlog, listen};
@@ -573,6 +572,17 @@ mod tests {
         tokio::runtime::Builder::new_current_thread()
             .enable_io()
             .enable_time()
+            .build()
+            .unwrap()
+            .block_on(future)
+    }
+
+    /// Runs a future that uses no socket. The clock of tokio is paused, so it jumps to each time that
+    /// the future waits for.
+    fn block_on_paused<F: std::future::Future>(future: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
             .build()
             .unwrap()
             .block_on(future)
@@ -900,13 +910,7 @@ mod tests {
     /// A connect that never ends, on every platform: the limit gives `timeout`.
     #[test]
     fn tcp_connect_times_out_on_a_held_connect() {
-        // No socket is involved, so the paused clock of tokio jumps to the limit by itself.
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .start_paused(true)
-            .build()
-            .unwrap();
-        let (outcome, elapsed) = runtime.block_on(async {
+        let (outcome, elapsed) = block_on_paused(async {
             let start = tokio::time::Instant::now();
             let held = std::future::pending::<io::Result<TcpStream>>();
             let outcome = within_reason(connect_outcome("127.0.0.1", 22, held, SHORT)).await;
@@ -928,6 +932,13 @@ mod tests {
         wait: Duration::from_millis(1),
         read: LONG,
         connect: LONG,
+    };
+    /// Times of the tests with a read that stalls. [`Machine::past_the_deadline`] passes the limit
+    /// of the read by moving the clock. It is over the time that a connection may take, and under
+    /// each other limit of a batch.
+    const STALLED: Times = Times {
+        read: Duration::from_secs(20),
+        ..QUICK
     };
     const SSH_PORT: &str = "tcp 22 non-local ssh.service yes";
     const UNITS: &str =
@@ -1002,15 +1013,47 @@ mod tests {
         ) -> Vec<Outcome> {
             let before = self.before(checks, &QUICK).unwrap();
             step();
+            block_on(self.outcomes(checks, before, times))
+        }
+
+        async fn outcomes(
+            &self,
+            checks: &[HealthSpec],
+            before: Before,
+            times: Times,
+        ) -> Vec<Outcome> {
             let mut comparison = Comparison::new(checks.to_vec(), before, times);
-            block_on(async {
-                let mut outcomes = Vec::new();
-                for check in checks {
-                    let key = Arc::clone(&self.key);
-                    outcomes.push(comparison.run(&self.target, key, check).await);
-                }
-                outcomes
-            })
+            let mut outcomes = Vec::new();
+            for check in checks {
+                let key = Arc::clone(&self.key);
+                outcomes.push(comparison.run(&self.target, key, check).await);
+            }
+            outcomes
+        }
+
+        /// As `compare`, with a batch after the step that stalls after `arrived` entries.
+        fn compare_stalled(&self, checks: &[HealthSpec], arrived: usize) -> Vec<Outcome> {
+            let before = self.before(checks, &QUICK).unwrap();
+            self.server.stall_batch_after(arrived);
+            block_on(self.past_the_deadline(self.outcomes(checks, before, STALLED)))
+        }
+
+        /// Runs a call with the times [`STALLED`] whose first batch stalls. Once the client has the
+        /// entries before the stall, the clock moves to the deadline of the batch, however long the
+        /// entries took.
+        async fn past_the_deadline<T>(&self, call: impl Future<Output = T>) -> T {
+            let start = tokio::time::Instant::now();
+            // The batch starts a little later than the call. When the clock stops short of its
+            // deadline, the rest passes in real time.
+            let deadline = start + STALLED.read + Duration::from_millis(100);
+            let steps = async {
+                let arrived = || self.server.batches_arrived() == 1;
+                clock::wait_until("the entries before the stall did not come", arrived).await;
+                clock::pass(deadline - tokio::time::Instant::now()).await;
+            };
+            let result = clock::beside(call, steps).await;
+            assert!(start.elapsed() >= STALLED.read, "{:?}", start.elapsed());
+            result
         }
     }
 
@@ -1097,20 +1140,20 @@ mod tests {
     fn a_port_that_stops_accepting_fails_with_the_port() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        // Nothing listens on this port of a client's own socket, so it was not accepted before.
-        let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let closed = client.local_addr().unwrap().port();
-        let mut lines = [port, closed];
+        // Nothing listens on this port, so it was not accepted before.
+        let closed = ClosedPort::new();
+        let mut lines = [port, closed.port()];
         lines.sort_unstable();
         let ports = lines.map(|p| format!("tcp {p} non-local a.service yes"));
         let machine = Machine::new(&[("listening_ports", &ports.join("\n"))]);
-        let outcomes = machine.compare(&[PORTS_CHECK], || drop(listener), QUICK);
+        let mut stopped = None;
+        let stop = || stopped = Some(ClosedPort::close(listener));
+        let outcomes = machine.compare(&[PORTS_CHECK], stop, QUICK);
         let item = format!("tcp/{port}");
         assert_eq!(failure(&outcomes[0]), Some(("port_lost", item.as_str())));
         assert!(outcomes[0].detail.contains("accepts none now"));
         let after = outcomes[0].after.as_ref().unwrap();
         assert_eq!(after["accepted_ports"], json!([]));
-        drop(client);
     }
 
     /// A port whose connect hangs after the step fails after the limit. Only Linux holds a connect to
@@ -1215,11 +1258,6 @@ mod tests {
             ("unit cron.service", "enabled active"),
         ];
         let checks = [UNITS_CHECK, enable_check("cron")];
-        let limit = Duration::from_secs(1);
-        let times = Times {
-            read: limit,
-            ..QUICK
-        };
         for (arrived, expected) in [
             (
                 0,
@@ -1228,19 +1266,14 @@ mod tests {
             (1, [None, Some(("timeout", "unit"))]),
         ] {
             let machine = Machine::new(&facts);
-            let start = Instant::now();
-            let stall = || machine.server.stall_batch_after(arrived);
-            let outcomes = machine.compare(&checks, stall, times);
-            assert!(start.elapsed() >= limit);
-            assert!(start.elapsed() < limit * 8, "{:?}", start.elapsed());
+            let outcomes = machine.compare_stalled(&checks, arrived);
             assert_eq!([0, 1].map(|n| failure(&outcomes[n])), expected);
             let after = outcomes[1].after.as_ref().unwrap();
             assert_eq!(after["reads"][0]["status"], "deadline");
         }
         // The same stall fails `ports_unchanged`, which then makes no connection.
         let machine = Machine::new(&[("listening_ports", SSH_PORT)]);
-        let stall = || machine.server.stall_batch_after(0);
-        let outcomes = machine.compare(&[PORTS_CHECK], stall, times);
+        let outcomes = machine.compare_stalled(&[PORTS_CHECK], 0);
         assert_eq!(failure(&outcomes[0]), Some(("timeout", "listening_ports")));
         let after = outcomes[0].after.as_ref().unwrap();
         assert_eq!(after["accepted_ports"], Value::Null);
@@ -1255,11 +1288,9 @@ mod tests {
         let machine = Machine::new(&facts);
         let checks = [UNITS_CHECK, enable_check("cron")];
         machine.server.stall_batch_after(1);
-        let times = Times {
-            read: Duration::from_secs(1),
-            ..QUICK
-        };
-        let error = machine.before(&checks, &times).unwrap_err();
+        let key = Arc::clone(&machine.key);
+        let read = read_before(&machine.target, key, &checks, &STALLED);
+        let error = block_on(machine.past_the_deadline(read)).unwrap_err();
         assert!(
             error.starts_with("unit cron.service: deadline: "),
             "{error}"
@@ -1331,15 +1362,16 @@ mod tests {
         let before = machine.before(&checks, &QUICK).unwrap();
         let wait = Duration::from_millis(1500);
         let mut comparison = Comparison::new(checks.to_vec(), before, Times { wait, ..QUICK });
-        let mut run = |check: &HealthSpec| {
-            let start = Instant::now();
+        let mut run = async |check: &HealthSpec| {
+            let start = tokio::time::Instant::now();
             let key = Arc::clone(&machine.key);
-            let outcome = block_on(comparison.run(&machine.target, key, check));
+            let outcome = comparison.run(&machine.target, key, check).await;
             assert!(outcome.passed, "{outcome:?}");
             start.elapsed()
         };
-        assert!(run(&checks[0]) >= wait);
-        assert!(run(&checks[1]) < wait);
+        assert!(block_on(run(&checks[0])) >= wait);
+        // The paused clock moves only when the call waits, however slow the machine is.
+        assert_eq!(block_on_paused(run(&checks[1])), Duration::ZERO);
         assert_eq!(TIMES.wait, Duration::from_secs(10));
     }
 
@@ -1366,11 +1398,13 @@ mod tests {
         };
         let ports: Vec<u16> = (1..=limits::MAX_PORT_CONNECTS as u16).collect();
         let limit = Duration::from_millis(200);
-        let start = Instant::now();
-        assert!(block_on(open_ports(&ports, connect, limit)).is_empty());
-        let elapsed = start.elapsed();
-        assert!(elapsed >= limit * 8, "{elapsed:?}");
-        assert!(elapsed < limit * 8 + Duration::from_secs(3), "{elapsed:?}");
+        let (open, elapsed) = block_on_paused(async {
+            let start = tokio::time::Instant::now();
+            let open = open_ports(&ports, connect, limit).await;
+            (open, start.elapsed())
+        });
+        assert!(open.is_empty());
+        assert_eq!(elapsed, limit * 8);
         assert_eq!(most.load(Ordering::SeqCst), limits::PORT_CONNECTS_AT_ONCE);
         assert_eq!(now.load(Ordering::SeqCst), 0);
     }
