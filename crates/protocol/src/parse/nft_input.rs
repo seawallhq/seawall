@@ -354,6 +354,12 @@ impl<'a> Reader<'a> {
                     self.verdict = Some(Verdict::Accept);
                     return;
                 }
+                // The same as a target of iptables, without the extension files of iptables.
+                "xt" if self.at(i + 1) == "target" && unq(self.at(i + 2)) == "NFQUEUE" => {
+                    self.tests.push(Test::Other);
+                    self.verdict = Some(Verdict::Accept);
+                    return;
+                }
                 "xt" if self.at(i + 1) == "match" => {
                     self.tests.push(if unq(self.at(i + 2)) == "recent" {
                         Test::Recent

@@ -29,7 +29,7 @@ The links are relative to the repository root. The specs in docs/designs/ descri
 
 ## Code
 
-- [crates/README.md](crates/README.md): the Rust workspace and its twenty-one crates
+- [crates/README.md](crates/README.md): the Rust workspace and its crates
 - [crates/advisories/README.md](crates/advisories/README.md): the security advisories of each distribution: the converters of the feeds, the form of the data, the releases and the index
 - [crates/checks/README.md](crates/checks/README.md): the check library: the area-file format, the library API and draft checks from OSV advisory records
 - [checks-library/README.md](checks-library/README.md): the area files and their checks that ship with Seawall, and the outside check files, the provider list and the nuclei template set of domain assessment
@@ -40,6 +40,7 @@ The links are relative to the repository root. The specs in docs/designs/ descri
 - [crates/executor/README.md](crates/executor/README.md): the executor service seawall-executord
 - [crates/fetch/README.md](crates/fetch/README.md): the program seawall-fetch, which downloads the security feeds and converts them
 - [crates/gateway/README.md](crates/gateway/README.md): the gateway service seawall-gatewayd
+- [crates/generated-input/README.md](crates/generated-input/README.md): the test library that runs the readers of server text on generated input
 - [crates/helper/README.md](crates/helper/README.md): the source of seawall-helper, the helper binary that runs on a target, read and write sides
 - [crates/https/README.md](crates/https/README.md): the HTTPS client for public services
 - [crates/library-tool/README.md](crates/library-tool/README.md): the build-time tool seawall-library, which writes the plant script of a range machine from range/plants.toml and a fixed set of advisory data for the range

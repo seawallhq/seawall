@@ -1,0 +1,10 @@
+table inet filter {
+	chain input {
+		type filter hook input priority filter; policy drop;
+		ct state established,related accept comment "seawall-fixture-secret-7"
+		iifname "lo" accept
+		tcp dport 22 queue flags bypass to 0
+		tcp dport 80 counter packets 0 bytes 0 queue flags bypass,fanout to 0-3
+		ip saddr 192.0.2.0/24 tcp dport 443 queue to 1
+	}
+}

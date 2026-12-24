@@ -1,0 +1,1698 @@
+//! Every reader of `crates/protocol/src/parse/` on generated input. CONTRIBUTING.md, "Add a
+//! reader", says how to add one and how to run more inputs.
+//!
+//! The first part edits the fixtures: no input may panic, take too long, hold too much memory or
+//! give two results. The second part builds inputs
+//! whose right answer is known, because a reader that skips a line it cannot read hides a finding.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
+
+use generated_input::proptest::collection::vec;
+use generated_input::proptest::prelude::*;
+use generated_input::proptest::sample::{Index, select};
+use generated_input::{Limits, check, edited, read, read_within, seeds};
+use protocol::facts::Fact;
+use protocol::parse::apt_sources::{Format, apt_sources};
+use protocol::parse::config::{MAX_INCLUDE_DEPTH, Texts, value};
+use protocol::parse::nft::{Firewall, firewall};
+use protocol::parse::nft_input::{RuledPorts, firewall_input, seawall_tables};
+use protocol::parse::ss::{Listening, Socket, listening, sockets};
+use protocol::parse::{
+    ParseError, approvers, cgroup, dpkg_status, limits, os_release, pam, passwd_shadow,
+    shell_settings, sshd, sudoers, systemd_show,
+};
+use protocol::tables::{CONFIG_FILES, CONFIG_KEYS, PAM_ARGUMENTS, config_file};
+
+/// The inputs of each property. Not below 256, so that a rare form still comes up.
+const CASES: u32 = 256;
+
+/// The most rules or lines around the one that a property is about. More make a run slower and
+/// find nothing new, because the readers look at one rule at a time.
+const NOISE: usize = 6;
+
+/// The most jumps in front of a rule. The deepest walk of the reader is longer.
+const JUMPS: usize = 5;
+
+/// The most built lines of a file.
+const LINES: usize = 8;
+
+const SECRET: &str = "Zq7-secret";
+
+/// The texts of a fixture folder whose names pass.
+fn texts(folder: &str, wanted: impl Fn(&str) -> bool) -> Vec<String> {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(folder);
+    let files = seeds(&folder).into_iter();
+    let texts: Vec<String> = files.filter(|(n, _)| wanted(n)).map(|(_, t)| t).collect();
+    assert!(!texts.is_empty(), "{}: no text", folder.display());
+    texts
+}
+
+fn all(_: &str) -> bool {
+    true
+}
+
+/// Reads the value of a fact, whose form must be that of the fact. The tool refuses a value of
+/// another form as a failed read, so an edited text that puts such a word into the output of a
+/// program goes to [`read`] instead: the reader hands it on.
+fn fact(
+    fact: Fact,
+    input: &str,
+    call: impl Fn() -> Result<String, ParseError>,
+) -> Result<String, ParseError> {
+    let value = read(fact.name(), input, call);
+    if let Ok(value) = &value {
+        assert!(fact.can_print(value), "{}: {value:?}", fact.name());
+    }
+    value
+}
+
+/// Puts the letters of a word in upper and lower case, one bit for each.
+fn mixed_case(word: &str, bits: u64) -> String {
+    let case = |(i, c): (usize, char)| match bits >> (i % 64) & 1 {
+        0 => c.to_ascii_lowercase(),
+        _ => c.to_ascii_uppercase(),
+    };
+    word.chars().enumerate().map(case).collect()
+}
+
+/// Some of these lines, in any order.
+fn some_of(lines: &'static [&'static str]) -> impl Strategy<Value = Vec<String>> {
+    vec(select(lines).prop_map(str::to_string), 0..=NOISE)
+}
+
+/// The bytes of an edited text, with some of them replaced, because a path or a rule can hold bytes
+/// that are no UTF-8.
+fn edited_bytes(texts: Vec<String>) -> impl Strategy<Value = Vec<u8>> {
+    let bytes = vec((any::<Index>(), 0x80..=u8::MAX), 0..=NOISE);
+    (edited(texts), bytes).prop_map(|(text, bytes)| {
+        let mut text = text.into_bytes();
+        for (at, byte) in bytes {
+            if !text.is_empty() {
+                *at.get_mut(&mut text) = byte;
+            }
+        }
+        text
+    })
+}
+
+// --- Edited fixtures --------------------------------------------------------------------------
+
+/// Four kinds of rulesets are not among the inputs here and below, because the readers of nft have no
+/// limit on them and can take minutes or gigabytes: chains that jump to each other many times, many
+/// input chains that lead to the same chains, very many matches before a jump or a verdict map, and
+/// many rules that name large sets.
+#[test]
+fn edited_nft() {
+    let texts = texts("nft", all);
+    let tables = BTreeSet::from(["seawall-p1".to_string()]);
+    check(CASES, edited(texts), |text| {
+        for port in [22, 8080] {
+            let _ = read("firewall", &text, || firewall(&text, port, true, true));
+        }
+        let _ = fact(Fact::FirewallInput, &text, || firewall_input(&text));
+        let _ = fact(Fact::SeawallTables, &text, || {
+            seawall_tables(&text, &tables)
+        });
+        let _ = read("RuledPorts", &text, || RuledPorts::read(&text));
+        Ok(())
+    });
+}
+
+#[test]
+fn edited_ss() {
+    check(CASES, edited(texts("ss", all)), |text| {
+        let _ = read("listening", &text, || listening(&text, 22));
+        let _ = read("sockets", &text, || sockets(&text));
+        Ok(())
+    });
+}
+
+#[test]
+fn edited_sshd() {
+    let config = texts("sshd", |name| !name.ends_with("sshd-T"));
+    check(
+        CASES,
+        (edited(config.clone()), edited(config)),
+        |(main, included)| {
+            let input = format!("{main}\n--- included\n{included}");
+            let expand = |_: &str| Ok(vec![included.clone()]);
+            let _ = read("match_flags", &input, || sshd::match_flags(&main, expand));
+            let _ = fact(Fact::SshdMatchKeywords, &input, || {
+                sshd::match_keywords(&main, expand)
+            });
+            Ok(())
+        },
+    );
+    let effective = texts("sshd", |name| name.ends_with("sshd-T"));
+    check(CASES, edited_bytes(effective.clone()), |text| {
+        let input = String::from_utf8_lossy(&text);
+        let _ = read("host_keys", &input, || sshd::host_keys(&text));
+        Ok(())
+    });
+    check(CASES, edited(effective), |text| {
+        let _ = read("effective", &text, || sshd::effective(&text));
+        for keyword in ["permitrootlogin", "port", "setenv", "allowusers"] {
+            let _ = read("sshd_option", &text, || sshd::option(&text, keyword));
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn edited_sudoers() {
+    let outputs = texts("sudoers", |name| {
+        name.contains("cvtsudoers") || name.ends_with("seawall")
+    });
+    let own = [("seawall".to_string(), b"guest ALL = /bin/a\n".to_vec())];
+    check(CASES, edited_bytes(outputs), |text| {
+        let input = String::from_utf8_lossy(&text);
+        let _ = fact(Fact::SudoDefaults, &input, || sudoers::defaults(&text));
+        let _ = fact(Fact::SudoRules, &input, || {
+            sudoers::rules(&text[..], &text[..], &own)
+        });
+        Ok(())
+    });
+}
+
+#[test]
+fn edited_pam() {
+    let services = texts("pam", all);
+    check(
+        CASES,
+        (edited(services.clone()), edited(services)),
+        |(main, included)| {
+            let input = format!("{main}\n--- included\n{included}");
+            let _ = fact(Fact::PamStack, &input, || {
+                pam::stack("main", |name, _| {
+                    Ok(Some(if name == "main" { &main } else { &included }.clone()))
+                })
+            });
+            Ok(())
+        },
+    );
+}
+
+#[test]
+fn edited_limits() {
+    check(CASES, edited(texts("limits", all)), |text| {
+        for item in ["core", "maxlogins", "nice"] {
+            let _ = fact(Fact::Limits, &text, || limits::hard_limit(item, &[&text]));
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn edited_accounts() {
+    let of = |suffix: &'static str| edited(texts("passwd_shadow", move |n| n.ends_with(suffix)));
+    check(
+        CASES,
+        (of(".passwd"), of(".shadow"), of(".group")),
+        |(p, s, g)| {
+            let input = format!("{p}\n--- shadow\n{s}\n--- group\n{g}");
+            let accounts = read("passwd", &input, || passwd_shadow::passwd(&p));
+            let shadow = read("shadow", &input, || passwd_shadow::shadow(&s));
+            let groups = read("group", &input, || passwd_shadow::group(&g));
+            if let Ok(groups) = &groups {
+                let _ = fact(Fact::Groups, &input, || passwd_shadow::groups_value(groups));
+            }
+            if let (Ok(accounts), Ok(shadow), Ok(groups)) = (&accounts, &shadow, &groups) {
+                let context = passwd_shadow::AccountContext {
+                    shadow,
+                    groups,
+                    uid_min: 1000,
+                    today: 20_000,
+                };
+                let _ = fact(Fact::Accounts, &input, || {
+                    passwd_shadow::accounts_value(accounts, &context, |_| Ok::<_, ()>(None))
+                });
+            }
+            Ok(())
+        },
+    );
+    let states = texts("passwd_shadow", |n| {
+        n.contains("passwd-S") || n.contains("shadow.")
+    });
+    check(CASES, edited(states), |text| {
+        for name in ["root", "guest"] {
+            let _ = read("status_letter", &text, || {
+                passwd_shadow::status_letter(&text, name)
+            });
+            let _ = read("expiry", &text, || passwd_shadow::expiry(&text, name));
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn edited_shell_settings() {
+    check(CASES, edited(texts("shell_settings", all)), |text| {
+        let ok = |value: String| Ok(value);
+        let _ = fact(Fact::Shells, &text, || ok(shell_settings::shells(&text)));
+        let _ = read("uid_min", &text, || shell_settings::uid_min(&text));
+        let _ = read("root_folders", &text, || {
+            shell_settings::root_folders(&text, &text)
+        });
+        let files = shell_settings::LoginFiles {
+            profile: text.clone(),
+            bash_bashrc: text.clone(),
+            profile_d: vec![("a.sh".to_string(), text.clone())],
+            root_profile: text.clone(),
+            root_bashrc: text.clone(),
+        };
+        let _ = fact(Fact::ShellSettings, &text, || {
+            ok(shell_settings::shell_settings(&files))
+        });
+        Ok(())
+    });
+}
+
+/// Each file goes to the readers of every syntax, so each syntax gets text that is not its own.
+#[test]
+fn edited_config() {
+    check(CASES, edited(texts("config", all)), |text| {
+        for file in &CONFIG_FILES {
+            let keys = CONFIG_KEYS.iter().filter(|(id, _)| *id == file.id);
+            for (_, key) in keys {
+                let texts = Texts {
+                    main: Some(text.clone()),
+                    drop_ins: vec![text.clone()],
+                };
+                let _ = read("config_value", &text, || {
+                    value(file, key, &texts, &mut |_| Ok(Vec::new()))
+                });
+            }
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn edited_package_status() {
+    let status = texts("dpkg_status", |name| name.ends_with(".status"));
+    let journal = texts("dpkg_status", |name| name.contains(".updates."));
+    check(
+        CASES,
+        (edited(status), edited(journal)),
+        |(status, entry)| {
+            let input = format!("{status}\n--- journal\n{entry}");
+            let journal = [entry];
+            let _ = fact(Fact::PackageVersions, &input, || {
+                dpkg_status::package_versions(&status, &journal)
+            });
+            Ok(())
+        },
+    );
+}
+
+/// Each file goes to the reader in both forms.
+#[test]
+fn edited_apt_sources() {
+    check(CASES, edited(texts("apt_sources", all)), |text| {
+        for format in [Format::OneLine, Format::Deb822] {
+            let files = [(format, text.clone())];
+            let _ = fact(Fact::AptSources, &text, || apt_sources(&files));
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn edited_small_outputs() {
+    check(CASES, edited(texts("systemd_show", all)), |text| {
+        let _ = read("unit", &text, || systemd_show::unit(&text));
+        let _ = read("active_units", &text, || systemd_show::active_units(&text));
+        Ok(())
+    });
+    check(
+        CASES,
+        edited(texts("dpkg_status", |n| n.contains(".dpkg."))),
+        |text| {
+            let _ = read("package_version", &text, || {
+                dpkg_status::package_version(&text).map(|v| v.value().to_string())
+            });
+            Ok(())
+        },
+    );
+    check(CASES, edited(texts("os_release", all)), |text| {
+        let _ = fact(Fact::OsRelease, &text, || {
+            os_release::parse(&text).map(|v| v.value())
+        });
+        Ok(())
+    });
+    check(CASES, edited(texts("approvers", all)), |text| {
+        if let Ok(keys) = read("approvers", &text, || approvers::parse(text.as_bytes())) {
+            assert!(Fact::ApproverKeys.can_print(&approvers::approver_keys_value(&keys)));
+        }
+        Ok(())
+    });
+    let paths = [
+        "0::/system.slice/ssh.service\n",
+        "12:pids:/user.slice\n0::/user.slice/user-0.slice/session-1.scope\n",
+    ];
+    check(CASES, edited(paths.map(str::to_string).to_vec()), |text| {
+        if let Some(unit) = read("cgroup", &text, || cgroup::unit(&text)) {
+            assert!(cgroup::valid_unit(unit) && text.contains(unit), "{unit:?}");
+        }
+        Ok(())
+    });
+}
+
+// --- nft --------------------------------------------------------------------------------------
+
+/// Rules that let no new connection to port 22 in, and drop none.
+const OTHER_RULES: &[&str] = &[
+    "ct state established,related accept",
+    "ct state vmap { established : accept, related : accept }",
+    "iifname \"lo\" accept",
+    "tcp dport 443 accept",
+    "tcp dport { 80, 8000-8100 } counter packets 5 bytes 6 accept",
+    "udp dport 53 drop",
+    "meta l4proto icmp accept",
+    "ip saddr 192.0.2.7 tcp dport 22 accept",
+    "counter packets 1 bytes 2",
+    "log prefix \"accept drop }\"",
+    "tcp dport 22 ct state established accept comment \"drop, jump x\"",
+];
+
+/// Matches that let a new connection from any source to port 22 through, or that a reader cannot
+/// know. Two kinds are left out, because `listening` reads each as a limit on the sources and says
+/// `restricted`: `ct reply` with an address, and a source match whose elements hold every address,
+/// such as `ip saddr { 0.0.0.0/0 }`.
+const OPEN_MATCHES: &[&str] = &[
+    "",
+    "tcp dport 22",
+    "tcp dport { 22, 80 }",
+    "tcp dport { 20-30 }",
+    "tcp dport 1-65535",
+    "tcp dport != 443",
+    "tcp dport @ports",
+    "tcp dport & 1 == 0",
+    "meta l4proto tcp",
+    "meta l4proto { tcp, udp }",
+    "ct state new",
+    "ct state new tcp dport 22",
+    "ct protocol tcp",
+    "ct label drop",
+    "ct mark 0x00000001",
+    "ip saddr != 192.0.2.9",
+    "xt match \"conntrack\"",
+    "limit rate 5/second burst 5 packets",
+    "zzz 0x5",
+    "zzz { 1, 2 } yyy",
+];
+
+const VERDICTS: &[&str] = &[
+    "accept",
+    "counter packets 7 bytes 8 accept",
+    "accept comment \"drop\"",
+    "log prefix \"x\" accept",
+    "queue to 0",
+    "queue flags bypass to 0",
+    "queue flags bypass to jhash ip saddr . ip protocol mod 4",
+    "queue flags bypass to jhash ip6 saddr . udp dport mod 4",
+    "counter packets 7 bytes 8 xt target \"NFQUEUE\"",
+];
+
+/// A ruleset whose input chain leads through jumps to the rules, among others.
+#[derive(Debug, Clone)]
+struct Rules {
+    /// For each rule, the kinds of its jumps, from the input chain on: `goto` when set.
+    rules: Vec<(Vec<bool>, String)>,
+    before: Vec<String>,
+    after: Vec<String>,
+}
+
+impl Rules {
+    fn text(&self) -> String {
+        let mut input = self.before.clone();
+        let mut chains = String::new();
+        for (i, (jumps, rule)) in self.rules.iter().enumerate() {
+            let mut line = rule.clone();
+            for (j, goto) in jumps.iter().enumerate() {
+                chains += &chain(&format!("c{i}-{j}"), "", &[line]);
+                let verb = if *goto { "goto" } else { "jump" };
+                line = format!("{verb} c{i}-{j}");
+            }
+            input.push(line);
+        }
+        input.extend(self.after.iter().cloned());
+        let base = "\t\ttype filter hook input priority filter; policy drop;\n";
+        format!(
+            "table inet filter {{\n{}{chains}}}\n",
+            chain("input", base, &input)
+        )
+    }
+}
+
+fn chain(name: &str, base: &str, rules: &[String]) -> String {
+    let rules: String = rules
+        .iter()
+        .map(|r| format!("\t\t{}\n", r.trim()))
+        .collect();
+    format!("\tchain {name} {{\n{base}{rules}\t}}\n")
+}
+
+/// One rule behind some jumps, among others.
+fn ruleset(rule: impl Strategy<Value = String>) -> impl Strategy<Value = Rules> {
+    let jumps = vec(any::<bool>(), 0..=JUMPS);
+    (jumps, rule, some_of(OTHER_RULES), some_of(OTHER_RULES)).prop_map(
+        |(jumps, rule, before, after)| Rules {
+            rules: vec![(jumps, rule)],
+            before,
+            after,
+        },
+    )
+}
+
+fn open_rule() -> impl Strategy<Value = String> {
+    (vec(select(OPEN_MATCHES), 0..3), select(VERDICTS))
+        .prop_map(|(matches, verdict)| format!("{} {verdict}", matches.join(" ")))
+}
+
+fn port_22(text: &str) -> Result<Firewall, ParseError> {
+    read("firewall", text, || firewall(text, 22, true, false))
+}
+
+#[test]
+fn nft_an_open_rule_is_allowed() {
+    check(CASES, ruleset(open_rule()), |rules| {
+        let text = rules.text();
+        prop_assert_eq!(port_22(&text), Ok(Firewall::Allowed), "{}", text);
+        Ok(())
+    });
+}
+
+#[test]
+fn nft_a_rule_with_a_source_is_not_blocked() {
+    let sources = &[
+        "ip saddr 10.0.0.0/8",
+        "ip saddr { 10.0.0.1, 192.0.2.0/24 }",
+        "ip saddr @office",
+        "ct original ip saddr 10.0.0.1",
+        "ip saddr & 0.0.0.1 == 0.0.0.1",
+        "ip saddr . tcp dport { 10.0.0.1 . 22 }",
+    ][..];
+    let rule = (select(sources), open_rule()).prop_map(|(s, rule)| format!("{s} {rule}"));
+    check(CASES, ruleset(rule), |rules| {
+        let text = rules.text();
+        let got = port_22(&text);
+        prop_assert!(!matches!(got, Ok(Firewall::Blocked)), "{}", text);
+        Ok(())
+    });
+}
+
+/// A concatenation can have many fields and many elements.
+#[test]
+fn nft_a_long_concatenation_takes_little_memory() {
+    let names = "ip saddr . x ".repeat(4000);
+    let elements = "10.0.0.1, ".repeat(4000);
+    let text = format!(
+        "table inet t {{\n\tchain i {{\n\t\ttype filter hook input priority 0; policy drop;\n\t\t{names}{{ {elements}10.0.0.2 }} accept\n\t}}\n}}\n"
+    );
+    let limits = Limits {
+        memory: 64 << 20,
+        ..Limits::default()
+    };
+    let got = read_within(limits, "firewall", &text, || {
+        firewall(&text, 22, true, false)
+    });
+    assert_eq!(got, Ok(Firewall::Restricted));
+}
+
+/// A rule for every packet, also behind matches that the reader does not know, opens the policy.
+/// `ct protocol tcp` and `ct reply ip saddr` are left out, because `firewall_input` reads them as
+/// matches on a protocol and on a source, and keeps `drop`.
+#[test]
+fn firewall_input_an_open_rule_opens_the_policy() {
+    let matches = &[
+        "",
+        "ct original bytes > 5",
+        "ct label drop",
+        "meta l4proto tcp",
+        "ct state new",
+        "ip saddr != 192.0.2.9",
+        "ip saddr { 0.0.0.0/1, 128.0.0.0/1 }",
+        "tcp dport 1-65535",
+        "tcp dport != 22",
+        "zzz 0x5",
+        "xt match \"conntrack\"",
+        "iifname \"eth0\"",
+    ][..];
+    let rule = (vec(select(matches), 0..3), select(VERDICTS))
+        .prop_map(|(matches, verdict)| format!("{} {verdict}", matches.join(" ")));
+    check(CASES, ruleset(rule), |rules| {
+        let text = rules.text();
+        let got = fact(Fact::FirewallInput, &text, || firewall_input(&text));
+        let policy = got.as_ref().map(|v| v.split(' ').nth(1));
+        prop_assert_eq!(policy, Ok(Some("accept")), "{}", text);
+        Ok(())
+    });
+}
+
+#[test]
+fn ruled_ports_are_ports_that_a_rule_names() {
+    let named = vec((1..1000_u16, any::<bool>()), 0..LINES);
+    check(
+        CASES,
+        (named, 1..2000_u16, any::<bool>()),
+        |(named, port, udp)| {
+            let name = |udp: bool| if udp { "udp" } else { "tcp" };
+            let rules = named
+                .iter()
+                .map(|(port, udp)| (Vec::new(), format!("{} dport {port} accept", name(*udp))))
+                .collect();
+            let noise = |rule: &str| vec![rule.to_string()];
+            let text = Rules {
+                rules,
+                before: noise("ip saddr 10.0.0.0/8 accept"),
+                after: noise("tcp dport 1-60000 accept"),
+            }
+            .text();
+            let socket = Socket {
+                protocol: name(udp),
+                port,
+                local: false,
+                v4: true,
+                v6: true,
+                pids: Vec::new(),
+            };
+            let ruled = read("RuledPorts", &text, || RuledPorts::read(&text));
+            let want = named.contains(&(port, udp));
+            prop_assert_eq!(ruled.map(|r| r.has(&socket)), Ok(want), "{} {}", port, text);
+            Ok(())
+        },
+    );
+}
+
+#[test]
+fn a_seawall_table_is_loaded_only_with_a_rule() {
+    let tables = vec((any::<bool>(), any::<bool>(), any::<bool>()), 1..LINES);
+    check(CASES, tables, |tables| {
+        let mut text = String::new();
+        let mut want = Vec::new();
+        for (i, (rule, hook, dormant)) in tables.iter().enumerate() {
+            let name = format!("seawall-t{i}");
+            let base = if *hook {
+                "\t\ttype filter hook input priority filter; policy drop;\n"
+            } else {
+                ""
+            };
+            let rules = if *rule {
+                vec!["accept".to_string()]
+            } else {
+                Vec::new()
+            };
+            let flags = if *dormant { "\tflags dormant\n" } else { "" };
+            text += &format!(
+                "table inet {name} {{\n{flags}{}}}\n",
+                chain("input", base, &rules)
+            );
+            let loaded = *rule && *hook && !dormant;
+            want.push(format!(
+                "{name} {}",
+                if loaded { "loaded" } else { "missing" }
+            ));
+        }
+        want.push("seawall-x missing".to_string());
+        let names = want
+            .iter()
+            .filter_map(|l| l.split(' ').next())
+            .map(str::to_string)
+            .collect();
+        let got = fact(Fact::SeawallTables, &text, || seawall_tables(&text, &names));
+        prop_assert_eq!(got, Ok(want.join("\n")), "{}", text);
+        Ok(())
+    });
+}
+
+// --- sshd -------------------------------------------------------------------------------------
+
+/// A setting of a `Match` block in any form that sshd reads.
+#[test]
+fn sshd_a_match_block_that_allows_passwords_is_enabled() {
+    let form = (
+        any::<u64>(),
+        select(&[" ", "\t", "=", " = ", "   ", "\t=\t"][..]),
+        select(&["yes", "YES", "\"yes\"", "Yes"][..]),
+        select(&["", " ", "\t", "\r"][..]),
+    );
+    let noise = &[
+        "# PasswordAuthentication no",
+        "",
+        "X11Forwarding no",
+        "  AllowTcpForwarding no",
+    ];
+    let strategy = (form, some_of(noise), 0..MAX_INCLUDE_DEPTH, any::<bool>());
+    check(
+        CASES,
+        strategy,
+        |((bits, separator, yes, end), noise, depth, old)| {
+            let (keyword, name) = if old {
+                ("SKeyAuthentication", "kbdinteractiveauthentication")
+            } else {
+                ("PasswordAuthentication", "passwordauthentication")
+            };
+            let last = format!(
+                "{} User guest\n{}\n  {}{separator}{yes}{end}\n",
+                mixed_case("Match", bits),
+                noise.join("\n"),
+                mixed_case(keyword, bits),
+            );
+            let include = format!(
+                "PermitRootLogin no\n{} next.conf\n",
+                mixed_case("Include", bits)
+            );
+            let main = if depth == 0 { &last } else { &include };
+            let input = format!("{depth} includes, then\n{last}");
+            // The pattern is the same in each file, so a counter gives the depth.
+            let expand = || {
+                let mut seen = 0;
+                let (last, include) = (&last, &include);
+                move |_: &str| {
+                    seen += 1;
+                    Ok(vec![if seen == depth { last } else { include }.clone()])
+                }
+            };
+            let flags = read("match_flags", &input, || sshd::match_flags(main, expand()));
+            let global = sshd::Effective {
+                password: false,
+                kbd_interactive: false,
+                use_pam: true,
+            };
+            let login = flags.map(|flags| sshd::password_login(global, flags));
+            prop_assert_eq!(login, Ok("enabled"), "{}", input);
+            let keywords = fact(Fact::SshdMatchKeywords, &input, || {
+                sshd::match_keywords(main, expand())
+            });
+            let has = keywords.map(|k| k.lines().any(|line| line == name));
+            prop_assert_eq!(has, Ok(true), "{}", input);
+            Ok(())
+        },
+    );
+}
+
+#[test]
+fn sshd_a_printed_keyword_is_set() {
+    let outputs = texts("sshd", |name| name.ends_with("sshd-T"));
+    let strategy = (
+        select(outputs),
+        any::<Index>(),
+        "[!-~]{1,12}( [!-~]{1,12}){0,2}",
+    );
+    check(CASES, strategy, |(text, at, new)| {
+        // A port has a form of its own, and another text for it is an error.
+        let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with("port ")).collect();
+        let line = *at.get(&lines);
+        let keyword = line.split(' ').next().unwrap_or_default();
+        let text = text.replace(line, &format!("{keyword} {new}"));
+        let got = fact(Fact::SshdOption, &text, || sshd::option(&text, keyword));
+        prop_assert!(got != Ok("unset".to_string()), "{} {}", keyword, new);
+        Ok(())
+    });
+}
+
+#[test]
+fn sshd_every_host_key_has_its_path() {
+    let path = vec(
+        any::<u8>().prop_filter("a line feed", |b| *b != b'\n'),
+        0..12,
+    );
+    let keys = vec((1..4_usize, path), 0..LINES);
+    let others = &[
+        "hostkeyagent none",
+        "hostkeyalgorithms ssh-ed25519",
+        "hostkey (null)",
+    ];
+    let refused = select(&["", "", "hostkey", "hostkey keys/a", "hostkey  /a"][..]);
+    check(
+        CASES,
+        (keys, some_of(others), refused),
+        |(keys, others, refused)| {
+            let mut text = others.join("\n").into_bytes();
+            let mut want = Vec::new();
+            for (slashes, path) in &keys {
+                text.extend(b"\nhostkey ");
+                text.extend(b"/".repeat(*slashes));
+                text.extend(path);
+                // The slashes at the start are one.
+                let start = path.iter().take_while(|b| **b == b'/').count();
+                want.push([b"/", &path[start..]].concat());
+            }
+            text.extend(format!("\n{refused}\nport 22\n").bytes());
+            let input = String::from_utf8_lossy(&text);
+            let got = read("host_keys", &input, || sshd::host_keys(&text));
+            if refused.is_empty() {
+                prop_assert_eq!(got, Ok(want), "{}", input);
+            } else {
+                prop_assert!(got.is_err(), "{:?}: {}", got, input);
+            }
+            Ok(())
+        },
+    );
+}
+
+// --- sudoers ----------------------------------------------------------------------------------
+
+#[test]
+fn sudoers_every_rule_has_its_line() {
+    let rule = (
+        select(&["guest", "ALL", "%adm", "www-data", "a.b"][..]),
+        select(
+            &[
+                ("", "-"),
+                ("(root) ", "root"),
+                ("(ALL : ALL) ", "ALL:ALL"),
+                ("(a, b) ", "a,b"),
+            ][..],
+        ),
+        select(
+            &[
+                ("", "-"),
+                ("NOPASSWD: ", "NOPASSWD"),
+                ("NOEXEC: NOPASSWD: ", "NOEXEC,NOPASSWD"),
+            ][..],
+        ),
+        vec(
+            select(&["ALL", "/usr/bin/id", "/bin/sh", "!/bin/su", "sudoedit"][..]),
+            1..4,
+        ),
+    );
+    let settings = &["Defaults env_reset", "User_Alias ADMINS = a, b", ""];
+    let strategy = (vec(rule, 1..LINES), some_of(settings));
+    check(CASES, strategy, |(rules, settings)| {
+        let mut plain = settings.join("\n") + "\n";
+        let mut want = Vec::new();
+        for (user, (run, run_as), (before, tags), commands) in &rules {
+            plain += &format!("{user} ALL = {run}{before}{}\n", commands.join(", "));
+            let line = |c: &&str| format!("/etc/sudoers {user} {run_as} {tags} {c}");
+            want.extend(commands.iter().map(line));
+        }
+        // The expanded output has no alias definition.
+        let expanded: Vec<&str> = plain.lines().filter(|l| !l.contains("_Alias")).collect();
+        let expanded = expanded.join("\n");
+        let got = fact(Fact::SudoRules, &plain, || {
+            sudoers::rules(&plain, &expanded, &[])
+        });
+        let Ok(got) = got else {
+            return Err(TestCaseError::fail(format!("{got:?}: {plain}")));
+        };
+        let lines: BTreeSet<&str> = got.lines().collect();
+        let want: BTreeSet<&str> = want.iter().map(String::as_str).collect();
+        prop_assert_eq!(lines, want, "{}", plain);
+        Ok(())
+    });
+}
+
+#[test]
+fn sudoers_an_unknown_line_is_an_error() {
+    let unknown = &[
+        "guest",
+        "guest ALL",
+        "guest ALL =",
+        "guest ALL = ",
+        "= /bin/a",
+        "guest ALL = (root /bin/a",
+        "guest ALL = root) /bin/a",
+        "guest ALL = bin/a",
+        "guest ALL = \"/bin/a",
+        "Defaults",
+        "Defaults !",
+        "Defaults =x",
+        "include /etc/x",
+        "guest ALL = /bin/a : ",
+    ][..];
+    let known = &[
+        "guest ALL = /bin/a",
+        "Defaults env_reset",
+        "root ALL = (ALL) ALL",
+    ];
+    check(
+        CASES,
+        (some_of(known), select(unknown), some_of(known)),
+        |(before, line, after)| {
+            let text = [before.join("\n"), line.to_string(), after.join("\n")].join("\n");
+            // The two facts read the same output, and together they must refuse it.
+            let rules = fact(Fact::SudoRules, &text, || sudoers::rules(&text, &text, &[]));
+            let defaults = fact(Fact::SudoDefaults, &text, || sudoers::defaults(&text));
+            prop_assert!(
+                rules.is_err() || defaults.is_err(),
+                "{:?} {:?} {}",
+                rules,
+                defaults,
+                text
+            );
+            Ok(())
+        },
+    );
+}
+
+#[test]
+fn sudoers_a_value_is_not_printed() {
+    let names = &[
+        "badpass_message",
+        "passprompt",
+        "secure_path",
+        "env_keep",
+        "mailto",
+    ][..];
+    let form = (
+        select(names),
+        select(&["=", "+=", "-="][..]),
+        "[ -!#-~]{0,8}",
+        0..5_usize,
+    );
+    check(CASES, form, |(name, operator, around, scope)| {
+        let scope = ["", ":guest", "@host", ">root", "!/bin/a"][scope];
+        // In quotes, only a double quote has an escape.
+        let text = format!("Defaults{scope} {name}{operator}\"{around}{SECRET}{around}\"\n");
+        let got = fact(Fact::SudoDefaults, &text, || sudoers::defaults(&text));
+        prop_assert!(!format!("{got:?}").contains(SECRET), "{:?}: {}", got, text);
+        Ok(())
+    });
+}
+
+// --- pam --------------------------------------------------------------------------------------
+
+#[test]
+fn pam_every_rule_is_in_the_stack() {
+    let rule = (
+        select(&["auth", "account", "password", "session"][..]),
+        select(
+            &[
+                ("required", "required"),
+                ("sufficient", "sufficient"),
+                ("[success=1 default=ignore]", "[success=1,default=ignore]"),
+            ][..],
+        ),
+        "pam_[a-z]{1,8}\\.so",
+        vec(
+            select(&["nullok", SECRET, "other=1", "use_authtok"][..]),
+            0..4,
+        ),
+        any::<u64>(),
+    );
+    let strategy = (vec(rule, 1..LINES), 0..=LINES, 0..=LINES);
+    check(CASES, strategy, |(rules, from, to)| {
+        let mut lines = Vec::new();
+        let mut want = Vec::new();
+        for (kind, (control, printed), module, arguments, bits) in &rules {
+            let kind_text = mixed_case(kind, *bits);
+            lines.push(format!(
+                "{kind_text}\t{control} {module} {}",
+                arguments.join(" ")
+            ));
+            let known = |a: &&str| match PAM_ARGUMENTS.iter().any(|(name, _)| name == a) {
+                true => a.to_string(),
+                false => pam::BLANKED.to_string(),
+            };
+            let arguments: Vec<String> = arguments.iter().map(known).collect();
+            let arguments = match arguments.join(",") {
+                none if none.is_empty() => "-".to_string(),
+                some => some,
+            };
+            want.push(format!("{kind} {printed} {module} {arguments}"));
+        }
+        // Some of the lines are in a file that the service includes.
+        let from = from.min(lines.len());
+        let to = to.clamp(from, lines.len());
+        let included = lines[from..to].join("\n");
+        let main = [&lines[..from], &["@include part".to_string()], &lines[to..]].concat();
+        let main = main.join("\n");
+        let input = format!("{main}\n--- part\n{included}");
+        let stack = |part: Option<&String>| {
+            fact(Fact::PamStack, &input, || {
+                pam::stack("main", |name, _| {
+                    Ok(if name == "main" { Some(&main) } else { part }.cloned())
+                })
+            })
+        };
+        prop_assert_eq!(stack(Some(&included)), Ok(want.join("\n")), "{}", input);
+        prop_assert!(stack(None).is_err(), "a missing include: {}", input);
+        Ok(())
+    });
+}
+
+// --- ss ---------------------------------------------------------------------------------------
+
+#[test]
+fn ss_a_socket_beyond_the_loopback_is_seen() {
+    let far = &[
+        "0.0.0.0",
+        "*",
+        "[::]",
+        "10.0.0.1",
+        "192.0.2.1%eth0",
+        "[2001:db8::1]",
+        "[fe80::1]%eth0",
+        "[fe80::1%eth0]",
+        "[::ffff:10.0.0.1]",
+    ][..];
+    let near = &["127.0.0.1", "127.0.0.53%lo", "[::1]", "[::ffff:127.0.0.1]"][..];
+    let socket = (
+        any::<bool>(),
+        1..=u16::MAX,
+        any::<bool>(),
+        0..36_usize,
+        1..5_u32,
+    );
+    // A process chooses its own name: at most 15 bytes, and any of them.
+    let name = vec(any::<char>(), 1..=15).prop_map(|chars| {
+        let mut name: String = chars.into_iter().filter(|c| *c != '\0').collect();
+        while name.len() > 15 {
+            name.pop();
+        }
+        name
+    });
+    let name = prop_oneof![name, "[\"\n,()=a-z]{1,15}", Just("sshd".to_string())];
+    check(CASES, vec((socket, name), 1..LINES), |list| {
+        let (mut hltn, mut hlntup) = (String::new(), String::new());
+        let mut want = Vec::new();
+        for ((udp, port, is_far, address, pid), name) in &list {
+            let addresses = if *is_far { far } else { near };
+            let address = addresses[address % addresses.len()];
+            let start = if *udp { "udp UNCONN" } else { "tcp LISTEN" };
+            if !udp {
+                hltn += &format!("LISTEN 0      128    {address}:{port}   0.0.0.0:*\n");
+            }
+            hlntup += &format!(
+                "{start} 0      128  {address}:{port} 0.0.0.0:* users:((\"{name}\",pid={pid},fd=3))  \n"
+            );
+            want.push((*udp, *port, *is_far, *pid));
+        }
+        for (_, port, _, _) in want.iter().filter(|w| !w.0) {
+            let is_far = want
+                .iter()
+                .any(|(udp, p, is_far, _)| !udp && p == port && *is_far);
+            let got = read("listening", &hltn, || listening(&hltn, *port));
+            match got {
+                Ok(Listening::NonLocal { .. }) => prop_assert!(is_far, "{}", hltn),
+                Ok(Listening::LocalOnly) => prop_assert!(!is_far, "{}", hltn),
+                got => prop_assert!(false, "{:?} {}", got, hltn),
+            }
+        }
+        let got = read("sockets", &hlntup, || sockets(&hlntup));
+        let Ok(got) = got else {
+            return Err(TestCaseError::fail(format!("{got:?}: {hlntup}")));
+        };
+        prop_assert_eq!(got.len(), want.len(), "{}", hlntup);
+        for (socket, (udp, port, is_far, pid)) in got.iter().zip(&want) {
+            prop_assert_eq!(socket.protocol == "udp", *udp);
+            prop_assert_eq!((socket.port, socket.local), (*port, !is_far));
+            // The name can hide the process, and never name another one.
+            prop_assert!(
+                socket.pids.is_empty() || socket.pids == [*pid],
+                "{}",
+                hlntup
+            );
+        }
+        Ok(())
+    });
+}
+
+// --- Accounts ---------------------------------------------------------------------------------
+
+#[test]
+fn accounts_have_a_line_each_and_no_hash() {
+    let account = (
+        "[a-z_][a-z0-9_-]{0,8}",
+        any::<u32>(),
+        select(&["x", "", "!", "*", "hash"][..]),
+        select(&["", "!", "*", "hash", "!hash"][..]),
+        any::<bool>(),
+    );
+    check(CASES, vec(account, 1..LINES), |list| {
+        let hash = |field: &str| field.replace("hash", &format!("$6${SECRET}"));
+        // Of two accounts with one name, glibc takes the first.
+        let mut seen = BTreeSet::new();
+        let list: Vec<_> = list
+            .into_iter()
+            .filter(|a| seen.insert(a.0.clone()))
+            .collect();
+        let (mut passwd, mut shadow) = (String::new(), String::from("# comment\n"));
+        let mut want = Vec::new();
+        for (name, uid, field, shadowed, has_shadow) in &list {
+            // 4294967295 is no id: it stands for "no change".
+            let uid = uid.saturating_sub(1);
+            passwd += &format!("{name}:{}:{uid}:0:,,,:/home/{name}:/bin/sh\n", hash(field));
+            if *has_shadow {
+                shadow += &format!("{name}:{}:19000:0:99999:7:::\n", hash(shadowed));
+            }
+            let state = match (*field, *has_shadow, *shadowed) {
+                ("", ..) | ("x", true, "") => "empty",
+                ("!" | "*", ..) | ("x", true, "!" | "*" | "!hash") | ("x", false, _) => "locked",
+                ("x", ..) => "set",
+                _ => "in-passwd",
+            };
+            want.push((name.clone(), uid.to_string(), state.to_string()));
+        }
+        let input = format!("{passwd}--- shadow\n{shadow}");
+        let accounts = read("passwd", &input, || passwd_shadow::passwd(&passwd));
+        let shadow = read("shadow", &input, || passwd_shadow::shadow(&shadow));
+        prop_assert!(
+            !format!("{accounts:?} {shadow:?}").contains(SECRET),
+            "{}",
+            input
+        );
+        let (Ok(accounts), Ok(shadow)) = (accounts, shadow) else {
+            return Err(TestCaseError::fail(input));
+        };
+        let context = passwd_shadow::AccountContext {
+            shadow: &shadow,
+            groups: &[],
+            uid_min: 1000,
+            today: 20_000,
+        };
+        let value = fact(Fact::Accounts, &input, || {
+            passwd_shadow::accounts_value(&accounts, &context, |_| Ok::<_, ()>(None))
+        });
+        let Ok(value) = value else {
+            return Err(TestCaseError::fail(input));
+        };
+        let got: Vec<_> = value
+            .lines()
+            .map(|line| {
+                let f: Vec<&str> = line.split(' ').collect();
+                (f[0].to_string(), f[1].to_string(), f[4].to_string())
+            })
+            .collect();
+        prop_assert_eq!(got, want, "{}", input);
+        prop_assert!(!value.contains(SECRET));
+        Ok(())
+    });
+}
+
+#[test]
+fn groups_have_a_line_each() {
+    let group = ("[a-z]{1,8}", 0..70_000_u32, vec("[a-z]{1,8}", 0..4));
+    check(CASES, vec(group, 1..LINES), |list| {
+        let line = |(name, gid, members): &(String, u32, Vec<String>)| {
+            format!("{name}:x:{gid}:{}\n", members.join(","))
+        };
+        let text: String = list.iter().map(line).collect();
+        let want: Vec<String> = list
+            .iter()
+            .map(|(name, gid, members)| match members.is_empty() {
+                true => format!("{name} {gid} -"),
+                false => format!("{name} {gid} {}", members.join(",")),
+            })
+            .collect();
+        let got = fact(Fact::Groups, &text, || {
+            passwd_shadow::groups_value(&passwd_shadow::group(&text)?)
+        });
+        prop_assert_eq!(got, Ok(want.join("\n")));
+        Ok(())
+    });
+}
+
+#[test]
+fn an_account_is_locked_only_with_both_locks() {
+    let day = prop_oneof![
+        Just(String::new()),
+        (0..40_000_u64).prop_map(|d| d.to_string())
+    ];
+    let letter = select(&["L", "P", "NP"][..]);
+    check(
+        CASES,
+        (letter, day, 0..40_000_u64),
+        |(letter, day, today)| {
+            let status = format!("guest {letter} 2026-01-01 0 99999 7 -1\n");
+            let shadow = format!("guest:$6${SECRET}:19000:0:99999:7::{day}:\n");
+            let input = format!("{status}{shadow}");
+            let state = read("account_state", &input, || {
+                let letter = passwd_shadow::status_letter(&status, "guest")?;
+                let expiry = passwd_shadow::expiry(&shadow, "guest")?;
+                Ok::<_, ParseError>(passwd_shadow::account_state(letter, expiry, today))
+            });
+            let passed = day.parse::<u64>().is_ok_and(|d| d >= 1 && d <= today);
+            let want = if letter == "L" && passed {
+                "locked"
+            } else {
+                "unlocked"
+            };
+            prop_assert_eq!(state, Ok(want), "{}", input);
+            Ok(())
+        },
+    );
+}
+
+// --- Shell settings ---------------------------------------------------------------------------
+
+/// What the shell computes, and a file whose end was not read, never print as a number.
+#[test]
+fn shell_settings_that_are_not_read_are_other() {
+    let noise = &[
+        "umask 022",
+        "TMOUT=600",
+        "# umask 077",
+        "export PATH=/bin",
+        "if true; then umask 077; fi",
+    ];
+    let last = &[
+        "umask $(cat /m); TMOUT=$(cat /t)",
+        "umask $M; TMOUT=$T",
+        "umask `a`; TMOUT=`b`",
+        "umask \"$M\"; export TMOUT=\"$T\"",
+        "umask u=rwx; TMOUT=1h",
+        "umask 022; TMOUT=600; echo 'open",
+        "umask 022; TMOUT=600; echo \"open",
+        "umask 022; TMOUT=600; x=$(open",
+        "umask 022; TMOUT=600; echo `open",
+    ][..];
+    check(CASES, (some_of(noise), select(last)), |(noise, last)| {
+        let profile = format!("{}\n{last}\n", noise.join("\n"));
+        let files = shell_settings::LoginFiles {
+            profile: profile.clone(),
+            ..Default::default()
+        };
+        let got = fact(Fact::ShellSettings, &profile, || {
+            Ok(shell_settings::shell_settings(&files))
+        });
+        let want = "umask_system other -\numask_root other -\ntmout other not-readonly";
+        prop_assert_eq!(got, Ok(want.to_string()), "{}", profile);
+        Ok(())
+    });
+}
+
+// --- Configuration files ----------------------------------------------------------------------
+
+/// A line that sets the key to a number or a word, and the value that the program uses.
+fn setting(id: &str, key: &str, n: u32, word: &str) -> (String, String) {
+    let yes_no = |yes: bool| if yes { "yes" } else { "no" };
+    let same = |line: String, value: &dyn ToString| (line, value.to_string());
+    match (id, key) {
+        ("login_defs", "ENCRYPT_METHOD") => same(format!("{key}\t{word}"), &word),
+        ("login_defs", "UMASK") => {
+            let mask = format!("{:03o}", n & 0o777);
+            (format!("{key} 0{mask}"), mask)
+        }
+        ("login_defs", _) => same(format!("  {key} \"{n}\""), &n),
+        ("useradd_defaults", _) => same(format!("{key}={n}"), &n),
+        ("pwquality", "enforce_for_root") | ("faillock", "audit" | "even_deny_root") => {
+            (format!(" {key} # {word}"), "present".to_string())
+        }
+        ("pwquality" | "faillock", _) => same(format!("{key} = {n}"), &n),
+        ("journald", "Storage") => (format!("[Journal]\n{key}=volatile"), "volatile".to_string()),
+        ("journald", _) => (
+            format!(
+                "[Journal]\n{key} = {}",
+                if n.is_multiple_of(2) { "on" } else { "FALSE" }
+            ),
+            yes_no(n.is_multiple_of(2)).to_string(),
+        ),
+        ("coredump", "Storage") => (format!("[Coredump]\n{key}=none"), "none".to_string()),
+        ("coredump", _) => (
+            format!("[Coredump]\n{key}={}K", n + 1),
+            format!("{}K", n + 1),
+        ),
+        ("timesyncd", _) => same(
+            format!("[Time]\n{key}={word}.example"),
+            &format!("{word}.example"),
+        ),
+        ("chrony", "server") => same(
+            format!("Server {word}.example iburst"),
+            &format!("{word}.example"),
+        ),
+        ("chrony", "user") => same(format!("user {word}"), &word),
+        ("chrony", _) => same(format!("pool a.example maxpoll {}", n % 24), &(n % 24)),
+        ("auditd", "max_log_file") => same(format!("{key} = {n}"), &n),
+        ("auditd", _) => same(
+            format!("{} = {}", key.to_uppercase(), word.to_uppercase()),
+            &word,
+        ),
+        ("rsyslog", "input_imtcp") => (
+            format!("input(type=\"imtcp\" port=\"{n}\")"),
+            "present".to_string(),
+        ),
+        ("rsyslog", "input_imudp") => (format!("$UDPServerRun {n}"), "present".to_string()),
+        ("rsyslog", "input_imptcp") => (format!("$InputPTCPServerRun {n}"), "present".to_string()),
+        ("rsyslog", "input_imrelp") => (format!("$InputRELPServerRun {n}"), "present".to_string()),
+        ("rsyslog", "input_imgssapi") => (format!("$InputGSSServerRun {n}"), "present".to_string()),
+        ("rsyslog", "input_imdtls" | "input_imczmq") => {
+            let module = key.trim_start_matches("input_");
+            (
+                format!("input(type=\"{module}\" port=\"{n}\")"),
+                "present".to_string(),
+            )
+        }
+        ("rsyslog", "action_forward") => {
+            (format!("*.* @@{word}.example:{n}"), "present".to_string())
+        }
+        // The mode counts only when an action makes a file with it.
+        ("rsyslog", "$FileCreateMode") => (
+            format!("{key} 0{:03o}\n*.* /w/a", n & 0o777),
+            format!("0{:03o}", n & 0o777),
+        ),
+        ("ssh_client", _) => same(
+            format!("Host *\n  {key} {word}-ctr"),
+            &format!("{word}-ctr"),
+        ),
+        ("aide", _) => (format!("{key} p+i+{word}"), "present".to_string()),
+        ("journal_upload", _) => (
+            format!("[Upload]\n{key}=https://user:{SECRET}@{word}.example/{SECRET}"),
+            format!("https://{0}@{word}.example/{0}", pam::BLANKED),
+        ),
+        _ => panic!("{id} {key} has no form here"),
+    }
+}
+
+/// The key of every file, with comments around it and an earlier line that it replaces.
+#[test]
+fn config_the_value_that_the_program_uses() {
+    let word = "[a-z]{1,8}";
+    let comments = &["# comment", "#", "", "# minlen = 1"];
+    let strategy = (
+        0..CONFIG_KEYS.len(),
+        0..10_000_u32,
+        word,
+        some_of(comments),
+        any::<bool>(),
+    );
+    // Each case reads one key, so all keys come up often enough.
+    check(CASES * 8, strategy, |(i, n, word, comments, earlier)| {
+        let (id, key) = CONFIG_KEYS[i];
+        let (line, want) = setting(id, key, n, &word);
+        let mut lines = comments.clone();
+        // These add up over their lines, or take the first one.
+        let last_counts = !matches!(id, "ssh_client" | "chrony" | "rsyslog" | "timesyncd");
+        if earlier && last_counts {
+            lines.insert(0, setting(id, key, n + 1, "zz").0);
+        }
+        lines.push(line);
+        lines.extend(comments);
+        let text = lines.join("\n");
+        let texts = Texts {
+            main: Some(text.clone()),
+            drop_ins: Vec::new(),
+        };
+        let file = config_file(id).expect("a file of the table");
+        let got = fact(Fact::ConfigValue, &text, || {
+            value(file, key, &texts, &mut |_| Ok(Vec::new()))
+        });
+        prop_assert_eq!(got, Ok(want), "{} {}: {}", id, key, text);
+        Ok(())
+    });
+}
+
+#[test]
+fn config_a_line_that_the_program_refuses_is_an_error() {
+    let refused = &[
+        ("pwquality", "minlen", "minlen = 8", "minlenn = 8"),
+        ("pwquality", "minlen", "minlen = 8", "difok = x"),
+        (
+            "auditd",
+            "max_log_file",
+            "max_log_file = 8",
+            "max_log_file 8",
+        ),
+        ("auditd", "max_log_file", "max_log_file = 8", "num_logs"),
+        ("chrony", "server", "server a.example", "server"),
+        ("chrony", "user", "user _chrony", "user a b"),
+        ("ssh_client", "Ciphers", "Ciphers a", "Ciphers a b"),
+        (
+            "rsyslog",
+            "input_imtcp",
+            "input(type=\"imtcp\")",
+            "input(type=\"imtcp",
+        ),
+        ("journald", "Storage", "[Journal]\nStorage=none", "[Journal"),
+    ][..];
+    let strategy = (select(refused), 0..=NOISE, 0..=NOISE);
+    check(CASES, strategy, |((id, key, good, bad), before, after)| {
+        let text = [vec![good; before], vec![bad], vec![good; after]]
+            .concat()
+            .join("\n");
+        let texts = Texts {
+            main: Some(text.clone()),
+            drop_ins: Vec::new(),
+        };
+        let file = config_file(id).expect("a file of the table");
+        let got = fact(Fact::ConfigValue, &text, || {
+            value(file, key, &texts, &mut |_| Ok(Vec::new()))
+        });
+        prop_assert!(got.is_err(), "{:?}: {}", got, text);
+        Ok(())
+    });
+}
+
+// --- limits -----------------------------------------------------------------------------------
+
+#[test]
+fn limits_the_last_line_for_everyone_counts() {
+    let line = (
+        select(&["*", "root", "@adm", "1000:"][..]),
+        select(&["hard", "-", "soft", "HARD"][..]),
+        select(&["core", "nofile", "CORE"][..]),
+        prop_oneof![
+            (0..5000_u32).prop_map(|n| n.to_string()),
+            Just("unlimited".to_string())
+        ],
+        select(&["", " # comment", "\t"][..]),
+    );
+    let file = vec(line, 0..LINES);
+    check(CASES, vec(file, 1..4), |files| {
+        let mut want = "unset".to_string();
+        let mut texts = Vec::new();
+        for file in files {
+            let mut text = String::new();
+            for (domain, kind, item, value, end) in file {
+                text += &format!("{domain}\t{kind} {item}  {value}{end}\n");
+                if domain == "*" && kind != "soft" && item.eq_ignore_ascii_case("core") {
+                    want = value;
+                }
+            }
+            texts.push(text);
+        }
+        let input = texts.join("--- next\n");
+        let got = fact(Fact::Limits, &input, || limits::hard_limit("core", &texts));
+        prop_assert_eq!(got, Ok(want), "{}", input);
+        Ok(())
+    });
+}
+
+// --- systemd, dpkg, apt, os-release, approvers and cgroup -------------------------------------
+
+#[test]
+fn units_are_not_missing() {
+    let unit = (
+        select(&["loaded", "not-found", "masked"][..]),
+        select(&["enabled", "disabled", ""][..]),
+        select(&["active", "inactive", "failed", "activating"][..]),
+    );
+    let place = 0..3_usize;
+    check(
+        CASES,
+        (unit, place, select(&["none", "missing", "doubled"][..])),
+        |(unit, i, fault)| {
+            let (load, file, active) = unit;
+            let mut lines = vec![
+                format!("LoadState={load}"),
+                format!("UnitFileState={file}"),
+                format!("ActiveState={active}"),
+            ];
+            lines.rotate_left(i);
+            match fault {
+                "missing" => drop(lines.remove(0)),
+                "doubled" => lines.push(lines[0].clone()),
+                _ => {}
+            }
+            let text = lines.join("\n") + "\n";
+            let got = fact(Fact::Unit, &text, || systemd_show::unit(&text));
+            if fault != "none" {
+                prop_assert!(got.is_err(), "{:?} {}", got, text);
+            } else if load == "not-found" && active == "inactive" {
+                prop_assert_eq!(got, Ok("not-found".to_string()));
+            } else {
+                let file = if file.is_empty() { "-" } else { file };
+                prop_assert_eq!(got, Ok(format!("{file} {active}")));
+            }
+            Ok(())
+        },
+    );
+}
+
+#[test]
+fn active_units_have_a_line_each() {
+    let unit = (
+        "[a-z]{1,8}",
+        select(&["simple", "forking", ""][..]),
+        0..100_u32,
+    );
+    check(CASES, vec(unit, 1..LINES), |mut units| {
+        units.sort();
+        units.dedup_by(|a, b| a.0 == b.0);
+        // systemctl prints them in an order of its own.
+        units.reverse();
+        let block = |(name, kind, restarts): &(String, &str, u32)| {
+            format!(
+                "Type={kind}\nNRestarts={restarts}\nId={name}.service\nActiveState=active\nSubState=running\n"
+            )
+        };
+        let text = units.iter().map(block).collect::<Vec<_>>().join("\n");
+        let got = fact(Fact::ActiveUnits, &text, || {
+            systemd_show::active_units(&text)
+        });
+        let mut names: Vec<String> = units.iter().map(|u| format!("{}.service", u.0)).collect();
+        names.sort();
+        let listed = got.map(|value| {
+            let first = |line: &str| line.split(' ').next().unwrap_or_default().to_string();
+            value.lines().map(first).collect::<Vec<_>>()
+        });
+        prop_assert_eq!(listed, Ok(names), "{}", text);
+        Ok(())
+    });
+}
+
+#[test]
+fn an_installed_package_has_its_version() {
+    let state = select(
+        &[
+            "installed",
+            "triggers-pending",
+            "triggers-awaited",
+            "half-configured",
+            "unpacked",
+        ][..],
+    );
+    let other = some_of(&["not-installed ", "config-files 1.0", ""]);
+    let version = "([0-9]:)?[0-9][a-z0-9.+~]{0,8}(-[0-9][a-z0-9.+~]{0,4})?";
+    check(
+        CASES,
+        (state, other, version, any::<bool>()),
+        |(state, other, version, last)| {
+            let mut lines = other;
+            let at = if last { lines.len() } else { 0 };
+            lines.insert(at, format!("{state} {version}"));
+            let text = lines.join("\n") + "\n";
+            let got = fact(Fact::PackageVersion, &text, || {
+                dpkg_status::package_version(&text).map(|v| v.value().to_string())
+            });
+            prop_assert_eq!(got, Ok(version), "{}", text);
+            Ok(())
+        },
+    );
+}
+
+/// Each package that is on the disk has its line, whether the status file or the journal has it.
+#[test]
+fn every_installed_package_has_its_line() {
+    let states = &["installed", "unpacked", "half-configured", "config-files"][..];
+    let sources = &[("", ""), ("src", ""), ("src", "2.0-1")][..];
+    let package = (
+        "[a-z][a-z0-9+.-]{1,8}",
+        select(&["all", "amd64"][..]),
+        "([0-9]:)?[0-9][a-z0-9.+~]{0,8}",
+        select(states),
+        select(sources),
+    );
+    let strategy = (vec(package, 1..LINES), any::<Index>());
+    check(CASES, strategy, |(mut packages, cut)| {
+        packages.sort();
+        packages.dedup_by(|a, b| a.0 == b.0);
+        let mut entries = Vec::new();
+        let mut want = Vec::new();
+        for (name, architecture, version, state, (source, source_version)) in &packages {
+            let field = match (*source, *source_version) {
+                ("", _) => String::new(),
+                (source, "") => format!("Source: {source}\n"),
+                (source, version) => format!("Source: {source} ({version})\n"),
+            };
+            entries.push(format!(
+                "Package: {name}\nStatus: install ok {state}\n{field}Architecture: {architecture}\nVersion: {version}\nDescription: a\n b\n"
+            ));
+            if *state != "config-files" {
+                let source = if source.is_empty() { name } else { *source };
+                let from = if source_version.is_empty() {
+                    version
+                } else {
+                    *source_version
+                };
+                want.push(format!(
+                    "{name} {architecture} {version} {source} {from} {state}"
+                ));
+            }
+        }
+        let journal = entries.split_off(cut.index(entries.len() + 1));
+        let status = entries.join("\n");
+        let input = format!("{status}\n--- journal\n{}", journal.join("\n"));
+        let got = fact(Fact::PackageVersions, &input, || {
+            dpkg_status::package_versions(&status, &journal)
+        });
+        if want.is_empty() {
+            prop_assert!(got.is_err(), "{:?} {}", got, input);
+        } else {
+            prop_assert_eq!(got, Ok(want.join("\n")), "{}", input);
+        }
+        Ok(())
+    });
+}
+
+/// Each enabled source has its line, in both forms of a file, and no line holds a password, a
+/// token in a path or the text of a comment.
+#[test]
+fn every_enabled_source_has_its_line() {
+    let hidden_path = format!("https://mirror.example/{SECRET}/debian");
+    let password = format!("https://user:{SECRET}@mirror.example/debian");
+    let uris = vec![
+        (
+            "http://deb.debian.org/debian".to_string(),
+            "http://deb.debian.org/debian",
+        ),
+        ("file:/srv/packages".to_string(), "file:/srv/packages"),
+        (hidden_path, "https://mirror.example/***"),
+        (password, "https://***@mirror.example/***"),
+    ];
+    let source = (
+        select(&["deb", "deb-src"][..]),
+        select(uris),
+        "[a-z]{1,8}(-updates)?",
+        vec("[a-z]{1,8}", 1..4),
+        any::<bool>(),
+    );
+    let strategy = (vec(source, 1..LINES), any::<bool>());
+    check(CASES, strategy, |(sources, one_line)| {
+        let mut text = String::new();
+        let mut want = Vec::new();
+        for (kind, (uri, printed), suite, components, on) in &sources {
+            let components = components.join(" ");
+            text += &if one_line {
+                let off = if *on { "" } else { "# " };
+                format!("{off}{kind} [arch=amd64] {uri} {suite} {components} # {SECRET}\n")
+            } else {
+                let on = if *on { "yes" } else { "no" };
+                format!(
+                    "# {SECRET}\nTypes: {kind}\nURIs: {uri}\nSuites: {suite}\nComponents: {components}\nEnabled: {on}\n\n"
+                )
+            };
+            if *on {
+                let components = components.replace(' ', ",");
+                want.push(format!("{kind} {printed} {suite} {components}"));
+            }
+        }
+        if want.is_empty() {
+            want.push("none".to_string());
+        }
+        let format = if one_line {
+            Format::OneLine
+        } else {
+            Format::Deb822
+        };
+        let files = [(format, text)];
+        let got = fact(Fact::AptSources, &files[0].1, || apt_sources(&files));
+        prop_assert_eq!(got, Ok(want.join("\n")), "{}", files[0].1);
+        Ok(())
+    });
+}
+
+#[test]
+fn os_release_has_the_id_and_the_version() {
+    let quote = || select(&["", "\"", "'"][..]);
+    let noise = || {
+        some_of(&[
+            "NAME=\"Debian\"",
+            "# ID=x",
+            "ID_LIKE=debian",
+            "VERSION=\"13 (a)\"",
+            "",
+        ])
+    };
+    let key = ("[a-z]{1,8}", quote(), "[0-9]{1,2}(\\.[0-9]{2})?", quote());
+    check(
+        CASES,
+        (key, noise(), noise(), any::<bool>()),
+        |(key, before, after, twice)| {
+            let (id, q, version, p) = key;
+            let own = [
+                format!("ID={q}{id}{q}"),
+                format!("VERSION_ID={p}{version}{p}"),
+            ];
+            let mut lines = [before, own.to_vec(), after].concat();
+            if twice {
+                lines.push(format!("ID={id}"));
+            }
+            let text = lines.join("\n") + "\n";
+            let got = fact(Fact::OsRelease, &text, || {
+                os_release::parse(&text).map(|v| v.value())
+            });
+            if twice {
+                prop_assert!(got.is_err(), "{:?} {}", got, text);
+            } else {
+                prop_assert_eq!(got, Ok(format!("{id} {version}")), "{}", text);
+            }
+            Ok(())
+        },
+    );
+}
+
+/// The keys of the fixture under new ids: a key and an id each stand once in a good file.
+#[test]
+fn approvers_every_key_is_in_the_list() {
+    let fixture = texts("approvers", |name| name == "two-keys").concat();
+    let keys: Vec<String> = fixture
+        .lines()
+        .filter(|line| line.contains("ssh-ed25519"))
+        .map(|line| {
+            line.split(' ')
+                .skip(1)
+                .take(2)
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    let entry = (
+        0..keys.len(),
+        "[a-c]{1,2}",
+        select(&["", " a comment", "\n# line"][..]),
+    );
+    check(CASES, vec(entry, 0..4), |entries| {
+        let line = |(key, id, end): &(usize, String, &str)| format!("{id} {}{end}\n", keys[*key]);
+        let text: String = entries.iter().map(line).collect();
+        let got = read("approvers", &text, || approvers::parse(text.as_bytes()));
+        let ids: BTreeMap<&str, usize> = entries.iter().map(|e| (e.1.as_str(), e.0)).collect();
+        let once: BTreeSet<usize> = entries.iter().map(|e| e.0).collect();
+        if ids.len() < entries.len() || once.len() < entries.len() {
+            prop_assert!(got.is_err(), "{}", text);
+            return Ok(());
+        }
+        let Ok(got) = got else {
+            return Err(TestCaseError::fail(format!("{got:?} {text}")));
+        };
+        let value = approvers::approver_keys_value(&got);
+        let listed: Vec<&str> = value.lines().filter_map(|l| l.split(' ').next()).collect();
+        let want: Vec<&str> = match entries.is_empty() {
+            true => vec!["none"],
+            false => entries.iter().map(|e| e.1.as_str()).collect(),
+        };
+        prop_assert_eq!(listed, want, "{}", text);
+        Ok(())
+    });
+}
+
+/// A service chooses the folders inside its own, so only the outermost unit counts.
+#[test]
+fn a_service_cannot_take_another_name() {
+    let part = || "[a-z@:._-]{1,8}(\\.slice|\\.service|\\.scope)?";
+    let units: HashMap<bool, &str> = HashMap::from([(true, ".service"), (false, ".scope")]);
+    check(
+        CASES,
+        (
+            vec("[a-z-]{1,8}\\.slice", 0..3),
+            "[a-z@-]{1,9}",
+            any::<bool>(),
+            vec(part(), 0..3),
+        ),
+        |(outer, name, service, inner)| {
+            let unit = format!("{name}{}", units[&service]);
+            let path = [outer, vec![unit.clone()], inner].concat().join("/");
+            let text = format!("11:pids:/x.service\n0::/{path}\n");
+            prop_assert_eq!(
+                read("cgroup", &text, || cgroup::unit(&text)),
+                Some(unit.as_str())
+            );
+            Ok(())
+        },
+    );
+}

@@ -1898,7 +1898,7 @@ The `status` line of the allowlist is `allowlist: out of date since <time>, deci
 
 ### Verification Plan
 
-*   **Build and unit tests**: a clean `check.sh: PASS <sha>` with no tool skips (AGENTS.md, "Build and test"). It runs every check-library step, then `test-ranges` (clippy and the tests of the hook crates with the feature) and `feature-leak`. The legal test `crates/domain/tests/legal_review.rs` runs in step `test`.
+*   **Build and unit tests**: a clean `check.sh: PASS <sha>` with no tool skips (AGENTS.md, "Build and test"). It runs every check-library step, then `test-ranges` (clippy and the tests of the hook crates with the feature) and `feature-leak`. The legal test `crates/domain/tests/legal_review.rs` runs in step `test`. So do the tests that run the readers of DNS messages, lookup messages, probe messages, the probe allowlist, signed states and root hints on generated input ([check_library.md](check_library.md), "Testing").
 *   **Probe refusals**: `crates/probe/tests/probe_tests.rs` shows that no connection reaches the test listener for a refused request. The capture cases of the stage `probe` show that no packet leaves.
 *   **Domain range**: the checks of both parts as the cases of `seawall-range-test --suite domain`, one stage each, run by `scripts/check-integration.sh` in the `integration` workflow, each stage followed by `scripts/verify_chain.py` and the capture check.
 *   **Journeys**: CUJ 1 and CUJ 2 in the stage `proof`. CUJ 3 and CUJ 4 in `discovery`. CUJ 5 in `proof` (lapse) and `discovery` (refused run). CUJ 9 in `probe`. CUJ 6, CUJ 7 and CUJ 8 in `active-checks`.

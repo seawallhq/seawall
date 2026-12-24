@@ -1343,6 +1343,9 @@ fn cut_text(bytes: &[u8]) -> String {
 }
 
 #[cfg(test)]
+mod generated_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -1,0 +1,10 @@
+[package]
+name = "generated-input"
+version = "0.0.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }

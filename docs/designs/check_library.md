@@ -806,7 +806,7 @@ The facts `package_versions` and `apt_sources` are in [check_library_advisories.
 | --- | --- | --- |
 | `sshd_option` | Free: `^[a-z][a-z0-9]{1,40}$` | The keyword's value in `sshd -T`, one value per line in its order when it prints several lines, or `unset` when it prints none. For the five keywords of rule 3 of "Rules of the helper": `set`, `unset` or `none`. An output of `sshd -T` with no `port` line, a line of the keyword with no value, and, for every keyword but these five, a value that is the word `unset`, `absent` or `not-found` cannot be read. The word `none` cannot be read for `allowusers`, `allowgroups`, `denyusers` and `denygroups`, where it is a name |
 | `sshd_host_keys` | None | `absent`, or one line `<path> <type> <mode> <owner> <group>` for each file that a `hostkey` line of `sshd -T` names, sorted by the path, no path twice ("File metadata"). `sshd -T` lists the default keys also when they do not exist, so a missing file is left out, and so is the `(null)` of `HostKey none`. An output with no `port` line, or with another value that does not start with `/`, cannot be read |
-| `sshd_match_keywords` | None | The keywords that a `Match` block of `sshd_config` or its `Include` files sets, in lower case, one per line, sorted, each once, or `none`. An old name gives the name of newer OpenSSH releases, on every release: `challengeresponseauthentication` and `skeyauthentication` give `kbdinteractiveauthentication`, `pubkeyacceptedkeytypes` gives `pubkeyacceptedalgorithms`, and `hostbasedacceptedkeytypes` gives `hostbasedacceptedalgorithms`. `sshd -T` of Ubuntu 20.04 and Debian 11 still prints the old names of the last two, so `sshd_option` gives `unset` for their new names there. An `Include` inside a `Match` block cannot be read |
+| `sshd_match_keywords` | None | The keywords that a `Match` block of `sshd_config` or its `Include` files sets, in lower case, one per line, sorted, each once, or `none`. An old name gives the name of newer OpenSSH releases, on every release: `challengeresponseauthentication` and `skeyauthentication` give `kbdinteractiveauthentication`, `pubkeyacceptedkeytypes` gives `pubkeyacceptedalgorithms`, and `hostbasedacceptedkeytypes` gives `hostbasedacceptedalgorithms`. `sshd -T` of Ubuntu 20.04 and Debian 11 still prints the old names of the last two, so `sshd_option` gives `unset` for their new names there. An `Include` inside a `Match` block cannot be read, and nor can files that include each other too often or too deeply |
 | `sysctl` | Free: `^[a-z0-9_]+(\.[a-z0-9_-]+){1,6}$` | The running value, blanks collapsed, or `absent` |
 | `sysctl_persisted` | Same | The value that `systemd-sysctl` sets at boot, from `/etc/sysctl.conf` and the `sysctl.d` folders in its order with globs, where an exact key wins over a glob in either file order, or `unset` |
 | `config_value` | Table `config_keys`: a file id and one of that file's keys, two argument words | The effective value of the key in that file, its drop-ins and the files it includes, on one line of at most 4096 bytes, or `unset` |
@@ -1110,6 +1110,11 @@ The helper reads both forms of `recent`, and it keeps a rule whose line starts w
 Any other comment is an unknown match, and none of its words is read as a part of the rule: the name of a set or of a `recent` list can be `accept` or `reject`.
 The matches after a comment count when its end is clear, as for `recent`, `match-set` and `#conn`.
 Otherwise they are left out up to the counter, which leaves the accept or jump of the rule with fewer matches, so an open port is not hidden.
+
+A rule of iptables with the target `NFQUEUE` prints as `queue`, or as `xt target "NFQUEUE"` when the extension files of iptables are missing.
+Both count as an accept, because a program decides about the packet.
+Without these files, nftables 1.0.6 of Debian 12 and 1.0.2 of Ubuntu 22.04 print no target at all.
+The helper cannot tell such a rule from one that only counts packets, so it does not see that the rule can let a packet in.
 
 *   **Unit.** The unit comes from the `0::` line of `/proc/<pid>/cgroup` of each process that holds the socket: the outermost part of the path that ends in `.service` or `.scope`, so a service cannot take another name with a folder of its own.
     Pid 1 does not count when another process holds the socket too, as with socket activation.
@@ -1931,6 +1936,10 @@ It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root.
 **In `scripts/check.sh`, with no range:**
 
 *   `crates/protocol` unit tests: every argument form at its edges, every parser on its fixtures (drop-in order, `@include`, `@includedir`, globs in `sysctl.d`, line continuations), every secret in the fixtures left out, the plan block's form, `SSHSIG` parsing, and Ed25519 and hardware-key signatures checked against fixed vectors made with `ssh-keygen -Y sign`.
+*   **Generated input.** `tests/generated_tests.rs` of `crates/protocol`, `crates/advisories`, `crates/checks` and `crates/domain` runs every reader of server text on inputs that `crates/generated-input` makes with a fixed seed.
+    On an edited fixture, a reader must not panic, must stay within a limit of time and memory, and must give the same result twice.
+    On a built text, whose right value is known, each built line must be in the value, or the read is an error.
+    [CONTRIBUTING.md](../../CONTRIBUTING.md), "Add a reader", says how to run more inputs.
 *   `crates/helper/tests/refused_input.rs`: every refused case of the base design and of every new fact, step and signature reason, run on the library's argument and plan checks, on every host.
     The cases are in `crates/helper/tests/common/`, with one file for each fact or group of facts and the number of cases of each fact, so a fact with no cases fails.
     A declared fact has two cases, alone and with a word, each refused as an unknown fact.

@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use protocol::facts::Fact;
 use protocol::parse::ParseError;
-use protocol::parse::nft::Firewall;
+use protocol::parse::nft::{Firewall, firewall};
 use protocol::parse::nft_input::{RuledPorts, firewall_input, seawall_tables};
 
 use common::{
@@ -42,7 +42,7 @@ fn fixtures_firewall_input() {
     let ports = [
         21, 22, 25, 26, 53, 68, 80, 443, 5353, 5432, 8005, 8011, 9005,
     ];
-    let cases: [(&str, &str, &[u16], &[u16]); 20] = [
+    let cases: [(&str, &str, &[u16], &[u16]); 21] = [
         ("debian-clean", "none accept no no", &[], &[]),
         ("debian-planted", "none accept no no", &[], &[]),
         ("ubuntu-clean", "none accept no no", &[], &[]),
@@ -90,6 +90,8 @@ fn fixtures_firewall_input() {
         // The table of firewall_restrict_port accepts every port but one from everywhere.
         ("restrict-port", "nftables accept no no", &[22], &[]),
         ("restrict-port-flushed", "nftables drop yes no", &[], &[]),
+        // A program can let a queued packet in. Port 443 is queued for one IPv4 network only.
+        ("queue", "nftables drop no no", &[22, 80, 443], &[]),
         (
             "native",
             "nftables drop yes no",
@@ -729,6 +731,86 @@ fn seawall_tables_of_a_ruleset() {
         loaded.replace("seawall-p1 {\n", "seawall-p1 {\n\tflags dormant\n"),
     ] {
         assert_eq!(read(&other, &["seawall-p1"]), "seawall-p1 missing");
+    }
+}
+
+/// A program outside the kernel decides about a queued packet. With `bypass`, the kernel accepts it
+/// when no program listens.
+#[test]
+fn a_queue_can_let_a_packet_in() {
+    use Firewall::{Allowed, Blocked, Restricted};
+    let ruleset = fixture("nft", "queue.nft");
+    assert_eq!(fw(&ruleset, 22), Ok(Allowed));
+    assert_eq!(fw(&ruleset, 80), Ok(Allowed));
+    assert_eq!(firewall(&ruleset, 443, true, false), Ok(Restricted));
+    assert_eq!(fw(&ruleset, 443), Ok(Restricted));
+    assert_eq!(fw(&ruleset, 25), Ok(Blocked));
+    for queue in [
+        "queue to 0",
+        "queue flags bypass to numgen inc mod 2",
+        // The words of a number that nft computes are no matches of the rule.
+        "queue flags bypass to jhash ip protocol mod 4",
+        "queue flags bypass to jhash meta l4proto mod 4",
+        "queue flags bypass to jhash ip saddr mod 4",
+        "queue flags bypass to jhash ip saddr . ip daddr mod 4",
+        "queue flags bypass to jhash ip saddr . ip protocol mod 4",
+        "counter packets 0 bytes 0 queue num 5 bypass",
+        // nftables 1.0.2 prints the match `recent` as a comment.
+        "# recent: SET name: x side: source mask: 255.255.255.255 counter packets 0 bytes 0 queue num 2 bypass",
+        "# an unknown match queue num 2",
+        // nftables 1.0.9 and 1.1.3 without the extension files of iptables.
+        "counter packets 0 bytes 0 xt target \"NFQUEUE\"",
+        "xt match \"recent\" counter packets 0 bytes 0 xt target \"NFQUEUE\"",
+    ] {
+        let one = input(&format!("tcp dport 22 {queue}"));
+        assert_eq!(fw(&one, 22), Ok(Allowed), "{queue}");
+        assert_eq!(fw(&one, 23), Ok(Blocked), "{queue}");
+        assert_eq!(field(&input(queue), 2), "accept", "{queue}");
+        assert_eq!(field(&input(queue), 3), "no", "{queue}");
+        // A source match before the queue still counts.
+        let one = input(&format!("ip saddr 10.0.0.0/8 tcp dport 22 {queue}"));
+        assert_eq!(firewall(&one, 22, true, false), Ok(Restricted), "{queue}");
+    }
+    // The end of this comment is not clear, so its matches are left out up to the queue.
+    for (target, state) in [
+        ("queue to 0", Allowed),
+        ("xt target \"NFQUEUE\"", Allowed),
+        ("xt target \"LOG\"", Blocked),
+    ] {
+        let text = input(&format!("# match-set a b dst tcp dport 22 {target}"));
+        assert_eq!(fw(&text, 22), Ok(state), "{target}");
+    }
+    // The name of a set in a comment match is no queue either, with and without a queue after it.
+    for set in [
+        "tcp dport 22 # match-set queue src",
+        "# match-set queue src",
+    ] {
+        let text = input(set);
+        assert_eq!(fw(&text, 22), Ok(Blocked), "{set}");
+        assert_eq!(field(&text, 2), "drop", "{set}");
+        for queue in [
+            "queue",
+            "queue to 0",
+            "queue num 2 bypass",
+            "xt target \"NFQUEUE\"",
+        ] {
+            let text = input(&format!("{set} {queue}"));
+            assert_eq!(fw(&text, 22), Ok(Allowed), "{set} {queue}");
+        }
+    }
+    // Another target, a prefix of a log line and a chain with the name `queue` are no queue.
+    for rule in [
+        "tcp dport 22 xt target \"LOG\"",
+        "tcp dport 22 log prefix \"queue\" queue-threshold 5",
+        "tcp dport 22 jump queue",
+        "tcp dport 22 goto queue",
+    ] {
+        let text = input(rule).replace(
+            "table inet filter {\n",
+            "table inet filter {\n\tchain queue {\n\t\tdrop\n\t}\n",
+        );
+        assert_eq!(fw(&text, 22), Ok(Blocked), "{rule}");
+        assert_eq!(field(&text, 2), "drop", "{rule}");
     }
 }
 

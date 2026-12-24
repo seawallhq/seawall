@@ -13,6 +13,7 @@ This folder holds the Rust workspace of Seawall: one crate for each part of the 
 | [executor/](executor/README.md) | Program `seawall-executord` | The executor service and its socket | "Processes on the tool's machine" and "6. `crates/executor/`" |
 | [fetch/](fetch/README.md) | Program `seawall-fetch` and library | Downloads the security feeds of Debian and Ubuntu, converts them and writes one checked generation of the data. No service runs it yet | "Fetch and conversion" of [check_library_advisories.md](../docs/designs/check_library_advisories.md) |
 | [gateway/](gateway/README.md) | Program `seawall-gatewayd` and library | The gateway service, its socket, its import of the security data and its client of the lookup service, and the scope and SSH modules that the executor uses | "Processes on the tool's machine" and "5. `crates/gateway/`", and "Import" of [check_library_advisories.md](../docs/designs/check_library_advisories.md) |
+| [generated-input/](generated-input/README.md) | Library for tests | Runs a reader of server text on generated input, within limits of time and memory. Only tests use it | "Testing" of [check_library.md](../docs/designs/check_library.md) |
 | [helper/](helper/README.md) | Program `seawall-helper` and library | The helper that runs on a target, read and write sides, built as a static binary for each architecture | "The Rust helper" of [check_library.md](../docs/designs/check_library.md) |
 | [https/](https/README.md) | Library | The HTTPS client for public services, which connects only to an address that Seawall's own resolver found. `data-tool` uses it | "Dependencies" ("One HTTPS client setup") of [domain_assessment.md](../docs/designs/domain_assessment.md) |
 | [library-tool/](library-tool/README.md) | Program `seawall-library` | A build-time tool of the check library: writes the plant script of a range machine from `range/plants.toml`, and a fixed set of advisory data for the range | "Range formats" of [check_library.md](../docs/designs/check_library.md), and "Testing" of [check_library_advisories.md](../docs/designs/check_library_advisories.md) |
@@ -30,7 +31,7 @@ The design sections are in [docs/designs/seawall.md](../docs/designs/seawall.md)
 
 ## Test
 
-Run every test of the twenty-one crates from the repository root:
+Run every test of the workspace from the repository root:
 
 ```sh
 cargo test --workspace --locked

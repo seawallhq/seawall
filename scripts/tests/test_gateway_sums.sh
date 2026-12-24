@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Tests crates/gateway/build.rs with the real cargo in a small temporary workspace: the real build script,
-# crates/xtask, crates/helper and crates/protocol, and a stub in place of the code of the gateway. A build
-# without helper/SHA256SUMS fails and names the command. Old sums fail a release build and give a warning in a
-# debug build. Edited sums still build, as the range case helper-checksum needs.
+# crates/xtask, crates/helper, crates/protocol and its dev-dependency crates/generated-input, and a stub in
+# place of the code of the gateway. A build without helper/SHA256SUMS fails and names the command. Old sums
+# fail a release build and give a warning in a debug build. Edited sums still build, as the range case
+# helper-checksum needs.
 #
 # cargo check runs build scripts as cargo build does, and is faster. The debug and the release check run at
 # the same time, each with a target folder of its own.
@@ -19,10 +20,11 @@ unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR
 
 ws="$work/ws"
 mkdir -p "$ws/crates/gateway/src" "$ws/crates/print-inputs/src" "$ws/helper"
-cp -R "$root/crates/xtask" "$root/crates/helper" "$root/crates/protocol" "$ws/crates/"
+cp -R "$root/crates/xtask" "$root/crates/helper" "$root/crates/protocol" "$root/crates/generated-input" \
+  "$ws/crates/"
 cp "$root/Cargo.lock" "$root/rust-toolchain.toml" "$ws/"
 cp "$root/crates/gateway/build.rs" "$ws/crates/gateway/"
-sed 's|^members = .*|members = ["crates/print-inputs", "crates/gateway", "crates/helper", "crates/protocol", "crates/xtask"]|' \
+sed 's|^members = .*|members = ["crates/print-inputs", "crates/gateway", "crates/generated-input", "crates/helper", "crates/protocol", "crates/xtask"]|' \
   "$root/Cargo.toml" >"$ws/Cargo.toml"
 package() { printf '[package]\nname = "%s"\nversion = "0.0.0"\nedition.workspace = true\n\n' "$1"; }
 { package gateway; printf '[build-dependencies]\nxtask = { path = "../xtask" }\n'; } >"$ws/crates/gateway/Cargo.toml"

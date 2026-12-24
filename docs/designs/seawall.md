@@ -468,6 +468,7 @@ They live in `crates/protocol`, and [check_library.md](check_library.md) extends
     The value of `setenv`, `forcecommand`, `authorizedkeyscommand`, `authorizedprincipalscommand` and `subsystem` can hold a credential, so the helper prints `set` in its place, or `none` when `sshd -T` says so).
     `sshd_host_keys` (`absent`, or one line `<path> <type> <mode> <owner> <group>` for each existing file that a `hostkey` line of `sshd -T` names, sorted by the path).
     `sshd_match_keywords` (the keywords that the `Match` blocks of `/etc/ssh/sshd_config` and its `Include` files set, one per line and sorted, or `none`).
+    `ssh_password_login` and `sshd_match_keywords` exit 1 when the files include each other too often or too deeply.
     `listening_ports` (`<tcp or udp> <port> <local or non-local> <unit or -> <yes or no>` for each listening socket, one per line and sorted, or `none`).
     `firewall_input` (`<manager> <policy> <loopback guard> <SSH limit>`: `none`, `ufw`, `firewalld`, `nftables` or `mixed`, then `drop` or `accept`, then `yes` or `no` twice).
     `seawall_tables` (`<table> <loaded or missing>` for each Seawall firewall file, one per line and sorted, or `none`).
@@ -500,6 +501,7 @@ They live in `crates/protocol`, and [check_library.md](check_library.md) extends
     [check_library_advisories.md](check_library_advisories.md), "Facts", gives the fields of both.
     `nonce <nonce>` (`unused`, `held` or `used`: whether the signed block with this nonce, 32 lower-case hex digits, can still change the target, [check_library.md](check_library.md), "Approver-signed plans").
     The firewall part of `listening` reads `nft list ruleset` and leaves out tables with `flags dormant`: `blocked` when an input chain with `policy drop` has no accept rule for the port, `restricted` when every such accept rule carries a source-address match, and `allowed` otherwise or when the helper is unsure.
+    A rule that hands the packet to a program, such as `queue`, counts as an accept rule.
     A `ct state` verdict map that accepts only `established` and `related` does not count as an accept rule.
     A rule limited to one address family by an `ip` or `ip6` header match counts only for that family.
     When the first read gives `allowed`, `listening` reads the ruleset a second time and prints that result, because a list that is read during a load can show a chain without its `policy drop`.
@@ -1423,6 +1425,7 @@ The versions were checked on 2026-12-18.
 | Command line | `clap` | Yes | 4.6.10 with its feature `derive` |
 | SSH keys of `init`, the approver's key, plan signatures | `ssh-key` | Yes, already used through `russh` | 0.7.0 with `default-features = false` and the features `std` and `ed25519`, and in the command line `encryption` for the passphrase of the approver's key |
 | Plan signature check | `ed25519-dalek` | Yes | 3.0.0 with `default-features = false`, in `protocol`, and in the tests of the helper and the gateway |
+| Generated input for the tests of the readers of server text | `proptest` | Yes | 1.12.0 with `default-features = false` and the feature `std`, only in tests. It makes a failing input smaller, and it runs on the pinned compiler, while `cargo-fuzz` needs a nightly one |
 | Passphrase prompt without echo | `rpassword` | Yes | 7.5.5, in the command line |
 | Random keys and the installation identifier | `rand` | Yes | 0.10.5. `rand::rng()` is a cryptographic generator seeded from the operating system |
 | Caller's user and groups, record lock, record files in the open folder, stop signals of the gateway, owners and modes of `init` | `nix` | Yes | 0.32.0 with the feature `fs` in `evidence`, `fs`, `signal`, `socket` and `user` in the gateway, `socket` and `user` in the executor, and `fs` and `user` in the command line |
@@ -1449,6 +1452,7 @@ Crate order, each depending only on those before it: `evidence`.
 `library-tool` (uses `advisories`, `checks` and `protocol`).
 `fetch` (uses `advisories` and `protocol`).
 `record-trace` and `xtask` (use none).
+`generated-input` (uses none), which the tests of `protocol`, `advisories`, `checks` and `domain` use.
 
 ### Target Files to Create/Modify
 
