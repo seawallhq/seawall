@@ -560,6 +560,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     The unit does not let the gateway create the folder of `--advisories-dir` yet (not built yet).
     At start, after it settles unfinished actions and before it answers, the gateway imports the security data.
     At start it takes an exclusive lock on the file `gateway.lock` in the record folder and holds it until it exits, so a second gateway on the same record exits with code 1.
+    It writes only to the record that it read at its start ("Record", "One record").
     A second gateway on a socket that a gateway listens on also exits with code 1.
     The probe of an existing socket never waits, so on Linux a process that accepts nothing on it counts as listening too.
 *   **The executor service** holds the write key and does one thing: it runs `seawall-helper` on the target named in a plan, as `seawall-write`.
@@ -631,7 +632,8 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     The fields of `fix_plan`, `fix_approve`, `fix_reverse`, `draft_add`, `check_approve` and `check_withdraw` are checked after `not_allowed`, as `malformed_request`.
     The refusal line of a line that is too long or is not a JSON object has `request` null, and `unread` with the number of bytes that the gateway read and their SHA-256.
     Every other line keeps the request without its field `text`, whatever `op` is, because that field can hold a draft with a secret.
-    When the record write fails, the response is `record_failed` with no `fingerprint`, and the gateway opens the record again before the next request.
+    When the record write fails, the response is `record_failed` with no `fingerprint`, and the gateway takes back what the write left.
+    While another record is at the path, every line fails in this way ("Record", "One record").
     The gateway reads the caller's user when it accepts a connection.
     It serves at most 64 connections at once, and at most 4 for each user, so one user cannot take the slots of another.
     It closes a connection over either limit before it reads a request.
@@ -753,7 +755,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     In a run of `retest`, `profile` is null, and `exit` is 0 only when every line is `clean`.
     With `results`, the answer adds `target`, `from`, `next` and `lines`, a page of the entries of the target's `check` and `refusal` lines in the form `{"target","check","state","reason","items","results","fingerprint"}`, each with the fingerprint of its own line.
     A gate refusal has state `refused`, a failed gate `check_failed`, and the target line `not_checked` with `no_checks_for_distribution`, each with `check` null, `items` `[]` and `results` `[]`.
-    A `corr` that names no run is `{"ok":false,"error":"unknown_run"}`, a target that is not in the run `not_in_run`, a `from` above 0 that names no line `no_such_line`, and a record that cannot be read `record_unreadable` with `detail`, none of them with a line.
+    A `corr` that names no run is `{"ok":false,"error":"unknown_run"}`, a target that is not in the run `not_in_run`, a `from` above 0 that names no line `no_such_line`, and a record that cannot be read, or another record at the path, `record_unreadable` with `detail`, none of them with a line.
     *   **Pages.** `from` is the index of the first entry of the page, from 0, and `next` that of the entry after it, or null when the target has no further line now.
         Only the lines of this run and target count, so other lines in the record move no index.
         [check_library.md](check_library.md), "Changes to the gateway's check flow", gives the size of a page and the reason why a new check raises no limit ("Results in pages").
@@ -776,7 +778,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     The rank is 1 for the exposure `initial-access`, 2 for `privilege-escalation`, 3 for `detection` and 4 for `hardening`.
     A check id that the built-in library lacks has area and exposure `unknown` and rank 5.
     `exit` is 0 when every line of every target in the answer counts as accepted ([check_library.md](check_library.md), "Exit codes"), and a target with `no_checks` gives 1.
-    A record that cannot be read is `record_unreadable` with `detail` and no line.
+    A record that cannot be read, or another record at the path, is `record_unreadable` with `detail` and no line.
 *   **`fix_plan`.** `{"op":"fix_plan","target":<name>,"check":<check id>,"argument":<argument or null>}`, by an operator or an approver.
     A request can leave `argument` out.
     The gateway reads the configuration file: TOML of at most 64 KiB with `guard_delay_seconds` (30 to 3600) and `plan_expiry_seconds` (1 to 604800), both required.
@@ -947,10 +949,23 @@ A hardware key there stops only the theft of the key.
 *   **Write order.** An intent is written and flushed to disk before the action starts.
     If that write fails, the action does not start.
     An apply intent also authorises the reverse of that plan, so a later write failure cannot block a reverse.
+*   **One record.** The gateway writes a line only to the record that its state comes from.
+    The writer keeps the record folder and the last file open from the start until the gateway exits.
+    Before each line, it compares the device and inode numbers of both with those at the path, and the length of the file with the length after its last line.
+    When one differs, or the folder is missing, the operation answers `record_failed` and nothing is written.
+    The line goes through the open handles, and a new file is created relative to the open folder, so a swap after the comparison cannot redirect a line.
+    The original folder at the path again is enough for the next request.
+    A copy has other numbers, so the gateway works on it only after a restart: `gateway.lock` does not cover a copy.
+    The length shows an older copy that was written over the files, because the inode numbers stay in that case.
+    An edit that keeps the length is a matter for the chain and the verifier.
+    A failed append is taken back at once, or else before the next line or read, so the state in memory agrees with the record.
+    The gateway reads the state of the check files and of the domains from the record again only after a panic with the lock of that state held.
+    A read for `status`, `report` or `retest` starts with the same comparison, and it must end at the writer's last line.
 *   **Unfinished actions.** At start, the gateway finds each intent with no outcome, uses up the signed block of the plan unless its key is revoked, asks the helper for `nonce` and `pending` on that target, writes an outcome from what it finds or `unknown` if it cannot tell, and refuses new plans for that target while the outcome is `unknown`.
     `crates/gateway/src/recover.rs` does it:
     *   Start order.
-        Lock the record folder, open the writer, read the whole record once with `evidence::read_chain` (`crates/gateway/src/startup.rs`, which also takes the approved check files, the taken ids and the imports of security data from it), set the stop state, run the recovery and write its lines, then bind the socket.
+        Lock the record folder, open the writer with the last file open for writing, read the whole record once with `evidence::read_chain` (`crates/gateway/src/startup.rs`, which also takes the approved check files, the taken ids and the imports of security data from it), set the stop state, run the recovery and write its lines, then bind the socket.
+        The read must end at the writer's last line, or else another record came to the path and the start ends with code 1.
         No request runs before recovery ends.
         A record that cannot be read (also a broken chain or a malformed line), or a recovery line that cannot be written, ends the start with code 1 and `seawall-gatewayd: cannot read the record: <error>` or the error of the write: a gateway that starts anyway forgets the unfinished actions.
         systemd restarts it every 5 seconds, and it fails again until a person acts.
@@ -1076,7 +1091,7 @@ A finding is identified by check id and target.
     `package-below-fixed` is one.
     A check with `retest = "findings"`, the default, runs only for a closed pair or an open pair that only a person can fix.
 *   **The operation.** `{"op":"retest"}`, with no field, by an operator or an approver, also while the gateway is stopped.
-    The gateway reads its record as `report` does (`record_unreadable` when it cannot), finds the pairs in `crates/gateway/src/retest.rs`, then loads the scope file (`scope_file_invalid`) and reads `check_deadline_seconds` and the table `[advisories]` (`config_invalid`).
+    The gateway reads its record as `report` does (`record_unreadable` when it cannot, and `record_failed` when another record is at the path, because the refusal line cannot be written either), finds the pairs in `crates/gateway/src/retest.rs`, then loads the scope file (`scope_file_invalid`) and reads `check_deadline_seconds` and the table `[advisories]` (`config_invalid`).
     It then starts a run, as `check` does, and answers at once.
     The run table has one place for a run of `check` and one for a run of `retest`, so a `check` never blocks the timer.
     A second `retest` during a re-test is refused with `run_in_progress` and the `corr` of that run.
@@ -1260,7 +1275,7 @@ The versions were checked on 2026-12-18.
 | Plan signature check | `ed25519-dalek` | Yes | 3.0.0 with `default-features = false`, in `protocol`, and in the tests of the helper and the gateway |
 | Passphrase prompt without echo | `rpassword` | Yes | 7.5.5, in the command line |
 | Random keys and the installation identifier | `rand` | Yes | 0.10.5. `rand::rng()` is a cryptographic generator seeded from the operating system |
-| Caller's user and groups, record lock, owners and modes of `init` | `nix` | Yes | 0.32.0 with the features `fs`, `socket` and `user` in the gateway, `socket` and `user` in the executor, and `fs` and `user` in the command line |
+| Caller's user and groups, record lock, record files in the open folder, owners and modes of `init` | `nix` | Yes | 0.32.0 with the feature `fs` in `evidence`, `fs`, `socket` and `user` in the gateway, `socket` and `user` in the executor, and `fs` and `user` in the command line |
 
 The `ring`, `russh` and `curve25519-dalek` crates pull older versions that the workspace cannot remove: `getrandom` 0.2.17 (from `ring`), `nix` 0.31.4 (from `russh-cryptovec`) and `syn` 2.0.119 (from the proc macros of `curve25519-dalek`, `delegate` and `enum_dispatch`).
 `deny.toml` skips these three in its duplicate check, and checks only the Linux and macOS targets, since the tool runs on Linux.
@@ -1342,12 +1357,13 @@ Crate order, each depending only on those before it: `evidence`.
     The design's `append` is `Writer::append` in `writer.rs`.
 *   `crates/evidence/src/event.rs` (Create): kinds, states and key order.
 *   `crates/evidence/src/writer.rs` (Create): `Writer::open` and `Writer::append`: serialise, append, flush, rotate by size.
+    `Writer::check` compares the open folder and file with the path ("Record", "One record").
 *   `crates/evidence/src/audit.rs` (Create): the check of a folder made for an auditor: the chain, the anchor, the file list and the stored content.
     [models_local_operation.md](models_local_operation.md), "Audit export", describes the folder.
 *   `crates/evidence/src/follow.rs` (Create): `Follower`, which checks files side by side, follows the record and reads a part of it again ("Record", "Following the record").
 *   `crates/evidence/tests/follow_tests.rs` (Create): files side by side against `verify_chain` on the samples and on broken copies, and parts that are read again.
 *   `crates/evidence/tests/audit_tests.rs` (Create): writes the sample audit folder, and checks it and changed copies of it.
-*   `crates/evidence/tests/chain_tests.rs` (Create): cases: edited line, removed line, swapped lines, continuation across two files.
+*   `crates/evidence/tests/chain_tests.rs` (Create): cases: edited line, removed line, swapped lines, continuation across two files, and another folder or file in the place of the record.
     It also writes each fixed sample with the crate, compares it byte for byte, and verifies it with `verify_chain`.
     With `scripts/tests/test_verify_chain.sh`, which runs `scripts/verify_chain.py` on the same samples, it shows that the crate and the verifier agree byte for byte.
 *   `crates/evidence/tests/sample/` (Create): the fixed samples, each a record and its last fingerprint in the anchor file format.
@@ -1433,6 +1449,8 @@ Crate order, each depending only on those before it: `evidence`.
     A resume by an operator is refused and recorded.
     An unfinished action found at start: an apply intent with no outcome, settled `unknown` or `failed` from `nonce` and `pending`, and `unknown` for a target that is not reachable.
     `retest`: the answer before the run ends, a second `retest` and two at once, a `check` and a `stop` beside it, a restart and a failed record write during it, `config_invalid`, `report` and `fix_plan` after it, a weakness that returns after a fix (CUJ 5), with the exact batch, an `always` check on every target at each `retest` and a `findings` check only with a closed finding, an empty scope file, a package finding that `retest` reports until the version changes (CUJ 4), a check id with no built-in check (`skipped_checks`), a target that left the scope file (`skipped`), a target that fails the gate with and without a line in the record, `scope_file_invalid`, `retest` while stopped and `record_unreadable`.
+    Another record at the path (an empty folder, an older copy, a foreign record): no operation writes to it, also not in the middle of a run or a fix, and the gateway goes on when the right folder is back.
+    A last record file that cannot be written ends the start.
     The import of security data: the cases of [check_library_advisories.md](check_library_advisories.md), "Testing".
     The batch read of `read.rs` against the test SSH server: values, limits, framing, the old-helper fallback and its channel timeout, the deadline, a channel open that the target never answers, the channel timeout and a channel that closes with no exit status.
     A command run whose channel open gets no answer is not started.

@@ -543,7 +543,7 @@ Then it writes the `approval` line with action `check_approve`, the digest, the 
 
 `check_withdraw <id>` refuses `not_approved` when the id is not in the approved set. Otherwise it writes a `withdrawal` line with the id and the digest. The id stays taken.
 
-**One lock for each decision.** The gateway holds one lock from the first check of `draft_add`, `check_approve` or `check_withdraw` to the change of its state, after the record line is written. So two approvals at once cannot take one id or pass a limit together. A failed write can leave its line in the record. After one, the next of the three operations reads the record again before it decides. It takes no record that lacks a taken id, or that approves an id that was withdrawn, because that is another record, such as an empty folder in its place. It answers `record_failed` until the record is back.
+**One lock for each decision.** The gateway holds one lock from the first check of `draft_add`, `check_approve` or `check_withdraw` to the change of its state, after the record line is written. So two approvals at once cannot take one id or pass a limit together. A failed write leaves no line in the record and changes no state. The state is read from the record again only after a panic with the lock held. While another record is at the path, such as an empty folder, each of the three operations answers `record_failed` until the right folder is back or the gateway restarts ([seawall.md](seawall.md), "Record", "One record").
 
 ### Structured import (OSV)
 

@@ -5711,10 +5711,10 @@ enum Other {
 const OTHERS: [Other; 3] = [Other::Empty, Other::Older, Other::Foreign];
 
 /// The names and the bytes of the files in a folder.
-fn content_of(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+fn content_of(dir: &Path) -> BTreeMap<PathBuf, String> {
     let entries = fs::read_dir(dir).unwrap().map(|e| e.unwrap());
     entries
-        .map(|e| (e.file_name().into(), fs::read(e.path()).unwrap()))
+        .map(|e| (e.file_name().into(), fs::read_to_string(e.path()).unwrap()))
         .collect()
 }
 
