@@ -957,10 +957,10 @@ if [ -s '/etc/group' ] && [ -n "$(tail -c 1 '/etc/group')" ]; then printf '\n' >
 printf '%s\n' 'dupgroup:x:2102:' >>'/etc/group'
 
 # files-hosts-equiv
-mkdir -p '/etc'
-install -o 'root' -g 'root' -m '0644' /dev/null '/etc/hosts.equiv'
+mkdir -p '/etc/ssh'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/shosts.equiv'
 printf '%s' '# Seawall range: no host is trusted.
-' >'/etc/hosts.equiv'
+' >'/etc/ssh/shosts.equiv'
 
 # files-bin-dirs
 chmod '0757' '/usr/local/bin'

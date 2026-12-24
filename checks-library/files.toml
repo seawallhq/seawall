@@ -19,8 +19,11 @@ id = "files-hosts-equiv"
 title = "No host-wide trust file exists"
 class = "human-only"
 exposure = "initial-access"
-read = [{ fact = "file_meta", argument = "hosts_equiv", unset_is = "clean", finding_when = { not_equals = "absent" } }]
-advice = "The file /etc/hosts.equiv exists. It names machines and users that this server trusts, so whoever controls one of them can sign in through rsh, or through SSH with host-based logins, without a password. Read the file and find out who uses it. When nobody does, delete it. A login or a script that depends on this trust stops working, so give it an SSH key first."
+read = [
+  { fact = "file_meta", argument = "hosts_equiv", unset_is = "clean", finding_when = { not_equals = "absent" } },
+  { fact = "file_meta", argument = "shosts_equiv", unset_is = "clean", finding_when = { not_equals = "absent" } },
+]
+advice = "A host-wide trust file exists: /etc/hosts.equiv (item hosts_equiv) or /etc/ssh/shosts.equiv (item shosts_equiv). It names machines and users that this server trusts, so whoever controls one of them can sign in without a password: through SSH with host-based logins, and with /etc/hosts.equiv through rsh too. Read the file and find out who uses it. When nobody does, delete it. A login or a script that depends on this trust stops working, so give it an SSH key first."
 
 # /bin and /sbin are links on each release, and a link always has the mode 0777. The folders
 # behind them are in the same list. The first read leaves out the two paths, and the second reads
@@ -176,21 +179,26 @@ title = "The login log is closed to others"
 exposure = "detection"
 read = [
   { fact = "file_meta", argument = "auth_log", unset_is = "clean", finding_when = { any_line = { 2 = { mode_exceeds = "0640" } } } },
+  { fact = "file_meta", argument = "auth_log", unset_is = "clean", finding_when = { any_line = { 3 = { owner_not = "root" } } }, finding_when_by_distribution = { "ubuntu 24.04" = { any_line = { 3 = { owner_not = "syslog" } } }, "ubuntu 22.04" = { any_line = { 3 = { owner_not = "syslog" } } } } },
   { fact = "file_meta", argument = "auth_log", unset_is = "clean", finding_when = { any_line = { 4 = { group_not_in = ["adm", "root"] } } } },
 ]
 fix = { step = "file_restrict", path = "auth_log" }
-advice = "Users outside the group adm can read or change /var/log/auth.log. It names accounts and addresses, and a changed log hides an attack. To fix it, run chgrp adm /var/log/auth.log and chmod 0640 /var/log/auth.log. Check the create line of logrotate and the file mode of rsyslog too, or the next log file is open again. A program that reads the log as another user needs the group adm."
+advice = "Users outside the group adm can read or change /var/log/auth.log, or it has another owner than the one that the distribution sets. It names accounts and addresses, and a changed log hides an attack. To fix it, run chmod 0640 /var/log/auth.log, and chown syslog:adm on Ubuntu or chown root:adm on Debian. Check the create line of logrotate and the file mode of rsyslog too, or the next log file is open again. A program that reads the log as another user needs the group adm."
 refs = "cis-pending"
 
 # The cloud-init of Debian 12 keeps the mode 0644 with which it created the log, so a stock machine
-# has this finding.
+# has this finding. cloud-init gives the log to syslog, or to root on a server without that account.
+# The Debian images have no account syslog, so only Ubuntu accepts both owners.
 [[check]]
 id = "files-cloud-init-log"
 title = "The cloud-init log is closed to others"
 exposure = "detection"
-read = [{ fact = "file_meta", argument = "cloud_init_log", unset_is = "clean", finding_when = { any_line = { 2 = { mode_exceeds = "0640" } } } }]
+read = [
+  { fact = "file_meta", argument = "cloud_init_log", unset_is = "clean", finding_when = { any_line = { 2 = { mode_exceeds = "0640" } } } },
+  { fact = "file_meta", argument = "cloud_init_log", unset_is = "clean", finding_when = { any_line = { 3 = { owner_not = "root" } } }, finding_when_by_distribution = { "ubuntu 24.04" = { any_line = { 3 = { not_in = ["root", "syslog"] } } }, "ubuntu 22.04" = { any_line = { 3 = { not_in = ["root", "syslog"] } } } } },
+]
 fix = { step = "file_restrict", path = "cloud_init_log" }
-advice = "Every user can read or change /var/log/cloud-init.log, or its group can change it. The log shows how the server was set up, and it can hold secrets of the setup data. To fix it, run chmod 0640 /var/log/cloud-init.log. A program that reads the log as another user needs the group of the file."
+advice = "Every user can read or change /var/log/cloud-init.log, or its group can change it, or it has another owner than the one that cloud-init sets. The log shows how the server was set up, and it can hold secrets of the setup data. To fix it, run chmod 0640 /var/log/cloud-init.log, and chown syslog on Ubuntu or chown root on Debian. A program that reads the log as another user needs the group of the file."
 refs = "cis-pending"
 
 # The service systemd-journal-remote keeps the journals of other servers in
@@ -272,10 +280,11 @@ exposure = "detection"
 read = [
   { fact = "glob_meta", argument = "login_records", unset_is = "clean", finding_when = { any_line = { 3 = { mode_exceeds = "0664" } } } },
   { fact = "glob_meta", argument = "login_records", unset_is = "clean", finding_when = { any_line = { 1 = { equals = "/var/log/btmp" }, 3 = { mode_exceeds = "0660" } } } },
+  { fact = "glob_meta", argument = "login_records", unset_is = "clean", finding_when = { any_line = { 4 = { owner_not = "root" } } } },
   { fact = "glob_meta", argument = "login_records", unset_is = "clean", finding_when = { any_line = { 5 = { group_not_in = ["utmp", "root"] } } } },
 ]
 fix = { step = "glob_restrict", glob = "login_records" }
-advice = "Every user can write to a file of login records, or can read /var/log/btmp, or the group of a file is not utmp or root. Whoever writes to a record can remove the trace of a login. The failed logins in /var/log/btmp can hold a password that someone typed as a user name. To fix it, run chgrp utmp on the file, and chmod 0664, or chmod 0660 for /var/log/btmp. A program that writes login records needs the group utmp."
+advice = "Every user can write to a file of login records, or can read /var/log/btmp, or the file has another owner than root or another group than utmp or root. Whoever writes to a record can remove the trace of a login. The failed logins in /var/log/btmp can hold a password that someone typed as a user name. To fix it, run chown root:utmp on the file, and chmod 0664, or chmod 0660 for /var/log/btmp. A program that writes login records needs the group utmp."
 refs = "cis-pending"
 
 [[check]]

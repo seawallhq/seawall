@@ -16,8 +16,9 @@ exposure = "privilege-escalation"
 # at reads its two lists with the group daemon. When it cannot read /etc/at.allow, it follows
 # /etc/at.deny, and when it cannot read that file either, only root can schedule a job. So a server with
 # neither file is clean. The first read is a finding when at.allow is absent, or when it is not a file
-# that the group daemon can read. Its modes are those that give the group a read bit within 0640, the
-# limit of at-files-perms.
+# of root that the group daemon can read. Its modes are those that give the group a read bit within
+# 0640, the limit of at-files-perms. The owner must be root, because the kernel gives an owner only the
+# owner bits: at runs as the user daemon, and cannot read a list of that user at 0040.
 [[check]]
 id = "at-allow-exists"
 title = "Only listed users can schedule at jobs"
@@ -25,11 +26,11 @@ class = "human-only"
 profiles = ["strict"]
 combine = "all"
 read = [
-  { fact = "file_meta", argument = "at_allow", finding_when = { no_line = { 1 = { equals = "file" }, 2 = { in = ["0640", "0440", "0240", "0040"] }, 4 = { equals = "daemon" } } }, unset_is = "finding" },
+  { fact = "file_meta", argument = "at_allow", finding_when = { no_line = { 1 = { equals = "file" }, 2 = { in = ["0640", "0440", "0240", "0040"] }, 3 = { equals = "root" }, 4 = { equals = "daemon" } } }, unset_is = "finding" },
   { fact = "package_version", argument = "at", finding_when = { not_equals = "not-installed" } },
   { fact = "glob_meta", argument = "at_files", finding_when = { not_equals = "absent" }, unset_is = "clean" },
 ]
-advice = "The package at is installed, but /etc/at.allow does not exist, or Seawall does not accept it. The list must be a real file, not a link, with the group daemon and a mode such as 0640. When at cannot read the list, it follows /etc/at.deny: every user that this file does not name can schedule a job. Remove the package when nobody needs it. Otherwise write /etc/at.allow with one user name per line. Then run chown root:daemon /etc/at.allow and chmod 0640 /etc/at.allow. Users who are not listed can no longer schedule a job, so list each account whose jobs you want to keep."
+advice = "The package at is installed, but /etc/at.allow does not exist, or Seawall does not accept it. The list must be a real file, not a link, with the owner root, the group daemon and a mode such as 0640. When at cannot read the list, it follows /etc/at.deny: every user that this file does not name can schedule a job. Remove the package when nobody needs it. Otherwise write /etc/at.allow with one user name per line. Then run chown root:daemon /etc/at.allow and chmod 0640 /etc/at.allow. Users who are not listed can no longer schedule a job, so list each account whose jobs you want to keep."
 refs = "cis-pending"
 
 [[check]]

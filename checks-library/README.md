@@ -225,18 +225,18 @@ The checks of this table read the metadata of one file, or of each file that mat
 | `files-gshadow`, `files-gshadow-backup` | `/etc/gshadow`, `/etc/gshadow-` | `0640` | `root` | `root`, `shadow` |
 | `files-opasswd` | `/etc/security/opasswd` | `0600` | `root` | `root` |
 | `files-tls-private-keys` | `/etc/ssl/private` and the files in it | `0710` for the folder, `0640` for a file | `root` | Not read |
-| `files-auth-log` | `/var/log/auth.log` | `0640` | Not read | `adm`, `root` |
+| `files-auth-log` | `/var/log/auth.log` | `0640` | `root` on Debian, `syslog` on Ubuntu | `adm`, `root` |
 | `files-syslog` | `/var/log/syslog` | `0640` | `root` on Debian, `syslog` on Ubuntu | `adm`, `root` |
-| `files-cloud-init-log` | `/var/log/cloud-init.log` | `0640` | Not read | Not read |
+| `files-cloud-init-log` | `/var/log/cloud-init.log` | `0640` | `root` on Debian, `root` or `syslog` on Ubuntu | Not read |
 | `files-var-log-dir` | `/var/log` | `0775` | `root` | `root`, `syslog` |
 | `files-journal-dirs` | The journal folders | `2755` | `root` | `root`, `systemd-journal` |
 | `files-journal-files` | The files in the journal folders | `0640` | `root` | `root`, `systemd-journal` |
 | `files-journalctl` | `/usr/bin/journalctl` | `0755` | `root` | Not read |
-| `files-wtmp-btmp` | The login records, such as `/var/log/wtmp` | `0660` for `/var/log/btmp`, `0664` for the others | Not read | `root`, `utmp` |
+| `files-wtmp-btmp` | The login records, such as `/var/log/wtmp` | `0660` for `/var/log/btmp`, `0664` for the others | `root` | `root`, `utmp` |
 | `files-issue`, `files-issue-net`, `files-motd` | `/etc/issue`, `/etc/issue.net`, `/etc/motd` | `0644` | `root` | `root` |
 | `files-shells` | `/etc/shells` | `0644` | `root` | `root` |
 
-*   `files-hosts-equiv` finds the file `/etc/hosts.equiv`, whatever its mode. It is human-only.
+*   `files-hosts-equiv` finds `/etc/hosts.equiv` and `/etc/ssh/shosts.equiv`, whatever their modes. SSH reads both for host-based logins, so either file alone is a finding. The check is human-only.
 *   The other 24 are reversible with the step `file_restrict` or `glob_restrict`, which the helper does not perform yet. Until then, `fix plan` gives their advice and no plan.
 *   A link always has the mode `0777`, and the helper does not read what is behind it. `/bin`, `/sbin`, `/lib` and `/lib64` are links on each of the four releases, so their mode is not a finding while they are links. A link in place of any other file or folder of the table is a finding, except a linked key in `/etc/ssl/private`. The check reads only the owner of such a key.
 *   The service `systemd-journal-remote` keeps the journals of other servers in `/var/log/journal/remote`. So `files-journal-dirs` also accepts the user and the group of the service on that folder. `files-journal-files` accepts that user as the owner of any journal file, because no comparison reads the folder of a path. It accepts that group only on a file that the user owns.
@@ -247,7 +247,7 @@ The checks of this table read the metadata of one file, or of each file that mat
 
 | Check | A finding when | Class |
 | --- | --- | --- |
-| `at-allow-exists` | The package `at` and one of its lists exist, but `/etc/at.allow` is not a file that the group `daemon` can read, within mode 0640 | Human-only |
+| `at-allow-exists` | The package `at` and one of its lists exist, but `/etc/at.allow` is not a file that root owns and the group `daemon` can read, within mode 0640 | Human-only |
 | `at-files-perms` | `/etc/at.allow` or `/etc/at.deny` has a mode over 0640, or root does not own it | Reversible, the fix is not built yet |
 | `cron-active` | `cron.service` is not both enabled and active | Reversible, the fix is not built yet |
 | `cron-allow-exists` | `/etc/cron.allow` does not exist | Human-only |
@@ -261,6 +261,7 @@ The checks of this table read the metadata of one file, or of each file that mat
 *   `cron-allow-exists` is a finding also on a target without `cron`. The group `crontab` comes with the package, so the advice gives the file the group `root` until then.
 *   A link always has the mode `0777`, and Seawall does not read what is behind it. So a link in place of a file or folder of this table is a finding, also when the target of the link is closed. To clear the finding, put a real file or folder in place of the link.
 *   `at` ignores an `at.allow` that the group `daemon` cannot read, and follows `at.deny`. It then lets in every user that `at.deny` does not name. So `at-allow-exists` is a finding for an `at.allow` with mode 0640 and the group `root`. It is also a finding for a list with mode 0644 and the group `root`, which `at` can read.
+*   `at-allow-exists` is a finding when another user than root owns `at.allow`. An owner gets only the owner bits of a mode. So `at`, which runs as the user `daemon`, cannot read a list with mode 0040 that `daemon` owns.
 *   `at-files-perms` and `cron-allow-perms` do not judge the group of the lists.
 *   When `at` can read neither file, only root can schedule an `at` job. So `at-allow-exists` is clean when neither file exists. It is still a finding when one of them exists and the group `daemon` can read neither.
 *   A stock cloud image has job folders with mode 0755 and no `/etc/cron.allow`. So `cron-allow-exists`, `cron-d-perms`, `cron-daily-perms` and `cron-weekly-perms` are findings on each of the four releases. The Debian images have no `cron`. On the Ubuntu images, `cron-crontab-perms`, `cron-hourly-perms` and `cron-monthly-perms` are findings too.

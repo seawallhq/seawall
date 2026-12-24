@@ -665,8 +665,8 @@ table! {
 }
 
 /// The path behind each path id, the table `paths` of the fact `file_meta`, sorted by id. It holds
-/// each entry of [`PATHS`], and `at_allow` and `hosts_equiv`, which a check reads and no step
-/// changes.
+/// each entry of [`PATHS`], and `at_allow`, `hosts_equiv` and `shosts_equiv`, which a check reads and
+/// no step changes.
 pub const PATH_FILES: &[(&str, &str)] = &[
     ("at_allow", "/etc/at.allow"),
     ("auth_log", "/var/log/auth.log"),
@@ -694,6 +694,7 @@ pub const PATH_FILES: &[(&str, &str)] = &[
     ("shadow", "/etc/shadow"),
     ("shadow_backup", "/etc/shadow-"),
     ("shells", "/etc/shells"),
+    ("shosts_equiv", "/etc/ssh/shosts.equiv"),
     ("sshd_config", "/etc/ssh/sshd_config"),
     ("sudoers", "/etc/sudoers"),
     ("syslog_file", "/var/log/syslog"),

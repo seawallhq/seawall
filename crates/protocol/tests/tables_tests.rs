@@ -196,10 +196,10 @@ fn arguments_of<'a>(text: &'a str, fact: &str) -> BTreeSet<&'a str> {
 }
 
 /// The keys of the two tables of the facts are the entries of the step tables and the ids that the
-/// catalogue reads. The two path ids with no fix are only in the table of the fact.
+/// catalogue reads. The three path ids with no fix are only in the table of the fact.
 #[test]
 fn the_fact_tables_have_the_ids_of_the_catalogue() {
-    let no_fix = ["at_allow", "hosts_equiv"];
+    let no_fix = ["at_allow", "hosts_equiv", "shosts_equiv"];
     let paths: Vec<&str> = PATH_FILES.iter().map(|(id, _)| *id).collect();
     let globs: Vec<&str> = GLOB_PATTERNS.iter().map(|(id, _)| *id).collect();
     for ids in [&paths, &globs] {
@@ -245,6 +245,9 @@ const NOT_CAPTURED: [(&str, &str); 2] = [
     ("journal_files", "/run/log/journal/*/*"),
 ];
 
+/// The path that the commands of the captures do not name.
+const PATH_NOT_CAPTURED: &str = "/etc/ssh/shosts.equiv";
+
 /// The captures list every file of the folder. The table takes only the names that the `Include` line
 /// of the stock `sshd_config` reads.
 const NARROWED: (&str, &str, &str) = (
@@ -253,19 +256,20 @@ const NARROWED: (&str, &str, &str) = (
     "/etc/ssh/sshd_config.d/*.conf",
 );
 
-/// The range captures name each path and pattern of the two tables, and no other, except the
-/// patterns of [`NOT_CAPTURED`] and the pattern of [`NARROWED`].
+/// The range captures name each path and pattern of the two tables, and no other, except
+/// [`PATH_NOT_CAPTURED`], the patterns of [`NOT_CAPTURED`] and the pattern of [`NARROWED`].
 #[test]
 fn the_fact_tables_are_the_paths_of_the_captures() {
     for distribution in ["debian-13", "ubuntu-24.04"] {
         // A line of `stat` ends in the path. An absent path is in quotes in its error.
         let out = capture(&format!("stat-paths.clean.{distribution}"));
         let err = capture(&format!("stat-paths.clean.{distribution}.stderr"));
-        let named: BTreeSet<&str> = out
+        let mut named: BTreeSet<&str> = out
             .lines()
             .map(|l| l.rsplit(' ').next().unwrap())
             .chain(err.lines().map(|l| l.split('\'').nth(1).unwrap()))
             .collect();
+        assert!(named.insert(PATH_NOT_CAPTURED), "{distribution}");
         let paths: BTreeSet<&str> = PATH_FILES.iter().map(|(_, path)| *path).collect();
         assert_eq!(paths.len(), PATH_FILES.len());
         assert_eq!(named, paths, "{distribution}");

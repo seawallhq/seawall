@@ -1098,6 +1098,7 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
                 "file_meta gshadow",
                 "file_meta gshadow_backup",
                 "file_meta hosts_equiv",
+                "file_meta shosts_equiv",
                 "file_meta issue",
                 "file_meta issue_net",
                 "glob_meta journal_dirs",
