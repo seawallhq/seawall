@@ -49,6 +49,7 @@ enum Unfinished {
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Left {
+    Nothing,
     Part,
     Whole,
 }
@@ -188,8 +189,8 @@ impl Writer {
     }
 
     /// Makes sure that the record at the path is the one that this writer opened, and that it ends
-    /// with the writer's last line. [`Writer::append`] calls it before each line. A caller that reads
-    /// the record calls it first, so that the read is of the same record.
+    /// with the writer's last line. [`Writer::append`] calls it before each line. A caller that only
+    /// reads the record calls [`Writer::check_for_read`].
     ///
     /// It first takes back what an append left that did not end. Then it compares the device and
     /// inode numbers of the folder and of the last file with those at the path, and the length of the
@@ -197,10 +198,35 @@ impl Writer {
     /// record that comes back by a rename passes again, and a copy of it does not.
     pub fn check(&mut self) -> Result<(), Error> {
         self.take_back()?;
+        self.compare()
+    }
+
+    /// Like [`Writer::check`], for a caller that then only reads the record.
+    ///
+    /// It also passes when the take-back fails but left nothing to read after the last line, as on a
+    /// file system that turned read-only before the first byte. The take-back, with its sync, is then
+    /// still due before the next line.
+    pub fn check_for_read(&mut self) -> Result<(), Error> {
+        match self.take_back() {
+            Ok(()) => self.compare(),
+            Err(_) if self.ends_at_the_last_line() => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Whether the record at the path is the writer's and has no byte after the last line.
+    fn ends_at_the_last_line(&self) -> bool {
+        // The comparison covers the last file only, and an unfinished append can have made the next.
+        let next = self.dir.join(file_name(self.file_no + 1));
+        self.compare().is_ok()
+            && (self.unfinished != Some(Unfinished::NewFile)
+                || fs::metadata(next).is_ok_and(|next| next.len() == 0))
+    }
+
+    /// Compares the open folder and the last file with the path, as [`Writer::check`] says.
+    fn compare(&self) -> Result<(), Error> {
         let there = fs::metadata(&self.dir).map_err(|e| {
-            let text = format!(
-                "the record folder cannot be read: {e}: put it back, or start the gateway again"
-            );
+            let text = format!("the record folder cannot be read: {e}: put it back. {RESTART}");
             io::Error::new(e.kind(), text)
         })?;
         if !same(&there, &self.folder.metadata()?) {
@@ -210,9 +236,7 @@ impl Writer {
             return Ok(());
         };
         let there = fs::metadata(self.dir.join(file_name(self.file_no))).map_err(|e| {
-            let text = format!(
-                "the last record file cannot be read: {e}: put it back, or start the gateway again"
-            );
+            let text = format!("the last record file cannot be read: {e}: put it back. {RESTART}");
             io::Error::new(e.kind(), text)
         })?;
         if !same(&there, &file.metadata()?) {
@@ -322,6 +346,7 @@ impl Writer {
         #[cfg(test)]
         if let Some(left) = self.fail_writes {
             let bytes = match left {
+                Left::Nothing => 0,
                 Left::Part => line.len() / 2,
                 Left::Whole => line.len(),
             };
@@ -346,10 +371,9 @@ impl Writer {
                 if let Some(file) = &self.file {
                     // `set_len` would make a shorter file longer.
                     if file.metadata()?.len() < self.len {
-                        return Err(io::Error::other(
-                            "another program made the last record file shorter: put the right one \
-                             back, or start the gateway again",
-                        ));
+                        return Err(io::Error::other(refusal(
+                            "another program made the last record file shorter",
+                        )));
                     }
                     #[cfg(test)]
                     self.fail_step(Step::Undo)?;
@@ -398,10 +422,19 @@ fn same(a: &Metadata, b: &Metadata) -> bool {
     (a.dev(), a.ino()) == (b.dev(), b.ino())
 }
 
-/// The refusal of a record that is not the writer's, with what a person can do.
+/// What a restart needs. A start creates a missing folder and takes an empty record, and its state
+/// comes from the record alone.
+const RESTART: &str = "Restart the gateway only with the complete record at the path: a start \
+                       without it loses the stop state, the approvals and the unfinished fixes";
+
+/// The text of a refusal, with what a person can do.
+fn refusal(what: &str) -> String {
+    format!("{what}: put the right one back. {RESTART}")
+}
+
+/// The refusal of a record that is not the writer's.
 fn other_record(what: &str) -> Error {
-    let text = format!("{what}: put the right one back, or start the gateway again");
-    Error::Io(io::Error::other(text))
+    Error::Io(io::Error::other(refusal(what)))
 }
 
 /// Opens the record file with this number in the open folder, for appending. A file that it creates
@@ -633,10 +666,12 @@ mod tests {
                     w.fail_take_back = Some(step);
                     assert!(w.append(&event("b")).is_err());
                     assert_eq!(content(&dir) == whole, step == Step::Sync);
-                    // Until the take-back works, there is no line and no read.
+                    // Until the take-back works, there is no line.
                     w.fail_writes = None;
                     assert!(w.append(&event("b")).is_err());
                     assert!(w.check().is_err());
+                    // A read goes on only when nothing but the sync is left.
+                    assert_eq!(w.check_for_read().is_ok(), step == Step::Sync);
                     assert!(w.unfinished.is_some());
                     assert_eq!((w.seq(), w.fingerprint()), (1, first.as_str()));
 
@@ -654,6 +689,78 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A file system that turned read-only fails the write before its first byte, and the take-back.
+    #[test]
+    fn a_read_goes_on_when_nothing_is_left_to_cut() {
+        for max_bytes in [1 << 20, 1] {
+            let (tmp, dir) = temp(&format!("read-only-{max_bytes}"));
+            let mut w = Writer::open(&dir, max_bytes).unwrap();
+            let first = w.append(&event("a")).unwrap();
+            w.fail_writes = Some(Left::Nothing);
+            w.fail_take_back = Some(Step::Undo);
+            for _ in 0..2 {
+                assert!(w.append(&event("b")).is_err());
+                assert!(w.check().is_err());
+                w.check_for_read().unwrap();
+                assert_eq!(verify_chain(&dir).unwrap(), first);
+                // The read leaves the take-back to the next line.
+                assert!(w.unfinished.is_some());
+            }
+            // Another folder is refused for a read too.
+            let moved = tmp.join("moved");
+            fs::rename(&dir, &moved).unwrap();
+            fs::create_dir(&dir).unwrap();
+            assert!(w.check_for_read().is_err());
+            fs::remove_dir(&dir).unwrap();
+            fs::rename(&moved, &dir).unwrap();
+
+            (w.fail_writes, w.fail_take_back) = (None, None);
+            let good = w.append(&event("b")).unwrap();
+            assert_eq!(read_all(&dir).unwrap().len(), 2);
+            assert_eq!(verify_chain(&dir).unwrap(), good);
+            fs::remove_dir_all(&tmp).unwrap();
+        }
+    }
+
+    /// A start with a missing or empty folder begins a new record, so each text names the condition.
+    #[test]
+    fn a_refusal_says_what_a_restart_needs() {
+        let (tmp, dir) = temp("restart-text");
+        let mut w = Writer::open(&dir, 1 << 20).unwrap();
+        w.append(&event("a")).unwrap();
+        let file = dir.join(file_name(1));
+        let refused = |w: &mut Writer, what: &str| {
+            let error = w.check().unwrap_err().to_string();
+            assert!(error.contains(what), "{error}");
+            assert!(error.contains("only with the complete record"), "{error}");
+        };
+
+        let moved = tmp.join("moved");
+        fs::rename(&dir, &moved).unwrap();
+        refused(&mut w, "the record folder cannot be read");
+        fs::create_dir(&dir).unwrap();
+        refused(&mut w, "another folder");
+        fs::remove_dir(&dir).unwrap();
+        fs::rename(&moved, &dir).unwrap();
+
+        fs::rename(&file, &moved).unwrap();
+        refused(&mut w, "the last record file cannot be read");
+        fs::rename(&moved, &file).unwrap();
+
+        w.fail_writes = Some(Left::Part);
+        w.fail_take_back = Some(Step::Undo);
+        assert!(w.append(&event("b")).is_err());
+        w.fail_take_back = None;
+        OpenOptions::new()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_len(10)
+            .unwrap();
+        refused(&mut w, "shorter");
+        fs::remove_dir_all(&tmp).unwrap();
     }
 
     /// A new file that is gone is not removed again, because its name can be another program's.

@@ -2665,7 +2665,7 @@ impl Gateway {
     fn read_record(&self, f: impl FnMut(Value)) -> Result<String, evidence::Error> {
         let (snapshot, last) = {
             let mut writer = self.lock_record();
-            writer.check()?;
+            writer.check_for_read()?;
             let snapshot = evidence::Snapshot::take(&self.config.record)?;
             (snapshot, writer.fingerprint().to_owned())
         };

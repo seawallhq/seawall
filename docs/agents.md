@@ -1191,9 +1191,14 @@ There are two ways back:
 
 *   Move the original folder back to its path with a rename.
     The next request then works, with no restart.
-*   Restart the gateway.
-    It then reads the record that is at the path.
-    A restored copy always needs the restart, even when it is complete.
+*   Put a complete copy of the record at the path, then restart the gateway.
+    A copy always needs the restart, even when it is complete.
+
+Never restart the gateway while the record is missing or incomplete.
+A start with a missing or empty folder begins a new record.
+The gateway then no longer knows that it was stopped, so it accepts fixes again without a `resume`.
+It also loses the approved check files, the taken ids, the domain tokens and the unfinished actions.
+An older copy lacks everything that was written after it.
 
 ### The scope_check operation
 
@@ -2157,7 +2162,7 @@ When the record write of one of the three operations fails, the response is `rec
 The tokens and the proof results stay as they were.
 While the record is missing, or another one is in its place, each of the three operations answers `record_failed`.
 A refusal such as `not_in_scope` then also becomes `record_failed`.
-The gateway sends no request to the lookup service in that case.
+No DNS query goes out in that case.
 
 ### The domain_prove operation
 

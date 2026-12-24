@@ -956,11 +956,14 @@ A hardware key there stops only the theft of the key.
     The line goes through the open handles, and a new file is created relative to the open folder, so a swap after the comparison cannot redirect a line.
     The original folder at the path again is enough for the next request.
     A copy has other numbers, so the gateway works on it only after a restart: `gateway.lock` does not cover a copy.
+    A restart needs the complete record at the path, because the state comes from the record alone.
+    A start with a missing or empty folder begins a new record, without the stop state, the approved check files, the taken ids, the domain tokens and the unfinished actions.
     The length shows an older copy that was written over the files, because the inode numbers stay in that case.
     An edit that keeps the length is a matter for the chain and the verifier.
     A failed append is taken back at once, or else before the next line or read, so the state in memory agrees with the record.
     The gateway reads the state of the check files and of the domains from the record again only after a panic with the lock of that state held.
     A read for `status`, `report` or `retest` starts with the same comparison, and it must end at the writer's last line.
+    When the take-back fails, as on a file system that turned read-only, a read still goes on if the record has no byte after that line.
 *   **Unfinished actions.** At start, the gateway finds each intent with no outcome, uses up the signed block of the plan unless its key is revoked, asks the helper for `nonce` and `pending` on that target, writes an outcome from what it finds or `unknown` if it cannot tell, and refuses new plans for that target while the outcome is `unknown`.
     `crates/gateway/src/recover.rs` does it:
     *   Start order.
@@ -1357,7 +1360,7 @@ Crate order, each depending only on those before it: `evidence`.
     The design's `append` is `Writer::append` in `writer.rs`.
 *   `crates/evidence/src/event.rs` (Create): kinds, states and key order.
 *   `crates/evidence/src/writer.rs` (Create): `Writer::open` and `Writer::append`: serialise, append, flush, rotate by size.
-    `Writer::check` compares the open folder and file with the path ("Record", "One record").
+    `Writer::check` compares the open folder and file with the path, and `Writer::check_for_read` does it for a read ("Record", "One record").
 *   `crates/evidence/src/audit.rs` (Create): the check of a folder made for an auditor: the chain, the anchor, the file list and the stored content.
     [models_local_operation.md](models_local_operation.md), "Audit export", describes the folder.
 *   `crates/evidence/src/follow.rs` (Create): `Follower`, which checks files side by side, follows the record and reads a part of it again ("Record", "Following the record").
