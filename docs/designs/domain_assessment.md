@@ -649,7 +649,7 @@ not_checked = ""           # optional: text shown when the check is not_checked,
 | Observation | Phase | Scope | Values | Not checked |
 | --- | --- | --- | --- | --- |
 | `spf_record` | passive | domain | `one`, `missing`, `multiple` | `file_proof_only` |
-| `spf_all` | passive | domain | `fail` (`-all`), `softfail` (`~all`), `neutral` (`?all`), `pass` (`+all` or `all`), `no_all` | `no_spf`, `file_proof_only` |
+| `spf_all` | passive | domain | `fail` (`-all`), `softfail` (`~all`), `neutral` (`?all`), `pass` (`+all`, `all`, or an earlier term that lets every server pass), `no_all` | `no_spf`, `file_proof_only` |
 | `spf_lookups` | passive | domain | `within_limit`, `over_limit` (more than 10 lookups, RFC 7208), `loop` | `no_spf`, `file_proof_only` |
 | `dmarc_record` | passive | domain | `one`, `missing`, `multiple` | `file_proof_only` |
 | `dmarc_policy` | passive | domain | `reject`, `quarantine`, `none`, `reject_partial`, `quarantine_partial` (`t=y`, or `pct` below 100) | `no_dmarc`, `file_proof_only` |
