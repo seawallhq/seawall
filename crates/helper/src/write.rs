@@ -43,9 +43,11 @@
 //! read-only file system, so the three modes ask for that themselves ([`writable`]).
 //!
 //! `apply` first checks the signed plan block of its standard input, when one comes
-//! ([`crate::signature`]), and claims the block's nonce as its first act under the first lock,
-//! before it waits for the second. So a check that fails later leaves a used block. `apply cancel`
-//! makes the same checks and claims the nonce, and does nothing else.
+//! ([`crate::signature`]), and claims the block's nonce as its first change under the first lock,
+//! before it waits for the second. Only two checks under that lock come before the claim and leave
+//! the block unused: the folder of the kind is not read-only ([`writable`]), and no folder of the
+//! names is lost ([`names_are_there`]). A check that fails later leaves a used block. `apply cancel`
+//! makes the same checks of the block and claims the nonce, and does nothing else.
 //!
 //! The effects go through the [`Target`] trait: [`RealTarget`] for the binary, and a fake target
 //! with a temporary folder, a fake program runner and a fixed clock in the unit tests. Every file

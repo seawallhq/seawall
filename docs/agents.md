@@ -812,7 +812,7 @@ It gives the text of this table, by the `reason` and the `cancel_error` of the r
 | `read_key_invalid` | Any | repair the read key on the tool's machine | Restart |
 | `unreachable`, `deadline` | Any | repair the connection to the target | Restart |
 | `host_key_mismatch` | Any | find out why the target has another host key before you change the pin | Restart |
-| `helper_checksum_mismatch`, `helper_too_old` | Any | install the current helper on the target | Restart |
+| `helper_checksum_mismatch`, `helper_too_old` | Any | do "Replace an earlier helper" in helper/install.md first, then install the current helper on the target | Restart |
 | `cannot_read`, `helper_refused`, `helper_failed`, `unexpected_value` | Any | repair the helper or its sudo rule on the target | Restart |
 | `write_lock_held` | Any | wait until the run of the helper on the target ends, and look at that process when it does not end | Restart |
 | `recovery_timeout` | Any | the target or the executor answers too slowly: repair the connection or the executor | Restart |
@@ -823,7 +823,7 @@ It gives the text of this table, by the `reason` and the `cancel_error` of the r
 | `block_not_used` | `write_key_invalid` | repair the write key of the executor | Restart, or wait |
 | `block_not_used` | `scope_file_invalid`, `not_in_scope` | repair the scope file that the executor reads | Restart, or wait |
 | `block_not_used` | `unreachable`, `host_key_mismatch` | repair the executor's connection to the target, or find out why the host key differs | Restart, or wait |
-| `block_not_used` | `helper_checksum_mismatch`, `helper_too_old` | install the current helper on the target | Restart, or wait |
+| `block_not_used` | `helper_checksum_mismatch`, `helper_too_old` | do "Replace an earlier helper" in helper/install.md first, then install the current helper on the target | Restart, or wait |
 | `block_not_used` | `cannot_read`, `helper_failed` | repair the helper or its sudo rule for the write account on the target | Restart, or wait |
 | `block_not_used` | `helper_refused` | the target refused the signed plan: outputs.cancel.detail of the record line says why. With plan_expired and a correct clock, only the wait helps. For any other reason, repair the target's approvers file, clock or host key | Restart, or wait |
 | `block_not_used` | `mode_failed`, `no_result` | the helper failed to mark the plan as used: look at the target's disk and the helper | Restart, or wait |

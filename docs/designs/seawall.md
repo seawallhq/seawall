@@ -234,7 +234,8 @@ It has six modes:
     Most checks come right after the argument checks, before the helper creates the state folder or takes the lock.
     Two come later for every step type: the second `plan_expired` check, which reads the clock again, and `plan_replayed`.
     By then the helper has created the folders of the step's kind in `/var/lib/seawall-pending` and `/var/lib/seawall-target` if they were missing, and taken the lock on the `.lock` file.
-    They are its first act under the lock, with the claim of the block's nonce, so a check that fails later leaves a used block and no copy of the block can run after it.
+    They come with the claim of the block's nonce, which is its first change under the lock, so a check that fails later leaves a used block and no copy of the block can run after it.
+    Only two checks under the lock come before the claim and leave the block unused: the state folder of the kind is not on a read-only file system, and no folder of the names is lost.
     The helper uses their result only after the checks of the plan id: a saved state or a loaded timer exits 3, also when the nonce is used or the block has expired.
     For `firewall_restrict_port`, a third `plan_expired` check follows the wait for the second lock, and the block is used by then.
     The precondition of the step type, which can run `getent passwd` or `nft list tables`, comes last ([check_library.md](check_library.md), "Approver-signed plans", "The helper").

@@ -172,7 +172,10 @@ It refuses with exit 64 and the line `seawall-helper: refused: <reason>`:
 *   `key_unknown`, `signature_invalid`: `protocol::sshsig::verify` refuses the signature.
 *   `plan_expired`: the clock is past `not-after`, or `not-after` is more than 7 days and 5 minutes ahead.
 
-As its first act under the first lock, `apply` creates the nonce file `/var/lib/seawall-target/<kind>/signed/<nonce>` with `O_EXCL`.
+Under the first lock, `apply` starts with two checks.
+The folder of the kind must not be on a read-only file system, and no folder of the names can be lost.
+When one of these checks fails, `apply` exits 1 and the block stays unused.
+Then, as its first change, `apply` creates the nonce file `/var/lib/seawall-target/<kind>/signed/<nonce>` with `O_EXCL`.
 An existing file gives `plan_replayed`.
 The file holds the line `not-after <time>`.
 `apply` syncs the file, the folder `signed/`, the folder of the kind, the state folder and its parent before it goes on.

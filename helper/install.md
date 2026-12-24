@@ -860,7 +860,7 @@ Before it changes anything, `apply` checks the signed plan in this order. It ref
 
 `plan_replayed` comes last, under the first lock. The wait for the lock can last up to 60 seconds, so `apply` reads the clock again there. A plan whose `not-after` passed during the wait gets `plan_expired`. For `firewall_restrict_port`, `apply` reads the clock once more when it has the second lock, and the plan is used by then. A plan id that has a saved state or a timer exits 3 instead of both. The list of exit codes in "The saved states, the lock and the timers" says why.
 
-As its first act under the first lock, `apply` creates the nonce file `/var/lib/seawall-target/<kind>/signed/<nonce>` and writes it to the disk. Then it checks the plan id and the precondition of the step type, and only then changes anything. So a signed plan runs at most once. This holds also when a check under the lock or the step fails, or the target loses power. After such an `apply`, repair the cause and make a new plan, because this one is used.
+Under the first lock, `apply` starts with two checks. The state folder of the kind must not be on a read-only file system, and no folder of the names can be lost. When one of these checks fails, `apply` exits 1 and the plan is not used. Then `apply` creates the nonce file `/var/lib/seawall-target/<kind>/signed/<nonce>` and writes it to the disk. After that, it checks the plan id and the precondition of the step type, and only then changes anything else. So a signed plan runs at most once. This holds also when one of these later checks or the step fails, or the target loses power. After such an `apply`, repair the cause and make a new plan, because this one is used.
 
 When the file cannot reach the disk, such as on a full disk, `apply` exits 1 and changes nothing. The reason is `cannot write` or `cannot sync` with the path, and the plan is used too. When the helper cannot create the file, the reason is `cannot create` with the path, and the plan is not used. A refusal before the lock leaves no nonce file, and the same signed plan can come again. An `apply` that does not get the first lock creates the nonce file too, so a later copy gets `plan_replayed`.
 
@@ -1063,6 +1063,8 @@ The last command fails when the table is not loaded. Then there is nothing to de
 ### A lost folder of the names
 
 If a folder in `/var/lib/seawall-pending` is missing while the state folder of its kind is there, `inspect pending` exits 1. When that kind has a saved state, an `apply` of any kind exits 1 too. The reason names both folders. `reverse` and `confirm` still work.
+
+The signed plan of such an `apply` is not used. The gateway then asks for `apply cancel`, which uses it up. If the `cancel` fails too, a copy of the plan can still run until its `not-after` time.
 
 Look for a missing mount first. Use the loop of "A plan with no saved state", and add `/var/lib/seawall-pending` to its list. If a mount is missing, repair it. If no mount is missing, make the names again from the saved states. Run as root:
 
