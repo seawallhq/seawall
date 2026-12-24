@@ -675,8 +675,17 @@ not_checked = ""           # optional: text shown when the check is not_checked,
 *   The last record has neither.
 *   A name in the chain does not have exactly one SPF record. The domain itself counts too.
 *   The chain leads back to itself or has more than 10 links.
-*   `redirect=` names no fixed DNS name, for example because it holds a macro.
+*   `redirect=` names no fixed DNS name, for example because it holds a macro other than `%{d}`. The evidence then says that the redirect was not followed.
 *   A record in the chain has a syntax error. Receivers then answer `permerror` and apply no end (RFC 7208, section 4.6), so `-all` in such a record refuses nothing. A syntax error is an unknown term without `=`, a missing or extra argument, a bad address or prefix length, a bad name, a bad macro, a character outside printable ASCII, or a second `redirect=` or `exp=`.
+
+The value is `pass`, whatever the end is, when a term before the end lets every server pass. The term has the qualifier `+` or none, and it is one of these:
+
+*   A network `ip4:` or `ip6:` with the prefix length `/0`. It lets every server of one address family pass.
+*   An `include:` of a record that lets every server pass: by its end, by such a network, or by a further `include:` or `redirect=`. Receivers get no pass from a record with a syntax error, or from a name without exactly one SPF record.
+
+So `spf_all` reads the included records too, unless the end is `pass` already or the domain's own record is not valid. A failed answer for one of them gives `check_failed`. It reads no name that `spf_lookups` does not read, apart from the chain of `redirect=`. The order of the terms does not count, so a term that refuses the same servers earlier does not change the value.
+
+The macro `%{d}` stands for the name whose record holds it (RFC 7208, section 7.2), so `%{d}` without a number, `r` or delimiters is replaced before a name is read. Every other macro in a name depends on the message or is not expanded.
 
 A name in an SPF term must end in a macro, or in a dot and a top label with a letter or an inner hyphen (RFC 7208, section 7.1). So `a:192.0.2.1`, where `ip4:` is meant, and `a:localhost` are syntax errors. A name without a macro that has an empty label, a label of more than 63 characters or more than 253 characters counts as one too. The RFC leaves that case open, and some receivers answer `permerror`. A `%` must start a macro of section 7.1, in every modifier too. The macro letters `c`, `r` and `t` are valid only in the text of an explanation (section 7.2), which Seawall does not read.
 
@@ -688,10 +697,16 @@ The code behind these rules is `crates/domain/src/mail.rs`. It is pure: it sends
 *   A name that is already on its own path is a `loop`. A name on two paths counts twice and is no loop. `loop` holds before `over_limit`.
 *   Each of several SPF records of the domain is counted on its own, and the worst value holds.
 *   A name without exactly one SPF record adds only the lookup of the term that names it. In a record with a syntax error, the known terms count.
-*   A name with a macro, or one that is no DNS name, counts as one lookup and is not followed. The evidence names it.
+*   A name with a macro other than `%{d}`, or one that is no DNS name, counts as one lookup and is not followed. The evidence names it.
 *   `spf_names_needed` says which names are still missing. The caller asks for their TXT records and calls it again until the list is empty. Row T3 of "Outbound traffic" gives the bounds.
 
-**Known limits of the SPF rules.** Receivers answer `permerror` for an `include` of a name without an SPF record, with several, or with a syntax error in its record, also deeper in the includes. No value says so, so `spf_all` can be `fail` and the spoofing level `low` for such a record. Not counted are the lookups in the records of an included name that has several, the limit on lookups without an answer, and the limits on the MX and PTR names of one term. Lookups behind a name with a macro are not seen.
+**Known limits of the SPF rules.** Receivers answer `permerror` for an `include` of a name without an SPF record, with several, or with a syntax error in its record, also deeper in the includes. No value says so, so `spf_all` can be `fail` and the spoofing level `low` for such a record. Not counted are the lookups in the records of an included name that has several, the limit on lookups without an answer, and the limits on the MX and PTR names of one term. Lookups behind a name with a macro other than `%{d}` are not seen. Some terms that let every server pass are not seen either:
+
+*   Ranges that cover every address only together, such as two with the prefix length `/1`.
+*   `a` or `mx` with the prefix length `/0`, and `exists` of a fixed name, because they depend on address records that the rules do not read.
+*   An `include:` behind a name with a macro other than `%{d}`, or behind the lookup limit. In the second case `spf_lookups` is `over_limit`.
+
+A term with the qualifier `?` that matches every server is not seen, so the value can be `fail` where receivers answer `neutral`.
 
 **DMARC policy.** A record counts when its first tag is `v=DMARC1`. The policy follows RFC 9989, and RFC 7489 only for `pct`, which RFC 9989 removed and a receiver can still apply.
 
@@ -718,6 +733,8 @@ The code behind these rules is `crates/domain/src/mail.rs`. It is pure: it sends
 1.  `high`: no DMARC record, more than one, the policy `none`, or `p=quarantine` with `t=y`.
 2.  `medium`: `p=quarantine`. Or `p=reject` with `t=y`. Or `pct` below 100. Or SPF missing, more than one SPF record, permissive (`pass`, `neutral`, `no_all`), `over_limit` or `loop`. Or a subdomain policy `sp=none` or `np=none`. With `np=none`, anyone can send mail from a subdomain that does not exist.
 3.  `low`: both records are valid. The one DMARC record has `p=reject` for all mail, without `t=y`, `pct` below 100, `sp=none` or `np=none`. The one SPF record ends in `-all` or `~all` within the lookup limit.
+
+The level reads only the DMARC record of the domain itself, like `dmarc_record`. The policy of a parent domain can already apply to a subdomain without a record of its own, and the level is then still `high`. The card of `spoofing-risk` says so.
 
 `spoofing-risk` summarises the other mail findings. Its guidance card lists the findings of the same run that set the level, and `seawall status` shows it after them as the domain's summary, so one weakness is fixed once.
 

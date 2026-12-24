@@ -184,8 +184,10 @@ enum Target<'a> {
 }
 
 impl<'a> Target<'a> {
-    fn new(word: &'a str, name: &str) -> Self {
-        let lower = name.to_ascii_lowercase();
+    /// Reads the name in a term of the record of `owner`. A plain `%{d}` stands for that owner. Any
+    /// other `%` stays, and no valid name has one.
+    fn new(owner: &str, word: &'a str, name: &str) -> Self {
+        let lower = name.to_ascii_lowercase().replace("%{d}", owner);
         let name = lower.strip_suffix('.').unwrap_or(&lower);
         if valid_name(name) {
             Target::Name(name.to_owned())
@@ -204,8 +206,11 @@ struct Spf<'a> {
     all: Option<&'static str>,
     /// The terms that cost a lookup.
     lookups: usize,
-    /// The names of `include:`, up to the first `all`.
-    includes: Vec<Target<'a>>,
+    /// The names of `include:`, up to the first `all`, each with whether its term lets the servers
+    /// pass that it matches.
+    includes: Vec<(bool, Target<'a>)>,
+    /// The first `all`, or a network before it, lets every IPv4 or every IPv6 server pass.
+    open: bool,
     /// The names of `redirect=`. More than one is a syntax error.
     redirects: Vec<Target<'a>>,
 }
@@ -217,8 +222,8 @@ fn is_spf(text: &str) -> bool {
         && matches!(text.as_bytes().get(version.len()), None | Some(b' '))
 }
 
-/// Reads a record that [`is_spf`] accepts. It goes on after a syntax error.
-fn parse_spf(text: &str) -> Spf<'_> {
+/// Reads a record of `owner` that [`is_spf`] accepts. It goes on after a syntax error.
+fn parse_spf<'a>(owner: &str, text: &'a str) -> Spf<'a> {
     let mut spf = Spf::default();
     let mut explanations = 0;
     for word in text.split(' ').filter(|word| !word.is_empty()).skip(1) {
@@ -228,7 +233,7 @@ fn parse_spf(text: &str) -> Spf<'_> {
             match name.to_ascii_lowercase().as_str() {
                 "redirect" => {
                     spf.broken |= !valid_domain_spec(value);
-                    spf.redirects.push(Target::new(word, value));
+                    spf.redirects.push(Target::new(owner, word, value));
                 }
                 "exp" => {
                     spf.broken |= !valid_domain_spec(value);
@@ -264,12 +269,17 @@ fn parse_spf(text: &str) -> Spf<'_> {
         if spf.all.is_some() {
             continue;
         }
+        let passes = value == "pass";
         match name.as_str() {
-            "all" if fits => spf.all = Some(value),
+            "all" if fits => {
+                spf.all = Some(value);
+                spf.open |= passes;
+            }
+            "ip4" | "ip6" => spf.open |= passes && fits && rest.ends_with("/0"),
             "include" => {
                 spf.lookups += 1;
-                let target = Target::new(word, argument.unwrap_or_default());
-                spf.includes.push(target);
+                let target = Target::new(owner, word, argument.unwrap_or_default());
+                spf.includes.push((passes, target));
             }
             "a" | "mx" | "ptr" | "exists" => spf.lookups += 1,
             _ => {}
@@ -411,6 +421,12 @@ struct Trail {
 }
 
 impl Trail {
+    /// Notes a term of the record of `owner` whose name nobody can ask for.
+    fn skip(&mut self, owner: &str, word: &str) {
+        self.evidence
+            .push(entry(owner, &format!("{word} was not followed")));
+    }
+
     /// The SPF records of a name, or `None` when its reply failed or is missing.
     fn read<'a>(
         &mut self,
@@ -434,54 +450,73 @@ impl Trail {
     }
 }
 
-/// Follows the includes and redirects of one record of the domain, level by level. Gives the number
-/// of lookups and whether a name leads back to itself.
+/// A record on the way through the includes and redirects.
+struct Step<'a> {
+    /// The names from the domain to the owner of the record.
+    path: Vec<String>,
+    text: &'a str,
+    /// A server that this record lets pass also passes for the domain. That holds while each term on
+    /// the way is a `redirect=` or an `include:` with the qualifier `+`, in a valid record.
+    counts: bool,
+}
+
+/// What the walk through the includes and redirects of one record found.
+struct Walk {
+    lookups: usize,
+    /// A name leads back to itself.
+    looped: bool,
+    /// A record on the way lets every server pass for the domain.
+    open: bool,
+}
+
+/// Follows the includes and redirects of one record of the domain, level by level.
 ///
 /// It reads every record of a level to its end. It stops after the level in which the count goes
 /// over the limit, so it reads at most [`MAX_LOOKUPS`] names. It also stops after a level with a
 /// missing reply, because the count of that level is not known yet.
-fn walk(
-    domain: &str,
-    record: &str,
-    replies: &BTreeMap<String, Reply>,
-    trail: &mut Trail,
-) -> (usize, bool) {
-    let mut lookups = 0;
-    let mut looped = false;
-    let mut level = vec![(vec![domain.to_owned()], record)];
+fn walk(domain: &str, record: &str, replies: &BTreeMap<String, Reply>, trail: &mut Trail) -> Walk {
+    let mut found = Walk {
+        lookups: 0,
+        looped: false,
+        open: false,
+    };
+    let mut level = vec![Step {
+        path: vec![domain.to_owned()],
+        text: record,
+        counts: true,
+    }];
     while !level.is_empty() {
         let mut next = Vec::new();
-        for (path, text) in level.drain(..) {
-            let spf = parse_spf(text);
-            lookups += spf.lookups;
-            for target in spf.includes.into_iter().chain(spf.redirects) {
+        for Step { path, text, counts } in level.drain(..) {
+            let owner = path.last().map_or(domain, String::as_str);
+            let spf = parse_spf(owner, text);
+            let counts = counts && !spf.broken;
+            found.lookups += spf.lookups;
+            found.open |= counts && spf.open;
+            let redirects = spf.redirects.into_iter().map(|target| (true, target));
+            for (passes, target) in spf.includes.into_iter().chain(redirects) {
                 match target {
-                    Target::Name(name) if path.contains(&name) => looped = true,
-                    Target::Name(name) => next.push((path.clone(), name)),
-                    Target::Open(word) => {
-                        let owner = path.last().map_or(domain, String::as_str);
-                        trail
-                            .evidence
-                            .push(entry(owner, &format!("{word} was not followed")));
-                    }
+                    Target::Name(name) if path.contains(&name) => found.looped = true,
+                    Target::Name(name) => next.push((path.clone(), name, counts && passes)),
+                    Target::Open(word) => trail.skip(owner, word),
                 }
             }
         }
-        if lookups > MAX_LOOKUPS {
+        if found.lookups > MAX_LOOKUPS {
             break;
         }
-        for (mut path, name) in next {
+        for (mut path, name, counts) in next {
             // Receivers stop at a name without exactly one record, so its terms cost no lookup.
             if let Some([text]) = trail.read(&name, replies).as_deref() {
                 path.push(name);
-                level.push((path, *text));
+                level.push(Step { path, text, counts });
             }
         }
         if !trail.missing.is_empty() {
             break;
         }
     }
-    (lookups, looped)
+    found
 }
 
 /// The end of the policy: the first `all`, along the chain of `redirect=`. `None` when the domain
@@ -500,7 +535,7 @@ fn policy_end(
         let [record] = records.as_slice() else {
             break;
         };
-        let spf = parse_spf(record);
+        let spf = parse_spf(name, record);
         if spf.broken {
             break;
         }
@@ -512,10 +547,25 @@ fn policy_end(
             Some(Target::Name(next)) if !chain.contains(&next) && chain.len() <= MAX_LOOKUPS => {
                 chain.push(next);
             }
+            Some(Target::Open(word)) => {
+                trail.skip(name, word);
+                break;
+            }
             _ => break,
         }
     }
     Some("no_all")
+}
+
+/// Whether the one SPF record of the domain, or a record behind it, lets every server pass. Receivers
+/// apply no term of a record with a syntax error, so nothing is read behind such a record of the domain.
+fn lets_everyone_pass(domain: &str, replies: &BTreeMap<String, Reply>, trail: &mut Trail) -> bool {
+    match spf_records(domain, replies).as_deref() {
+        Ok([record]) if !parse_spf(domain, record).broken => {
+            walk(domain, record, replies, trail).open
+        }
+        _ => false,
+    }
 }
 
 /// The entries without repeats, in their order.
@@ -559,16 +609,20 @@ pub fn spf_record(domain: &str, replies: &BTreeMap<String, Reply>) -> Outcome {
     Outcome::new(result, trail.evidence)
 }
 
-/// `spf_all`: the end of the SPF policy that receivers apply.
+/// `spf_all`: the end of the SPF policy that receivers apply. It is `pass` when a term before that
+/// end already lets every server pass, so the included records are read too, unless the end is `pass`.
 pub fn spf_all(domain: &str, replies: &BTreeMap<String, Reply>) -> Outcome {
     let mut trail = Trail::default();
-    let end = policy_end(domain, replies, &mut trail);
+    let mut end = policy_end(domain, replies, &mut trail);
+    if end.is_some_and(|end| end != "pass") && lets_everyone_pass(domain, replies, &mut trail) {
+        end = Some("pass");
+    }
     let result = match (trail.failed, end) {
         (Some(reason), _) => Judged::Failed(reason),
         (None, Some(end)) => Judged::Value(end),
         (None, None) => Judged::NotChecked(Reason::NoSpf),
     };
-    Outcome::new(result, trail.evidence)
+    Outcome::new(result, distinct(trail.evidence))
 }
 
 /// `spf_lookups`: whether an SPF check stays within the limit of 10 lookups and ends. Each record of
@@ -581,9 +635,9 @@ pub fn spf_lookups(domain: &str, replies: &BTreeMap<String, Reply>) -> Outcome {
     for record in &records {
         // A missing name of one record does not end the walk of the next one.
         let mut own = Trail::default();
-        let (lookups, back) = walk(domain, record, replies, &mut own);
-        looped |= back;
-        over |= lookups > MAX_LOOKUPS;
+        let found = walk(domain, record, replies, &mut own);
+        looped |= found.looped;
+        over |= found.lookups > MAX_LOOKUPS;
         trail.failed = trail.failed.or(own.failed);
         trail.evidence.append(&mut own.evidence);
     }

@@ -216,6 +216,8 @@ fn the_mail_cards_name_what_makes_a_record_invalid() {
             &[
                 "several SPF records, fix spf-missing first",
                 "each term that is not valid SPF",
+                "each include: of a record that lets every server pass",
+                "each network with the prefix /0",
             ][..],
         ),
         (&spf.verify, &["one SPF record with only valid terms"]),
@@ -236,6 +238,8 @@ fn the_mail_cards_name_what_makes_a_record_invalid() {
             &[
                 "low only when both records are valid",
                 "A pct below 100, t=y, sp=none and np=none each keep p=reject",
+                "reads only the DMARC record of {domain} itself",
+                "the policy of a parent domain can already apply",
             ],
         ),
     ] {

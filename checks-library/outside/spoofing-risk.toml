@@ -6,7 +6,7 @@ finding = ["high", "medium"]
 
 [guidance]
 title = "Others can send mail that looks like it comes from the domain"
-change = "The level for {domain} is {value}. It sums up the SPF and DMARC settings, so fix the SPF and DMARC findings of the same run. The level is low only when both records are valid: one SPF record that ends in -all or ~all within the lookup limit, and one DMARC record with p=reject for all mail. A pct below 100, t=y, sp=none and np=none each keep p=reject from covering all mail."
+change = "The level for {domain} is {value}. It sums up the SPF and DMARC settings, so fix the SPF and DMARC findings of the same run. The level is low only when both records are valid: one SPF record that ends in -all or ~all within the lookup limit, and one DMARC record with p=reject for all mail. A pct below 100, t=y, sp=none and np=none each keep p=reject from covering all mail. The level reads only the DMARC record of {domain} itself. When {domain} is a subdomain, the policy of a parent domain can already apply to it, and the risk can then be lower than the level says. The level does not change until {domain} has a DMARC record of its own."
 breaks = "Mail that a service sends for the domain without SPF or DKIM alignment is refused once the policy is reject. Move from none to quarantine and then to reject, and read the DMARC reports before each step."
 verify = "The next daily passive run reads the SPF and DMARC records of {domain} again and works out the level from them. The finding closes when the level is low."
 not_checked = "Seawall did not work out the spoofing risk of {domain}: {reason}. The reason file_proof_only means that the domain is proved by a file. Prove it by DNS to run this check."

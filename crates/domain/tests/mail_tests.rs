@@ -185,7 +185,7 @@ fn the_end_of_an_spf_policy_is_its_first_all() {
         ("v=spf1", "no_all"),
         ("v=spf1 mx", "no_all"),
         ("v=spf1  -all  redirect=other.test", "fail"),
-        ("v=spf1 redirect=%{d}.other.test", "no_all"),
+        ("v=spf1 redirect=%{i}.other.test", "no_all"),
         ("v=spf1 redirect=bad..name", "no_all"),
     ] {
         assert_eq!(all_of(&[record], &[]), Judged::Value(expected), "{record}");
@@ -222,6 +222,120 @@ fn a_redirect_takes_the_end_of_its_target() {
             "a.test: v=spf1 -all"
         ]
     );
+}
+
+#[test]
+fn a_term_that_lets_every_server_pass_is_the_end() {
+    let open: &[(&str, &[&str])] = &[
+        ("open.test", &["v=spf1 +all"]),
+        ("wide.test", &["v=spf1 ip4:0.0.0.0/0 -all"]),
+        ("deep.test", &["v=spf1 include:open.test -all"]),
+        ("moved.test", &["v=spf1 redirect=open.test"]),
+        ("closed.test", &["v=spf1 ip4:192.0.2.0/24 -all"]),
+        ("refuses.test", &["v=spf1 -include:open.test -all"]),
+        ("broken.test", &["v=spf1 nonsense +all"]),
+        ("behind.test", &["v=spf1 nonsense include:open.test -all"]),
+        ("two.test", &["v=spf1 +all", "v=spf1 +all"]),
+        ("none.test", &[]),
+        ("back.test", &["v=spf1 include:example.test -all"]),
+    ];
+    for (record, expected) in [
+        ("v=spf1 include:open.test -all", "pass"),
+        ("v=spf1 +include:OPEN.test. ~all", "pass"),
+        ("v=spf1 include:open.test", "pass"),
+        ("v=spf1 include:wide.test -all", "pass"),
+        ("v=spf1 include:deep.test -all", "pass"),
+        ("v=spf1 include:moved.test -all", "pass"),
+        ("v=spf1 include:closed.test include:open.test -all", "pass"),
+        ("v=spf1 redirect=deep.test", "pass"),
+        ("v=spf1 ip4:0.0.0.0/0 -all", "pass"),
+        ("v=spf1 +ip4:192.0.2.1/0 ?all", "pass"),
+        ("v=spf1 ip6:::/0 -all", "pass"),
+        // Not every server, or not a pass.
+        ("v=spf1 ip4:192.0.2.0/10 -all", "fail"),
+        (
+            "v=spf1 -ip4:0.0.0.0/0 ~ip6:::/0 ?ip4:0.0.0.0/0 -all",
+            "fail",
+        ),
+        ("v=spf1 -all ip4:0.0.0.0/0 include:open.test", "fail"),
+        ("v=spf1 include:closed.test -all", "fail"),
+        ("v=spf1 -include:open.test ~include:open.test -all", "fail"),
+        ("v=spf1 include:refuses.test -all", "fail"),
+        // Receivers get no pass from a name without one valid record.
+        ("v=spf1 include:broken.test -all", "fail"),
+        ("v=spf1 include:behind.test -all", "fail"),
+        ("v=spf1 include:two.test -all", "fail"),
+        ("v=spf1 include:none.test -all", "fail"),
+        ("v=spf1 include:back.test -all", "fail"),
+        ("v=spf1 include:open.test nonsense -all", "no_all"),
+        ("v=spf1 ip4:0.0.0.0/0 nonsense -all", "no_all"),
+    ] {
+        assert_eq!(all_of(&[record], open), Judged::Value(expected), "{record}");
+    }
+    let replies = zone(&["v=spf1 include:deep.test -all"], open);
+    let outcome = spf_all(DOMAIN, &replies);
+    assert_eq!(
+        outcome.evidence,
+        [
+            "example.test: v=spf1 include:deep.test -all",
+            "deep.test: v=spf1 include:open.test -all",
+            "open.test: v=spf1 +all"
+        ]
+    );
+    let level = spoofing_level(DOMAIN, &replies, &txt(DMARC, &["v=DMARC1; p=reject"]));
+    assert_eq!(level.result, Judged::Value("medium"));
+    assert_eq!(level.evidence, ["spf_all: pass"]);
+}
+
+#[test]
+fn the_macro_d_is_the_owner_of_the_record() {
+    let all = zone(
+        &["v=spf1 include:%{D}._spf.a.test redirect=%{d}._spf.b.test"],
+        &[
+            ("example.test._spf.a.test", &["v=spf1 include:x.%{d} -all"]),
+            ("x.example.test._spf.a.test", &["v=spf1 -all"]),
+            ("example.test._spf.b.test", &["v=spf1 -all"]),
+        ],
+    );
+    let (asked, replies) = rounds(&all);
+    assert_eq!(
+        asked,
+        [
+            &["example.test._spf.a.test", "example.test._spf.b.test"][..],
+            &["x.example.test._spf.a.test"]
+        ]
+    );
+    assert_eq!(spf_all(DOMAIN, &replies).result, Judged::Value("fail"));
+    assert_eq!(
+        spf_lookups(DOMAIN, &replies).result,
+        Judged::Value("within_limit")
+    );
+    let reject = txt(DMARC, &["v=DMARC1; p=reject"]);
+    assert_eq!(
+        spoofing_level(DOMAIN, &replies, &reject).result,
+        Judged::Value("low")
+    );
+    // The domain itself is a loop.
+    assert_eq!(
+        lookups_of(&["v=spf1 include:%{d} -all"], &[]),
+        Judged::Value("loop")
+    );
+
+    // Any other macro is not followed, and the evidence says so.
+    for name in ["%{i}.a.test", "%{d2}.a.test", "%{dr}.a.test", "%%{d}.test"] {
+        let own = format!("v=spf1 redirect={name}");
+        let replies = zone(&[&own], &[]);
+        assert_eq!(spf_names_needed(DOMAIN, &replies), [""; 0], "{name}");
+        let outcome = spf_all(DOMAIN, &replies);
+        assert_eq!(outcome.result, Judged::Value("no_all"), "{name}");
+        assert_eq!(
+            outcome.evidence,
+            [
+                format!("example.test: {own}"),
+                format!("example.test: redirect={name} was not followed")
+            ]
+        );
+    }
 }
 
 /// A domain whose record leads over this many redirects to a record that ends in `-all`.
@@ -369,7 +483,12 @@ fn a_syntax_error_leaves_the_policy_without_an_end() {
         "unknown=%{d}/9",
     ] {
         let record = format!("v=spf1 {term} -all");
-        assert_eq!(all_of(&[&record], &[]), Judged::Value("fail"), "{record}");
+        let others: &[(&str, &[&str])] = &[("a.test", &[]), ("_spf.a.xn--p1ai", &[])];
+        assert_eq!(
+            all_of(&[&record], others),
+            Judged::Value("fail"),
+            "{record}"
+        );
     }
     // The longest label, and one that is longer.
     for (length, expected) in [(63, "fail"), (64, "no_all")] {
@@ -1019,7 +1138,21 @@ fn a_failed_answer_is_never_a_value() {
             Judged::NotChecked(Reason::NoMx)
         );
 
-        // A failed include. `spf_all` does not read it, and `spf_record` reads the domain only.
+        // A failed include. `spf_all` reads it unless the end is `pass` anyway, and `spf_record`
+        // reads the domain only.
+        for (record, expected) in [
+            ("v=spf1 include:a.test -all", failed),
+            ("v=spf1 include:a.test", failed),
+            ("v=spf1 ip4:0.0.0.0/0 include:a.test -all", failed),
+            (
+                "v=spf1 include:a.test nonsense -all",
+                Judged::Value("no_all"),
+            ),
+        ] {
+            let mut replies = zone(&[record], &[]);
+            replies.insert("a.test".to_owned(), bad.clone());
+            assert_eq!(spf_all(DOMAIN, &replies).result, expected, "{record}");
+        }
         let mut include = zone(&["v=spf1 include:a.test +all"], &[]);
         include.insert("a.test".to_owned(), bad.clone());
         assert_eq!(spf_lookups(DOMAIN, &include).result, failed);
@@ -1045,11 +1178,13 @@ fn a_name_or_type_that_was_not_asked_is_no_answer() {
     let failed = Judged::Failed(Reason::NoAnswer);
     let nothing = Replies::new();
     let open = zone(&["v=spf1 redirect=a.test"], &[]);
+    let include = zone(&["v=spf1 include:a.test -all"], &[]);
     for outcome in [
         spf_record(DOMAIN, &nothing),
         spf_all(DOMAIN, &nothing),
         spf_lookups(DOMAIN, &nothing),
         spf_all(DOMAIN, &open),
+        spf_all(DOMAIN, &include),
         spf_lookups(DOMAIN, &open),
         caa_record(&mx(&[])),
         mta_sts_record(&caa(1), &txt("_mta-sts.example.test", &[])),
@@ -1179,7 +1314,7 @@ fn judge_all(text: &str) -> Vec<Outcome> {
 #[test]
 fn no_text_causes_a_panic_or_reaches_a_terminal_unchanged() {
     let mut texts: Vec<String> = [
-        "v=spf1 a:a.test/24//64 -include:b.test ip4:192.0.2.0/24 exists:%{i2r/}.%%.c.test redirect=d.test ~all",
+        "v=spf1 a:a.test/24//64 -include:b.test ip4:192.0.2.0/24 exists:%{i2r/}.%%.c.test redirect=%{d}.d.test ~all",
         "v=DMARC1; p=reject; sp=none; np=none; t=y; pct=50; rua=mailto:a@example.test",
         "v=STSv1; id=20260101T000000;",
         &rsa(RSA_1024),
