@@ -1,0 +1,607 @@
+//! The fold: the states of servers, their lanes, the runs and the plans, from the lines of the
+//! record.
+//!
+//! The fold holds names, states, reasons, the keys of the items of findings, ids, `seq` and times.
+//! It holds no value that was read on a server: [`crate::Source::lines`] reads those again from the
+//! record.
+//!
+//! See docs/designs/seawall.md, "11. `crates/web/`".
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use checks::{CheckLine, Covers, Library, State, counts_as_accepted};
+use gateway::report::{self, Action, Lines, Scanner, StepBody, TargetLine, Whole};
+use protocol::plan_block::parse_utc;
+use serde_json::Value;
+
+use crate::plans::{Plan, PlanStep, Plans};
+
+/// A complete run says something about now for this many seconds.
+const FRESH_SECONDS: u64 = 36 * 60 * 60;
+
+/// The place of a line in the record, and its time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct At {
+    /// The `seq` of the line.
+    pub seq: u64,
+    /// The `time` of the line, as the record has it.
+    pub time: String,
+}
+
+impl At {
+    pub(crate) fn of(line: &Value) -> At {
+        At {
+            seq: line["seq"].as_u64().unwrap_or_default(),
+            time: line["time"].as_str().unwrap_or_default().to_string(),
+        }
+    }
+}
+
+/// The small part of a line that the fold needs. A thread makes it, so the fold itself is fast.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Step {
+    Run(report::Step),
+    Plan(PlanStep),
+}
+
+impl Step {
+    /// The step of a record line, or `None` for a line that changes nothing in the fold.
+    pub(crate) fn of(line: &Value) -> Option<Step> {
+        report::Step::of(line)
+            .map(Step::Run)
+            .or_else(|| PlanStep::of(line).map(Step::Plan))
+    }
+}
+
+/// The word for a server, the worst first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Word {
+    /// A check found a weakness.
+    Problem,
+    /// A check, or the check of the whole server, could not finish.
+    CheckFailed,
+    /// Something was not checked, or nothing was checked lately.
+    NotChecked,
+    /// Every check of the profile counts as accepted, and the last complete run is not old.
+    Clean,
+}
+
+/// What the fold knows about a server now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    /// The older files are not read yet, and the lines so far have no complete run of the server.
+    /// The older files can hold a problem, so this is no word about the server.
+    NotReadYet,
+    /// The state of the server.
+    Known(Server),
+}
+
+/// The state of a server: its latest complete run, with newer lines of re-tests over it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Server {
+    /// The word for the server.
+    pub word: Word,
+    /// Whether the last complete run is more than 36 hours old, or its time cannot be read.
+    pub old: bool,
+    /// The time of the last complete run, or `None` when there is none.
+    pub checked: Option<String>,
+    /// For a server that was clean and is `NotChecked` only because its last complete run is old:
+    /// the time of that run.
+    pub clean_until: Option<String>,
+    /// The line of each check that gives its state, with its `seq`, and the line that stands for
+    /// the whole server.
+    pub lines: Lines,
+}
+
+/// A stretch of lines of one check that say the same.
+///
+/// The time after `last` is unknown, also when the next span has the same state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Span {
+    /// The state.
+    pub state: State,
+    /// The reason of `check_failed` and `not_checked`.
+    pub reason: Option<String>,
+    /// The first line that said so.
+    pub first: At,
+    /// The last line that said so.
+    pub last: At,
+    /// The run of the last line, by the `seq` of its `started` line.
+    run: u64,
+    /// The runs that ended the span, by the `seq` of their `started` lines. The target line comes
+    /// before the check lines of its run, so a line of the only run in this set takes the end back.
+    ended: BTreeSet<u64>,
+}
+
+/// A try that checked nothing: a gate line or a target line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Try {
+    /// `refused` or `check_failed` for a gate line, `not_checked` for a target line.
+    pub state: String,
+    /// The reason.
+    pub reason: Option<String>,
+    /// The line.
+    pub at: At,
+}
+
+/// What the record says about one server over time, for one profile and one machine.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Lanes {
+    /// The spans of each check, by check id, in the order of the record.
+    pub checks: BTreeMap<String, Vec<Span>>,
+    /// The tries that checked nothing, in the order of the record. Equal ones are not joined.
+    pub tries: Vec<Try>,
+}
+
+/// Something that changes the lanes of a server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Change {
+    at: At,
+    /// The run of the line, by the `seq` of its `started` line.
+    run: u64,
+    body: ChangeBody,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ChangeBody {
+    /// The line of one check.
+    Check {
+        check: String,
+        state: State,
+        reason: Option<String>,
+    },
+    /// A gate line or a target line. It ends the spans of all checks but `others`, which have a
+    /// line in the same run.
+    Whole {
+        whole: Whole,
+        others: BTreeSet<String>,
+    },
+    /// The end of a complete run that has no gate or target line for the server. It ends the spans
+    /// of the checks that have no line in the run.
+    Complete { others: BTreeSet<String> },
+}
+
+impl Change {
+    /// The change of a line of a run. `others` are the checks that have a line in the same run, as
+    /// far as they are known.
+    fn of(at: At, run: u64, line: &TargetLine, others: &BTreeSet<String>) -> Change {
+        let body = match line {
+            TargetLine::Check(line) => ChangeBody::Check {
+                check: line.check.clone(),
+                state: line.state,
+                reason: line.reason.clone(),
+            },
+            TargetLine::Whole(whole) => ChangeBody::Whole {
+                whole: whole.clone(),
+                others: others.clone(),
+            },
+        };
+        Change { at, run, body }
+    }
+}
+
+impl Lanes {
+    /// Takes the next change, in the order of `seq`.
+    fn take(&mut self, change: &Change) {
+        match &change.body {
+            ChangeBody::Check {
+                check,
+                state,
+                reason,
+            } => {
+                let spans = self.checks.entry(check.clone()).or_default();
+                if let Some(span) = spans.last_mut()
+                    && span.state == *state
+                    && span.reason == *reason
+                    && span.ended.iter().all(|run| *run == change.run)
+                {
+                    span.last = change.at.clone();
+                    span.run = change.run;
+                    span.ended.clear();
+                    return;
+                }
+                spans.push(Span {
+                    state: *state,
+                    reason: reason.clone(),
+                    first: change.at.clone(),
+                    last: change.at.clone(),
+                    run: change.run,
+                    ended: BTreeSet::new(),
+                });
+            }
+            ChangeBody::Whole { whole, others } => {
+                self.tries.push(Try {
+                    state: whole.state.clone(),
+                    reason: whole.reason.clone(),
+                    at: change.at.clone(),
+                });
+                self.end(change.run, others);
+            }
+            ChangeBody::Complete { others } => self.end(change.run, others),
+        }
+    }
+
+    /// Ends the last span of each check that has no line in this run.
+    fn end(&mut self, run: u64, others: &BTreeSet<String>) {
+        for (check, spans) in &mut self.checks {
+            if let Some(span) = spans.last_mut()
+                && span.run != run
+                && !others.contains(check)
+            {
+                span.ended.insert(run);
+            }
+        }
+    }
+}
+
+/// How far a run is, by the record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// The record has no end line of the run. That says nothing more: a gateway that was killed, or
+    /// that could not write the end line, leaves such a run until a later run of the same action
+    /// starts. Whether the run still goes is a question to the gateway (`status`).
+    Started,
+    /// Every server had its turn.
+    Complete,
+    /// The run was stopped.
+    Stopped,
+    /// The run has no end line, and a later run of the same action started. One run of each action
+    /// goes at a time, so this one is over.
+    Interrupted,
+}
+
+/// One run of `check` or `retest`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Run {
+    /// The run id.
+    pub id: String,
+    /// The operation.
+    pub action: Action,
+    /// How far the run is.
+    pub phase: Phase,
+    /// The `started` line.
+    pub first: At,
+    /// The last line of the run so far, without its `read` lines.
+    pub last: At,
+    /// The number of result lines (`check` and `refusal`) of each server of the run, by name.
+    pub lines: BTreeMap<String, u64>,
+}
+
+/// A run whose `started` line was read last, until its end line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OpenRun {
+    /// The place in the list of runs.
+    index: usize,
+    corr: String,
+    started: u64,
+    targets: BTreeMap<String, OpenTarget>,
+}
+
+/// One server of an open run.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct OpenTarget {
+    profile: Option<String>,
+    /// The machine, or `None` for a `started` line that names none.
+    machine: Option<String>,
+    /// The lines of a run of `check` so far. They count when the run is complete.
+    lines: Vec<(At, TargetLine)>,
+    /// The changes by a re-test since the start of this run of `check`.
+    retests: Vec<Change>,
+    /// The lanes from before the first of `retests`.
+    before: Option<Lanes>,
+}
+
+/// The states that the lines of the record give.
+///
+/// A caller of the page gets a fold from [`crate::Source::view`], which has checked the lines. A
+/// fold that somebody makes with `default` and [`Fold::line`] is as good as the lines that it got.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fold {
+    /// Whether the fold has every line from the first one on.
+    whole: bool,
+    /// The rule of `report`.
+    scanner: Scanner,
+    /// The newest re-test line by server name, machine and check, with its `seq`.
+    retests: BTreeMap<(String, String, String), (u64, CheckLine)>,
+    /// By server name, machine and profile.
+    lanes: BTreeMap<(String, String, String), Lanes>,
+    runs: Vec<Run>,
+    open_check: Option<OpenRun>,
+    open_retest: Option<OpenRun>,
+    plans: Plans,
+}
+
+impl Default for Fold {
+    /// The fold of a record with no line.
+    fn default() -> Fold {
+        Fold {
+            whole: true,
+            scanner: Scanner::default(),
+            retests: BTreeMap::new(),
+            lanes: BTreeMap::new(),
+            runs: Vec::new(),
+            open_check: None,
+            open_retest: None,
+            plans: Plans::default(),
+        }
+    }
+}
+
+impl Fold {
+    /// A fold that starts in the middle of the record.
+    pub(crate) fn of_newest() -> Fold {
+        Fold {
+            whole: false,
+            ..Fold::default()
+        }
+    }
+
+    pub(crate) fn whole(&self) -> bool {
+        self.whole
+    }
+
+    /// Takes the next line of the record. The caller has checked it.
+    pub fn line(&mut self, line: &Value) {
+        if let Some(step) = Step::of(line) {
+            self.step(&step);
+        }
+    }
+
+    pub(crate) fn step(&mut self, step: &Step) {
+        match step {
+            Step::Plan(step) => self.plans.step(step),
+            Step::Run(step) => {
+                self.scanner.step(step);
+                self.run_step(step);
+            }
+        }
+    }
+
+    fn run_step(&mut self, step: &report::Step) {
+        let at = At {
+            seq: step.seq,
+            time: step.time.clone(),
+        };
+        let open = match step.action {
+            Action::Check => &mut self.open_check,
+            Action::Retest => &mut self.open_retest,
+        };
+        match &step.body {
+            StepBody::Started(targets) => {
+                if let Some(open) = open.take() {
+                    self.runs[open.index].phase = Phase::Interrupted;
+                }
+                *open = Some(OpenRun {
+                    index: self.runs.len(),
+                    corr: step.corr.clone(),
+                    started: step.seq,
+                    targets: targets
+                        .iter()
+                        .map(|target| {
+                            let open = OpenTarget {
+                                profile: target.profile.clone(),
+                                machine: machine(&target.identity),
+                                ..OpenTarget::default()
+                            };
+                            (target.name.clone(), open)
+                        })
+                        .collect(),
+                });
+                self.runs.push(Run {
+                    id: step.corr.clone(),
+                    action: step.action,
+                    phase: Phase::Started,
+                    first: at.clone(),
+                    last: at,
+                    lines: targets.iter().map(|t| (t.name.clone(), 0)).collect(),
+                });
+            }
+            StepBody::Result { target, line } => {
+                let Some(open) = open.as_mut().filter(|open| open.corr == step.corr) else {
+                    return;
+                };
+                let Some(own) = open.targets.get_mut(target) else {
+                    return;
+                };
+                let run = &mut self.runs[open.index];
+                run.last = at.clone();
+                *run.lines.entry(target.clone()).or_default() += 1;
+                match step.action {
+                    Action::Check => own.lines.push((at, line.clone())),
+                    Action::Retest => {
+                        if let Some(machine) = own.machine.clone() {
+                            let started = open.started;
+                            self.retested(target, machine, started, at, line);
+                        }
+                    }
+                }
+            }
+            StepBody::Ended { complete } => {
+                let Some(open) = open.take_if(|open| open.corr == step.corr) else {
+                    return;
+                };
+                let run = &mut self.runs[open.index];
+                run.last = at.clone();
+                run.phase = if *complete {
+                    Phase::Complete
+                } else {
+                    Phase::Stopped
+                };
+                if *complete && step.action == Action::Check {
+                    self.completed(open, &at);
+                }
+            }
+        }
+    }
+
+    /// Takes a line of a re-test of this machine. It counts at once, in the lanes of each profile.
+    fn retested(&mut self, name: &str, machine: String, run: u64, at: At, line: &TargetLine) {
+        if let TargetLine::Check(line) = line {
+            let key = (name.to_string(), machine.clone(), line.check.clone());
+            self.retests.insert(key, (at.seq, line.clone()));
+        }
+        let change = Change::of(at, run, line, &BTreeSet::new());
+        // A run of `check` that is open can still get older lines into its lanes when it ends.
+        if let Some(open) = &mut self.open_check
+            && let Some(target) = open.targets.get_mut(name)
+            && target.machine.as_ref() == Some(&machine)
+            && let Some(profile) = &target.profile
+        {
+            if target.before.is_none() {
+                let key = (name.to_string(), machine.clone(), profile.clone());
+                target.before = self.lanes.get(&key).cloned();
+            }
+            target.retests.push(change.clone());
+        }
+        let first = (name.to_string(), machine.clone(), String::new());
+        for (key, lanes) in self.lanes.range_mut(first..) {
+            if key.0 != name || key.1 != machine {
+                break;
+            }
+            lanes.take(&change);
+        }
+    }
+
+    /// Puts the lines of a complete run of `check` into the lanes of its servers. Lines of a re-test
+    /// that came beside the run are put between them, in the order of `seq`.
+    fn completed(&mut self, open: OpenRun, at: &At) {
+        for (name, target) in open.targets {
+            let (Some(profile), Some(machine)) = (target.profile, target.machine) else {
+                continue;
+            };
+            let others: BTreeSet<String> = target
+                .lines
+                .iter()
+                .filter_map(|(_, line)| match line {
+                    TargetLine::Check(line) => Some(line.check.clone()),
+                    TargetLine::Whole(_) => None,
+                })
+                .collect();
+            let whole = |line: &(At, TargetLine)| matches!(line.1, TargetLine::Whole(_));
+            let has_whole = target.lines.iter().any(whole);
+            let mut changes: Vec<Change> = target
+                .lines
+                .into_iter()
+                .map(|(at, line)| Change::of(at, open.started, &line, &others))
+                .collect();
+            if !has_whole {
+                changes.push(Change {
+                    at: at.clone(),
+                    run: open.started,
+                    body: ChangeBody::Complete { others },
+                });
+            }
+            changes.extend(target.retests);
+            changes.sort_by_key(|change| change.at.seq);
+            let lanes = self.lanes.entry((name, machine, profile)).or_default();
+            if let Some(before) = target.before {
+                *lanes = before;
+            }
+            for change in &changes {
+                lanes.take(change);
+            }
+        }
+    }
+
+    /// The `targets` of the answer of the operation `report` for these servers, and whether every
+    /// line counts as accepted. Each server comes with its name, its profile and its
+    /// `scope::Target::identity`. It is the answer of `seawall report` when the view is whole.
+    pub fn report<'a>(
+        &self,
+        servers: impl IntoIterator<Item = (&'a str, &'a str, Value)>,
+        library: &Library,
+    ) -> (Vec<Value>, bool) {
+        self.scanner.finish(servers, library)
+    }
+
+    /// The state of a server with this name, profile and `scope::Target::identity`, at `now` in Unix
+    /// seconds.
+    ///
+    /// It starts from the state of `report`. A newer line of a re-test of the same machine replaces
+    /// the line of its own check, when the run has one.
+    pub fn server(&self, name: &str, profile: &str, identity: &Value, now: u64) -> Answer {
+        let Some(current) = self.scanner.current(name, profile, identity) else {
+            if !self.whole {
+                return Answer::NotReadYet;
+            }
+            return Answer::Known(Server {
+                word: Word::NotChecked,
+                old: false,
+                checked: None,
+                clean_until: None,
+                lines: Lines::default(),
+            });
+        };
+        let mut lines = current.lines.clone();
+        if let Some(machine) = machine(identity) {
+            for (check, line) in &mut lines.checks {
+                let key = (name.to_string(), machine.clone(), check.clone());
+                if let Some((seq, retest)) = self.retests.get(&key)
+                    && let Some(own) = lines.seqs.get_mut(check)
+                    && *seq > *own
+                {
+                    *own = *seq;
+                    *line = retest.clone();
+                }
+            }
+        }
+        let old =
+            parse_utc(&current.time).map_or(true, |time| now > time.saturating_add(FRESH_SECONDS));
+        let mut word = word(&lines);
+        let mut clean_until = None;
+        if word == Word::Clean && old {
+            word = Word::NotChecked;
+            clean_until = Some(current.time.clone());
+        }
+        Answer::Known(Server {
+            word,
+            old,
+            checked: Some(current.time.clone()),
+            clean_until,
+            lines,
+        })
+    }
+
+    /// The lanes of a server with this name, profile and `scope::Target::identity`, or `None` when
+    /// no complete run lists it.
+    pub fn lanes(&self, name: &str, profile: &str, identity: &Value) -> Option<&Lanes> {
+        let key = (name.to_string(), machine(identity)?, profile.to_string());
+        self.lanes.get(&key)
+    }
+
+    /// The runs of `check` and `retest`, in the order of their `started` lines.
+    pub fn runs(&self) -> &[Run] {
+        &self.runs
+    }
+
+    /// The plans, in the order of their first lines.
+    pub fn plans(&self) -> &[Plan] {
+        &self.plans.list
+    }
+}
+
+/// The key of a machine: its identity as text. A null identity names no machine.
+fn machine(identity: &Value) -> Option<String> {
+    (!identity.is_null()).then(|| identity.to_string())
+}
+
+/// The word of the worst line that does not count as accepted.
+fn word(lines: &Lines) -> Word {
+    let whole = match &lines.no_checks {
+        Some(whole) if whole.state == "not_checked" => Word::NotChecked,
+        Some(_) => Word::CheckFailed,
+        // A server with no line at all must never look clean.
+        None if lines.checks.is_empty() => Word::NotChecked,
+        None => Word::Clean,
+    };
+    lines
+        .checks
+        .values()
+        .filter(|line| !counts_as_accepted(line, &lines.checks, &Covers::default()))
+        .map(|line| match line.state {
+            State::Finding => Word::Problem,
+            State::CheckFailed => Word::CheckFailed,
+            State::NotChecked | State::Skipped | State::Clean => Word::NotChecked,
+        })
+        .fold(whole, Word::min)
+}

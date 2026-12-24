@@ -1022,6 +1022,35 @@ A hardware key there stops only the theft of the key.
     The last line of its output is `fingerprint: <fp>`, or `fingerprint: unknown` when the command did not learn it, and with `--json` the object has the key `fingerprint`, null when unknown.
     `seawall evidence anchor <file>` writes it to a file.
     The chain shows edits only against a fingerprint kept off the machine, and only if the operator keeps one.
+*   **Following the record.** A program that only reads can check the files side by side and follow the record while the gateway writes it (`crates/evidence/src/follow.rs`).
+    *   Side by side.
+        Each file is read alone, which checks each line and each link inside the file.
+        Then the first line of each file is compared with the end of the file before it.
+        Together these are the checks of `verify_chain`, with the same error texts.
+    *   New lines.
+        A look for new lines reads only the complete new lines of the last file and of new files.
+        A last line without its line feed is not a line yet.
+        In a file before the last one, it is an error.
+    *   Changed files.
+        Each file has a stamp from its last read: device, inode, length and ctime.
+        ctime counts and mtime does not, because an edit can put mtime back.
+        A file that was replaced, a last file that is shorter than what was checked, an older file with another stamp, or fewer files mean that the whole record is read again.
+        When only the ctime of the last file changed, that file is read again and must end as before, because a partial write that the gateway took back looks like this.
+        When a new file appears, the file before it is checked once more as a whole.
+        So an edit of an earlier line that came together with new lines is found then at the latest, and until then the states come from the lines as they were when they were checked.
+        Something that does not fit is read once more after 100 ms.
+    *   The last known line.
+        After a read of the whole record, the last line that was checked before must still be there with the same fingerprint, or the reader reports lost lines.
+        There is one exception, because the gateway takes back its newest line when the disk refuses it ("Write order").
+        When the last known line is gone or is another line, and the line before it is the one that it followed, the reader gives a note and no alarm.
+        That line before is settled from then on, and its loss is an alarm.
+        So a person who can write to the record folder can remove one newest line and cause only a note.
+    *   Reading a part again.
+        The reader keeps a mark every 256 lines, with the place in the file and the fingerprint before it.
+        A part is read from the mark before it to the mark after it, and both ends must match.
+        So each line that it gives is the line that was checked, also when somebody chained the lines again.
+    *   Limit.
+        Newest lines that were cut before the reader started leave a whole chain, and only an anchor shows the loss.
 *   **Format document.** [docs/evidence-schema.md](../evidence-schema.md) gives the format for a reviewer who has only the record, and how to run `scripts/verify_chain.py`.
 
 ### Re-test
@@ -1149,6 +1178,7 @@ The SSH range on the first node is for local and builder runs only.
 *   **Pros**: Fast queries.
 *   **Cons**: Nothing in the tool needs them.
 *   **Reason for Rejection**: Deferred until an interface needs it.
+    The library `crates/web` for a later page does not need one: it folds the record in memory and keeps nothing on disk ("11. `crates/web/`").
 
 #### All eight product behaviors designed in one document
 
@@ -1238,6 +1268,7 @@ Crate order, each depending only on those before it: `evidence`.
 `lookup` (uses `domain`).
 `gateway` (uses `advisories`, `checks`, `domain`, `evidence` and `protocol`).
 `executor` (uses `gateway` and `protocol`).
+`web` (uses `checks`, `evidence`, `gateway` and `protocol`).
 `cli` (uses `domain`, `evidence`, `gateway` and `protocol`).
 `helper` (uses `protocol`).
 `range-test` (uses `checks` and `protocol`).
@@ -1308,6 +1339,8 @@ Crate order, each depending only on those before it: `evidence`.
 *   `crates/evidence/src/writer.rs` (Create): `Writer::open` and `Writer::append`: serialise, append, flush, rotate by size.
 *   `crates/evidence/src/audit.rs` (Create): the check of a folder made for an auditor: the chain, the anchor, the file list and the stored content.
     [models_local_operation.md](models_local_operation.md), "Audit export", describes the folder.
+*   `crates/evidence/src/follow.rs` (Create): `Follower`, which checks files side by side, follows the record and reads a part of it again ("Record", "Following the record").
+*   `crates/evidence/tests/follow_tests.rs` (Create): files side by side against `verify_chain` on the samples and on broken copies, and parts that are read again.
 *   `crates/evidence/tests/audit_tests.rs` (Create): writes the sample audit folder, and checks it and changed copies of it.
 *   `crates/evidence/tests/chain_tests.rs` (Create): cases: edited line, removed line, swapped lines, continuation across two files.
     It also writes each fixed sample with the crate, compares it byte for byte, and verifies it with `verify_chain`.
@@ -1344,7 +1377,7 @@ Crate order, each depending only on those before it: `evidence`.
 #### 5. `crates/gateway/`
 
 *   `crates/gateway/Cargo.toml` (Create): crate definition, with the binary `seawall-gatewayd` and a library target.
-*   `crates/gateway/src/lib.rs` (Create): the library target with the public modules `scope` and `read`, which the gateway's binary and the executor share, so both check a target the same way, and `approvers`, `config` and `lookup_client`, which only the gateway and its tests use.
+*   `crates/gateway/src/lib.rs` (Create): the library target with the public modules `scope` and `read`, which the gateway's binary and the executor share, so both check a target the same way, `approvers`, `config` and `lookup_client`, which only the gateway and its tests use, and `report` and `run_line`, which the gateway and `crates/web` share.
 *   `crates/gateway/README.md` (Create): the arguments of `seawall-gatewayd`, the files of the crate, its test command and its design sections.
 *   `crates/gateway/src/main.rs` (Create): the service, its socket, caller identity, the record writer and the refusals.
 *   `crates/gateway/src/scope.rs` (Create): the scope file and its checks, the profile of each target, the domains, the lookup by name, the host-key pin and its SHA-256 fingerprint, and the expected helper checksums: `expected_helper_checksums()` gives the lines of `helper/SHA256SUMS` and `helper/SHA256SUMS.previous`, built into the gateway.
@@ -1363,6 +1396,9 @@ Crate order, each depending only on those before it: `evidence`.
     It holds the plan table with its reservation, expiry and busy targets, the plan id, the executor client, the state map and the run of `fix_approve` and `fix_reverse` against a trait for the executor, a trait for the health checks and a record write, so its unit tests fake each one.
 *   `crates/gateway/src/retest.rs` (Create): the pairs of target and check id of the record that `retest` runs ("Re-test"), as a pure scan of the record lines, and the closed pairs whose check id names no built-in check.
 *   `crates/gateway/src/report.rs` (Create): the current state of each target for `report`, from its latest complete run with the profile of the scope file, as a pure scan of the record lines, with the counts by area and exposure, the ranked findings and the exit code.
+    `crates/web` uses the same rule, so a page and `seawall report` give the same states.
+    `Step` is the small part of a line that the rule needs, so a reader can make the steps of several files side by side.
+*   `crates/gateway/src/run_line.rs` (Create): one record line of a run as `status`, `report` and `crates/web` read it, without the values that were read on the target.
 *   `crates/gateway/src/domain_flow.rs` and `crates/gateway/src/runs.rs` (Create): the ownership proof of a domain and the daily run, with their tests in `crates/gateway/tests/domain_tests.rs` and `crates/gateway/tests/lapse_tests.rs` ([domain_assessment.md](domain_assessment.md), "Runs").
 *   `crates/gateway/src/recover.rs` (Create): unfinished actions at start.
     The scan of the record into the open runs of domains, the unsettled plans, the plans to keep and the stop state, and the map from a read of `pending` to an outcome state, against a trait for the read, so its unit tests fake it.
@@ -1673,6 +1709,65 @@ Crate order, each depending only on those before it: `evidence`.
     It covers the code on `main` and grows with each feature.
 *   `docs/runs/fixes/` (Create): the record of one CI run of the fix range test, accepted by `scripts/verify_chain.py`, with a README that names the run and its commits.
 *   `docs/runs/signed-plans/` (Create): the record of one CI run of the fix range test with signed approvals, accepted by `scripts/verify_chain.py`, with a README that names the run and gives the reason that each refused plan of the `signed-plans` case returned.
+
+#### 11. `crates/web/`
+
+The data of a later page: a library that reads the record itself, checks every line and folds the lines into states.
+No program uses it yet, and it has no screen, no route and no command.
+It has no thread, socket or timer of its own that outlives a call: its caller calls `Source::advance` again and again, with a pause of 500 ms when there is nothing to do.
+
+*   `crates/web/Cargo.toml` and `crates/web/README.md` (Create): the crate definition, and the files, the use and the tests of the crate.
+*   `crates/web/src/lib.rs` (Create): the public items.
+*   `crates/web/src/source.rs` (Create): `Source`, which reads and follows the record.
+    *   The first load.
+        It reads the newest files first, as many side by side as the machine has cores, from 2 to 8.
+        When a file starts more than 30 days before now, the first view opens and says that it is not whole.
+        The older files follow, with a look for new lines between two reads, and at the end a fold of all lines replaces the first one.
+        The time in a line only picks where the first view opens, and never what is checked.
+    *   Trouble.
+        `Source::view` gives the states or one of four troubles, and no state beside a trouble.
+        `Reading` is the first read, or a read of the whole record after something in it changed.
+        `Broken` names the file, the line and the reason.
+        `Lost` means that the last known line is not in the record ("Following the record").
+        Both stay until the caller asks for a new check with `check_again`.
+        `Unreadable` is an I/O error, and the next call tries again.
+    *   Values.
+        The fold holds no value that was read on a server.
+        `Source::lines` reads the lines of a part again and checks that they are the lines that the states come from.
+*   `crates/web/src/fold.rs` (Create): `Fold`, the states of servers, their lanes and the runs.
+    *   Two answers for a server.
+        `Fold::report` is the answer of the operation `report` when the view is whole.
+        `Fold::server` puts newer lines of `retest` over it: the line of a re-test of the same machine gives the state of its own check when its `seq` is higher than that of the check's line in the current run.
+    *   The word for a server.
+        It is that of the worst line that does not count as accepted: Problem, Check failed, Not checked, Clean, in this order.
+        A clean server whose last complete run is more than 36 hours old is Not checked, with the time of that run.
+        An old problem keeps its word and is marked as old, because hiding a known problem is worse than an old date.
+        While the older files are not read, a server with no complete run so far has the answer "not read yet" and no word.
+    *   Lanes.
+        For each server and check, a lane is a list of spans: a state, a reason, and the first and the last line that said so.
+        Nothing fills the time between two spans.
+        A gate line, a target line, or a complete run of `check` without a line of the check ends its span.
+        A gate line or a target line is also listed as a try.
+        The lines are put in the order of `seq`, also when a re-test went beside a run of `check`.
+    *   Runs.
+        The phase "started" says only that the record holds no end line.
+        A gateway that was killed, or whose record write failed, leaves such a run until a later run of the same action starts.
+        Whether the run still goes is a question to the gateway (`status`).
+*   `crates/web/src/plans.rs` (Create): the plans, with one state from the last line that sets one.
+    A plan starts with its `check` line of `fix_plan`, or with its apply intent when that line is missing.
+    An outcome with a state that the fold does not know for its action is unknown.
+    A refusal is a line of its plan and leaves the state as it is, with two exceptions: `stopped` of `fix_plan` means that the gateway kept no plan, and `plan_expired` of `fix_approve` that it removed a waiting plan.
+    "Planned" says only that the plan was made.
+    Whether it still waits is a question to the gateway (`plan_show`), because a gateway that starts again forgets a waiting plan and writes no line.
+*   `crates/web/tests/source_tests.rs` and `crates/web/tests/fold_tests.rs` (Create): a record that changes while the source follows it, the first load, and the tables of states, lanes and plans.
+*   `crates/web/tests/by_hand.rs` (Create): the time to check 1 GB, and the comparison with `report` on a record of the test range.
+
+The first states of a record of 1 GB must be there within 10 seconds on a machine with 8 cores.
+On 2026-12-24, a record of 1.03 GB (1,674,456 lines in 62 files, 28 days of one check a day of 200 servers) took 5.6 seconds and 4.4 seconds in two runs, with 1.3 GB of memory at the peak.
+The machine had 11 cores and was busy with other work, with a load of about 17 in the first run and 11 in the second, so these are no times of a quiet machine.
+The measurement on a quiet machine is still open.
+All lines were from the last 30 days, so the first view and the whole record came at the same time.
+When a quiet machine with 8 cores misses the limit, a saved point to start from becomes a task of its own.
 
 ### Verification Plan
 

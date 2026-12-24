@@ -12,9 +12,11 @@
 //! port and the host key of each target, and a target whose scope-file entry now has others, or
 //! whose run has none, has no complete run.
 //!
-//! `Scanner` takes the record lines one at a time, as `evidence::read_chain` gives them, and
-//! keeps the lines of the open run and the latest state of each target in each profile. `finish` gives the
-//! answer. Area and exposure come from the built-in library, because a record line holds
+//! [`Step`] is the small part of a record line that the rule needs. A reader of many files makes the
+//! steps side by side. [`Scanner`] takes them, or the lines as `evidence::read_chain` gives them, one
+//! at a time and in the order of the record. It keeps the lines of the open run and the latest state
+//! of each target in each profile. [`Scanner::finish`] gives the answer of the operation, and
+//! [`Scanner::current`] the state of one target, for the page. Area and exposure come from the built-in library, because a record line holds
 //! neither. The module reads no file and runs no command.
 //!
 //! See docs/designs/check_library.md, "Changes to the gateway's check flow" and "Exit codes".
@@ -24,7 +26,7 @@ use std::collections::BTreeMap;
 use checks::{CheckLine, Covers, Library, State, counts_as_accepted};
 use serde_json::{Value, json};
 
-use crate::RunLine;
+use crate::run_line::RunLine;
 
 /// The exposures, in the order of their ranks 1 to 4.
 const EXPOSURES: [&str; 4] = [
@@ -46,47 +48,189 @@ fn rank(exposure: &str) -> usize {
         + 1
 }
 
+/// The operation whose run a step belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    /// A run of `check`.
+    Check,
+    /// A run of `retest`. The rule of `report` does not count it.
+    Retest,
+}
+
+/// The part of a `run`, `check` or `refusal` line of a run that the rule needs. It holds no value
+/// that was read on the target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    /// The operation of the run.
+    pub action: Action,
+    /// The `seq` of the line.
+    pub seq: u64,
+    /// The `time` of the line.
+    pub time: String,
+    /// The id of the run.
+    pub corr: String,
+    /// What the line says.
+    pub body: StepBody,
+}
+
+/// What a [`Step`] says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StepBody {
+    /// The run started on these targets.
+    Started(Vec<StartedTarget>),
+    /// The run ended.
+    Ended {
+        /// Whether every target had its turn. A run that was stopped is not complete.
+        complete: bool,
+    },
+    /// A line about a target.
+    Result {
+        /// The name of the target.
+        target: String,
+        /// What it says.
+        line: TargetLine,
+    },
+}
+
+/// A target of a run, as its `started` line lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartedTarget {
+    /// The name.
+    pub name: String,
+    /// The profile. `None` in a re-test, and for a line without one, which matches no profile of a
+    /// scope file.
+    pub profile: Option<String>,
+    /// The `scope::Target::identity` of the target in the run, or null in a line without one.
+    pub identity: Value,
+}
+
+/// A line about a target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TargetLine {
+    /// The line of one check.
+    Check(CheckLine),
+    /// A line that stands for the whole target.
+    Whole(Whole),
+}
+
+/// The state and the reason of a line that stands for the whole target: a gate line or the target
+/// line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Whole {
+    /// `refused` or `check_failed` for a gate line, `not_checked` for the target line.
+    pub state: String,
+    /// The reason.
+    pub reason: Option<String>,
+}
+
+impl Step {
+    /// The step of a record line, or `None` for a line that belongs to no run of `check` or
+    /// `retest`, or that says nothing about a target, such as a `read` line.
+    pub fn of(line: &Value) -> Option<Step> {
+        if line["component"] != "gateway" {
+            return None;
+        }
+        let action = match line["action"].as_str() {
+            Some("check") => Action::Check,
+            Some("retest") => Action::Retest,
+            _ => return None,
+        };
+        // A refusal of a request that started no run can have a null `corr`.
+        let corr = line["corr"].as_str()?;
+        let body = match line["kind"].as_str() {
+            Some("run") => StepBody::of_run(&line["outputs"]),
+            // A `run_in_progress` refusal has the run's `corr` and no target.
+            Some("check" | "refusal") => StepBody::Result {
+                target: line["target"].as_str()?.to_string(),
+                line: TargetLine::of(line),
+            },
+            _ => return None,
+        };
+        Some(Step {
+            action,
+            seq: line["seq"].as_u64().unwrap_or_default(),
+            time: line["time"].as_str().unwrap_or_default().to_string(),
+            corr: corr.to_string(),
+            body,
+        })
+    }
+}
+
+impl StepBody {
+    /// The body of a `run` line with these `outputs`.
+    fn of_run(outputs: &Value) -> StepBody {
+        if outputs["phase"] != "started" {
+            return StepBody::Ended {
+                complete: outputs["phase"] == "complete",
+            };
+        }
+        let names = outputs["targets"].as_array().into_iter().flatten();
+        StepBody::Started(
+            names
+                .filter_map(Value::as_str)
+                .map(|name| StartedTarget {
+                    name: name.to_string(),
+                    profile: outputs["profiles"][name].as_str().map(str::to_string),
+                    identity: outputs["hosts"][name].clone(),
+                })
+                .collect(),
+        )
+    }
+}
+
+impl TargetLine {
+    /// A `check` or `refusal` line. A line that is not the line of one check stands for the whole
+    /// target.
+    fn of(line: &Value) -> TargetLine {
+        if let Some(check) = RunLine::of_record(line).and_then(|line| line.check_line()) {
+            return TargetLine::Check(check);
+        }
+        let state = if line["kind"] == "refusal" {
+            Some("refused")
+        } else {
+            line["state"].as_str()
+        };
+        TargetLine::Whole(Whole {
+            state: state.unwrap_or_default().to_string(),
+            reason: line["outputs"]["reason"].as_str().map(str::to_string),
+        })
+    }
+}
+
 /// The lines of one target in one run.
-#[derive(Debug, Default)]
-struct Lines {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Lines {
     /// The check lines, by check id.
-    checks: BTreeMap<String, CheckLine>,
-    /// The state and reason of the line that stands for the whole target: a gate line or the
-    /// target line.
-    no_checks: Option<Value>,
+    pub checks: BTreeMap<String, CheckLine>,
+    /// The `seq` of each check line, by check id. The answer of `report` does not show it.
+    pub seqs: BTreeMap<String, u64>,
+    /// The line that stands for the whole target, when there is one.
+    pub no_checks: Option<Whole>,
 }
 
 /// The state of one target after its latest complete run with one profile.
-#[derive(Debug)]
-struct Current {
-    corr: String,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Current {
+    /// The id of the run.
+    pub corr: String,
     /// The `scope::Target::identity` of the target in the run, or null in a line without one.
-    identity: Value,
+    pub identity: Value,
     /// The `time` of the run's `complete` line.
-    time: Value,
-    lines: Lines,
-}
-
-/// One target of the open run.
-#[derive(Debug)]
-struct OpenTarget {
-    /// The profile of the target in the run. `None` for a `started` line without one, which
-    /// matches no profile of a scope file.
-    profile: Option<String>,
-    identity: Value,
-    lines: Lines,
+    pub time: String,
+    /// The lines of the target.
+    pub lines: Lines,
 }
 
 /// The run whose `started` line was read last, until its end line.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct OpenRun {
     corr: String,
-    /// The targets of the run, by name.
-    targets: BTreeMap<String, OpenTarget>,
+    /// The targets of the run, by name, with their lines so far.
+    targets: BTreeMap<String, (StartedTarget, Lines)>,
 }
 
 /// Reads the record one line at a time.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Scanner {
     open: Option<OpenRun>,
     /// By target name and profile. A run replaces the state of its own profile only.
@@ -96,74 +240,63 @@ pub struct Scanner {
 impl Scanner {
     /// Takes the next line of the record.
     pub fn line(&mut self, line: &Value) {
-        if line["component"] != "gateway" || line["action"] != "check" {
-            return;
-        }
-        // A refusal of a request that started no run can have a null `corr`.
-        let Some(corr) = line["corr"].as_str() else {
-            return;
-        };
-        match line["kind"].as_str() {
-            Some("run") => self.run(corr, line),
-            Some("check" | "refusal") => {
-                // A `run_in_progress` refusal has the run's `corr` and no target.
-                if let Some(open) = self.open.as_mut().filter(|o| o.corr == corr)
-                    && let Some(target) = line["target"].as_str()
-                    && let Some(target) = open.targets.get_mut(target)
-                {
-                    target.lines.add(line);
-                }
-            }
-            _ => {}
+        if let Some(step) = Step::of(line) {
+            self.step(&step);
         }
     }
 
-    /// Takes a `run` line: `started` opens the run, `complete` makes its lines the state of its
-    /// targets, and `stopped` drops them.
-    fn run(&mut self, corr: &str, line: &Value) {
-        let outputs = &line["outputs"];
-        match outputs["phase"].as_str() {
-            Some("started") => {
-                let targets = outputs["targets"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .map(|name| {
-                        let target = OpenTarget {
-                            profile: outputs["profiles"][name].as_str().map(str::to_string),
-                            identity: outputs["hosts"][name].clone(),
-                            lines: Lines::default(),
-                        };
-                        (name.to_string(), target)
-                    })
-                    .collect();
+    /// Takes the step of the next line of the record. `started` opens the run, `complete` makes its
+    /// lines the state of its targets, and `stopped` drops them.
+    pub fn step(&mut self, step: &Step) {
+        if step.action != Action::Check {
+            return;
+        }
+        match &step.body {
+            StepBody::Started(targets) => {
                 self.open = Some(OpenRun {
-                    corr: corr.to_string(),
-                    targets,
+                    corr: step.corr.clone(),
+                    targets: targets
+                        .iter()
+                        .map(|t| (t.name.clone(), (t.clone(), Lines::default())))
+                        .collect(),
                 });
             }
-            phase => {
-                let Some(open) = self.open.take_if(|o| o.corr == corr) else {
+            StepBody::Result { target, line } => {
+                if let Some(open) = self.open.as_mut().filter(|o| o.corr == step.corr)
+                    && let Some((_, lines)) = open.targets.get_mut(target)
+                {
+                    lines.add(line, step.seq);
+                }
+            }
+            StepBody::Ended { complete } => {
+                let Some(open) = self.open.take_if(|o| o.corr == step.corr) else {
                     return;
                 };
-                if phase != Some("complete") {
+                if !complete {
                     return;
                 }
-                for (name, target) in open.targets {
+                for (name, (target, lines)) in open.targets {
                     let Some(profile) = target.profile else {
                         continue;
                     };
                     let current = Current {
                         corr: open.corr.clone(),
                         identity: target.identity,
-                        time: line["time"].clone(),
-                        lines: target.lines,
+                        time: step.time.clone(),
+                        lines,
                     };
                     self.current.insert((name, profile), current);
                 }
             }
         }
+    }
+
+    /// The state of a target after its latest complete run with this profile, or `None` when it has
+    /// none. When that run has another identity, it is a run of another machine and does not count.
+    pub fn current(&self, name: &str, profile: &str, identity: &Value) -> Option<&Current> {
+        self.current
+            .get(&(name.to_string(), profile.to_string()))
+            .filter(|c| c.identity == *identity)
     }
 
     /// The `targets` of the answer, in the order of `targets`, and whether every line of every
@@ -180,10 +313,7 @@ impl Scanner {
         let targets = targets
             .into_iter()
             .map(|(name, profile, identity)| {
-                let current = self
-                    .current
-                    .get(&(name.to_string(), profile.to_string()))
-                    .filter(|c| c.identity == identity);
+                let current = self.current(name, profile, &identity);
                 let (entry, ok) = entry(name, profile, current, library);
                 accepted &= ok;
                 entry
@@ -194,19 +324,15 @@ impl Scanner {
 }
 
 impl Lines {
-    /// Takes a `check` or `refusal` line of the target. A line that is not the line of one check
-    /// stands for the whole target.
-    fn add(&mut self, line: &Value) {
-        if let Some(check) = RunLine::of_record(line).and_then(|line| line.check_line()) {
-            self.checks.insert(check.check.clone(), check);
-            return;
+    /// Takes the next line of the target.
+    fn add(&mut self, line: &TargetLine, seq: u64) {
+        match line {
+            TargetLine::Check(check) => {
+                self.checks.insert(check.check.clone(), check.clone());
+                self.seqs.insert(check.check.clone(), seq);
+            }
+            TargetLine::Whole(whole) => self.no_checks = Some(whole.clone()),
         }
-        let state = if line["kind"] == "refusal" {
-            json!("refused")
-        } else {
-            line["state"].clone()
-        };
-        self.no_checks = Some(json!({ "state": state, "reason": line["outputs"]["reason"] }));
     }
 }
 
@@ -225,16 +351,22 @@ fn count<'a>(counts: &mut Counts<'a>, name: &'a str, state: State) {
 }
 
 /// The entry of one target in the answer, and whether all of its lines count as accepted.
-fn entry(name: &str, profile: &str, current: Option<&Current>, library: &Library) -> (Value, bool) {
+pub fn entry(
+    name: &str,
+    profile: &str,
+    current: Option<&Current>,
+    library: &Library,
+) -> (Value, bool) {
     let none = Lines::default();
     let lines = current.map_or(&none, |c| &c.lines);
     // A target with no line at all must never look clean.
-    let no_checks = lines.no_checks.clone().or_else(|| {
-        lines
-            .checks
-            .is_empty()
-            .then(|| json!({ "state": "not_checked", "reason": "no_complete_run" }))
-    });
+    let no_checks = match &lines.no_checks {
+        Some(whole) => Some(json!({ "state": whole.state, "reason": whole.reason })),
+        None if lines.checks.is_empty() => {
+            Some(json!({ "state": "not_checked", "reason": "no_complete_run" }))
+        }
+        None => None,
+    };
     let mut accepted = no_checks.is_none();
     let mut by_area = Counts::new();
     let mut by_exposure = Counts::new();

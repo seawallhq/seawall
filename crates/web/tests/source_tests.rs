@@ -1,0 +1,531 @@
+//! Tests of the source: a record that changes while a program follows it, and the first load.
+
+mod support;
+
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
+
+use evidence::{Event, Kind, State, Writer, record_files};
+use protocol::plan_block::parse_utc;
+use serde_json::json;
+use support::{
+    LOGIN, ROOT, TempDir, append, complete, event, identity, one_pass, plan, planned, result, run,
+};
+use web::{Answer, PlanState, Source, Trouble, Word};
+
+const TIME: &str = "2026-12-20T12:00:00Z";
+/// Each file of these records has a few lines.
+const FILE_BYTES: u64 = 2500;
+
+fn now() -> u64 {
+    parse_utc(TIME).unwrap() + 60
+}
+
+/// Advances until there is nothing more to do at once.
+fn settle(source: &mut Source) {
+    while source.advance(now()) {}
+}
+
+/// The word for a server with the profile `strict`, or `None` while it is not read yet.
+fn word_of(source: &Source, server: &str) -> Option<Word> {
+    match source
+        .view()
+        .unwrap()
+        .fold
+        .server(server, "strict", &identity(server), now())
+    {
+        Answer::Known(server) => Some(server.word),
+        Answer::NotReadYet => None,
+    }
+}
+
+fn word(source: &Source) -> Option<Word> {
+    word_of(source, "web-1")
+}
+
+fn trouble(source: &Source) -> Trouble {
+    source.view().unwrap_err().clone()
+}
+
+/// A record with a finding in its last complete run, a source that has read it, and the writer.
+struct Followed {
+    tmp: TempDir,
+    dir: PathBuf,
+    writer: Writer,
+    source: Source,
+}
+
+impl Followed {
+    fn new() -> Followed {
+        let tmp = TempDir::new();
+        let dir = tmp.record();
+        let mut writer = Writer::open(&dir, FILE_BYTES).unwrap();
+        for corr in ["r1", "r2", "r3"] {
+            append(
+                &mut writer,
+                &complete(TIME, corr, "web-1", &[(LOGIN, "clean"), (ROOT, "clean")]),
+            );
+        }
+        append(
+            &mut writer,
+            &complete(TIME, "r4", "web-1", &[(LOGIN, "finding"), (ROOT, "clean")]),
+        );
+        let mut source = Source::open(&dir);
+        settle(&mut source);
+        assert_eq!(word(&source), Some(Word::Problem));
+        assert!(source.view().unwrap().whole);
+        assert!(files(&dir).len() > 2);
+        Followed {
+            tmp,
+            dir,
+            writer,
+            source,
+        }
+    }
+}
+
+fn files(dir: &Path) -> Vec<PathBuf> {
+    record_files(dir).unwrap()
+}
+
+fn last_file(dir: &Path) -> PathBuf {
+    files(dir).pop().unwrap()
+}
+
+/// Changes a line of a file at the same length and puts the mtime back.
+fn edit(path: &Path, line: usize) {
+    // Some kernels give two writes in one short tick the same ctime.
+    thread::sleep(Duration::from_millis(20));
+    let mtime = fs::metadata(path).unwrap().modified().unwrap();
+    let text = fs::read_to_string(path).unwrap();
+    let mut lines: Vec<String> = text.split_inclusive('\n').map(str::to_string).collect();
+    lines[line] = lines[line].replace("inst-1", "inst-2");
+    let edited = lines.concat();
+    assert!(edited.len() == text.len() && edited != text);
+    // In place, so the inode stays.
+    let mut file = OpenOptions::new().write(true).open(path).unwrap();
+    file.write_all(edited.as_bytes()).unwrap();
+    file.set_modified(mtime).unwrap();
+}
+
+/// Cuts this many lines from the end of a file.
+fn cut(path: &Path, count: usize) {
+    let text = fs::read_to_string(path).unwrap();
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let keep: usize = lines[..lines.len() - count].iter().map(|l| l.len()).sum();
+    let file = OpenOptions::new().write(true).open(path).unwrap();
+    file.set_len(keep as u64).unwrap();
+}
+
+fn seq_of_first_line(path: &Path) -> u64 {
+    let text = fs::read_to_string(path).unwrap();
+    let line: serde_json::Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    line["seq"].as_u64().unwrap()
+}
+
+/// T7a. The fault that only this test finds: a state from a record with an edited line.
+#[test]
+fn a_line_changed_at_the_same_length_hides_every_state() {
+    for older in [false, true] {
+        for by_lines in [false, true] {
+            let Followed {
+                tmp: _tmp,
+                dir,
+                mut writer,
+                mut source,
+            } = Followed::new();
+            // The last file has two lines at least, so its first line is not the newest one.
+            while fs::read_to_string(last_file(&dir)).unwrap().lines().count() < 2 {
+                let line = result(TIME, "check", "none", "web-1", LOGIN, "clean");
+                append(&mut writer, &[line]);
+            }
+            settle(&mut source);
+            let path = if older {
+                files(&dir).swap_remove(0)
+            } else {
+                last_file(&dir)
+            };
+            let seq = seq_of_first_line(&path);
+            assert_eq!(source.lines(seq, seq).unwrap().len(), 1);
+            edit(&path, 0);
+            if by_lines {
+                assert_eq!(source.lines(seq, seq), Err(Trouble::Reading));
+                assert_eq!(trouble(&source), Trouble::Reading);
+            }
+            settle(&mut source);
+            assert!(
+                matches!(trouble(&source), Trouble::Broken { .. }),
+                "older {older}, by lines {by_lines}: {:?}",
+                source.view()
+            );
+        }
+    }
+}
+
+/// T7a, for lines that somebody chained again: each line fits, and they are not those that were
+/// checked.
+#[test]
+fn lines_that_were_chained_again_are_lost() {
+    let tmp = TempDir::new();
+    let dir = tmp.record();
+    let mut writer = Writer::open(&dir, 1 << 20).unwrap();
+    append(
+        &mut writer,
+        &complete(TIME, "r1", "web-1", &[(LOGIN, "finding")]),
+    );
+    let mut source = Source::open(&dir);
+    settle(&mut source);
+    let path = last_file(&dir);
+    let len = fs::metadata(&path).unwrap().len();
+    // The file stays the same one, with the same length.
+    fs::write(&path, b"").unwrap();
+    let mut events = complete(TIME, "r1", "web-1", &[(LOGIN, "finding")]);
+    events[1].installation = "inst-2".into();
+    append(&mut Writer::open(&dir, 1 << 20).unwrap(), &events);
+    assert_eq!(fs::metadata(&path).unwrap().len(), len);
+    settle(&mut source);
+    assert!(matches!(trouble(&source), Trouble::Lost { seq: 3, .. }));
+}
+
+/// T7b. The fault that only this test finds: lines are lost and nobody sees it.
+#[test]
+fn lines_cut_at_a_line_end_are_lost() {
+    // Two lines at once, and then the last line twice with no new line between.
+    for at_once in [true, false] {
+        let tmp = TempDir::new();
+        let dir = tmp.record();
+        let mut writer = Writer::open(&dir, 1 << 20).unwrap();
+        let seq = append(
+            &mut writer,
+            &complete(TIME, "r1", "web-1", &[(LOGIN, "clean"), (ROOT, "clean")]),
+        );
+        let mut source = Source::open(&dir);
+        settle(&mut source);
+        let lost = if at_once {
+            cut(&last_file(&dir), 2);
+            seq
+        } else {
+            // The gateway can take back one line. The line before it had a line after it.
+            cut(&last_file(&dir), 1);
+            settle(&mut source);
+            assert_eq!(source.view().unwrap().taken_back, Some(seq));
+            cut(&last_file(&dir), 1);
+            seq - 1
+        };
+        settle(&mut source);
+        assert!(matches!(trouble(&source), Trouble::Lost { seq, .. } if seq == lost));
+    }
+}
+
+/// Removes the last line as the gateway does: the file goes when it was the only line.
+fn take_back(dir: &Path) {
+    let path = last_file(dir);
+    if fs::read_to_string(&path).unwrap().lines().count() == 1 {
+        fs::remove_file(path).unwrap();
+    } else {
+        cut(&path, 1);
+    }
+}
+
+/// T7c. The fault that only this test finds: a foreign record passes, or a restored copy gives an
+/// alarm.
+#[test]
+fn a_replaced_record_is_lost_and_a_copy_is_not() {
+    let mut r = Followed::new();
+    let aside = r.tmp.0.join("aside");
+    fs::rename(&r.dir, &aside).unwrap();
+    fs::create_dir(&r.dir).unwrap();
+    for path in files(&aside) {
+        fs::copy(&path, r.dir.join(path.file_name().unwrap())).unwrap();
+    }
+    assert!(r.source.advance(now()));
+    assert_eq!(trouble(&r.source), Trouble::Reading);
+    settle(&mut r.source);
+    assert_eq!(word(&r.source), Some(Word::Problem));
+    assert_eq!(r.source.view().unwrap().taken_back, None);
+
+    fs::rename(&r.dir, r.tmp.0.join("copy")).unwrap();
+    let mut other = Writer::open(&r.dir, FILE_BYTES).unwrap();
+    for corr in ["o1", "o2", "o3", "o4", "o5"] {
+        append(
+            &mut other,
+            &complete(TIME, corr, "web-1", &[(LOGIN, "clean"), (ROOT, "clean")]),
+        );
+    }
+    settle(&mut r.source);
+    assert!(matches!(trouble(&r.source), Trouble::Lost { .. }));
+}
+
+/// T7d. The fault that only this test finds: an alarm for a full disk, or a state without its line.
+#[test]
+fn a_newest_line_that_was_taken_back_gives_a_note() {
+    // With this size, each line has a file of its own, so the gateway removes the file.
+    for file_bytes in [1 << 20, 1] {
+        for replaced in [false, true] {
+            let tmp = TempDir::new();
+            let dir = tmp.record();
+            let mut writer = Writer::open(&dir, file_bytes).unwrap();
+            append(
+                &mut writer,
+                &complete(TIME, "r1", "web-1", &[(LOGIN, "finding")]),
+            );
+            let seq = append(
+                &mut writer,
+                &complete(TIME, "r2", "web-1", &[(LOGIN, "clean")]),
+            );
+            let mut source = Source::open(&dir);
+            settle(&mut source);
+            assert_eq!(word(&source), Some(Word::Clean));
+
+            // The line that goes is the `complete` line, which made the server clean.
+            take_back(&dir);
+            if replaced {
+                let mut writer = Writer::open(&dir, file_bytes).unwrap();
+                append(
+                    &mut writer,
+                    &[run(TIME, "check", "r2", "stopped", "strict", &["web-1"])],
+                );
+            }
+            settle(&mut source);
+            let case = format!("{file_bytes} {replaced}");
+            assert_eq!(word(&source), Some(Word::Problem), "{case}");
+            assert_eq!(source.view().unwrap().taken_back, Some(seq), "{case}");
+            assert_eq!(source.view().unwrap().fold, &one_pass(&dir), "{case}");
+        }
+    }
+    // A record of one line.
+    for replaced in [false, true] {
+        let tmp = TempDir::new();
+        let dir = tmp.record();
+        let start = |corr: &str| run(TIME, "check", corr, "started", "strict", &["web-1"]);
+        append(&mut Writer::open(&dir, FILE_BYTES).unwrap(), &[start("r1")]);
+        let mut source = Source::open(&dir);
+        settle(&mut source);
+        assert_eq!(source.view().unwrap().fold.runs().len(), 1);
+        take_back(&dir);
+        if replaced {
+            append(&mut Writer::open(&dir, FILE_BYTES).unwrap(), &[start("r2")]);
+        }
+        settle(&mut source);
+        let view = source.view().unwrap();
+        assert_eq!(view.taken_back, Some(1), "{replaced}");
+        let ids: Vec<&str> = view.fold.runs().iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, if replaced { vec!["r2"] } else { vec![] });
+    }
+}
+
+/// T7e. The fault that only this test finds: an alarm, or a read of everything, for a normal write.
+#[test]
+fn half_a_line_is_not_a_line_yet() {
+    let mut r = Followed::new();
+    let path = last_file(&r.dir);
+    let before = fs::metadata(&path).unwrap().len();
+    // One more line in the same file, written by a second writer with room for it.
+    let more = [run(TIME, "check", "r5", "started", "strict", &["web-1"])];
+    append(&mut Writer::open(&r.dir, 1 << 20).unwrap(), &more);
+    let text = fs::read(&path).unwrap();
+    let (half, runs) = (before + 40, r.source.view().unwrap().fold.runs().len());
+    let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+    // One look each time: a read of everything would first hide the states.
+    let look = |source: &mut Source, count: usize, what: &str| {
+        assert!(!source.advance(now()), "{what}");
+        assert_eq!(source.view().unwrap().fold.runs().len(), count, "{what}");
+    };
+    file.set_len(half).unwrap();
+    look(&mut r.source, runs, "half a line");
+    file.set_len(before).unwrap();
+    look(&mut r.source, runs, "taken back");
+    // The same between two looks: the length stays and the ctime does not.
+    file.set_len(half).unwrap();
+    file.set_len(before).unwrap();
+    look(&mut r.source, runs, "taken back unseen");
+    file.write_all(&text[before as usize..half as usize])
+        .unwrap();
+    look(&mut r.source, runs, "half a line again");
+    file.write_all(&text[half as usize..]).unwrap();
+    look(&mut r.source, runs + 1, "the rest");
+    assert_eq!(r.source.view().unwrap().taken_back, None);
+
+    // A source that starts at half a line.
+    file.write_all(b"{\"v\":4,").unwrap();
+    let mut source = Source::open(&r.dir);
+    settle(&mut source);
+    assert_eq!(source.view().unwrap().fold.runs().len(), runs + 1);
+}
+
+/// T7f. The fault that only this test finds: a state beside a broken line.
+#[test]
+fn a_line_that_does_not_fit_hides_every_state_until_it_is_checked_again() {
+    let mut r = Followed::new();
+    let path = last_file(&r.dir);
+    let good = fs::metadata(&path).unwrap().len();
+    let stray = result(TIME, "check", "x", "web-1", LOGIN, "clean").to_line(99, &"a".repeat(64));
+    let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+    writeln!(file, "{stray}").unwrap();
+    settle(&mut r.source);
+    let broken = trouble(&r.source);
+    let line = fs::read_to_string(&path).unwrap().lines().count();
+    assert!(
+        matches!(&broken, Trouble::Broken { file, line: l, .. } if *file == path && *l == line),
+        "{broken:?}"
+    );
+    for _ in 0..3 {
+        settle(&mut r.source);
+        assert_eq!(trouble(&r.source), broken);
+        assert_eq!(r.source.lines(1, 1), Err(broken.clone()));
+    }
+    // A repair alone opens nothing. The check does.
+    file.set_len(good).unwrap();
+    settle(&mut r.source);
+    assert_eq!(trouble(&r.source), broken);
+    r.source.check_again();
+    assert_eq!(trouble(&r.source), Trouble::Reading);
+    settle(&mut r.source);
+    assert_eq!(word(&r.source), Some(Word::Problem));
+
+    let aside = r.tmp.0.join("aside");
+    fs::rename(&r.dir, &aside).unwrap();
+    settle(&mut r.source);
+    assert!(matches!(trouble(&r.source), Trouble::Unreadable(_)));
+    assert!(matches!(r.source.lines(1, 1), Err(Trouble::Unreadable(_))));
+    fs::rename(&aside, &r.dir).unwrap();
+    settle(&mut r.source);
+    assert_eq!(word(&r.source), Some(Word::Problem));
+}
+
+/// T7g. The fault that only this test finds: an edit hides behind new lines.
+#[test]
+fn an_edit_that_came_with_new_lines_is_found_at_the_next_file() {
+    let tmp = TempDir::new();
+    let dir = tmp.record();
+    let mut writer = Writer::open(&dir, 1 << 20).unwrap();
+    append(
+        &mut writer,
+        &complete(TIME, "r1", "web-1", &[(LOGIN, "finding")]),
+    );
+    let mut source = Source::open(&dir);
+    settle(&mut source);
+    edit(&last_file(&dir), 0);
+    append(
+        &mut writer,
+        &complete(TIME, "r2", "web-1", &[(LOGIN, "finding")]),
+    );
+    settle(&mut source);
+    // Until the next file, the states come from the lines as they were when they were checked.
+    assert_eq!(word(&source), Some(Word::Problem));
+    let mut writer = Writer::open(&dir, 1).unwrap();
+    append(
+        &mut writer,
+        &[run(TIME, "check", "r3", "started", "strict", &["web-1"])],
+    );
+    settle(&mut source);
+    assert!(matches!(trouble(&source), Trouble::Broken { line: 2, .. }));
+}
+
+/// S1. The fault that only this test finds: an alarm in normal work.
+#[test]
+fn a_record_that_grows_beside_the_source_gives_no_trouble() {
+    let tmp = TempDir::new();
+    let dir = tmp.record();
+    let mut writer = Writer::open(&dir, FILE_BYTES).unwrap();
+    append(
+        &mut writer,
+        &complete(TIME, "r0", "web-1", &[(LOGIN, "clean")]),
+    );
+    let mut source = Source::open(&dir);
+    settle(&mut source);
+    let done = AtomicBool::new(false);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            for i in 1..40 {
+                let state = if i % 3 == 0 { "finding" } else { "clean" };
+                let (check, retest) = (format!("r{i}"), format!("t{i}"));
+                let mut events =
+                    complete(TIME, &check, "web-1", &[(LOGIN, state), (ROOT, "clean")]);
+                // A re-test goes beside the run.
+                events.insert(1, run(TIME, "retest", &retest, "started", "", &["web-1"]));
+                events.insert(3, result(TIME, "retest", &retest, "web-1", LOGIN, "clean"));
+                events.push(run(TIME, "retest", &retest, "complete", "", &["web-1"]));
+                append(&mut writer, &events);
+            }
+            done.store(true, Ordering::SeqCst);
+        });
+        while !done.load(Ordering::SeqCst) {
+            source.advance(now());
+            assert!(source.view().is_ok(), "{:?}", source.view());
+        }
+    });
+    settle(&mut source);
+    let view = source.view().unwrap();
+    assert!(view.whole && view.checked == view.total && view.taken_back.is_none());
+    assert_eq!(view.fold, &one_pass(&dir));
+}
+
+/// S2. The fault that only this test finds: a run or a plan across the cut of the first load is
+/// lost, or an old problem looks like a server that was never checked.
+#[test]
+fn a_run_and_a_plan_across_the_cut_are_whole_at_the_end() {
+    const OLD: &str = "2026-10-01T12:00:00Z";
+    let tmp = TempDir::new();
+    let dir = tmp.record();
+    // Each line has a file of its own, and at most 8 files are read at once. So the first read
+    // begins inside the run of web-1.
+    let mut writer = Writer::open(&dir, 1).unwrap();
+    append(
+        &mut writer,
+        &complete(OLD, "r1", "web-2", &[(LOGIN, "finding")]),
+    );
+    append(&mut writer, &[planned(OLD, "p1", "web-2")]);
+    append(
+        &mut writer,
+        &[run(OLD, "check", "r2", "started", "strict", &["web-1"])],
+    );
+    let line = |n: usize, time| result(time, "check", "r2", "web-1", &format!("c-{n:02}"), "clean");
+    let old: Vec<Event> = (0..30).map(|n| line(n, OLD)).collect();
+    append(&mut writer, &old);
+    let fix = |kind, action, outputs, state| {
+        event(TIME, kind, action, "p1", Some("web-2"), outputs, state)
+    };
+    append(
+        &mut writer,
+        &[
+            line(30, TIME),
+            fix(Kind::Approval, "fix_approve", plan("p1"), None),
+            fix(
+                Kind::Outcome,
+                "apply",
+                json!({ "plan_id": "p1" }),
+                Some(State::Applied),
+            ),
+            run(TIME, "check", "r2", "complete", "strict", &["web-1"]),
+        ],
+    );
+    let mut source = Source::open(&dir);
+    while source.view().is_err() {
+        assert!(source.advance(now()));
+    }
+    let view = source.view().unwrap();
+    assert!(!view.whole && view.checked < view.total);
+    assert!(view.fold.plans().is_empty());
+    assert_eq!(word_of(&source, "web-2"), None);
+    assert_eq!(word_of(&source, "web-1"), None);
+    // A line that comes during the load.
+    append(
+        &mut writer,
+        &[run(TIME, "retest", "t1", "started", "", &["web-1"])],
+    );
+    while !source.view().unwrap().whole {
+        assert_eq!(word_of(&source, "web-2"), None);
+        source.advance(now());
+    }
+    settle(&mut source);
+    assert_eq!(word_of(&source, "web-2"), Some(Word::Problem));
+    assert_eq!(word_of(&source, "web-1"), Some(Word::Clean));
+    let view = source.view().unwrap();
+    assert_eq!(view.fold.plans()[0].state, PlanState::Applied);
+    assert_eq!(view.fold, &one_pass(&dir));
+}

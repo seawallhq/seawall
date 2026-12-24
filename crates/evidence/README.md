@@ -1,6 +1,6 @@
 # crates/evidence
 
-This crate is the library of the record: it writes record lines, reads them back and verifies the chain of fingerprints. It implements "Record" and "3. `crates/evidence/`" of [docs/designs/seawall.md](../../docs/designs/seawall.md). The format is in [docs/evidence-schema.md](../../docs/evidence-schema.md).
+This crate is the library of the record: it writes record lines, reads them back and verifies the chain of fingerprints. It also follows a record while the gateway writes it. It implements "Record" and "3. `crates/evidence/`" of [docs/designs/seawall.md](../../docs/designs/seawall.md). The format is in [docs/evidence-schema.md](../../docs/evidence-schema.md).
 
 ## Files
 
@@ -8,8 +8,10 @@ This crate is the library of the record: it writes record lines, reads them back
 *   [src/event.rs](src/event.rs): the versions, the kinds and the states of each version, the reasons of version 2 and the key order of a line.
 *   [src/writer.rs](src/writer.rs): `Writer::open` and `Writer::append`, which write, flush and start a new file by size.
 *   [src/audit.rs](src/audit.rs): the check of a folder made for an auditor, and the form of its file list.
+*   [src/follow.rs](src/follow.rs): `Follower`, for a program that only reads. It checks the files side by side, looks for new lines, and reads a part of the record again. "Following the record" in the design gives the rules.
 *   [tests/audit_tests.rs](tests/audit_tests.rs): writes the sample audit folder, and checks it and changed copies of it.
 *   [tests/chain_tests.rs](tests/chain_tests.rs): an edited line, a removed line, swapped lines, a chain across two files, the version of each line, the four fixed samples and `read_chain` against `read_all` and `verify_chain`. A snapshot ends at its last line after more appends.
+*   [tests/follow_tests.rs](tests/follow_tests.rs): files checked side by side against `verify_chain`, and parts that are read again. The tests of a record that changes are in [crates/web](../web/README.md).
 *   [tests/sample/v1/](tests/sample/v1/): the frozen version 1 sample, a record of seven lines in two files, and its last fingerprint in `last-fingerprint`.
 *   [tests/sample/mixed/](tests/sample/mixed/): the frozen mixed sample, the version 1 sample continued with version 2 lines, and its last fingerprint.
 *   [tests/sample/v3/](tests/sample/v3/): the frozen version 3 sample, the mixed sample continued with version 3 lines, and its last fingerprint.

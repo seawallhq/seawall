@@ -130,6 +130,8 @@ The gateway never waits for it.
     It gives the time of plans and answers, and the day in UTC that the checks compare with.
 *   [src/report.rs](src/report.rs): the current state of each target for `report`, from the record.
     "Current state" of [docs/designs/check_library.md](../../docs/designs/check_library.md) says which run counts.
+    The module is in the library, because [crates/web](../web/README.md) uses the same rule.
+*   [src/run_line.rs](src/run_line.rs): one record line of a run, as `status`, `report` and [crates/web](../web/README.md) read it.
 *   [src/retest.rs](src/retest.rs): the pairs of target and check id that `retest` runs, from the record lines.
     A closed pair stays closed, so a weakness that returns after a fix is found again.
     An open finding runs too when only a person can fix it.

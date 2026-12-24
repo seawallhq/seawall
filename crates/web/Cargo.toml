@@ -1,0 +1,14 @@
+[package]
+name = "web"
+version = "0.0.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+checks = { path = "../checks" }
+evidence = { path = "../evidence" }
+gateway = { path = "../gateway" }
+protocol = { path = "../protocol" }
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
