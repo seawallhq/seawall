@@ -1,6 +1,6 @@
 # crates/cli
 
-This crate is `seawall`, the command line of Seawall. It implements the commands of the design, "7. `crates/cli/`" in [docs/designs/seawall.md](../../docs/designs/seawall.md): `init`, `key create`, `key show`, `scope check`, `evidence`, `check`, `status`, `report`, `fix plan`, `fix approve`, `fix export`, `fix reverse`, `stop`, `resume`, `retest`, `advisories import`, `advisories status` and `uninstall`. The approver's key and the signing of plans follow "Approver-signed plans" in [docs/designs/check_library.md](../../docs/designs/check_library.md). Each command, its output and its exit codes are in [docs/agents.md](../../docs/agents.md).
+This crate is `seawall`, the command line of Seawall. It implements the commands of the design, "7. `crates/cli/`" in [docs/designs/seawall.md](../../docs/designs/seawall.md): `init`, `key create`, `key show`, `probe key`, `scope check`, `evidence`, `check`, `status`, `report`, `fix plan`, `fix approve`, `fix export`, `fix reverse`, `stop`, `resume`, `retest`, `advisories import`, `advisories status` and `uninstall`. The approver's key and the signing of plans follow "Approver-signed plans" in [docs/designs/check_library.md](../../docs/designs/check_library.md). Each command, its output and its exit codes are in [docs/agents.md](../../docs/agents.md).
 
 ## Files
 
@@ -9,8 +9,9 @@ This crate is `seawall`, the command line of Seawall. It implements the commands
 *   [src/output.rs](src/output.rs): the result of a command and how it is printed: the text lines or the one `--json` line in printable ASCII, and the fingerprint line.
 *   [src/record.rs](src/record.rs): the direct reads of the record. It verifies the record, with one retry after a failed read, and gives the failure of a read.
 *   [src/commands/](src/commands/): one file for each command group, with the unit tests of its code. [mod.rs](src/commands/mod.rs) lists the files.
-    *   [init.rs](src/commands/init.rs): `init`, with its folders, its files and the key pairs.
+    *   [init.rs](src/commands/init.rs): `init`, with its folders, its files and the key pairs. It also holds the writer of a key pair and the rollback, which `probe key` uses too.
     *   [key.rs](src/commands/key.rs): `key create` and `key show`, the approver's key pair, and the passphrase prompt. From a terminal, `rpassword` reads the passphrase without echo. When standard input is not a terminal, `key create` reads one line of it for each prompt. `fix approve` uses the prompt on the terminal only.
+    *   [probe.rs](src/commands/probe.rs): `probe key`, the key pair for the gateway's connection to the probe. The command is part of [docs/designs/domain_assessment.md](../../docs/designs/domain_assessment.md), "The probe key writer".
     *   [scope.rs](src/commands/scope.rs): `scope check`.
     *   [evidence.rs](src/commands/evidence.rs): `evidence verify`, `evidence export` and `evidence anchor`. `evidence verify` with `<record>` checks a copy or an audit folder with the code of [crates/evidence](../evidence/README.md).
     *   [check.rs](src/commands/check.rs): `check`. It starts a run and prints its `corr`. It asks `status` of the run every 2 seconds and prints each target's line when the target is done. When the run ends, it asks for the results of each target that has some, page by page, and prints them. It exits with the run's `exit`. It stops following after one hour per target plus 2 minutes, with `run_timeout`. An error after the start names the run. After a lost gateway or `run_timeout`, it says that the run can still be going. After the end of the run, it says that the run has ended.

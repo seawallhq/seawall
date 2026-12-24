@@ -34,6 +34,8 @@ Give the agent's user the operators group only:
     It is only worth something off the machine, out of the agent's reach.
 *   Never run `seawall uninstall`.
     It removes the tool from the machine, and it is for the person who installed it.
+*   Never run `seawall probe key`.
+    It makes a key as root, and it is for the person who installed the tool.
 
 `seawall fix approve` signs only for a person at a terminal, with a locked key file or a hardware key.
 These rules stop an accident, and an agent that runs as a user of its own.
@@ -57,7 +59,7 @@ An agent can stop the gateway, and only a person in the approvers group can resu
 An agent can also send `draft_add` on the gateway socket, to store a draft check file for a person to approve.
 An approved file does not run yet.
 The gateway answers the operation `status` for one run of `check` or `retest` only, and refuses `evidence_export` with `not_available` for now.
-The commands `init`, `status`, `evidence verify`, `evidence export` and `evidence anchor` read and write files, not the socket.
+The commands `init`, `probe key`, `status`, `evidence verify`, `evidence export` and `evidence anchor` read and write files, not the socket.
 The files decide who can run them.
 `seawall status --run <corr>` is the one exception: it asks the gateway about a run.
 
@@ -65,13 +67,14 @@ The files decide who can run them.
 
 The program is `seawall`.
 Its code is in [crates/cli/](../crates/cli/README.md), with one file for each command group in [crates/cli/src/commands/](../crates/cli/src/commands/mod.rs).
-It has twenty commands:
+It has twenty-one commands:
 
 | Command | What it does |
 | --- | --- |
 | `seawall init` | Creates the installation identifier and the two SSH key pairs |
 | `seawall key create --id <key id>` | Creates an approver's signing key. For a person in the approvers group only |
 | `seawall key show` | Prints the approver line of a signing key |
+| `seawall probe key` | Creates the SSH key pair of the gateway for the probe. For the person who installed the tool only |
 | `seawall scope check` | Asks the gateway to check each target, or one |
 | `seawall check` | Asks the gateway to run its checks against each target, or one, and follows the run until it ends |
 | `seawall status` | Prints the latest state of each check and target from the record, or the state of one run |
@@ -109,7 +112,7 @@ A refusal with any other reason is `bad_response`.
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | The command did what it asked. For `scope check`, every target is `clean`, with no approver key line. For `retest`, the run completed and every result is `clean`. For `status`, every result is `clean`. For `check` and `status --run`, the run's `exit` is 0. For `report`, the answer's `exit` is 0. For `fix plan`, the gateway made a plan. For `key create`, the key pair is written, and for `key show`, the line is printed. For `fix approve`, every plan ended `applied`. For `fix export`, every file is written. For `fix reverse`, the plan state is `reversed`. For `stop` and `resume`, the gateway accepted the request. For `advisories import` and `advisories status`, every release has data that is not stale. For `uninstall`, every removal and command succeeded. |
+| 0 | The command did what it asked. For `scope check`, every target is `clean`, with no approver key line. For `retest`, the run completed and every result is `clean`. For `status`, every result is `clean`. For `check` and `status --run`, the run's `exit` is 0. For `report`, the answer's `exit` is 0. For `fix plan`, the gateway made a plan. For `key create`, the key pair is written, and for `key show`, the line is printed. For `probe key`, the key pair is written. For `fix approve`, every plan ended `applied`. For `fix export`, every file is written. For `fix reverse`, the plan state is `reversed`. For `stop` and `resume`, the gateway accepted the request. For `advisories import` and `advisories status`, every release has data that is not stale. For `uninstall`, every removal and command succeeded. |
 | 1 | Any other result. `error` gives the reason. For `fix approve` and `fix reverse`, `state` gives the result when `error` is null. |
 | 2 | A usage error, such as an unknown command or a missing argument |
 
@@ -222,6 +225,46 @@ The output is the output of `key create` without the `key` line and field.
 The line is a valid line of a target's approvers file.
 The tool's file `/etc/seawall/approvers` takes the same fields in the order `<key id> <user> <key type> <base64 public key>`, as [install.md](install.md) shows.
 `key_invalid` means that the file cannot be read, is not an OpenSSH public key of those types, or has no key id as its comment.
+
+### seawall probe key
+
+```text
+seawall probe key [--etc <dir>] [--keys <dir>] [--gateway-user <name>]
+```
+
+An agent never runs this command.
+The person who installed the tool runs it as root, with `sudo seawall probe key`, after `seawall init` has ended without an error.
+It creates the SSH key pair for the gateway's connection to the probe of domain assessment.
+The probe is not built yet, and no program uses the key.
+[docs/install.md](install.md), "4. Create the installation and the keys", gives the step and the repair after an interrupted run.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--etc` | `/etc/seawall` | The configuration folder of `init`. Its file `installation` marks a finished `init` |
+| `--keys` | `/var/lib/seawall/keys` | The key folder of `init`, which gets `gw/probe` and `probe.pub` |
+| `--gateway-user` | `seawall-gw` | The user of the gateway service, owner of the probe key. It must own `<keys>/gw`, so give the same name as to `init` |
+
+The private key `gw/probe` has mode 0600 and belongs to the gateway user.
+It is an Ed25519 key in OpenSSH form with no passphrase, because a service uses it.
+The public key `probe.pub` has mode 0644.
+The command writes no record line and talks to no gateway.
+
+```text example
+probe_key: <keys>/gw/probe
+public_key: <keys>/probe.pub
+fingerprint: unknown
+```
+
+The JSON fields are `probe_key` and `public_key`, the two paths.
+
+| Reason | Exit | When |
+| --- | --- | --- |
+| None | 0 | The key pair is written. |
+| `not_initialised` | 1 | `<etc>/installation` is missing, because `init` did not run, has not finished, or got another `--etc`. The reason is the same when `<keys>/gw` is missing or is not a folder. Nothing is written. |
+| `already_exists` | 1 | `<keys>/gw/probe` or `<keys>/probe.pub` exists. Nothing changes. |
+| `unknown_user` | 1 | The gateway user does not exist. Nothing is written. |
+| `wrong_user` | 1 | The user of `--gateway-user` does not own `<keys>/gw`, so the gateway cannot read a key of that user. Nothing is written. |
+| `io_error` | 1 | A look at a file, the user lookup or a write failed, for example because the command does not run as root. The run removes what it created. |
 
 ### seawall scope check
 
@@ -1190,6 +1233,7 @@ It is for tests only, because `systemctl` and `chown` still act on the live mach
 [docs/install.md](install.md), "Uninstall", gives the steps.
 
 The text output has one line for each item it removed, in order: `removed <path>`, `removed user <name>` or `removed group <name>`.
+When the files `gw/probe` and `probe.pub` of the probe key exist, each has a line before the line of the key folder.
 A run that removed nothing prints `nothing to remove`.
 Then it prints:
 
