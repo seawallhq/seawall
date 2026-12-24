@@ -94,18 +94,23 @@ The two fonts come from release v1.10.0 of [Geist](https://github.com/vercel/gei
 
 ## Build-time tools outside Cargo
 
-These tools check the repository. They never ship with Seawall: no crate of the workspace depends on them, and nothing in `packaging/` installs them.
+everystate checks the repository. Node.js builds the page of `seawall web`. zig compiles the C code of `ring` for the release builds of `seawall`. None of these tools ships with Seawall: no crate of the workspace depends on them, and nothing in `packaging/` installs them.
 
 | Tool | Version | Used by | License | Newest release |
 | --- | --- | --- | --- | --- |
 | [everystate](https://github.com/mattzcarey/everystate), a TLA+ model checker with the command line of TLC | 0.4.14 | The step `specs` of `scripts/check.sh` (`everystate test specs/suite.json`), `scripts/tests/test_record_conform.sh`, and the step `conform` of `scripts/check-integration.sh` (`everystate conform`). [specs/README.md](../specs/README.md) says what they check | MIT | 0.4.14, released on 2026-12-22, checked on 2026-12-23 |
 | [Node.js](https://nodejs.org/) with its `npm` | 26.15.1 in CI. On a laptop, 22.12.0 or later | The step `web` of `scripts/check.sh` (`xtask web-build --check`), which builds the page of [web/](../web/README.md), and the step of the `ci` workflow that runs `npm audit signatures` | MIT | 26.15.1, the newest long-term support release, released on 2026-12-17, checked on 2026-12-24 |
+| [zig](https://ziglang.org/), whose `zig cc` is the C compiler of the reproducible builds | 0.17.1 | `cli-build` and `cli-check` of [crates/xtask](../crates/xtask/README.md), and through them the step `cli-check` of `scripts/check.sh`. [docs/reproducible-builds.md](reproducible-builds.md) says why the build pins a C compiler | MIT | 0.17.1, released on 2026-11-02, checked on 2026-12-24 |
 
 Install everystate on a laptop with `cargo install --locked everystate --version 0.4.14`, as [AGENTS.md](../AGENTS.md), "Before you begin", says. The workflows `ci` and `integration` download the release asset `everystate-linux-x64.tar.gz` of the GitHub release `v0.4.14`. They check its SHA-256 against `ea859928a337615de7eb28498c0788bdbe705238134728af9c25c62d435dcb6e`, the digest that GitHub publishes for the asset.
 
 `scripts/check.sh` and `scripts/check-integration.sh` refuse another version of everystate: `everystate --version` must print `everystate 0.4.14`. A version update changes the two workflows, the two scripts, the stub everystate in `scripts/tests/test_check_integration.sh`, AGENTS.md and this table.
 
 The `ci` workflow downloads `node-v26.15.1-linux-x64.tar.gz` from nodejs.org. It checks its SHA-256 against `1866b4e5a0116e006cdffd40c32980429760613406df18fa5e8900efd0a662cd`, the line of the file in `SHASUMS256.txt` of the release. A version update changes the workflow, AGENTS.md and this table. The lowest version stands in `engines` of `web/package.json`, and `npm ci` refuses an older Node.js.
+
+Install zig from its [download page](https://ziglang.org/download/) or a package manager that has version 0.17.1. When the first `zig` on `PATH` is another version, set `SEAWALL_ZIG` to the path of zig 0.17.1. The workflow `ci` downloads `zig-x86_64-linux-0.17.1.tar.xz` and checks its SHA-256 against `3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a`, the value in the download index of zig.
+
+`xtask` refuses another version of zig. A version update changes `ZIG_VERSION` in `crates/xtask/src/cli.rs` with its tests, the workflow `ci`, AGENTS.md, `crates/xtask/README.md`, `docs/reproducible-builds.md`, the design [models_local_operation.md](designs/models_local_operation.md) and this page. It also changes the bytes of the next release builds.
 
 ## Pinned files of nuclei
 

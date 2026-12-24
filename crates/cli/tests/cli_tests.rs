@@ -188,6 +188,22 @@ impl Init {
     }
 }
 
+/// A normal build is no release. This test fails when the caller exports `SEAWALL_RELEASE_TAG`,
+/// because `seawall` is then built with that name.
+#[test]
+fn the_version_says_that_a_normal_build_is_no_release() {
+    let want = format!(
+        "seawall {} not a release build\n",
+        env!("CARGO_PKG_VERSION")
+    );
+    for args in [&["--version"][..], &["-V"], &["--json", "--version"]] {
+        let out = run(args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        assert_eq!(stdout(&out), want, "{args:?}");
+        assert_eq!(stderr(&out), "", "{args:?}");
+    }
+}
+
 #[test]
 fn init_creates_the_identifier_and_the_keys() {
     let t = Init::new();

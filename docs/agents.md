@@ -127,6 +127,8 @@ A refusal with any other reason is `bad_response`.
 A usage error comes from the argument parser.
 It prints text on standard error, also with `--json`.
 `seawall --help`, and `--help` after any command words, prints the usage and exits 0.
+`seawall --version` prints `seawall <version> <release name>`, or `seawall <version> not a release build`, and exits 0.
+Both print text without a fingerprint line, also with `--json`.
 
 The reasons of the record, which every command that reads the record can give, `status` included:
 

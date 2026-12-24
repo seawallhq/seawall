@@ -1,13 +1,20 @@
 //! The build tool of the workspace: builds and tests the static helper `seawall-helper` and
-//! writes `helper/SHA256SUMS`, or compares the build with `helper/SHA256SUMS.release`. It also
-//! starts the test binaries of `scripts/check.sh`, counts the lines of tests and of the product,
-//! and builds the page of `web/`.
+//! writes `helper/SHA256SUMS`, or compares the build with `helper/SHA256SUMS.release`. It builds
+//! the command line `seawall` for a release. It also starts the test binaries of
+//! `scripts/check.sh`, counts the lines of tests and of the product, and builds the page of `web/`.
 //!
 //! docs/designs/check_library.md, "The Rust helper", and its paragraph "Reproducible builds" give
-//! the commands of the helper. crates/xtask/README.md describes every command for a reader.
+//! the commands of the helper. docs/reproducible-builds.md gives those of the command line.
+//! crates/xtask/README.md describes every command for a reader.
+//!
+//! This file holds the arguments, the build of the helper and what both builds share. `cli.rs`
+//! builds the command line, and `files.rs` holds the checksum file, the comparison and the copy of
+//! the source.
 
 #![forbid(unsafe_code)]
 
+mod cli;
+mod files;
 mod test_lines;
 mod test_run;
 mod web;
@@ -27,7 +34,12 @@ const USAGE: &str = "usage: xtask helper-build [--target <triple>] [--check-rele
        xtask web-build [--check]
        xtask test-run <ledger> <refuse|skip> <test binary> [<argument of the test binary>...]
        xtask test-lines <base>
-<triple> is x86_64-unknown-linux-musl or aarch64-unknown-linux-musl";
+       xtask cli-build --target <triple> [--release <name>]
+       xtask cli-check --target <triple> [--release <name>]
+       xtask sums <folder>
+       xtask compare <file> <file>
+<triple> is x86_64-unknown-linux-musl or aarch64-unknown-linux-musl, and for cli-build and
+cli-check also aarch64-apple-darwin or x86_64-apple-darwin. <name> has the form v1.2.3";
 
 /// The lock that one `helper-build` holds for its whole run, relative to the workspace root.
 const LOCK_PATH: &str = "target/xtask/helper-build.lock";
@@ -80,6 +92,19 @@ enum Cmd {
     WebBuild {
         check: bool,
     },
+    /// `cli-build`, or with `check` the command `cli-check`.
+    Cli {
+        target: &'static cli::CliTarget,
+        release: Option<String>,
+        check: bool,
+    },
+    Sums {
+        dir: PathBuf,
+    },
+    Compare {
+        a: PathBuf,
+        b: PathBuf,
+    },
 }
 
 /// Parses the arguments after the program name. The error is the reason of a usage error.
@@ -87,24 +112,39 @@ fn parse_args(args: &[String]) -> Result<Cmd, String> {
     let Some((sub, rest)) = args.split_first() else {
         return Err("no subcommand".to_string());
     };
-    if sub == "test-run" {
-        return TestRun::parse(rest).map(Cmd::TestRun);
-    }
-    if sub == "test-lines" {
-        return match rest {
-            [base] => Ok(Cmd::TestLines { base: base.clone() }),
-            _ => Err("test-lines needs one base commit".to_string()),
-        };
-    }
-    if sub == "web-build" {
-        return match rest {
-            [] => Ok(Cmd::WebBuild { check: false }),
-            [word] if word == "--check" => Ok(Cmd::WebBuild { check: true }),
-            _ => Err("web-build takes no argument but --check".to_string()),
-        };
-    }
-    if sub != "helper-build" && sub != "helper-test" {
-        return Err(format!("unknown subcommand: {sub}"));
+    match sub.as_str() {
+        "helper-build" | "helper-test" => {}
+        "test-run" => return TestRun::parse(rest).map(Cmd::TestRun),
+        "test-lines" => {
+            return match rest {
+                [base] => Ok(Cmd::TestLines { base: base.clone() }),
+                _ => Err("test-lines needs one base commit".to_string()),
+            };
+        }
+        "web-build" => {
+            return match rest {
+                [] => Ok(Cmd::WebBuild { check: false }),
+                [word] if word == "--check" => Ok(Cmd::WebBuild { check: true }),
+                _ => Err("web-build takes no argument but --check".to_string()),
+            };
+        }
+        "cli-build" | "cli-check" => return parse_cli_args(sub, rest),
+        "sums" => {
+            let [dir] = paths_only(rest)?[..] else {
+                return Err("sums needs one folder".to_string());
+            };
+            return Ok(Cmd::Sums { dir: dir.into() });
+        }
+        "compare" => {
+            let [a, b] = paths_only(rest)?[..] else {
+                return Err("compare needs two files".to_string());
+            };
+            return Ok(Cmd::Compare {
+                a: a.into(),
+                b: b.into(),
+            });
+        }
+        _ => return Err(format!("unknown subcommand: {sub}")),
     }
     let mut target = None;
     let mut check_release = false;
@@ -142,6 +182,71 @@ fn parse_args(args: &[String]) -> Result<Cmd, String> {
         Some(target) => Ok(Cmd::HelperTest { target }),
         None => Err("helper-test needs --target <triple>".to_string()),
     }
+}
+
+/// Parses the options of `cli-build` and `cli-check`.
+fn parse_cli_args(sub: &str, rest: &[String]) -> Result<Cmd, String> {
+    let mut target = None;
+    let mut release = None;
+    let mut words = rest.iter();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--target" => {
+                if target.is_some() {
+                    return Err("--target given twice".to_string());
+                }
+                let Some(triple) = words.next() else {
+                    return Err("--target needs a triple".to_string());
+                };
+                let Some(t) = cli::CliTarget::from_triple(triple) else {
+                    return Err(format!("unknown target: {triple}"));
+                };
+                target = Some(t);
+            }
+            "--release" => {
+                if release.is_some() {
+                    return Err("--release given twice".to_string());
+                }
+                let Some(name) = words.next() else {
+                    return Err("--release needs a name".to_string());
+                };
+                if !is_release_name(name) {
+                    return Err(format!("not a release name of the form v1.2.3: {name:?}"));
+                }
+                release = Some(name.clone());
+            }
+            other => return Err(format!("unknown option: {other}")),
+        }
+    }
+    match target {
+        Some(target) => Ok(Cmd::Cli {
+            target,
+            release,
+            check: sub == "cli-check",
+        }),
+        None => Err(format!("{sub} needs --target <triple>")),
+    }
+}
+
+/// The words of a command that takes paths and no option.
+fn paths_only(rest: &[String]) -> Result<Vec<&str>, String> {
+    match rest.iter().find(|word| word.starts_with("--")) {
+        Some(option) => Err(format!("unknown option: {option}")),
+        None => Ok(rest.iter().map(String::as_str).collect()),
+    }
+}
+
+/// Whether a name has the form of a release tag, `vX.Y.Z`, as the tag filter of
+/// `.github/workflows/release.yml` takes it.
+fn is_release_name(name: &str) -> bool {
+    let Some(numbers) = name.strip_prefix('v') else {
+        return false;
+    };
+    let parts: Vec<&str> = numbers.split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Removes the `.` and `..` parts of a path by hand, with no symbolic link resolved, so that
@@ -229,7 +334,8 @@ const NO_COMMENT_LD: &str = "crates/xtask/no-comment.ld";
 /// The version of the fixed build settings that cargo cannot see: the contents of the linker
 /// script and the `-C metadata` scheme of `wrapped_rustc_args`. Raise it with every change to
 /// `wrapped_rustc_args`. It goes into the metadata key and into the name of the linker script's
-/// copy, so a change gives new `CARGO_ENCODED_RUSTFLAGS` and cargo rebuilds every crate.
+/// copy, so a change gives new `CARGO_ENCODED_RUSTFLAGS` and cargo rebuilds every crate. The macOS
+/// flags of `cli.rs` do not name the script, so it also goes into the name of the build folder there.
 const SCHEME: &str = "2";
 
 /// The file name of the linker script's copy under `target/xtask/`: a hash of `SCHEME` and of the
@@ -238,6 +344,28 @@ fn linker_script_name(scheme: &str, script: &[u8]) -> String {
     let mut input = format!("scheme={scheme}\n").into_bytes();
     input.extend_from_slice(script);
     format!("no-comment-{}.ld", &sha256_hex(&input)[..16])
+}
+
+/// Writes the copy of the linker script to `dir` and returns its path. A file with the right bytes
+/// stays as it is. Otherwise the text goes to a name of this process and is renamed, so that a
+/// second run never reads half a script.
+fn write_linker_script(dir: &Path, script: &[u8]) -> Result<PathBuf, Failure> {
+    let path = dir.join(linker_script_name(SCHEME, script));
+    if fs::read(&path).ok().as_deref() == Some(script) {
+        return Ok(path);
+    }
+    create_dir(dir)?;
+    let new = path.with_extension(format!("{}.new", std::process::id()));
+    if let Err(err) = fs::write(&new, script).and_then(|()| fs::rename(&new, &path)) {
+        let _ = fs::remove_file(&new);
+        return Err(fail(format!("cannot write {}: {err}", path.display())));
+    }
+    Ok(path)
+}
+
+/// Makes a folder with its parents.
+fn create_dir(dir: &Path) -> Result<(), Failure> {
+    fs::create_dir_all(dir).map_err(|err| fail(format!("cannot create {}: {err}", dir.display())))
 }
 
 /// The variable that tells the rustc wrapper the pinned channel.
@@ -250,12 +378,7 @@ const WRAPPER_VAR: &str = "XTASK_INNER_RUSTC_WRAPPER";
 /// The value of `CARGO_ENCODED_RUSTFLAGS`: the flags of "Reproducible builds", one per
 /// field, separated by the 0x1f byte, so that a folder name with a space stays one flag.
 fn encoded_rustflags(workspace: &Path, cargo_home: &Path, linker_script: &Path) -> OsString {
-    let mut remap_workspace = OsString::from("--remap-path-prefix=");
-    remap_workspace.push(workspace);
-    remap_workspace.push("=/seawall");
-    let mut remap_cargo_home = OsString::from("--remap-path-prefix=");
-    remap_cargo_home.push(cargo_home);
-    remap_cargo_home.push("=/cargo");
+    let [remap_workspace, remap_cargo_home] = remap_flags(workspace, cargo_home);
     let mut no_comment = OsString::from("link-arg=-T");
     no_comment.push(linker_script);
     let flags = [
@@ -268,6 +391,26 @@ fn encoded_rustflags(workspace: &Path, cargo_home: &Path, linker_script: &Path) 
         remap_workspace,
         remap_cargo_home,
     ];
+    join_flags(&flags)
+}
+
+/// The names that a program holds in place of the folder of the clone and of the cargo home.
+const REMAP_NAMES: [&str; 2] = ["/seawall", "/cargo"];
+
+/// The flags that keep the folder of the clone and the cargo home out of a program.
+fn remap_flags(workspace: &Path, cargo_home: &Path) -> [OsString; 2] {
+    let [workspace_name, cargo_home_name] = REMAP_NAMES;
+    [(workspace, workspace_name), (cargo_home, cargo_home_name)].map(|(path, name)| {
+        let mut flag = OsString::from("--remap-path-prefix=");
+        flag.push(path);
+        flag.push("=");
+        flag.push(name);
+        flag
+    })
+}
+
+/// Joins flags with the 0x1f byte, the form of `CARGO_ENCODED_RUSTFLAGS`.
+fn join_flags(flags: &[OsString]) -> OsString {
     let mut out = OsString::new();
     for (i, flag) in flags.iter().enumerate() {
         if i > 0 {
@@ -282,9 +425,10 @@ fn encoded_rustflags(workspace: &Path, cargo_home: &Path, linker_script: &Path) 
 /// bytes of the helper or move the outputs. `RUSTC_WRAPPER` and `CARGO_BUILD_RUSTC_WRAPPER` are
 /// removed too, but their value runs inside the wrapper of xtask (see `child_env`).
 fn is_removed(name: &str) -> bool {
-    const EXACT: [&str; 13] = [
+    const EXACT: [&str; 14] = [
         "RUSTFLAGS",
         "CARGO_BUILD_RUSTFLAGS",
+        "CARGO_BUILD_INCREMENTAL",
         "CARGO_INCREMENTAL",
         "RUSTC",
         "CARGO_BUILD_RUSTC",
@@ -331,7 +475,9 @@ struct ChildEnv {
 /// `RUSTUP_TOOLCHAIN` and `CARGO` are removed, so that the rustup proxy of the child takes the
 /// toolchain from `rust-toolchain.toml` and not from a `cargo +<toolchain> run`. `XTASK_TOOLCHAIN`
 /// holds the pinned `channel`, and the wrapper refuses a rustc of another release. `CARGO_HOME`
-/// gets the absolute cargo home, because the child runs in another folder.
+/// gets the absolute cargo home, because the child runs in another folder. `CARGO_INCREMENTAL` is
+/// `0`, because it wins over a `build.incremental` of a `.cargo/config.toml`, and an incremental
+/// build gives other bytes.
 fn child_env(
     vars: &[(OsString, OsString)],
     paths: &Paths,
@@ -366,6 +512,7 @@ fn child_env(
             OsString::from("CARGO_HOME"),
             paths.cargo_home.as_os_str().to_owned(),
         ),
+        (OsString::from("CARGO_INCREMENTAL"), OsString::from("0")),
     ];
     ChildEnv { remove, set }
 }
@@ -639,6 +786,7 @@ fn check_sums(file: &str, built: &[(Target, String)], whole: bool) -> Vec<String
 }
 
 /// A failure of a command, as its reason and exit code.
+#[derive(Debug)]
 struct Failure {
     reason: String,
     code: u8,
@@ -648,15 +796,22 @@ fn fail(reason: String) -> Failure {
     Failure { reason, code: 1 }
 }
 
-/// The context of a run: where the workspace is and what the child `cargo` gets.
-struct Ctx {
+/// What every build reads first: the caller's variables, the folders and the pinned toolchain.
+struct Base {
+    vars: Vec<(OsString, OsString)>,
+    /// The current folder of the caller.
+    cwd: PathBuf,
     workspace: PathBuf,
-    cargo: OsString,
-    env: ChildEnv,
+    cargo_home: PathBuf,
+    channel: String,
+    /// The contents of the linker script `NO_COMMENT_LD`.
+    script: Vec<u8>,
+    /// The path of this program.
+    xtask: PathBuf,
 }
 
-impl Ctx {
-    fn new() -> Result<Self, Failure> {
+impl Base {
+    fn read() -> Result<Self, Failure> {
         let vars: Vec<(OsString, OsString)> = std::env::vars_os().collect();
         let workspace =
             workspace_root(std::env::var_os("CARGO_MANIFEST_DIR").as_deref()).map_err(fail)?;
@@ -674,22 +829,68 @@ impl Ctx {
             return Err(fail("rust-toolchain.toml has no channel line".to_string()));
         };
         let script = read(NO_COMMENT_LD)?;
-        let dir = workspace.join("target").join("xtask");
-        let linker_script = dir.join(linker_script_name(SCHEME, &script));
-        if fs::read(&linker_script).ok().as_deref() != Some(&script[..]) {
-            fs::create_dir_all(&dir)
-                .map_err(|err| fail(format!("cannot create {}: {err}", dir.display())))?;
-            fs::write(&linker_script, &script)
-                .map_err(|err| fail(format!("cannot write {}: {err}", linker_script.display())))?;
-        }
         let xtask = std::env::current_exe()
             .map_err(|err| fail(format!("cannot find the path of xtask: {err}")))?;
-        let paths = Paths {
+        Ok(Self {
+            vars,
+            cwd,
             workspace,
             cargo_home,
+            channel,
+            script,
+            xtask,
+        })
+    }
+}
+
+/// Runs a child `cargo` in `dir`, its output going through to the caller.
+fn run_cargo(
+    cargo: &OsStr,
+    dir: &Path,
+    env: &ChildEnv,
+    args: &[OsString],
+    extra: Option<(OsString, OsString)>,
+) -> Result<(), Failure> {
+    let mut cmd = Command::new(cargo);
+    cmd.args(args).current_dir(dir);
+    for name in &env.remove {
+        cmd.env_remove(name);
+    }
+    for (name, value) in env.set.iter().chain(extra.iter()) {
+        cmd.env(name, value);
+    }
+    let sub = args
+        .first()
+        .map(|a| a.to_string_lossy())
+        .unwrap_or_default();
+    match cmd.status() {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(fail(format!("cargo {sub} failed: {status}"))),
+        Err(err) => Err(fail(format!(
+            "cannot start {}: {err}",
+            Path::new(cargo).display()
+        ))),
+    }
+}
+
+/// The context of a run for the helper: where the workspace is and what the child `cargo` gets.
+struct Ctx {
+    workspace: PathBuf,
+    cargo: OsString,
+    env: ChildEnv,
+}
+
+impl Ctx {
+    fn new() -> Result<Self, Failure> {
+        let base = Base::read()?;
+        let dir = base.workspace.join("target").join("xtask");
+        let linker_script = write_linker_script(&dir, &base.script)?;
+        let paths = Paths {
+            workspace: base.workspace,
+            cargo_home: base.cargo_home,
             linker_script,
         };
-        let env = child_env(&vars, &paths, &xtask, &channel);
+        let env = child_env(&base.vars, &paths, &base.xtask, &base.channel);
         Ok(Self {
             workspace: paths.workspace,
             cargo: OsString::from("cargo"),
@@ -699,26 +900,7 @@ impl Ctx {
 
     /// Runs the child `cargo` from the workspace root, its output going through to the caller.
     fn cargo(&self, args: &[OsString], extra: Option<(OsString, OsString)>) -> Result<(), Failure> {
-        let mut cmd = Command::new(&self.cargo);
-        cmd.args(args).current_dir(&self.workspace);
-        for name in &self.env.remove {
-            cmd.env_remove(name);
-        }
-        for (name, value) in self.env.set.iter().chain(extra.iter()) {
-            cmd.env(name, value);
-        }
-        let sub = args
-            .first()
-            .map(|a| a.to_string_lossy())
-            .unwrap_or_default();
-        match cmd.status() {
-            Ok(status) if status.success() => Ok(()),
-            Ok(status) => Err(fail(format!("cargo {sub} failed: {status}"))),
-            Err(err) => Err(fail(format!(
-                "cannot start {}: {err}",
-                Path::new(&self.cargo).display()
-            ))),
-        }
+        run_cargo(&self.cargo, &self.workspace, &self.env, args, extra)
     }
 
     /// Builds one target, copies its output to `target/helper/` and returns its hash.
@@ -733,8 +915,7 @@ impl Ctx {
         let bytes = fs::read(&built)
             .map_err(|err| fail(format!("cannot read {}: {err}", built.display())))?;
         let out_dir = self.workspace.join("target").join("helper");
-        fs::create_dir_all(&out_dir)
-            .map_err(|err| fail(format!("cannot create {}: {err}", out_dir.display())))?;
+        create_dir(&out_dir)?;
         let copy = out_dir.join(target.file_name());
         fs::write(&copy, &bytes)
             .map_err(|err| fail(format!("cannot write {}: {err}", copy.display())))?;
@@ -755,9 +936,11 @@ fn copy_mode(from: &Path, to: &Path) -> Result<(), Failure> {
 /// The inputs below `crates/xtask`, as this program was compiled from them. The build settings,
 /// such as `SCHEME`, are part of the program, and a run can wait for the lock long after cargo
 /// compiled it.
-const SOURCES: [(&str, &[u8]); 8] = [
+const SOURCES: [(&str, &[u8]); 11] = [
     ("crates/xtask/Cargo.toml", include_bytes!("../Cargo.toml")),
     (NO_COMMENT_LD, include_bytes!("../no-comment.ld")),
+    ("crates/xtask/src/cli.rs", include_bytes!("cli.rs")),
+    ("crates/xtask/src/files.rs", include_bytes!("files.rs")),
     ("crates/xtask/src/inputs.rs", include_bytes!("inputs.rs")),
     ("crates/xtask/src/lib.rs", include_bytes!("lib.rs")),
     ("crates/xtask/src/main.rs", include_bytes!("main.rs")),
@@ -770,6 +953,10 @@ const SOURCES: [(&str, &[u8]); 8] = [
         include_bytes!("test_run.rs"),
     ),
     ("crates/xtask/src/web.rs", include_bytes!("web.rs")),
+    (
+        "crates/xtask/tests/cc_wrapper.rs",
+        include_bytes!("../tests/cc_wrapper.rs"),
+    ),
 ];
 
 /// Refuses a run whose program is not the one of the tree, because it would build with other
@@ -932,6 +1119,11 @@ fn web_build(check: bool) -> Result<(), Failure> {
 }
 
 fn main() -> ExitCode {
+    // Before the variable of the rustc wrapper: a build script that starts the C compiler has it too.
+    let mut words = std::env::args_os();
+    if words.next().is_some_and(|name| cli::is_cc_wrapper(&name)) {
+        return cli::cc_wrapper(&words.collect::<Vec<OsString>>());
+    }
     if let Some(inner) = std::env::var_os(WRAPPER_VAR) {
         let args: Vec<OsString> = std::env::args_os().skip(1).collect();
         return rustc_wrapper(inner, &args);
@@ -966,6 +1158,13 @@ fn main() -> ExitCode {
             Err(reason) => Err(fail(reason)),
         },
         Ok(Cmd::WebBuild { check }) => web_build(check),
+        Ok(Cmd::Cli {
+            target,
+            release,
+            check,
+        }) => cli::run(target, release, check),
+        Ok(Cmd::Sums { dir }) => files::sums(&dir),
+        Ok(Cmd::Compare { a, b }) => files::compare(&a, &b),
         Err(reason) => Err(Failure { reason, code: 2 }),
     };
     match result {
@@ -977,6 +1176,35 @@ fn main() -> ExitCode {
             }
             ExitCode::from(code)
         }
+    }
+}
+
+/// Shared with the tests of other crates: writes a script that a test starts.
+#[cfg(test)]
+#[path = "../../cli/tests/support/script.rs"]
+mod script;
+
+/// A temporary folder of a test, removed on drop.
+#[cfg(test)]
+struct TempDir(PathBuf);
+
+#[cfg(test)]
+impl TempDir {
+    fn new() -> Self {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("xtask-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+#[cfg(test)]
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -1131,6 +1359,153 @@ mod tests {
     }
 
     #[test]
+    fn parses_the_commands_of_the_command_line() {
+        for (sub, check) in [("cli-build", false), ("cli-check", true)] {
+            for target in &cli::TARGETS {
+                assert_eq!(
+                    parse_args(&args(&[sub, "--target", target.triple])),
+                    Ok(Cmd::Cli {
+                        target,
+                        release: None,
+                        check
+                    })
+                );
+                let named = Ok(Cmd::Cli {
+                    target,
+                    release: Some("v10.0.1".to_string()),
+                    check,
+                });
+                let words = [sub, "--target", target.triple, "--release", "v10.0.1"];
+                assert_eq!(parse_args(&args(&words)), named);
+                let words = [sub, "--release", "v10.0.1", "--target", target.triple];
+                assert_eq!(parse_args(&args(&words)), named);
+            }
+        }
+        assert_eq!(
+            parse_args(&args(&["sums", "out"])),
+            Ok(Cmd::Sums { dir: "out".into() })
+        );
+        assert_eq!(
+            parse_args(&args(&["compare", "a", "b"])),
+            Ok(Cmd::Compare {
+                a: "a".into(),
+                b: "b".into()
+            })
+        );
+    }
+
+    #[test]
+    fn refuses_usage_errors_of_the_new_commands() {
+        const M: &str = "aarch64-apple-darwin";
+        let cases: &[(&[&str], &str)] = &[
+            (&["cli-build"], "cli-build needs --target <triple>"),
+            (
+                &["cli-check", "--release", "v1.2.3"],
+                "cli-check needs --target <triple>",
+            ),
+            (&["cli-build", "--target"], "--target needs a triple"),
+            (
+                &["cli-build", "--target", "x86_64-unknown-linux-gnu"],
+                "unknown target: x86_64-unknown-linux-gnu",
+            ),
+            (
+                &["cli-build", "--target", M, "--target", M],
+                "--target given twice",
+            ),
+            (
+                &["cli-build", "--target", M, "--release"],
+                "--release needs a name",
+            ),
+            (
+                &["cli-build", "--release", "v1.2.3", "--release", "v1.2.3"],
+                "--release given twice",
+            ),
+            (
+                &["cli-build", "--target", M, "--check"],
+                "unknown option: --check",
+            ),
+            (
+                &["cli-check", "--target", M, "extra"],
+                "unknown option: extra",
+            ),
+            (&["sums"], "sums needs one folder"),
+            (&["sums", "a", "b"], "sums needs one folder"),
+            (&["sums", "--all"], "unknown option: --all"),
+            (&["compare", "a"], "compare needs two files"),
+            (&["compare", "a", "b", "c"], "compare needs two files"),
+            (&["compare", "a", "--b"], "unknown option: --b"),
+            // The helper has no macOS build.
+            (
+                &["helper-build", "--target", M],
+                "unknown target: aarch64-apple-darwin",
+            ),
+            (
+                &["helper-test", "--target", "x86_64-apple-darwin"],
+                "unknown target: x86_64-apple-darwin",
+            ),
+        ];
+        for (words, reason) in cases {
+            assert_eq!(
+                parse_args(&args(words)),
+                Err((*reason).to_string()),
+                "{words:?}"
+            );
+        }
+        for name in [
+            "",
+            "v",
+            "1.2.3",
+            "v1.2",
+            "v1.2.3.4",
+            "v1.2.3-rc1",
+            "v1..3",
+            "v1.2.x",
+            "v1.2.3\n",
+        ] {
+            assert_eq!(
+                parse_args(&args(&["cli-build", "--target", M, "--release", name])),
+                Err(format!("not a release name of the form v1.2.3: {name:?}"))
+            );
+        }
+    }
+
+    #[test]
+    fn writes_the_linker_script_whole() {
+        let tmp = TempDir::new();
+        let dir = tmp.0.join("target/xtask");
+        let names = || -> Vec<OsString> {
+            fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect()
+        };
+        let path = write_linker_script(&dir, b"SECTIONS {}").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"SECTIONS {}");
+        assert_eq!(names(), [path.file_name().unwrap()]);
+
+        // A cut file is repaired.
+        fs::write(&path, "SECT").unwrap();
+        assert_eq!(write_linker_script(&dir, b"SECTIONS {}").unwrap(), path);
+        assert_eq!(fs::read(&path).unwrap(), b"SECTIONS {}");
+
+        // A file with the right bytes is not written again.
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1000);
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(old).unwrap();
+        write_linker_script(&dir, b"SECTIONS {}").unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), old);
+
+        // A folder where the file must be.
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        let err = write_linker_script(&dir, b"SECTIONS {}").unwrap_err();
+        assert_eq!(err.code, 1);
+        let start = format!("cannot write {}: ", path.display());
+        assert!(err.reason.starts_with(&start), "{}", err.reason);
+        assert_eq!(names(), [path.file_name().unwrap()]);
+    }
+
+    #[test]
     fn normalizes_the_workspace_root_by_hand() {
         assert_eq!(
             normalize(Path::new("/tmp/clone/crates/xtask/../..")),
@@ -1269,6 +1644,7 @@ mod tests {
             "CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS",
             "CARGO_PROFILE_RELEASE_RPATH",
             "CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO",
+            "CARGO_BUILD_INCREMENTAL",
             "CARGO_INCREMENTAL",
             "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER",
             "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER",
@@ -1309,6 +1685,7 @@ mod tests {
                 (os("XTASK_INNER_RUSTC_WRAPPER"), os("v")),
                 (os("XTASK_TOOLCHAIN"), os("1.100.1")),
                 (os("CARGO_HOME"), os("/c")),
+                (os("CARGO_INCREMENTAL"), os("0")),
             ]
         );
     }
@@ -1710,7 +2087,9 @@ mod tests {
     /// A tree that holds the files that this program was compiled from.
     fn tree_of_the_program(name: &str) -> Tree {
         let tree = Tree::new(name);
-        fs::create_dir_all(tree.0.join("crates/xtask/src")).unwrap();
+        for folder in ["src", "tests"] {
+            fs::create_dir_all(tree.0.join("crates/xtask").join(folder)).unwrap();
+        }
         for (path, compiled) in SOURCES {
             fs::write(tree.0.join(path), compiled).unwrap();
         }

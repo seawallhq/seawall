@@ -187,6 +187,20 @@ else
   skip test-faults "no Cargo.toml"
 fi
 
+# The command line for Linux amd64, built in two folders with different paths and compared
+# (docs/reproducible-builds.md). xtask refuses another version of zig than the pinned one. The
+# release name stands for a real one: on a Linux amd64 host, the step also runs the program and
+# checks that it prints the name.
+if [ ! -f Cargo.toml ]; then
+  skip cli-check "no Cargo.toml"
+elif [ -n "${SEAWALL_ZIG:-}" ] || command -v zig >/dev/null 2>&1; then
+  step cli-check
+  cargo run --locked -p xtask -- cli-check --target x86_64-unknown-linux-musl --release v0.0.0 ||
+    fail cli-check
+else
+  tool_skip cli-check "zig is not installed"
+fi
+
 # The test hooks of domain assessment sit behind the Cargo feature test-ranges
 # (docs/designs/domain_assessment.md, "Test hooks"). The steps above build without it. This one
 # checks the crates that have the feature with it. The step test ran the tests that both builds
