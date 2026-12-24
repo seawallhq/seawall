@@ -260,7 +260,7 @@ The JSON fields are `probe_key` and `public_key`, the two paths.
 | Reason | Exit | When |
 | --- | --- | --- |
 | None | 0 | The key pair is written. |
-| `not_initialised` | 1 | `<etc>/installation` is missing, because `init` did not run or has not finished. The reason is the same when `<keys>/gw` is missing or is not a folder. Nothing is written. |
+| `not_initialised` | 1 | `<etc>/installation` is missing, because `init` did not run, has not finished, or got another `--etc`. The reason is the same when `<keys>/gw` is missing or is not a folder. Nothing is written. |
 | `already_exists` | 1 | `<keys>/gw/probe` or `<keys>/probe.pub` exists. Nothing changes. |
 | `unknown_user` | 1 | The gateway user does not exist. Nothing is written. |
 | `wrong_user` | 1 | The user of `--gateway-user` does not own `<keys>/gw`, so the gateway cannot read a key of that user. Nothing is written. |

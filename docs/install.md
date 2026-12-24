@@ -91,7 +91,13 @@ A run that fails removes the files that it made. Two cases need a repair by hand
     sudo rm -f /var/lib/seawall/keys/gw/probe /var/lib/seawall/keys/probe.pub
     ```
 
-*   `seawall init` did not finish, for example because of a power loss. `seawall probe key` then stops with `not_initialised`, and the next `seawall init` can stop with `already_initialised`. If `/etc/seawall/installation` exists, keep the key folder, because it holds the keys of the installation. If that file does not exist, remove the whole key folder with this command, then run `sudo seawall init` and `sudo seawall probe key` again:
+*   `seawall init` did not finish, for example because of a power loss. `seawall probe key` then stops with `not_initialised`, and the next `seawall init` can stop with `already_initialised`. If `seawall init` finished and you leave out an option that you gave it, both commands can stop with the same reasons.
+
+    Before you remove anything, look for the file `installation`. It is in the folder that you gave `seawall init` with `--etc`, or in `/etc/seawall` without that option. The key folder is the one that you gave with `--keys`, or `/var/lib/seawall/keys` without that option.
+
+    If the file `installation` exists, remove nothing, because the key folder holds the keys of the installation. Run `sudo seawall probe key` again with the same `--etc`, `--keys` and `--gateway-user` as `seawall init`.
+
+    If the file does not exist, remove the whole key folder with this command. If you gave `--keys`, put your folder in the command. Then run `sudo seawall init` and `sudo seawall probe key` again, with your options:
 
     ```sh
     sudo rm -rf /var/lib/seawall/keys

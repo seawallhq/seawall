@@ -34,7 +34,7 @@ pub(crate) fn key(etc: &Path, keys: &Path, gateway_user: &str) -> Outcome {
         return Outcome::failure(
             "not_initialised",
             format!(
-                "{} is missing: seawall init has not finished",
+                "{} is missing: seawall init has not finished, or it got another --etc",
                 installation.display()
             ),
             None,
