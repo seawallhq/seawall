@@ -8,7 +8,7 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// How long the console must stay silent before [`reset_is_due`] holds.
 pub const SILENCE: Duration = Duration::from_secs(60);
@@ -39,24 +39,15 @@ pub fn read_from(path: &Path, offset: u64) -> Result<Vec<u8>, String> {
     read().map_err(|e| format!("cannot read the console {}: {e}", path.display()))
 }
 
-/// How long the console has had the same number of bytes.
-#[derive(Default)]
-pub struct Silence {
-    seen: Option<(usize, Duration)>,
-}
-
-impl Silence {
-    /// Notes the number of bytes at a time, counted from any fixed moment, and gives the time since
-    /// the first note with that number. An unreadable console, `None`, starts the count again.
-    pub fn note(&mut self, bytes: Option<usize>, now: Duration) -> Duration {
-        match (bytes, self.seen) {
-            (Some(bytes), Some((seen, since))) if bytes == seen => now.saturating_sub(since),
-            _ => {
-                self.seen = bytes.map(|bytes| (bytes, now));
-                Duration::ZERO
-            }
-        }
-    }
+/// How long nothing has been written to the console file, by the file's own time. So the count starts
+/// at the last byte, and not when somebody first looked. Zero when the time cannot be read or lies in
+/// the future.
+pub fn silent_for(path: &Path) -> Duration {
+    std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|written| SystemTime::now().duration_since(written).ok())
+        .unwrap_or_default()
 }
 
 /// Whether the machine may be reset: what it wrote since its restart began ends with the kernel's
@@ -65,7 +56,12 @@ impl Silence {
 /// console. After any later byte, the fault can lie in the start of the machine, and a reset would
 /// hide it.
 pub fn reset_is_due(since: Option<&[u8]>, silent: Duration, was_reset: bool) -> bool {
-    !was_reset && silent >= SILENCE && since.is_some_and(ends_with_the_restart_line)
+    silent >= SILENCE && reset_can_come(since, was_reset)
+}
+
+/// Whether [`reset_is_due`] holds once the console has been silent for long enough.
+pub fn reset_can_come(since: Option<&[u8]>, was_reset: bool) -> bool {
+    !was_reset && since.is_some_and(ends_with_the_restart_line)
 }
 
 /// Whether the text ends with the full line `reboot: Restarting system` of the kernel, alone or
@@ -97,6 +93,12 @@ fn kernel_message(line: &str) -> Option<&str> {
     is_time.then_some(message)
 }
 
+/// The line with a space for each control character. The firmware, the boot loader and systemd write
+/// escape sequences, which could clear the terminal that shows the log.
+pub fn printable(line: &str) -> String {
+    line.replace(char::is_control, " ")
+}
+
 /// The last lines of a machine's console for a log, after a line that names them, or one line that
 /// says why there are none.
 pub fn last_lines(run: &Path, machine: &str) -> Vec<String> {
@@ -113,7 +115,7 @@ pub fn last_lines(run: &Path, machine: &str) -> Vec<String> {
     )];
     lines.extend(
         last.iter()
-            .map(|l| format!("  {}", l.trim_end_matches('\r'))),
+            .map(|l| format!("  {}", printable(l.trim_end_matches('\r')))),
     );
     lines
 }
@@ -168,16 +170,33 @@ mod tests {
     }
 
     #[test]
-    fn the_silence_starts_again_with_each_change() {
-        let at = Duration::from_secs;
-        let mut silence = Silence::default();
-        assert_eq!(silence.note(Some(0), at(2)), at(0));
-        assert_eq!(silence.note(Some(0), at(30)), at(28));
-        assert_eq!(silence.note(Some(10), at(40)), at(0));
-        assert_eq!(silence.note(Some(10), at(100)), at(60));
-        assert_eq!(silence.note(None, at(110)), at(0));
-        assert_eq!(silence.note(Some(10), at(120)), at(0));
-        assert_eq!(silence.note(Some(10), at(121)), at(1));
+    fn the_silence_counts_from_the_last_write() {
+        let scratch = crate::tools::Scratch::new().unwrap();
+        let console = scratch.path.join("m.console");
+        assert_eq!(silent_for(&console), Duration::ZERO);
+        let file = File::create(&console).unwrap();
+        assert!(silent_for(&console) < SILENCE);
+        let written = |time| {
+            file.set_modified(time).unwrap();
+            silent_for(&console)
+        };
+        let silent = written(SystemTime::now() - Duration::from_secs(70));
+        assert!(silent >= Duration::from_secs(70) && silent < Duration::from_secs(130));
+        assert_eq!(
+            written(SystemTime::now() + Duration::from_secs(600)),
+            Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn a_reset_can_come_before_the_silence_is_long_enough() {
+        assert!(reset_can_come(Some(RESTART.as_bytes()), false));
+        assert!(!reset_can_come(Some(RESTART.as_bytes()), true));
+        assert!(!reset_can_come(
+            Some(b"[    0.000000] Linux version\r\n"),
+            false
+        ));
+        assert!(!reset_can_come(None, false));
     }
 
     #[test]
@@ -215,5 +234,8 @@ mod tests {
         assert_eq!(lines[0], "the last 20 lines of the console of m:");
         assert_eq!(lines[1], "  line 5");
         assert_eq!(lines[20], "  line 24");
+
+        std::fs::write(&console, "\u{1b}[2J\u{1b}[01;01Hmenu\tone\r\n").unwrap();
+        assert_eq!(last_lines(run, "m")[1], "   [2J [01;01Hmenu one");
     }
 }

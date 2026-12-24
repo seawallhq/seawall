@@ -11,6 +11,7 @@ Only `signed-plans`, `hardware-keys-only`, `one-sudo`, `time` and `firewall-pers
 The first four read machine state through it.
 `hardware-keys-only` also changes the approvers file through it.
 `firewall-persist` reboots its machines, runs `systemctl` and replaces a firewall table through it.
+After a failure, it also reads the state of its machine through it.
 After a failed case, the program also reads the state of the apt jobs of the default machines through it.
 
 With `--suite domain`, the program runs the domain suite instead, on the containers of [range/domain/](../../range/domain/README.md).
@@ -33,6 +34,7 @@ The run folder is `<dir>/run/` of `range/up.sh`.
 It must hold `scope.toml`, `read_key`, `write_key`, `approver_ed25519` and `approvers`.
 The cases `one-sudo`, `time`, `firewall-persist`, `signed-plans` and `hardware-keys-only` use the admin channel.
 They also need the socket `<machine>.qga` of their machine, and check it themselves.
+`firewall-persist` also needs `<machine>.console-file` and the console file that it names, and `<machine>.qmp` for a reset.
 The test never writes to the run folder.
 
 Without `--case`, the program runs every case, in this order:
@@ -289,7 +291,9 @@ The reset goes through QEMU, on the socket `<run folder>/<machine>.qmp`.
 It does so only when both of these hold:
 
 *   The console ends with the kernel's line `reboot: Restarting system`, alone or followed by `reboot: machine restart`.
-*   Nothing came after that line for 60 seconds.
+*   Nothing came after that line for 60 seconds, by the time of the last write to the console file.
+
+When that line comes late in the 180 seconds, the case waits until the 60 seconds are over.
 
 The log then has this line, with the state that QEMU gives:
 
@@ -308,9 +312,18 @@ There, the change under test can be the cause.
 
 When the case fails, its message ends with the machine and the step.
 Before it come the last 20 lines of the machine's console.
+A space stands for each control character of the console.
 
-After a start, a reload, a restart or a stop of `nftables.service`, the case checks the port.
-When that check fails, the case also prints the last 40 journal lines of that service and of `seawall-firewall.service`, and the output of `nft list ruleset`.
+Before the console, the case prints what the machine says about itself through the admin channel:
+
+*   The addresses and the listening TCP ports.
+*   The state of the units for the network, SSH and the firewall, and the jobs that systemd still runs.
+*   The last warnings of systemd in this boot, such as a job that it dropped to break an ordering cycle.
+*   The mode, the owner and the size of the `authorized_keys` file of `seawall-read`.
+*   The last journal lines of `ssh.service`, `nftables.service` and `seawall-firewall.service`.
+*   The output of `nft list ruleset`.
+
+When the agent does not answer, one line says so instead.
 
 A planted machine has `nftables.service` enabled and the table file `seawall-range.nft`.
 That file has no mark, so a boot does not load it and `seawall-firewall.service` ends `failed`.
@@ -329,9 +342,10 @@ The case then starts, reloads, restarts and stops `nftables.service`.
 The table must be there after each one.
 
 With the service stopped, a script on the machine replaces the table with `nft -f` again and again.
-Beside it, the script runs `seawall-helper inspect listening 8080` as root, 500 times in each of 4 runs.
+Beside it, the script runs `seawall-helper inspect listening 8080` as root, 100 times in each of 20 runs.
 Each replacement is one transaction, so the rule is always in force.
 A run starts no new read after 45 seconds and prints its counts so far.
+After a run with a failed, a wrong or a missing read, no other run starts.
 
 Each read must succeed and find the port restricted.
 The case also fails with fewer than 2000 reads on a machine.
@@ -340,7 +354,10 @@ The log has the counts of each machine.
 
 The third reboot tests a server with two firewall services that conflict.
 The range does not install firewalld, so the unit `seawall-range-firewall.service` stands in for it.
-It has the order and the `Conflicts=nftables.service` of `firewalld.service`, and runs only `/usr/bin/true`.
+It has the `Conflicts=nftables.service` of `firewalld.service` and its order before the network, and runs only `/usr/bin/true`.
+It sets `DefaultDependencies=no`, because cloud-init starts the network before `sysinit.target`.
+The default order after that target makes an ordering cycle at each boot.
+systemd then breaks the cycle by dropping a job at random.
 The case enables it together with `nftables.service`.
 After the reboot, this unit and `seawall-firewall.service` must be `active`, and the table must be loaded.
 The case then removes the unit and disables `nftables.service` again.

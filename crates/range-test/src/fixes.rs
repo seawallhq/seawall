@@ -12,6 +12,7 @@ use russh::keys::PrivateKey;
 use serde_json::Value;
 
 use crate::agent::Exec;
+use crate::console::printable;
 
 /// A reversible check: its id, the `inspect` command of its fact, and the argument of its
 /// finding for `fix plan`, if any.
@@ -261,8 +262,13 @@ pub fn first_start_drop_in(service: &str) -> String {
 /// firewalld does on some releases. The range installs no such firewall.
 pub const STAND_IN: &str = "seawall-range-firewall.service";
 
-/// The unit file of [`STAND_IN`], with the order and the conflict of `firewalld.service`.
+/// The unit file of [`STAND_IN`], with the conflict of `firewalld.service` and its order before the
+/// network. It has no default dependencies. They order a unit after `sysinit.target`, and cloud-init
+/// starts the network before that target. With both orders, the unit is in an ordering cycle at each
+/// boot of a cloud image, and systemd drops a job to break it: now and then the job of this unit, or
+/// that of `systemd-networkd.service`, and then no SSH session reaches the machine.
 pub const STAND_IN_UNIT: &str = "[Unit]
+DefaultDependencies=no
 Conflicts=nftables.service
 Before=network-pre.target
 Wants=network-pre.target
@@ -300,9 +306,10 @@ pub fn came_before_the_network(
     Ok(())
 }
 
-/// The reads of one run of [`READ_SCRIPT`], and the runs for each machine.
-pub const READS_PER_RUN: u32 = 500;
-pub const READ_RUNS: u32 = 4;
+/// The reads of one run of [`READ_SCRIPT`], and the runs for each machine. A slow machine has taken
+/// 90 ms for each read, and a run of 100 reads leaves it 450 ms within [`READ_LIMIT`].
+pub const READS_PER_RUN: u32 = 100;
+pub const READ_RUNS: u32 = 20;
 
 /// The seconds after which a run of [`READ_SCRIPT`] starts no new read. A failed read can take more
 /// than 5 seconds, and the run must end and print its counts within the 60 seconds of a `guest-exec`.
@@ -389,6 +396,12 @@ impl ReadCounts {
         Ok(())
     }
 
+    /// Whether a run gave a fault that no later run can mend: a failed read, a wrong one, or fewer
+    /// reads than the runs so far should have.
+    pub fn is_lost(&self, runs: u32) -> bool {
+        self.failed > 0 || self.wrong > 0 || self.reads < READS_PER_RUN * runs
+    }
+
     /// Each read succeeded and found the rule, and the reads and the replacements overlapped.
     pub fn check(&self) -> Result<(), String> {
         let mut faults = Vec::new();
@@ -421,8 +434,58 @@ impl std::fmt::Display for ReadCounts {
     }
 }
 
-/// What a failed port check prints: the journal of both units and the rules.
-const DIAGNOSTICS: [(&str, &[&str]); 3] = [
+/// What a failed case prints about its machine: its addresses, its open ports, its units, the jobs
+/// that systemd still runs, the warnings of systemd (such as a job that it dropped to break an
+/// ordering cycle), the file with the key of `seawall-read`, the journal of the SSH server and of
+/// both firewall units, and the rules.
+const DIAGNOSTICS: [(&str, &[&str]); 10] = [
+    ("/usr/bin/ip", &["-br", "address"]),
+    ("/usr/bin/ss", &["-Hltn"]),
+    (
+        "/usr/bin/systemctl",
+        &[
+            "--no-pager",
+            "--plain",
+            "--no-legend",
+            "--all",
+            "list-units",
+            "systemd-networkd.service",
+            "ssh.service",
+            "ssh.socket",
+            "nftables.service",
+            "seawall-firewall.service",
+            STAND_IN,
+        ],
+    ),
+    (
+        "/usr/bin/systemctl",
+        &["--no-pager", "--no-legend", "list-jobs"],
+    ),
+    (
+        "/usr/bin/journalctl",
+        &[
+            "-q",
+            "--no-pager",
+            "-b",
+            "-p",
+            "warning",
+            "-n",
+            "40",
+            "_PID=1",
+        ],
+    ),
+    (
+        "/usr/bin/stat",
+        &[
+            "-c",
+            "%a %U:%G %s %n",
+            "/var/lib/seawall-read/.ssh/authorized_keys",
+        ],
+    ),
+    (
+        "/usr/bin/journalctl",
+        &["-q", "--no-pager", "-b", "-n", "20", "-u", "ssh.service"],
+    ),
     (
         "/usr/bin/journalctl",
         &["-q", "--no-pager", "-n", "40", "-u", "nftables.service"],
@@ -466,14 +529,11 @@ pub async fn diagnose<A>(
                 if run.exit == 0 {
                     print(&format!("{command}:"));
                 } else {
-                    print(&format!(
-                        "{command} exited {}: {}",
-                        run.exit,
-                        shown(&run.stderr)
-                    ));
+                    let error = printable(&shown(&run.stderr));
+                    print(&format!("{command} exited {}: {error}", run.exit));
                 }
                 for line in String::from_utf8_lossy(&run.stdout).lines() {
-                    print(&format!("  {line}"));
+                    print(&format!("  {}", printable(line)));
                 }
             }
             Err(e) => print(&format!("{command}: {e}")),
@@ -517,7 +577,7 @@ pub mod linux {
         sign_exported,
     };
     use crate::agent::{Agent, Exec};
-    use crate::console::{self, Silence};
+    use crate::console;
     use crate::linux::{Output, Session, approver_key, inspect, load_key, read_scope};
     use crate::qmp::{self, Qmp};
     use crate::tools::{Ctx, GatewaySpec, Outcome, Record, Role};
@@ -847,6 +907,11 @@ pub mod linux {
     /// after a reset.
     const RESTART_DEADLINE: Duration = Duration::from_secs(180);
 
+    /// How long a machine whose Linux has ended is watched for [`console::reset_is_due`]. Its last
+    /// line can come shortly before [`RESTART_DEADLINE`], and each look can wait for the agent for
+    /// about 60 seconds.
+    const RESET_DEADLINE: Duration = Duration::from_secs(180 + 60 + 90);
+
     /// The pause between two reads while a machine restarts.
     const RESTART_POLL: Duration = Duration::from_secs(2);
 
@@ -1015,12 +1080,15 @@ pub mod linux {
             let limit = READ_LIMIT.to_string();
             let start = Instant::now();
             let mut counts = ReadCounts::default();
-            for _ in 0..READ_RUNS {
+            for run in 1..=READ_RUNS {
                 let args = ["-c", READ_SCRIPT, "sh", &file, &reads, HELPER, NFT, &limit];
                 let out = self.root("/bin/sh", &args).await?;
                 counts
                     .add(&out)
                     .map_err(|e| format!("{}: {e}", self.machine))?;
+                if counts.is_lost(run) {
+                    break;
+                }
             }
             println!(
                 "range-test: firewall-persist: {}: {counts}, in {} seconds",
@@ -1034,7 +1102,8 @@ pub mod linux {
                 .await
         }
 
-        /// Prints the failure and what the machine says about its firewall units and rules.
+        /// Prints the failure and what the machine says about its network, its SSH server and its
+        /// firewall.
         async fn diagnose(&self, error: &str) {
             diagnose(
                 &format!("range-test: firewall-persist: {}", self.named(error)),
@@ -1068,6 +1137,7 @@ pub mod linux {
             self.boot_unit_is("active").await?;
             self.is_restricted(plan_id, "after a restart beside a conflicting firewall")
                 .await?;
+            self.at("removing the conflicting firewall");
             self.root("/usr/bin/systemctl", &["disable", STAND_IN, NFTABLES])
                 .await?;
             self.systemctl("stop", STAND_IN).await?;
@@ -1143,7 +1213,6 @@ pub mod linux {
             let _ = self
                 .exec("/usr/bin/systemctl", &["--no-block", "reboot"])
                 .await;
-            let mut silence = Silence::default();
             let mut reset_at = None;
             loop {
                 let last = match self.boot_id().await {
@@ -1164,12 +1233,12 @@ pub mod linux {
                     Err(e) => e,
                 };
                 let written = console::read_from(&console, from);
-                let silent = silence.note(
-                    written.as_ref().ok().map(|bytes| bytes.len()),
-                    start.elapsed(),
-                );
+                // After the read, so that a byte that came after it counts as a new one.
+                let silent = console::silent_for(&console);
                 let since = written.as_deref().ok();
-                if console::reset_is_due(since, silent, reset_at.is_some()) {
+                let was_reset = reset_at.is_some();
+                let waited = start.elapsed() - reset_at.unwrap_or_default();
+                if console::reset_is_due(since, silent, was_reset) {
                     self.reset().await.map_err(|e| {
                         format!(
                             "{} stopped after the kernel's restart line, and its reset failed: {e}; {last}",
@@ -1177,7 +1246,9 @@ pub mod linux {
                         )
                     })?;
                     reset_at = Some(start.elapsed());
-                } else if start.elapsed() - reset_at.unwrap_or_default() >= RESTART_DEADLINE {
+                } else if waited >= RESTART_DEADLINE
+                    && !(waited < RESET_DEADLINE && console::reset_can_come(since, was_reset))
+                {
                     let unread = written
                         .err()
                         .map_or(String::new(), |e| format!("; no reset: {e}"));
@@ -1324,6 +1395,7 @@ pub mod linux {
             self.no_table_file("after a restart before the confirm")
                 .await?;
             let command = format!("confirm {plan_id}");
+            self.at("the confirm of a table that is gone");
             let out = self.call(&command, None).await?;
             if out.exit != Some(1) {
                 return Err(format!(
@@ -1334,7 +1406,9 @@ pub mod linux {
                 ));
             }
             self.no_table_file("after the refused confirm").await?;
+            self.at("the reverse of the unconfirmed plan");
             self.done(&format!("reverse {plan_id}"), None).await?;
+            self.at("after the reverse of the unconfirmed plan");
             self.reader.not_pending(self.machine, &plan_id).await
         }
 
@@ -1368,10 +1442,7 @@ pub mod linux {
                 let when = format!("after a {verb} of {NFTABLES}");
                 self.at(&when);
                 self.systemctl(verb, NFTABLES).await?;
-                if let Err(e) = self.is_restricted(id, &when).await {
-                    self.diagnose(&e).await;
-                    return Err(e);
-                }
+                self.is_restricted(id, &when).await?;
             }
             self.reads_beside_changes(id).await?;
             self.starts_beside_a_conflict(id).await?;
@@ -1492,6 +1563,9 @@ pub mod linux {
             case.steps(approver).await
         }
         .await;
+        if let Err(e) = &result {
+            case.diagnose(e).await;
+        }
         result.map_err(|e| case.named(&e))
     }
 }
@@ -1696,6 +1770,8 @@ mod tests {
         for line in [
             "Conflicts=nftables.service",
             "Before=network-pre.target",
+            // Without it, the unit is in an ordering cycle on a machine with cloud-init.
+            "DefaultDependencies=no",
             "WantedBy=multi-user.target",
         ] {
             assert!(STAND_IN_UNIT.lines().any(|l| l == line), "{line}");
@@ -1751,6 +1827,17 @@ mod tests {
         };
         let good = "reads=500 failed=0 wrong=0 replaced=130\n\n\n";
         assert_eq!(add(&[good; 4]).unwrap().check(), Ok(()));
+        // A fault that no later run can mend ends the runs.
+        let run = "reads=100 failed=0 wrong=0 replaced=30\n\n\n";
+        assert!(!add(&[run; 2]).unwrap().is_lost(2));
+        assert_eq!(add(&[run; READ_RUNS as usize]).unwrap().check(), Ok(()));
+        for bad in [
+            "reads=100 failed=1 wrong=0 replaced=30\nno\n\n",
+            "reads=100 failed=0 wrong=1 replaced=30\n\nnot-listening\n",
+            "reads=99 failed=0 wrong=0 replaced=30\n\n\n",
+        ] {
+            assert!(add(&[run, bad]).unwrap().is_lost(2), "{bad:?}");
+        }
         for (outputs, want) in [
             (
                 vec![
@@ -1920,9 +2007,7 @@ mod tests {
 
     #[test]
     fn the_diagnostics_keep_the_first_message() {
-        let nftables = "/usr/bin/journalctl -q --no-pager -n 40 -u nftables.service";
-        let boot_unit = "/usr/bin/journalctl -q --no-pager -n 40 -u seawall-firewall.service";
-        let ruleset = "/usr/sbin/nft list ruleset";
+        let commands = DIAGNOSTICS.map(|(path, args)| format!("{path} {}", args.join(" ")));
         let run = |exit, stdout: &str, stderr: &str| {
             Ok(Exec {
                 exit,
@@ -1930,32 +2015,30 @@ mod tests {
                 stderr: stderr.into(),
             })
         };
-        let (printed, ran) = diagnosed(
-            vec![
-                run(0, "Started\nReloaded\n", ""),
-                Err("the agent cut the output (out-truncated)".to_string()),
-                run(1, "", "nft: no\n"),
-            ],
-            3,
-        );
-        assert_eq!(ran, [nftables, boot_unit, ruleset]);
-        assert_eq!(
-            printed,
-            [
-                "the first message".to_string(),
-                format!("{nftables}:"),
-                "  Started".to_string(),
-                "  Reloaded".to_string(),
-                format!("{boot_unit}: the agent cut the output (out-truncated)"),
-                format!("{ruleset} exited 1: nft: no"),
-            ]
-        );
+        let mut answers = vec![
+            run(0, "lo UNKNOWN\nens3\tDOWN\u{1b}[0m\n", ""),
+            Err("the agent cut the output (out-truncated)".to_string()),
+            run(1, "", "no\u{1b}[31m\n"),
+        ];
+        answers.resize_with(commands.len(), || run(0, "", ""));
+        let (printed, ran) = diagnosed(answers, commands.len());
+        assert_eq!(ran, commands);
+        let mut want = vec![
+            "the first message".to_string(),
+            format!("{}:", commands[0]),
+            "  lo UNKNOWN".to_string(),
+            "  ens3 DOWN [0m".to_string(),
+            format!("{}: the agent cut the output (out-truncated)", commands[1]),
+            format!("{} exited 1: no [31m", commands[2]),
+        ];
+        want.extend(commands[3..].iter().map(|command| format!("{command}:")));
+        assert_eq!(printed, want);
         let lost = "no diagnostics from here on: no guest agent answered";
         let (printed, ran) = diagnosed(Vec::new(), 0);
         assert_eq!(ran, Vec::<String>::new());
         assert_eq!(printed, ["the first message", lost]);
         let (printed, ran) = diagnosed(vec![run(0, "", "")], 1);
-        assert_eq!(ran, [nftables]);
+        assert_eq!(ran, commands[..1]);
         assert_eq!(printed.last().unwrap(), lost);
     }
 
