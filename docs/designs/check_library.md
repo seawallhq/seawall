@@ -590,7 +590,9 @@ The helper verifies with `ed25519-dalek` (BSD-3-Clause, `verify_strict`) and `sh
 For a hardware key, the signed message is the SHA-256 of the key's application string, the flags byte, the counter and the SHA-256 of the `SSHSIG` data, as OpenSSH defines it.
 The host keys are the files `/etc/ssh/ssh_host_*_key.pub` of any key type, read with no link on the path and at most 16 KiB each.
 Their fingerprint is the SHA-256 of the decoded blob, as `ssh-keygen -l` prints it.
-The nonce comes first under the lock.
+The claim of the nonce is the first change under the lock.
+Two checks come before it: the folder of the kind is not on a read-only file system, and no folder of the names is lost.
+When one of them fails, `apply` exits 1 and the plan is not used.
 The helper reads the clock again, since the wait for the lock can outlast the `not-after`, and does not claim an expired block (`plan_expired`).
 It then creates `/var/lib/seawall-target/<kind>/signed/<nonce>` with `O_EXCL`, in a folder of mode 0700, holding the line `not-after <time>`.
 `<kind>` is `ssh`, `account` or `firewall`, the kind of the step in the block, so both sends of one block use the same folder.

@@ -365,7 +365,7 @@ After that wait, it reads the clock again and refuses a block whose `not-after` 
 `apply cancel` takes neither lock: its claim changes nothing on the target, and only one claim of a nonce can succeed.
 `confirm` and `reverse` exit 1.
 `confirm` takes its locks first, so a `confirm` that gets the lock after a waiting reverse of the timer exits 1, because the reverse ran.
-`apply` works in this order: it checks the input, takes the first lock, claims the nonce, refuses a plan id that has a saved state or a loaded timer with exit 3, takes the second lock for `firewall_restrict_port`, checks the precondition of the step type, and writes the prior state into a temporary directory in the folder of the kind.
+`apply` works in this order: it checks the input, takes the first lock, makes the two checks that leave the block unused, claims the nonce, refuses a plan id that has a saved state or a loaded timer with exit 3, takes the second lock for `firewall_restrict_port`, checks the precondition of the step type, and writes the prior state into a temporary directory in the folder of the kind.
 It syncs each file and the directory, writes and syncs the name for `pending`, and then renames the directory to the plan id.
 It syncs the folder of the kind, the state folder and its parent after the rename, so a power loss after the first change leaves a whole saved state.
 When a sync fails, `apply` exits 1 and nothing is changed.

@@ -152,13 +152,16 @@ TakeLock(p, r) ==
     /\ UNCHANGED <<fact, saved, marker, timer, gw, guard, revFrom, toolUp,
                    uninstalled, revOk, faults, replays, lines>>
 
-\* The first act of apply under the lock is the claim of the nonce of its
-\* signed block (O_EXCL), unless the block expired. It then refuses a plan id
-\* that has a saved state or a loaded timer (exit 3: another run applied the
-\* step), and a used nonce with neither (plan_replayed, exit 64; the gateway
-\* takes it as failed, as exit 1). So a precondition that fails after the claim
-\* (exit 1) leaves a block that can never run. Without ClaimFirst, apply claims
-\* only right before the step, and a block that it refused can run later.
+\* The first change of apply under the lock is the claim of the nonce of its
+\* signed block (O_EXCL), unless the block expired. Two checks come before
+\* it: a read-only state folder and a lost folder of the names each give exit
+\* 1 and leave the block unused. The model leaves them out. apply then
+\* refuses a plan id that has a saved state or a loaded timer (exit 3:
+\* another run applied the step), and a used nonce with neither
+\* (plan_replayed, exit 64; the gateway takes it as failed, as exit 1). So a
+\* precondition that fails after the claim (exit 1) leaves a block that can
+\* never run. Without ClaimFirst, apply claims only right before the step,
+\* and a block that it refused can run later.
 ApplyCheck(p, r) ==
     /\ UNCHANGED given
     /\ UNCHANGED RecVars

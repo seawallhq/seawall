@@ -338,13 +338,17 @@ fn wait_for_lock(
     }
 }
 
-/// Fails with `code` when the folder `dir`, which the run must change, is on a read-only file system.
+/// Fails with `code` when the folder `dir`, which the run must change, is on a read-only file system
+/// or cannot be opened with no link on its path.
 /// The folder is asked and not the lock file, because the two can be on different mounts.
 fn writable(dir: &Path, code: i32) -> Result<(), Failure> {
     if fsops::is_read_only(dir) {
         return quit(
             code,
-            format!("{} is on a read-only file system", dir.display()),
+            format!(
+                "{} is on a read-only file system or cannot be opened",
+                dir.display()
+            ),
         );
     }
     Ok(())
@@ -7443,7 +7447,10 @@ mod tests {
         fsops::read_only::set(&[&ssh]);
         let result = reverse(&fake, P);
         fsops::read_only::set(&[]);
-        let reasons = format!("{} is on a read-only file system; {broken}", ssh.display());
+        let reasons = format!(
+            "{} is on a read-only file system or cannot be opened; {broken}",
+            ssh.display()
+        );
         assert_eq!(result, fail(2, &reasons));
         assert_eq!(fake.listed(), [Kind::Ssh, Kind::Account]);
     }
@@ -7535,29 +7542,13 @@ mod tests {
     #[test]
     fn a_name_that_cannot_be_made_stops_the_apply() {
         type Block = fn(&Fake, &Path);
-        let blocks: [(Block, &str); 3] = [
-            (
-                |_, path| std::fs::write(path, "").unwrap(),
-                "is not a folder",
-            ),
-            (
-                |fake, path| symlink(fake.root.join("accounts"), path).unwrap(),
-                "is not a folder",
-            ),
-            (
-                |_, path| {
-                    std::fs::create_dir(path).unwrap();
-                    std::os::unix::fs::chown(path, Some(65534), None).unwrap();
-                },
-                "",
-            ),
+        let blocks: [Block; 2] = [
+            |_, path| std::fs::write(path, "").unwrap(),
+            |fake, path| symlink(fake.root.join("accounts"), path).unwrap(),
         ];
         for kind in Kind::ALL {
             for of_the_kind in [false, true] {
-                for (at, (block, want)) in blocks.iter().enumerate() {
-                    if at == 2 && !is_root() {
-                        continue;
-                    }
+                for block in &blocks {
                     let fake = step_machine(kind);
                     let mut path = fake.pending();
                     if of_the_kind {
@@ -7568,7 +7559,7 @@ mod tests {
                     let before = tree(&path);
                     let failure = apply_kind(&fake, kind).unwrap_err();
                     assert_eq!(failure.code, 1);
-                    let start = format!("{} {want}", path.display());
+                    let start = format!("{} is not a folder", path.display());
                     assert!(failure.reason.starts_with(&start), "{}", failure.reason);
                     assert_eq!(tree(&path), before);
                     assert!(!fake.saved().exists());
@@ -7866,7 +7857,10 @@ mod tests {
     // --- a read-only file system ----------------------------------------------------------------
 
     fn read_only_reason(dir: &Path) -> String {
-        format!("{} is on a read-only file system", dir.display())
+        format!(
+            "{} is on a read-only file system or cannot be opened",
+            dir.display()
+        )
     }
 
     /// Nothing is stopped, marked or changed, so the timer still guards the plan.

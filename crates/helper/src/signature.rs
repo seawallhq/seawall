@@ -8,10 +8,10 @@
 //! [`SigEnv`] trait, so they build and run on every host.
 //!
 //! On Linux, [`claim_nonce`] creates `<kind folder>/signed/<nonce>`, which refuses a block sent a
-//! second time with `plan_replayed`. `apply` claims under the lock of the write modes, before every
-//! other check there. Two callers claim without the lock and change nothing on the target after it:
-//! an `apply` that did not get the lock, and `apply cancel`. [`purge`] removes the nonce files of
-//! plans that expired more than a day ago.
+//! second time with `plan_replayed`. `apply` claims under the lock of the write modes, as its first
+//! change there. Only the two checks that leave the block unused come before it. Two callers claim
+//! without the lock and change nothing on the target after it: an `apply` that did not get the lock,
+//! and `apply cancel`. [`purge`] removes the nonce files of plans that expired more than a day ago.
 
 use protocol::SIGNED_PLANS_REQUIRED;
 use protocol::parse::approvers::{self, ApproversError};

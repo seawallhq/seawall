@@ -1014,7 +1014,7 @@ The record does not show two kinds of reverse. One is a `seawall-helper reverse`
 
 On a read-only file system, the result of `reverse` depends on what is read-only:
 
-*   The state folder: `reverse` exits 1 with `/var/lib/seawall-target/firewall is on a read-only file system` and changes nothing. The table stays loaded, and the check does not find it.
+*   The state folder: `reverse` exits 1 with `/var/lib/seawall-target/firewall is on a read-only file system or cannot be opened` and changes nothing. The table stays loaded, and the check does not find it.
 *   Only `/etc`: `reverse` deletes the table. It then exits 2, because it cannot remove the table file and the mark. The saved state stays.
 
 In both cases, make the file system writable and run the `reverse` again.
