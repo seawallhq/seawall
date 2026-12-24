@@ -144,9 +144,9 @@ fn the_account_checks_on_the_files_of_each_image() {
             // Only the image of Ubuntu 22.04 has /snap/bin, and / belongs to root.
             |path| {
                 let present = path != "/snap/bin" || name == "ubuntu 22.04";
-                Ok(present.then(|| folder(0o755, 0, 0)))
+                let kind = if present { "directory" } else { "absent" };
+                Ok::<_, ()>((kind, folder(0o755, 0, 0)))
             },
-            |_| Ok::<_, ()>(folder(0o755, 0, 0)),
             |uid| passwd_shadow::owner_name(&accounts, uid),
             |gid| passwd_shadow::group_name(&groups, gid),
         )
@@ -344,9 +344,10 @@ fn members_and_primary_users_of_the_shadow_group() {
     }
 }
 
-/// An absent folder has the mode and the owner of the folder where a user can make it.
+/// An entry that is no folder has the mode and the owner of the folder where a user can make or
+/// replace it.
 #[test]
-fn an_absent_folder_of_the_root_path() {
+fn an_entry_of_the_root_path_that_is_no_folder() {
     for (parent, state) in [
         ("0755 root root", State::Clean),
         ("0700 root staff", State::Clean),
@@ -354,17 +355,19 @@ fn an_absent_folder_of_the_root_path() {
         ("0775 root staff", State::Finding),
         ("0755 ann ann", State::Finding),
     ] {
-        let value = format!("/usr/bin directory 0755 root root\n/gone/bin absent {parent}");
-        let items = if state == State::Finding {
-            vec!["/gone/bin".to_string()]
-        } else {
-            vec![]
-        };
-        assert_eq!(
-            state_of_value("accounts-root-path", Fact::RootPath, &value),
-            (state, items),
-            "{parent}"
-        );
+        for kind in ["absent", "file", "fifo", "socket", "char-device"] {
+            let value = format!("/usr/bin directory 0755 root root\n/gone/bin {kind} {parent}");
+            let items = if state == State::Finding {
+                vec!["/gone/bin".to_string()]
+            } else {
+                vec![]
+            };
+            assert_eq!(
+                state_of_value("accounts-root-path", Fact::RootPath, &value),
+                (state, items),
+                "{kind} {parent}"
+            );
+        }
     }
 }
 

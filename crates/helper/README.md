@@ -71,7 +71,9 @@ Any other error makes the fact unreadable.
 `accounts`, `groups`, `shells`, `root_path` and `shell_settings` read the target's account and login files and run no program.
 A missing `/etc/passwd`, `/etc/shadow` or `/etc/group` exits 1, and any other missing file counts as empty.
 The owner and mode of a home folder or a folder of `PATH` come from a `stat` that follows links.
-For a folder of `PATH` that does not exist, they are those of the nearest folder above it.
+For an entry of `PATH`, every folder from `/` to it and every link on the way count.
+The first folder that another user owns or can write to gives the mode and owner.
+Without one, they are those of the entry, or of the nearest folder above an entry that is no folder.
 [helper/install.md](../../helper/install.md), "The account and login files", gives the values and the limits of these facts.
 
 `sudo_defaults` and `sudo_rules` run `cvtsudoers -c '' -f sudoers` on `/etc/sudoers`.

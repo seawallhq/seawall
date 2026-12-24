@@ -353,7 +353,7 @@ After the install, step 7 prints the installed checksum, and `seawall scope chec
 | `accounts` | None | One line for each account of `/etc/passwd`, with 15 fields. "The account and login files" lists them. A file with no account exits 1 |
 | `groups` | None | `<name> <GID> <members>` for each group of `/etc/group`. The members are separated by commas, and `-` stands for none. A file with no group exits 1 |
 | `shells` | None | The path of each line of `/etc/shells`, or `none` |
-| `root_path` | None | `<folder> <type> <mode> <owner> <group>` for each folder of root's `PATH`. The type is `directory`, or another file type such as `file`. It is `relative` for a folder that does not start with `/`, and the last three fields are then `-`. It is `absent` for a folder that does not exist. The last three fields are then those of the nearest folder above it that exists |
+| `root_path` | None | `<folder> <type> <mode> <owner> <group>` for each folder of root's `PATH`. The type is `directory`, or another file type such as `file`. It is `relative` for a folder that does not start with `/`, and the last three fields are then `-`. It is `absent` for a folder that does not exist. The last three fields are those of the first folder on the way that another user can change, or else of the entry or the nearest folder above it |
 | `shell_settings` | None | Three lines: `umask_system <value> -`, `umask_root <value> -` and `tmout <value> <readonly or not-readonly>`. The value is a number, `unset` when no file sets it, or `other` when the helper cannot tell it |
 | `sudo_defaults` | None | `<name> <value> <scope>` for each `Defaults` setting of sudo, one per line and sorted, or `none` |
 | `sudo_rules` | None | `<file> <users> <run-as> <tags> <command>` for each command of each sudo rule, one per line in the order that sudo reads them, or `none`. The rules that step 4 installs are left out |
@@ -456,7 +456,7 @@ The helper reads each fact with these commands, the same on each release:
 | `accounts` | `/etc/passwd`, `/etc/shadow` and `/etc/group`, `UID_MIN` in `/etc/login.defs`, and the owner and mode of each home folder |
 | `groups` | `/etc/group` |
 | `shells` | `/etc/shells` |
-| `root_path` | `ENV_SUPATH` in `/etc/login.defs`, `PATH` in `/etc/environment`, the names in `/etc/passwd` and `/etc/group`, and the owner and mode of each folder, or of the nearest folder above one that does not exist |
+| `root_path` | `ENV_SUPATH` in `/etc/login.defs`, `PATH` in `/etc/environment`, the names in `/etc/passwd` and `/etc/group`, and the owner and mode of each folder from `/` to each entry. Also the links on the way |
 | `shell_settings` | `/etc/profile`, `/etc/bash.bashrc`, `/etc/profile.d/*.sh`, the first of `.bash_profile`, `.bash_login` and `.profile` in `/root`, and `.bashrc` there |
 | `sudo_defaults` | `cvtsudoers -c '' -f sudoers /etc/sudoers` |
 | `sudo_rules` | The same command, the same with `-e`, which expands the aliases, and the first one again for each file of `/etc/sudoers.d/` that sudo reads |
@@ -538,8 +538,8 @@ These facts exit 1 when:
 *   One of the other files exists, but the helper cannot read it. A missing one counts as empty.
 *   `UID_MIN` is not a decimal number, or starts with a zero, for `accounts`.
 *   A line of `/etc/environment` ends in a backslash, for `root_path`. Debian and Ubuntu join such a line to the next one in different ways.
-*   The helper cannot read the owner and mode of a folder of `PATH`, or of a folder above one that does not exist, for `root_path`.
-*   A missing folder of `PATH` leads through more than 40 links, for `root_path`.
+*   The helper cannot read the owner and mode of a folder of `PATH`, or of a folder on the way to it, for `root_path`.
+*   An entry of `PATH` leads through more than 40 links, for `root_path`.
 *   The value is over 256 KiB for `accounts` or `groups`, or over 64 KiB for another fact.
 
 An account can make its own home folder unreadable, with a FUSE mount that root cannot enter or a loop of links. `accounts` then prints `unreadable` for that account. The other lines do not change.
@@ -550,9 +550,13 @@ When `/etc/login.defs` has no `ENV_SUPATH`, `root_path` lists the built-in folde
 
 When the last `ENV_SUPATH` line has the name and no value, `root_path` prints `.` first. The folders that it lists without that line follow. `su` reads such a line as an empty `PATH`, which is the current folder. A `PATH` in `/etc/environment` replaces the empty one for a login through `su`. The line `.` is then about `/etc/login.defs` alone. To remove the line `.`, give `ENV_SUPATH` a value or delete its line.
 
-A user who can write to a folder can make a missing folder in it. So for a folder that does not exist, `root_path` prints the mode, owner and group of the nearest folder above it that exists. When the missing folder is a link to nothing, that is the nearest folder above the place that the link names.
+Another user can own or write to a folder on the way to an entry of `PATH`. That user can replace what comes after it, and so the programs that root runs. So `root_path` looks at each folder from `/` to the entry. When it meets a link, it looks at the folder that holds the link, and goes on to the place that the link names. The last three fields are the mode, owner and group of the first folder that does not belong to `root`, or that its group or others can write to.
 
-`root_path` follows links, because `/bin` and `/sbin` are links with mode 0777. An empty element of `PATH` prints `.`. The owner and the group of id 0 print as `root`, also when another name has id 0. An id with no name prints as a number, and so does another id that is named `root`. The fact does not read the `PATH` that `/etc/profile` or root's own files set.
+A folder with the sticky bit, such as `/tmp`, counts too. Another user cannot replace what belongs to `root` there, but can make an entry that is missing.
+
+When every folder on the way belongs to `root`, and only `root` can write to it, the three fields are those of the entry itself. For an entry that does not exist, or that is a file, they are those of the nearest folder above it. The type stays the one of the entry after links: `directory`, `absent`, or another file type such as `file`.
+
+An empty element of `PATH` prints `.`. The owner and the group of id 0 print as `root`, also when another name has id 0. An id with no name prints as a number, and so does another id that is named `root`. The fact does not read the `PATH` that `/etc/profile` or root's own files set.
 
 `shell_settings` reads what an interactive login bash of root reads, and runs nothing. It puts each file at the line that sources it, because a later line wins:
 

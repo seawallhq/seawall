@@ -4,11 +4,11 @@
 mod common;
 
 use protocol::facts::Fact;
+use protocol::parse::ParseError;
 use protocol::parse::shell_settings::{
     self, LoginFiles, environment_path, login_defs_value, read_script, root_folders,
     root_path_value, uid_min,
 };
-use protocol::parse::{FileMeta, ParseError};
 
 use common::{
     each_file_has_a_secret, fixture, fixture_names, holds_no_secret, home, takes_no_argument,
@@ -171,19 +171,10 @@ fn root_folders_and_root_path() {
         |path| {
             asked.push(path.to_string());
             Ok::<_, ParseError>(match path {
-                "/gone" => None,
-                "/a" => home(0, 0o755),
-                _ => Some(FileMeta {
-                    kind: "file",
-                    mode: 0o1777,
-                    uid: 7,
-                    gid: 8,
-                }),
+                "/gone" => ("absent", home(9, 0o1777).unwrap()),
+                "/a" => ("directory", home(0, 0o755).unwrap()),
+                _ => ("file", home(7, 0o2775).unwrap()),
             })
-        },
-        |path| {
-            assert_eq!(path, "/gone");
-            Ok(home(9, 0o1777).unwrap())
         },
         |uid| format!("u{uid}"),
         |gid| format!("g{gid}"),
@@ -192,27 +183,17 @@ fn root_folders_and_root_path() {
     assert_eq!(
         value,
         "/a directory 0755 u0 g0\n/gone absent 1777 u9 g0\n. relative - - -\nbin relative - - -\n\
-         /b\\040c file 1777 u7 g8"
+         /b\\040c file 2775 u7 g0"
     );
     assert_eq!(asked, ["/a", "/gone", "/b c"]);
     assert!(Fact::RootPath.can_print(&value));
     let failed = root_path_value(
         &folders,
-        |_| Err(ParseError("stat")),
-        |_| panic!("no folder is absent"),
+        |_| Err(ParseError("place")),
         |_| String::new(),
         |_| String::new(),
     );
-    assert_eq!(failed, Err(ParseError("stat")));
-    // An absent folder whose parent cannot be read.
-    let failed = root_path_value(
-        &folders,
-        |_| Ok(None),
-        |_| Err(ParseError("parent")),
-        |_| String::new(),
-        |_| String::new(),
-    );
-    assert_eq!(failed, Err(ParseError("parent")));
+    assert_eq!(failed, Err(ParseError("place")));
 }
 
 #[test]

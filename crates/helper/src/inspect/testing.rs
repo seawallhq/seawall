@@ -479,6 +479,8 @@ pub(crate) fn clean_machine(distribution: &str) -> Fake {
         .directory("/", 0o755, 0, 0)
         .directory("/root", 0o700, 0, 0);
     for folder in [
+        "/usr",
+        "/usr/local",
         "/usr/local/sbin",
         "/usr/local/bin",
         "/usr/sbin",
