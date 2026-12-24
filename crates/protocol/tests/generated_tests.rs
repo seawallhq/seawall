@@ -658,7 +658,7 @@ fn nft_a_slow_text_has_a_limit() {
         .collect();
     let empty_chains =
         |n: usize| -> String { (0..n).map(|i| format!("chain c{i} {{\n}}\n")).collect() };
-    let rows: [Slow; 20] = [
+    let rows: [Slow; 23] = [
         // Each walk of `firewall` counts its rules.
         (
             "jumps",
@@ -759,6 +759,20 @@ fn nft_a_slow_text_has_a_limit() {
             read_tables,
             "missing",
         ),
+        // The long name of a table is hashed once, not once for each of its chains.
+        (
+            "long-table",
+            {
+                let hook = "type a hook input ;\n";
+                let chains: String = (0..80_000)
+                    .map(|i| format!("chain c{i} {{\n{hook}drop\n}}\n"))
+                    .collect();
+                let name = "x".repeat(2_000_000);
+                format!("table inet {name} {{\n{chains}}}\n") + &input_table(&rule("drop"), "")
+            },
+            read_tables,
+            "loaded missing",
+        ),
         // The join of the port matches of an accept counts.
         (
             "port-joins",
@@ -799,6 +813,26 @@ fn nft_a_slow_text_has_a_limit() {
             ),
             read_ruled,
             "false false",
+        ),
+        // The ports of an accept count before they are kept to be judged together.
+        (
+            "judged-ports",
+            input_table(
+                &vec!["tcp dport @s accept".to_string(); 400],
+                &named_set(&listed(16_000, |i| (2 * i).to_string())),
+            ),
+            read_input,
+            UNSURE,
+        ),
+        // The ranges of a set count before they are kept.
+        (
+            "set-ranges",
+            input_table(
+                &rule("tcp dport @s drop"),
+                &named_set(&"1,".repeat(1_500_000)),
+            ),
+            read_input,
+            UNSURE,
         ),
         // At the limit, a table that was found before it is not loaded.
         (

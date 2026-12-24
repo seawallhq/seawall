@@ -1589,13 +1589,18 @@ impl NamedPorts {
 pub fn seawall_tables(ruleset: &str, tables: &BTreeSet<String>) -> Result<String, ParseError> {
     let work = &Work::new();
     let text = structure(ruleset, work)?;
-    let mut loaded = HashSet::new();
+    // By the number of the table, so that a long name is hashed once and not for each chain.
+    let mut ruled = vec![false; text.tables.len()];
     for chain in &text.chains {
-        let table = &text.tables[chain.table];
-        if table.family == "inet" && !table.dormant && chain.input && !chain.rules.is_empty() {
-            loaded.insert(table.name);
-        }
+        ruled[chain.table] |= chain.input && !chain.rules.is_empty();
     }
+    let mut loaded: HashSet<&str> = text
+        .tables
+        .iter()
+        .zip(ruled)
+        .filter(|(table, ruled)| *ruled && table.family == "inet" && !table.dormant)
+        .map(|(table, _)| table.name)
+        .collect();
     if !work.spend(tables.len()) {
         loaded.clear();
     }
