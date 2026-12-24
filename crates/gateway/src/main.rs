@@ -3203,9 +3203,7 @@ impl<'a> Fix<'a> {
             Ok(plan) => plan,
             Err(reason) => return refused(reason),
         };
-        let mut executor = fix_flow::SocketExecutor {
-            socket: &gateway.config.executor_socket,
-        };
+        let mut executor = fix_flow::SocketExecutor::new(&gateway.config.executor_socket);
         let mut checks = LiveHealth {
             target,
             key,
@@ -3243,9 +3241,7 @@ impl<'a> Fix<'a> {
             Ok(plan) => plan,
             Err(reason) => return refused(reason),
         };
-        let mut executor = fix_flow::SocketExecutor {
-            socket: &gateway.config.executor_socket,
-        };
+        let mut executor = fix_flow::SocketExecutor::new(&gateway.config.executor_socket);
         let mut write = |line: fix_flow::Line| self.write_line(&plan, line);
         fix_flow::reverse(&gateway.plans, &plan, &mut executor, &mut write)
     }

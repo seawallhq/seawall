@@ -732,6 +732,55 @@ mod tests {
         assert_eq!(open[0].plan, Some(plan_json("p1")));
     }
 
+    /// The outcome line of a call to the executor that ended at its limit. The executor can still run
+    /// the request, so the start asks the target.
+    #[test]
+    fn a_call_that_ended_at_its_limit_is_settled_from_the_target() {
+        let lost = Reply::Lost("no result within 180 seconds".into()).outputs();
+        let apply = json!({ "plan_id": "p1", "apply": lost, "health": [] });
+        let reverse = json!({ "plan_id": "p1", "reverse": lost });
+        let applied = json!({ "plan_id": "p1", "apply": ok_apply(), "health": [] });
+        let cases = [
+            (
+                "apply",
+                State::Failed,
+                vec![
+                    intent("p1", "apply"),
+                    outcome("p1", "apply", "unknown", apply),
+                ],
+            ),
+            (
+                "reverse",
+                State::Reversed,
+                vec![
+                    intent("p1", "apply"),
+                    outcome("p1", "apply", "applied", applied),
+                    intent("p1", "reverse"),
+                    outcome("p1", "reverse", "unknown", reverse),
+                ],
+            ),
+        ];
+        for (action, end, lines) in cases {
+            let open = scan(&lines).open;
+            assert_eq!(open.len(), 1, "{action}");
+            assert_eq!(open[0].open, Open::Unsettled(action));
+            for (listed, state) in [(false, end), (true, State::Unknown)] {
+                let answers = Answers {
+                    pending: Ok(listed.then(|| "p1".to_string()).into_iter().collect()),
+                    ..Answers::default()
+                };
+                let mut live = FakeLive::new(&[("web-1", answers)]);
+                let resolution = resolve(&open, &mut live, LIMITS);
+                let settled = settled(&resolution);
+                assert_eq!(settled, [("p1", state, None)], "{action} {listed}");
+                assert_eq!(resolution.lines[0].action, action);
+                let kept: Vec<PlanState> = resolution.restore.iter().map(|(_, s)| *s).collect();
+                let expected: &[PlanState] = if listed { &[PlanState::Unknown] } else { &[] };
+                assert_eq!(kept, expected, "{action} {listed}");
+            }
+        }
+    }
+
     #[test]
     fn a_recovered_outcome_settles_or_keeps_a_plan_open() {
         let recovered = |state| outcome("p1", "apply", state, json!({ "recovered": true }));

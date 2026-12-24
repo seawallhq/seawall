@@ -297,6 +297,17 @@ A line that gives a reason has it in `outputs.reason`. Version 2 brings the reas
 
 The readers do not check `outputs`, so they accept any reason, as in version 1. This table is the contract that the writers follow. A test of the `evidence` crate checks that the table names every reason of `REASONS` in `crates/evidence/src/event.rs`.
 
+### Executor answers
+
+An `outcome` line of a fix holds the executor's answer in `outputs.apply`, `outputs.confirm` or `outputs.reverse`. When the gateway got no answer, it writes `{"ok":false,"error":"<error>","detail":"<text>"}` there itself, with one of two errors:
+
+| `error` | When | What it says of the target |
+| --- | --- | --- |
+| `executor_unreachable` | The gateway got no connection to the executor | Nothing was sent, so this request changed nothing |
+| `executor_no_response` | The gateway had a connection, and no whole answer came within 180 seconds, the connection was lost, or the answer had another form | The executor can still finish the request, so the `state` is `unknown` |
+
+After `executor_unreachable`, the `state` is `failed` for an apply and `unknown` for a confirm. For a reverse it is `failed`, or `unknown` when the guard timer is still armed or the plan was `unknown` before.
+
 ### Control lines
 
 The gateway writes one `control` line for each `stop` and each `resume` request:

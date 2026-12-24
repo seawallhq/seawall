@@ -740,7 +740,10 @@ Last, it sends `{"op":"fix_approve","plan_id":"<plan>","signature":"<armored SSH
 It stops at the first plan that does not end `applied`, and sends no request for the plans after it.
 The write has a timeout of 60 seconds.
 The read has a timeout of 570 seconds.
-The apply, the health checks and the confirm or reverse take at most 510 seconds, and the command adds a minute.
+The apply, the health checks and the confirm or reverse take at most 390 seconds, so the gateway answers first.
+The gateway waits at most 180 seconds for each executor request.
+When the executor does not answer in that time, the command prints `state: unknown` and exits 1, and the target stays busy.
+"When the executor does not answer" says what to do.
 A response line over 1 MiB is `bad_response`.
 
 The text output:
@@ -835,7 +838,9 @@ The gateway refuses it to an operator with `not_allowed`.
 The command sends `{"op":"fix_reverse","plan_id":"<plan>"}` and reads one response line.
 The write has a timeout of 60 seconds.
 The read has a timeout of 300 seconds.
-One executor request takes at most 240 seconds, and the command adds a minute.
+The one executor request takes at most 180 seconds, so the gateway answers first.
+When the executor does not answer in that time, the command prints `state: unknown` and exits 1, and the target stays busy.
+"When the executor does not answer" says what to do.
 A response line over 1 MiB is `bad_response`.
 
 The text output is that of `fix approve` without the `health` lines.
@@ -853,6 +858,53 @@ An accepted response has a `fingerprint`, a `plan_id`, a `target` and a `state`,
 
 After a timeout, the plan can still be running.
 The `outcome` line of the plan id in the record gives its end.
+
+### When the executor does not answer
+
+These steps are for a person in the approvers group who can use `sudo` on the tool's machine.
+An agent can help to read the record and the journal, and runs none of the other steps.
+
+A fix command can end with `state: unknown` for several reasons, and its output does not name the reason.
+The target stays busy, so `seawall fix plan` for it is refused with `target_busy` until the plan is settled.
+
+1.  Run `seawall evidence verify`, then read the last `outcome` line of the plan id in the record files.
+    Go on only when `outputs.apply`, `outputs.confirm` or `outputs.reverse` has the error `executor_no_response`.
+    For any other answer, see "The fix_approve operation".
+2.  Look at the executor:
+
+    ```sh
+    systemctl status seawall-executord.service
+    sudo journalctl -u seawall-executord.service
+    ```
+
+3.  If somebody can have taken over the executor, stop it, leave it stopped and go to step 6:
+
+    ```sh
+    sudo systemctl stop seawall-executord.service
+    ```
+
+4.  If the executor hangs, restart it:
+
+    ```sh
+    sudo systemctl restart seawall-executord.service
+    ```
+
+    The executor then holds no request, but a command that already runs on the target can still finish.
+    The plan stays `unknown` until step 5 or step 6 settles it.
+5.  With the executor running, run `seawall fix reverse <plan>`.
+    When the step was applied, this undoes the fix, also when only the `confirm` got no answer.
+    To get the fix back, make a new plan and approve it.
+    If the plan stays `unknown`, go to step 6.
+6.  Restart the gateway:
+
+    ```sh
+    sudo systemctl restart seawall-gatewayd.service
+    ```
+
+    A restart loses the pending plans of all servers, so those need a new plan.
+    With the executor stopped, the gateway settles the plan only when its block is used and the target lists no saved state.
+    If the plan stays `unknown`, "Recovery at start" says what to repair or wait for.
+    With the executor stopped, the person can repair the target only with their own access.
 
 ### seawall stop
 
@@ -1743,7 +1795,11 @@ The target is then as before.
 
 When the gateway cannot reach the executor, the response under `apply` or `reverse` is `{"ok":false,"error":"executor_unreachable","detail":"<text>"}`.
 When no response of the right form comes back, it is `{"ok":false,"error":"executor_no_response","detail":"<text>"}`.
-The gateway waits up to 180 seconds for a response.
+The gateway tries the connection once, and a connection that fails sent nothing.
+One limit of 180 seconds covers the whole call, from the connect to the last byte of the response.
+At the limit, the response is `executor_no_response` with the detail `no result within 180 seconds`.
+The state is then `unknown`, never `failed`, because the executor can still finish the request.
+"When the executor does not answer" gives the steps for a person.
 
 The plan ends in one of five states:
 
