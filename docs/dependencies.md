@@ -20,6 +20,8 @@ Checked on 2026-12-23. The version is the one in `Cargo.lock`. The newest releas
 | Address ranges | `ipnet` | 2.12.3 | Default | `domain` | MIT OR Apache-2.0 | 2.12.3 |
 | Check of plan and domain state signatures | `ed25519-dalek` | 3.0.0 | `default-features = false` | `protocol`, and through it `helper`, `gateway`, `cli` and `domain`, and `gateway` for its tests | BSD-3-Clause | 3.0.0 |
 | Fingerprint, helper checksum, plan block hash, hash of data files | `sha2` | 0.11.3 | Default | `evidence`, `domain`, `gateway`, `helper`, `protocol`, `xtask`, `cli`, `fetch`, `library-tool`, `model`, `modeld`, `data-tool`, `web`, and `executor` for its tests | MIT OR Apache-2.0 | 0.11.3 |
+| Base64 text of a DKIM key | `base64ct` | 1.8.3 | `alloc` | `domain` | Apache-2.0 OR MIT | 1.8.3, checked on 2026-12-24 |
+| Size of a DKIM key | `spki` | 0.8.1 | `std` | `domain` | Apache-2.0 OR MIT | 0.8.1, checked on 2026-12-24 |
 | JSON | `serde` | 1.0.230 | `derive` | `advisories`, `checks`, `data-tool`, `domain`, `gateway`, `model`, `range-test` | MIT OR Apache-2.0 | 1.0.230 |
 | JSON | `serde_json` | 1.0.157 | `float_roundtrip`, `raw_value` in `advisories` and `model`, and Default in `checks`, `data-tool`, `domain`, `fetch`, `library-tool`, `modeld` and `range-stubs` | `advisories`, `checks`, `evidence`, `data-tool`, `domain`, `fetch`, `gateway`, `executor`, `cli`, `library-tool`, `model`, `modeld`, `record-trace`, `range-stubs`, `web`, and `range-test` for the range's admin channel | MIT OR Apache-2.0 | 1.0.157 |
 | TOML | `toml` | 1.2.3+spec-1.1.0 | `default-features = false`, `std`, `parse`, `serde` | `advisories`, `checks`, `domain`, `fetch`, `gateway`, `library-tool`, `model`, `range-test` | MIT OR Apache-2.0 | 1.2.3+spec-1.1.0 |

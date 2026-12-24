@@ -12,6 +12,7 @@ rust-version.workspace = true
 test-ranges = []
 
 [dependencies]
+base64ct = { version = "1.8.3", features = ["alloc"] }
 hickory-proto = { version = "0.26.4", default-features = false, features = ["std"] }
 ipnet = "2.12.3"
 protocol = { path = "../protocol" }
@@ -19,9 +20,11 @@ rand = "0.10.5"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
+spki = { version = "0.8.1", features = ["std"] }
 tokio = { version = "1.55.0", features = ["net", "time", "sync", "io-util"] }
 toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }
 
 [dev-dependencies]
+checks = { path = "../checks" }
 generated-input = { path = "../generated-input" }
 tokio = { version = "1.55.0", features = ["rt", "macros", "test-util"] }

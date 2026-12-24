@@ -12,7 +12,8 @@
 //! that file, and finds the decisions that an installed section lacks. [`protocol`] holds the
 //! messages between the gateway and the probe. [`runs`] makes run ids, and [`reasons`] names why
 //! something did not happen. [`classify`] gives an address of a host its class, from the provider
-//! list of [`data`].
+//! list of [`data`]. [`mail`] judges the mail and DNS settings of a domain from the answers of the
+//! resolver.
 //!
 //! The crate opens no file and writes no record line. Only [`dns`] opens a network connection. An
 //! input from the network never panics: every failure is a value.
@@ -30,6 +31,7 @@ pub mod decision;
 pub mod dns;
 pub mod line;
 pub mod lookup;
+pub mod mail;
 pub mod net;
 pub mod proof;
 pub mod protocol;

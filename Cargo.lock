@@ -593,6 +593,8 @@ dependencies = [
 name = "domain"
 version = "0.0.0"
 dependencies = [
+ "base64ct",
+ "checks",
  "generated-input",
  "hickory-proto",
  "ipnet",
@@ -601,6 +603,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "spki",
  "tokio",
  "toml",
 ]

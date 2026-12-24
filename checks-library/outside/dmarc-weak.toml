@@ -6,7 +6,7 @@ finding = ["none", "reject_partial", "quarantine_partial"]
 
 [guidance]
 title = "DMARC does not ask receivers to stop all spoofed mail"
-change = "For the values none and quarantine_partial, replace the TXT record at _dmarc.{domain} with {suggested}. For the value reject_partial, keep p=reject and remove the pct tag, so that the policy covers all mail."
+change = "When the domain has several DMARC records, fix dmarc-missing first. When the record has p=none or no valid p, replace the TXT record at _dmarc.{domain} with {suggested}. When the record already has p=reject or p=quarantine, keep p. Put v=DMARC1 at the very start of the record, with no space before it. Correct each invalid or repeated tag, and remove pct and t=y, so that the policy covers all mail. When p itself is repeated, keep the strictest one."
 breaks = "Receivers put into spam or refuse mail that a service sends for the domain without SPF or DKIM alignment. Read the DMARC reports first, and set up SPF or DKIM for every service that they show."
 verify = "The next daily passive run reads the DMARC record of {domain} again. The finding closes when the policy is quarantine or reject for all mail."
 not_checked = "Seawall did not check the DMARC policy of {domain}: {reason}. The reason no_dmarc means that there is no DMARC record, which the check dmarc-missing reports. The reason file_proof_only means that the domain is proved by a file. Prove it by DNS to run this check."
