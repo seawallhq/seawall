@@ -2084,6 +2084,7 @@ The parts of the check library live in `crates/protocol`, `crates/helper`, `crat
 The configuration loader lives in `crates/gateway/src/config.rs`.
 Runs, profiles and `status` of a run live in `crates/gateway/src/main.rs`, `crates/gateway/src/check_flow.rs`, `crates/gateway/src/scope.rs`, `crates/cli/src/commands/check.rs` and `crates/cli/src/commands/status.rs`.
 The current state and `report` live in `crates/gateway/src/report.rs` and `crates/cli/src/commands/report.rs`.
+The rule is in the library of the gateway crate, and `crates/web` uses it too ([seawall.md](seawall.md), "11. `crates/web/`").
 The signed plans also live in `crates/gateway/src/approvers.rs`, `crates/gateway/src/fix_flow.rs`, `crates/executor/src/main.rs`, `crates/cli/src/commands/key.rs` and `approve.rs`, and `packaging/approvers` and `packaging/approvers-revoked`.
 The README of each crate lists its files.
 A part that is not in this list names its files in its section above.

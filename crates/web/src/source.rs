@@ -1,0 +1,407 @@
+//! The source: reads the record, checks it, and follows it while the gateway writes.
+//!
+//! A [`Source`] has no thread, no socket and no timer of its own. Its caller calls
+//! [`Source::advance`] again and again. Each call does one piece of work with a bound: it reads a
+//! few files side by side, or looks once for new lines.
+//!
+//! The first load goes from the newest file back, so the states of the last 30 days are there
+//! early. The older files follow. When something that was checked changes, the source hides every
+//! state, reads the whole record again and looks for the last line that it knew.
+//!
+//! See docs/designs/seawall.md, "Record" and "11. `crates/web/`".
+
+use std::mem;
+use std::path::PathBuf;
+use std::thread;
+use std::time::Duration;
+
+use evidence::{Error, Follower, News, Tip};
+use protocol::plan_block::parse_utc;
+use serde_json::Value;
+
+use crate::fold::{Fold, Step};
+
+/// The pause between two calls of [`Source::advance`] when there is nothing more to do.
+pub const POLL: Duration = Duration::from_millis(500);
+
+/// The first view opens when the files of this many seconds are read.
+const FIRST_SECONDS: u64 = 30 * 24 * 60 * 60;
+
+/// Why there is no state to show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Trouble {
+    /// The record is being read: for the first time, or again because something in it changed.
+    Reading,
+    /// A line does not fit. It stays so until [`Source::check_again`].
+    Broken {
+        /// The file.
+        file: PathBuf,
+        /// The line number, from 1, or 0 when the problem is the file itself.
+        line: usize,
+        /// What is wrong.
+        reason: String,
+    },
+    /// The record is whole, but the last line that was known is not in it. It stays so until
+    /// [`Source::check_again`].
+    Lost {
+        /// The `seq` of the line.
+        seq: u64,
+        /// The fingerprint of the line.
+        fingerprint: String,
+    },
+    /// The record cannot be read. The next [`Source::advance`] tries again.
+    Unreadable(String),
+}
+
+impl From<Error> for Trouble {
+    fn from(error: Error) -> Trouble {
+        match error {
+            Error::Malformed { file, line, reason } | Error::BrokenChain { file, line, reason } => {
+                Trouble::Broken { file, line, reason }
+            }
+            error => Trouble::Unreadable(error.to_string()),
+        }
+    }
+}
+
+/// The states, and how much of the record they come from.
+#[derive(Debug, Clone, Copy)]
+pub struct View<'a> {
+    /// The states.
+    pub fold: &'a Fold,
+    /// Whether every line of the record is checked. Before that, the fold has only the newest files.
+    pub whole: bool,
+    /// The bytes of the lines that are checked.
+    pub checked: u64,
+    /// The bytes of the record at the last look.
+    pub total: u64,
+    /// The `seq` of a line that was the newest one and is gone. The gateway takes back its newest
+    /// line when the disk refuses it, so this is a note and no alarm.
+    pub taken_back: Option<u64>,
+}
+
+/// What the next call of [`Source::advance`] does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// Lists the files.
+    Start,
+    /// Reads the files before `end`, the newest first. Nothing is shown yet.
+    Newest { end: usize },
+    /// Reads the files from `next` to `end`, the oldest first, beside the open view. Looks for new
+    /// lines between two reads.
+    Older { next: usize, end: usize, look: bool },
+    /// Reads all files from `next` on. Nothing is shown.
+    All { next: usize },
+    /// Looks for new lines.
+    Follow,
+    /// Does nothing until [`Source::check_again`].
+    Halt,
+}
+
+/// The record in one directory as a source of states.
+#[derive(Debug)]
+pub struct Source {
+    dir: PathBuf,
+    /// How many files are read side by side.
+    workers: usize,
+    stage: Stage,
+    follower: Option<Follower>,
+    trouble: Option<Trouble>,
+    /// The fold that a view shows, or `None` while nothing is shown.
+    shown: Option<Fold>,
+    /// The fold from the first line on, until it has every line.
+    older: Fold,
+    /// The steps of the lines after the older files, one part for each read. In the stage
+    /// `Newest`, the newest part comes first, and after that the oldest.
+    kept: Vec<Vec<Step>>,
+    /// The last line that was checked. It outlives a read of the whole record, which looks for it.
+    known: Option<Tip>,
+    /// Lines up to this `seq` had a line after them, so the gateway cannot take them back.
+    settled: u64,
+    taken_back: Option<u64>,
+}
+
+impl Source {
+    /// A source for the record in `dir`. It reads nothing before the first [`Source::advance`].
+    pub fn open(dir: impl Into<PathBuf>) -> Source {
+        Source {
+            dir: dir.into(),
+            workers: thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 8)),
+            stage: Stage::Start,
+            follower: None,
+            trouble: None,
+            shown: None,
+            older: Fold::default(),
+            kept: Vec::new(),
+            known: None,
+            settled: 0,
+            taken_back: None,
+        }
+    }
+
+    /// The states, or the trouble that hides them all.
+    pub fn view(&self) -> Result<View<'_>, &Trouble> {
+        if let Some(trouble) = &self.trouble {
+            return Err(trouble);
+        }
+        let (Some(fold), Some(follower)) = (&self.shown, &self.follower) else {
+            return Err(&Trouble::Reading);
+        };
+        let (checked, total) = follower.bytes();
+        Ok(View {
+            fold,
+            whole: fold.whole(),
+            checked,
+            total,
+            taken_back: self.taken_back,
+        })
+    }
+
+    /// Does the next piece of work. `now` is the clock in Unix seconds. It picks where the first
+    /// view opens, and never what is checked. Returns whether there is more to do at once. When not,
+    /// the caller waits for [`POLL`].
+    pub fn advance(&mut self, now: u64) -> bool {
+        match self.work(now) {
+            Ok(more) => {
+                self.trouble = None;
+                more
+            }
+            Err(trouble) => {
+                match trouble {
+                    // The follower is as it was before the look, so the next one can go on.
+                    Trouble::Unreadable(_) if self.stage == Stage::Follow => {}
+                    Trouble::Unreadable(_) | Trouble::Reading => self.start_again(),
+                    Trouble::Broken { .. } | Trouble::Lost { .. } => {
+                        self.start_again();
+                        self.stage = Stage::Halt;
+                    }
+                }
+                self.trouble = Some(trouble);
+                false
+            }
+        }
+    }
+
+    /// Hides every state and reads the whole record again, starting with the next
+    /// [`Source::advance`]. The last known line must still be there, also after a trouble.
+    pub fn check_again(&mut self) {
+        self.trouble = None;
+        self.start_again();
+    }
+
+    /// Reads the lines with a `seq` from `from` to `to` again, both included, and checks that they
+    /// are the lines that the states come from. Lines that are not checked yet are not in the
+    /// answer.
+    ///
+    /// While there is a trouble, it gives the trouble and no line. When a line is another one, it
+    /// gives no line either, hides every state, and the source reads the whole record again.
+    pub fn lines(&mut self, from: u64, to: u64) -> Result<Vec<Value>, Trouble> {
+        self.view().map_err(Trouble::clone)?;
+        let Some(follower) = &self.follower else {
+            return Err(Trouble::Reading);
+        };
+        follower.part(from, to).map_err(|error| {
+            self.start_again();
+            match Trouble::from(error) {
+                Trouble::Unreadable(reason) => {
+                    let trouble = Trouble::Unreadable(reason);
+                    self.trouble = Some(trouble.clone());
+                    trouble
+                }
+                // The read of the whole record says what is wrong.
+                _ => Trouble::Reading,
+            }
+        })
+    }
+
+    /// Shows nothing and begins from the first file. The last known line stays known.
+    fn start_again(&mut self) {
+        self.stage = Stage::Start;
+        self.follower = None;
+        self.shown = None;
+        self.older = Fold::default();
+        self.kept.clear();
+    }
+
+    fn work(&mut self, now: u64) -> Result<bool, Trouble> {
+        if self.stage == Stage::Halt {
+            // The trouble stays.
+            return match self.trouble.take() {
+                Some(trouble) => Err(trouble),
+                None => Ok(false),
+            };
+        }
+        let mut follower = match self.follower.take() {
+            Some(follower) => follower,
+            None => {
+                let follower = Follower::open(&self.dir)?;
+                // After a first read, the last known line must be found, so nothing is shown before
+                // the whole record is read.
+                self.stage = match self.known {
+                    None => Stage::Newest {
+                        end: follower.files(),
+                    },
+                    Some(_) => Stage::All { next: 0 },
+                };
+                follower
+            }
+        };
+        let more = self.go_on(&mut follower, now);
+        // `None` after the call means that the source begins again.
+        if self.stage != Stage::Start {
+            self.follower = Some(follower);
+        }
+        more
+    }
+
+    fn go_on(&mut self, follower: &mut Follower, now: u64) -> Result<bool, Trouble> {
+        match self.stage {
+            Stage::Start | Stage::Halt => {}
+            Stage::Newest { end } => {
+                let start = end.saturating_sub(self.workers);
+                self.kept.push(follower.check(start..end, Step::of)?);
+                self.known = follower.tip();
+                let old = |time: &str| {
+                    parse_utc(time).is_ok_and(|time| time.saturating_add(FIRST_SECONDS) < now)
+                };
+                if start > 0 && !follower.begins(start).is_some_and(old) {
+                    self.stage = Stage::Newest { end: start };
+                    return Ok(true);
+                }
+                self.kept.reverse();
+                let mut fold = if start == 0 {
+                    Fold::default()
+                } else {
+                    Fold::of_newest()
+                };
+                add(&mut fold, &self.kept);
+                self.shown = Some(fold);
+                if start == 0 {
+                    self.kept.clear();
+                    self.stage = Stage::Follow;
+                } else {
+                    self.stage = Stage::Older {
+                        next: 0,
+                        end: start,
+                        look: false,
+                    };
+                }
+            }
+            Stage::Older {
+                next,
+                end,
+                look: true,
+            } => {
+                self.stage = Stage::Older {
+                    next,
+                    end,
+                    look: false,
+                };
+                self.look(follower, true)?;
+            }
+            Stage::Older {
+                next,
+                end,
+                look: false,
+            } => {
+                let stop = (next + self.workers).min(end);
+                add(&mut self.older, &[follower.check(next..stop, Step::of)?]);
+                if stop < end {
+                    self.stage = Stage::Older {
+                        next: stop,
+                        end,
+                        look: true,
+                    };
+                    return Ok(true);
+                }
+                add(&mut self.older, &self.kept);
+                self.kept.clear();
+                self.shown = Some(mem::take(&mut self.older));
+                self.stage = Stage::Follow;
+            }
+            Stage::All { next } => {
+                let stop = (next + self.workers).min(follower.files());
+                let steps = match follower.check(next..stop, Step::of) {
+                    // A file that was read before is another one now, so its end is an old one. That
+                    // is no broken line: the gateway can have taken back its newest line.
+                    Err(Error::Malformed { .. } | Error::BrokenChain { .. })
+                        if !follower.unchanged()? =>
+                    {
+                        self.start_again();
+                        return Ok(true);
+                    }
+                    steps => steps?,
+                };
+                add(&mut self.older, &[steps]);
+                if stop < follower.files() {
+                    self.stage = Stage::All { next: stop };
+                    return Ok(true);
+                }
+                self.find_known(follower)?;
+                self.shown = Some(mem::take(&mut self.older));
+                self.stage = Stage::Follow;
+            }
+            Stage::Follow => return self.look(follower, false),
+        }
+        Ok(true)
+    }
+
+    /// Looks for new lines once and adds them to the shown fold, and with `keep` also to the kept
+    /// steps. Returns whether the source has to begin again.
+    fn look(&mut self, follower: &mut Follower, keep: bool) -> Result<bool, Trouble> {
+        match follower.poll(Step::of)? {
+            News::Lines(steps) => {
+                let steps = [steps];
+                if let Some(fold) = &mut self.shown {
+                    add(fold, &steps);
+                }
+                if keep {
+                    self.kept.extend(steps);
+                }
+                self.known = follower.tip();
+                Ok(false)
+            }
+            News::Again => {
+                self.start_again();
+                Ok(true)
+            }
+        }
+    }
+
+    /// Looks for the last known line in a record that was read as a whole.
+    ///
+    /// The gateway takes back its newest line when the disk refuses it, and can then write another
+    /// one in its place. Only a line that has no line after it can go that way. So the line before
+    /// it must be the one that it followed, and is settled from then on.
+    fn find_known(&mut self, follower: &Follower) -> Result<(), Trouble> {
+        let fingerprint_at = |seq| {
+            follower.fingerprint_at(seq).map_err(|e| match e {
+                Error::Io(e) => Trouble::Unreadable(e.to_string()),
+                // A line changed after it was read, such as a newest line that was taken back.
+                _ => Trouble::Reading,
+            })
+        };
+        if let Some(known) = &self.known
+            && fingerprint_at(known.seq)?.as_ref() != Some(&known.fingerprint)
+        {
+            let before = known.seq.saturating_sub(1);
+            if known.seq <= self.settled || fingerprint_at(before)?.as_ref() != Some(&known.prev) {
+                return Err(Trouble::Lost {
+                    seq: known.seq,
+                    fingerprint: known.fingerprint.clone(),
+                });
+            }
+            self.taken_back = Some(known.seq);
+            self.settled = before;
+        }
+        self.known = follower.tip();
+        Ok(())
+    }
+}
+
+/// Adds the steps to a fold, in order.
+fn add(fold: &mut Fold, parts: &[Vec<Step>]) {
+    for step in parts.iter().flatten() {
+        fold.step(step);
+    }
+}

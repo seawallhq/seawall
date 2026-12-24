@@ -16,11 +16,15 @@
 //! of the record, so a read can go on while the writer appends. One writer per directory: the
 //! crate takes no lock.
 //!
+//! A [`Follower`] checks the files side by side, follows the record while it grows, and reads a part
+//! of what it checked again.
+//!
 //! [`audit`] checks a whole folder made for an auditor: the record, an anchor, the list of the
 //! files and the stored content that the record names.
 
 pub mod audit;
 mod event;
+mod follow;
 mod writer;
 
 use std::fmt;
@@ -31,6 +35,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value};
 
 pub use event::{Event, KEYS, Kind, MIN_VERSION, REASONS, State, VERSION};
+pub use follow::{Follower, News, Tip};
 pub use writer::{Writer, fingerprint};
 
 /// The `prev` of the first line of a record.
@@ -253,16 +258,50 @@ fn walk_chain(
     record: &Snapshot,
     mut f: impl FnMut(&Path, usize, &str) -> Result<(), Error>,
 ) -> Result<String, Error> {
-    let mut last_seq = 0u64;
-    let mut last_fp = ZERO_FINGERPRINT.to_string();
-    let mut last_version = MIN_VERSION;
+    let mut chain = Chain::after(Link::start());
     for_each_line(record, |file, line_no, raw| {
-        let (event, seq, prev) = parse_line(file, line_no, raw)?;
-        if event.version < last_version {
+        chain.line(file, line_no, raw)?;
+        f(file, line_no, raw)
+    })?;
+    Ok(chain
+        .last
+        .map_or_else(|| ZERO_FINGERPRINT.to_string(), |last| last.fingerprint))
+}
+
+/// What the chain needs of one line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Link {
+    seq: u64,
+    prev: String,
+    version: u64,
+    time: String,
+    fingerprint: String,
+}
+
+impl Link {
+    /// What the first line of a record follows.
+    fn start() -> Link {
+        Link::before(1, ZERO_FINGERPRINT.to_string())
+    }
+
+    /// What the line with this `seq` and `prev` follows, when the line before it is not at hand.
+    fn before(seq: u64, prev: String) -> Link {
+        Link {
+            seq: seq.saturating_sub(1),
+            prev: ZERO_FINGERPRINT.to_string(),
+            version: MIN_VERSION,
+            time: String::new(),
+            fingerprint: prev,
+        }
+    }
+
+    /// Checks that this line, at `line_no` of `file`, continues the chain from `last`.
+    fn follows(&self, last: &Link, file: &Path, line_no: usize) -> Result<(), Error> {
+        if self.version < last.version {
             return Err(malformed(
                 file,
                 line_no,
-                lowered(event.version, last_version),
+                lowered(self.version, last.version),
             ));
         }
         let broken = |reason: String| Error::BrokenChain {
@@ -270,21 +309,61 @@ fn walk_chain(
             line: line_no,
             reason,
         };
-        if Some(seq) != last_seq.checked_add(1) {
-            return Err(broken(format!("seq {seq} does not follow seq {last_seq}")));
-        }
-        if prev != last_fp {
+        if Some(self.seq) != last.seq.checked_add(1) {
             return Err(broken(format!(
-                "prev {prev} is not the fingerprint {last_fp} of the previous line"
+                "seq {} does not follow seq {}",
+                self.seq, last.seq
             )));
         }
-        f(file, line_no, raw)?;
-        last_seq = seq;
-        last_fp = fingerprint(raw);
-        last_version = event.version;
+        if self.prev != last.fingerprint {
+            return Err(broken(format!(
+                "prev {} is not the fingerprint {} of the previous line",
+                self.prev, last.fingerprint
+            )));
+        }
         Ok(())
-    })?;
-    Ok(last_fp)
+    }
+}
+
+/// The checks of the lines of a record, one line after the other. The read of a whole record and
+/// the read of one file alone both use it, so they refuse the same lines with the same texts.
+///
+/// With no `last`, the first line has nothing to follow. It is kept in `first`, and the caller
+/// compares it with the end of the file before.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Chain {
+    first: Option<Link>,
+    last: Option<Link>,
+}
+
+impl Chain {
+    /// A chain that goes on after `last`.
+    fn after(last: Link) -> Chain {
+        Chain {
+            first: None,
+            last: Some(last),
+        }
+    }
+
+    /// Checks the next line, without its line feed.
+    fn line(&mut self, file: &Path, line_no: usize, raw: &str) -> Result<(), Error> {
+        let (event, seq, prev) = parse_line(file, line_no, raw)?;
+        let link = Link {
+            seq,
+            prev,
+            version: event.version,
+            time: event.time,
+            fingerprint: fingerprint(raw),
+        };
+        if let Some(last) = &self.last {
+            link.follows(last, file, line_no)?;
+        }
+        if self.first.is_none() {
+            self.first = Some(link.clone());
+        }
+        self.last = Some(link);
+        Ok(())
+    }
 }
 
 /// The name of record file number `n`.

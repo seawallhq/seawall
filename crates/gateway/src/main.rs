@@ -67,7 +67,6 @@ mod drafts;
 mod fix_flow;
 mod health;
 mod recover;
-mod report;
 mod retest;
 mod runs;
 mod startup;
@@ -95,6 +94,8 @@ use gateway::config::CheckSettings;
 use gateway::limits::PAGE_BYTES;
 use gateway::lookup_client::LookupClient;
 use gateway::read::{self, ReadError};
+use gateway::report;
+use gateway::run_line::{ListedTarget, RunLine, RunLineBody, Subject};
 use gateway::scope;
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
@@ -775,6 +776,17 @@ struct Entry {
     state: Option<State>,
 }
 
+/// The run line of an entry with this fingerprint. `None` for a kind that a run does not write.
+fn run_line_of(entry: &Entry, fingerprint: String) -> Option<RunLine> {
+    RunLine::new(
+        entry.kind.name(),
+        entry.target.as_deref(),
+        &entry.outputs,
+        entry.state.map(State::name),
+        fingerprint,
+    )
+}
+
 /// The operation that a run belongs to. One run of each goes at a time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RunKind {
@@ -1200,170 +1212,6 @@ struct ActiveRun {
     /// The run's `run`, `check` and `refusal` lines written so far, so `status` of a running
     /// run reads no record. `read` lines are left out: only an interrupted run needs them.
     lines: Vec<RunLine>,
-}
-
-/// What `status` needs of one record line of a run. It never holds the line's `results` or the
-/// fields of its items, which can be large.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct RunLine {
-    target: Option<String>,
-    body: RunLineBody,
-    fingerprint: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum RunLineBody {
-    /// A `run` line: its phase, and the targets of the run in order.
-    Run {
-        phase: String,
-        targets: Vec<ListedTarget>,
-    },
-    /// A `read` line.
-    Read,
-    /// A `check` or `refusal` line.
-    Result {
-        subject: Subject,
-        /// The state of the line, or `refused` for a refusal.
-        state: String,
-        reason: Option<String>,
-        /// The keys of the items of a finding.
-        items: Vec<String>,
-        requirement: Option<String>,
-        /// The target's distribution, or `None` when the line gives none.
-        distribution: Option<String>,
-    },
-}
-
-/// A target as a `run` line lists it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ListedTarget {
-    name: String,
-    profile: Option<String>,
-    /// The ids of the checks of the target, in the `started` line of a re-test only.
-    checks: Option<Vec<String>>,
-}
-
-/// What a `check` or `refusal` line is about.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Subject {
-    /// The gate, which stopped the target. The line has no `check` in its `outputs`.
-    Gate,
-    /// The target, on which no check that names exact releases ran. The line has `check` null.
-    Target,
-    /// The check of this id.
-    Check(String),
-}
-
-impl RunLine {
-    /// The line of this kind, target, `outputs` and state, with its fingerprint. `None` for a
-    /// kind that a run does not write.
-    fn new(
-        kind: &str,
-        target: Option<&str>,
-        outputs: &Value,
-        state: Option<&str>,
-        fingerprint: String,
-    ) -> Option<RunLine> {
-        let text = |value: &Value| value.as_str().map(str::to_owned);
-        let list = |key: &str| outputs[key].as_array().into_iter().flatten();
-        let body = match kind {
-            "run" => RunLineBody::Run {
-                phase: text(&outputs["phase"]).unwrap_or_default(),
-                targets: list("targets")
-                    .filter_map(&text)
-                    .map(|name| ListedTarget {
-                        profile: text(&outputs["profiles"][name.as_str()]),
-                        checks: outputs["checks"][name.as_str()]
-                            .as_array()
-                            .map(|ids| ids.iter().filter_map(&text).collect()),
-                        name,
-                    })
-                    .collect(),
-            },
-            "read" => RunLineBody::Read,
-            "check" | "refusal" => RunLineBody::Result {
-                subject: match outputs.get("check") {
-                    None => Subject::Gate,
-                    Some(check) => text(check).map_or(Subject::Target, Subject::Check),
-                },
-                state: match kind {
-                    "refusal" => "refused".to_owned(),
-                    _ => state.unwrap_or_default().to_owned(),
-                },
-                reason: text(&outputs["reason"]),
-                items: list("items").filter_map(|i| text(&i["key"])).collect(),
-                requirement: text(&outputs["requirement"]),
-                distribution: text(&outputs["os_release"])
-                    .filter(|value| Fact::OsRelease.can_print(value)),
-            },
-            _ => return None,
-        };
-        Some(RunLine {
-            target: target.map(str::to_owned),
-            body,
-            fingerprint,
-        })
-    }
-
-    /// The line of an entry with this fingerprint.
-    fn of_entry(entry: &Entry, fingerprint: String) -> Option<RunLine> {
-        RunLine::new(
-            entry.kind.name(),
-            entry.target.as_deref(),
-            &entry.outputs,
-            entry.state.map(State::name),
-            fingerprint,
-        )
-    }
-
-    /// The line of a line of the record, with no fingerprint yet.
-    fn of_record(line: &Value) -> Option<RunLine> {
-        RunLine::new(
-            line["kind"].as_str()?,
-            line["target"].as_str(),
-            &line["outputs"],
-            line["state"].as_str(),
-            String::new(),
-        )
-    }
-
-    /// The phase of a `run` line.
-    fn phase(&self) -> Option<&str> {
-        match &self.body {
-            RunLineBody::Run { phase, .. } => Some(phase),
-            _ => None,
-        }
-    }
-
-    /// The view that `counts_as_accepted` reads, or `None` for a line that is not the line of
-    /// one check: a gate line, the target line, a `run` line or a `read` line.
-    fn check_line(&self) -> Option<CheckLine> {
-        let RunLineBody::Result {
-            subject: Subject::Check(check),
-            state,
-            reason,
-            items,
-            requirement,
-            ..
-        } = &self.body
-        else {
-            return None;
-        };
-        let state = match state.as_str() {
-            "clean" => checks::State::Clean,
-            "finding" => checks::State::Finding,
-            "check_failed" => checks::State::CheckFailed,
-            "not_checked" => checks::State::NotChecked,
-            _ => return None,
-        };
-        Some(CheckLine {
-            check: check.clone(),
-            state,
-            reason: reason.clone(),
-            items: items.clone(),
-            requirement: requirement.clone(),
-        })
-    }
 }
 
 /// What `status` reads of a run from the record.
@@ -2312,7 +2160,7 @@ impl Gateway {
         }
         let started = run_line(outputs);
         // The write below gives the fingerprint.
-        let mut line = RunLine::of_entry(&started, String::new());
+        let mut line = run_line_of(&started, String::new());
         let Some(mut fingerprint) = self.write_corr(caller, action, request, Some(&corr), started)
         else {
             return record_failed();
@@ -2413,7 +2261,7 @@ impl Gateway {
         let line = match entry.kind {
             Kind::Read => None,
             // The write below gives the fingerprint.
-            _ => RunLine::of_entry(&entry, String::new()),
+            _ => run_line_of(&entry, String::new()),
         };
         let action = Some(run.kind.action());
         let written = self.write_seq(run.caller, action, run.request, Some(run.corr), entry)?;
@@ -5338,7 +5186,7 @@ pub(crate) mod tests {
             }),
             state: Some(State::Finding),
         };
-        let line = RunLine::of_entry(&finding, "fp".into()).unwrap();
+        let line = run_line_of(&finding, "fp".into()).unwrap();
         assert!(format!("{line:?}").len() < 1024);
         assert_eq!(line.check_line().unwrap().items, ["guest"]);
 
@@ -5348,7 +5196,7 @@ pub(crate) mod tests {
             current: Some("web-1".into()),
             stop: false,
             lines: vec![
-                RunLine::of_entry(&run_entry_of("started"), "first".into()).unwrap(),
+                run_line_of(&run_entry_of("started"), "first".into()).unwrap(),
                 line,
             ],
         });

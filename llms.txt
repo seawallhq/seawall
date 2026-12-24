@@ -29,7 +29,7 @@ The links are relative to the repository root. The specs in docs/designs/ descri
 
 ## Code
 
-- [crates/README.md](crates/README.md): the Rust workspace and its twenty crates
+- [crates/README.md](crates/README.md): the Rust workspace and its twenty-one crates
 - [crates/advisories/README.md](crates/advisories/README.md): the security advisories of each distribution: the converters of the feeds, the form of the data, the releases and the index
 - [crates/checks/README.md](crates/checks/README.md): the check library: the area-file format, the library API and draft checks from OSV advisory records
 - [checks-library/README.md](checks-library/README.md): the area files and their checks that ship with Seawall, and the outside check files, the provider list and the nuclei template set of domain assessment
@@ -51,6 +51,7 @@ The links are relative to the repository root. The specs in docs/designs/ descri
 - [crates/range-test/README.md](crates/range-test/README.md): the range test seawall-range-test, run on the machines of a range run or on the containers of the domain range
 - [crates/record-trace/README.md](crates/record-trace/README.md): the build-time converter seawall-record-trace, from the record of a run to traces for everystate conform
 - [specs/README.md](specs/README.md): the TLA+ models of the fix flow, signed plans and the record, their invariants and the trace conformance check
+- [crates/web/README.md](crates/web/README.md): the library that follows the record and folds it into the states of servers, runs and plans, for a later page
 - [crates/xtask/README.md](crates/xtask/README.md): the build tool that builds and tests the static helper and writes or checks helper/SHA256SUMS
 - [helper/README.md](helper/README.md): the install files of the helper and the SHA-256 lines of its binaries
 - [scripts/README.md](scripts/README.md): the checks, the merge gate and the verifier

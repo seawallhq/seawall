@@ -10,11 +10,15 @@
 //! gateway's `fix_approve`. `config` reads the configuration file. It lives in the library so
 //! that the integration tests reach it, as `scope` and `approvers` do. `lookup_client` asks the
 //! lookup service `seawall-lookupd` over its socket, for the proof of a domain. `limits` holds the
-//! bounds of the answers to `status` and `fix_plan`, which the command line uses.
+//! bounds of the answers to `status` and `fix_plan`, which the command line uses. `report` holds the
+//! rule for the current state of a target, and `run_line` the lines of a run that it reads. The
+//! operation `report` and the library `web` use both, so they give the same states.
 
 pub mod approvers;
 pub mod config;
 pub mod limits;
 pub mod lookup_client;
 pub mod read;
+pub mod report;
+pub mod run_line;
 pub mod scope;
