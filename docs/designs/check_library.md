@@ -514,6 +514,8 @@ nonce <32 lowercase hex digits from the gateway's random source>
 **Signing.** The signature is an OpenSSH signature (`SSHSIG`, the form of `ssh-keygen -Y sign`) with the namespace `seawall-plan` and hash `sha512`, over the block's bytes.
 
 *   **On the tool's machine.** `seawall fix approve <plan>...` asks the gateway for each block (`plan_show`), prints each fix card from the block itself (step type, setting id and the step type's description and worst effect from `crates/protocol`), asks once for the key's passphrase, signs each block with the `ssh-key` crate, and sends `fix_approve`.
+    The card lines `finding` and `health checks` come from the gateway, and the signature does not cover them.
+    The command takes only a check id and the health checks of the block's step there, and refuses any other value before the passphrase prompt (`bad_response`).
     With several plans, it sends one `fix_approve` for each, in the order given, and stops at the first plan that does not end `applied`.
     `--key <file>` chooses the key.
     `--signer ssh-keygen` runs `/usr/bin/ssh-keygen -Y sign -n seawall-plan -f <key>` on each block instead, for a hardware key.

@@ -13,6 +13,9 @@
 use std::path::Path;
 use std::time::Duration;
 
+use protocol::args::{valid_plan_id, valid_port, valid_table_id};
+use protocol::plan_block::valid_target_name;
+use protocol::steps::HealthType;
 use serde_json::{Map, Value};
 
 use super::check::{check_check_item, check_line};
@@ -235,7 +238,7 @@ fn health_text(health: &str) -> Option<&'static str> {
 }
 
 /// `<word>` or `<word> <argument>`.
-fn with_argument(word: &str, argument: Option<&str>) -> String {
+pub(super) fn with_argument(word: &str, argument: Option<&str>) -> String {
     match argument {
         Some(argument) => format!("{word} {argument}"),
         None => word.to_string(),
@@ -385,22 +388,37 @@ fn run_outcome(line: &[u8], run: Run) -> Outcome {
     }
 }
 
+/// A field of a response and the form of its string.
+type Field = (&'static str, fn(&str) -> bool);
+
+const PLAN_ID: Field = ("plan_id", valid_plan_id);
+
+/// A plan state is a lower-case word, as a refusal reason is.
+const STATE: Field = ("state", valid_table_id);
+
+/// True when the value is a string of this form.
+fn has_form(value: Option<&Value>, form: fn(&str) -> bool) -> bool {
+    value.and_then(Value::as_str).is_some_and(form)
+}
+
 /// Checks the form of a `fix_approve` or `fix_reverse` response: the form of every response, a
-/// string `plan_id` and `state` in a refusal that has them, and in an accepted one a string
-/// `plan_id`, `target` and `state`, and for `fix_approve` the health checks that ran.
+/// `plan_id` and `state` in a refusal that has them, and in an accepted one a `plan_id`, `target`
+/// and `state`, and for `fix_approve` the health checks that ran. Each string that the command
+/// prints has a closed form, so it cannot add or hide a line on a terminal. An error does not name
+/// the value.
 fn parse_run(line: &[u8], run: Run) -> Result<Map<String, Value>, String> {
     let map = parse_gateway(line)?;
     if map.get("ok") == Some(&Value::Bool(false)) {
-        for key in ["plan_id", "state"] {
-            if map.get(key).is_some_and(|v| !v.is_string()) {
-                return Err(format!("a refusal's {key} is not a string"));
+        for (key, form) in [PLAN_ID, STATE] {
+            if map.contains_key(key) && !has_form(map.get(key), form) {
+                return Err(format!("a refusal's {key} does not have its form"));
             }
         }
         return Ok(map);
     }
-    for key in ["plan_id", "target", "state"] {
-        if !map.get(key).is_some_and(Value::is_string) {
-            return Err(format!("the response has no string {key}"));
+    for (key, form) in [PLAN_ID, ("target", valid_target_name), STATE] {
+        if !has_form(map.get(key), form) {
+            return Err(format!("the response has no {key} of its form"));
         }
     }
     if run == Run::Approve {
@@ -417,16 +435,17 @@ fn check_health_result(entry: &Value) -> Result<(), String> {
     let Value::Object(entry) = entry else {
         return Err("a health check is not a JSON object".into());
     };
-    if !entry.get("health").is_some_and(Value::is_string) {
-        return Err("a health check has no string health".into());
+    if !has_form(entry.get("health"), |h| HealthType::from_name(h).is_some()) {
+        return Err("a health check has no known health type".into());
     }
-    if !entry.contains_key("argument") || !string_or_null(entry, "argument") {
-        return Err("a health check's argument is not a string or null".into());
+    let argument = entry.get("argument");
+    if argument != Some(&Value::Null) && !has_form(argument, valid_port) {
+        return Err("a health check's argument is not a port or null".into());
     }
     match entry.get("passed") {
         Some(Value::Bool(true)) => Ok(()),
-        Some(Value::Bool(false)) if entry.get("reason").is_some_and(Value::is_string) => Ok(()),
-        Some(Value::Bool(false)) => Err("a failed health check has no string reason".into()),
+        Some(Value::Bool(false)) if has_form(entry.get("reason"), valid_table_id) => Ok(()),
+        Some(Value::Bool(false)) => Err("a failed health check has no reason of its form".into()),
         _ => Err("a health check has no bool passed".into()),
     }
 }
@@ -852,6 +871,14 @@ mod tests {
             json!({"ok": true, "plan_id": ID, "target": "web-1", "state": "applied", "health": []}),
             json!({"ok": false, "error": "record_failed", "plan_id": ID, "state": 3}),
             json!({"ok": false, "error": "record_failed", "plan_id": null}),
+            json!({"ok": false, "error": "record_failed", "plan_id": "p1\nstate: applied"}),
+            json!({"ok": false, "error": "record_failed", "state": "applied\u{202e}"}),
+            json!({"ok": true, "plan_id": ID, "target": "web-1\u{1b}[2K", "state": "applied", "health": [], "fingerprint": FP}),
+            health(json!({"health": "http_get", "argument": null, "passed": true})),
+            health(json!({"health": "tcp_connect", "argument": "22\n", "passed": true})),
+            health(
+                json!({"health": "ssh_reconnect", "argument": null, "passed": false, "reason": "a\nb"}),
+            ),
         ] {
             bad_response(&approve_of(response));
         }

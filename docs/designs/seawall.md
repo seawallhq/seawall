@@ -1531,6 +1531,9 @@ Crate order, each depending only on those before it: `evidence`.
         Every other refusal prints `fix plan refused: <reason>`, exit 1.
     *   `fix approve <plan>... [--key <file>] [--signer ssh-keygen] [--signatures <folder>]` and `fix export <plan>... --out <folder>` are in `crates/cli/src/commands/approve.rs`.
         Both first send `{"op":"plan_show","plan_id"}` for each plan, check that the block's SHA-256 is `block_sha256` and that the block names the plan id and the target, and print the fix card from the block.
+        The signature does not cover the lines `finding` and `health checks` of the card, which come from the gateway.
+        So `finding` must have the form of a check id, and `health checks` must be those of the block's step.
+        Any other value is `bad_response`, before the passphrase prompt.
         `fix export` then writes each block to `<folder>/<plan id>.plan`.
         `fix approve` takes one armored SSHSIG with the namespace `seawall-plan` for each block: signed with the key file (`--key`, default `~/.config/seawall/approver_ed25519`), signed by `/usr/bin/ssh-keygen -Y sign` (`--signer ssh-keygen`, for a hardware key), or read from `<folder>/<plan id>.plan.sig` (`--signatures`).
         The first two need a terminal as standard input (`terminal_required`) and refuse a key file without a passphrase (`key_not_locked`).
@@ -1540,7 +1543,9 @@ Crate order, each depending only on those before it: `evidence`.
         `fix reverse <plan>` sends `{"op":"fix_reverse","plan_id"}`.
         `fix approve`, `fix export` and `fix reverse` are for a person in the approvers group.
         The read timeouts are 570 seconds for `fix approve` (an executor request of at most 240 seconds for `apply`, the health checks' 20 and 10 seconds, and 240 for `confirm` or `reverse`, 510 in all, plus a minute) and 300 seconds for `fix reverse` (one executor request, plus a minute).
-        An accepted response has a `fingerprint` and a string `plan_id`, `target` and `state`, and for `fix approve` `health`, an array of objects with a string `health`, a string or null `argument`, a bool `passed` and a string `reason` when `passed` is false.
+        An accepted response has a `fingerprint`, a `plan_id`, a `target` and a `state`, and for `fix approve` `health`, an array of objects with a known health type as `health`, a port or null as `argument`, a bool `passed` and a `reason` when `passed` is false.
+        Each string that the command prints has a closed form, so a line break or a control character in it is `bad_response`.
+        An error does not print the value.
         They print `plan: <id>`, `target: <name>`, `state: <plan state>` and, for `fix approve`, one line `health <type> [<argument>] passed` or `health <type> [<argument>] failed <reason>` for each health check that ran.
         Exit 0 only for state `applied` (`fix approve`) or `reversed` (`fix reverse`).
         Any other state exits 1 with `<command>: plan <id> ended <state>` on standard error.
@@ -1606,8 +1611,8 @@ Crate order, each depending only on those before it: `evidence`.
     Also a group that `userdel` left, a stub that fails and a second run that goes on, an installation without the lookup service, a missing scope file and record, and a record and scope file that cannot be read.
 *   `crates/cli/tests/support/script.rs` (Create): writes a script that a test starts.
     A child process writes it, so the test program never has the file open for writing, and Linux never refuses to start the script with "Text file busy".
-*   `crates/cli/tests/support/terminal.py` (Create): starts a program on a pseudo-terminal, types at each prompt, and ends the program after 30 seconds.
     The tests of `crates/range-test` use it too.
+*   `crates/cli/tests/support/terminal.py` (Create): starts a program on a pseudo-terminal, types at each prompt, and ends the program after 30 seconds.
 
 #### 8. `packaging/`
 

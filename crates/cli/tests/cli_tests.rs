@@ -3311,7 +3311,7 @@ fn fix_approve_with_a_wrong_passphrase_sends_nothing() {
     assert_nothing_sent(&out, &requests, "key_invalid");
 }
 
-/// Ctrl-C at the prompt, which the terminal turns into signal 2.
+/// Ctrl-C at the prompt: `rpassword` reads the byte and raises signal 2 itself.
 #[test]
 fn fix_approve_interrupted_at_the_prompt_sends_nothing() {
     let t = Approve::new();

@@ -31,14 +31,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use protocol::plan_block::{PlanBlock, format_utc};
-use protocol::steps::StepType;
+use protocol::steps::{HealthType, StepType};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use ssh_key::{Algorithm, HashAlg, LineEnding, PrivateKey};
 
 use super::fix;
 use super::key::{self, MAX_KEY_FILE};
-use crate::gateway::{Limits, ask, refusal, request, str_of};
+use crate::gateway::{Limits, ask, parse_answer, refusal, request};
 use crate::output::Outcome;
 
 /// The namespace of a plan signature.
@@ -75,7 +75,23 @@ struct Shown {
     block: PlanBlock,
     text: String,
     sha256: String,
-    card: Map<String, Value>,
+    /// The check id of the finding, from the gateway. The block does not hold it.
+    check: String,
+    /// The health checks of the block's step, which the gateway gave too.
+    health: Vec<String>,
+}
+
+/// The health checks of the block's step, as `plan_show` writes them: `tcp_connect` with its port,
+/// the first word of the step.
+fn health_checks(block: &PlanBlock) -> Vec<String> {
+    let port = block.args.first().map(String::as_str);
+    let types = block.step.health().iter();
+    types
+        .map(|health| match health {
+            HealthType::SshReconnect => health.name().to_string(),
+            HealthType::TcpConnect => fix::with_argument(health.name(), port),
+        })
+        .collect()
 }
 
 /// The SHA-256 of the bytes as 64 lower-case hex digits.
@@ -106,25 +122,15 @@ fn plan_show(socket: &Path, id: &str, command: &str) -> Result<Shown, Outcome> {
     shown.ok_or(outcome)
 }
 
-/// Checks a `plan_show` response line: a refusal with a string `error`, or a plan whose block
-/// parses, has the SHA-256 `block_sha256`, and names the plan id asked for and the response's
-/// target.
+/// Checks a `plan_show` response line: a refusal, or a plan whose block parses, has the SHA-256
+/// `block_sha256`, and names the plan id asked for and the response's target. The card must have a
+/// check id and the health checks of the block's step. An error text never holds a value of the
+/// gateway that did not pass its check, because such a value can add or hide lines on a terminal.
 fn parse_show(line: &[u8], id: &str, command: &str) -> Result<Shown, Outcome> {
     let bad = |detail: String| Outcome::failure("bad_response", detail, None);
-    let value: Value = serde_json::from_slice(line)
-        .map_err(|e| bad(format!("the plan_show response is not JSON: {e}")))?;
-    let Value::Object(map) = value else {
-        return Err(bad("the plan_show response is not a JSON object".into()));
-    };
-    match map.get("ok") {
-        Some(Value::Bool(true)) => {}
-        Some(Value::Bool(false)) => {
-            if !map.get("error").is_some_and(Value::is_string) {
-                return Err(bad("a refusal has no string error".into()));
-            }
-            return Err(refusal(&map, command).unwrap_or_else(|| bad(String::new())));
-        }
-        _ => return Err(bad("the plan_show response has no bool ok".into())),
+    let map = parse_answer(line).map_err(bad)?;
+    if let Some(outcome) = refusal(&map, command) {
+        return Err(outcome);
     }
     let field = |key: &str| {
         map.get(key)
@@ -139,7 +145,7 @@ fn parse_show(line: &[u8], id: &str, command: &str) -> Result<Shown, Outcome> {
     };
     if sha256_hex(text.as_bytes()) != sha256 {
         return Err(bad(format!(
-            "the block of plan {id} does not have the SHA-256 block_sha256 {sha256}"
+            "the block of plan {id} does not have the SHA-256 block_sha256"
         )));
     }
     let block = PlanBlock::parse(text.as_bytes()).map_err(|e| {
@@ -150,20 +156,34 @@ fn parse_show(line: &[u8], id: &str, command: &str) -> Result<Shown, Outcome> {
     })?;
     if block.plan_id != id || block.target != target {
         return Err(bad(format!(
-            "the block names plan {} on {}, not plan {id} on {target}",
+            "the block names plan {} on {}, and the answer to plan {id} does not",
             block.plan_id, block.target
+        )));
+    }
+    let check = card.get("check").and_then(Value::as_str);
+    let Some(check) = check.filter(|check| checks::valid_id(check)) else {
+        return Err(bad(format!("the finding of plan {id} is not a check id")));
+    };
+    let health = health_checks(&block);
+    let given = card.get("health").and_then(Value::as_array);
+    if !given.is_some_and(|given| given.iter().eq(health.iter())) {
+        return Err(bad(format!(
+            "the health checks of plan {id} are not those of its step"
         )));
     }
     Ok(Shown {
         block,
         text: text.to_string(),
         sha256: sha256.to_string(),
-        card: card.clone(),
+        check: check.to_string(),
+        health,
     })
 }
 
-/// The fix card of a block: what the approver signs. Every line but `finding` and `health
-/// checks` comes from the block and from `crates/protocol`; those two come from the gateway.
+/// The fix card of a block: what the approver signs. The signature does not cover the lines
+/// `finding` and `health checks`, which come from the gateway: `parse_show` takes only a check id
+/// and the health checks of the step. Every other line comes from the block, which the signature
+/// covers, and from `crates/protocol`.
 fn card_lines(shown: &Shown) -> Vec<String> {
     let block = &shown.block;
     let step: StepType = block.step;
@@ -173,30 +193,15 @@ fn card_lines(shown: &Shown) -> Vec<String> {
         block.args.join(" ")
     };
     let not_after = format_utc(block.not_after).unwrap_or_else(|_| block.not_after.to_string());
-    let health: Vec<&str> = shown
-        .card
-        .get("health")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
     vec![
         format!("plan: {}", block.plan_id),
         format!("target: {}", block.target),
         format!("host key: {}", block.host_key),
-        format!("finding: {}", str_of(shown.card.get("check"))),
+        format!("finding: {}", shown.check),
         format!("step: {} {args}", step.name()),
         format!("what changes: {}", step.description()),
         format!("worst effect: {}", step.worst_effect()),
-        format!(
-            "health checks: {}",
-            if health.is_empty() {
-                "none".to_string()
-            } else {
-                health.join(", ")
-            }
-        ),
+        format!("health checks: {}", shown.health.join(", ")),
         match block.guard {
             Some(delay) => format!(
                 "guard delay: {delay} seconds: the target reverses the step by itself when the \
@@ -627,6 +632,49 @@ mod tests {
             panic!("accepted a refusal");
         };
         assert_eq!(outcome.json["error"], "unknown_plan");
+    }
+
+    /// No text of the gateway reaches the terminal when it does not have its closed form.
+    #[test]
+    fn a_text_out_of_its_form_is_a_bad_response_and_is_not_printed() {
+        let long = "a".repeat(65);
+        let texts = [
+            "a\nplan: p1",
+            "a\u{1b}[2K",
+            "a\u{202e}b",
+            "http_get",
+            long.as_str(),
+        ];
+        let block = String::from_utf8(block().to_bytes().unwrap()).unwrap();
+        let good: Value = serde_json::from_slice(&response(&block)).unwrap();
+        let refused = json!({"ok": false, "error": "unknown_plan"});
+        for text in texts {
+            for (answer, field) in [
+                (&good, "/card/check"),
+                (&good, "/card/health/0"),
+                (&good, "/block_sha256"),
+                (&good, "/target"),
+                (&refused, "/error"),
+            ] {
+                // The unknown health check has the form of a refusal reason.
+                if field == "/error" && text == "http_get" {
+                    continue;
+                }
+                let mut answer = answer.clone();
+                *answer.pointer_mut(field).unwrap() = json!(text);
+                let line = answer.to_string().into_bytes();
+                let Err(outcome) = parse_show(&line, "p0123456789abcdef", "fix approve") else {
+                    panic!("accepted {text:?} in {field}");
+                };
+                assert_eq!(outcome.json["error"], "bad_response", "{field}");
+                let printed = outcome.error_text.unwrap();
+                assert!(!printed.contains(text), "{field}: {printed:?}");
+                assert!(
+                    printed.chars().all(|c| (' '..='~').contains(&c)),
+                    "{field}: {printed:?}"
+                );
+            }
+        }
     }
 
     /// The judge of the key file, for each signer: `ssh_key` first, then `ssh-keygen`.

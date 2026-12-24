@@ -228,7 +228,7 @@ It prints each target with its state. A target is `clean` when its host key matc
 
 For each target that passes, it also compares the target's approvers file with the files of step 3. It adds a line for each finding:
 
-*   `key_missing <key id>`: the target lacks the key of an approver in `/etc/seawall/approvers`. A target that takes hardware keys only gets no such line for a key file.
+*   `key_missing <key id>`: the target lacks the key of an approver in `/etc/seawall/approvers`. When a target takes hardware keys only and has one, it gets no such line for a key file.
 *   `key_revoked <fingerprint>`: the target still holds a key in `/etc/seawall/approvers-revoked`.
 *   `target_approvers_invalid <reason>`: the target's approvers file is invalid.
 *   `approver_keys_unread <reason>`: the gateway did not compare the keys, and the reason says why.

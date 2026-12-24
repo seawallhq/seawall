@@ -26,6 +26,22 @@ pub(crate) fn print_line(text: &str) {
     let _ = writeln!(io::stdout().lock(), "{text}");
 }
 
+/// The JSON text with each character outside printable ASCII as `\uXXXX`. Such a character stands
+/// only inside a string, so the value stays the same.
+fn ascii(json: &str) -> String {
+    let mut text = String::with_capacity(json.len());
+    for c in json.chars() {
+        if (' '..='~').contains(&c) {
+            text.push(c);
+        } else {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                text.push_str(&format!("\\u{unit:04x}"));
+            }
+        }
+    }
+    text
+}
+
 impl Outcome {
     pub(crate) fn success(
         fields: Vec<(&str, Value)>,
@@ -61,7 +77,8 @@ impl Outcome {
     }
 
     /// The JSON line: the object with any missing `error` and `detail` set to null, and
-    /// `fingerprint` the fingerprint or null.
+    /// `fingerprint` the fingerprint or null. The line is printable ASCII, so no text in it can
+    /// change what a terminal shows.
     pub(crate) fn json_line(&self) -> String {
         let mut json = self.json.clone();
         for key in ["error", "detail"] {
@@ -71,7 +88,7 @@ impl Outcome {
             "fingerprint".into(),
             self.fingerprint.as_deref().map_or(Value::Null, Value::from),
         );
-        Value::Object(json).to_string()
+        ascii(&Value::Object(json).to_string())
     }
 
     pub(crate) fn print(&self, as_json: bool) {
@@ -92,5 +109,19 @@ impl Outcome {
             "fingerprint: {}",
             self.fingerprint.as_deref().unwrap_or("unknown")
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_json_line_is_printable_ascii_with_the_same_value() {
+        let detail = "a\n\u{1b}[2K\u{7f}\u{9b}\u{202e}é😀";
+        let line = Outcome::failure("bad_response", detail.into(), None).json_line();
+        assert!(line.chars().all(|c| (' '..='~').contains(&c)), "{line:?}");
+        let json: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(json["detail"], detail);
     }
 }

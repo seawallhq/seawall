@@ -102,6 +102,10 @@ Each command prints in one of two forms:
     The last line of standard output is `fingerprint: <fp>`, or `fingerprint: unknown` when the command did not learn the fingerprint.
 *   JSON, with `--json`: one JSON object on one line on standard output.
     It has `ok` (true or false), `error` (a reason or null), `detail` (text or null), the fields of the command and `fingerprint` (64 lower-case hexadecimal characters, or null when unknown).
+    Each character outside printable ASCII is written as `\uXXXX`.
+
+A refusal reason of the gateway has the form `^[a-z][a-z0-9_]{0,63}$`.
+A refusal with any other reason is `bad_response`.
 
 | Exit | Meaning |
 | --- | --- |
@@ -699,7 +703,7 @@ finding: <check id>
 step: <step type> <argument words, or ->
 what changes: <the step type's description>
 worst effect: <the step type's worst effect>
-health checks: <health checks, or none>
+health checks: <health checks>
 guard delay: <seconds> seconds: the target reverses the step by itself when the tool does not confirm it in time
 not after: <UTC time>
 block sha256: <hex>
@@ -707,7 +711,10 @@ revocation: until <UTC time>, this signed plan can still reach the target after 
 ```
 
 A step with no guard delay prints `guard delay: none`.
-The `finding` and `health checks` lines come from the gateway.
+The `finding` and `health checks` lines come from the gateway, and the signature does not cover them.
+`finding` must have the form of a check id.
+`health checks` must be the health checks of the step in the block.
+Any other value is `bad_response`, before the command asks for a passphrase.
 Every other line comes from the block, which the signature covers, and from the step types of the tool.
 With `--json`, the cards go to standard error.
 
@@ -723,6 +730,8 @@ Then the command takes one signature for each block, an armored `SSHSIG` with th
     A `.pub` file or a key of another type is `key_invalid`.
     `ssh-keygen` asks for the passphrase or the touch itself, on the terminal.
     It gets no ssh-agent and no askpass program, because either one can sign with no person.
+    When the environment variable `SSH_SK_PROVIDER` names a provider library, `ssh-keygen` uses that library for a hardware key.
+    Such a library can answer without a touch.
 *   With `--signatures <folder>`, it reads `<folder>/<plan id>.plan.sig` for each plan, at most 8192 bytes.
     The approver made it on another machine from the file of `seawall fix export`.
     This needs no terminal and no key file.
@@ -756,10 +765,12 @@ The JSON has four fields.
 `plans` holds the response of each plan sent, and `not_sent` the plan ids after a stop.
 `fingerprint` is the latest fingerprint.
 
-An accepted response has a `fingerprint` and a string `plan_id`, `target` and `state`.
+An accepted response has a `fingerprint`, a `plan_id`, a `target` and a `state`.
 Its `health` is an array of objects.
-Each has a string `health`, a string or null `argument`, a bool `passed`, and a string `reason` when `passed` is false.
-Any other form is `bad_response`.
+Each has a known health type as `health` and a port or null as `argument`.
+It also has a bool `passed`, and a `reason` when `passed` is false.
+`state` and `reason` have the form of a refusal reason.
+Any other form is `bad_response`, and the error does not print the value.
 
 When a record write fails after the intent, the gateway answers `record_failed` with `plan_id` and `state`.
 The command prints `plan:` and `state:`, then `seawall: fix approve refused: record_failed` on standard error, and the record misses a line.
@@ -775,7 +786,7 @@ The command prints `plan:` and `state:`, then `seawall: fix approve refused: rec
 | `signing_failed` | 1 | Signing failed, or `ssh-keygen` failed. Nothing was sent after `plan_show`. |
 | `signature_unreadable` | 1 | A file of `--signatures` is missing, unreadable, not UTF-8 or over 8192 bytes. Nothing was sent after `plan_show`. |
 | `gateway_unreachable` | 1 | The connection failed, the gateway closed it before it answered, or no answer came in time. |
-| `bad_response` | 1 | The response is not of the gateway's form, or a block does not match its `block_sha256`, its plan id or its target. |
+| `bad_response` | 1 | The response is not of the gateway's form, or a block does not match its `block_sha256`, its plan id or its target. Or the finding of the card is not a check id, or its health checks are not those of the step. |
 
 After a timeout, the plan can still be running.
 The `outcome` line of the plan id in the record gives its end: run `seawall evidence verify` and read the record files.
@@ -809,7 +820,7 @@ Then they copy the `.sig` files back and run `seawall fix approve <plan>... --si
 | A refusal reason of the gateway | 1 | The gateway refused `plan_show`, such as `unknown_plan`. Standard error has `seawall: fix export refused: <reason>`. |
 | `export_failed` | 1 | A file exists, or writing a file or the folder failed. |
 | `gateway_unreachable` | 1 | The connection failed, the gateway closed it before it answered, or no answer came in time. |
-| `bad_response` | 1 | The response is not of the gateway's form, or a block does not match its `block_sha256`, its plan id or its target. |
+| `bad_response` | 1 | The response is not of the gateway's form, or a block does not match its `block_sha256`, its plan id or its target. Or the finding of the card is not a check id, or its health checks are not those of the step. |
 
 ### seawall fix reverse
 
@@ -829,7 +840,7 @@ A response line over 1 MiB is `bad_response`.
 
 The text output is that of `fix approve` without the `health` lines.
 When the state is not `reversed`, standard error has `seawall: fix reverse: plan <plan id> ended <state>`.
-An accepted response has a `fingerprint` and a string `plan_id`, `target` and `state`.
+An accepted response has a `fingerprint`, a `plan_id`, a `target` and a `state`, in the forms of `fix approve`.
 `record_failed` with `plan_id` and `state` prints as for `fix approve`.
 
 | Reason | Exit | When |
