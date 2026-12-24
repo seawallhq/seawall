@@ -4,6 +4,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -391,6 +392,8 @@ fn a_record_with_no_line_takes_no_other_record() {
     let before = content(&dir);
     assert!(w.append(&event("host-a")).is_err());
     assert_eq!(content(&dir), before);
+    assert!(w.check().is_err());
+    assert!(w.check_for_read().is_err());
 
     fs::remove_file(file(&dir, 1)).unwrap();
     let last = w.append(&event("host-a")).unwrap();
@@ -399,19 +402,28 @@ fn a_record_with_no_line_takes_no_other_record() {
 
 #[test]
 fn a_next_file_that_the_writer_did_not_make_is_refused() {
-    for bytes in [&b""[..], b"another program"] {
-        let tmp = TempDir::new();
-        let dir = tmp.record();
-        let mut w = Writer::open(&dir, 1).unwrap();
-        w.append(&event("host-a")).unwrap();
-        fs::write(file(&dir, 2), bytes).unwrap();
-        for _ in 0..2 {
-            assert!(w.append(&event("host-b")).is_err());
-            assert_eq!(fs::read(file(&dir, 2)).unwrap(), bytes);
+    for max_bytes in SIZES {
+        for bytes in [&b""[..], b"another program"] {
+            let tmp = TempDir::new();
+            let dir = tmp.record();
+            let mut w = Writer::open(&dir, max_bytes).unwrap();
+            w.append(&event("host-a")).unwrap();
+            fs::write(file(&dir, 2), bytes).unwrap();
+            let before = content(&dir);
+            for _ in 0..2 {
+                assert!(w.append(&event("host-b")).is_err(), "{max_bytes}");
+                assert_eq!(content(&dir), before, "{max_bytes}");
+            }
+            for result in [w.check(), w.check_for_read()] {
+                let error = result.unwrap_err().to_string();
+                let way_back = "evidence-000002.jsonl: move it out of the record folder";
+                assert!(error.contains(way_back), "{error}");
+                assert!(!error.to_lowercase().contains("restart"), "{error}");
+            }
+            fs::remove_file(file(&dir, 2)).unwrap();
+            let last = w.append(&event("host-b")).unwrap();
+            assert_eq!(verify_chain(&dir).unwrap(), last);
         }
-        fs::remove_file(file(&dir, 2)).unwrap();
-        let last = w.append(&event("host-b")).unwrap();
-        assert_eq!(verify_chain(&dir).unwrap(), last);
     }
 }
 
@@ -452,6 +464,8 @@ fn empty_last_file_is_accepted_and_continued() {
     assert_eq!(read_all(&dir).unwrap().len(), 2);
     assert_eq!(verify_chain(&dir).unwrap(), last);
 
+    // A file with nothing to cut can be read-only.
+    fs::set_permissions(file(&dir, 1), fs::Permissions::from_mode(0o400)).unwrap();
     let mut w = Writer::open(&dir, 1 << 20).unwrap();
     let fp = w.append(&event("host-c")).unwrap();
     let l = lines(&file(&dir, 2));

@@ -4,14 +4,14 @@
 //! through the path, so a line reaches only the record that the writer opened. Before each line it
 //! compares the handles with the path, and refuses the line when another record is there.
 
-use std::fs::{self, File, Metadata, OpenOptions};
+use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use nix::errno::Errno;
-use nix::fcntl::{OFlag, openat};
-use nix::sys::stat::Mode;
+use nix::fcntl::{AtFlags, OFlag, openat};
+use nix::sys::stat::{Mode, fstatat};
 use nix::unistd::{UnlinkatFlags, unlinkat};
 use sha2::{Digest, Sha256};
 
@@ -72,8 +72,8 @@ enum Step {
 pub struct Writer {
     dir: PathBuf,
     max_bytes: u64,
-    /// The folder that [`Writer::open`] opened. An open handle keeps the device and inode number
-    /// from being given to another folder.
+    /// The folder that the writer opened, or that its caller opened for it. An open handle keeps
+    /// the device and inode number from being given to another folder.
     folder: File,
     /// The last file, or `None` while the record has no file.
     file: Option<File>,
@@ -113,12 +113,23 @@ impl Writer {
     /// writer goes on from a record whose last line has an older version: the next line has the
     /// next `seq`, the fingerprint of that line in `prev` and its own event's version in `v`.
     ///
-    /// The last file is opened for writing, so a file that cannot be written is an error here. So is
-    /// another record that comes to the path during the call.
+    /// The last file is opened for writing, so a file that cannot be written is an error here. The
+    /// file before an empty last file needs to be writable only when it has a torn tail. Another
+    /// record that comes to the path during the call is an error too.
     pub fn open(dir: impl AsRef<Path>, max_bytes: u64) -> Result<Writer, Error> {
+        let dir = dir.as_ref();
+        let folder = open_folder(dir)?;
+        Writer::open_in(dir, folder, max_bytes)
+    }
+
+    /// Like [`Writer::open`], in a folder that is open already. `folder` is the open folder at
+    /// `dir`, from [`open_folder`].
+    ///
+    /// It is for a caller that locks the folder first: the lock and the writer then belong to the
+    /// same folder. When another folder is at the path by now, it is an error, and that folder
+    /// keeps its bytes.
+    pub fn open_in(dir: impl AsRef<Path>, folder: File, max_bytes: u64) -> Result<Writer, Error> {
         let dir = dir.as_ref().to_path_buf();
-        create_dirs(&dir)?;
-        let folder = File::open(&dir)?;
         let files = record_files(&dir)?;
         let mut writer = Writer {
             dir,
@@ -151,11 +162,20 @@ impl Writer {
                 writer.go_on_from(last, &bytes)?;
             } else if let Some(before) = older.last() {
                 // Only the last file can be empty, so the last line is in the file before it.
-                let mut bytes = fs::read(before)?;
-                let whole = whole_lines(&bytes);
-                if whole < bytes.len() {
-                    cut(&OpenOptions::new().write(true).open(before)?, whole as u64)?;
-                    bytes.truncate(whole);
+                let number = writer.file_no - 1;
+                let mut bytes = Vec::new();
+                open_file(&writer.folder, number, OFlag::O_RDONLY)?.read_to_end(&mut bytes)?;
+                if whole_lines(&bytes) < bytes.len() {
+                    // Only a cut needs a writable file. The length comes from the handle that is
+                    // cut, because another file can have taken the name since the first open.
+                    let mut file = open_file(&writer.folder, number, OFlag::O_RDWR)?;
+                    bytes.clear();
+                    file.read_to_end(&mut bytes)?;
+                    let whole = whole_lines(&bytes);
+                    if whole < bytes.len() {
+                        cut(&file, whole as u64)?;
+                        bytes.truncate(whole);
+                    }
                 }
                 if bytes.is_empty() {
                     return Err(Error::Malformed {
@@ -196,6 +216,9 @@ impl Writer {
     /// inode numbers of the folder and of the last file with those at the path, and the length of the
     /// last file with the length after the last line. It is an [`Error::Io`] when they differ. A
     /// record that comes back by a rename passes again, and a copy of it does not.
+    ///
+    /// It is an [`Error::Io`] too when another program made the next record file. It passes again
+    /// once that file is out of the folder.
     pub fn check(&mut self) -> Result<(), Error> {
         self.take_back()?;
         self.compare()
@@ -204,8 +227,8 @@ impl Writer {
     /// Like [`Writer::check`], for a caller that then only reads the record.
     ///
     /// It also passes when the take-back fails but left nothing to read after the last line, as on a
-    /// file system that turned read-only before the first byte. The take-back, with its sync, is then
-    /// still due before the next line.
+    /// file system that turned read-only before the first byte. The next file can then be there, empty
+    /// and made by the writer. The take-back, with its sync, is still due before the next line.
     pub fn check_for_read(&mut self) -> Result<(), Error> {
         match self.take_back() {
             Ok(()) => self.compare(),
@@ -216,14 +239,15 @@ impl Writer {
 
     /// Whether the record at the path is the writer's and has no byte after the last line.
     fn ends_at_the_last_line(&self) -> bool {
-        // The comparison covers the last file only, and an unfinished append can have made the next.
+        // The comparison leaves out a next file that an unfinished append made.
         let next = self.dir.join(file_name(self.file_no + 1));
         self.compare().is_ok()
             && (self.unfinished != Some(Unfinished::NewFile)
                 || fs::metadata(next).is_ok_and(|next| next.len() == 0))
     }
 
-    /// Compares the open folder and the last file with the path, as [`Writer::check`] says.
+    /// Compares the open folder and the last file with the path, and looks for a next file, as
+    /// [`Writer::check`] says.
     fn compare(&self) -> Result<(), Error> {
         let there = fs::metadata(&self.dir).map_err(|e| {
             let text = format!("the record folder cannot be read: {e}: put it back. {RESTART}");
@@ -231,6 +255,16 @@ impl Writer {
         })?;
         if !same(&there, &self.folder.metadata()?) {
             return Err(other_record("another folder is in the place of the record"));
+        }
+        // The writer's own new file is still there when its removal failed.
+        if self.unfinished != Some(Unfinished::NewFile) {
+            let next = file_name(self.file_no + 1);
+            // Any entry with the name counts, also a link with no target: the append refuses it too.
+            match fstatat(&self.folder, next.as_str(), AtFlags::AT_SYMLINK_NOFOLLOW) {
+                Err(Errno::ENOENT) => {}
+                Ok(_) => return Err(next_file_there(&next)),
+                Err(e) => return Err(io::Error::from(e).into()),
+            }
         }
         let Some(file) = &self.file else {
             return Ok(());
@@ -294,7 +328,7 @@ impl Writer {
             let flags = OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL;
             let file = open_file(&self.folder, self.file_no + 1, flags).map_err(|e| {
                 if e.kind() == io::ErrorKind::AlreadyExists {
-                    other_record("another program made the next record file")
+                    next_file_there(&file_name(self.file_no + 1))
                 } else {
                     e.into()
                 }
@@ -437,8 +471,16 @@ fn other_record(what: &str) -> Error {
     Error::Io(io::Error::other(refusal(what)))
 }
 
+/// The refusal of a next record file that the writer did not make. The writer goes on once the file
+/// is moved, so the text asks for no restart.
+fn next_file_there(name: &str) -> Error {
+    Error::Io(io::Error::other(format!(
+        "another program made the next record file {name}: move it out of the record folder"
+    )))
+}
+
 /// Opens the record file with this number in the open folder, for appending. A file that it creates
-/// gets the mode 0666 under the umask, as [`OpenOptions`] gives it.
+/// gets the mode 0666 under the umask, as [`fs::OpenOptions`] gives it.
 fn open_file(folder: &File, number: u64, flags: OFlag) -> io::Result<File> {
     let flags = flags | OFlag::O_APPEND | OFlag::O_CLOEXEC;
     let mode = Mode::from_bits_truncate(0o666);
@@ -455,6 +497,14 @@ fn whole_lines(bytes: &[u8]) -> usize {
 fn cut(file: &File, len: u64) -> io::Result<()> {
     file.set_len(len)?;
     file.sync_all()
+}
+
+/// Opens the folder of a record for [`Writer::open_in`], and creates it and its missing parents.
+/// Every new directory entry is on disk when it returns.
+pub fn open_folder(dir: impl AsRef<Path>) -> Result<File, Error> {
+    let dir = dir.as_ref();
+    create_dirs(dir)?;
+    Ok(File::open(dir)?)
 }
 
 fn sync_dir(dir: &Path) -> io::Result<()> {
@@ -504,7 +554,7 @@ mod tests {
 
     use serde_json::json;
 
-    use super::{Left, Step, Unfinished, Writer, fingerprint};
+    use super::{Left, Step, Unfinished, Writer, fingerprint, open_folder};
     use crate::{Event, Kind, State, VERSION, ZERO_FINGERPRINT, file_name, read_all, verify_chain};
 
     fn event(target: &str) -> Event {
@@ -626,6 +676,36 @@ mod tests {
         assert_eq!(verify_chain(&dir).unwrap(), good);
         let fp = w.append(&event("b")).unwrap();
         assert_eq!(verify_chain(&dir).unwrap(), fp);
+        fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    /// A caller locks the open folder before the writer uses it, so another one can come in between.
+    #[test]
+    fn a_folder_that_comes_before_the_open_keeps_its_bytes() {
+        let (tmp, dir) = temp("swap-before-open");
+        let other = tmp.join("other");
+        // The lengths differ, so a cut at the length of the wrong file shows.
+        for (record, lines) in [(&dir, 3), (&other, 1)] {
+            let mut w = Writer::open(record, 1 << 20).unwrap();
+            for _ in 0..lines {
+                w.append(&event("a")).unwrap();
+            }
+            let mut f = OpenOptions::new()
+                .append(true)
+                .open(record.join(file_name(1)))
+                .unwrap();
+            f.write_all(br#"{"v":1,"insta"#).unwrap();
+            fs::write(record.join(file_name(2)), b"").unwrap();
+        }
+
+        let folder = open_folder(&dir).unwrap();
+        let moved = tmp.join("moved");
+        fs::rename(&dir, &moved).unwrap();
+        fs::rename(&other, &dir).unwrap();
+        let before = content(&dir);
+        assert!(Writer::open_in(&dir, folder, 1 << 20).is_err());
+        assert!(content(&dir) == before, "the other record changed");
+        assert_eq!(read_all(&moved).unwrap().len(), 3);
         fs::remove_dir_all(&tmp).unwrap();
     }
 

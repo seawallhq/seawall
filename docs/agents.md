@@ -1319,10 +1319,15 @@ If the gateway ends before that, the line can still be in the record, and the ne
 The gateway writes only to the record that it read at its start.
 Before each line, it compares the record folder and the last record file with the ones that it opened.
 If the folder is missing, or if another folder or file is in its place, the response is `record_failed` and the gateway writes nothing.
-The same holds when another program changed the length of the last file.
+The same holds when another program changed the length of the last file, or made the next record file.
 The journal shows `seawall-gatewayd: writing the record: <error>`, and the error says what is wrong.
 
-There are two ways back:
+When another program made the next record file, the error names that file.
+Move it out of the record folder.
+The next request then works, with no restart.
+Never restart the gateway while that file is in the folder, because a start reads it as part of the record.
+
+When the folder or the last file is not the right one, there are two ways back:
 
 *   Move the original folder back to its path with a rename.
     The next request then works, with no restart.
@@ -2582,6 +2587,7 @@ A record that cannot be read, a broken chain or a malformed line included, stops
 So does a `proof` line that the gateway does not know, and the error names the line.
 So does a recovery line that cannot be written.
 The start also stops when the gateway cannot open the last record file for writing.
+When the last file is empty and the file before it ends with an incomplete line, the same holds for that file.
 The journal then shows `seawall-gatewayd: opening the record: <error>`.
 Another record that comes to the path during the start stops it too.
 A gateway that starts anyway forgets the unfinished actions.

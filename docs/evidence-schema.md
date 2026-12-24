@@ -10,6 +10,7 @@ The record is one directory. Its files are named `evidence-NNNNNN.jsonl`, with s
 *   Only the last file can be empty. An empty file before the last one is malformed.
 *   A directory with no record file is an empty chain. Its last fingerprint is 64 zeros.
 *   The writer keeps the directory and the last file open. Before each line, it compares them with the directory and the last file at the path. Another directory, another last file or a last file whose length changed is another record. The writer then writes nothing.
+*   The writer also writes nothing while the directory holds a next record file that another program made. When a person moves that file out of the directory, the writer goes on.
 *   When the original directory is moved back to its path, the writer goes on. A copy is another record, even when its bytes are the same. The gateway uses a copy only after a restart.
 
 ## Lines
