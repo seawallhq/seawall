@@ -6,6 +6,12 @@
 //! `advisories_status` writes one or more record lines through the `evidence` crate. An
 //! `advisories_import` that finds no new data and refuses none writes none either.
 //!
+//! The requests of a user without a role are the other exception, so that no such user fills the
+//! record. The line of such a request keeps only its length and checksum. A user has at most one
+//! line in a minute, and the gateway counts the other requests (`no_role.rs`). A thread writes each
+//! count at the end of its minute. SIGTERM and SIGINT write the open counts and end the gateway with
+//! code 0.
+//!
 //! Every operation that the gateway knows is built, but `evidence_export`. `scope_check` reads
 //! the scope file, connects to each target over SSH as `seawall-read` with the read key, accepts
 //! only the pinned host key and compares the checksum of the installed helper with the helper that
@@ -66,6 +72,7 @@ mod domain_flow;
 mod drafts;
 mod fix_flow;
 mod health;
+mod no_role;
 mod recover;
 mod retest;
 mod runs;
@@ -78,7 +85,7 @@ use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -98,6 +105,7 @@ use gateway::run_line::{ListedTarget, RunLine, RunLineBody, Subject};
 use gateway::scope;
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
+use nix::sys::signal::{SigSet, Signal};
 use nix::unistd::{Group, Uid, User};
 use protocol::plan_block::{PlanBlock, PlanError};
 use protocol::sums::{Arch, HelperSums, SumMatch};
@@ -109,6 +117,7 @@ use crate::advisories::NotWritten;
 use crate::clock::unix_secs;
 use crate::content::Stored;
 use crate::drafts::{Approvals, Draft, DraftFile, Refused};
+use crate::no_role::{Answer, Count, Refusals};
 
 /// The longest request line, without its line feed.
 const MAX_LINE: usize = 64 * 1024;
@@ -506,19 +515,20 @@ enum Verdict {
 #[derive(Debug, PartialEq)]
 struct Decision {
     verdict: Verdict,
-    /// The `op` string of the request, when it has one.
+    /// The `op` string of the request, when it has one and the record keeps the request.
     action: Option<String>,
     /// The request as the record keeps it: the object without its field `text`, or `null` for a
-    /// line that is not an object.
+    /// line that is not an object and for every line of a caller without a role.
     request: Value,
-    /// What the record keeps of a line that is not an object: the number of bytes that were read
-    /// and their SHA-256. Such a line can be a broken `draft_add` with a secret, so nothing of its
-    /// text is kept.
+    /// What the record keeps of a line whose `request` is `null`: the number of bytes that were
+    /// read and their SHA-256. A line that is not an object can be a broken `draft_add` with a
+    /// secret, and a caller without a role must not choose what the record holds.
     unread: Option<Value>,
 }
 
 impl Decision {
-    /// The refusal of a line that is not a JSON object.
+    /// The refusal of a line of which the record keeps no content: one that is too long or not a
+    /// JSON object, or any line of a caller without a role.
     fn unread(reason: &'static str, bytes: &[u8]) -> Decision {
         Decision {
             verdict: Verdict::Refuse(reason),
@@ -572,32 +582,29 @@ fn valid_source(source: &Value) -> bool {
 ///
 /// The text of a draft can hold a secret, so the record never keeps it, whatever the verdict. The
 /// field `text` is left out for every `op`, because a misspelled one can be a `draft_add`, and a
-/// line that is not an object leaves only its length and its digest.
+/// line that is not an object leaves only its length and its digest. A line of a caller without a
+/// role leaves only these too, and is not parsed.
 fn decide(line: &Line, role: Option<Role>) -> Decision {
     let bytes = match line {
         Line::TooLong(bytes) => return Decision::unread("line_too_long", bytes),
         Line::Complete(bytes) => bytes,
+    };
+    let Some(role) = role else {
+        return Decision::unread("no_role", bytes);
     };
     let parsed = std::str::from_utf8(bytes)
         .ok()
         .and_then(|s| serde_json::from_str::<Value>(s).ok())
         .filter(Value::is_object);
     let Some(mut request) = parsed else {
-        let reason = match role {
-            None => "no_role",
-            Some(_) => "malformed_request",
-        };
-        return Decision::unread(reason, bytes);
+        return Decision::unread("malformed_request", bytes);
     };
     let action = request.get("op").and_then(Value::as_str).map(str::to_owned);
-    let verdict = match (role, &action) {
-        (None, _) => Verdict::Refuse("no_role"),
-        (_, None) => Verdict::Refuse("malformed_request"),
-        (Some(_), Some(op)) if !OPERATIONS.contains(&op.as_str()) => {
-            Verdict::Refuse("unknown_operation")
-        }
-        (Some(role), Some(op)) if !role.allows(op) => Verdict::Refuse("not_allowed"),
-        (Some(_), Some(op)) if matches!(op.as_str(), "scope_check" | "check" | "report") => {
+    let verdict = match &action {
+        None => Verdict::Refuse("malformed_request"),
+        Some(op) if !OPERATIONS.contains(&op.as_str()) => Verdict::Refuse("unknown_operation"),
+        Some(op) if !role.allows(op) => Verdict::Refuse("not_allowed"),
+        Some(op) if matches!(op.as_str(), "scope_check" | "check" | "report") => {
             let string = |name: &str| match request.get(name) {
                 None => Ok(None),
                 Some(Value::String(s)) => Ok(Some(s.clone())),
@@ -613,7 +620,7 @@ fn decide(line: &Line, role: Option<Role>) -> Decision {
                 (Ok(name), _) => Verdict::ScopeCheck(name),
             }
         }
-        (Some(_), Some(op)) if op == "status" => {
+        Some(op) if op == "status" => {
             let field = |name: &str| request.get(name);
             let results = match field("results") {
                 None => Ok(false),
@@ -650,7 +657,7 @@ fn decide(line: &Line, role: Option<Role>) -> Decision {
                 _ => Verdict::Refuse("malformed_request"),
             }
         }
-        (Some(_), Some(op))
+        Some(op)
             if matches!(
                 op.as_str(),
                 "fix_plan" | "plan_show" | "fix_approve" | "fix_reverse"
@@ -681,12 +688,12 @@ fn decide(line: &Line, role: Option<Role>) -> Decision {
                 },
             }
         }
-        (Some(_), Some(op)) if op == "stop" => Verdict::Stop,
-        (Some(_), Some(op)) if op == "resume" => Verdict::Resume,
-        (Some(_), Some(op)) if op == "retest" => Verdict::Retest,
-        (Some(_), Some(op)) if op == "advisories_import" => Verdict::AdvisoriesImport,
-        (Some(_), Some(op)) if op == "advisories_status" => Verdict::AdvisoriesStatus,
-        (Some(_), Some(op))
+        Some(op) if op == "stop" => Verdict::Stop,
+        Some(op) if op == "resume" => Verdict::Resume,
+        Some(op) if op == "retest" => Verdict::Retest,
+        Some(op) if op == "advisories_import" => Verdict::AdvisoriesImport,
+        Some(op) if op == "advisories_status" => Verdict::AdvisoriesStatus,
+        Some(op)
             if matches!(
                 op.as_str(),
                 "draft_add" | "check_approve" | "check_withdraw"
@@ -706,7 +713,7 @@ fn decide(line: &Line, role: Option<Role>) -> Decision {
             };
             verdict.unwrap_or(Verdict::Refuse("malformed_request"))
         }
-        (Some(_), Some(op)) if matches!(op.as_str(), "domain_add" | "domain_prove") => {
+        Some(op) if matches!(op.as_str(), "domain_add" | "domain_prove") => {
             let string = |name: &str| request.get(name).and_then(Value::as_str);
             match (op.as_str(), string("domain"), string("proof")) {
                 ("domain_prove", Some(domain), _) => Verdict::DomainProve(domain.to_owned()),
@@ -715,7 +722,7 @@ fn decide(line: &Line, role: Option<Role>) -> Decision {
                 _ => Verdict::Refuse("malformed_request"),
             }
         }
-        (Some(_), Some(op)) if op == "domain_daily" => Verdict::DomainDaily,
+        Some(op) if op == "domain_daily" => Verdict::DomainDaily,
         _ => Verdict::Refuse("not_available"),
     };
     if let Some(fields) = request.as_object_mut() {
@@ -1153,6 +1160,12 @@ struct Gateway {
     domains: Mutex<Domains>,
     /// The runs of `domain_daily`.
     domain_runs: runs::RunTable,
+    /// The refused requests of the callers without a role. The lock is held over the write of
+    /// their lines. The writer lock is taken inside this one, and nothing takes them the other way
+    /// round. A caller with a role never takes it.
+    refusals: Mutex<Refusals>,
+    /// Told when the next end of a window of `refusals` changes.
+    refusals_changed: Condvar,
 }
 
 impl Gateway {
@@ -1177,6 +1190,8 @@ impl Gateway {
             approvals: Mutex::new(approvals),
             domains: Mutex::new(domains),
             domain_runs: runs::RunTable::default(),
+            refusals: Mutex::new(Refusals::new(no_role::WINDOW)),
+            refusals_changed: Condvar::new(),
         }
     }
 }
@@ -1379,6 +1394,9 @@ impl Gateway {
                     outputs: json!({ "reason": reason }),
                     state: None,
                 };
+                if caller.role.is_none() {
+                    return self.refuse_no_role(caller, reason, inputs, entry);
+                }
                 let line = self.write_inputs(action.as_deref(), inputs, None, entry);
                 refused(reason, line.map(|(fingerprint, _)| fingerprint))
             }
@@ -1425,6 +1443,95 @@ impl Gateway {
             Verdict::DomainProve(domain) => self.domain_prove(caller, &request, &domain),
             Verdict::DomainDaily => self.domain_daily(caller, &request),
         }
+    }
+
+    /// Refuses a request of a caller without a role. It writes the line only when the limits of
+    /// [`Refusals`] allow one. Otherwise it counts the request, and the answer has no fingerprint.
+    fn refuse_no_role(&self, caller: &Caller, reason: &str, inputs: Value, entry: Entry) -> Value {
+        let mut refusals = self.lock_refusals();
+        let next_end = refusals.next_end();
+        let answer = refusals.refuse(caller, Instant::now());
+        if refusals.next_end() != next_end {
+            self.refusals_changed.notify_one();
+        }
+        match answer {
+            Answer::Counted => json!({ "ok": false, "error": reason }),
+            Answer::Write => {
+                let line = self.write_inputs(None, inputs, None, entry);
+                if line.is_none() {
+                    refusals.not_written(caller.uid);
+                }
+                refused(reason, line.map(|(fingerprint, _)| fingerprint))
+            }
+        }
+    }
+
+    /// The lock of the refused requests of the callers without a role. No step of [`Refusals`]
+    /// leaves it half changed, so a poisoned lock is taken all the same.
+    fn lock_refusals(&self) -> MutexGuard<'_, Refusals> {
+        self.refusals.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Writes the line of one count, and says whether it is in the record.
+    fn write_count(&self, count: &Count) -> bool {
+        let inputs = match &count.caller {
+            Some(caller) => request_inputs(caller, &Value::Null),
+            None => json!({
+                "caller": { "uid": null, "user": null, "role": null },
+                "request": null,
+            }),
+        };
+        let entry = Entry {
+            kind: Kind::Refusal,
+            target: None,
+            outputs: json!({ "reason": "no_role", "counted": count.counted }),
+            state: None,
+        };
+        self.write_inputs(None, inputs, None, entry).is_some()
+    }
+
+    /// Writes the counts of the windows that ended by `now`. A count whose line cannot be written
+    /// stays for one more window.
+    fn write_ended_counts(&self, refusals: &mut Refusals, now: Instant) {
+        for count in refusals.due(now) {
+            if self.write_count(&count) {
+                refusals.written(count.uid(), now);
+            } else {
+                refusals.failed(count.uid(), now);
+            }
+        }
+    }
+
+    /// Writes each count when its window ends. It never returns.
+    fn write_counts(&self) -> ! {
+        let mut refusals = self.lock_refusals();
+        loop {
+            self.write_ended_counts(&mut refusals, Instant::now());
+            refusals = match refusals.next_end() {
+                Some(end) => {
+                    let left = end.saturating_duration_since(Instant::now());
+                    let waited = self.refusals_changed.wait_timeout(refusals, left);
+                    waited.unwrap_or_else(PoisonError::into_inner).0
+                }
+                None => {
+                    let waited = self.refusals_changed.wait(refusals);
+                    waited.unwrap_or_else(PoisonError::into_inner)
+                }
+            };
+        }
+    }
+
+    /// Writes every open count and ends the process with code 0. It holds the lock of the counts to
+    /// the end, so no request is counted after the last line. A count that cannot be written goes
+    /// to standard error.
+    fn stop(&self) -> ! {
+        let refusals = self.lock_refusals();
+        for count in refusals.all() {
+            if !self.write_count(&count) {
+                eprintln!("seawall-gatewayd: not in the record: {count}");
+            }
+        }
+        process::exit(0);
     }
 
     /// Runs `draft_add`: it stores the text under its digest, valid or not, and writes one `draft`
@@ -3644,6 +3751,22 @@ fn strict_profile(library: &Library) -> Result<(), String> {
     }
 }
 
+/// Waits for one of the signals, which every thread blocks, and stops the gateway. Before the
+/// gateway is ready there is nothing to write.
+fn stop_on_signal(signals: &SigSet, gateway: &OnceLock<Arc<Gateway>>) -> ! {
+    loop {
+        match signals.wait() {
+            Ok(_) => break,
+            Err(Errno::EINTR) => {}
+            Err(e) => fail(format_args!("waiting for a signal: {e}")),
+        }
+    }
+    match gateway.get() {
+        Some(gateway) => gateway.stop(),
+        None => process::exit(0),
+    }
+}
+
 fn main() {
     let config = match parse_args(std::env::args().skip(1)) {
         Ok(config) => config,
@@ -3652,6 +3775,18 @@ fn main() {
             process::exit(2);
         }
     };
+    // The threads that start from here on inherit the mask, so only the thread that waits for the
+    // two signals takes them.
+    let signals = SigSet::from_iter([Signal::SIGTERM, Signal::SIGINT]);
+    if let Err(e) = signals.thread_block() {
+        fail(format_args!("blocking the stop signals: {e}"));
+    }
+    let ready = Arc::new(OnceLock::new());
+    let for_stop = Arc::clone(&ready);
+    let spawned = thread::Builder::new().spawn(move || stop_on_signal(&signals, &for_stop));
+    if let Err(e) = spawned {
+        fail(format_args!("starting the thread of the stop signals: {e}"));
+    }
     // The lock comes before the open, so a second gateway never truncates a line that the first
     // one is writing, and the record opens before the socket binds.
     let _lock = lock_record(&config.record);
@@ -3684,6 +3819,12 @@ fn main() {
     if let Err(e) = gateway.import_at_start(found.recorded) {
         fail(e);
     }
+    // Both come before the socket binds, so no request is counted that they would miss.
+    let for_counts = Arc::clone(&gateway);
+    if let Err(e) = thread::Builder::new().spawn(move || for_counts.write_counts()) {
+        fail(format_args!("starting the thread of the counts: {e}"));
+    }
+    let _ = ready.set(Arc::clone(&gateway));
     let listener = bind(&gateway.config.socket);
     let slots = Slots::default();
     for stream in listener.incoming() {
@@ -3723,6 +3864,8 @@ fn main() {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use super::*;
 
     const CUR_X86: &str = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -3966,6 +4109,7 @@ pub(crate) mod tests {
         let ap = Some(Role::Approver);
         let cases = [
             (&long, ap, "line_too_long"),
+            (&long, None, "line_too_long"),
             (&complete("not json"), None, "no_role"),
             (&complete(r#"{"op":"status"}"#), None, "no_role"),
             (&complete("not json"), op, "malformed_request"),
@@ -4252,7 +4396,6 @@ pub(crate) mod tests {
     #[test]
     fn no_decision_keeps_the_text_of_an_object() {
         for (request, role) in [
-            (r#"{"op":"draft_add","text":"a secret"}"#, None),
             // A misspelled operation, one of another type and one that takes no text.
             (
                 r#"{"op":"draft_ad","text":"a secret"}"#,
@@ -4279,6 +4422,24 @@ pub(crate) mod tests {
             kept.as_object_mut().unwrap().remove("text");
             assert_eq!(decision.request, kept);
             assert_eq!(decision.unread, None);
+        }
+    }
+
+    #[test]
+    fn a_request_without_a_role_keeps_only_its_length_and_digest() {
+        for request in [
+            r#"{"op":"draft_add","text":"a secret"}"#,
+            r#"{"op":"status","x":"a marker"}"#,
+            r#"{"op":"a marker"}"#,
+            "{}",
+        ] {
+            let decision = decide(&complete(request), None);
+            assert_eq!(decision, Decision::unread("no_role", request.as_bytes()));
+            assert_eq!(decision.action, None);
+            assert_eq!(decision.request, Value::Null);
+            let digest = content::digest(request.as_bytes());
+            let unread = json!({ "bytes": request.len(), "sha256": digest });
+            assert_eq!(decision.unread, Some(unread));
         }
     }
 
@@ -4711,7 +4872,8 @@ pub(crate) mod tests {
 
     #[test]
     fn decision_keeps_the_request() {
-        let d = decide(&complete(r#"{"op":"status","x":1.5}"#), None);
+        let request = complete(r#"{"op":"status","x":1.5}"#);
+        let d = decide(&request, Some(Role::Operator));
         assert_eq!(d.action.as_deref(), Some("status"));
         assert_eq!(d.request, json!({"op": "status", "x": 1.5}));
     }
@@ -5378,6 +5540,252 @@ pub(crate) mod tests {
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[1]["seq"], 2);
         assert_eq!(evidence::verify_chain(&record).unwrap(), fingerprint);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Two user ids that no machine has, so they have no role.
+    const NO_ROLE: [u32; 2] = [4_000_000_001, 4_000_000_002];
+
+    /// One connection of a user, served by a thread of its own.
+    struct Peer {
+        stream: BufReader<UnixStream>,
+    }
+
+    impl Peer {
+        fn new(gateway: &Arc<Gateway>, uid: u32) -> Peer {
+            let (client, server) = UnixStream::pair().unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let gateway = Arc::clone(gateway);
+            thread::spawn(move || gateway.serve(server, uid));
+            Peer {
+                stream: BufReader::new(client),
+            }
+        }
+
+        /// Sends these bytes and gives the answer.
+        fn send(&mut self, bytes: &[u8]) -> Value {
+            self.stream.get_mut().write_all(bytes).unwrap();
+            let mut line = String::new();
+            self.stream.read_line(&mut line).unwrap();
+            serde_json::from_str(&line).unwrap()
+        }
+    }
+
+    /// Writes the counts whose window ends in the next `windows` windows.
+    fn write_counts_after(gateway: &Gateway, windows: u32) {
+        let now = Instant::now() + no_role::WINDOW * windows;
+        gateway.write_ended_counts(&mut gateway.lock_refusals(), now);
+    }
+
+    fn lines(gateway: &Gateway) -> Vec<Value> {
+        evidence::read_all(&gateway.config.record).unwrap()
+    }
+
+    #[test]
+    fn two_users_without_a_role_leave_few_lines() {
+        let (gateway, dir) = test_gateway("no-role");
+        let marker = "marker-in-a-request";
+        let mut long = format!("{{\"op\":\"{marker}");
+        long.push_str(&"a".repeat(MAX_LINE - long.len() - 2));
+        long.push_str("\"}\n");
+        assert_eq!(long.len(), MAX_LINE + 1);
+        let short = format!("{{\"op\":\"status\",\"x\":\"{marker}\"}}\n");
+        thread::scope(|s| {
+            for uid in NO_ROLE {
+                let (gateway, long, short) = (&gateway, &long, &short);
+                s.spawn(move || {
+                    let mut peer = Peer::new(gateway, uid);
+                    for i in 0..500 {
+                        let request = if i % 50 == 0 { long } else { short };
+                        let answer = peer.send(request.as_bytes());
+                        assert_eq!(answer["error"], "no_role");
+                        assert_eq!(answer.get("fingerprint").is_some(), i == 0, "{answer}");
+                    }
+                });
+            }
+        });
+        write_counts_after(&gateway, 1);
+
+        let lines = lines(&gateway);
+        assert_eq!(lines.len(), 4);
+        for uid in NO_ROLE {
+            let caller = json!({ "uid": uid, "user": null, "role": null });
+            let mine: Vec<&Value> = lines
+                .iter()
+                .filter(|line| line["inputs"]["caller"] == caller)
+                .collect();
+            assert_eq!(mine.len(), 2);
+            for line in &mine {
+                assert_eq!(line["kind"], "refusal");
+                for key in ["action", "target", "corr", "state"] {
+                    assert_eq!(line[key], Value::Null, "{key}");
+                }
+            }
+            let unread =
+                json!({ "bytes": MAX_LINE, "sha256": content::digest(long.trim_end().as_bytes()) });
+            assert_eq!(
+                mine[0]["inputs"],
+                json!({ "caller": caller, "request": null, "unread": unread })
+            );
+            assert_eq!(mine[0]["outputs"], json!({ "reason": "no_role" }));
+            assert_eq!(
+                mine[1]["inputs"],
+                json!({ "caller": caller, "request": null })
+            );
+            assert_eq!(
+                mine[1]["outputs"],
+                json!({ "reason": "no_role", "counted": 499 })
+            );
+        }
+        for file in fs::read_dir(&gateway.config.record).unwrap() {
+            let text = fs::read_to_string(file.unwrap().path()).unwrap();
+            assert!(!text.contains(marker));
+            assert!(text.lines().all(|line| line.len() < 1024));
+        }
+        evidence::verify_chain(&gateway.config.record).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_shared_count_names_no_user() {
+        let (gateway, dir) = test_gateway("no-role-shared");
+        for uid in 0..6 {
+            let caller = Caller {
+                uid: NO_ROLE[0] + uid,
+                user: None,
+                role: None,
+            };
+            let answer = gateway.answer(&caller, decide(&complete("{}"), None));
+            assert_eq!(answer.get("fingerprint").is_some(), uid < 4, "{answer}");
+        }
+        write_counts_after(&gateway, 1);
+        let lines = lines(&gateway);
+        assert_eq!(lines.len(), 5);
+        assert_eq!(
+            lines[4]["inputs"],
+            json!({ "caller": { "uid": null, "user": null, "role": null }, "request": null })
+        );
+        assert_eq!(
+            lines[4]["outputs"],
+            json!({ "reason": "no_role", "counted": 2 })
+        );
+        evidence::verify_chain(&gateway.config.record).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_operator_is_served_while_others_send() {
+        let (mut gateway, dir) = test_gateway("no-role-operator");
+        let user = User::from_uid(nix::unistd::geteuid()).unwrap().unwrap();
+        let group = Group::from_gid(user.gid).unwrap().unwrap();
+        Arc::get_mut(&mut gateway).unwrap().config.operators_group = group.name;
+        let stop = AtomicBool::new(false);
+        // Every connection of the other user has its first answer before the operator starts.
+        let started = std::sync::Barrier::new(MAX_CONNECTIONS_PER_USER + 1);
+        thread::scope(|s| {
+            for _ in 0..MAX_CONNECTIONS_PER_USER {
+                s.spawn(|| {
+                    let mut peer = Peer::new(&gateway, NO_ROLE[0]);
+                    peer.send(b"{}\n");
+                    started.wait();
+                    while !stop.load(Ordering::Relaxed) {
+                        assert_eq!(peer.send(b"{}\n")["error"], "no_role");
+                    }
+                });
+            }
+            started.wait();
+            let mut operator = Peer::new(&gateway, user.uid.as_raw());
+            let answers: Vec<Value> = (0..20)
+                .map(|_| operator.send(b"{\"op\":\"evidence_export\"}\n"))
+                .collect();
+            stop.store(true, Ordering::Relaxed);
+            for answer in answers {
+                assert_eq!(answer["error"], "not_available", "{answer}");
+                assert!(answer["fingerprint"].is_string(), "{answer}");
+            }
+        });
+        let lines = lines(&gateway);
+        let operator = lines
+            .iter()
+            .filter(|line| line["inputs"]["caller"]["role"] == "operator");
+        assert_eq!(operator.count(), 20);
+        assert_eq!(lines.len(), 21);
+        evidence::verify_chain(&gateway.config.record).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_long_line_without_a_role_counts_too() {
+        let (gateway, dir) = test_gateway("no-role-long");
+        for first in [true, false] {
+            let answer = Peer::new(&gateway, NO_ROLE[0]).send(&[b'a'; MAX_LINE + 1]);
+            assert_eq!(answer["error"], "line_too_long");
+            assert_eq!(answer.get("fingerprint").is_some(), first, "{answer}");
+        }
+        let lines = lines(&gateway);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["outputs"], json!({ "reason": "line_too_long" }));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// With the folder closed, the record opens and the create of its first file fails.
+    #[test]
+    fn a_refused_line_that_cannot_be_written_is_tried_once_a_minute() {
+        if nix::unistd::geteuid().is_root() {
+            eprintln!("skipped: root writes to a folder of any mode");
+            return;
+        }
+        let (gateway, dir) = test_gateway("no-role-failed");
+        let record = &gateway.config.record;
+        let mode = |mode| fs::set_permissions(record, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o500);
+        let mut peer = Peer::new(&gateway, NO_ROLE[0]);
+        assert_eq!(
+            peer.send(b"{}\n"),
+            json!({ "ok": false, "error": "record_failed" })
+        );
+        // A request that tried to write would get `record_failed` too.
+        for _ in 0..10 {
+            assert_eq!(
+                peer.send(b"{}\n"),
+                json!({ "ok": false, "error": "no_role" })
+            );
+        }
+        write_counts_after(&gateway, 1);
+        mode(0o700);
+        // The failed try used up its window.
+        write_counts_after(&gateway, 1);
+        assert!(lines(&gateway).is_empty());
+        write_counts_after(&gateway, 3);
+        let lines = lines(&gateway);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["outputs"]["counted"], 11);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_thread_writes_the_counts() {
+        let (gateway, dir) = test_gateway("no-role-thread");
+        *gateway.lock_refusals() = Refusals::new(Duration::from_millis(100));
+        let writer = Arc::clone(&gateway);
+        thread::spawn(move || writer.write_counts());
+        let mut peer = Peer::new(&gateway, NO_ROLE[0]);
+        // A slow disk can end a window before its second request, so this sends until one request is
+        // only counted. No request comes after that one.
+        while peer.send(b"{}\n").get("fingerprint").is_some() {}
+        let start = Instant::now();
+        loop {
+            if let Some(line) = lines(&gateway).last()
+                && line["outputs"].get("counted").is_some()
+            {
+                assert_eq!(line["outputs"]["counted"], 1);
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "no count line");
+            thread::sleep(Duration::from_millis(20));
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 

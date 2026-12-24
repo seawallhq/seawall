@@ -625,15 +625,31 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     [models_local_operation.md](models_local_operation.md), "Drafts, the content store and approval", gives `draft_add`, `check_approve` and `check_withdraw`, which store a draft check file, approve it and withdraw it.
     [domain_assessment.md](domain_assessment.md), "Gateway operations", gives the last three.
     Executor operations: `apply`, `cancel`, `confirm`, `reverse`.
-    On the gateway socket, every request but an answered `plan_show`, `status`, `report`, `advisories_status` and `advisories_import` that finds no change writes at least one record line, a `scope_check` of several targets writes one line for each target, a run of `check` writes its `run` lines, one `read` line for each read and one line for each check and target, or one target line for a target on which no check has a line, a `retest` writes its `run` lines and one line for each check that it runs ("Re-test"), and a `domain_daily` writes an `intent` line, one line for each domain and an `outcome` line.
+    On the gateway socket, every request of a user with a role, but an answered `plan_show`, `status`, `report`, `advisories_status` and `advisories_import` that finds no change, writes at least one record line, a `scope_check` of several targets writes one line for each target, a run of `check` writes its `run` lines, one `read` line for each read and one line for each check and target, or one target line for a target on which no check has a line, a `retest` writes its `run` lines and one line for each check that it runs ("Re-test"), and a `domain_daily` writes an `intent` line, one line for each domain and an `outcome` line.
     An import of security data writes one line for each release whose data changed or was refused, or one for a generation that was refused as a whole.
     Every response after a written line carries `fingerprint`, the fingerprint of the last line the request wrote.
     A refused request gets `error` with one of these reasons, checked in this order: `line_too_long` (a line over 64 KiB, after which the gateway closes the connection), `no_role`, `malformed_request`, `unknown_operation`, `not_allowed` and `not_available` (an operation that this version does not build).
     The fields of `fix_plan`, `fix_approve`, `fix_reverse`, `draft_add`, `check_approve` and `check_withdraw` are checked after `not_allowed`, as `malformed_request`.
     The refusal line of a line that is too long or is not a JSON object has `request` null, and `unread` with the number of bytes that the gateway read and their SHA-256.
+    So has every line of a user without a role, with `action` null, and the gateway does not parse the request.
     Every other line keeps the request without its field `text`, whatever `op` is, because that field can hold a draft with a secret.
     When the record write fails, the response is `record_failed` with no `fingerprint`, and the gateway takes back what the write left.
     While another record is at the path, every line fails in this way ("Record", "One record").
+    A user without a role cannot fill the record, because a line can never be removed:
+    *   The first refused request of a user, `no_role` or `line_too_long`, writes its line and opens a window of 60 seconds.
+        The gateway counts the later ones in the window and answers them with `error` and no `fingerprint`.
+        At the end of the window it writes one line with the count, which opens the next window.
+        A window that ends with nothing counted is removed.
+    *   At most 4 users have a window of their own at a time.
+        The requests of all other users without a role go into one shared count, which names no user.
+        So all of them together write at most 5 lines in a minute, whatever the number of accounts, about 3.2 MB a day.
+    *   A line that cannot be written also uses up its window, so refused requests do not try to write to a broken record again and again.
+        Its request goes into the count.
+    *   One thread writes the counts.
+        SIGTERM and SIGINT write every open count, then end the gateway with code 0.
+        SIGKILL, a crash or a power loss loses the counts of at most the last minute.
+    *   The counts have a lock of their own, which a request of a user with a role never takes.
+
     The gateway reads the caller's user when it accepts a connection.
     It serves at most 64 connections at once, and at most 4 for each user, so one user cannot take the slots of another.
     It closes a connection over either limit before it reads a request.
@@ -908,6 +924,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
 | If this is compromised | The attacker can | The attacker cannot |
 | --- | --- | --- |
 | The operator's account | View findings and create plans | Approve, unless the account is also an approver |
+| A user of the machine without a role | Get refusals. Make the gateway write at most 5 short record lines in a minute, together with all other users without a role | Run an operation. Put text of a request into the record |
 | The gateway service | Read facts from targets. Build the plan blocks that approvers sign. Send a plan that an approver signed to the executor. Stop writing the record | Apply a plan that no approver signed, or change a signed one, because it holds no approver key. Run anything on a target except the helper's modes. Rewrite the record before the last fingerprint stored off the machine |
 | The executor service | Apply a plan that an approver signed, once, before its `not-after` time. Confirm or reverse an applied plan | Apply an unsigned or altered plan, replay a signed one, or use it on another target. Run arbitrary commands on a target |
 | The whole machine | All of the above. When an approver signs on this machine with a key file, steal the file and its passphrase, then sign any plan. When an approver signs here with a hardware key, show one plan's card and pass another block to the key. Each touch then signs a plan of the attacker's choice | Sign a plan when approvers read and sign its block off the machine. Steal a hardware key. Run arbitrary commands on a target, unless the helper has a flaw |
@@ -940,7 +957,7 @@ A hardware key there stops only the theft of the key.
 | `check` | A check ran | `finding`, `clean`, `not_checked`, `check_failed` |
 | `intent` | Before an apply or reverse starts | none |
 | `outcome` | After it ends | `applied`, `reversed`, `failed`, `unknown` |
-| `refusal` | The gateway or helper refused a request | none. The reason is in `outputs` |
+| `refusal` | The gateway or helper refused a request, or a minute of counted requests without a role ended | none. The reason is in `outputs`, and `counted` in the line of a count |
 | `approval` | An approver approved a plan | none |
 | `placed`, `removed` | A saved state or timer was created or removed on a target | none |
 | `control` | An operator or an approver stopped the gateway, or an approver resumed it | none |
@@ -1278,7 +1295,7 @@ The versions were checked on 2026-12-18.
 | Plan signature check | `ed25519-dalek` | Yes | 3.0.0 with `default-features = false`, in `protocol`, and in the tests of the helper and the gateway |
 | Passphrase prompt without echo | `rpassword` | Yes | 7.5.5, in the command line |
 | Random keys and the installation identifier | `rand` | Yes | 0.10.5. `rand::rng()` is a cryptographic generator seeded from the operating system |
-| Caller's user and groups, record lock, record files in the open folder, owners and modes of `init` | `nix` | Yes | 0.32.0 with the feature `fs` in `evidence`, `fs`, `socket` and `user` in the gateway, `socket` and `user` in the executor, and `fs` and `user` in the command line |
+| Caller's user and groups, record lock, record files in the open folder, stop signals of the gateway, owners and modes of `init` | `nix` | Yes | 0.32.0 with the feature `fs` in `evidence`, `fs`, `signal`, `socket` and `user` in the gateway, `socket` and `user` in the executor, and `fs` and `user` in the command line |
 
 The `ring`, `russh` and `curve25519-dalek` crates pull older versions that the workspace cannot remove: `getrandom` 0.2.17 (from `ring`), `nix` 0.31.4 (from `russh-cryptovec`) and `syn` 2.0.119 (from the proc macros of `curve25519-dalek`, `delegate` and `enum_dispatch`).
 `deny.toml` skips these three in its duplicate check, and checks only the Linux and macOS targets, since the tool runs on Linux.
@@ -1403,7 +1420,9 @@ Crate order, each depending only on those before it: `evidence`.
 *   `crates/gateway/Cargo.toml` (Create): crate definition, with the binary `seawall-gatewayd` and a library target.
 *   `crates/gateway/src/lib.rs` (Create): the library target with the public modules `scope` and `read`, which the gateway's binary and the executor share, so both check a target the same way, `approvers`, `config` and `lookup_client`, which only the gateway and its tests use, and `report` and `run_line`, which the gateway and `crates/web` share.
 *   `crates/gateway/README.md` (Create): the arguments of `seawall-gatewayd`, the files of the crate, its test command and its design sections.
-*   `crates/gateway/src/main.rs` (Create): the service, its socket, caller identity, the record writer and the refusals.
+*   `crates/gateway/src/main.rs` (Create): the service, its socket, caller identity, the record writer, the refusals, the thread that writes the counts of `no_role.rs`, and the stop by SIGTERM or SIGINT.
+    Its unit tests cover two users without a role that send 500 requests each, the shared count, an operator who is served meanwhile, a line that is too long, a count line that cannot be written, and the thread.
+*   `crates/gateway/src/no_role.rs` (Create): the windows and the counts of the refused requests without a role ("Messages"), with no record and no thread, so its unit tests give the time.
 *   `crates/gateway/src/scope.rs` (Create): the scope file and its checks, the profile of each target, the domains, the lookup by name, the host-key pin and its SHA-256 fingerprint, and the expected helper checksums: `expected_helper_checksums()` gives the lines of `helper/SHA256SUMS` and `helper/SHA256SUMS.previous`, built into the gateway.
 *   `crates/gateway/src/read.rs` (Create): runs `seawall-helper inspect` over SSH as `seawall-read` for any fact of the closed list.
     It checks the fact and its argument with the forms of the helper before it connects, pins the host key, applies the timeouts and maps the exit status to a reason.
@@ -1450,6 +1469,7 @@ Crate order, each depending only on those before it: `evidence`.
     The `fix_plan` of a human-only check: `not_reversible` with the advice, `not_a_finding` at or above the fixed version, and `argument_not_in_file` with no connection.
     Stop then resume comes with `stop` and `resume`: a stop by an operator, the `stopped` refusals, a restart on the same record that is still stopped and a resume by an approver.
     A resume by an operator is refused and recorded.
+    The end by SIGTERM and by SIGINT: the open count is in the record, the exit code is 0 and the gateway starts again on the record, and with nothing counted the end writes no line.
     An unfinished action found at start: an apply intent with no outcome, settled `unknown` or `failed` from `nonce` and `pending`, and `unknown` for a target that is not reachable.
     `retest`: the answer before the run ends, a second `retest` and two at once, a `check` and a `stop` beside it, a restart and a failed record write during it, `config_invalid`, `report` and `fix_plan` after it, a weakness that returns after a fix (CUJ 5), with the exact batch, an `always` check on every target at each `retest` and a `findings` check only with a closed finding, an empty scope file, a package finding that `retest` reports until the version changes (CUJ 4), a check id with no built-in check (`skipped_checks`), a target that left the scope file (`skipped`), a target that fails the gate with and without a line in the record, `scope_file_invalid`, `retest` while stopped and `record_unreadable`.
     Another record at the path (an empty folder, an older copy, a foreign record): no operation writes to it, also not in the middle of a run or a fix, and the gateway goes on when the right folder is back.

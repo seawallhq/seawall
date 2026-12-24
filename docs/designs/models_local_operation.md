@@ -262,7 +262,7 @@ The output, JSON, exit, timeout and size contract of each command is in the impl
 
 ### Gateway operations
 
-Each new operation follows the base design's message rules ([docs/agents.md](../agents.md), "The gateway socket"): one JSON object per line, at most 64 KiB, at least one record line per request, and `fingerprint` in every response after a written line. Each record line carries the base design's `caller` object and the request, as every gateway line does. The gateway checks the base design's refusals first, in their order, then the refusals listed here, in the order given.
+Each new operation follows the base design's message rules ([docs/agents.md](../agents.md), "The gateway socket"): one JSON object per line, at most 64 KiB, at least one record line per request, and `fingerprint` in every response after a written line. Each record line carries the base design's `caller` object and the request, as every gateway line does. The requests of a user without a role are the exception: the gateway keeps no request of them and counts most of them ([seawall.md](seawall.md#processes-on-the-tools-machine), "Messages"). The gateway checks the base design's refusals first, in their order, then the refusals listed here, in the order given.
 
 | Operation | Request fields | Role | Refusals, in order | Record lines | Response fields |
 | --- | --- | --- | --- | --- | --- |

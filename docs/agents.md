@@ -1099,7 +1099,7 @@ The gateway reads the caller's user from the socket and gives the user a role by
 | --- | --- | --- |
 | Approver | `seawall-approvers`, or the name in `--approvers-group` | All twenty |
 | Operator | `seawall-operators`, or the name in `--operators-group` | All but `fix_approve`, `fix_reverse`, `resume`, `check_approve` and `check_withdraw` |
-| None | Neither group | None: every request is `no_role` |
+| None | Neither group | None: every request is `no_role`, or `line_too_long` |
 
 A user is in a group when the group is its primary group or the group's member list names it.
 A member of both groups is an approver.
@@ -1147,6 +1147,7 @@ The gateway ignores any other field.
 | `domain_daily` | Yes | Yes | Built for the proof check of every domain |
 
 An answered `plan_show`, `status`, `report` or `advisories_status` writes no record line, and neither does an `advisories_import` that finds no new data and refuses none.
+For a user without a role, the gateway writes at most one line in a minute and counts the other requests.
 Every other request writes at least one.
 A response after a written line carries `fingerprint`, the fingerprint of the last line that the request wrote.
 A refusal has this form:
@@ -1173,9 +1174,12 @@ The gateway checks the refusal reasons in this order:
 5.  `not_allowed`: the role cannot run the operation.
 6.  `not_available`: this version does not build the operation, or the form of it that the request asks for.
 
+The answer to a request that the gateway only counts has no `fingerprint`: `{"ok":false,"error":"no_role"}`, or the same with `line_too_long`.
+
 The record line of a refused request keeps the request, without its field `text`.
-When the line is too long or is not a JSON object, the record keeps nothing of its text.
+When the caller has no role, or the line is too long or is not a JSON object, the record keeps nothing of its text.
 It keeps the number of bytes that the gateway read and their SHA-256 ([evidence-schema.md](evidence-schema.md), "The request in a line").
+"Requests without a role" on the same page gives the counts.
 
 When the record write fails, the response is `{"ok":false,"error":"record_failed"}`, with no `fingerprint`.
 The gateway takes a failed line back before it writes or reads the record again.
@@ -1672,7 +1676,7 @@ It answers both with `{"ok":false,"error":"unknown_plan"}`.
 
 The answer changes nothing and reads no target, so the gateway writes no record line for it, and the answer has no `fingerprint`.
 A `plan_show` without a `plan_id` string is `malformed_request`.
-The gateway writes a refusal before the operation runs, such as `no_role`, to the record as for any request.
+The gateway writes a refusal before the operation runs, such as `malformed_request`, to the record as for any request.
 
 ### The fix_approve operation
 

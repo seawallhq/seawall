@@ -1,7 +1,8 @@
 # crates/gateway
 
 This crate is `seawall-gatewayd`, the gateway service of Seawall.
-It listens on a Unix socket, gives each caller a role by group, writes every request to the record, and runs `scope_check` and `check` over SSH.
+It listens on a Unix socket, gives each caller a role by group, writes the requests to the record, and runs `scope_check` and `check` over SSH.
+For users without a role, it writes only a few lines and counts the other requests (`src/no_role.rs`).
 `check` runs the checks of the area files of [checks-library/](../../checks-library/), which are built into the gateway.
 It starts a run and answers at once with the run's `corr`.
 The run checks the targets one after the other, each with one `inspect batch` call.
@@ -77,6 +78,8 @@ seawall-gatewayd --socket <path> --record <dir> --installation <id> --scope <fil
 | `--advisories-dir` | `/var/lib/seawall/advisories` | The folder of the gateway's own copy of the security data. The gateway uses the copy at start when the folder of `seawall-fetch` is missing or bad. The gateway creates it. When it cannot, it says so on standard error and works without the copy. The packaged unit does not let it create the folder yet (not built yet). |
 | `--content` | `/var/lib/seawall/content` | The folder of the draft check files, each named by the SHA-256 of its bytes. The gateway also starts without the folder. It creates the folder at the first draft, when the parent folder exists. |
 
+On SIGTERM or SIGINT, it writes the open counts of the requests without a role, then exits 0.
+
 It exits 2 for a usage error, and 1 when it cannot start.
 For example, another gateway holds the record lock, the record cannot be read, or a line of the recovery or of the import cannot be written.
 A `proof` line that the gateway does not know stops the start too.
@@ -93,6 +96,7 @@ The gateway never waits for it.
 *   [src/main.rs](src/main.rs): the service, its socket, the caller's role, the refusals and the record writes.
     It also holds the thread of a run, `status` of a run with its pages, and the `report` request.
     Its run table has one place for a run of `check` and one for a run of `retest`.
+*   [src/no_role.rs](src/no_role.rs): which refused requests of users without a role get a record line, and the counts of the others.
 *   [src/scope.rs](src/scope.rs): the scope file and its checks, the profile of each target, the `[[domain]]` tables, the host-key pin and the expected helper checksum.
     It also compares the approver keys of a target with those of the tool's machine.
     For a target with the line `hardware-keys-only`, a key of the file type is not missing.
