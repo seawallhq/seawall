@@ -418,8 +418,17 @@ fn a_next_file_that_the_writer_did_not_make_is_refused() {
                 let error = result.unwrap_err().to_string();
                 let way_back = "evidence-000002.jsonl: move it out of the record folder";
                 assert!(error.contains(way_back), "{error}");
-                assert!(!error.to_lowercase().contains("restart"), "{error}");
+                assert!(error.contains("Do not restart the gateway"), "{error}");
             }
+
+            // A second writer made both, so its file is not one to move out.
+            let right = fs::read(file(&dir, 1)).unwrap();
+            fs::write(file(&dir, 1), [&right[..], b"more\n"].concat()).unwrap();
+            for result in [w.check(), w.check_for_read()] {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains("changed the last record file"), "{error}");
+            }
+            fs::write(file(&dir, 1), right).unwrap();
             fs::remove_file(file(&dir, 2)).unwrap();
             let last = w.append(&event("host-b")).unwrap();
             assert_eq!(verify_chain(&dir).unwrap(), last);

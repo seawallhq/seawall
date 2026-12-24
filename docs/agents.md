@@ -1327,6 +1327,9 @@ Move it out of the record folder.
 The next request then works, with no restart.
 Never restart the gateway while that file is in the folder, because a start reads it as part of the record.
 
+If the last file changed too, the error is about the last file and does not name the next one.
+In that case, leave the next file in the folder, because it can hold lines of the record.
+
 When the folder or the last file is not the right one, there are two ways back:
 
 *   Move the original folder back to its path with a rename.

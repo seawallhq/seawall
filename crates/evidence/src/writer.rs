@@ -246,7 +246,7 @@ impl Writer {
                 || fs::metadata(next).is_ok_and(|next| next.len() == 0))
     }
 
-    /// Compares the open folder and the last file with the path, and looks for a next file, as
+    /// Compares the open folder and the last file with the path, then looks for a next file, as
     /// [`Writer::check`] says.
     fn compare(&self) -> Result<(), Error> {
         let there = fs::metadata(&self.dir).map_err(|e| {
@@ -256,6 +256,23 @@ impl Writer {
         if !same(&there, &self.folder.metadata()?) {
             return Err(other_record("another folder is in the place of the record"));
         }
+        if let Some(file) = &self.file {
+            let there = fs::metadata(self.dir.join(file_name(self.file_no))).map_err(|e| {
+                let text =
+                    format!("the last record file cannot be read: {e}: put it back. {RESTART}");
+                io::Error::new(e.kind(), text)
+            })?;
+            if !same(&there, &file.metadata()?) {
+                return Err(other_record(
+                    "another file is in the place of the last record file",
+                ));
+            }
+            if there.len() != self.len {
+                return Err(other_record("another program changed the last record file"));
+            }
+        }
+        // This look comes last. When the last file changed too, a second writer can have made the
+        // next file with lines of this record, so nobody should move it out.
         // The writer's own new file is still there when its removal failed.
         if self.unfinished != Some(Unfinished::NewFile) {
             let next = file_name(self.file_no + 1);
@@ -265,21 +282,6 @@ impl Writer {
                 Ok(_) => return Err(next_file_there(&next)),
                 Err(e) => return Err(io::Error::from(e).into()),
             }
-        }
-        let Some(file) = &self.file else {
-            return Ok(());
-        };
-        let there = fs::metadata(self.dir.join(file_name(self.file_no))).map_err(|e| {
-            let text = format!("the last record file cannot be read: {e}: put it back. {RESTART}");
-            io::Error::new(e.kind(), text)
-        })?;
-        if !same(&there, &file.metadata()?) {
-            return Err(other_record(
-                "another file is in the place of the last record file",
-            ));
-        }
-        if there.len() != self.len {
-            return Err(other_record("another program changed the last record file"));
         }
         Ok(())
     }
@@ -472,10 +474,12 @@ fn other_record(what: &str) -> Error {
 }
 
 /// The refusal of a next record file that the writer did not make. The writer goes on once the file
-/// is moved, so the text asks for no restart.
+/// is moved. A start takes the file as the last one of the record and can cut it, so the text warns
+/// against a restart.
 fn next_file_there(name: &str) -> Error {
     Error::Io(io::Error::other(format!(
-        "another program made the next record file {name}: move it out of the record folder"
+        "another program made the next record file {name}: move it out of the record folder. Do not \
+         restart the gateway while the file is there: a start reads it as part of the record"
     )))
 }
 

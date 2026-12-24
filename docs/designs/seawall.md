@@ -1045,6 +1045,7 @@ A hardware key there stops only the theft of the key.
     Before each line, it compares the device and inode numbers of both with those at the path, and the length of the file with the length after its last line.
     When one differs, or the folder is missing, the operation answers `record_failed` and nothing is written.
     The same holds when another program made the next record file, and the gateway goes on without a restart once that file is out of the folder.
+    The gateway looks for that file last, because a second writer that changed the last file can have made the next one with lines of the record.
     The line goes through the open handles, and a new file is created relative to the open folder, so a swap after the comparison cannot redirect a line.
     The original folder at the path again is enough for the next request.
     A copy has other numbers, so the gateway works on it only after a restart: `gateway.lock` does not cover a copy.
