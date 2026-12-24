@@ -2125,6 +2125,7 @@ fn table_files(target: &dyn Target) -> Result<TableFiles, Failure> {
 }
 
 /// The port that a table file restricts, from the first rule for it that [`firewall_rules`] writes.
+/// Only a port as that function writes it counts, so one with a sign or a leading zero gives `None`.
 fn port_in(text: &[u8]) -> Option<u16> {
     text.split(|c| *c == b'\n').find_map(|line| {
         let rest = line.trim_ascii_start().strip_prefix(b"tcp dport ")?;
@@ -2132,8 +2133,8 @@ fn port_in(text: &[u8]) -> Option<u16> {
         if !rest.starts_with(b" ip saddr ") && !rest.starts_with(b" ip6 saddr ") {
             return None;
         }
-        let port = std::str::from_utf8(port).ok()?.parse().ok()?;
-        (port != 0).then_some(port)
+        let number: u16 = std::str::from_utf8(port).ok()?.parse().ok()?;
+        (number != 0 && number.to_string().as_bytes() == port).then_some(number)
     })
 }
 
@@ -5984,6 +5985,8 @@ mod tests {
             (rule("0"), "port unknown"),
             (rule("65536"), "port unknown"),
             (rule("8080x"), "port unknown"),
+            (rule("+8080"), "port unknown"),
+            (rule("08080"), "port unknown"),
             (rule("80\u{1b}[31m"), "port unknown"),
             ("tcp dport 8080 accept\n".to_string(), "port unknown"),
             ("tcp dport 8080".to_string(), "port unknown"),
