@@ -49,8 +49,9 @@ pub mod tables;
 pub use compare::{Comparison, Unexpected};
 pub use format::{FormatError, MAX_TOTAL_READS, valid_id};
 pub use library::{
-    Check, CheckLine, Context, Cover, Covers, Evaluation, FindingItem, HealthSpec, Library, NoPlan,
-    PlanInputs, PlanSpec, ReadKey, ReadOutcome, Refs, RequirementState, State, counts_as_accepted,
+    Check, CheckLine, Context, Cover, Covers, Evaluation, Explanation, FindingItem, HealthSpec,
+    Library, NoPlan, PlanInputs, PlanSpec, ReadKey, ReadOutcome, Refs, RequirementState, State,
+    counts_as_accepted,
 };
 pub use profile::{BuiltIn, CustomProfile, ProfileError, parse_profile};
 

@@ -22,9 +22,13 @@ pub const MAX_ADDED_READS: usize = 20;
 /// The longest reason of an invalid draft, in bytes. A parser message can be longer than the text.
 const MAX_REASON: usize = 512;
 /// The keys of a check that a reason in the record can name.
-const KEYS: [&str; 21] = [
+const KEYS: [&str; 25] = [
     "id",
     "title",
+    "problem",
+    "problem_one",
+    "means",
+    "why",
     "area",
     "class",
     "exposure",
@@ -297,7 +301,7 @@ impl Invalid {
 }
 
 /// Validates the text of a draft: the same parser as for the area files of the library, exactly one
-/// check, the class `human-only`, and no `refs` or `refs_reason`.
+/// check, the class `human-only`, no `refs` or `refs_reason`, and no explanation.
 pub fn read_draft(text: &str) -> DraftFile {
     let table: toml::Table = match toml::from_str(text) {
         Ok(table) => table,
@@ -351,6 +355,10 @@ fn validate(area: Option<&str>, text: &str) -> Result<Check, Invalid> {
         // only beside `refs`.
         Class::HumanOnly if check.refs().is_some() => Err(Invalid::fixed(
             "refs: a draft cannot have refs or refs_reason",
+        )),
+        // Nobody reviewed the plain words of a draft, and a reader takes an explanation as Seawall's.
+        Class::HumanOnly if check.explanation().is_some() => Err(Invalid::fixed(
+            "problem: a draft cannot have problem, problem_one, means or why",
         )),
         Class::HumanOnly => Ok(check.clone()),
         Class::Reversible => Err(Invalid::fixed(
@@ -744,6 +752,24 @@ advice = "Upgrade it."
     }
 
     #[test]
+    fn a_draft_with_an_explanation_is_invalid() {
+        let good = file("a", &["curl"]);
+        let three = "problem = \"P\"\nmeans = \"M\"\nwhy = \"W\"\n";
+        for keys in [
+            three.to_string(),
+            format!("{three}problem_one = \"P {{item}}\"\n"),
+        ] {
+            let text = format!("{good}{keys}");
+            // The parser takes the file, so only the explanation makes the draft invalid.
+            assert!(Library::parse_area("packages", &text).is_ok(), "{keys}");
+            let draft = read_draft(&text);
+            assert_eq!(draft.id.as_deref(), Some("a"), "{keys}");
+            let reason = "problem: a draft cannot have problem, problem_one, means or why";
+            assert_eq!(draft.check.unwrap_err(), Invalid::fixed(reason), "{keys}");
+        }
+    }
+
+    #[test]
     fn a_reason_in_the_record_names_the_key_and_the_position_and_quotes_nothing() {
         const MARK: &str = "SECRET-token";
         let good = file("a", &["curl"]);
@@ -851,6 +877,24 @@ advice = "Upgrade it."
             (
                 format!("{comment}refs = \"none\"\nrefs_reason = \"{MARK}\\n\"\n"),
                 "refs_reason: missing or not valid",
+            ),
+            (
+                format!("{comment}problem = \"{MARK} \"\nmeans = \"M\"\nwhy = \"W\"\n"),
+                "problem: missing or not valid",
+            ),
+            (
+                format!(
+                    "{comment}problem = \"P\"\nproblem_one = \"{MARK}\"\nmeans = \"M\"\nwhy = \"W\"\n"
+                ),
+                "problem_one: missing or not valid",
+            ),
+            (
+                format!("{comment}problem = \"P\"\nmeans = \"{MARK} \"\nwhy = \"W\"\n"),
+                "means: missing or not valid",
+            ),
+            (
+                format!("{comment}problem = \"P\"\nmeans = \"M\"\nwhy = \"{MARK} \"\n"),
+                "why: missing or not valid",
             ),
         ];
         for (text, reason) in &cases {

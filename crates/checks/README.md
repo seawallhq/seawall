@@ -29,10 +29,14 @@ Only the maintainer tool `seawall-data` of [crates/data-tool](../data-tool/READM
     The argument forms and Debian version order come from there too.
 *   [src/library.rs](src/library.rs): the library API: it loads the area files and gives the checks, their evaluation, their plans, the checks of built-in and custom profiles, and `counts_as_accepted`.
     "Check format", "Profiles" and "Exit codes" of the design define what each part does.
+    `Check::explanation` gives the explanation of a check in plain words.
+    `Library::built_in` refuses a check that has no explanation and no line in [checks-library/explanation-missing.txt](../../checks-library/explanation-missing.txt).
+    No program shows the explanations yet.
 *   [src/profile.rs](src/profile.rs): the form of a custom profile, and `ProfileError` with the reasons why one is not valid.
     "Custom profiles" of [docs/designs/check_library_profiles.md](../../docs/designs/check_library_profiles.md) gives the rules.
 *   [src/format.rs](src/format.rs): the area-file format and its refusals, and `FormatError`.
     It also reads the keys `refs` and `refs_reason`, which say why no benchmark mapping lists a check.
+    It checks the form of an explanation, the keys `problem`, `problem_one`, `means` and `why`.
 *   [src/mapping.rs](src/mapping.rs): the form of a benchmark mapping and its refusals, and `built_in`, which loads the embedded mapping files.
     "Mapping files" of [docs/designs/check_library_profiles.md](../../docs/designs/check_library_profiles.md) defines the form.
     The gateway does not read the mappings yet.
@@ -64,6 +68,9 @@ Only the maintainer tool `seawall-data` of [crates/data-tool](../data-tool/READM
     The test reads "Closed lists" of [docs/designs/seawall.md](../../docs/designs/seawall.md), and the Status cells of the fact, health type and step type tables of [docs/designs/check_library.md](../../docs/designs/check_library.md).
     So a new fact, health type or step type changes the code and the documents together.
 *   [tests/library_tests.rs](tests/library_tests.rs): the checks of each profile, the plans, and each function of the library.
+*   [tests/explanation_tests.rs](tests/explanation_tests.rs): the wording rules of the explanations, on every built-in text.
+    It also refuses a new id in the list of the missing explanations.
+    "Explain a check" of [CONTRIBUTING.md](../../CONTRIBUTING.md) gives the rules.
 *   `tests/facts_*.rs`, one file for each area or group of facts: each check of the built-in library against its expected keys and values.
     [tests/common/](tests/common/) holds the functions that they share, and the fixed lists of the checks of an area.
     These lists grow with each new check, as "Add a check" of [CONTRIBUTING.md](../../CONTRIBUTING.md) says.

@@ -14,6 +14,9 @@ exposure = "initial-access"
 [[check]]
 id = "ssh-access-limited"
 title = "SSH names who can log in"
+problem = "No list limits who can log in over the network"
+means = "This server has no list that says which accounts can log in over the network, or which cannot. The other rules for a login still apply, such as the right password."
+why = "Somebody who gets the password of any account can try it here. That includes an old account that everybody forgot. With a list of allowed accounts, only those can log in."
 class = "human-only"
 read = [
   { fact = "sshd_option", argument = "allowusers", finding_when = { equals = "unset" }, unset_is = "finding" },
@@ -28,6 +31,9 @@ refs = "cis-pending"
 [[check]]
 id = "ssh-ciphers-fips"
 title = "SSH offers only FIPS-approved ciphers"
+problem = "The ways to hide data differ from the FIPS list"
+means = "This server has a list of methods that hide the data of a connection over the network. It differs from the list for FIPS, a standard of the United States government. A method can be extra or missing, or only the order can differ."
+why = "This matters mostly to an organization that must follow the standard. The difference alone does not show that a method is weak."
 profiles = ["strict"]
 read = [{ fact = "sshd_option", argument = "ciphers", finding_when = { not_equals = "aes256-ctr,aes256-gcm@openssh.com,aes192-ctr,aes128-ctr,aes128-gcm@openssh.com" }, unset_is = "finding" }]
 fix = { step = "sshd_set", setting = "ciphers-fips" }
@@ -36,6 +42,9 @@ advice = "SSH offers other ciphers than the FIPS-approved ones, or lists them in
 [[check]]
 id = "ssh-ciphers-no-weak"
 title = "SSH offers no weak cipher"
+problem = "An old, weak way to hide data is still allowed"
+means = "When two computers connect over the network, they choose a method that hides their data. This server still allows at least one old method that has known weaknesses."
+why = "If a connection uses such a method, somebody on the way can recover parts of the data. A connection that uses a newer method does not have this weakness."
 read = [{ fact = "sshd_option", argument = "ciphers", finding_when = { list_has_any = ["3des-cbc", "aes128-cbc", "aes192-cbc", "aes256-cbc", "rijndael-cbc@lysator.liu.se"] }, unset_is = "finding" }]
 fix = { step = "sshd_set", setting = "ciphers-no-weak" }
 advice = "SSH offers a CBC cipher. An attacker on the network can recover parts of a session that uses one. To fix it, remove these ciphers from the Ciphers line of the SSH server configuration, or write Ciphers -*-cbc,rijndael-cbc@lysator.liu.se in /etc/ssh/sshd_config.d/00-local.conf. Test it with sshd -t and reload ssh. An old client that has only CBC ciphers can no longer connect."
@@ -44,6 +53,9 @@ refs = "cis-pending"
 [[check]]
 id = "ssh-empty-passwords-off"
 title = "SSH refuses accounts with an empty password"
+problem = "A login with an empty password is allowed"
+means = "The rules for logins over the network allow an account that has an empty password. This check does not look for such an account. It also does not look whether logins with a password are on."
+why = "If there is such an account and these logins are on, anyone who can reach this server can use it. They only need to know or guess its name."
 read = [{ fact = "sshd_option", argument = "permitemptypasswords", finding_when = { not_equals = "no" }, unset_is = "finding" }]
 fix = { step = "sshd_set", setting = "permitemptypasswords-no" }
 advice = "SSH accepts an empty password, so anyone can sign in to an account that has none. To fix it, write PermitEmptyPasswords no in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. An account with an empty password can then sign in only with a key."
@@ -52,6 +64,9 @@ refs = "cis-pending"
 [[check]]
 id = "ssh-gssapi-off"
 title = "SSH does not offer Kerberos (GSSAPI) logins"
+problem = "Logins through Kerberos are offered"
+means = "This server offers logins over the network through Kerberos, a central login service that some organizations run. This is right on a server that needs it."
+why = "The offer adds program code that strangers can reach before they log in. If that code has a mistake, an attacker can try to use it."
 profiles = ["strict"]
 read = [{ fact = "sshd_option", argument = "gssapiauthentication", finding_when = { not_equals = "no" }, unset_is = "clean" }]
 fix = { step = "sshd_set", setting = "gssapiauthentication-no" }
@@ -61,6 +76,9 @@ refs = "cis-pending"
 [[check]]
 id = "ssh-hostbased-off"
 title = "SSH does not trust other hosts for logins"
+problem = "Other computers can vouch for people who log in"
+means = "This server allows logins over the network in which another computer vouches for its users. They then need no password of their own here. This check does not look whether such a computer is set up."
+why = "If this server trusts another computer in this way, that computer decides who its users are. Whoever controls it can log in here in their name."
 read = [{ fact = "sshd_option", argument = "hostbasedauthentication", finding_when = { not_equals = "no" }, unset_is = "finding" }]
 fix = { step = "sshd_set", setting = "hostbasedauthentication-no" }
 advice = "SSH trusts other hosts for logins, so whoever controls one of them can sign in here without a key or a password of their own. To fix it, write HostbasedAuthentication no in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. A program that signs in because the server trusts its machine can no longer sign in: give it a key first."
@@ -69,6 +87,9 @@ refs = "cis-pending"
 [[check]]
 id = "ssh-ignore-rhosts"
 title = "SSH ignores rhosts files"
+problem = "Files of users can name computers to trust"
+means = "A user can keep a file that names other computers to trust for logins over the network. This server does not ignore all such files. This check does not look whether a user has one."
+why = "The file counts only while this server lets other computers vouch for their users. Then one user can open their account to another computer. Whoever controls that computer can log in to the account."
 read = [{ fact = "sshd_option", argument = "ignorerhosts", finding_when = { not_equals = "yes" }, unset_is = "finding" }]
 fix = { step = "sshd_set", setting = "ignorerhosts-yes" }
 advice = "SSH reads the .rhosts or .shosts files of users, so a user can let other machines sign in to the account without a key. To fix it, write IgnoreRhosts yes in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. A host-based login that depends on such a file stops working."
@@ -77,6 +98,9 @@ refs = "cis-pending"
 [[check]]
 id = "ssh-kex-fips"
 title = "SSH offers only FIPS-approved key exchanges"
+problem = "The ways to agree on a secret differ from the FIPS list"
+means = "Two computers that connect over the network first agree on a secret that hides their data. This server has a list of methods for this. It differs from the list for FIPS, a standard of the United States government. A method can be extra or missing, or only the order can differ."
+why = "This matters mostly to an organization that must follow the standard. The difference alone does not show that a method is weak."
 profiles = ["strict"]
 read = [{ fact = "sshd_option", argument = "kexalgorithms", finding_when = { not_equals = "ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256" }, unset_is = "finding" }]
 fix = { step = "sshd_set", setting = "kexalgorithms-fips" }
@@ -85,6 +109,9 @@ advice = "SSH offers other key exchanges than the FIPS-approved ones, or lists t
 [[check]]
 id = "ssh-kex-no-weak"
 title = "SSH offers no weak key exchange"
+problem = "An old, weak way to agree on a secret is still allowed"
+means = "Two computers that connect over the network first agree on a secret that hides their data. For this step, this server still allows at least one old method that has known weaknesses."
+why = "If a connection uses such a method, an attacker has a better chance to break this step. They can then read or change the data. A connection that uses a newer method does not have this weakness."
 read = [{ fact = "sshd_option", argument = "kexalgorithms", finding_when = { list_has_any = ["diffie-hellman-group1-sha1", "diffie-hellman-group14-sha1", "diffie-hellman-group-exchange-sha1"] }, unset_is = "finding" }]
 fix = { step = "sshd_set", setting = "kexalgorithms-no-weak" }
 advice = "SSH offers a key exchange that uses SHA-1, which is broken. To fix it, remove these key exchanges from the KexAlgorithms line of the SSH server configuration, or write KexAlgorithms -*-sha1 in /etc/ssh/sshd_config.d/00-local.conf. Test it with sshd -t and reload ssh. An old client that has only SHA-1 key exchanges can no longer connect."
@@ -93,6 +120,9 @@ refs = "cis-pending"
 [[check]]
 id = "ssh-login-grace-time"
 title = "SSH closes a login that does not finish within 60 seconds"
+problem = "An unfinished login can stay open for too long"
+means = "Somebody can connect to this server over the network and not finish the login. The server then keeps the connection open for more than 60 seconds, or without any limit."
+why = "An attacker can open many such connections and leave them waiting. The server can then refuse people who really want to log in."
 read = [
   { fact = "sshd_option", argument = "logingracetime", finding_when = { equals = "0" }, unset_is = "finding" },
   { fact = "sshd_option", argument = "logingracetime", finding_when = { int_above = 60 }, unset_is = "finding" },
@@ -104,6 +134,9 @@ refs = "cis-pending"
 [[check]]
 id = "ssh-macs-fips"
 title = "SSH offers only FIPS-approved message authentication codes"
+problem = "The ways to notice changed data differ from the FIPS list"
+means = "Data that travels over the network carries a code that shows whether somebody changed it on the way. This server has a list of methods for the code. It differs from the list for FIPS, a standard of the United States government. A method can be extra or missing, or only the order can differ."
+why = "This matters mostly to an organization that must follow the standard. The difference alone does not show that a method is weak."
 profiles = ["strict"]
 read = [{ fact = "sshd_option", argument = "macs", finding_when = { not_equals = "hmac-sha2-512,hmac-sha2-512-etm@openssh.com,hmac-sha2-256,hmac-sha2-256-etm@openssh.com" }, unset_is = "finding" }]
 fix = { step = "sshd_set", setting = "macs-fips" }
@@ -112,6 +145,9 @@ advice = "SSH offers other message authentication codes than the FIPS-approved o
 [[check]]
 id = "ssh-macs-no-weak"
 title = "SSH offers no weak message authentication code"
+problem = "A weak way to notice changed data is still allowed"
+means = "Data that travels over the network carries a code that shows whether somebody changed it on the way. This server still allows at least one method for the code that protects less than newer ones."
+why = "If a connection uses such a method, an attacker has a better chance to change data unnoticed. A connection that uses a newer method does not have this weakness."
 read = [{ fact = "sshd_option", argument = "macs", finding_when = { list_has_any = ["hmac-md5", "hmac-md5-96", "hmac-ripemd160", "hmac-sha1", "hmac-sha1-96", "umac-64@openssh.com", "hmac-md5-etm@openssh.com", "hmac-md5-96-etm@openssh.com", "hmac-ripemd160-etm@openssh.com", "hmac-sha1-etm@openssh.com", "hmac-sha1-96-etm@openssh.com", "umac-64-etm@openssh.com"] }, unset_is = "finding" }]
 fix = { step = "sshd_set", setting = "macs-no-weak" }
 advice = "SSH offers a message authentication code that uses MD5, RIPEMD-160, SHA-1 or a 64-bit tag, which protect a session less than SHA-2. To fix it, write MACs -hmac-md5*,hmac-ripemd160*,hmac-sha1*,umac-64* in /etc/ssh/sshd_config.d/00-local.conf, or remove them from the MACs line that is there. Test it with sshd -t and reload ssh. An old client that has only these codes can no longer connect."
@@ -122,6 +158,10 @@ refs = "cis-pending"
 [[check]]
 id = "ssh-match-overrides"
 title = "No Match block overrides a setting that Seawall checks"
+problem = "Some logins can follow other rules than the rest"
+problem_one = "The setting {item} has an exception for some logins"
+means = "The settings for logins over the network have an exception: some logins get their own rule. For example, everybody has 4 tries to log in, but one user has 20. The exception is about a setting that Seawall checks. It can be there on purpose, and it can be stricter or less strict."
+why = "Most of the other checks look only at the general settings. If the exception is less strict, those checks do not show it. A login that it covers can then be more open than you expect."
 class = "human-only"
 profiles = ["strict"]
 read = [{ fact = "sshd_match_keywords", unset_is = "clean", finding_when = { any_line = { 1 = { in = [
@@ -159,6 +199,9 @@ advice = "A Match block of the SSH server configuration sets this keyword again,
 [[check]]
 id = "ssh-max-auth-tries"
 title = "SSH allows at most 4 attempts per connection"
+problem = "One connection allows more than 4 tries to log in"
+means = "Somebody who connects to this server over the network can try to log in more than 4 times. Only then does the server end the connection. A new connection gives new tries."
+why = "If logins with a password are on, more tries per connection make it faster to guess passwords."
 read = [{ fact = "sshd_option", argument = "maxauthtries", finding_when = { int_above = 4 }, unset_is = "finding" }]
 fix = { step = "sshd_set", setting = "maxauthtries-4" }
 advice = "SSH allows more than 4 login attempts per connection, which makes password guessing faster. To fix it, write MaxAuthTries 4 in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. A client that offers several keys before the right one is refused before it gets to it: name the key in the client's configuration."
@@ -167,6 +210,9 @@ refs = "cis-pending"
 [[check]]
 id = "ssh-max-startups"
 title = "SSH limits unauthenticated connections to 10:30:60"
+problem = "The limit on waiting logins is not the recommended one"
+means = "This server limits how many connections over the network can wait at the login. Seawall recommends to refuse some new ones from 10 waiting on, and all from 60 on. The limit here is different. It can be higher or lower, or refuse another share of the new ones."
+why = "If the limit lets more connections wait, an attacker can use up memory with them. If it refuses more of them, the server can turn away real logins sooner."
 read = [{ fact = "sshd_option", argument = "maxstartups", finding_when = { not_equals = "10:30:60" }, unset_is = "finding" }]
 fix = { step = "sshd_set", setting = "maxstartups-10-30-60" }
 advice = "SSH does not limit connections that have not signed in to 10:30:60. With a higher limit, an attacker can use more memory and block real logins. To fix it, write MaxStartups 10:30:60 in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. SSH then refuses some new connections from 10 waiting logins on, and all of them from 60 on."
@@ -175,6 +221,9 @@ refs = "cis-pending"
 [[check]]
 id = "ssh-password-login"
 title = "SSH does not accept password logins"
+problem = "SSH accepts passwords"
+means = "People can log in to this server over the network with a user name and a password. This can hold for all accounts, or only for some people or addresses."
+why = "Somebody who can reach this login can try one password after another. If they find the right one, they are in."
 class = "reversible"
 read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
 fix = { step = "ssh_disable_password_login" }
@@ -183,6 +232,9 @@ advice = "SSH accepts password logins, so anyone who can reach the port can gues
 [[check]]
 id = "ssh-pubkey-auth"
 title = "SSH accepts key logins"
+problem = "Logins with a key are off"
+means = "In general, this server does not accept a key for logins over the network. A key is a file that proves who somebody is, so that no password is needed."
+why = "People then depend on another kind of login. If that is a password, somebody can guess it or trick a person into telling it. A key is much harder to guess."
 read = [{ fact = "sshd_option", argument = "pubkeyauthentication", finding_when = { not_equals = "yes" }, unset_is = "finding" }]
 fix = { step = "sshd_set", setting = "pubkeyauthentication-yes" }
 advice = "SSH does not accept key logins for every account, so people depend on passwords or on another login method. Seawall signs in with a key too. To fix it, write PubkeyAuthentication yes in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. The keys in the authorized_keys files of all accounts work again, so read those files first."
@@ -190,6 +242,9 @@ advice = "SSH does not accept key logins for every account, so people depend on 
 [[check]]
 id = "ssh-root-login-off"
 title = "SSH refuses logins as root"
+problem = "The account root can log in over the network"
+means = "The account that can do everything on this server is called root. It can log in directly over the network. The setting can still limit this to some kinds of login or to certain commands."
+why = "Every attacker knows the name of this account, so they do not have to guess it. Whoever gets full access to it controls the whole server. When several people share it, nobody can tell from the name who did what."
 read = [{ fact = "sshd_option", argument = "permitrootlogin", finding_when = { not_in = ["no"] }, unset_is = "finding" }]
 fix = { step = "sshd_set", setting = "permitrootlogin-no" }
 advice = "Root can sign in over SSH, with a key or also with a password. Every attacker knows the name of this account, and the log does not show which person used it. To fix it, write PermitRootLogin no in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. A person or program that signs in as root can no longer sign in: give each an account of their own with sudo first."
@@ -198,6 +253,9 @@ refs = "cis-pending"
 [[check]]
 id = "ssh-tcp-forwarding-off"
 title = "SSH does not forward TCP connections"
+problem = "People can pass other connections through this server"
+means = "People who can log in over the network can also pass other connections through this server. The setting allows one of two ways, or both: from their own computer through this server to other computers, or from this server back to their own computer and what it can reach."
+why = "The first way, for example: a person at home opens a database that only this server can reach. The second way, for example: a person lets programs on this server reach a computer in their home. Each way can get around a firewall."
 profiles = ["strict"]
 read = [{ fact = "sshd_option", argument = "allowtcpforwarding", finding_when = { not_equals = "no" }, unset_is = "finding" }]
 fix = { step = "sshd_set", setting = "allowtcpforwarding-no" }
@@ -207,6 +265,9 @@ refs = "cis-pending"
 [[check]]
 id = "ssh-use-pam"
 title = "SSH uses PAM for account and session checks"
+problem = "Some login rules do not cover logins over the network"
+means = "This server does not use PAM for logins over the network. PAM is the login rules of this server. For example, a rule can refuse an account at night, or limit how many programs a person can run after the login."
+why = "If an administrator limits an account with such a rule, a login over the network ignores the limit. This check does not look whether there is such a rule."
 read = [{ fact = "sshd_option", argument = "usepam", finding_when = { not_equals = "yes" }, unset_is = "finding" }]
 fix = { step = "sshd_set", setting = "usepam-yes" }
 advice = "SSH does not use PAM, so the account and session rules of this server, such as access lists and resource limits, do not apply to SSH logins. To fix it, write UsePAM yes in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. PAM can then refuse an account that signs in today. If /etc/security/access.conf or another PAM rule limits logins, allow the accounts seawall-read and seawall-write, or Seawall loses its own access."
@@ -215,6 +276,9 @@ refs = "cis-pending"
 [[check]]
 id = "ssh-x11-forwarding-off"
 title = "SSH does not forward X11"
+problem = "Programs here can open windows on a person's screen"
+means = "A person who logs in over the network can see windows of programs that run on this server. This happens only when the person's computer asks for it."
+why = "The risk is for the person who connects in this way. Somebody who controls this server can then read what the person types and sees."
 read = [{ fact = "sshd_option", argument = "x11forwarding", finding_when = { not_equals = "no" }, unset_is = "finding" }]
 fix = { step = "sshd_set", setting = "x11forwarding-no" }
 advice = "SSH forwards X11, so a program on this server can read the keyboard and the screen of a person who signs in with X11 forwarding. To fix it, write X11Forwarding no in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. Graphical programs of this server no longer show on the client's screen."
@@ -225,6 +289,9 @@ refs = "cis-pending"
 [[check]]
 id = "ssh-config-perms"
 title = "The SSH server configuration is owned by root and not readable by others"
+problem = "The login settings do not have the expected protection"
+means = "One file holds the settings for logins over the network. It must be only for root, the account that can do everything. Here, others can have rights to read or change it, or its owner or group is not root. It can also be a link, or its rights differ in another way."
+why = "If others can read the file, they learn which logins this server accepts. If others can change it, they can open a way in for themselves."
 exposure = "privilege-escalation"
 read = [
   { fact = "file_meta", argument = "sshd_config", finding_when = { any_line = { 2 = { mode_exceeds = "0600" } } }, unset_is = "clean" },
@@ -238,6 +305,10 @@ refs = "cis-pending"
 [[check]]
 id = "ssh-dropin-perms"
 title = "SSH drop-in files are owned by root and not readable by others"
+problem = "Extra login settings lack the expected protection"
+problem_one = "The file {item} does not have the expected protection"
+means = "Extra files hold more settings for logins over the network. They must be only for root, the account that can do everything. Here, others can have rights to read or change one, or its owner is not root. It can also be a link, or its rights differ in another way."
+why = "These settings count as much as those in the main file. If others can read them, they learn which logins this server accepts. If others can change them, they can open a way in for themselves."
 exposure = "privilege-escalation"
 read = [
   { fact = "glob_meta", argument = "sshd_dropins", finding_when = { any_line = { 3 = { mode_exceeds = "0600" } } }, unset_is = "clean" },
@@ -254,6 +325,9 @@ refs = "cis-pending"
 [[check]]
 id = "ssh-host-private-keys"
 title = "SSH host private keys are readable by root only"
+problem = "Seawall cannot confirm that the secret keys are protected"
+means = "A secret key is a file that proves that this server is the real one. It must be only for root, the account that can do everything. Here, others can have rights to such a file, or its owner is not root. Or it is a link, its rights differ in another way, or no such file is at an expected place."
+why = "Somebody who can read a secret key can pretend to be this server. People can then give their password to the wrong computer. For a link or a missing file, Seawall does not know who can read the key."
 exposure = "privilege-escalation"
 read = [
   { fact = "glob_meta", argument = "ssh_host_private_keys", finding_when = { any_line = { 3 = { mode_exceeds = "0600" } } }, unset_is = "finding" },
@@ -268,6 +342,9 @@ refs = "cis-pending"
 [[check]]
 id = "ssh-user-environment-off"
 title = "SSH does not let users set its environment"
+problem = "Users can change how programs start after a login"
+means = "People who log in over the network can set values for the programs that they start here. Examples of such values are the language, and the list of folders where the server looks for programs. The setting can allow all such values, or only some of them."
+why = "Some accounts can run only one fixed command. If the setting allows a value such as the list of folders, a person can sometimes use it to start another program and get around that limit."
 exposure = "privilege-escalation"
 read = [{ fact = "sshd_option", argument = "permituserenvironment", finding_when = { not_equals = "no" }, unset_is = "finding" }]
 fix = { step = "sshd_set", setting = "permituserenvironment-no" }
@@ -277,6 +354,9 @@ refs = "cis-pending"
 [[check]]
 id = "ssh-log-level"
 title = "SSH logs at level INFO or VERBOSE"
+problem = "The log of logins holds too little or too much"
+means = "The log is the server's diary of events. About logins over the network, this server writes less into it than Seawall recommends, or more."
+why = "With too little, an attack can leave no trace. With too much, private data of users can get into the log. Everybody who can read the log can then see it."
 exposure = "detection"
 read = [{ fact = "sshd_option", argument = "loglevel", finding_when = { not_in = ["INFO", "VERBOSE"] }, unset_is = "finding" }]
 fix = { step = "sshd_set", setting = "loglevel-verbose" }
@@ -286,6 +366,9 @@ refs = "cis-pending"
 [[check]]
 id = "ssh-banner"
 title = "SSH shows the site's warning banner before login"
+problem = "No notice is shown before the login"
+means = "People who connect to this server over the network see no text before they log in. Such a text can say, for example, who can use the server."
+why = "This is not a technical danger: a missing notice gives nobody a way in. Some laws and company rules ask for one."
 exposure = "hardening"
 read = [{ fact = "sshd_option", argument = "banner", finding_when = { equals = "none" }, unset_is = "finding" }]
 fix = { step = "sshd_set", setting = "banner-issue-net" }
@@ -295,6 +378,9 @@ refs = "cis-pending"
 [[check]]
 id = "ssh-client-alive-count"
 title = "SSH ends an idle session after one unanswered check"
+problem = "A lost connection is not closed after one missed answer"
+means = "During a login over the network, this server can ask whether the other computer is still there. It does not close the connection after one question without an answer. It waits for more, or it never closes it for this reason."
+why = "The login of a computer that is gone can stay open longer, or without end. Each one uses a little of the server. This setting alone gives nobody a way in."
 exposure = "hardening"
 profiles = ["strict"]
 read = [{ fact = "sshd_option", argument = "clientalivecountmax", finding_when = { not_equals = "1" }, unset_is = "finding" }]
@@ -305,6 +391,9 @@ refs = "cis-pending"
 [[check]]
 id = "ssh-client-alive-interval"
 title = "SSH checks idle sessions at most every 600 seconds"
+problem = "The server rarely or never looks for lost connections"
+means = "During a login over the network, this server can ask whether the other computer is still there. It asks less than once in 10 minutes, or never. This is about lost connections, not about a person who takes a break."
+why = "The login of a computer that is gone can stay open for a long time. Each one uses a little of the server. This setting alone gives nobody a way in."
 exposure = "hardening"
 read = [
   { fact = "sshd_option", argument = "clientaliveinterval", finding_when = { equals = "0" }, unset_is = "finding" },
@@ -317,6 +406,9 @@ refs = "cis-pending"
 [[check]]
 id = "ssh-client-ciphers-fips"
 title = "The SSH client's list for all hosts has only FIPS-approved ciphers"
+problem = "The ways to hide outgoing data differ from the FIPS list"
+means = "This server can also connect to other computers over the network. Its general list of methods that hide the data is missing or differs from the FIPS list. FIPS is a standard of the United States government. Only the order can differ too. Lists for single computers are not checked."
+why = "This matters mostly to an organization that must follow the standard. The difference alone does not show that a method is weak."
 class = "human-only"
 exposure = "hardening"
 profiles = ["strict"]
@@ -326,6 +418,9 @@ advice = "For all hosts, the SSH client of this server offers other ciphers than
 [[check]]
 id = "ssh-client-macs-fips"
 title = "The SSH client's list for all hosts has only FIPS-approved message authentication codes"
+problem = "The ways to check outgoing data differ from the FIPS list"
+means = "When this server connects to other computers, a code shows changes to its data on the way. Its general list of methods for the code is missing or differs from the FIPS list. FIPS is a standard of the United States government. Only the order can differ too. Lists for single computers are not checked."
+why = "This matters mostly to an organization that must follow the standard. The difference alone does not show that a method is weak."
 class = "human-only"
 exposure = "hardening"
 profiles = ["strict"]
@@ -335,6 +430,10 @@ advice = "For all hosts, the SSH client of this server offers other MACs (messag
 [[check]]
 id = "ssh-host-public-keys"
 title = "SSH host public keys are not writable by others"
+problem = "The server's public keys lack the expected protection"
+problem_one = "The file {item} does not have the expected protection"
+means = "This server has a secret key, a file that proves that it is the real one. A public file belongs to it. Only root, the account that can do everything, should change it. Here, others can have rights to change it, or its owner is not root. It can also be a link, or its rights differ in another way."
+why = "If others can change the file, they can put a false key there. A person who copies it to recognize this server then trusts the wrong computer. It is no problem that everybody can read the file."
 exposure = "hardening"
 read = [
   { fact = "glob_meta", argument = "ssh_host_public_keys", finding_when = { any_line = { 3 = { mode_exceeds = "0644" } } }, unset_is = "clean" },
@@ -347,6 +446,9 @@ refs = "cis-pending"
 [[check]]
 id = "ssh-max-sessions"
 title = "SSH allows at most 10 sessions per connection"
+problem = "One connection can carry more than 10 sessions"
+means = "After a login over the network, a person can open several sessions through the same connection. One use is to run several commands at once. This server allows more than 10 sessions."
+why = "One person who is logged in can use more of the server at the same time. This also holds for somebody who got into another person's account."
 exposure = "hardening"
 read = [{ fact = "sshd_option", argument = "maxsessions", finding_when = { int_above = 10 }, unset_is = "finding" }]
 fix = { step = "sshd_set", setting = "maxsessions-10" }
@@ -356,6 +458,9 @@ refs = "cis-pending"
 [[check]]
 id = "ssh-x11-localhost"
 title = "Forwarded X11 binds to the loopback address only"
+problem = "A channel for program windows can be open to the network"
+means = "A server can show windows of its programs to a person who logs in over the network. If this server does that, it opens a channel for the windows while the person uses them. Other computers can try to connect to it, not only this server itself. This check does not look whether the server does that."
+why = "While such a channel is open, a stranger can try to connect to it from any computer that can reach it over the network. If they get through, they can read what the person types and sees."
 exposure = "hardening"
 profiles = ["strict"]
 read = [{ fact = "sshd_option", argument = "x11uselocalhost", finding_when = { not_equals = "yes" }, unset_is = "finding" }]

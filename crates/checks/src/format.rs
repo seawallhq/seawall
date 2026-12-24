@@ -16,7 +16,8 @@ use serde::Deserialize;
 use crate::Class;
 use crate::compare::Comparison;
 use crate::library::{
-    Check, Combine, Fix, ModuleLine, PAM_FAILLOCK, Read, ReadKey, Refs, covers, pattern_id,
+    Check, Combine, Explanation, Fix, ModuleLine, PAM_FAILLOCK, Read, ReadKey, Refs, covers,
+    pattern_id,
 };
 
 /// The 17 areas, one per line: the names of the area files.
@@ -108,6 +109,13 @@ pub enum FormatError {
     /// `refs` is not `none` or `cis-pending`, or `refs_reason` does not fit it: `none` needs one
     /// line of 1 to 200 characters with no blank at either end, and nothing else takes a reason.
     BadRefs(String),
+    /// The explanation of a check has only a part of `problem`, `means` and `why`, or a text
+    /// breaks its form: one line up to the limit of its key, with no blank at either end, and with
+    /// `{item}` once in `problem_one` and no other brace.
+    BadExplanation(String),
+    /// A built-in check has no explanation and no line in the list of the missing ones, or that
+    /// list has a line that does not belong there.
+    NoExplanation(String),
 }
 
 impl fmt::Display for FormatError {
@@ -137,7 +145,9 @@ impl fmt::Display for FormatError {
             | Self::BadRetest(m)
             | Self::BadRequires(m)
             | Self::NoFix(m)
-            | Self::BadRefs(m) => f.write_str(m),
+            | Self::BadRefs(m)
+            | Self::BadExplanation(m)
+            | Self::NoExplanation(m) => f.write_str(m),
         }
     }
 }
@@ -192,6 +202,10 @@ struct RawDefaults {
 struct RawCheck {
     id: String,
     title: String,
+    problem: Option<String>,
+    problem_one: Option<String>,
+    means: Option<String>,
+    why: Option<String>,
     area: Option<String>,
     class: Option<String>,
     exposure: Option<String>,
@@ -430,6 +444,7 @@ fn parse_check(area: &str, defaults: &RawDefaults, raw: RawCheck) -> Result<Chec
     }
     let fix = parse_fix(&at, class, raw.fix, &reads)?;
     let refs = parse_refs(&at, raw.refs.as_deref(), raw.refs_reason)?;
+    let explanation = parse_explanation(&at, raw.problem, raw.problem_one, raw.means, raw.why)?;
     Ok(Check {
         id: raw.id.clone(),
         title: raw.title,
@@ -445,7 +460,57 @@ fn parse_check(area: &str, defaults: &RawDefaults, raw: RawCheck) -> Result<Chec
         fix,
         advice: raw.advice,
         refs,
+        explanation,
     })
+}
+
+/// The explanation of a check: `problem`, `means` and `why` together, or none of the four keys. Each
+/// check has its own, so `[defaults]` refuses the keys.
+fn parse_explanation(
+    at: &At<'_>,
+    problem: Option<String>,
+    problem_one: Option<String>,
+    means: Option<String>,
+    why: Option<String>,
+) -> Result<Option<Explanation>, FormatError> {
+    /// The place of the item in `problem_one`.
+    const ITEM: &str = "{item}";
+    let refused = |key: &str, detail: String| FormatError::BadExplanation(at.key(key, detail));
+    if problem.is_none() && problem_one.is_none() && means.is_none() && why.is_none() {
+        return Ok(None);
+    }
+    let text = |key: &str, value: Option<String>, max: usize| {
+        let value = value.ok_or_else(|| refused(key, "missing".to_string()))?;
+        if !one_line(&value, max) {
+            return Err(refused(
+                key,
+                format!("needs one line of 1 to {max} characters with no blank at either end"),
+            ));
+        }
+        let items = value.matches(ITEM).count();
+        if key == "problem_one" && items != 1 {
+            return Err(refused(
+                key,
+                format!("needs {ITEM} once, not {items} times"),
+            ));
+        }
+        let rest = match key {
+            "problem_one" => value.replace(ITEM, ""),
+            _ => value.clone(),
+        };
+        if rest.contains(['{', '}']) {
+            return Err(refused(key, "has a brace that is not allowed".to_string()));
+        }
+        Ok(value)
+    };
+    Ok(Some(Explanation {
+        problem: text("problem", problem, 60)?,
+        problem_one: problem_one
+            .map(|one| text("problem_one", Some(one), 60))
+            .transpose()?,
+        means: text("means", means, 300)?,
+        why: text("why", why, 300)?,
+    }))
 }
 
 /// The mark of a check that no benchmark mapping lists. Each check carries its own, so `[defaults]`

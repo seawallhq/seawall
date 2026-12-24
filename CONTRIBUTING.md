@@ -1,6 +1,6 @@
 # Contributing
 
-This file says how a contribution is licensed and how a change gets into the repository. It says how to add a check, how to map it to a benchmark and how to add a reader of server text. It also says which jobs run on a schedule and how a release is made.
+This file says how a contribution is licensed and how a change gets into the repository. It says how to add a check, how to explain it, how to map it to a benchmark and how to add a reader of server text. It also says which jobs run on a schedule and how a release is made.
 
 ## License of a contribution
 
@@ -41,7 +41,8 @@ A new fact, step type or entry in a closed list of the helper needs a task of it
     *   A new check covers every release that `[defaults]` lists, from the start. When a value differs between releases, put it in `finding_when_by_distribution`. When a missing value means something else on one release, put that in `unset_is_by_distribution`. Take it from the package or the document of that release.
     *   When the check cannot hold on a release, give it a `distributions` list without that release. Write the reason in [checks-library/README.md](checks-library/README.md), and add the check and the release to `LEFT_OUT` in [crates/checks/src/tables.rs](crates/checks/src/tables.rs). A test there fails on a gap that the list does not have.
     *   A new area file takes one of the 17 names of [crates/checks/src/areas.txt](crates/checks/src/areas.txt).
-3.  Add a `[[plant]]` entry to [range/plants.toml](range/plants.toml) for each distribution that the check lists. One entry without `distributions` covers them all. The plants of a check with a pattern must list `distributions`, each an exact release. "Range formats" in `docs/designs/check_library.md` gives the format, and `crates/checks/src/plants.rs` lists the actions that are not built yet.
+3.  Write the explanation of the check in the same entry, as "Explain a check" says. A new check never gets a line in [checks-library/explanation-missing.txt](checks-library/explanation-missing.txt). The tests refuse such a line.
+4.  Add a `[[plant]]` entry to [range/plants.toml](range/plants.toml) for each distribution that the check lists. One entry without `distributions` covers them all. The plants of a check with a pattern must list `distributions`, each an exact release. "Range formats" in `docs/designs/check_library.md` gives the format, and `crates/checks/src/plants.rs` lists the actions that are not built yet.
     *   `planted` holds the actions that cause the finding. `clean` holds the actions that a clean machine needs, if any.
     *   `values` holds the planted value and the clean value of each read.
     *   When the range cannot plant the check, write `not_on_range` with the reason, and `values` only.
@@ -50,33 +51,33 @@ A new fact, step type or entry in a closed list of the helper needs a task of it
     *   When the image has a package that a clean machine must not have, use `remove_package` in `clean`. For a unit, use `systemctl` with the verb `mask-now`.
     *   When the archive has no such package, write a stand-in: a unit file with `write_file`, or an entry of the `dpkg` status file with `append_line`.
     *   When the fix is `firewall_restrict_port` on a port other than 8080, add a forward of that port to `range/up.sh`. The health check `tcp_connect` of the fix cases connects to the port through the address of the planted machine.
-4.  Write the committed plant scripts again with the command that follows. Then read their diff.
+5.  Write the committed plant scripts again with the command that follows. Then read their diff.
 
     ```sh
     SEAWALL_BLESS=1 cargo test -p library-tool --locked
     ```
 
-5.  Add the expected value to each file of [checks-library/expected/](checks-library/expected/). It is the state of the check on the stock cloud image, a finding included. Write the line `"<check id>" = "<state>"` by hand, sorted by id. On a Linux host with KVM, the range test can write the files instead, after `range/up.sh`:
+6.  Add the expected value to each file of [checks-library/expected/](checks-library/expected/). It is the state of the check on the stock cloud image, a finding included. Write the line `"<check id>" = "<state>"` by hand, sorted by id. On a Linux host with KVM, the range test can write the files instead, after `range/up.sh`:
 
     ```sh
     cargo run --locked --release -p range-test -- --run <run folder> --bless-expected
     ```
 
-6.  Add the check to the tests that hold a fixed list of the checks:
+7.  Add the check to the tests that hold a fixed list of the checks:
     *   One of two places in `crates/checks/tests/`. When the comment of a table in the folder `common/` covers the check, add it to that table. Otherwise, add it to the rows of `the_checks_of_each_profile` in `library_tests.rs`. That test fails while the check is in neither
     *   `machine_selection` in `crates/checks/tests/plant_tests.rs`, when the check has a plant
     *   The unit tests of `crates/gateway/src/check_flow.rs`. A test there holds the limits of the answers in `crates/gateway/src/limits.rs`
     *   In `crates/gateway/tests/gateway_tests.rs`: for a check that a test gives a state of its own, `check_server`, `check_batch`, `assert_check_lines` with its callers, and one of two lists. `CHECKS`, sorted by id, holds a check of `baseline`, and `STRICT_ONLY` one of `strict` only. The clean values of every other check come from `range/plants.toml`. Checks that share a read must have the same clean value there. The totals of `status` and `report` count all of them
     *   `CHECKS`, sorted by id, in `crates/range-test/src/inspect.rs`, and the line count in its unit test `a_full_check`. A check with `not_on_range` also goes into `NOT_PLANTED` of the same file, or into `VARIANT_ONLY` when a variant plants it
     *   `REVERSIBLE` in `crates/range-test/src/fixes.rs`, for a reversible check that the range plants and whose step the helper performs. The fix cases then run its fix. A check with `not_on_range` or with a step that the helper does not perform yet stays out of the list. For a check that leaves out a distribution, also change the cases `check`, `fix-closes`, `reverse` and `health-fails`
-7.  Update the documents that name or count the checks:
+8.  Update the documents that name or count the checks:
     *   [checks-library/README.md](checks-library/README.md)
     *   The table "What is planted where" of [range/README.md](range/README.md)
     *   "Areas" in [README.md](README.md)
     *   [docs/agents.md](docs/agents.md)
     *   The case tables of [crates/range-test/README.md](crates/range-test/README.md)
-8.  Map the check, or mark it, as "Map a check to a benchmark" says.
-9.  Run the tests. The first command writes `helper/SHA256SUMS`, which a new clone does not have and the tests need:
+9.  Map the check, or mark it, as "Map a check to a benchmark" says.
+10. Run the tests. The first command writes `helper/SHA256SUMS`, which a new clone does not have and the tests need:
 
     ```sh
     cargo run --locked -p xtask -- helper-build
@@ -86,6 +87,55 @@ A new fact, step type or entry in a closed list of the helper needs a task of it
 The range test expects every check to run on every distribution and to be a finding on every planted machine, except the checks of `NOT_PLANTED` and `VARIANT_ONLY`. A check that leaves out a distribution also needs a change to the range test. [crates/range-test/README.md](crates/range-test/README.md), "A new check", names the cases.
 
 The workspace tests name a check without a plant. They do not find a check that is missing from both the expected files and `CHECKS` of the range test. The `integration` job finds it: `full-check` compares `CHECKS` with the library, and `default-expected` compares the expected files with a run.
+
+## Explain a check
+
+The explanation of a check tells a person without security knowledge what a finding means. Four keys of the `[[check]]` entry hold it, after `title`:
+
+| Key | What it says | Limit |
+| --- | --- | --- |
+| `problem` | The problem in a few words | 60 characters |
+| `means` | What is true on the server | 300 characters |
+| `why` | What somebody can do because of it | 300 characters |
+| `problem_one`, optional | The problem of a single item, with `{item}` in the place of its name | 60 characters, and `{item}` counts as six |
+
+The explanation of `ssh-login-grace-time` is an example:
+
+```toml
+problem = "An unfinished login can stay open for too long"
+means = "Somebody can connect to this server over the network and not finish the login. The server then keeps the connection open for more than 60 seconds, or without any limit."
+why = "An attacker can open many such connections and leave them waiting. The server can then refuse people who really want to log in."
+```
+
+1.  Read the `read` list of the check, and find every value that makes a finding.
+2.  Write `problem`, `means` and `why`. Each is one line, with no blank at either end.
+    *   Say only what the check reads. The text must be true for every value that makes a finding. For example, a check of a file also finds a link.
+    *   Name what the check does not look at, if the reader can expect it. Also say when the danger is small.
+    *   Leave out what to do. The key `advice` says it.
+3.  If every item of the check is a name that a person can understand, you can add `problem_one`. The path of a file is such a name. An item can also be the argument of the read, such as `ssh_host_private_keys`. Such a check gets no `problem_one`.
+4.  If the check has a line in `checks-library/explanation-missing.txt`, remove the line. A finished text never goes back onto the list. No test finds that, so the reviewer of the diff looks for it.
+5.  Run the tests:
+
+    ```sh
+    cargo test -p checks --locked
+    ```
+
+The tests in [crates/checks/tests/explanation_tests.rs](crates/checks/tests/explanation_tests.rs) hold the wording rules:
+
+*   A text has letters, digits, spaces and the signs `. , : ' ? ( ) -` only. So it holds no path and no setting.
+*   It names no command, such as `chmod`.
+*   It never says `secure`, `safe` or `healthy`, because a check cannot know that. It never says `hacker`, `finding`, `vulnerability` or `issue`.
+*   A technical word with a plain one is refused, such as `daemon` or `config`.
+*   A term such as `root` comes with its explanation. The list `TERMS` gives the terms and the words that explain them. When `problem`, `problem_one` or `means` has the term, `means` explains it. When only `why` has it, `why` can explain it too. If your text needs another term, add it to the list.
+
+A program cannot tell whether a text is true or clear. So each text has a review in these steps:
+
+1.  The writer names, for each sentence, the lines of the check that it comes from.
+2.  A reviewer who knows Linux compares each sentence with what the check reads.
+3.  A reader without that knowledge says in their own words what is wrong and what can happen. A wrong answer sends the text back.
+4.  The owner reads the texts of the SSH checks and sets the tone. The other areas do not have this step.
+
+Record each step in the review records of the task. Give the person, the date and the result. Write `open` for a step that nobody has done yet. If a text shows that a check is wrong, open a task for it. Never change the check in the same pull request.
 
 ## Map a check to a benchmark
 
