@@ -2396,7 +2396,8 @@ pub fn load_ruleset(target: &dyn Target, file: Option<&str>) -> Result<(), Failu
 mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
-    use std::collections::{HashMap, VecDeque};
+    use std::collections::{BTreeSet, HashMap, VecDeque};
+    use std::fmt::Write as _;
     use std::io;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -2446,6 +2447,111 @@ mod tests {
         ticks: RefCell<VecDeque<u64>>,
         /// What happens on the machine when a program is called, once for each command.
         hooks: RefCell<HashMap<String, Hook>>,
+        /// The machine behind the programs, for [`calls_and_files_are_those_of_the_old_list`].
+        live: RefCell<Option<Live>>,
+    }
+
+    /// A machine whose accounts, tables and units answer as the calls before left them, and which
+    /// can make one call fail.
+    struct Live {
+        /// The letter of `passwd -S` and field 8 of `getent shadow` for the account `admin`.
+        letter: String,
+        expiry: String,
+        /// The loaded tables and units.
+        tables: BTreeSet<String>,
+        units: BTreeSet<String>,
+        /// The number of syncs before each call and each read of a fact.
+        syncs: Vec<usize>,
+        /// The number of the call that fails, and how.
+        fault: Option<(usize, Reply)>,
+    }
+
+    impl Live {
+        fn new(letter: &str, expiry: &str) -> Self {
+            Self {
+                letter: letter.to_string(),
+                expiry: expiry.to_string(),
+                tables: BTreeSet::new(),
+                units: BTreeSet::new(),
+                syncs: Vec::new(),
+                fault: None,
+            }
+        }
+
+        /// Counts a call or a read of a fact, and gives the reply of the one that fails.
+        fn turn(&mut self) -> Option<Reply> {
+            let number = self.syncs.len();
+            self.syncs.push(fsops::sync_log::paths().len());
+            let (at, reply) = self.fault.as_ref()?;
+            (*at == number).then(|| reply.clone())
+        }
+
+        /// The reply of the command after its effect, or `None` for a command with no state.
+        fn reply(&mut self, key: &str, input: &str) -> Option<Reply> {
+            let done = |ok: bool| Some(Reply::Exit(i32::from(!ok), String::new()));
+            let says = |text: String| Some(Reply::Exit(0, text));
+            let words: Vec<&str> = key.split(' ').collect();
+            match words[..] {
+                ["usermod", "-L", "-e", day, _] => {
+                    (self.letter, self.expiry) = ("L".to_string(), day.to_string());
+                    done(true)
+                }
+                ["usermod", "-U", _] => {
+                    self.letter = "P".to_string();
+                    done(true)
+                }
+                ["passwd", "-d", _] => {
+                    self.letter = "NP".to_string();
+                    done(true)
+                }
+                ["chage", "-E", day, _] => {
+                    self.expiry = if day == "-1" { "" } else { day }.to_string();
+                    done(true)
+                }
+                ["passwd", "-S", name] => {
+                    says(format!("{name} {} 2026-01-01 0 99999 7 -1", self.letter))
+                }
+                ["getent", "shadow", name] => {
+                    says(format!("{name}:x:20000:0:99999:7::{}:", self.expiry))
+                }
+                ["nft", "-f", "-"] => {
+                    for line in input.lines() {
+                        if let Some(name) = line.strip_prefix("table inet ") {
+                            self.tables.insert(name.trim_end_matches(" {").to_string());
+                        }
+                    }
+                    done(true)
+                }
+                ["nft", "list", "table", "inet", name] => done(self.tables.contains(name)),
+                ["nft", "delete", "table", "inet", name] => done(self.tables.remove(name)),
+                ["nft", "list", "tables"] => {
+                    let lines: Vec<_> = self
+                        .tables
+                        .iter()
+                        .map(|t| format!("table inet {t}"))
+                        .collect();
+                    says(lines.join("\n"))
+                }
+                ["systemd-run", unit, ..] => {
+                    let unit = unit.strip_prefix("--unit=").unwrap();
+                    self.units.insert(format!("{unit}.timer"));
+                    done(true)
+                }
+                // systemctl exits 5 for a unit that is not loaded.
+                ["systemctl", "stop", unit] if !self.units.remove(unit) => {
+                    Some(Reply::Exit(5, String::new()))
+                }
+                ["systemctl", "show", "-p", "LoadState", "--value", unit] => says(
+                    if self.units.contains(unit) {
+                        "loaded"
+                    } else {
+                        "not-found"
+                    }
+                    .to_string(),
+                ),
+                _ => None,
+            }
+        }
     }
 
     impl Fake {
@@ -2492,6 +2598,7 @@ mod tests {
                 now: testing::NOW,
                 ticks: RefCell::new(VecDeque::new()),
                 hooks: RefCell::new(HashMap::new()),
+                live: RefCell::new(None),
             }
         }
 
@@ -2602,6 +2709,13 @@ mod tests {
             let hook = self.hooks.borrow_mut().remove(&key);
             if let Some(hook) = hook {
                 hook(self);
+            }
+            if let Some(live) = self.live.borrow_mut().as_mut() {
+                let inputs = self.inputs.borrow();
+                let input = inputs.last().map_or("", String::as_str);
+                if let Some(reply) = live.turn().or_else(|| live.reply(&key, input)) {
+                    return reply;
+                }
             }
             self.next(&key)
         }
@@ -2788,6 +2902,15 @@ mod tests {
                 None => fact.name().to_string(),
             };
             self.calls.borrow_mut().push(format!("fact {key}"));
+            if self
+                .live
+                .borrow_mut()
+                .as_mut()
+                .and_then(Live::turn)
+                .is_some()
+            {
+                return String::new();
+            }
             let mut facts = self.facts.borrow_mut();
             match facts.get_mut(&key) {
                 Some(list) if list.len() > 1 => list.pop_front().unwrap(),
@@ -3614,25 +3737,31 @@ mod tests {
         "nftables",
     ];
 
+    /// The name of one sync: its path, with one name for each nonce file, each file of a new saved
+    /// state and each temporary file.
+    fn sync_name(fake: &Fake, path: &Path) -> String {
+        let path = path.strip_prefix(&fake.root).unwrap().to_str().unwrap();
+        match path.rsplit_once('/') {
+            Some((dir, _)) if dir.ends_with("/signed") => format!("{dir}/<nonce>"),
+            Some((dir, _)) if dir.ends_with("/.p1.new") => format!("{dir}/<file>"),
+            Some((dir, name)) if name.starts_with('.') && !dir.starts_with("state/") => {
+                format!("{dir}/<new>")
+            }
+            _ => path.to_string(),
+        }
+    }
+
     /// The syncs since the last start, as the lists above name them. The saved files come in the
     /// order of the folder, so they count as one name.
     fn sync_names(fake: &Fake) -> Vec<String> {
         let mut names: Vec<String> = Vec::new();
         for path in fsops::sync_log::paths() {
-            let path = path.strip_prefix(&fake.root).unwrap().to_str().unwrap();
-            let mut parts: Vec<&str> = path.split('/').collect();
+            let name = sync_name(fake, &path);
+            let mut parts: Vec<&str> = name.split('/').collect();
             if parts.len() > 1 && ["state", "pending"].contains(&parts[0]) {
                 parts[1] = "<kind>";
             }
-            let path = parts.join("/");
-            let name = match path.rsplit_once('/') {
-                Some((dir @ "state/<kind>/signed", _)) => format!("{dir}/<nonce>"),
-                Some((dir @ "state/<kind>/.p1.new", _)) => format!("{dir}/<file>"),
-                Some((dir, name)) if name.starts_with('.') && dir != "state/<kind>" => {
-                    format!("{dir}/<new>")
-                }
-                _ => path,
-            };
+            let name = parts.join("/");
             if !name.ends_with("/<file>") || names.last() != Some(&name) {
                 names.push(name);
             }
@@ -8337,5 +8466,451 @@ mod tests {
             assert_eq!(cancel_kind(&fake, kind), fail(1, &reason));
             assert!(fake.calls().is_empty());
         }
+    }
+
+    // --- the calls and files of each fix ----------------------------------------------------------
+
+    /// The text of [`calls_and_files_are_those_of_the_old_list`], which the code before the recipes
+    /// gave.
+    const OLD_LIST: &str = include_str!("../tests/fixtures/fix-calls.txt");
+
+    /// The first lines of [`OLD_LIST`].
+    const OLD_LIST_HEAD: &str = "\
+# The calls and files of the three fixes, written by the code of the helper before the recipes.\n\
+# The test calls_and_files_are_those_of_the_old_list of src/write.rs compares the helper with it.\n\
+# A sync shows as \"sync <path>\", the temporary folder as <root>. A fault shows what comes after it.\n";
+
+    /// What a mode did, in order.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum Event {
+        /// A call or a read of a fact, with the standard input of the call.
+        Call(String, Option<String>),
+        Sync(String),
+    }
+
+    /// One fault of a run.
+    enum Fault {
+        None,
+        Call(usize, Reply),
+        Sync(usize),
+    }
+
+    /// A machine for [`OldList`], in which every program works.
+    fn live(letter: &str, expiry: &str) -> Fake {
+        let fake = Fake::new("old-list")
+            .fact("ssh_password_login", &["disabled"])
+            .with_modes();
+        *fake.live.borrow_mut() = Some(Live::new(letter, expiry));
+        fake
+    }
+
+    impl Fake {
+        /// Gives the folders of the machine a mode that does not depend on the mask.
+        fn with_modes(self) -> Self {
+            for dir in ["sshd_config.d", "accounts"] {
+                chmod(&self.root.join(dir), 0o755);
+            }
+            self
+        }
+
+        /// [`Fake::with_saved`] with the modes that an apply gives.
+        fn with_private_saved(self, files: &[(&str, &str)]) -> Self {
+            let fake = self.with_saved(files);
+            chmod(&fake.state(), 0o700);
+            chmod(fake.saved().parent().unwrap(), 0o700);
+            chmod(&fake.saved(), 0o700);
+            for (name, _) in files {
+                chmod(&fake.saved().join(name), 0o600);
+            }
+            fake
+        }
+
+        /// Forgets the calls so far, and makes the fault of the next run.
+        fn start(&self, fault: &Fault) {
+            self.calls.borrow_mut().clear();
+            self.inputs.borrow_mut().clear();
+            let mut live = self.live.borrow_mut();
+            let live = live.as_mut().unwrap();
+            live.syncs.clear();
+            live.fault = match fault {
+                Fault::Call(at, reply) => Some((*at, reply.clone())),
+                _ => None,
+            };
+            fsops::sync_log::start(match fault {
+                Fault::Sync(at) => *at..at + 1,
+                _ => 0..0,
+            });
+        }
+
+        /// The calls, the reads of facts and the syncs since [`Fake::start`], in order.
+        fn events(&self) -> Vec<Event> {
+            let syncs = fsops::sync_log::paths();
+            let mut syncs = syncs.iter().enumerate().peekable();
+            let mut inputs = self.inputs.borrow().clone().into_iter();
+            let mut events = Vec::new();
+            let live = self.live.borrow();
+            let at = &live.as_ref().unwrap().syncs;
+            assert_eq!(at.len(), self.calls().len());
+            for (call, before) in self.calls().into_iter().zip(at) {
+                while let Some((_, path)) = syncs.next_if(|(n, _)| n < before) {
+                    events.push(Event::Sync(sync_name(self, path)));
+                }
+                let input = (call == "nft -f -").then(|| inputs.next().unwrap());
+                events.push(Event::Call(call, input));
+            }
+            events.extend(syncs.map(|(_, path)| Event::Sync(sync_name(self, path))));
+            events
+        }
+
+        /// Every folder and file with its mode, and the text of each file. The nonce file has no
+        /// name and no text here, and the file `signature` no text.
+        fn left(&self) -> String {
+            let mut out = String::new();
+            let mut folders = vec![self.root.clone()];
+            while let Some(folder) = folders.pop() {
+                let mut paths: Vec<_> = std::fs::read_dir(&folder)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path())
+                    .collect();
+                paths.sort_unstable();
+                for path in paths {
+                    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+                    let name = path.strip_prefix(&self.root).unwrap().to_str().unwrap();
+                    if path.is_dir() {
+                        writeln!(out, "    {mode:04o} {name}/").unwrap();
+                        folders.push(path);
+                    } else if let Some((dir, _)) = name.rsplit_once("/signed/") {
+                        writeln!(out, "    {mode:04o} {dir}/signed/<nonce>").unwrap();
+                    } else if name.ends_with("/signature") {
+                        writeln!(out, "    {mode:04o} {name}").unwrap();
+                    } else {
+                        writeln!(out, "    {mode:04o} {name} {:?}", text(&path)).unwrap();
+                    }
+                }
+            }
+            out
+        }
+    }
+
+    /// The text of the runs. A list of files that came before shows as its number only.
+    struct OldList {
+        out: String,
+        lists: Vec<String>,
+    }
+
+    impl OldList {
+        /// What came from the event `from` on, how the mode ended and what it left.
+        fn body(&mut self, fake: &Fake, from: usize, result: &Result<(), Failure>) -> String {
+            let mut out = String::new();
+            let mut last = None;
+            for event in &fake.events()[from..] {
+                // The saved files come in the order of their folder, so they count as one.
+                if last == Some(event) && matches!(event, Event::Sync(n) if n.ends_with("/<file>"))
+                {
+                    continue;
+                }
+                last = Some(event);
+                match event {
+                    Event::Call(call, None) => writeln!(out, "  {call}"),
+                    Event::Call(call, Some(input)) => writeln!(out, "  {call} < {input:?}"),
+                    Event::Sync(name) => writeln!(out, "  sync <root>/{name}"),
+                }
+                .unwrap();
+            }
+            match result {
+                Ok(()) => writeln!(out, "  exit 0"),
+                Err(Failure { code, reason }) => {
+                    let nonce = testing::block(None).nonce;
+                    let reason = reason
+                        .replace(fake.root.to_str().unwrap(), "<root>")
+                        .replace(&nonce, "<nonce>");
+                    writeln!(out, "  exit {code}: {reason}")
+                }
+            }
+            .unwrap();
+            let left = fake.left();
+            match self.lists.iter().position(|l| *l == left) {
+                Some(at) => writeln!(out, "  files {}", at + 1).unwrap(),
+                None => {
+                    self.lists.push(left.clone());
+                    write!(out, "  files {}:\n{left}", self.lists.len()).unwrap();
+                }
+            }
+            out
+        }
+
+        /// One run of `mode` on the machine of `machine`. With `faults`, also one more run for each
+        /// call that exits 1, that has no program, and for each sync that fails.
+        fn run(
+            &mut self,
+            name: &str,
+            faults: bool,
+            machine: impl Fn() -> Fake,
+            mode: impl Fn(&Fake) -> Result<(), Failure>,
+        ) {
+            let go = |fault: &Fault| {
+                let fake = machine();
+                fake.start(fault);
+                let result = mode(&fake);
+                (fake, result)
+            };
+            let (fake, result) = go(&Fault::None);
+            let events = fake.events();
+            let body = self.body(&fake, 0, &result);
+            write!(self.out, "\nrun: {name}\n{body}").unwrap();
+            fsops::sync_log::start(0..0);
+            if !faults {
+                return;
+            }
+            let (mut calls, mut syncs) = (0, 0);
+            for (at, event) in events.iter().enumerate() {
+                let mut fault = |fault: &Fault| {
+                    let (fake, result) = go(fault);
+                    assert_eq!(fake.events()[..=at], events[..=at], "{name}");
+                    let body = self.body(&fake, at + 1, &result);
+                    fsops::sync_log::start(0..0);
+                    body
+                };
+                let (what, body) = match event {
+                    Event::Sync(sync) => {
+                        syncs += 1;
+                        let body = fault(&Fault::Sync(syncs - 1));
+                        (format!("sync {syncs}, <root>/{sync}, fails"), body)
+                    }
+                    Event::Call(call, _) => {
+                        calls += 1;
+                        let exits = fault(&Fault::Call(calls - 1, Reply::Exit(1, String::new())));
+                        let missing = fault(&Fault::Call(calls - 1, Reply::Missing));
+                        // A second list of the same files has its number only.
+                        let last = exits.rfind("  files ").unwrap();
+                        assert_eq!(missing[..last], exits[..last], "{name}: {call}");
+                        let end = if call.starts_with("fact ") {
+                            "cannot be read"
+                        } else {
+                            "exits 1 or has no program"
+                        };
+                        (format!("call {calls}, {call}, {end}"), exits)
+                    }
+                };
+                write!(self.out, "fault: {what}\n{body}").unwrap();
+            }
+        }
+    }
+
+    /// `apply` with a nonce that is always the same.
+    fn apply_old(
+        fake: &Fake,
+        step: StepType,
+        args: &[&str],
+        delay: Option<u32>,
+    ) -> Result<(), Failure> {
+        let block = protocol::plan_block::PlanBlock {
+            step,
+            args: words(args),
+            ..testing::block(delay.map(u64::from))
+        };
+        let input = testing::input(&block, testing::APPROVER);
+        apply(fake, step, &words(args), P, delay, &input)
+    }
+
+    /// The machine after a mode that worked.
+    fn after(fake: Fake, mode: impl Fn(&Fake) -> Result<(), Failure>) -> Fake {
+        fake.start(&Fault::None);
+        assert_eq!(mode(&fake), Ok(()));
+        fake
+    }
+
+    const TIMER_CGROUP: &str = "0::/system.slice/seawall-reverse-p1.service\n";
+
+    fn old_ssh(list: &mut OldList) {
+        let step = StepType::SshDisablePasswordLogin;
+        for prior in [false, true] {
+            let what = if prior {
+                "a drop-in before"
+            } else {
+                "no drop-in before"
+            };
+            let machine = || {
+                let fake = live("P", "");
+                if prior {
+                    std::fs::write(fake.drop_in(), YES).unwrap();
+                    chmod(&fake.drop_in(), 0o640);
+                }
+                fake
+            };
+            for delay in [None, Some(300)] {
+                let name = format!("ssh, {what}, guard {delay:?}");
+                let applied = || after(machine(), |f| apply_old(f, step, &[], delay));
+                list.run(&format!("{name}: apply"), true, machine, |f| {
+                    apply_old(f, step, &[], delay)
+                });
+                list.run(&format!("{name}: confirm"), true, applied, |f| {
+                    confirm(f, P)
+                });
+                list.run(&format!("{name}: reverse"), true, applied, |f| {
+                    reverse(f, P)
+                });
+            }
+        }
+        let ssh = format!("{SSH}\n");
+        list.run(
+            "ssh, the step never ran: reverse of the timer",
+            true,
+            || {
+                let mut fake = live("P", "").with_private_saved(&[("step", &ssh)]);
+                fake.cgroup = Some(TIMER_CGROUP.to_string());
+                fake
+            },
+            |f| reverse(f, P),
+        );
+    }
+
+    fn old_account(list: &mut OldList) {
+        let step = StepType::AccountLock;
+        for letter in ["L", "P", "NP"] {
+            for expiry in ["", "19500"] {
+                let name = format!("account, letter {letter}, expiry date {expiry:?}");
+                let machine = || live(letter, expiry);
+                let applied = || after(machine(), |f| apply_old(f, step, &["admin"], None));
+                list.run(&format!("{name}: apply"), true, machine, |f| {
+                    apply_old(f, step, &["admin"], None)
+                });
+                list.run(&format!("{name}: reverse"), true, applied, |f| {
+                    reverse(f, P)
+                });
+            }
+            let name = format!("account, letter {letter}, no expire file");
+            let saved = || {
+                let status = format!("{letter}\n");
+                live("L", "")
+                    .with_private_saved(&[("step", "account_lock admin\n"), ("status", &status)])
+            };
+            list.run(&format!("{name}: reverse"), true, saved, |f| reverse(f, P));
+        }
+        let machine = || live("P", "");
+        let guarded = |f: &Fake| apply_old(f, step, &["admin"], Some(300));
+        let applied = || after(machine(), guarded);
+        list.run("account, guard: apply", true, machine, guarded);
+        list.run("account, guard: confirm", true, applied, |f| confirm(f, P));
+        list.run("account, guard: reverse", true, applied, |f| reverse(f, P));
+        list.run(
+            "account, the step never ran: reverse of the timer",
+            true,
+            || {
+                let mut fake = live("P", "").with_private_saved(&[
+                    ("step", "account_lock admin\n"),
+                    ("status", "P\n"),
+                    ("expire", "\n"),
+                ]);
+                fake.cgroup = Some(TIMER_CGROUP.to_string());
+                fake
+            },
+            |f| reverse(f, P),
+        );
+        // The restore unlocks the password before it finds the damaged file.
+        list.run(
+            "account, the step fails and the expire file is damaged: apply",
+            false,
+            || {
+                machine().on("usermod -L -e 1 admin", |f| {
+                    std::fs::write(f.saved().join("expire"), "x\n").unwrap();
+                    let mut live = f.live.borrow_mut();
+                    let live = live.as_mut().unwrap();
+                    live.fault = Some((live.syncs.len(), Reply::Exit(1, String::new())));
+                })
+            },
+            |f| apply_old(f, step, &["admin"], None),
+        );
+    }
+
+    fn old_firewall(list: &mut OldList) {
+        let step = StepType::FirewallRestrictPort;
+        for port in ["1", "22", "65535"] {
+            for addresses in [
+                "10.0.0.0/8,192.0.2.1",
+                "2001:db8::/32",
+                "2001:db8::/32,192.0.2.1",
+            ] {
+                let faults = port == "22" && addresses.contains(':') && addresses.contains('.');
+                let args = [port, addresses];
+                let machine = || {
+                    live("P", "").fact(
+                        &format!("listening {port}"),
+                        &["non-local firewall=restricted"],
+                    )
+                };
+                for delay in [None, Some(300)] {
+                    let name = format!("firewall, port {port} for {addresses}, guard {delay:?}");
+                    let applied = || after(machine(), |f| apply_old(f, step, &args, delay));
+                    let confirmed = || after(applied(), |f| confirm(f, P));
+                    list.run(&format!("{name}: apply"), faults, machine, |f| {
+                        apply_old(f, step, &args, delay)
+                    });
+                    list.run(&format!("{name}: confirm"), faults, applied, |f| {
+                        confirm(f, P)
+                    });
+                    list.run(&format!("{name}: second confirm"), faults, confirmed, |f| {
+                        confirm(f, P)
+                    });
+                    list.run(&format!("{name}: reverse"), faults, confirmed, |f| {
+                        reverse(f, P)
+                    });
+                }
+            }
+        }
+        list.run(
+            "firewall, the step never ran: reverse of the timer",
+            true,
+            || {
+                let mut fake = live("P", "").with_private_saved(&FW_SAVED);
+                fake.cgroup = Some(TIMER_CGROUP.to_string());
+                fake
+            },
+            |f| reverse(f, P),
+        );
+        for (name, file, mark) in [
+            ("a confirmed file", file_text(), Some(CONFIRMED)),
+            ("an unconfirmed file", file_text(), None),
+            ("an empty file", String::new(), Some(CONFIRMED)),
+        ] {
+            let machine = || {
+                let fake = live("P", "").with_tables(&[("seawall-p1.nft", &file)]);
+                match mark {
+                    Some(mark) => fake.with_tables(&[("seawall-p1.mark", mark)]),
+                    None => fake,
+                }
+            };
+            list.run(&format!("load-tables with {name}"), true, machine, |f| {
+                load_tables(f)
+            });
+        }
+    }
+
+    /// The program calls, reads, standard inputs, syncs, reasons, exit codes and files of the three
+    /// fixes are those of [`OLD_LIST`]. The test never writes that file. With
+    /// `SEAWALL_PRINT_FIX_CALLS` in the environment and `--nocapture`, it prints the text.
+    #[test]
+    fn calls_and_files_are_those_of_the_old_list() {
+        let mut list = OldList {
+            out: OLD_LIST_HEAD.to_string(),
+            lists: Vec::new(),
+        };
+        old_ssh(&mut list);
+        old_account(&mut list);
+        old_firewall(&mut list);
+        if std::env::var_os("SEAWALL_PRINT_FIX_CALLS").is_some() {
+            println!("{}", list.out);
+        }
+        let blocks =
+            |text: &str| -> Vec<String> { text.split("\n\n").map(str::to_string).collect() };
+        let (got, want) = (blocks(&list.out), blocks(OLD_LIST));
+        for (got, want) in got.iter().zip(&want) {
+            assert!(
+                got == want,
+                "the helper gives\n{got}\nand the old list has\n{want}"
+            );
+        }
+        assert_eq!(got.len(), want.len(), "the number of runs");
+        assert_eq!(list.out, OLD_LIST);
     }
 }
