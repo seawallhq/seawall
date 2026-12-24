@@ -14,7 +14,8 @@
 //! the caller must not start the action. [`read_all`] reads every line, [`verify_chain`]
 //! checks the whole chain, and [`read_chain`] does both in one pass. A [`Snapshot`] fixes the end
 //! of the record, so a read can go on while the writer appends. One writer per directory: the
-//! crate takes no lock.
+//! crate takes no lock. A writer goes on only in the directory that it opened: while another one is
+//! at the path, `append` is an error and writes nothing.
 //!
 //! A [`Follower`] checks the files side by side, follows the record while it grows, and reads a part
 //! of what it checked again.

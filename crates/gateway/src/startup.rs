@@ -22,7 +22,8 @@ pub struct Found {
     pub recorded: Recorded,
     /// The proof state of the domains.
     pub domains: Domains,
-    /// The fingerprint of the last line, or 64 zeros for a record with no lines.
+    /// The fingerprint of the last line, or 64 zeros for a record with no lines. The start compares
+    /// it with that of the writer, which opened the record before this read.
     pub last: String,
 }
 

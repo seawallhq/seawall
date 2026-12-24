@@ -5571,8 +5571,8 @@ fn a_failed_record_write_ends_a_retest() {
     let mut client = gw.connect();
     let corr = corr_of(&client.send(RETEST));
     wait_checking(&mut client, &corr);
-    // The record goes away while the batch is held. A refusal that cannot be written makes the
-    // gateway drop its writer, so the lines of the run cannot reach the moved files.
+    // The record goes away while the batch is held. The gateway writes no line while its folder is
+    // not at the path, so the lines of the run do not reach the moved files.
     let away = gw.dir.path("away");
     fs::rename(&gw.record, &away).unwrap();
     fs::write(&gw.record, b"not a folder").unwrap();
@@ -5696,6 +5696,315 @@ fn retest_runs_while_stopped_and_refuses_an_unreadable_record() {
     assert_eq!(last["outputs"]["reason"], "record_unreadable");
     assert!(last["outputs"]["detail"].is_string());
     assert_eq!(server.commands().len(), seen);
+}
+
+// --- another record at the path ----------------------------------------------------------------
+
+/// What comes to the path of the record while the gateway runs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Other {
+    Empty,
+    Older,
+    Foreign,
+}
+
+const OTHERS: [Other; 3] = [Other::Empty, Other::Older, Other::Foreign];
+
+/// The names and the bytes of the files in a folder.
+fn content_of(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let entries = fs::read_dir(dir).unwrap().map(|e| e.unwrap());
+    entries
+        .map(|e| (e.file_name().into(), fs::read(e.path()).unwrap()))
+        .collect()
+}
+
+/// Two folders that change places: the record of a gateway and another one.
+struct Swap {
+    record: PathBuf,
+    /// Where the other folder waits.
+    other: PathBuf,
+    /// Where the right record is while the other folder is in its place.
+    away: PathBuf,
+}
+
+impl Swap {
+    /// Makes the other folder. An older copy has the record of now, so the caller writes a line
+    /// before the swap.
+    fn new(gw: &Gateway, kind: Other) -> Swap {
+        let other = gw.dir.path("other");
+        fs::create_dir(&other).unwrap();
+        let foreign = TempDir::new();
+        let from = match kind {
+            Other::Empty => None,
+            Other::Older => Some(gw.record.clone()),
+            Other::Foreign => {
+                checked_record(&foreign, &closed("db-1", "ssh-password-login"));
+                Some(foreign.path("record"))
+            }
+        };
+        for file in from.iter().flat_map(|r| evidence::record_files(r).unwrap()) {
+            fs::copy(&file, other.join(file.file_name().unwrap())).unwrap();
+        }
+        Swap {
+            record: gw.record.clone(),
+            other,
+            away: gw.dir.path("away"),
+        }
+    }
+
+    /// Puts the other folder in the place of the record.
+    fn swap(&self) {
+        fs::rename(&self.record, &self.away).unwrap();
+        fs::rename(&self.other, &self.record).unwrap();
+    }
+
+    /// Puts the right record back.
+    fn back(&self) {
+        fs::rename(&self.record, &self.other).unwrap();
+        fs::rename(&self.away, &self.record).unwrap();
+    }
+}
+
+/// Asserts that the gateway writes a line now and after a restart, and that the chain is whole.
+fn assert_goes_on(gw: &mut Gateway) {
+    let approvers = primary_group();
+    let status = r#"{"op":"status"}"#;
+    let last = refused(&gw.connect().send(status), "not_available");
+    assert_eq!(evidence::verify_chain(&gw.record).unwrap(), last);
+    gw.restart(NO_GROUP, &approvers);
+    let last = refused(&gw.connect().send(status), "not_available");
+    assert_eq!(evidence::verify_chain(&gw.record).unwrap(), last);
+}
+
+#[test]
+fn another_record_gets_no_line_of_any_operation() {
+    let failed = json!({ "ok": false, "error": "record_failed" });
+    for kind in OTHERS {
+        let key = random_key();
+        let server = one_finding_server(&key);
+        let targets = ["web-1", "web-2", "web-3"];
+        let scope = targets.map(|name| server.target(name, &server.host_key));
+        let dir = feed_folder(Some(&scope.concat()), Some(&key));
+        publish(&dir, feed::FIRST, "1.0-1", "1.0-1");
+        let mut gw = Gateway::start_in(dir, NO_GROUP, &primary_group());
+        let executor = FakeExecutor::ok(&gw);
+        let mut client = gw.connect();
+        let plan = |target: &str| {
+            json!({ "op": "fix_plan", "target": target, "check": "ssh-password-login" }).to_string()
+        };
+        let [pending, applied] = ["web-1", "web-2"].map(|target| {
+            let answer = client.send(&plan(target));
+            assert_eq!(answer["ok"], true, "{answer}");
+            answer["plan"]["plan_id"].as_str().unwrap().to_owned()
+        });
+        let answer = approve(&mut client, &applied);
+        assert_eq!(answer["state"], "applied", "{answer}");
+        let block = block_of(&mut client, &pending);
+        let signature = signing::sign(block.as_bytes(), APPROVER);
+        add_and_approve(&mut client, &check_file("a", &["curl"]));
+        let swap = Swap::new(&gw, kind);
+        let draft = add(&mut client, &check_file("b", &["curl"]));
+        // An import has something to write.
+        publish(&gw.dir, feed::SECOND, "2.0-1", "2.0-1");
+        let applies = || executor.ops().iter().filter(|op| *op == "apply").count();
+        assert_eq!(applies(), 1);
+
+        let right = content_of(&gw.record);
+        swap.swap();
+        let other = content_of(&gw.record);
+        let config = gw.dir.path("config.toml");
+        let good = fs::read_to_string(&config).unwrap();
+        fs::write(&config, "check_deadline_seconds = 59\n").unwrap();
+        // Its refusal is the only line that this operation writes.
+        assert_eq!(client.send(ADVISORIES), failed, "{kind:?}");
+        fs::write(&config, good).unwrap();
+        for request in [
+            r#"{"op":"status"}"#,
+            r#"{"op":"scope_check"}"#,
+            r#"{"op":"check"}"#,
+            RETEST,
+            r#"{"op":"report","target":"web-9"}"#,
+            &plan("web-3"),
+            &signed(&pending, &signature),
+            STOP,
+            RESUME,
+            IMPORT,
+            &draft_add(&check_file("c", &["curl"])),
+            &check_approve(&draft),
+            &check_withdraw("a"),
+        ] {
+            assert_eq!(client.send(request), failed, "{kind:?} {request}");
+            assert_eq!(content_of(&gw.record), other, "{kind:?} {request}");
+        }
+        assert_eq!(applies(), 1);
+        // A failed intent never keeps a change on the target.
+        let mut reversed = failed.clone();
+        reversed["plan_id"] = json!(applied);
+        reversed["state"] = json!("reversed");
+        assert_eq!(client.send(&reverse(&applied)), reversed, "{kind:?}");
+        assert_eq!(executor.ops().last().unwrap(), "reverse");
+        assert_eq!(content_of(&gw.record), other, "{kind:?}");
+
+        swap.back();
+        assert_eq!(content_of(&gw.record), right, "{kind:?}");
+        drop(client);
+        // No refused request changed the state: the file is still approved, and the plan pending.
+        accepted(&gw.connect().send(&check_withdraw("a")));
+        let answer = gw.connect().send(&signed(&pending, &signature));
+        assert_eq!(answer["state"], "applied", "{answer}");
+        assert_goes_on(&mut gw);
+    }
+}
+
+/// An answer from the record is of the record that the gateway writes to, or there is none.
+#[test]
+fn another_record_gives_no_status_and_no_report() {
+    let key = random_key();
+    let server = one_finding_server(&key);
+    let scope = server.target("web-1", &server.host_key);
+    for kind in OTHERS {
+        let mut gw = Gateway::start_with(NO_GROUP, &primary_group(), Some(&scope), Some(&key));
+        let mut client = gw.connect();
+        let run = run_check(&mut client, r#"{"op":"check"}"#);
+        let corr = run["corr"].as_str().unwrap();
+        let swap = Swap::new(&gw, kind);
+        refused(&client.send(r#"{"op":"status"}"#), "not_available");
+        swap.swap();
+        let other = content_of(&gw.record);
+        let requests = [
+            status_of(corr),
+            results_of(corr, "web-1"),
+            r#"{"op":"report"}"#.to_owned(),
+        ];
+        for request in &requests {
+            let answer = client.send(request);
+            assert_eq!(answer["error"], "record_unreadable", "{kind:?} {answer}");
+            let detail = answer["detail"].as_str().unwrap();
+            assert!(detail.contains("another folder"), "{detail}");
+        }
+        assert_eq!(content_of(&gw.record), other, "{kind:?}");
+        swap.back();
+        for request in &requests {
+            assert_eq!(client.send(request)["ok"], true, "{kind:?} {request}");
+        }
+        drop(client);
+        assert_goes_on(&mut gw);
+    }
+}
+
+#[test]
+fn a_run_writes_no_line_to_another_record() {
+    let key = random_key();
+    let server = one_finding_server(&key);
+    let scope = server.target("web-1", &server.host_key);
+    for request in [r#"{"op":"check"}"#, RETEST] {
+        for kind in OTHERS {
+            let dir = prepare(Some(&scope), Some(&key));
+            checked_record(&dir, &closed("web-1", "ssh-password-login"));
+            let mut gw = Gateway::start_in(dir, NO_GROUP, &primary_group());
+            let mut client = gw.connect();
+            let swap = Swap::new(&gw, kind);
+            server.hold_command("inspect batch");
+            let corr = corr_of(&client.send(request));
+            wait_checking(&mut client, &corr);
+            swap.swap();
+            let other = content_of(&gw.record);
+            server.release_command("inspect batch");
+            // The run leaves the table, so its status needs the record, which is not there.
+            let start = Instant::now();
+            while client.send(&status_of(&corr))["error"] != "record_unreadable" {
+                assert!(start.elapsed() < PROGRESS_TIMEOUT, "the run did not end");
+                thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(content_of(&gw.record), other, "{kind:?} {request}");
+
+            swap.back();
+            let status = client.send(&status_of(&corr));
+            assert_eq!(status["state"], "interrupted", "{kind:?} {status}");
+            let status = {
+                let corr = corr_of(&client.send(request));
+                wait_run(&mut client, &corr)
+            };
+            assert_eq!(status["state"], "complete", "{kind:?} {status}");
+            drop(client);
+            assert_goes_on(&mut gw);
+        }
+    }
+}
+
+/// The record is replaced while the executor applies a fix. The fix goes on to its end, and the next
+/// start finds the action without its outcome.
+#[test]
+fn a_fix_writes_no_line_to_another_record() {
+    for kind in OTHERS {
+        let (mut gw, _server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
+        let mut client = gw.connect();
+        let id = plan_id(&mut client);
+        let swap = Arc::new(Swap::new(&gw, kind));
+        let own = Arc::clone(&swap);
+        let _executor = FakeExecutor::start(
+            &gw,
+            Box::new(move |request| {
+                if request["op"] == "apply" {
+                    own.swap();
+                }
+                ok_answer(request)
+            }),
+        );
+        let other = content_of(&swap.other);
+        let answer = approve(&mut client, &id);
+        assert_eq!(
+            answer,
+            json!({ "ok": false, "error": "record_failed", "plan_id": id, "state": "applied" }),
+            "{kind:?}"
+        );
+        assert_eq!(content_of(&gw.record), other, "{kind:?}");
+
+        swap.back();
+        drop(client);
+        let before = gw.records().len();
+        assert_eq!(gw.records()[before - 1]["kind"], "intent");
+        gw.restart(NO_GROUP, &primary_group());
+        let lines = gw.records();
+        assert_eq!(lines.len(), before + 1, "{kind:?}");
+        assert_eq!(lines[before]["kind"], "outcome");
+        assert_eq!(lines[before]["corr"], id.as_str());
+        assert_eq!(lines[before]["inputs"]["op"], "recover");
+        assert_goes_on(&mut gw);
+    }
+}
+
+/// The writer opens the last record file for writing at the start, so the start fails and not the
+/// first request.
+#[test]
+fn a_record_file_that_cannot_be_written_ends_the_start() {
+    use std::os::unix::fs::PermissionsExt;
+    // The mode of a file does not hold for root.
+    if nix::unistd::geteuid().is_root() {
+        return;
+    }
+    let mut gw = approver_gateway();
+    refused(&gw.connect().send(r#"{"op":"status"}"#), "not_available");
+    let _ = gw.child.kill();
+    let _ = gw.child.wait();
+    let file = gw.record.join("evidence-000001.jsonl");
+    let before = fs::read(&file).unwrap();
+    let mode = fs::metadata(&file).unwrap().permissions();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o400)).unwrap();
+    let mut child = command(&gw.socket, &gw.record, NO_GROUP, &primary_group())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert_eq!(wait_exit(&mut child).code(), Some(1));
+    let mut stderr = String::new();
+    let mut pipe = child.stderr.take().unwrap();
+    pipe.read_to_string(&mut stderr).unwrap();
+    let expected = "seawall-gatewayd: opening the record: ";
+    assert!(stderr.starts_with(expected), "{stderr}");
+    assert_eq!(fs::read(&file).unwrap(), before);
+    fs::set_permissions(&file, mode).unwrap();
+    gw.restart(NO_GROUP, &primary_group());
+    assert_goes_on(&mut gw);
 }
 
 // --- advisories_import and advisories_status --------------------------------------------------

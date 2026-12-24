@@ -179,17 +179,6 @@ impl Approvals {
         self.approved.values().any(|approved| approved == digest)
     }
 
-    /// Whether this state can come from the record that `old` came from. A record only grows, so a
-    /// taken id stays taken, and a withdrawn id never comes back. A record that breaks this is
-    /// another one, such as an empty folder or an older copy.
-    pub fn follows(&self, old: &Approvals) -> bool {
-        old.taken.is_subset(&self.taken)
-            && self
-                .approved
-                .keys()
-                .all(|id| old.approved.contains_key(id) || !old.taken.contains(id))
-    }
-
     /// Decides `check_approve` of this digest. `content` gives the stored bytes of a digest.
     pub fn approve(
         &self,
@@ -624,22 +613,6 @@ advice = "Upgrade it."
             approval_line("a", &digest(1)),
         ]);
         assert!(approvals.approved.is_empty());
-    }
-
-    #[test]
-    fn a_record_that_lost_a_decision_does_not_follow() {
-        let approved = [approval_line("a", &digest(1))];
-        let withdrawn = [approved[0].clone(), withdrawal_line("a")];
-        let more = [approved[0].clone(), approval_line("b", &digest(2))];
-        // The same record, and one with lines that the state did not see.
-        assert!(state(&approved).follows(&state(&approved)));
-        assert!(state(&withdrawn).follows(&state(&approved)));
-        assert!(state(&more).follows(&state(&approved)));
-        assert!(state(&[]).follows(&state(&[])));
-        // An empty record, and an older copy with the approval and not the withdrawal.
-        assert!(!state(&[]).follows(&state(&approved)));
-        assert!(!state(&approved).follows(&state(&more)));
-        assert!(!state(&approved).follows(&state(&withdrawn)));
     }
 
     #[test]

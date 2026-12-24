@@ -583,7 +583,6 @@ mod tests {
     fn a_run_whose_intent_cannot_be_written_gets_no_place() {
         let (gateway, dir, start) = gateway("daily-intent");
         fs::remove_dir_all(&gateway.config.record).unwrap();
-        *gateway.lock_record() = None;
         assert_eq!(gateway.enter(run("r1")), record_failed());
         assert_eq!(start.count(), 0);
         assert_eq!(places(&gateway), (None, None));
@@ -610,7 +609,6 @@ mod tests {
         // The record goes away, so every write fails.
         let (record, saved) = (&gateway.config.record, dir.join("saved"));
         fs::rename(record, &saved).unwrap();
-        *gateway.lock_record() = None;
         start.work();
         assert_eq!(start.count(), 0);
         assert_eq!(places(&gateway), (None, None));

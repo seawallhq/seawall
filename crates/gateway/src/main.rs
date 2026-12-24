@@ -78,7 +78,6 @@ use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -109,7 +108,6 @@ use tokio::runtime::Runtime;
 use crate::advisories::NotWritten;
 use crate::clock::unix_secs;
 use crate::content::Stored;
-use crate::domain_flow::HeldDomains;
 use crate::drafts::{Approvals, Draft, DraftFile, Refused};
 
 /// The longest request line, without its line feed.
@@ -1130,12 +1128,9 @@ struct Gateway {
     config: Config,
     /// The built-in check library, loaded once at start.
     library: Library,
-    /// The record writer. `None` after a failed append or a poisoned lock: the next request
-    /// opens the record again, which removes a torn tail and reads the chain state from disk.
-    record: Mutex<Option<Writer>>,
-    /// How often the gateway opened the record again. It changes only with the writer lock held. A
-    /// state with another number can come from another record than the one that is open.
-    openings: AtomicU64,
+    /// The record writer. It lives as long as the gateway, and it writes only to the record that it
+    /// opened at start. So every state of the gateway belongs to this one record.
+    record: Mutex<Writer>,
     /// The fix plans and the stop flag.
     plans: fix_flow::Table,
     /// Held by `stop` and `resume` from the write of their line through the change of the
@@ -1150,12 +1145,12 @@ struct Gateway {
     /// look at the state to the change of it, so the order of the lines is the order of the
     /// decisions. It takes the writer lock inside this one, and nothing takes them the other way
     /// round.
-    approvals: Mutex<HeldApprovals>,
+    approvals: Mutex<Approvals>,
     /// The client of the lookup service. Every request and run shares its connection limit.
     lookup: LookupClient,
     /// The proof state of the domains, as the `proof` lines of the record give it. The writer lock is
     /// taken inside this one, and nothing takes them the other way round.
-    domains: Mutex<HeldDomains>,
+    domains: Mutex<Domains>,
     /// The runs of `domain_daily`.
     domain_runs: runs::RunTable,
 }
@@ -1168,36 +1163,47 @@ impl Gateway {
         writer: Writer,
         plans: fix_flow::Table,
         approvals: Approvals,
-        domains: HeldDomains,
+        domains: Domains,
     ) -> Gateway {
         Gateway {
             advisories: advisories::Store::new(config.advisories_dir.clone()),
             lookup: LookupClient::new(&config.lookup_socket),
             config,
             library,
-            record: Mutex::new(Some(writer)),
-            openings: AtomicU64::new(0),
+            record: Mutex::new(writer),
             plans,
             control: Mutex::new(()),
             runs: Mutex::new(Vec::new()),
-            approvals: Mutex::new(HeldApprovals {
-                approvals,
-                stale: false,
-            }),
+            approvals: Mutex::new(approvals),
             domains: Mutex::new(domains),
             domain_runs: runs::RunTable::default(),
         }
     }
 }
 
-/// The state of the check files, and whether it can be trusted.
-#[derive(Default)]
-struct HeldApprovals {
-    approvals: Approvals,
-    /// Set after a failed append of a line of the state, which can have left its line in the
-    /// record, and after a panic with the lock held. The next operation then reads the state from
-    /// the record again before it decides.
-    stale: bool,
+/// The lock on a state that the gateway keeps from the record. A panic with the lock held can come
+/// between a line and the change of the state, so the state is then read from the record again with
+/// `read`. The poison of the lock goes only when that worked. Otherwise the answer is `None`: the
+/// operation decides nothing, and the next one tries again.
+fn current<T>(
+    lock: &Mutex<T>,
+    read: impl FnOnce() -> Result<T, String>,
+) -> Option<MutexGuard<'_, T>> {
+    let mut held = match lock.lock() {
+        Ok(held) => return Some(held),
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    match read() {
+        Ok(state) => {
+            *held = state;
+            lock.clear_poison();
+            Some(held)
+        }
+        Err(e) => {
+            eprintln!("seawall-gatewayd: reading a state from the record again: {e}");
+            None
+        }
+    }
 }
 
 /// A run that is going.
@@ -1442,15 +1448,13 @@ impl Gateway {
             return self.refuse_file(caller, action, request, "input_not_text", None);
         }
         let DraftFile { id, check } = drafts::read_draft(text);
-        let Some(mut held) = self.current_approvals() else {
+        let Some(mut approvals) = self.current_approvals() else {
             return record_failed();
         };
-        let approved = held
-            .approvals
-            .is_approved(&content::digest(text.as_bytes()));
+        let approved = approvals.is_approved(&content::digest(text.as_bytes()));
         if let Some(id) = &id
             && !approved
-            && held.approvals.is_taken(id, &self.library)
+            && approvals.is_taken(id, &self.library)
         {
             return self.refuse_file(caller, action, request, "id_taken", Some(id));
         }
@@ -1486,13 +1490,10 @@ impl Gateway {
         });
         let line = self.write_file_line(caller, action, request, Kind::Draft, inputs, outputs);
         let Some(fingerprint) = line else {
-            held.stale = true;
             return record_failed();
         };
         let origin = origin.to_owned();
-        let draft = held
-            .approvals
-            .drafted(digest.clone(), Draft { id, origin, valid });
+        let draft = approvals.drafted(digest.clone(), Draft { id, origin, valid });
         json!({
             "ok": true,
             "digest": digest,
@@ -1512,11 +1513,11 @@ impl Gateway {
     /// and never changes a target.
     fn check_approve(&self, caller: &Caller, request: &Value, digest: &str) -> Value {
         let action = "check_approve";
-        let Some(mut held) = self.current_approvals() else {
+        let Some(mut approvals) = self.current_approvals() else {
             return record_failed();
         };
         let content = |digest: &str| content::read(&self.config.content, digest);
-        let approval = match held.approvals.approve(digest, &self.library, content) {
+        let approval = match approvals.approve(digest, &self.library, content) {
             Ok(approval) => approval,
             Err(Refused { reason, id }) => {
                 return self.refuse_file(caller, action, request, reason, id.as_deref());
@@ -1531,12 +1532,11 @@ impl Gateway {
         });
         let line = self.write_file_line(caller, action, request, Kind::Approval, inputs, outputs);
         let Some(fingerprint) = line else {
-            held.stale = true;
             return record_failed();
         };
         let response =
             json!({ "ok": true, "id": id, "digest": digest, "fingerprint": fingerprint });
-        held.approvals.approved(id, Some(digest.to_owned()));
+        approvals.approved(id, Some(digest.to_owned()));
         response
     }
 
@@ -1544,10 +1544,10 @@ impl Gateway {
     /// bytes.
     fn check_withdraw(&self, caller: &Caller, request: &Value, id: &str) -> Value {
         let action = "check_withdraw";
-        let Some(mut held) = self.current_approvals() else {
+        let Some(mut approvals) = self.current_approvals() else {
             return record_failed();
         };
-        let digest = match held.approvals.withdraw(id) {
+        let digest = match approvals.withdraw(id) {
             Ok(digest) => digest,
             Err(Refused { reason, id }) => {
                 return self.refuse_file(caller, action, request, reason, id.as_deref());
@@ -1557,10 +1557,9 @@ impl Gateway {
         let outputs = json!({ "digest": digest });
         let line = self.write_file_line(caller, action, request, Kind::Withdrawal, inputs, outputs);
         let Some(fingerprint) = line else {
-            held.stale = true;
             return record_failed();
         };
-        held.approvals.withdrawn(id);
+        approvals.withdrawn(id);
         json!({ "ok": true, "id": id, "digest": digest, "fingerprint": fingerprint })
     }
 
@@ -1605,52 +1604,14 @@ impl Gateway {
         self.refuse(caller, Some(action), request, None, reason, outputs)
     }
 
-    /// The lock on the state of the check files, with the state as the record has it. `None` when
-    /// the state had to be read again and that failed: the operation then decides nothing, and the
-    /// next one tries again.
-    fn current_approvals(&self) -> Option<MutexGuard<'_, HeldApprovals>> {
-        let mut held = self.lock_approvals();
-        if held.stale {
-            match self.read_approvals(&held.approvals) {
-                Ok(approvals) => {
-                    *held = HeldApprovals {
-                        approvals,
-                        stale: false,
-                    };
-                }
-                Err(e) => {
-                    eprintln!("seawall-gatewayd: reading the check files of the record: {e}");
-                    // The writer can belong to a folder that is not the record. The next append
-                    // opens the record again.
-                    *self.lock_record() = None;
-                    return None;
-                }
-            }
-        }
-        Some(held)
-    }
-
-    /// The lock on the state of the check files. A panic with the lock held can have left the state
-    /// behind the record, so the state is then stale. The poison is cleared, so one panic causes one
-    /// new read and not one for each later operation.
-    fn lock_approvals(&self) -> MutexGuard<'_, HeldApprovals> {
-        self.approvals.lock().unwrap_or_else(|poisoned| {
-            self.approvals.clear_poison();
-            let mut held = poisoned.into_inner();
-            held.stale = true;
-            held
+    /// The lock on the state of the check files, as [`current`] gives it.
+    fn current_approvals(&self) -> Option<MutexGuard<'_, Approvals>> {
+        current(&self.approvals, || {
+            let mut approvals = Approvals::default();
+            self.read_record(|line| approvals.line(&line))
+                .map_err(|e| e.to_string())?;
+            Ok(approvals)
         })
-    }
-
-    /// Reads the state of the check files from the record. It refuses a record that is not the one
-    /// that the state `old` came from.
-    fn read_approvals(&self, old: &Approvals) -> Result<Approvals, String> {
-        let mut approvals = Approvals::default();
-        self.read_again(|line| approvals.line(&line))?;
-        if !approvals.follows(old) {
-            return Err("the record lacks a line that it had before".into());
-        }
-        Ok(approvals)
     }
 
     /// Runs `stop` or `resume`: one `control` line, then the flag. A `stop` also stops each run
@@ -1792,11 +1753,7 @@ impl Gateway {
             outputs: entry.outputs,
             state: entry.state,
         };
-        let written = {
-            let mut record = self.lock_record();
-            self.append(&mut record, &mut event, prepare)
-        };
-        match written {
+        match self.append(&mut event, prepare) {
             Ok(fingerprint) => Some(fingerprint),
             Err(e) => {
                 eprintln!("seawall-gatewayd: writing the record: {e}");
@@ -2699,86 +2656,51 @@ impl Gateway {
         Value::Object(extra)
     }
 
-    /// Reads the record up to the line that is its last when the read starts. It holds the writer
-    /// lock only to fix that end, so no append is cut in the middle, and a long read never delays
-    /// a line, such as that of `stop`.
+    /// Reads the record up to the line that is its last when the read starts, and gives the
+    /// fingerprint of that line. It holds the writer lock only to fix that end, so no append is cut
+    /// in the middle, and a long read never delays a line, such as that of `stop`.
+    ///
+    /// It is an error when the record at the path is not the one that the gateway writes to, at the
+    /// start of the read or during it. The caller then uses nothing that `f` got.
     fn read_record(&self, f: impl FnMut(Value)) -> Result<String, evidence::Error> {
-        let snapshot = {
-            let _record = self.lock_record();
-            evidence::Snapshot::take(&self.config.record)?
+        let (snapshot, last) = {
+            let mut writer = self.lock_record();
+            writer.check()?;
+            let snapshot = evidence::Snapshot::take(&self.config.record)?;
+            (snapshot, writer.fingerprint().to_owned())
         };
-        snapshot.read_chain(f)
+        let read = snapshot.read_chain(f)?;
+        // An older copy is a whole chain too, so only its end shows that it is another record.
+        if read != last {
+            let text = "another record came into its place during the read";
+            return Err(evidence::Error::Io(io::Error::other(text)));
+        }
+        Ok(read)
     }
 
-    /// Reads the record for a state that can be behind it. It gives the number of the opening
-    /// ([`Gateway::openings`]) and the fingerprint of the last line.
-    fn read_again(&self, f: impl FnMut(Value)) -> Result<(u64, String), String> {
-        let (opening, snapshot) = {
-            let mut record = self.lock_record();
-            // The open writer can belong to a folder that is no longer in the place of the record. So
-            // the record is opened anew, and its end is fixed under the same lock: the record that is
-            // read is the one that the next line goes to. The open also removes the torn tail of a
-            // failed append, which a read refuses.
-            *record = None;
-            self.open_writer(&mut record)?;
-            let snapshot =
-                evidence::Snapshot::take(&self.config.record).map_err(|e| e.to_string())?;
-            (self.openings.load(Ordering::Relaxed), snapshot)
-        };
-        let last = snapshot.read_chain(f).map_err(|e| e.to_string())?;
-        Ok((opening, last))
-    }
-
-    /// The writer lock. A poisoned lock drops the writer, so the next append opens the record
-    /// again: a panic with the lock held may have left the writer in an unknown state.
-    fn lock_record(&self) -> MutexGuard<'_, Option<Writer>> {
+    /// The writer lock. The writer takes back what a panic with the lock held left of a line, so the
+    /// poison means nothing more and goes.
+    fn lock_record(&self) -> MutexGuard<'_, Writer> {
         self.record.lock().unwrap_or_else(|poisoned| {
             self.record.clear_poison();
-            let mut record = poisoned.into_inner();
-            *record = None;
-            record
+            poisoned.into_inner()
         })
     }
 
     /// Appends the event with the writer lock held and gives the fingerprint and the `seq` of its
-    /// line. `prepare` runs on the event once it has its time. It drops the writer after a failed
-    /// append, so a writer that could not roll back never blocks later requests.
+    /// line. `prepare` runs on the event once it has its time. After an error, the record is as it
+    /// was, and the next request tries again.
     fn append(
         &self,
-        record: &mut Option<Writer>,
         event: &mut Event,
         prepare: impl FnOnce(&mut Event) -> Result<(), String>,
     ) -> Result<(String, u64), String> {
-        let writer = self.open_writer(record)?;
+        let mut writer = self.lock_record();
         // The time is read with the lock held, so it never goes back as `seq` goes up.
         event.time = now();
         prepare(event)?;
-        match writer.append(event) {
-            Ok(fingerprint) => Ok((fingerprint, writer.seq())),
-            Err(e) => {
-                *record = None;
-                Err(e.to_string())
-            }
-        }
-    }
-
-    /// The writer, with the writer lock held. It opens the record again when there is no writer,
-    /// which removes a torn tail. It does not create a record folder that has gone, so a removed
-    /// record never restarts its chain unseen.
-    fn open_writer<'r>(&self, record: &'r mut Option<Writer>) -> Result<&'r mut Writer, String> {
-        let writer = match record.take() {
-            Some(writer) => writer,
-            None => {
-                if !self.config.record.is_dir() {
-                    return Err("the record folder is missing".into());
-                }
-                let writer = Writer::open(&self.config.record, RECORD_FILE_BYTES)
-                    .map_err(|e| format!("opening the record again: {e}"))?;
-                self.openings.fetch_add(1, Ordering::Relaxed);
-                writer
-            }
-        };
-        Ok(record.insert(writer))
+        let fingerprint = writer.append(event).map_err(|e| e.to_string())?;
+        Ok((fingerprint, writer.seq()))
     }
 
     /// Serves one connection of the user `uid` until its end, a read error, a request line that
@@ -3742,6 +3664,9 @@ fn main() {
     }
     let found = startup::read(&config.record, config.no_domains())
         .unwrap_or_else(|e| fail(format_args!("cannot read the record: {e}")));
+    if found.last != writer.fingerprint() {
+        fail("cannot read the record: another record came into its place during the start");
+    }
     content::sweep(&config.content);
     // Recovery ends before the socket binds, so no request runs before it.
     let plans = fix_flow::Table::default();
@@ -3752,7 +3677,7 @@ fn main() {
         writer,
         plans,
         found.approvals,
-        HeldDomains::new(found.domains, found.last),
+        found.domains,
     );
     let gateway = Arc::new(gateway);
     // The import ends before the socket binds too, so the first request finds the data.
@@ -4981,10 +4906,15 @@ pub(crate) mod tests {
 
     /// A gateway with a record in a new temporary folder, which the caller removes.
     pub(crate) fn test_gateway(name: &str) -> (Arc<Gateway>, PathBuf) {
+        test_gateway_with(name, RECORD_FILE_BYTES)
+    }
+
+    /// The same with record files of at most `max_bytes`.
+    fn test_gateway_with(name: &str, max_bytes: u64) -> (Arc<Gateway>, PathBuf) {
         let dir = std::env::temp_dir().join(format!("gwu-{}-{name}", process::id()));
         let _ = fs::remove_dir_all(&dir);
         let record = dir.join("record");
-        let writer = Writer::open(&record, RECORD_FILE_BYTES).unwrap();
+        let writer = Writer::open(&record, max_bytes).unwrap();
         let config = Config {
             socket: dir.join("s.sock"),
             record,
@@ -5003,7 +4933,7 @@ pub(crate) mod tests {
             #[cfg(feature = "test-ranges")]
             lapse: None,
         };
-        let domains = HeldDomains::new(config.no_domains(), evidence::ZERO_FINGERPRINT.into());
+        let domains = config.no_domains();
         let library = Library::built_in().unwrap();
         let plans = fix_flow::Table::default();
         let gateway = Gateway::new(
@@ -5015,6 +4945,18 @@ pub(crate) mod tests {
             domains,
         );
         (Arc::new(gateway), dir)
+    }
+
+    /// Panics in another thread with the lock held.
+    pub(crate) fn poison<T: Send>(lock: &Mutex<T>) {
+        thread::scope(|s| {
+            let holder = s.spawn(|| {
+                let _held = lock.lock().unwrap();
+                panic!("poison a lock for the test");
+            });
+            assert!(holder.join().is_err());
+        });
+        assert!(lock.is_poisoned());
     }
 
     /// Writes the configuration file of a [`test_gateway`] with the feed folder `feed` beside it,
@@ -5038,7 +4980,6 @@ pub(crate) mod tests {
             .unwrap();
         let saved = dir.join("saved");
         fs::rename(&gateway.config.record, &saved).unwrap();
-        *gateway.lock_record() = None;
 
         let caller = Caller {
             uid: 0,
@@ -5122,7 +5063,6 @@ pub(crate) mod tests {
     fn a_retest_whose_started_line_cannot_be_written_does_not_start() {
         let (gateway, dir) = test_gateway("retest-write");
         fs::remove_dir_all(&gateway.config.record).unwrap();
-        *gateway.lock_record() = None;
         let caller = Caller {
             uid: 0,
             user: None,
@@ -5296,7 +5236,6 @@ pub(crate) mod tests {
 
             // The reservation ended with the answer. A failed write says so and refuses nothing.
             fs::remove_dir_all(&record).unwrap();
-            *gateway.record.lock().unwrap() = None;
             assert_eq!(answer(), record_failed());
             fs::remove_dir_all(dir).unwrap();
         }
@@ -5357,18 +5296,51 @@ pub(crate) mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    /// An older copy of the record is a whole chain that ends earlier. Only the last fingerprint
+    /// shows that the read is not of the gateway's record.
     #[test]
-    fn a_poisoned_writer_lock_opens_the_record_again() {
+    fn a_record_that_is_replaced_during_a_read_is_an_error() {
+        let (gateway, dir) = test_gateway_with("read-swap", 2000);
+        let record = gateway.config.record.clone();
+        let files = || evidence::record_files(&record).unwrap().len();
+        while files() < 2 {
+            assert!(status(&gateway)["fingerprint"].is_string());
+        }
+        // The copy has the same files, and its last file has one line less.
+        let older = dir.join("older");
+        copy_record(&record, &older);
+        let last = status(&gateway)["fingerprint"].clone();
+        assert_eq!(files(), 2);
+
+        // The read takes a file whole before its first line comes here, so the second file is not
+        // read yet.
+        let whole = dir.join("whole");
+        let mut seen = 0;
+        let read = gateway.read_record(|_| {
+            if seen == 0 {
+                fs::rename(&record, &whole).unwrap();
+                fs::rename(&older, &record).unwrap();
+            }
+            seen += 1;
+        });
+        let error = read.unwrap_err().to_string();
+        assert!(error.contains("another record"), "{error}");
+        assert_eq!(seen, evidence::read_all(&record).unwrap().len());
+        // The next read finds it before the first line.
+        let error = gateway.read_record(|_| panic!("a line")).unwrap_err();
+        assert!(error.to_string().contains("another folder"), "{error}");
+
+        fs::rename(&record, &older).unwrap();
+        fs::rename(&whole, &record).unwrap();
+        assert_eq!(json!(gateway.read_record(|_| {}).unwrap()), last);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_poisoned_writer_lock_keeps_the_writer() {
         let (gateway, dir) = test_gateway("poison");
         assert!(status(&gateway)["fingerprint"].is_string());
-        thread::scope(|s| {
-            let poisoner = s.spawn(|| {
-                let _held = gateway.record.lock().unwrap();
-                panic!("poison the writer lock for the test");
-            });
-            assert!(poisoner.join().is_err());
-        });
-        assert!(gateway.record.is_poisoned());
+        poison(&gateway.record);
         let response = status(&gateway);
         let fingerprint = response["fingerprint"].as_str().unwrap_or_else(|| {
             panic!("no fingerprint in {response}");
@@ -5385,17 +5357,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_failed_append_drops_the_writer_and_the_next_request_opens_it_again() {
-        let (gateway, dir) = test_gateway("reopen");
+    fn the_writer_goes_on_when_its_folder_is_back() {
+        let (gateway, dir) = test_gateway("folder-back");
         let record = gateway.config.record.clone();
         assert!(status(&gateway)["fingerprint"].is_string());
-        // The `failed` flag of `Writer` is out of reach here, so the test breaks the append
-        // with a record path that is not a folder: every failed append drops the writer.
         let saved = dir.join("saved");
         fs::rename(&record, &saved).unwrap();
         fs::write(&record, b"not a folder").unwrap();
         assert_eq!(status(&gateway)["error"], "record_failed");
-        assert!(gateway.record.lock().unwrap().is_none());
         // While the record folder is missing, the gateway does not start a new record.
         fs::remove_file(&record).unwrap();
         assert_eq!(status(&gateway)["error"], "record_failed");
@@ -5460,34 +5429,34 @@ advice = "Upgrade it."
     }
 
     #[test]
-    fn check_files_wait_for_the_record_after_a_failed_write() {
-        let (gateway, dir) = test_gateway("files-stale");
+    fn check_files_wait_for_the_record_after_a_panic() {
+        let (gateway, dir) = test_gateway("files-wait");
         let record = gateway.config.record.clone();
         let saved = dir.join("saved");
         approve_draft(&gateway, "a");
         let b = add_draft(&gateway, "b")["digest"].clone();
+        poison(&gateway.approvals);
         fs::rename(&record, &saved).unwrap();
-        *gateway.lock_record() = None;
-        // The append fails, and then the read of the record.
+        // The read of the record fails, so nothing is decided and the state is still not trusted.
         let approve_b = json!({ "op": "check_approve", "digest": b });
         let withdraw_a = json!({ "op": "check_withdraw", "id": "a" });
         assert_eq!(send(&gateway, approve_b.clone()), record_failed());
         assert_eq!(send(&gateway, withdraw_a.clone()), record_failed());
         assert_eq!(add_draft(&gateway, "c"), record_failed());
         assert!(!record.exists());
-        assert!(gateway.lock_approvals().stale);
+        assert!(gateway.approvals.is_poisoned());
 
-        // An empty folder in its place is not the record, and the gateway keeps its state.
+        // An empty folder in its place is not the record.
         fs::create_dir(&record).unwrap();
         assert_eq!(send(&gateway, approve_b.clone()), record_failed());
-        assert!(gateway.lock_approvals().stale);
+        assert!(gateway.approvals.is_poisoned());
         assert!(evidence::record_files(&record).unwrap().is_empty());
         fs::remove_dir(&record).unwrap();
 
         // The record is back, and the next operation decides from it.
         fs::rename(&saved, &record).unwrap();
         assert_eq!(add_draft(&gateway, "a")["approved"], true);
-        assert!(!gateway.lock_approvals().stale);
+        assert!(!gateway.approvals.is_poisoned());
         assert_eq!(send(&gateway, approve_b)["ok"], true);
         assert_eq!(send(&gateway, withdraw_a)["ok"], true);
         evidence::verify_chain(&record).unwrap();
@@ -5506,12 +5475,11 @@ advice = "Upgrade it."
         let whole = dir.join("whole");
         fs::rename(&record, &whole).unwrap();
         fs::rename(&older, &record).unwrap();
-        gateway.lock_approvals().stale = true;
-        *gateway.lock_record() = None;
+        poison(&gateway.approvals);
         assert_eq!(send(&gateway, withdraw.clone()), record_failed());
-        // The older copy got no line, and the writer of it is gone.
+        assert!(gateway.approvals.is_poisoned());
+        // The older copy got no line.
         assert_eq!(evidence::read_all(&record).unwrap().len(), 2);
-        assert!(gateway.lock_record().is_none());
         fs::remove_dir_all(&record).unwrap();
         fs::rename(&whole, &record).unwrap();
         assert_eq!(send(&gateway, withdraw)["error"], "not_approved");
@@ -5520,12 +5488,12 @@ advice = "Upgrade it."
         fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A panic can come between the line and the change of the state.
     #[test]
-    fn a_line_that_the_state_missed_counts_after_a_failed_write() {
+    fn a_line_that_the_state_missed_counts_after_a_panic() {
         let (gateway, dir) = test_gateway("files-missed");
         let record = gateway.config.record.clone();
         let digest = add_draft(&gateway, "a")["digest"].clone();
-        // The line of an approval whose append reported an error, then a torn tail.
         let caller = Caller {
             uid: 0,
             user: None,
@@ -5540,11 +5508,7 @@ advice = "Upgrade it."
             json!({ "id": "a", "class": "human-only", "origin": "person" }),
         );
         assert!(line.is_some());
-        let last = evidence::record_files(&record).unwrap().pop().unwrap();
-        let mut file = OpenOptions::new().append(true).open(last).unwrap();
-        file.write_all(br#"{"v":4,"insta"#).unwrap();
-        *gateway.lock_record() = None;
-        gateway.lock_approvals().stale = true;
+        poison(&gateway.approvals);
         let again = send(&gateway, json!({ "op": "check_approve", "digest": digest }));
         assert_eq!(again["error"], "id_taken", "{again}");
         let withdrawn = send(&gateway, json!({ "op": "check_withdraw", "id": "a" }));
@@ -5565,31 +5529,19 @@ advice = "Upgrade it."
                 origin: "person".into(),
                 valid: false,
             };
-            gateway
-                .lock_approvals()
-                .approvals
-                .drafted(mark.clone(), draft);
+            let mut approvals = gateway.approvals.lock().unwrap();
+            approvals.drafted(mark.clone(), draft);
         };
         // No content is stored under the digest, so both operations refuse it.
-        let known = |gateway: &Gateway| {
-            let held = gateway.lock_approvals();
-            held.approvals != Approvals::default()
-        };
+        let known = || *gateway.approvals.lock().unwrap() != Approvals::default();
         plant();
-        thread::scope(|s| {
-            let poisoner = s.spawn(|| {
-                let _held = gateway.approvals.lock().unwrap();
-                panic!("poison the lock of the check files for the test");
-            });
-            assert!(poisoner.join().is_err());
-        });
-        assert!(gateway.approvals.is_poisoned());
+        poison(&gateway.approvals);
         assert_eq!(send(&gateway, approve.clone())["error"], "draft_unknown");
         assert!(!gateway.approvals.is_poisoned());
-        assert!(!known(&gateway));
+        assert!(!known());
         plant();
         assert_eq!(send(&gateway, approve)["error"], "draft_unknown");
-        assert!(known(&gateway));
+        assert!(known());
         fs::remove_dir_all(dir).unwrap();
     }
 

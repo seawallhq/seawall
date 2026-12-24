@@ -9,16 +9,14 @@
 //! new line goes through `Gateway::write_proof`, which folds the line before it writes it. So the
 //! `lapsed` of the line, the answer and a later fold agree. No lock is held during a lookup.
 //!
-//! The state belongs to one opening of the record. After a failed append, of any operation, the
-//! gateway opens the record again, and then another folder can be in its place. So each use of the
-//! state goes through `Gateway::current_domains`, which reads the record again when it was opened
-//! since, and refuses a record that lacks the last line that the state knows.
+//! A failed write leaves no line and changes no state, and the gateway writes only to the record that
+//! it read at start. So the state is read again only after a panic with its lock held
+//! (`Gateway::current_domains`).
 //!
 //! See docs/designs/domain_assessment.md, "Ownership proof", "Gateway operations" and "Record".
 
 use std::io;
 use std::sync::MutexGuard;
-use std::sync::atomic::Ordering;
 
 use domain::lookup::{DnsProof, Request, Response, valid_name};
 use domain::proof::{new_token, proved, record_name, record_value};
@@ -30,34 +28,13 @@ use gateway::scope;
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 
-use crate::{Caller, Entry, Gateway, record_failed};
-
-/// The state of the domains, and the place in the record that it belongs to.
-pub(crate) struct HeldDomains {
-    domains: Domains,
-    /// The fingerprint of the last line that the state knows. A record without it is another one.
-    last: String,
-    /// The opening of the record that the state belongs to ([`Gateway::openings`]). `None` after a
-    /// panic with the lock held, which can have left the state behind the record.
-    opening: Option<u64>,
-}
-
-impl HeldDomains {
-    /// The state that the start read, up to the line with the fingerprint `last`.
-    pub(crate) fn new(domains: Domains, last: String) -> Self {
-        HeldDomains {
-            domains,
-            last,
-            opening: Some(0),
-        }
-    }
-}
+use crate::{Caller, Entry, Gateway, current, record_failed};
 
 /// Why a proof check has no result.
 pub(crate) enum NoProof {
     /// The domain gets a `refusal` line.
     Refused(Refused),
-    /// The state of the domains cannot be read from the record, so no line can be written.
+    /// The record cannot be read, or another one is in its place, so no line can be written.
     Record,
 }
 
@@ -191,10 +168,10 @@ impl Gateway {
             return refuse("not_available", Some(detail.into()));
         }
         // The lock is held from the test to the line, so two requests make one token.
-        let Some(mut held) = self.current_domains() else {
+        let Some(mut domains) = self.current_domains() else {
             return record_failed();
         };
-        if let Some(state) = held.domains.get(domain) {
+        if let Some(state) = domains.get(domain) {
             let mut answer = refuse(Reason::DomainExists.as_str(), None);
             if answer["error"] == Reason::DomainExists.as_str() {
                 answer["value"] = json!(record_value(&state.token));
@@ -204,7 +181,7 @@ impl Gateway {
         let token = new_token();
         let value = record_value(&token);
         let outputs = json!({ "token": token, "label": label, "value": value });
-        let Some(line) = self.write_proof(&mut held, None, "domain_add", domain, None, outputs)
+        let Some(line) = self.write_proof(&mut domains, None, "domain_add", domain, None, outputs)
         else {
             return record_failed();
         };
@@ -265,11 +242,19 @@ impl Gateway {
         }
     }
 
-    /// The token of a domain, or `no_token`.
+    /// The token of a domain for a proof check, or `no_token`. No lookup goes out for a line that the
+    /// record cannot take, so the record is compared first.
     pub(crate) fn token(&self, domain: &str) -> Result<String, NoProof> {
-        let held = self.current_domains().ok_or(NoProof::Record)?;
-        let state = held.domains.get(domain).ok_or(Reason::NoToken)?;
-        Ok(state.token.clone())
+        let token = {
+            let domains = self.current_domains().ok_or(NoProof::Record)?;
+            let state = domains.get(domain).ok_or(Reason::NoToken)?;
+            state.token.clone()
+        };
+        self.lock_record().check().map_err(|e| {
+            eprintln!("seawall-gatewayd: no proof check of {domain}: {e}");
+            NoProof::Record
+        })?;
+        Ok(token)
     }
 
     /// Writes the result of a proof check and says whether the write worked.
@@ -291,8 +276,8 @@ impl Gateway {
             "cname": proof.cname,
         });
         let state = Some(state_of(proof));
-        let mut held = self.current_domains()?;
-        self.write_proof(&mut held, corr, action, domain, state, outputs)
+        let mut domains = self.current_domains()?;
+        self.write_proof(&mut domains, corr, action, domain, state, outputs)
     }
 
     /// Writes one `proof` line and keeps the state after it. It folds the line into a copy of the
@@ -300,14 +285,14 @@ impl Gateway {
     /// in the record. The caller holds the lock of the state.
     fn write_proof(
         &self,
-        held: &mut HeldDomains,
+        domains: &mut Domains,
         corr: Option<&str>,
         action: &str,
         domain: &str,
         state: Option<State>,
         outputs: Value,
     ) -> Option<ProofLine> {
-        let mut next = held.domains.clone();
+        let mut next = domains.clone();
         let mut lapsed = false;
         let entry = Entry {
             kind: Kind::Proof,
@@ -316,7 +301,7 @@ impl Gateway {
             state,
         };
         let inputs = json!({ "method": "dns" });
-        let fingerprint = self.write_held(held, action, corr, inputs, entry, |event| {
+        let fold = |event: &mut Event| {
             // The fields of the line that the fold reads.
             next.add(&json!({
                 "time": event.time,
@@ -333,16 +318,16 @@ impl Gateway {
                 event.outputs["lapsed"] = json!(lapsed);
             }
             Ok(())
-        })?;
-        held.domains = next;
+        };
+        let (fingerprint, _) = self.write_event(Some(action), corr, inputs, entry, fold)?;
+        *domains = next;
         Some(ProofLine {
             fingerprint,
             lapsed,
         })
     }
 
-    /// Writes a line of a daily run that is no `proof` line. It belongs to the record that holds the
-    /// other lines of the run, so it needs the current state too.
+    /// Writes a line of a daily run that is no `proof` line, so it changes no state.
     pub(crate) fn write_run_line(
         &self,
         run: &str,
@@ -350,91 +335,23 @@ impl Gateway {
         inputs: Value,
         entry: Entry,
     ) -> Option<String> {
-        let mut held = self.current_domains()?;
-        self.write_held(&mut held, action, Some(run), inputs, entry, |_| Ok(()))
+        self.write_event(Some(action), Some(run), inputs, entry, |_| Ok(()))
+            .map(|(fingerprint, _)| fingerprint)
     }
 
-    /// Writes a line to the record that the state belongs to, and to no other: since the state was
-    /// taken, a failed append of another request can have opened the record again.
-    fn write_held(
-        &self,
-        held: &mut HeldDomains,
-        action: &str,
-        corr: Option<&str>,
-        inputs: Value,
-        entry: Entry,
-        prepare: impl FnOnce(&mut Event) -> Result<(), String>,
-    ) -> Option<String> {
-        let opening = held.opening;
-        // The writer lock is held while this runs.
-        let checked = |event: &mut Event| {
-            if opening != Some(self.openings.load(Ordering::Relaxed)) {
-                return Err("the record was opened again during the operation".into());
-            }
-            prepare(event)
-        };
-        let (fingerprint, _) = self.write_event(Some(action), corr, inputs, entry, checked)?;
-        held.last.clone_from(&fingerprint);
-        Some(fingerprint)
-    }
-
-    /// The lock on the state of the domains, with the state as the record has it. `None` when the
-    /// state had to be read again and that failed: the operation then answers and writes nothing from
-    /// it, and the next use tries again.
-    fn current_domains(&self) -> Option<MutexGuard<'_, HeldDomains>> {
-        let mut held = self.lock_domains();
-        let is_current = {
-            let record = self.lock_record();
-            record.is_some() && held.opening == Some(self.openings.load(Ordering::Relaxed))
-        };
-        if !is_current {
-            match self.read_domains(&held.last) {
-                Ok(read) => *held = read,
-                Err(e) => {
-                    eprintln!("seawall-gatewayd: reading the domains of the record: {e}");
-                    // The writer can belong to a folder that is not the record. The next append
-                    // opens the record again.
-                    *self.lock_record() = None;
-                    return None;
+    /// The lock on the state of the domains, as [`current`] gives it.
+    fn current_domains(&self) -> Option<MutexGuard<'_, Domains>> {
+        current(&self.domains, || {
+            let mut domains = self.config.no_domains();
+            let mut folded = Ok(());
+            self.read_record(|line| {
+                if folded.is_ok() {
+                    folded = domains.add(&line);
                 }
-            }
-        }
-        Some(held)
-    }
-
-    /// The lock on the state of the domains. The poison of a panic is cleared, so one panic causes
-    /// one new read and not one for each later operation.
-    fn lock_domains(&self) -> MutexGuard<'_, HeldDomains> {
-        self.domains.lock().unwrap_or_else(|poisoned| {
-            self.domains.clear_poison();
-            let mut held = poisoned.into_inner();
-            held.opening = None;
-            held
-        })
-    }
-
-    /// Reads the state of the domains from the record. It refuses a record without the line with the
-    /// fingerprint `known`: a record only grows, so that is another one, such as an empty folder or a
-    /// copy from before that line.
-    fn read_domains(&self, known: &str) -> Result<HeldDomains, String> {
-        let mut domains = self.config.no_domains();
-        let mut folded = Ok(());
-        let mut found = false;
-        let (opening, last) = self.read_again(|line| {
-            // Each line holds the fingerprint of the line before it.
-            found |= line["prev"] == known;
-            if folded.is_ok() {
-                folded = domains.add(&line);
-            }
-        })?;
-        folded.map_err(|e| e.to_string())?;
-        if !found && last != known {
-            return Err("the record lacks a line that it had before".into());
-        }
-        Ok(HeldDomains {
-            domains,
-            last,
-            opening: Some(opening),
+            })
+            .map_err(|e| e.to_string())?;
+            folded.map_err(|e| e.to_string())?;
+            Ok(domains)
         })
     }
 
@@ -472,13 +389,11 @@ fn state_of(proof: &DnsProof) -> State {
 mod tests {
     use super::*;
 
-    use std::fs::{self, OpenOptions};
-    use std::io::Write;
-    use std::thread;
+    use std::fs;
 
     use domain::lookup::{MAX_DETAIL, Refusal};
 
-    use crate::tests::test_gateway;
+    use crate::tests::{poison, test_gateway};
 
     const A: &str = "a.example";
 
@@ -493,9 +408,9 @@ mod tests {
         gateway.domain_add(&caller, &json!({ "op": "domain_add" }), A)
     }
 
-    /// An append that reports an error can leave its line in the record.
+    /// A panic can come between the line and the change of the state.
     #[test]
-    fn a_line_that_the_state_missed_counts_after_a_failed_write() {
+    fn a_line_that_the_state_missed_counts_after_a_panic() {
         let (gateway, dir) = test_gateway("domains-missed");
         let token = "b".repeat(64);
         let entry = Entry {
@@ -510,35 +425,11 @@ mod tests {
                 .write_inputs(Some("domain_add"), inputs, None, entry)
                 .is_some()
         );
-        // The start of another line, as a kill or a full disk leaves it.
-        let record = &gateway.config.record;
-        let last = evidence::record_files(record).unwrap().pop().unwrap();
-        let mut file = OpenOptions::new().append(true).open(last).unwrap();
-        file.write_all(br#"{"v":4,"insta"#).unwrap();
-        *gateway.lock_record() = None;
+        poison(&gateway.domains);
         let answer = add(&gateway);
         assert_eq!(answer["error"], "domain_exists", "{answer}");
         assert_eq!(answer["value"], record_value(&token));
-        evidence::verify_chain(record).unwrap();
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    /// Another request can fail its append while an operation holds the state.
-    #[test]
-    fn a_record_that_was_opened_again_during_an_operation_gets_no_line() {
-        let (gateway, dir) = test_gateway("domains-opened");
-        let mut held = gateway.current_domains().unwrap();
-        *gateway.lock_record() = None;
-        let outputs = json!({ "token": new_token() });
-        let line = gateway.write_proof(&mut held, None, "domain_add", A, None, outputs);
-        assert!(line.is_none());
-        assert!(held.domains.get(A).is_none());
-        drop(held);
-        let record = &gateway.config.record;
-        assert!(evidence::read_all(record).unwrap().is_empty());
-        // The next operation reads the record and goes on.
-        assert_eq!(add(&gateway)["ok"], true);
-        assert_eq!(evidence::read_all(record).unwrap().len(), 1);
+        evidence::verify_chain(&gateway.config.record).unwrap();
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -546,19 +437,16 @@ mod tests {
     fn a_panic_with_the_domains_held_causes_one_read_of_the_record() {
         let (gateway, dir) = test_gateway("domains-panic");
         assert_eq!(add(&gateway)["ok"], true);
-        let joined = thread::scope(|scope| {
-            let holder = scope.spawn(|| {
-                let mut held = gateway.lock_domains();
-                held.domains = gateway.config.no_domains();
-                panic!("poison the lock of the domains for the test");
-            });
-            holder.join()
-        });
-        assert!(joined.is_err());
+        *gateway.domains.lock().unwrap() = gateway.config.no_domains();
+        poison(&gateway.domains);
+        // A read that fails leaves the state as not trusted, and the next operation reads again.
+        let (record, saved) = (&gateway.config.record, dir.join("saved"));
+        fs::rename(record, &saved).unwrap();
+        assert_eq!(add(&gateway), record_failed());
         assert!(gateway.domains.is_poisoned());
+        fs::rename(&saved, record).unwrap();
         assert_eq!(add(&gateway)["error"], "domain_exists");
         assert!(!gateway.domains.is_poisoned());
-        assert!(gateway.lock_domains().opening.is_some());
         fs::remove_dir_all(dir).unwrap();
     }
 
