@@ -5863,9 +5863,11 @@ pub(crate) mod tests {
         assert!(!log::wait(Duration::from_millis(10)));
     }
 
-    /// The thread of the counts writes a count once the record is back, after a try that failed.
+    /// The thread of the counts writes a count once the record is back, after a try that failed. A
+    /// proof check that fails in the meantime does not hold it up either.
     fn the_counts_go_on(name: &str) {
         let (gateway, dir) = test_gateway(name);
+        assert_eq!(domain_flow::tests::add(&gateway)["ok"], true);
         *gateway.lock_refusals() = Refusals::new(Duration::from_millis(100));
         let record = &gateway.config.record;
         let saved = dir.join("saved");
@@ -5873,6 +5875,10 @@ pub(crate) mod tests {
         fs::write(record, b"not a folder").unwrap();
         let answer = Peer::new(&gateway, NO_ROLE[0]).send(b"{}\n");
         assert_eq!(answer["error"], "record_failed");
+        let prover = Arc::clone(&gateway);
+        let proof = thread::spawn(move || prover.token(domain_flow::tests::A).is_err());
+        wait_until("the proof check does not end", || proof.is_finished());
+        assert!(proof.join().unwrap());
         // A failed try of the thread moves the end of the window.
         let end = gateway.lock_refusals().next_end();
         assert!(end.is_some());
@@ -5883,8 +5889,9 @@ pub(crate) mod tests {
         });
         fs::remove_file(record).unwrap();
         fs::rename(&saved, record).unwrap();
-        wait_until("no count line", || !lines(&gateway).is_empty());
-        assert_eq!(lines(&gateway)[0]["outputs"]["counted"], 1);
+        // The first line is the one of the domain.
+        wait_until("no count line", || lines(&gateway).len() > 1);
+        assert_eq!(lines(&gateway)[1]["outputs"]["counted"], 1);
         fs::remove_dir_all(dir).unwrap();
     }
 

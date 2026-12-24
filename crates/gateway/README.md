@@ -96,7 +96,7 @@ The gateway never waits for it.
 *   [src/main.rs](src/main.rs): the service, its socket, the caller's role, the refusals and the record writes.
     It also holds the thread of a run, `status` of a run with its pages, and the `report` request.
     Its run table has one place for a run of `check` and one for a run of `retest`.
-*   [src/log.rs](src/log.rs): the messages about failed record writes on standard error, printed by a thread of their own.
+*   [src/log.rs](src/log.rs): the messages about a record that cannot take a line, printed on standard error by a thread of their own.
     A standard error that blocks holds up neither the counts nor the stop.
 *   [src/no_role.rs](src/no_role.rs): which refused requests of users without a role get a record line, and the counts of the others.
 *   [src/scope.rs](src/scope.rs): the scope file and its checks, the profile of each target, the `[[domain]]` tables, the host-key pin and the expected helper checksum.

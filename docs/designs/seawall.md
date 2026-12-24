@@ -648,7 +648,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     *   One thread writes the counts.
         SIGTERM and SIGINT write every open count, then end the gateway with code 0.
         A failed write of a count ends neither the thread nor the stop, also when standard error cannot take the message about it.
-        Another thread prints the messages about failed writes from a queue of 64, so a standard error that blocks holds up neither of them.
+        Another thread prints the messages about a record that cannot take a line from a queue of 64, so a standard error that blocks holds up neither of them.
         A message that finds the queue full is lost, and the next one that gets a place names the number of the lost ones.
         The stop waits at most 2 seconds until the messages are printed.
         SIGKILL, a crash or a power loss loses the open counts.
@@ -1427,7 +1427,7 @@ Crate order, each depending only on those before it: `evidence`.
 *   `crates/gateway/README.md` (Create): the arguments of `seawall-gatewayd`, the files of the crate, its test command and its design sections.
 *   `crates/gateway/src/main.rs` (Create): the service, its socket, caller identity, the record writer, the refusals, the thread that writes the counts of `no_role.rs`, and the stop by SIGTERM or SIGINT.
     Its unit tests cover two users without a role that send 500 requests each, the shared count, an operator who is served meanwhile, a line that is too long, a count line that cannot be written, and the thread.
-*   `crates/gateway/src/log.rs` (Create): the thread that prints the messages about failed record writes and the error that ends a start, with its queue ("Messages").
+*   `crates/gateway/src/log.rs` (Create): the thread that prints the messages about a record that cannot take a line and the error that ends a start, with its queue ("Messages").
 *   `crates/gateway/src/no_role.rs` (Create): the windows and the counts of the refused requests without a role ("Messages"), with no record and no thread, so its unit tests give the time.
 *   `crates/gateway/src/scope.rs` (Create): the scope file and its checks, the profile of each target, the domains, the lookup by name, the host-key pin and its SHA-256 fingerprint, and the expected helper checksums: `expected_helper_checksums()` gives the lines of `helper/SHA256SUMS` and `helper/SHA256SUMS.previous`, built into the gateway.
 *   `crates/gateway/src/read.rs` (Create): runs `seawall-helper inspect` over SSH as `seawall-read` for any fact of the closed list.
