@@ -20,16 +20,37 @@ pub const STATE_DIR: &str = "/var/lib/seawall-target";
 /// each saved state. It is outside [`STATE_DIR`], so that `pending` needs no look at that folder.
 pub const PENDING_DIR: &str = "/var/lib/seawall-pending";
 
-/// The names in the folder of one kind. A folder that does not exist has none. Any other failed read
-/// is an error, because the caller takes a plan that is not listed as one with no saved state.
+/// The names in the folder of one kind. A folder that does not exist has none, unless the folder of the
+/// saved states of the kind is there. Any other failed read is an error, because the caller takes a
+/// plan that is not listed as one with no saved state.
+///
+/// The helper makes the folder of the names first. So the saved states with no names say that somebody
+/// removed the names, or that their file system is not mounted. Only the existence of the folder of the
+/// saved states is asked, never what is in it. The names are read again after it, because a first
+/// `apply` can make both folders between the two looks.
 fn names(host: &dyn Host, kind: Kind) -> Result<Vec<String>, Cannot> {
     let dir = Path::new(PENDING_DIR).join(kind.folder());
-    host.list_names(&dir).or_else(|e| match e {
-        FsError::Io(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-        FsError::Io(e) if e.kind() == io::ErrorKind::NotADirectory => {
-            Err(Cannot(format!("{} is not a directory", dir.display())))
+    let is_missing =
+        |e: &FsError| matches!(e, FsError::Io(e) if e.kind() == io::ErrorKind::NotFound);
+    let mut names = host.list_names(&dir);
+    if names.as_ref().is_err_and(is_missing) {
+        let state = Path::new(STATE_DIR).join(kind.folder());
+        match host.has_entry(&state) {
+            Ok(false) => return Ok(Vec::new()),
+            Ok(true) => names = host.list_names(&dir),
+            Err(_) => return Err(Cannot(format!("{} cannot be read", state.display()))),
         }
-        _ => Err(Cannot(format!("{} cannot be read", dir.display()))),
+    }
+    names.map_err(|e| match e {
+        e if is_missing(&e) => Cannot(format!(
+            "{} is missing, but {STATE_DIR}/{} is there",
+            dir.display(),
+            kind.folder()
+        )),
+        FsError::Io(e) if e.kind() == io::ErrorKind::NotADirectory => {
+            Cannot(format!("{} is not a directory", dir.display()))
+        }
+        _ => Cannot(format!("{} cannot be read", dir.display())),
     })
 }
 
@@ -81,6 +102,7 @@ pub(super) fn pending(host: &dyn Host) -> Result<String, Cannot> {
 #[cfg(test)]
 mod tests {
     use std::io;
+    use std::path::PathBuf;
 
     use protocol::facts::Fact;
 
@@ -117,6 +139,39 @@ mod tests {
         for kind in ["ssh", "account", "firewall"] {
             let fake = Fake::new().program(LIST_UNITS, 0, "").names(kind, &["p1"]);
             assert_eq!(fake.read(Fact::Pending, None).unwrap(), "p1", "{kind}");
+        }
+    }
+
+    /// The folder of the names of a kind is missing. With no state folder of the kind there is no plan.
+    /// Else the names are lost, and never `none`: only the existence of the state folder is read.
+    #[test]
+    fn a_missing_folder_of_the_names() {
+        for kind in ["ssh", "account", "firewall"] {
+            let state = PathBuf::from("/var/lib/seawall-target").join(kind);
+            for (there, reason) in [
+                (
+                    Some(true),
+                    format!(
+                        "/var/lib/seawall-pending/{kind} is missing, but {} is there",
+                        state.display()
+                    ),
+                ),
+                (None, format!("{} cannot be read", state.display())),
+            ] {
+                let mut fake = Fake::new().program(LIST_UNITS, 0, "");
+                fake.nonces.insert(state.clone(), there);
+                assert_eq!(fake.read(Fact::Pending, None).unwrap_err(), reason);
+                assert!(
+                    fake.read
+                        .borrow()
+                        .iter()
+                        .all(|p| p.parent() == state.parent())
+                );
+                // With the names there, the state folder is not asked.
+                let mut fake = Fake::new().program(LIST_UNITS, 0, "").names(kind, &["p1"]);
+                fake.nonces.insert(state.clone(), there);
+                assert_eq!(fake.read(Fact::Pending, None).unwrap(), "p1");
+            }
         }
     }
 

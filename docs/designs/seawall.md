@@ -233,7 +233,7 @@ It has six modes:
     A signed plan that fails a check is refused with exit 64 and the line `seawall-helper: refused: <reason>`, and the target's configuration stays unchanged.
     Most checks come right after the argument checks, before the helper creates the state folder or takes the lock.
     Two come later for every step type: the second `plan_expired` check, which reads the clock again, and `plan_replayed`.
-    By then the helper has created `/var/lib/seawall-target` and the folder of the step's kind if they were missing, and taken the lock on the `.lock` file.
+    By then the helper has created the folders of the step's kind in `/var/lib/seawall-pending` and `/var/lib/seawall-target` if they were missing, and taken the lock on the `.lock` file.
     They are its first act under the lock, with the claim of the block's nonce, so a check that fails later leaves a used block and no copy of the block can run after it.
     The helper uses their result only after the checks of the plan id: a saved state or a loaded timer exits 3, also when the nonce is used or the block has expired.
     For `firewall_restrict_port`, a third `plan_expired` check follows the wait for the second lock, and the block is used by then.
@@ -294,7 +294,7 @@ Exit codes:
     One line on stderr gives the reason.
     An argument refusal comes before the helper runs any command.
     A signed plan that fails a check leaves the target's configuration unchanged.
-    The later `plan_expired` checks and `plan_replayed` come after the helper created the state folder `/var/lib/seawall-target`, the folder of the kind in it and its `.lock` file if they were missing, took the lock and ran `systemctl show` for the loaded-timer check, as the `apply` bullet says.
+    The later `plan_expired` checks and `plan_replayed` come after the helper created `/var/lib/seawall-pending` and `/var/lib/seawall-target`, the folder of the kind in each and the `.lock` file if they were missing, took the lock and ran `systemctl show` for the loaded-timer check, as the `apply` bullet says.
     `apply cancel` exits 0, 1 or 64, never 2 or 3.
     It exits 64 with `plan_replayed` for a used nonce, and 1 when it cannot create the nonce file or write it to the disk.
 
@@ -309,7 +309,8 @@ The timer has one name for each plan id, so `apply` exits 3 for a plan id that h
 `confirm` and `reverse` get no kind and look in each folder.
 They refuse a saved state whose step has another kind than its folder, with exit 2.
 Only a fault or a person can put one plan id in two kinds.
-`confirm` then exits 2 and leaves the timer armed, and `reverse` handles each kind on its own and gives the highest exit code with every reason.
+`confirm` then exits 2 and leaves the timer armed, and `reverse` handles each kind on its own and gives every reason.
+Its exit code is then the highest one, and 2 when it reversed one kind and failed in another, because the target is no longer as before.
 
 The folder `/var/lib/seawall-pending/<kind>/` holds an empty file for each saved state, with the plan id as its name.
 The fact `pending` merges these names with the timers, so it needs no access to the saved states.
@@ -317,7 +318,21 @@ The folders have mode 0755 and hold no secret, because the timers show the plan 
 `apply` puts the name on the disk before the saved state gets its place, and `reverse` removes the name after the saved state.
 So a run that is cut off can leave a name with no saved state, and never a saved state with no name.
 Such a name only keeps the plan open: `reverse` clears it and still exits 1 with `no applied step for <plan id>`, and an `apply` of the plan id accepts it.
-When the state folder is missing too, `reverse` creates it for its lock, and only when there is a name to clear.
+
+The target never says that nothing is applied while a change can still be applied.
+A missing folder can mean a file system that is not mounted, so no mode takes it as a proof that a saved state is gone:
+
+*   `apply` and `apply cancel` make the folder of the names of a kind, and put it on the disk, before the state folder of that kind.
+    So a target that never had a plan of a kind has neither folder, and one folder without the other is a fault or a cut-off first run.
+*   `reverse` clears a name only when the state folder of its kind exists and holds no saved state of the plan.
+    Else it keeps the name, creates nothing and exits 1, and the reason names the missing folder.
+*   `apply` and `apply cancel` exit 1 with the block unused when any kind has names and no state folder.
+    With a new state folder there, a later `reverse` clears a name whose saved state is only hidden.
+*   `apply` exits 1 when the folder of the names is missing and the kind has a saved state.
+    A new folder there leaves out that saved state.
+    The nonce of the block is unused then.
+*   `pending` exits 1 when the folder of the names is missing and the state folder of its kind exists.
+
 `confirm` creates and clears nothing.
 The saved state of `account_lock` holds the `passwd -S` letter and the prior expiry date of the account, and the reverse restores both exactly, "never" included.
 
@@ -439,7 +454,9 @@ They live in `crates/protocol`, and [check_library.md](check_library.md) extends
     `pending` (the plan ids with a scheduled reverse or a name in `/var/lib/seawall-pending/<kind>/`, one per line and sorted, or `none`).
     Each saved state has such a name, and a run that was cut off can leave the name of a plan with neither a saved state nor a timer.
     When a folder of the names cannot be read or is not a folder, `pending` exits 1 and never prints `none`, because the gateway takes a plan that is not listed as one with no saved state.
-    A missing folder gives no name.
+    A missing folder gives no name when the state folder of its kind is missing too.
+    When that state folder exists, `pending` exits 1.
+    It asks only whether the folder exists, and never reads what it holds.
     `os_release` (`<id> <version>`, the values of `ID` and `VERSION_ID` in `/etc/os-release`, for example `debian 13` or `ubuntu 24.04`.
     One pair of matching quotes around a value is removed, and each part must match `^[a-z0-9._-]+$`.
     The helper reads only `/etc/os-release`, with no fallback to `/usr/lib/os-release`, its link target on Debian and Ubuntu.

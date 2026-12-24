@@ -9,8 +9,16 @@
 //! lock is common. The folder [`Target::pending_dir`] holds an empty file for each saved state, with
 //! the plan id as its name, in a folder for each kind. The fact `pending` reads these names, so it
 //! needs no look at the saved states. The name comes before the saved state and goes after it, so a
-//! run that is cut off can leave a name with no saved state, and never the other way round. Nothing
-//! here reads or moves the state of a helper from before this layout.
+//! run that is cut off can leave a name with no saved state, and never the other way round.
+//!
+//! The folder of the names of a kind also comes before the folder of its state. So one of the two
+//! alone is a fault, such as a file system that is not mounted, and no run hides it: `pending` fails
+//! when the names are gone ([`crate::inspect`]), `reverse` keeps a name whose state folder is gone
+//! ([`clear_stale_name`]), and `apply` makes neither folder again ([`kind_folder`],
+//! [`names_are_there`]).
+//!
+//! Nothing here reads or moves the state of a helper from before this layout, and such a helper does
+//! not read this one. Every plan is reversed before a helper of the other layout is installed.
 //!
 //! The table of `firewall_restrict_port` also has a file in [`TABLES_DIR`], which the boot unit
 //! [`BOOT_UNIT`] and the drop-in of `nftables.service` load through `load-tables`. A second drop-in
@@ -24,8 +32,8 @@
 //!
 //! The two locks, always in this order:
 //!
-//! 1. [`lock_path`] in the state folder, one for every kind, which `apply`, `confirm` and `reverse` of every step type
-//!    hold for their whole run. It keeps these modes apart from each other.
+//! 1. [`lock_path`] in the state folder, one for every kind, which `apply`, `confirm` and `reverse`
+//!    of every step type hold for their whole run. It keeps these modes apart from each other.
 //! 2. [`tables_lock_path`] in the parent of the table folder. The same three modes take it second,
 //!    for `firewall_restrict_port` only, before their first look at a table file. `load-tables` and
 //!    `load-ruleset` take only this one. It keeps a load apart from the three modes.
@@ -47,7 +55,7 @@ use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use protocol::args::valid_seawall_table;
+use protocol::args::{valid_plan_id, valid_seawall_table};
 use protocol::facts::Fact;
 use protocol::parse::approvers::ApproversError;
 use protocol::parse::passwd_shadow;
@@ -446,13 +454,63 @@ fn kind_dir(target: &dyn Target, kind: Kind) -> PathBuf {
     target.state_dir().join(kind.folder())
 }
 
+/// The folder of the names of the kind.
+fn names_dir(target: &dyn Target, kind: Kind) -> PathBuf {
+    target.pending_dir().join(kind.folder())
+}
+
 /// The state folder and the folder of the kind in it, each created with mode 0700 when it is absent.
 /// Gives the folder of the kind.
+///
+/// The folder of the names comes first and is on the disk before the folder of the kind exists, so
+/// that `pending` can take a kind with no names folder as a fault. When a kind has names and no
+/// folder, its saved states are gone or on a file system that is not mounted. Nothing is made then: a
+/// new folder would be hidden once the file system is back, or would let `reverse` clear the names.
 fn kind_folder(target: &dyn Target, kind: Kind) -> Result<PathBuf, Failure> {
-    private_folder(&target.state_dir())?;
     let dir = kind_dir(target, kind);
-    private_folder(&dir)?;
+    if !fsops::is_directory(&dir) {
+        let names = names_dir(target, kind);
+        ensure_names_dir(target, &names)
+            .and_then(|()| {
+                (names.ancestors().take(3).try_for_each(fsops::sync_dir))
+                    .map_err(|_| format!("cannot sync {}", names.display()))
+            })
+            .and_then(|()| no_lost_state(target))
+            .or_else(|why| quit(EXIT_CANNOT, why))?;
+        private_folder(&target.state_dir())?;
+        private_folder(&dir)?;
+    }
     Ok(dir)
+}
+
+/// Gives the reason when a kind has names and no folder of its state. It takes no lock: the names are
+/// read first, and a name comes after the folder, so a first run at the same time is no fault.
+fn no_lost_state(target: &dyn Target) -> Result<(), String> {
+    for kind in Kind::ALL {
+        let names = names_dir(target, kind);
+        let waiting = match fsops::list_names(&names) {
+            Ok(list) => !list.is_empty(),
+            Err(e) if e.is_missing() => false,
+            Err(_) => return Err(format!("{} cannot be read", names.display())),
+        };
+        let dir = kind_dir(target, kind);
+        if waiting && !fsops::is_directory(&dir) {
+            return Err(format!(
+                "{}, but {} has names",
+                missing(&dir),
+                names.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The reason of a folder that a waiting plan needs and that is not there.
+fn missing(dir: &Path) -> String {
+    format!(
+        "{} is missing, and a file system that is not mounted can be the reason",
+        dir.display()
+    )
 }
 
 /// The shell's `fail_reverse`: leaves the marker `reverse-failed` in the saved state, then
@@ -598,7 +656,7 @@ impl<'a> Plan<'a> {
 
     /// The folder of [`Plan::name_file`].
     fn names_dir(&self) -> PathBuf {
-        self.target.pending_dir().join(self.kind.folder())
+        names_dir(self.target, self.kind)
     }
 
     /// The empty file whose name tells `pending` of the saved state.
@@ -1197,22 +1255,51 @@ pub fn cancel(
     claim(&kind_folder(target, kind)?, &signed)
 }
 
-/// Puts the name of the plan where `pending` reads it, on the disk when it returns: the file, the
-/// folder of the kind, the folder of the names and its parent. A name that is there already is
-/// accepted, because a run that was cut off can have left it. The folders get mode 0755 on their
+/// Makes sure that the folder `names` of a kind and its parent exist. They get mode 0755 on their
 /// descriptors, because the mask of the write modes is 0077. They hold no secret: the timers show the
 /// plan ids to every account already.
-fn write_name(plan: &Plan<'_>) -> Result<(), String> {
-    let owner = plan.target.file_owner();
-    let names = plan.names_dir();
-    for dir in [&plan.target.pending_dir(), &names] {
-        fsops::ensure_dir_with_mode(dir, owner, 0o755).map_err(|e| match e {
+fn ensure_names_dir(target: &dyn Target, names: &Path) -> Result<(), String> {
+    for dir in [&target.pending_dir(), names] {
+        fsops::ensure_dir_with_mode(dir, target.file_owner(), 0o755).map_err(|e| match e {
             fsops::OwnedDirError::NotDirectory | fsops::OwnedDirError::BadOwner => {
                 format!("{} {e}", dir.display())
             }
             _ => format!("cannot create {}", dir.display()),
         })?;
     }
+    Ok(())
+}
+
+/// Fails when the folder of the names is gone while the kind has saved states. A new folder would let
+/// `pending` leave those out. With no saved state there is nothing to leave out, and [`write_name`]
+/// makes the folder again.
+fn names_are_there(plan: &Plan<'_>) -> Result<(), Failure> {
+    let (names, dir) = (plan.names_dir(), plan.kind_dir());
+    // A path that is no folder gets its reason from write_name.
+    if fsops::has_entry(&names).unwrap_or(true) {
+        return Ok(());
+    }
+    match fsops::list_names(&dir) {
+        Ok(list) if !list.iter().any(|n| valid_plan_id(n) && n != SIGNED_DIR) => Ok(()),
+        Ok(_) => quit(
+            EXIT_CANNOT,
+            format!(
+                "{}, but {} has saved states",
+                missing(&names),
+                dir.display()
+            ),
+        ),
+        Err(_) => quit(EXIT_CANNOT, format!("{} cannot be read", dir.display())),
+    }
+}
+
+/// Puts the name of the plan where `pending` reads it, on the disk when it returns: the file, the
+/// folder of the kind, the folder of the names and its parent. A name that is there already is
+/// accepted, because a run that was cut off can have left it. The mode of a folder that such a run
+/// left is set again ([`ensure_names_dir`]).
+fn write_name(plan: &Plan<'_>) -> Result<(), String> {
+    let names = plan.names_dir();
+    ensure_names_dir(plan.target, &names)?;
     let file = plan.name_file();
     let cannot = |what: &str| format!("cannot {what} {}", file.display());
     match fsops::create_new(&file) {
@@ -1239,22 +1326,36 @@ fn remove_name(plan: &Plan<'_>) -> Result<(), fsops::FsError> {
 }
 
 /// Removes the name of a plan that has no saved state in this kind, under the first lock. Gives the
-/// reason when the name stays. The kind folder is synced first: an earlier run can have removed the
-/// saved state and failed at that sync, and the saved state must not come back without its name.
+/// reason when the name stays.
+///
+/// Only the folder of the kind, with no entry of the plan in it, shows that the saved state is gone. A
+/// missing folder can come back with the saved state, when its file system is mounted again. The kind
+/// folder is synced first: an earlier run can have removed the saved state and failed at that sync, and
+/// the saved state must not come back without its name.
 fn clear_stale_name(plan: &Plan<'_>) -> Result<(), String> {
     let cannot = |_| format!("cannot remove {}", plan.name_file().display());
     if !fsops::has_entry(&plan.name_file()).map_err(cannot)? {
         return Ok(());
     }
+    let dir = plan.kind_dir();
+    if !fsops::has_entry(&dir).map_err(cannot)? {
+        return Err(name_stays(plan));
+    }
     // An entry that is no saved state, or a folder that cannot be read, proves nothing.
     if fsops::has_entry(&plan.saved).map_err(cannot)? {
         return Err(format!("{} is not a directory", plan.saved.display()));
     }
-    let dir = plan.kind_dir();
-    if fsops::exists_or_link(&dir) {
-        fsops::sync_dir(&dir).map_err(cannot)?;
-    }
+    fsops::sync_dir(&dir).map_err(cannot)?;
     remove_name(plan).map_err(cannot)
+}
+
+/// The reason of a name that `reverse` keeps, because the folder of the kind is missing.
+fn name_stays(plan: &Plan<'_>) -> String {
+    format!(
+        "{}, so the name {} stays",
+        missing(&plan.kind_dir()),
+        plan.name_file().display()
+    )
 }
 
 /// `apply <step type> <parameter>... <plan id> [<guard delay>]`, after [`crate::parse_args`]
@@ -1301,18 +1402,20 @@ pub fn apply(
     // block is not claimed. The result counts only after the checks of the plan id, whose exit 3
     // says more: another run can have changed the target. On a read-only file system, nothing can be
     // claimed or changed.
-    let claimed = writable(&kind_dir, EXIT_CANNOT).and_then(|()| match &signed {
-        None => Ok(()),
-        Some(signed) => {
-            let now = target.now();
-            if now > signed.block.not_after {
-                refused(Reason::PlanExpired)
-            } else {
-                claim(&kind_dir, signed).inspect(|()| signature::purge(&kind_dir, now))
-            }
-        }
-    });
     let plan = Plan::new(target, step.kind, plan_id);
+    let claimed = writable(&kind_dir, EXIT_CANNOT)
+        .and_then(|()| names_are_there(&plan))
+        .and_then(|()| match &signed {
+            None => Ok(()),
+            Some(signed) => {
+                let now = target.now();
+                if now > signed.block.not_after {
+                    refused(Reason::PlanExpired)
+                } else {
+                    claim(&kind_dir, signed).inspect(|()| signature::purge(&kind_dir, now))
+                }
+            }
+        });
     // In any kind: the timer has one name for each plan id, so two kinds cannot share one.
     if Plan::of_each_kind(target, plan_id)
         .iter()
@@ -1512,20 +1615,12 @@ fn no_applied_step(plan_id: &str) -> String {
     format!("no applied step for {plan_id}")
 }
 
-/// Whether a `reverse` with no state folder has a name to clear. A name that cannot be looked up
-/// counts, so that the run under the lock tells of it.
-fn has_stale_name(target: &dyn Target, plan_id: &str) -> bool {
-    Plan::of_each_kind(target, plan_id)
-        .iter()
-        .any(|plan| fsops::has_entry(&plan.name_file()).unwrap_or(true))
-}
-
 /// The shell's `write_mode_plan` after the argument checks: tells the timer's own reverse, enters
 /// the write mode, takes the first lock and looks for the saved state in each kind.
 ///
 /// A plan with no saved state exits 1. A `reverse` then also clears the name that a run which was cut
-/// off left for `pending`, and creates a state folder that is missing, for its lock, only when there
-/// is such a name. `confirm` creates and clears nothing.
+/// off left for `pending`, or says why the name stays ([`clear_stale_name`]). With no state folder
+/// there is no lock, so nothing is created and every name stays. `confirm` clears nothing.
 fn write_mode_plan<'a>(
     target: &'a dyn Target,
     reverse: bool,
@@ -1548,13 +1643,17 @@ fn write_mode_plan<'a>(
     }
     enter_write_mode();
     if !fsops::is_directory(&target.state_dir()) {
-        if !reverse || !has_stale_name(target, plan_id) {
-            return quit(EXIT_CANNOT, no_applied_step(plan_id));
+        let mut reasons = vec![no_applied_step(plan_id)];
+        if reverse {
+            // A name that cannot be looked up counts as one that stays.
+            reasons.extend(
+                Plan::of_each_kind(target, plan_id)
+                    .iter()
+                    .filter(|plan| fsops::has_entry(&plan.name_file()).unwrap_or(true))
+                    .map(name_stays),
+            );
         }
-        private_folder(&target.state_dir()).map_err(|failure| Failure {
-            reason: format!("{}, and {}", no_applied_step(plan_id), failure.reason),
-            ..failure
-        })?;
+        return quit(EXIT_CANNOT, reasons.join(", and "));
     }
     // The timer runs the helper as the main process of the service, so its PID tells that run
     // also when the control group check above does not.
@@ -1622,7 +1721,8 @@ fn remove_saved(plan: &Plan<'_>, keep: bool) -> Result<(), fsops::FsError> {
 }
 
 /// The step of a saved state, read and checked again. The words are checked one by one, the line
-/// must read back the same, and the step must have the kind of the folder that holds it. The shell splits the line on blanks, tabs and newlines.
+/// must read back the same, and the step must have the kind of the folder that holds it. The shell
+/// splits the line on blanks, tabs and newlines.
 fn saved_step(plan: &Plan<'_>) -> Result<Step, String> {
     let plan_id = plan.plan_id;
     let step_file = plan.saved.join("step");
@@ -1793,7 +1893,8 @@ fn keep_and_stop_timer(plan: &Plan<'_>, step: &Step) -> Result<(), Failure> {
 /// `seawall-reverse-<plan id>.service`.
 ///
 /// When a plan id has a saved state in two kinds, each one is reversed, and a failure of one does not
-/// stop the other. The run then gives the highest exit code and every reason.
+/// stop the other. The run then gives every reason and the highest exit code, and [`EXIT_CHANGED`]
+/// when one kind was reversed, because the target is no longer as before.
 pub fn reverse(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
     let mode = write_mode_plan(target, true, plan_id)?;
     let failures: Vec<Failure> = mode
@@ -1801,9 +1902,12 @@ pub fn reverse(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
         .iter()
         .filter_map(|plan| reverse_kind(plan, mode.timer_run, mode.wait).err())
         .collect();
-    let Some(code) = failures.iter().map(|failure| failure.code).max() else {
+    let Some(mut code) = failures.iter().map(|failure| failure.code).max() else {
         return Ok(());
     };
+    if failures.len() < mode.plans.len() {
+        code = code.max(EXIT_CHANGED);
+    }
     let reasons: Vec<String> = failures.into_iter().map(|failure| failure.reason).collect();
     quit(code, reasons.join("; "))
 }
@@ -3076,7 +3180,7 @@ mod tests {
         assert!(fake.calls().is_empty());
         let fake = Fake::new("state-parent");
         std::fs::remove_dir_all(&fake.root).unwrap();
-        let reason = format!("cannot create {}", fake.state().display());
+        let reason = format!("cannot create {}", fake.pending().display());
         assert_eq!(apply_ssh(&fake, None), fail(1, &reason));
     }
 
@@ -3099,9 +3203,13 @@ mod tests {
         ]
     }
 
-    /// The syncs of a claim: the nonce file, the folder `signed`, the kind folder, the state folder and
-    /// its parent.
-    const CLAIM: usize = 5;
+    /// The syncs before the first folder of a kind is made: the folder of its names, the parent of that
+    /// and `/var/lib`.
+    const FOLDERS: usize = 3;
+
+    /// The syncs of a first claim: [`FOLDERS`], then the nonce file, the folder `signed`, the kind
+    /// folder, the state folder and its parent.
+    const CLAIM: usize = FOLDERS + 5;
 
     /// The syncs of the saved state after its files: its folder, the name with its two folders and the
     /// parent of those, the kind folder, the state folder and its parent.
@@ -3123,6 +3231,11 @@ mod tests {
         assert!(files.len() >= 3, "{files:?}");
         assert!(files.iter().all(|&(_, size)| size > 0), "{files:?}");
         let mut synced = fsops::sync_log::synced();
+        let mut paths = fsops::sync_log::paths();
+        if paths[0].starts_with(fake.pending()) {
+            synced.drain(..FOLDERS);
+            paths.drain(..FOLDERS);
+        }
         let signed = fake.saved().with_file_name(SIGNED_DIR);
         let nonces = fsops::list_names(&signed).unwrap();
         assert_eq!(nonces.len(), 1);
@@ -3133,12 +3246,12 @@ mod tests {
         let kind = saved.parent().unwrap();
         let chain = [&signed, kind, &fake.state(), &fake.root].map(|p| id(p).0);
         assert_eq!([1, 2, 3, 4].map(|i| synced[i].0), chain);
-        synced.drain(..CLAIM);
+        synced.drain(..CLAIM - FOLDERS);
         let mut first = synced[..files.len()].to_vec();
         first.sort_unstable();
         assert_eq!(first, files);
         // All that comes before the rename has the temporary name at its sync.
-        let paths = fsops::sync_log::paths().split_off(CLAIM);
+        let paths = paths.split_off(CLAIM - FOLDERS);
         let tmp = fake.tmp();
         assert!(
             paths[..files.len()]
@@ -3223,7 +3336,9 @@ mod tests {
                 };
                 // One sync that fails, or each one from there on.
                 for end in [fail_at + 1, usize::MAX] {
-                    fsops::sync_log::start(fail_at..end);
+                    // The first run made the folders, so the second one has fewer syncs.
+                    let made = if end == usize::MAX { FOLDERS } else { 0 };
+                    fsops::sync_log::start(fail_at - made..end);
                     let result = apply(&fake, Some(300));
                     fsops::sync_log::start(0..0);
                     assert_eq!(result, fail(1, &reason), "{fail_at}");
@@ -3271,9 +3386,12 @@ mod tests {
         ),
     ];
 
-    /// The syncs of an `apply` before its step: the claim, the saved files with their folder, the
-    /// chain of the name, and the chain of the saved state.
-    const SAVE: [&str; 14] = [
+    /// The syncs of a first `apply` before its step: the folders of the names, the claim, the saved
+    /// files with their folder, the chain of the name, and the chain of the saved state.
+    const SAVE: [&str; 17] = [
+        "pending/<kind>",
+        "pending",
+        "",
         "state/<kind>/signed/<nonce>",
         "state/<kind>/signed",
         "state/<kind>",
@@ -6405,7 +6523,7 @@ mod tests {
         let reason = lock_reason(&fake.state().join(".lock"));
         let input = signed(Some(300));
         // The claim cannot reach the disk: no run applied the step, so exit 1.
-        fsops::sync_log::start(0..1);
+        fsops::sync_log::start(FOLDERS..FOLDERS + 1);
         let result = apply_signed(&fake, Some(300), &input);
         fsops::sync_log::start(0..0);
         let sync = format!("cannot sync {}", nonce_file(&fake).display());
@@ -6643,7 +6761,7 @@ mod tests {
 
     #[test]
     fn a_nonce_that_cannot_reach_the_disk_stops_the_apply() {
-        for fail_at in 0..CLAIM {
+        for fail_at in FOLDERS..CLAIM {
             for end in [fail_at + 1, usize::MAX] {
                 let fake = Fake::new("nonce-disk").fact("ssh_password_login", &["disabled"]);
                 let input = signed(Some(300));
@@ -6887,7 +7005,8 @@ mod tests {
         assert_eq!(fsops::sync_log::synced().len(), CLAIM);
         // The state folder was absent. No lock file, no saved state.
         assert_eq!(state_names(&fake), [format!("ssh/signed/{NONCE}")]);
-        assert!(!fake.pending().exists());
+        // The folder of the names comes with the folder of the kind, and it has no name.
+        assert_eq!(entries(&fake.name(Kind::Ssh).with_file_name("")), 0);
         for dir in [fake.state(), fake.kind(Kind::Ssh), fake.signed()] {
             let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
             assert_eq!(mode & 0o7777, 0o700, "{}", dir.display());
@@ -7030,7 +7149,7 @@ mod tests {
         let reason = format!("cannot write {}", nonce_file(&fake).display());
         assert_eq!(result, fail(1, &reason));
         assert_eq!(text(&nonce_file(&fake)), "");
-        for fail_at in 0..CLAIM {
+        for fail_at in FOLDERS..CLAIM {
             let fake = Fake::new("cancel-sync");
             fsops::sync_log::start(fail_at..fail_at + 1);
             let result = cancel_signed(&fake, None, &input);
@@ -7288,6 +7407,21 @@ mod tests {
         assert!(fake.called("usermod -U admin"));
         assert_eq!(fake.listed(), [Kind::Ssh]);
 
+        // One is reversed and the other one changes nothing: the target is not as before.
+        let table = [
+            ("step", "firewall_restrict_port 22 10.0.0.1\n"),
+            ("table", "seawall-p1\n"),
+        ];
+        let fake = undo_machine("ssh-copy", true).with_saved_in(Kind::Firewall, &table);
+        let held = hold(&fake.tables_lock());
+        let reason = lock_reason(&fake.tables_lock());
+        assert_eq!(reverse(&fake, P), fail(2, &reason));
+        assert_undone(&fake, "ssh-copy", "lock");
+        assert_eq!(fake.listed(), [Kind::Firewall]);
+        // Alone, the same failure exits 1.
+        assert_eq!(reverse(&fake, P), fail(1, &reason));
+        drop(held);
+
         // Both fail: the highest exit code and every reason.
         let fake = both(&[("step", "x\n")]);
         let ssh = fake.kind(Kind::Ssh);
@@ -7437,9 +7571,8 @@ mod tests {
         }
         // A folder in the place of the name.
         let fake = step_machine(Kind::Ssh);
-        std::fs::create_dir(fake.pending()).unwrap();
-        std::fs::create_dir(fake.name(Kind::Ssh).parent().unwrap()).unwrap();
-        std::fs::create_dir(fake.name(Kind::Ssh)).unwrap();
+        std::fs::create_dir_all(fake.kind(Kind::Ssh)).unwrap();
+        std::fs::create_dir_all(fake.name(Kind::Ssh)).unwrap();
         let reason = format!("cannot sync {}", fake.name(Kind::Ssh).display());
         assert_eq!(apply_kind(&fake, Kind::Ssh), fail(1, &reason));
         assert!(!fake.saved().exists());
@@ -7500,8 +7633,9 @@ mod tests {
         }
     }
 
-    /// A name with no saved state, with each folder there or gone. `reverse` clears it and makes no
-    /// folder but the state folder, for its lock. `confirm` changes nothing.
+    /// A name with no saved state, with each folder there or gone. Only the folder of the kind shows
+    /// that the saved state is gone, so `reverse` clears the name only then. It makes no folder, and
+    /// `confirm` changes nothing.
     #[test]
     fn a_stale_name_is_cleared_by_reverse_only() {
         const NONE: &str = "no applied step for p1";
@@ -7517,16 +7651,22 @@ mod tests {
                 let before = machine(&fake);
                 assert_eq!(confirm(&fake, P), fail(1, NONE), "{why}");
                 assert_eq!(machine(&fake), before, "{why}");
-                assert_eq!(reverse(&fake, P), fail(1, NONE), "{why}");
-                assert_eq!(fake.listed(), [], "{why}");
-                assert_eq!(fake.kind(kind).exists(), folders == "kind", "{why}");
-                if folders == "none" {
-                    let mode = std::fs::metadata(fake.state()).unwrap().mode();
-                    assert_eq!(mode & 0o7777, 0o700);
+                let stays = format!(
+                    "{NONE}, and {} is missing, and a file system that is not mounted can be the \
+                     reason, so the name {} stays",
+                    fake.kind(kind).display(),
+                    fake.name(kind).display()
+                );
+                let there = folders == "kind";
+                let want = if there { NONE } else { &stays };
+                assert_eq!(reverse(&fake, P), fail(1, want), "{why}");
+                assert_eq!(fake.listed().is_empty(), there, "{why}");
+                if !there {
+                    assert_eq!(machine(&fake), before, "{why}");
                 }
                 assert!(guard_stays(&fake), "{why}");
-                // Harmless again.
-                assert_eq!(reverse(&fake, P), fail(1, NONE), "{why}");
+                // The same again.
+                assert_eq!(reverse(&fake, P), fail(1, want), "{why}");
             }
         }
         // No name and no state folder: nothing is made.
@@ -7539,6 +7679,104 @@ mod tests {
         let fake = Fake::new("stale-other").with_name(Kind::Ssh);
         assert_eq!(reverse(&fake, "p2"), fail(1, "no applied step for p2"));
         assert_eq!(fake.listed(), [Kind::Ssh]);
+    }
+
+    /// The file system of the state folder is not mounted for a while: the plan stays listed, and no
+    /// `apply` or `cancel` of any kind makes a folder under the mount point. With the state back,
+    /// `reverse` undoes the plan.
+    #[test]
+    fn a_state_folder_that_comes_back_still_has_its_name() {
+        for kind in Kind::ALL {
+            // The mount point is there or gone.
+            for mount_point in [true, false] {
+                let fake = undo_machine(undo_name(kind), true);
+                let away = fake.root.join("away");
+                std::fs::rename(fake.state(), &away).unwrap();
+                if mount_point {
+                    std::fs::create_dir(fake.state()).unwrap();
+                }
+                assert_eq!(reverse(&fake, P).unwrap_err().code, 1);
+                let reason = format!(
+                    "{} is missing, and a file system that is not mounted can be the reason, but {} \
+                     has names",
+                    fake.kind(kind).display(),
+                    fake.name(kind).parent().unwrap().display()
+                );
+                for other in Kind::ALL {
+                    assert_eq!(
+                        apply_kind(&fake, other),
+                        fail(1, &reason),
+                        "{kind:?} {other:?}"
+                    );
+                    assert_eq!(
+                        cancel_kind(&fake, other),
+                        fail(1, &reason),
+                        "{kind:?} {other:?}"
+                    );
+                    assert!(!fake.kind(other).exists(), "{kind:?} {other:?}");
+                }
+                assert_eq!(fake.listed(), [kind]);
+                if fake.state().exists() {
+                    let _ = std::fs::remove_file(lock_path(&fake));
+                    std::fs::remove_dir(fake.state()).unwrap();
+                }
+                std::fs::rename(&away, fake.state()).unwrap();
+                assert_eq!(reverse(&fake, P), Ok(()), "{kind:?}");
+                assert_undone(&fake, undo_name(kind), "back");
+                assert_eq!(fake.listed(), []);
+            }
+        }
+    }
+
+    /// An `apply` never makes the folder of the names again beside saved states that it would leave
+    /// out. Without a saved state there is nothing to leave out.
+    #[test]
+    fn a_lost_folder_of_the_names_is_not_made_again() {
+        for kind in Kind::ALL {
+            let fake = step_machine(kind);
+            let names = fake.name(kind).parent().unwrap().to_path_buf();
+            let other = fake.kind(kind).join("p9");
+            std::fs::create_dir_all(&other).unwrap();
+            let before = tree(&fake.kind(kind));
+            let reason = format!(
+                "{} is missing, and a file system that is not mounted can be the reason, but {} has \
+                 saved states",
+                names.display(),
+                fake.kind(kind).display()
+            );
+            assert_eq!(apply_kind(&fake, kind), fail(1, &reason));
+            assert!(!names.exists());
+            assert_eq!(tree(&fake.kind(kind)), before);
+            assert_eq!(fake.calls(), [LOAD_TIMER]);
+            // A cancel needs no name, so it still uses up its block.
+            assert_eq!(cancel_kind(&fake, kind), Ok(()));
+            assert!(!names.exists());
+            std::fs::remove_dir(&other).unwrap();
+            assert_eq!(apply_kind(&fake, kind), Ok(()));
+            assert_eq!(fake.listed(), [kind]);
+        }
+    }
+
+    /// The folder of the names is on the disk before the folder of its kind exists. A sync that fails
+    /// there leaves the block unused, and the next run makes both.
+    #[test]
+    fn the_folder_of_the_names_comes_first() {
+        for kind in Kind::ALL {
+            for run in [apply_kind, cancel_kind] {
+                for at in 0..FOLDERS {
+                    let fake = step_machine(kind);
+                    fsops::sync_log::start(at..at + 1);
+                    let result = run(&fake, kind);
+                    fsops::sync_log::start(0..0);
+                    let names = fake.name(kind).parent().unwrap().to_path_buf();
+                    let reason = format!("cannot sync {}", names.display());
+                    assert_eq!(result, fail(1, &reason), "{kind:?} {at}");
+                    assert!(names.exists() && !fake.state().exists(), "{kind:?} {at}");
+                    assert!(fake.calls().is_empty());
+                    assert_eq!(run(&fake, kind), Ok(()), "{kind:?} {at}");
+                }
+            }
+        }
     }
 
     /// The reason names each name that stays, and the exit code is the same.
@@ -7556,6 +7794,9 @@ mod tests {
         };
         // The name cannot be removed.
         let fake = Fake::new("stale-blocked").with_name(Kind::Ssh);
+        for kind in [Kind::Ssh, Kind::Account] {
+            std::fs::create_dir_all(fake.kind(kind)).unwrap();
+        }
         std::fs::create_dir_all(fake.name(Kind::Account)).unwrap();
         assert_eq!(reverse(&fake, P), stays(&fake));
         assert_eq!(fake.listed(), [Kind::Account]);

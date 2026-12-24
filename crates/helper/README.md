@@ -224,6 +224,11 @@ The helper does not read, move or report the state that an earlier version left 
     It syncs every folder in each run, also one that was there, because a run that was cut off can have made it.
     Only then does it start the guard and the step, so a reverse finds the whole saved state after a power loss.
     When a sync fails, `apply` removes the saved state and its name and exits 1 with the target as before.
+*   Before the lock, `apply` and `apply cancel` make the folder of the names of the kind when the state folder of the kind is missing.
+    They sync it, then make the state folder of the kind.
+    They exit 1 when any kind has names and no state folder, because a missing mount can hide its saved states.
+    `apply` also exits 1 when the folder of the names is missing and the kind has a saved state.
+    The nonce of the block is unused in both cases.
 *   The write modes have the mask 0077, so `apply` sets the mode 0755 of the folders of the names on their descriptors.
     It repairs the mode of a folder that root owns.
     It refuses a folder of another owner, a link and a path that is not a folder.
@@ -231,6 +236,7 @@ The helper does not read, move or report the state that an earlier version left 
     A saved state whose step has another kind than its folder gives exit 2.
     With a plan id in two kinds, `confirm` exits 2 and leaves the timer armed.
     `reverse` then handles each kind on its own, and gives the highest exit code and every reason.
+    When it reversed one kind and failed in another, it exits 2, because the target is no longer as before.
 *   Both lock files are opened for reading, so that a run with fewer rights can take them.
     That open also works on a read-only file system, so `is_read_only` of `src/fsops.rs` asks `fstatvfs` about the folder that a mode must change.
     A read-only folder of the kind gives exit 1 before the timer, the marker or the target is touched.
@@ -266,10 +272,10 @@ The helper does not read, move or report the state that an earlier version left 
     This holds for each repeated `reverse`, also when the change is undone already.
 *   A name with no saved state only keeps the plan open.
     `reverse` of its plan id clears the name under the lock and still exits 1.
-    It creates a missing state folder for that lock only when there is a name.
-    It leaves the name in two cases, and the reason then names the path.
+    It leaves the name in three cases, and the reason then names the path.
     In the first, the plan id has an entry that is not a folder.
     In the second, the folder of the kind cannot be synced, so a removed saved state can still come back.
+    In the third, the state folder or the folder of the kind is missing, so the saved state can be hidden.
     `confirm` creates and clears nothing.
 *   For `firewall_restrict_port`, the three modes take a second lock after the first one, `/etc/seawall-target/.lock`.
     `load-tables` and `load-ruleset` take only the second one, so they need nothing in `/var`.

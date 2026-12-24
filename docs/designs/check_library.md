@@ -1047,7 +1047,7 @@ Each new fact has a parser module in `crates/protocol/src/parse/` with fixtures 
 | --- | --- | --- | --- |
 | `approver_keys` | `/etc/seawall-target/approvers` | `approvers` | built |
 | `nonce` | The folders `/var/lib/seawall-target/<kind>/signed/` and the lock file `/var/lib/seawall-target/.lock` | None: the helper parses no text | built |
-| `pending` | The names in `/var/lib/seawall-pending/<kind>/` and `systemctl list-units` of the reverse timers | None: the helper checks each plan id | built |
+| `pending` | The names in `/var/lib/seawall-pending/<kind>/`, whether `/var/lib/seawall-target/<kind>` exists when that folder is missing, and `systemctl list-units` of the reverse timers | None: the helper checks each plan id | built |
 | `sshd_option`, `sshd_match_keywords` | `sshd -T`, `sshd_config` and its `Include` files | `sshd` | built |
 | `sshd_host_keys` | `sshd -T`, then as `file_meta` for each path | `sshd` | built |
 | `sysctl`, `sysctl_persisted` | `/proc/sys`, `/etc/sysctl.conf`, `/etc/sysctl.d`, `/run/sysctl.d`, `/usr/lib/sysctl.d` | `sysctl_d` | not built yet |
@@ -2251,7 +2251,8 @@ Ubuntu 26.04 LTS adds three machines.
     The approvers file belongs to the person who enrolled the keys, and the list names it for them.
     The target commands that `seawall uninstall` prints remove the table files, the firewall boot unit and the drop-ins of `nftables.service`, `seawall-path.conf` included.
     A firewall step that is still applied then lasts only until the next reboot.
-*   **Upgrade.** The operator installs the new helper on each target.
+*   **Upgrade.** The operator finishes each open plan with the old helper, as "Replace an earlier helper" in [helper/install.md](../../helper/install.md) says.
+    Then they install the new helper on each target.
     Until then, the previous helper serves reads, and the executor refuses the target.
     Check ids never change.
 

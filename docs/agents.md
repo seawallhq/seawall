@@ -1366,7 +1366,7 @@ A scope file with no target gives `"targets":[]` and a fingerprint.
 | State | Reason | Meaning |
 | --- | --- | --- |
 | `clean` | null | The host key matches, and the helper checksum is a line of `SHA256SUMS`. |
-| `clean` | `previous_helper` | The host key matches, and the target runs the helper of the previous release, a line of `SHA256SUMS.previous`. Reads run on it, but `fix_plan` refuses it with `helper_too_old`. Install the current helper to fix it. |
+| `clean` | `previous_helper` | The host key matches, and the target runs the helper of the previous release, a line of `SHA256SUMS.previous`. Reads run on it, but `fix_plan` refuses it with `helper_too_old`. To fix it, do "Replace an earlier helper" in [helper/install.md](../helper/install.md), then install the current helper. |
 | `refused` | `host_key_mismatch` | The target offered another host key. No command ran. |
 | `refused` | `helper_checksum_mismatch` | The installed helper is none that the tool ships. The helper printed one line that is no line of either file, even a line that is not a checksum at all. |
 | `check_failed` | `read_key_invalid` | The read key is missing, unreadable or invalid. No connection was made. |
@@ -1484,7 +1484,7 @@ A check that another check names in `requires` runs too, before the check that r
 | `finding` | The check id | The reads of the check are a finding. A finding wins over a failed read. |
 | `check_failed` | The check id | The state cannot be known. The reason says why. |
 | `not_checked` | The check id | A check that this check requires is not `clean`. The reason is `requirement_not_met`. |
-| `not_checked` | The check id | The helper on the target does not know a fact that the check reads, or an id in the fact's argument. No read failed for another reason, and the check is not a finding. The reason is `helper_too_old`. Install the current helper on the target. |
+| `not_checked` | The check id | The helper on the target does not know a fact that the check reads, or an id in the fact's argument. No read failed for another reason, and the check is not a finding. The reason is `helper_too_old`. Do "Replace an earlier helper" in [helper/install.md](../helper/install.md) first, then install the current helper on the target. |
 | `clean` | The check id | Every read of the check arrived whole, and the reads are not a finding. |
 
 A check that does not run on the release of the target writes no line.
@@ -2545,14 +2545,16 @@ When the gateway can settle it, it writes an `outcome` line, action `reverse`, s
 
 Without a saved state, `fix_reverse` does not change the server and leaves the plan `unknown`.
 The helper only clears the name of the plan that `pending` lists, and exits 1.
+It keeps the name when the state folder of the kind is missing, because a missing mount can hide the saved state.
 Only another start of the gateway can then settle the plan.
 
 If a person removed the saved state by hand, tell them to take these steps in this order:
 
-1.  Make sure that no mount of `/var` or of `/var/lib/seawall-target` is missing and that there is no backup to restore.
+1.  Make sure that no mount of `/var`, `/var/lib` or `/var/lib/seawall-target` is missing and that there is no backup to restore.
     "A plan with no saved state" in [helper/install.md](../helper/install.md) gives the commands.
 2.  Run `/usr/local/sbin/seawall-helper reverse <plan id>` as root on the target, or `fix_reverse`.
-    Each one clears the name and fails, because there is nothing to restore.
+    Each one fails, because there is nothing to restore, and clears the name.
+    When the reason says that the name stays, remove the file that it names.
 3.  Restart the gateway.
     It frees the target when the signed block can never run again, as the table above says.
 
@@ -2566,6 +2568,8 @@ Tell the person what to repair or wait for:
 | `block_not_used` | `outputs.cancel` says why the block is not used. Start or repair the executor service, or repair the write key, the scope file, the approvers files, the helper or its sudo rule. If this cannot be repaired, wait until 5 minutes after the block's `not-after` time. With `key_revoked` or `signature_invalid` in `outputs.cancel.error`, the gateway sends no `cancel`, so wait until that time. With `key_unknown` there, the key is not in the approvers file. If somebody removed its line by mistake, put it back. Otherwise, wait until that time. With `approvers_file_invalid` there, repair the file that `outputs.cancel.detail` names. |
 | `write_lock_held` | Wait until the run of the helper on the target ends, and look at that process when it does not end. |
 | `recovery_timeout` | The target or the executor answers too slowly. Repair the connection or the executor. |
+| `helper_too_old` | Finish each open plan with the old helper, as "Replace an earlier helper" in [helper/install.md](../helper/install.md) says. Then install the current helper on the target. |
+| `cannot_read` | Run `/usr/local/sbin/seawall-helper inspect pending` as root on the target. If it says that a folder in `/var/lib/seawall-pending` is missing, do "A lost folder of the names" in [helper/install.md](../helper/install.md). If it works, do what the table in "seawall fix approve" says for `cannot_read`. |
 | Any other reason | Do what the table in "seawall fix approve" says for that reason. |
 
 When the key of an open plan is revoked, tell the person that the server stays busy until the plan expires.

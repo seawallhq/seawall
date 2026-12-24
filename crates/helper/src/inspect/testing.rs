@@ -172,7 +172,7 @@ pub(crate) struct Fake {
     pub(crate) matches: HashMap<String, Vec<PathBuf>>,
     /// Patterns with a folder that cannot be read.
     pub(crate) closed: HashSet<String>,
-    /// Whether each nonce file exists. `None` cannot be read. Any other path has no file.
+    /// Whether each nonce file, or the state folder of a kind, exists. `None` cannot be read. Any other path has no file.
     pub(crate) nonces: HashMap<PathBuf, Option<bool>>,
     /// Whether the lock of the write modes is free. `None` cannot be read.
     pub(crate) lock_free: Option<bool>,
