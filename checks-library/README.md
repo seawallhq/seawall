@@ -349,7 +349,7 @@ The files of the active checks, which a probe runs, and `ports.toml` are not bui
 
 ## Provider files
 
-[providers/](providers/) holds the data that domain assessment builds into its library, [crates/domain](../crates/domain/README.md). With it, the library says whether an address belongs to a third party. "Host classes and the provider list" in [domain_assessment.md](../docs/designs/domain_assessment.md) gives the formats. No program uses the provider list yet. The lookup service uses the root servers. The gateway writes the checksum of `root-hints.txt` into the `intent` line of each daily run.
+[providers/](providers/) holds the data that domain assessment builds into its library, [crates/domain](../crates/domain/README.md). With it, the library says whether an address belongs to a third party. "Host classes and the provider list" in [domain_assessment.md](../docs/designs/domain_assessment.md) gives the formats. No program uses the provider list yet. The lookup service uses the root servers and the two registry tables. The gateway writes the checksum of `root-hints.txt` into the `intent` line of each daily run.
 
 | File | Holds | Written by |
 | --- | --- | --- |
