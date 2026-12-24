@@ -1666,6 +1666,7 @@ Crate order, each depending only on those before it: `evidence`.
     Checks: `check [--target <name>]`, `status`, `report [--target <name>]`.
     Fixes and control: `fix plan <target> <check> [<argument>]`, `fix approve <plan>...`, `fix export <plan>... --out <folder>`, `fix reverse <plan>`, `retest`, `stop`, `resume`, `uninstall`.
     Security data: `advisories import`, `advisories status`.
+    Models: `model statement`.
     Page: `web`.
     Every command accepts `--json`.
     The commands work as follows:
@@ -1822,6 +1823,9 @@ Crate order, each depending only on those before it: `evidence`.
         When the second request fails, the lines of the import stay, `releases` is null, and standard error says that the import ended.
         A refusal prints `advisories import refused: <reason>` or `advisories status refused: <reason>`, and an answer that is not of the gateway's form is `bad_response`.
         Exit 0 only when every release of the last answer has data that is not stale.
+    *   `model statement [--config <file>]`, in `crates/cli/src/commands/model.rs`, prints what the programs of Seawall can send ([models_local_operation.md](models_local_operation.md), "The egress statement").
+        It uses no socket and reads no record.
+        Exit 0 when the settings file is missing or valid, and 1 with `config_invalid` otherwise.
 *   `crates/cli/src/commands/web.rs` (Create): `web`, which serves the page of `crates/web` to the person who started it.
     It has no option, so nobody can choose another address, port or folder.
     It refuses with `is_root`, `page_missing`, `user_check_failed` or `bind_failed`, each with exit 1.
@@ -1867,6 +1871,7 @@ Crate order, each depending only on those before it: `evidence`.
     `uninstall --root <temporary folder>` with every item laid out, a fake `etc/passwd` and `etc/group`, and stubs of `systemctl`, `chown`, `userdel` and `groupdel` first on `PATH` that log their arguments: the removed items and their order, the logged commands, the kept record and content folder given to root, the `placed` lines, the target commands, and a second run that removes nothing and runs no command.
     Also a group that `userdel` left, a stub that fails and a second run that goes on, an installation without the lookup service, a missing scope file and record, and a record and scope file that cannot be read.
     Also the two files of the probe key, one of them alone, a folder in the place of one, and one that cannot be removed.
+    `model statement` with a stub `systemctl` first on `PATH`: each stored statement, a missing, an invalid and an off settings file, a `systemctl` that is missing, fails or is killed, and the arguments that it gets.
 *   `crates/cli/tests/support/script.rs` (Create): writes a script that a test starts.
     A child process writes it, so the test program never has the file open for writing, and Linux never refuses to start the script with "Text file busy".
     The tests of `crates/range-test` use it too.

@@ -9,6 +9,7 @@ Then it describes the commands that send these operations: `seawall fix plan`, `
 It also describes the operation `retest`, the command `seawall retest` that its timer runs, and `seawall uninstall`.
 It describes the command `seawall web`, which sends nothing to the gateway.
 For the security data of the distributions, it describes the operations `advisories_import` and `advisories_status`, and their commands `seawall advisories import` and `seawall advisories status`.
+It also describes `seawall model statement`, which says what the programs of Seawall can send.
 The operations on check files, `draft_add`, `check_approve` and `check_withdraw`, have no command yet.
 Neither have the three operations of domain assessment, `domain_add`, `domain_prove` and `domain_daily`.
 The design is [docs/designs/seawall.md](designs/seawall.md), and the record format is [docs/evidence-schema.md](evidence-schema.md).
@@ -63,12 +64,14 @@ The gateway answers the operation `status` for one run of `check` or `retest` on
 The commands `init`, `probe key`, `status`, `evidence verify`, `evidence export` and `evidence anchor` read and write files, not the socket.
 The files decide who can run them.
 `seawall status --run <corr>` is the one exception: it asks the gateway about a run.
+Any user can run `seawall model statement`, also one in neither group.
+It uses no socket of Seawall and no record.
 
 ## The command line
 
 The program is `seawall`.
 Its code is in [crates/cli/](../crates/cli/README.md), with one file for each command group in [crates/cli/src/commands/](../crates/cli/src/commands/mod.rs).
-It has twenty-two commands:
+It has twenty-three commands:
 
 | Command | What it does |
 | --- | --- |
@@ -93,6 +96,7 @@ It has twenty-two commands:
 | `seawall advisories import` | Makes the gateway read new security data of the distributions, and prints the result and the age of the data of each release |
 | `seawall advisories status` | Prints the time, the age and the source of the security data of each release |
 | `seawall web` | Serves a page on 127.0.0.1 that shows the user and the role, until a signal ends it |
+| `seawall model statement` | Prints what the programs of Seawall can send, to which address and under which settings, and what Seawall does not control |
 | `seawall uninstall` | Removes the tool's own files from this machine and prints the commands for each target. For the person who installed the tool only |
 
 There is no other command.
@@ -116,7 +120,7 @@ A refusal with any other reason is `bad_response`.
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | The command did what it asked. For `scope check`, every target is `clean`, with no approver key line. For `retest`, the run completed and every result is `clean`. For `status`, every result is `clean`. For `check` and `status --run`, the run's `exit` is 0. For `report`, the answer's `exit` is 0. For `fix plan`, the gateway made a plan. For `key create`, the key pair is written, and for `key show`, the line is printed. For `probe key`, the key pair is written. For `fix approve`, every plan ended `applied`. For `fix export`, every file is written. For `fix reverse`, the plan state is `reversed`. For `stop` and `resume`, the gateway accepted the request. For `advisories import` and `advisories status`, every release has data that is not stale. For `uninstall`, every removal and command succeeded. `web` never ends with 0. |
+| 0 | The command did what it asked. For `scope check`, every target is `clean`, with no approver key line. For `retest`, the run completed and every result is `clean`. For `status`, every result is `clean`. For `check` and `status --run`, the run's `exit` is 0. For `report`, the answer's `exit` is 0. For `fix plan`, the gateway made a plan. For `key create`, the key pair is written, and for `key show`, the line is printed. For `probe key`, the key pair is written. For `fix approve`, every plan ended `applied`. For `fix export`, every file is written. For `fix reverse`, the plan state is `reversed`. For `stop` and `resume`, the gateway accepted the request. For `advisories import` and `advisories status`, every release has data that is not stale. For `model statement`, the settings file is missing or valid, also when systemd gave no answer. For `uninstall`, every removal and command succeeded. `web` never ends with 0. |
 | 1 | Any other result. `error` gives the reason. For `fix approve` and `fix reverse`, `state` gives the result when `error` is null. |
 | 2 | A usage error, such as an unknown command or a missing argument |
 
@@ -1271,6 +1275,47 @@ Start the command again for a new address.
 | `bind_failed` | 1 | No port of 127.0.0.1 is free after 100 tries, or the system refuses one. |
 
 Any argument is a usage error with exit 2.
+
+### seawall model statement
+
+```text
+seawall model statement [--config <file>]
+```
+
+An agent can run this command, and it needs no group.
+It prints what the programs of Seawall can send, and what Seawall does not control.
+It reads the settings file of the model service, by default `/etc/seawall/model.toml`, and asks systemd for the unit `seawall-modeld.service`.
+systemd has 10 seconds to answer.
+The command sends nothing to another machine, and it reads and writes no record.
+
+[docs/model.md](model.md) gives a whole statement and explains each line and each claim.
+The last line is `fingerprint: unknown`, because the command reads no record.
+With `--json`:
+
+```json
+{"ok":true,"error":null,"detail":null,"mode":"local","default_route":"local","local":{"url":"<url>","model":"<name>","model_sha256":"<64 hex>","model_path":<path or null>,"api_key_file":<path or null>,"timeout_seconds":600,"max_output_tokens":4096},"hosted":null,"service":{"unit":"seawall-modeld.service","load_state":"loaded","active_state":"active","user":<name or null>,"ip_address_deny":["0.0.0.0/0","::/0"],"ip_address_allow":["127.0.0.0/8","::1/128"]},"prompt_holds":["<item>"],"prompt_never_takes":["<item>"],"prompt_limit":"<text>","connections":["<text>"],"claims":["<text>"],"config_sha256":"<64 hex or null>","fingerprint":null}
+```
+
+| Field | Value |
+| --- | --- |
+| `mode` | `off` or `local` |
+| `default_route`, `local` | Null in mode `off` |
+| `hosted` | Always null. The hosted route is not built yet |
+| `service` | Null when the unit was not read |
+| `service.load_state` | `loaded`, or why systemd has no usable unit, such as `not-found`. The unit does not ship with Seawall yet |
+| `service.user` | Null when the unit names no user. systemd then runs it as root |
+| `connections` | The text of each `connection:` line, in the same order |
+| `claims` | The text of each `claim:` line. The last one says what Seawall does not control |
+| `config_sha256` | The digest of the settings file, or null when there is no file |
+
+| Reason | Exit | When |
+| --- | --- | --- |
+| None | 0 | The settings file is missing, which means that models are off, or it is valid. A `service` of null does not change the exit code. |
+| `config_invalid` | 1 | The settings file cannot be read or breaks a rule. `detail` names the key and never repeats its value. The command prints no statement. |
+
+When `service` is null in mode `local`, the first claim is the weaker one of [docs/model.md](model.md), "The claims".
+Report this to the person.
+On a machine with systemd, the person can run the command again with `sudo`.
 
 ### seawall uninstall
 

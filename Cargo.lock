@@ -347,6 +347,7 @@ dependencies = [
  "domain",
  "evidence",
  "gateway",
+ "model",
  "nix 0.32.0",
  "protocol",
  "rand",

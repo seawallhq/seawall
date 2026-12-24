@@ -14,7 +14,8 @@
 //! person can fix, and every check with `retest = "always"` on every target, and `uninstall`, which removes the
 //! tool's own files. The commands of the security data are `advisories import`, which makes the
 //! gateway read new data, and `advisories status`, which shows how old the data in use is. `web` serves the page to the person who started it, until
-//! a signal ends it. Every command accepts `--json`, and every one but a `web` that started ends by printing the latest
+//! a signal ends it. `model statement` prints what the programs of Seawall can send, from the settings
+//! file of the model service and from its unit. Every command accepts `--json`, and every one but a `web` that started ends by printing the latest
 //! fingerprint: `fingerprint: <64 hex>` as the last line of standard output, or
 //! `fingerprint: unknown` when the command did not learn it. With `--json`, standard output is
 //! one JSON object on one line with `ok`, `error`, `detail`, the fields of the command and
@@ -24,7 +25,8 @@
 //! `status`, every result is `clean`. `check` and `status --run` exit with the run's `exit`,
 //! and `report` with the answer's, which the gateway gives. `commands/fix.rs` and `commands/control.rs` give the exit 0
 //! of the fix commands. `advisories import` and `advisories status` exit 0 when every release has
-//! data that is not stale. 1 for any other result. 2 for a usage error.
+//! data that is not stale. `model statement` exits 0 when the settings file is missing or valid,
+//! also when systemd gives no answer. 1 for any other result. 2 for a usage error.
 //!
 //! This file holds the parser, the dispatch and the exit code. Each command group has its module
 //! in `commands/`. `gateway.rs` is the socket client, `output.rs` prints the text or the `--json`
@@ -49,6 +51,7 @@ const DEFAULT_ETC: &str = "/etc/seawall";
 const DEFAULT_KEYS: &str = "/var/lib/seawall/keys";
 const DEFAULT_GATEWAY_USER: &str = "seawall-gw";
 const DEFAULT_EXECUTOR_USER: &str = "seawall-exec";
+const DEFAULT_MODEL_CONFIG: &str = "/etc/seawall/model.toml";
 
 /// The command line of Seawall.
 #[derive(Debug, Parser)]
@@ -177,6 +180,11 @@ enum Command {
     /// in a browser on this machine. The page says who you are and your role. It runs until Ctrl-C,
     /// and it has no option for another address or port.
     Web,
+    /// Say what Seawall sends to a model.
+    Model {
+        #[command(subcommand)]
+        command: ModelCommand,
+    },
     /// Remove the tool's own files from this machine, as root, and print the commands that
     /// remove what the tool placed on each target. The record stays.
     Uninstall {
@@ -201,6 +209,17 @@ enum AdvisoriesCommand {
         /// The gateway's socket.
         #[arg(long, default_value = DEFAULT_SOCKET)]
         socket: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ModelCommand {
+    /// Print what the programs of Seawall can send, to which address and under which settings, and
+    /// what Seawall does not control. It sends nothing, and any user can run it.
+    Statement {
+        /// The settings file of the model service. A missing file means that models are off.
+        #[arg(long, default_value = DEFAULT_MODEL_CONFIG)]
+        config: PathBuf,
     },
 }
 
@@ -496,6 +515,9 @@ fn main() -> ExitCode {
             AdvisoriesCommand::Status { socket } => commands::advisories::status(&socket),
         },
         Command::Web => commands::web::web(cli.json),
+        Command::Model {
+            command: ModelCommand::Statement { config },
+        } => commands::model::statement(&config),
         Command::Uninstall { root } => commands::uninstall::uninstall(&root),
     };
     outcome.print(cli.json);
@@ -577,6 +599,8 @@ mod tests {
             &["advisories", "import"],
             &["advisories", "status", "--socket", "s"],
             &["web"],
+            &["model", "statement"],
+            &["model", "statement", "--config", "c"],
             &["uninstall"],
             &["uninstall", "--root", "t"],
         ];
@@ -685,6 +709,9 @@ mod tests {
             &["advisories"],
             &["advisories", "import", "now"],
             &["advisories", "status", "--target", "web-1"],
+            &["model"],
+            &["model", "statement", "extra"],
+            &["model", "statement", "--config"],
             &["check", "--profile"],
             &["status", "--results"],
             &["status", "--run", "r1", "--results"],
@@ -956,6 +983,22 @@ mod tests {
             };
             assert_eq!(word, words[1]);
             assert_eq!(socket, PathBuf::from(given.unwrap_or(DEFAULT_SOCKET)));
+        }
+    }
+
+    #[test]
+    fn model_statement_parses_with_and_without_a_config() {
+        for (words, given) in [
+            (&["model", "statement"][..], "/etc/seawall/model.toml"),
+            (&["model", "statement", "--config", "c"], "c"),
+        ] {
+            let Command::Model {
+                command: ModelCommand::Statement { config },
+            } = parse(words).unwrap().command
+            else {
+                panic!("not model statement");
+            };
+            assert_eq!(config, PathBuf::from(given));
         }
     }
 
