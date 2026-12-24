@@ -88,7 +88,9 @@ cargo run --locked -p library-tool -- import-stig <xccdf file> --version <V1R6> 
     mv <new file> checks-library/mapping/<short>.toml
 ```
 
-`<new file>` is a path outside `checks-library/mapping/`. `<short>` is the value of `short` in the output, such as `stig-ubuntu-24.04-v1r6`. Keep the file only when the command exits 0. A stopped run can leave a part of the mapping that is still valid TOML. Never write the output over a reviewed mapping, because that deletes its judgments.
+`<new file>` is a path outside `checks-library/mapping/`, on the same file system as the repository. The `mv` is then one rename, and a stopped `mv` leaves no part of the mapping. `<short>` is the value of `short` in the output, such as `stig-ubuntu-24.04-v1r6`.
+
+Keep the file only when the command exits 0. A stopped run can leave a part of the mapping that is still valid TOML. Never write the output over a reviewed mapping, because that deletes its judgments.
 
 When the mapping exists already, `test` stops the command line without a message. The output then stays in `<new file>`.
 
