@@ -24,7 +24,7 @@ This folder holds the Rust workspace of Seawall: one crate for each part of the 
 | [range-test/](range-test/README.md) | Program `seawall-range-test` | The range test, run on the machines of a range run or on the containers of the domain range | "Testing" of [check_library.md](../docs/designs/check_library.md), and "Test range for domain assessment" of [domain_assessment.md](../docs/designs/domain_assessment.md) |
 | [record-trace/](record-trace/README.md) | Program `seawall-record-trace` | A build-time converter from the record of a run to traces for `everystate conform`, which the integration job checks against the TLA+ specs of [specs/](../specs/README.md) | "Verification Plan" |
 | [web/](web/README.md) | Library | The data of a later page: reads and follows the record, checks every line, and folds the lines into the states of servers, runs and plans. No program uses it yet | "11. `crates/web/`" |
-| [xtask/](xtask/README.md) | Program `xtask` | The build tool: builds and tests the static helper, writes `helper/SHA256SUMS`, and compares a build with `helper/SHA256SUMS.release` | "The Rust helper" of [check_library.md](../docs/designs/check_library.md) |
+| [xtask/](xtask/README.md) | Program `xtask` | The build tool: builds and tests the static helper, writes `helper/SHA256SUMS`, compares a build with `helper/SHA256SUMS.release`, and builds the page of [web/](../web/README.md) | "The Rust helper" of [check_library.md](../docs/designs/check_library.md), and "Verification Plan" |
 
 The design sections are in [docs/designs/seawall.md](../docs/designs/seawall.md), except where a row links another design. The commands and the socket protocol, for an agent that runs the tool, are in [docs/agents.md](../docs/agents.md).
 

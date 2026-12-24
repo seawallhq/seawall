@@ -2,6 +2,8 @@
 
 This crate is the build tool of the workspace. The program `xtask` builds the static helper `seawall-helper` for the two musl targets and runs its tests. It writes `helper/SHA256SUMS`, the SHA-256 sums of the two binaries, or compares the binaries with [helper/SHA256SUMS.release](../../helper/SHA256SUMS.release). The library of the crate tells the build script of [crates/gateway](../gateway/README.md) whether the sums belong to the sources.
 
+The command `web-build` builds the page of [web/](../../web/README.md).
+
 Two more commands serve the tests of the workspace. `test-run` finds a test that runs twice, and `test-lines` counts the lines of tests and of the product.
 
 "Reproducible builds" in "The Rust helper" of [docs/designs/check_library.md](../../docs/designs/check_library.md) gives the flags.
@@ -15,6 +17,7 @@ Run each command from the repository root:
 ```sh
 cargo run --locked -p xtask -- helper-build [--target <triple>] [--check-release]
 cargo run --locked -p xtask -- helper-test --target <triple>
+cargo run --locked -p xtask -- web-build [--check]
 cargo run --locked -p xtask -- test-lines <base>
 ```
 
@@ -114,17 +117,38 @@ The mode says what happens to a test that the ledger already has:
 *   Product: every other `.rs` line of `crates/`.
 *   Neither: this crate, fixtures, documents and the other scripts.
 
+### web-build
+
+`web-build` builds the page into `web/dist/`. It needs `node` and `npm` on `PATH`, and no other command of `xtask` does. [web/README.md](../../web/README.md) describes the page, its checks and the form of its `SHA256SUMS`. `scripts/check.sh` runs `web-build --check`.
+
+It does these steps in order:
+
+1.  Take the lock `target/xtask/web.lock`. When another `web-build` of the same worktree holds it, print `xtask: waiting for another web-build` and wait.
+2.  Remove `web/dist.new/` and `web/dist.old/`, which a run that was stopped can leave behind.
+3.  Install the packages in `web/` with `npm ci --ignore-scripts`.
+4.  With `--check`, run the tests of `web/test/build.test.mjs`.
+5.  Build the page into `web/dist.new/` with `node build.mjs`.
+6.  With `--check`, copy the sources to `target/xtask/web-second/`, install the packages there too, and build again. Compare every file of the two builds.
+7.  Rename `web/dist/` to `web/dist.old/` and `web/dist.new/` to `web/dist/`. Then remove `web/dist.old/`.
+8.  Print `web/dist/SHA256SUMS` on standard output.
+
+When a step before the rename fails, `web/dist/` stays as it was. When the second rename fails, `web-build` puts the old page back. When the two builds differ, the error names the files, and `target/xtask/web-second/` stays, so that you can compare them.
+
+The second build installs its own packages. A link to the first `node_modules/` gives both builds the same package folder. The comparison then misses a folder name that got into the page.
+
+When you stop only `xtask` with `kill`, its `npm` or `node` can still run and disturb the next `web-build`. If that one fails, wait until the old program ends. Then run `web-build` again.
+
 ### Exit codes
 
 | Code | When |
 | --- | --- |
 | 0 | The command succeeded. |
-| 1 | A `cargo` run failed, an output is missing, a source changed during the build, the running `xtask` was built from other sources, a file cannot be read, written or locked, a `--check-release` line differs, or `helper-test` runs off Linux. In `test-run`: a test runs twice, the program is a doc test, or the test list, the ledger or the binary cannot be used. In `test-lines`: `git` failed. |
+| 1 | A `cargo` run failed, an output is missing, a source changed during the build, the running `xtask` was built from other sources, a file cannot be read, written or locked, a `--check-release` line differs, or `helper-test` runs off Linux. In `web-build`: `npm` or `node` is missing or failed, the two builds differ, or a file cannot be read, written or renamed. In `test-run`: a test runs twice, the program is a doc test, or the test list, the ledger or the binary cannot be used. In `test-lines`: `git` failed. |
 | 2 | A usage error: no subcommand, an unknown subcommand or option, a repeated option, a missing or unknown triple, or `helper-test` without `--target`. In `test-run`: a missing argument, an unknown mode, or an argument for the test binary in the mode `skip`. In `test-lines`: no base, or more than one. |
 
 After `test-run` starts the test binary, the exit code is that of the binary.
 
-Each failure prints one `xtask: <reason>` line on standard error, after the output of the `cargo` run. A usage error also prints the usage. The standard output and standard error of the child `cargo` go through to the caller.
+Each failure prints one `xtask: <reason>` line on standard error, after the output of the program that it ran. A usage error also prints the usage. The standard output and standard error of a child `cargo`, `npm` or `node` go through to the caller.
 
 ## Why the bytes match on every host
 
@@ -206,6 +230,7 @@ Its `rustflags` settings cannot, because Cargo uses `CARGO_ENCODED_RUSTFLAGS` be
 *   [src/main.rs](src/main.rs): the program, and the rustc wrapper of the child `cargo`. The pure parts have unit tests in the same file, and the parts that run `cargo` and rustc stay thin.
 *   [src/test_run.rs](src/test_run.rs): `test-run`.
 *   [src/test_lines.rs](src/test_lines.rs): `test-lines`.
+*   [src/web.rs](src/web.rs): the command `web-build`, with unit tests for the comparison, the copy and the rename.
 
 ## Test
 

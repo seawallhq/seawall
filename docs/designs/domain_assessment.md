@@ -1651,7 +1651,7 @@ Each new program has a `src/lib.rs` with the logic and a thin `src/main.rs` that
 | `crates/cli/tests/cli_tests.rs`, `crates/range-stubs/tests/stub_ct_tests.rs`, `crates/checks/tests/*.rs`, `crates/evidence/tests/*.rs` | both | No hook |
 | `crates/gateway/tests/test_hooks_off.rs`, `crates/lookup/tests/test_hooks_off.rs`, `crates/probe/tests/test_hooks_off.rs`, `crates/cli/tests/test_hooks_off.rs` | without | Each test argument is a usage error, and 10.0.0.1 is refused as reserved |
 
-**The steps in `scripts/check.sh`.** Two steps come last, in this order, and AGENTS.md "Build and test" lists them:
+**The steps in `scripts/check.sh`.** Two steps run after the shell tests, in this order, and AGENTS.md "Build and test" lists them:
 
 *   `test-ranges`: `cargo clippy --locked --all-targets -p domain -p https -p lookup -p gateway -p cli -p range-stubs --features domain/test-ranges,https/test-ranges,lookup/test-ranges,gateway/test-ranges,cli/test-ranges,range-stubs/test-ranges -- -D warnings`, then `cargo test --locked` with the same packages and features. The runner `xtask test-run` leaves out the tests that the step `test` ran. `probe` joins the list in part two, when it has the feature (not built yet).
 *   `feature-leak`: `cargo metadata --format-version 1 --locked --no-deps`, piped to a `jq -e` query. It fails when any dependency entry of any workspace manifest, normal, dev or build, enables `test-ranges`, and when any other feature enables it, such as `default`. It also fails when `cargo metadata` fails. Without `jq` the step is a tool skip. It stays shell because it is one query of Cargo's own data.

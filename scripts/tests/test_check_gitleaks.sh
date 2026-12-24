@@ -8,7 +8,7 @@
 # docs/runs/<name>/evidence-<6 digits>.jsonl only, and never a generic key on another field of the same line.
 # The real gitleaks runs. The stand-in
 # commands shellcheck and uv, and the stand-in script for the docs step, return at once. The
-# temporary repository has no pyproject.toml, ui/package.json, specs/suite.json or scripts/tests/*.sh, so the other steps
+# temporary repository has no pyproject.toml, web/package.json, specs/suite.json or scripts/tests/*.sh, so the other steps
 # skip or run nothing.
 set -uo pipefail
 

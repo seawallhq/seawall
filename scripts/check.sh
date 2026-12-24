@@ -206,6 +206,17 @@ else
   tool_skip feature-leak "jq is not installed"
 fi
 
+# The page of web/: its forbidden words, its types, its size limits, its tests, and a second build in
+# another folder that must give the same bytes (web/README.md). It is the only step that needs Node.
+if [ ! -f web/package.json ]; then
+  skip web "no web/package.json"
+elif ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
+  tool_skip web "node or npm is not installed"
+else
+  step web
+  cargo run --locked -p xtask -- web-build --check || fail web
+fi
+
 if [ -n "$tool_skips" ]; then
   echo "check.sh: PASS ${result_sha} tool-skips=${tool_skips}"
 else

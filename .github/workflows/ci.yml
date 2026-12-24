@@ -11,8 +11,9 @@
 # job too, and on a self-hosted runner its code would run on the owner's network. This repository
 # therefore never uses self-hosted runners. On a GitHub-hosted runner, fork code runs in a GitHub virtual
 # machine with a read-only token and no secrets. The job installs each tool that scripts/check.sh needs
-# at a pinned version first, so that CI uses the same versions as a laptop whatever the image ships, and
-# then only calls the script. Every check therefore also runs on a laptop.
+# at a pinned version first, so that CI uses the same versions as a laptop whatever the image ships. One
+# step then checks that the npm registry signed the packages of the page. Then the job calls the script, so
+# every check of the script also runs on a laptop.
 #
 # On a pull request, a last step shows the lines of tests and of the product before and after the change,
 # as a job summary and a notice. It is information only and never fails the job.
@@ -68,6 +69,9 @@ jobs:
       JQ_SHA256: b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f
       EVERYSTATE_VERSION: 0.4.14
       EVERYSTATE_SHA256: ea859928a337615de7eb28498c0788bdbe705238134728af9c25c62d435dcb6e
+      # The newest long-term support release. The digest is its line in SHASUMS256.txt of the release.
+      NODE_VERSION: 26.15.1
+      NODE_SHA256: 1866b4e5a0116e006cdffd40c32980429760613406df18fa5e8900efd0a662cd
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -170,12 +174,32 @@ jobs:
           echo "$dir" >> "$GITHUB_PATH"
           "$dir/everystate" --version
 
+      # Builds and tests the page of web/ in the step web of scripts/check.sh.
+      - name: Install Node.js
+        run: |
+          dir="${RUNNER_TEMP}/node"
+          name="node-v${NODE_VERSION}-linux-x64"
+          mkdir -p "$dir"
+          curl -fsSL -o "$dir/$name.tar.gz" "https://nodejs.org/dist/v${NODE_VERSION}/$name.tar.gz"
+          echo "${NODE_SHA256}  $dir/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/$name.tar.gz" -C "$dir"
+          echo "$dir/$name/bin" >> "$GITHUB_PATH"
+          "$dir/$name/bin/node" --version
+
       # Puts sccache on PATH and exports ACTIONS_RESULTS_URL and ACTIONS_RUNTIME_TOKEN, which the GHA
       # backend of sccache needs and which a run: step does not get by itself.
       - name: Install sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: v0.21.0
+
+      # The lock file already pins the SHA-512 of each package. This checks that the registry signed each
+      # one, before scripts/check.sh runs any of them. The install runs no script of a package.
+      - name: Check the signatures of the npm packages
+        working-directory: web
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm audit signatures
 
       # Only a clean PASS counts: a result with -dirty or tool-skips= fails the job, so a tool that failed
       # to install cannot pass as a tool skip.
