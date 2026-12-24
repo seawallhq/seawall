@@ -2180,6 +2180,7 @@ The data is a library that reads the record itself, checks every line and folds 
         A fix counts as kept only after an `outcome` line of `apply` with `applied`, and as undone only after one of `reverse` with `reversed`.
         It never changes the word, because only a check knows the state.
         The first line of a reverse ends the kept fix.
+        When a kept fix of another check leaves, the high line ends too, and no fix makes a new one before the next check, because nobody knows then whether the server is clean.
         A plan names the server and not its machine, so a line from before the first check of the present machine is left out.
         A line of a plan for an old machine that comes after that check still counts, which is a known limit.
 *   `crates/web/src/list.rs` (Create): the answer about the servers, as a pure function of the view, the scope file, the library, the gateway and the time.

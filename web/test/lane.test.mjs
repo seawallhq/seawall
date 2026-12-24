@@ -74,11 +74,16 @@ test("a short state is at least 5 pixels wide", () => {
     "between two clean times": [known("clean", 600, 100), known("problem", 99.9, 99.8), known("clean", 99.7, 1)],
     "one minute ago": [known("clean", 600, 1), known("problem", 0.02, 0.02), { kind: "since", word: "problem", from: at(0.02), to: null }],
     "two after each other": [known("clean", 600, 3), known("problem", 2, 2), known("not_checked", 1, 1)],
+    "found by a check whose time has no place": [
+      known("clean", 600, 10),
+      { kind: "gap", from: at(10), to: null },
+      { kind: "since", word: "problem", from: null, to: null },
+    ],
   };
   for (const [name, pieces] of Object.entries(cases)) {
     for (const sub of [false, true]) {
       const { shapes } = draw({ pieces, marks: [] }, now, RANGE["30 d"], { sub });
-      const words = pieces.filter(({ kind, word }) => kind === "known" && word !== "clean").map(({ word }) => word);
+      const words = pieces.filter(({ word }) => word && word !== "clean").map(({ word }) => word);
       for (const word of words) {
         const css = { problem: "b-problem", not_checked: "b-unchecked" }[word];
         const bar = shapes.find(({ c }) => c === css);

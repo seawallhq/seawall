@@ -50,7 +50,10 @@ export const title = (part: Part) => `${part.word === "problem" ? "Not true" : "
 function main(row: Known): string {
   const { count: n, parts, whole } = row;
   const [first] = parts;
-  if (row.fix && n.problem + n.check_failed <= 1) return FIX[row.fix];
+  // The text about a fix stands alone only when it hides nothing: the fix is the one of the only problem, or
+  // the last check found none. `says` puts it after every other text.
+  const only = !whole && n.problem + n.check_failed === 1 && first?.fix === row.fix;
+  if (row.fix && (only || row.word === "clean" || row.clean_but_old)) return FIX[row.fix];
   switch (row.word) {
     case "problem":
       return first ? `${title(first)}${more(n.problem - 1)}` : "A check found a problem";

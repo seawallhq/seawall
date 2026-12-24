@@ -116,6 +116,9 @@ export async function start(): Promise<void> {
 /** The answer to a request for news, or why there is none: the session is over or another one began
  * (`over`), too many requests wait already (`busy`), or no whole answer came (`silent`). */
 export async function news<T extends Person>(version: string): Promise<T | "over" | "busy" | "silent"> {
+  // A new address is being opened. A question without a key would only get a 403, which can come after the
+  // new key and end the new session.
+  if (key === null) return "over";
   const own = newest;
   let answer: T | undefined;
   try {

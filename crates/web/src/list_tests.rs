@@ -511,6 +511,54 @@ fn only_a_line_of_the_record_makes_a_mark() {
         "problem 10-6, kept 6-5, clean 5-5, since clean 5-2, gap 2-now"
     );
 
+    // The fix of one check was kept for long, and then it leaves beside the fix of another check.
+    let (kept, reverse) = (ago(18), ago(4));
+    let before = "problem 20-18, kept 18-16, clean 16-16, gap 16-10";
+    for (fault, second, state, after) in [
+        (
+            "a fix that is undone leaves another one high",
+            6,
+            "reversed",
+            "problem 10-6, kept 6-4, gap 4-now",
+        ),
+        (
+            "a reverse that failed leaves another fix high",
+            6,
+            "failed",
+            "problem 10-6, kept 6-4, gap 4-now",
+        ),
+        (
+            "a kept fix hides that another one was undone",
+            2,
+            "reversed",
+            "problem 10-10, since problem 10-now",
+        ),
+    ] {
+        let mut record = Record::new(&["a"]);
+        record.check(&ago(20), &[("a", BAD)]);
+        record.fix("a", "p-1", &[(&kept, "apply", "applied")]);
+        record.check(&ago(16), &[("a", CLEAN)]);
+        record.check(&ago(10), &[("a", &[(LOGIN, "clean"), (ROOT, "finding")])]);
+        let line = |time: &str, action: &str, id: &str, state: &str| {
+            let state = State::from_name(state);
+            event(time, Kind::Outcome, action, id, Some("a"), json!({}), state)
+        };
+        let mut plan = planned(&ago(second), "p-2", "a");
+        plan.outputs["plan"]["check"] = json!(ROOT);
+        let mut lines = vec![
+            (second, plan),
+            (second, line(&ago(second), "apply", "p-2", "applied")),
+            (4, line(&reverse, "reverse", "p-1", state)),
+        ];
+        lines.sort_by_key(|(hours, _)| std::cmp::Reverse(*hours));
+        record.add(lines.into_iter().map(|(_, line)| line));
+        assert_eq!(
+            drawn(&record.row("a")),
+            format!("{before}, {after}"),
+            "{fault}"
+        );
+    }
+
     // The plan is older than the first check of this machine.
     let mut record = Record::new(&["a"]);
     record.fix("a", "p-1", &[(&applied, "apply", "applied")]);

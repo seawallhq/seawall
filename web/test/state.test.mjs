@@ -7,7 +7,7 @@ import { bundle } from "./bundle.mjs";
 import { saved } from "./serve.mjs";
 
 const MODULE = await bundle(
-  'export * from "./src/state"; export { session, start, onOpen } from "./src/session"; export { flush } from "solid-js";',
+  'export * from "./src/state"; export { session, start, onOpen } from "./src/session"; export { says } from "./src/words"; export { flush } from "solid-js";',
 );
 let loads = 0;
 
@@ -106,4 +106,24 @@ test("an answer that is cut or refused does not move the version, and the second
   // The program is back. It gives the whole list again.
   assert.equal(await tab.answer({ ...LIST, version: "w-1" }), "w-1");
   assert.deepEqual([tab.row("web-01").word, tab.session().is], ["problem", "open"]);
+});
+
+test("the text about a fix hides nothing else that is wrong", async () => {
+  const { says } = await import(`${MODULE}#${loads++}`);
+  const count = { problem: 0, check_failed: 0, not_checked: 0, clean: 9, all: 9 };
+  const bad = { word: "problem", count: { ...count, problem: 1, clean: 8 } };
+  const part = { title: "X", word: "problem", fix: null };
+  const whole = { state: "check_failed", reason: "unreachable" };
+  const failed = {
+    word: "check_failed",
+    count: { ...count, check_failed: 1, clean: 8 },
+    parts: [{ ...part, word: "check_failed", fix: "undone" }],
+  };
+  const cases = [
+    ["another check lost its fix", { ...bad, fix: "undone", parts: [part] }, "Not true: X. Fix undone, not checked since"],
+    ["a server that nobody reached", { ...failed, fix: "undone", whole }, "Seawall could not connect. Fix undone, not checked since"],
+    ["the only problem has the fix", { ...bad, fix: "kept", parts: [{ ...part, fix: "kept" }] }, "Fix kept, not checked since"],
+    ["a check that passed only with the fix", { word: "clean", fix: "undone" }, "Fix undone, not checked since"],
+  ];
+  for (const [name, row, text] of cases) assert.equal(says({ name: "web-01", count, parts: [], whole: null, ...row }), text, name);
 });

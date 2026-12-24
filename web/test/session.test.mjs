@@ -154,3 +154,26 @@ test("a late answer to an old address does not replace the new session", async (
   assert.deepEqual(page.session(), OPEN);
   assert.deepEqual([...store.values()], ["k2"]);
 });
+
+test("a question for news that begins while a new address opens does not end the new session", async () => {
+  const { load, server, store } = tab();
+  server.codes.set("new", "k2");
+  const answers = globalThis.fetch;
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  globalThis.fetch = async (path, options) => {
+    const answer = await answers(path, options);
+    if (path.includes("?since=")) await held;
+    return answer;
+  };
+  const page = await load();
+  location.hash = "#code=new";
+  const started = page.start();
+  // The loop of the old session wakes from its pause before the new key is there.
+  const asked = page.news("v-1");
+  await started;
+  release();
+  assert.equal(await asked, "over");
+  assert.deepEqual(page.session(), OPEN);
+  assert.deepEqual([...store.values()], ["k2"]);
+});

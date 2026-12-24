@@ -110,9 +110,11 @@ export function lane(data: LaneData, o: LaneOptions): Shape[] {
     return out;
   }
   const end = x(cut);
+  // A piece that begins at now is a check whose time has no place. It stays while Seawall answers.
+  const stays = ({ kind, from }: Piece) => (from === null ? !o.silence : from < cut) || kind === "known";
   const pieces = data.pieces
-    .map((piece) => ({ ...piece, from: piece.from ?? o.now, to: Math.min(piece.to ?? cut, cut) }))
-    .filter((piece) => piece.from < cut || piece.kind === "known" || data.pieces.length === 1);
+    .filter((piece) => stays(piece) || data.pieces.length === 1)
+    .map((piece) => ({ ...piece, from: piece.from ?? o.now, to: Math.min(piece.to ?? cut, cut) }));
   const isBar = (word?: Word) => word !== undefined && word !== "clean";
 
   // The places of the known pieces, from the last one back. A short state gets its least width and moves

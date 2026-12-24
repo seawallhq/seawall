@@ -161,6 +161,9 @@ struct Builder {
     part: BTreeSet<String>,
     /// Every plan whose fix was kept.
     kept: BTreeSet<String>,
+    /// The kept fix of a check left that the last look found good. So no other fix makes the lane
+    /// high until the next look.
+    lost: bool,
     /// A check that gives no known word came after the stretch.
     loose: Option<Loose>,
     /// The latest time so far. No later line can stand before it, whatever its clock said.
@@ -260,13 +263,17 @@ impl Builder {
         let alone = stretch.only.as_ref() == Some(&event.check);
         let own = self.high.as_ref() == Some(&event.plan);
         let was_kept = !self.kept.insert(event.plan.clone());
+        let high = matches!(self.after, After::High(_));
+        // The high line says that nothing is wrong any more. Without one of the kept fixes, nobody
+        // knows that.
+        self.lost |= was_kept && !alone && event.what != What::Kept;
         match event.what {
             What::Kept => {
                 if clean || self.loose.is_some() {
                     return;
                 }
                 self.lane.fix = Some(LastFix::Kept);
-                if alone && !matches!(self.after, After::High(_)) {
+                if alone && !high && !self.lost {
                     self.turn(After::High(time), time);
                     self.high = Some(event.plan.clone());
                     self.lane.marks.push(("kept", time));
@@ -278,7 +285,8 @@ impl Builder {
             What::Leaves => {
                 if !was_kept {
                     self.kept.remove(&event.plan);
-                } else if (own && !matches!(self.after, After::Unknown(_)))
+                } else if high
+                    || (own && !matches!(self.after, After::Unknown(_)))
                     || (clean && self.after == After::Nothing)
                 {
                     self.turn(After::Unknown(time), time);
@@ -299,6 +307,9 @@ impl Builder {
                     }
                     self.lane.marks.push(("back", time));
                 } else {
+                    if was_kept && high {
+                        self.turn(After::Unknown(time), time);
+                    }
                     let began = place(began, now, 0).filter(|_| !was_kept);
                     self.lane.marks.push(("undone", began.unwrap_or(time)));
                 }
@@ -310,6 +321,7 @@ impl Builder {
     fn point(&mut self, point: &Point, now: u64) {
         self.lane.fix = None;
         self.part.clear();
+        self.lost = false;
         let time = place(point.time, now, self.floor);
         let Some(time) = time.filter(|_| !point.clean_but_old) else {
             // Nobody knows more from here on than that the last word is no longer sure.
@@ -403,6 +415,7 @@ pub(crate) fn lane(points: &[Point], events: &[Event], now: u64) -> Lane {
         high: None,
         part: BTreeSet::new(),
         kept: BTreeSet::new(),
+        lost: false,
         loose: None,
         floor: 0,
     };
