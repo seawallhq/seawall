@@ -409,8 +409,10 @@ The faults are:
     Both files must load.
 *   A unit file of the operator with another ruleset file, which `seawall-path.conf` names.
     The script tests it before and after a second install of both drop-ins.
+*   A ruleset file outside `/etc` with a relative `include`.
+    `load-ruleset` refuses the file, and the same tables load as with `nft -f`.
 
-At its end, the script puts every file back as it was.
+At its end, the script puts every file back, with its text and its mode.
 
 A run that fails in `fix-closes` can leave a fix applied on a planted machine.
 End every run with `range/down.sh`.

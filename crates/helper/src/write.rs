@@ -1792,11 +1792,79 @@ pub fn load_tables(target: &dyn Target) -> Result<(), Failure> {
     quit(EXIT_CANNOT, reasons.join(", and "))
 }
 
+/// The number of the first line of a ruleset file that has an `include` without an absolute path, or
+/// a quote without an end, behind which no `include` can be read. The words are those of the lexer
+/// of `nft`: a comment ends with its line, a quoted string can hold any character but a quote, and a
+/// backslash at the end of a line continues it. An `include` can stand wherever a statement can.
+fn relative_include(text: &[u8]) -> Option<usize> {
+    let mut at = 0;
+    while let Some(first) = text.get(at) {
+        let rest = &text[at..];
+        let until = |end: fn(&u8) -> bool| rest.iter().position(end).unwrap_or(rest.len());
+        let (length, certain) = match first {
+            b'#' => (until(|c| *c == b'\n'), true),
+            b'"' => match rest[1..].iter().position(|c| *c == b'"') {
+                Some(end) => (end + 2, true),
+                None => (rest.len(), false),
+            },
+            b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'.' => {
+                let end = until(|c| !(c.is_ascii_alphanumeric() || b"_./-".contains(c)));
+                let include = &rest[..end] == b"include";
+                (end, !include || absolute_path_follows(&rest[end..]))
+            }
+            _ => (1, true),
+        };
+        if !certain {
+            return Some(1 + text[..at].iter().filter(|c| **c == b'\n').count());
+        }
+        at += length;
+    }
+    None
+}
+
+/// Whether the text behind the word `include` starts with a quoted absolute path.
+fn absolute_path_follows(mut text: &[u8]) -> bool {
+    while let Some(rest) = [b" ".as_slice(), b"\t", b"\\\n"]
+        .iter()
+        .find_map(|blank| text.strip_prefix(*blank))
+    {
+        text = rest;
+    }
+    text.starts_with(b"\"/")
+}
+
+/// Refuses an operator's file that can load other rules through [`load_ruleset`] than through
+/// `nft -f <file>`. `nft` 1.1.3 also looks for a relative `include` in the folder of the file that
+/// `-f` names, and the text on the standard input has no such folder. A pattern that matches no file
+/// is no error, so the rules can be missing after an exit 0. Every `nft` looks in `/etc`, so a file
+/// directly there needs no look. Only the file itself is read, not the files that it includes.
+fn check_includes(file: &str) -> Result<(), Failure> {
+    let path = Path::new(file);
+    if path.parent() == Some(Path::new("/etc")) {
+        return Ok(());
+    }
+    let Ok(text) = fsops::read_config(path) else {
+        return quit(
+            EXIT_CANNOT,
+            format!("cannot read {file}, so nothing is loaded"),
+        );
+    };
+    match relative_include(text.as_bytes()) {
+        None => Ok(()),
+        Some(line) => quit(
+            EXIT_CANNOT,
+            format!(
+                "line {line} of {file} has an include without an absolute path, or a quote without an end, so nothing is loaded"
+            ),
+        ),
+    }
+}
+
 /// `load-ruleset`: loads `file`, the operator's own ruleset, and the table of each confirmed plan as
 /// one `nft` transaction, as the drop-in of `nftables.service` runs it. So the `flush ruleset` of
 /// the file never leaves a moment without the tables. Without a file, the operator's rules go and the
-/// tables stay. The file is never read or changed here: `nft` includes it, with its own `include`
-/// lines.
+/// tables stay. The file is never changed here: `nft` includes it, with its own `include` lines.
+/// [`check_includes`] refuses a file whose rules could go missing that way.
 ///
 /// Each table ends with a rule that drops the rest. `nft` can apply the drop policy of a new chain a
 /// moment after its rules, and the rule closes that moment. The `load-tables` that follows in the
@@ -1809,6 +1877,9 @@ pub fn load_tables(target: &dyn Target) -> Result<(), Failure> {
 /// [`load_tables`], with the shorter wait [`RULESET_LOCK_WAIT`].
 pub fn load_ruleset(target: &dyn Target, file: Option<&str>) -> Result<(), Failure> {
     enter_write_mode();
+    if let Some(file) = file {
+        check_includes(file)?;
+    }
     let _lock = lock_to_load(target, target.ruleset_lock_wait(), "10 seconds")?;
     let mut tables: Vec<String> = table_files(target)?
         .confirmed
@@ -5460,6 +5531,66 @@ mod tests {
                 [format!("{INCLUDE}{}", part("seawall-a"))],
                 "{cut:?}"
             );
+        }
+    }
+
+    #[test]
+    fn load_ruleset_refuses_a_relative_include_outside_etc() {
+        let fake = with_plans("ruleset-include", &["a"]);
+        let path = fake.root.join("main.nft");
+        let file = path.to_str().unwrap();
+        // The text, and the line that is refused.
+        let cases: [(&str, Option<usize>); 19] = [
+            ("flush ruleset\ntable inet a { }\n", None),
+            ("include \"/etc/fw/a.nft\"\ninclude \"/etc/fw/*.nft\"", None),
+            ("flush ruleset\n\ninclude \"a.nft\"\n", Some(3)),
+            ("include \"rules.d/*.nft\"\n", Some(1)),
+            ("include \"./a.nft\"\n", Some(1)),
+            (
+                "# include \"a.nft\"\nflush ruleset # include \"a.nft\"\n",
+                None,
+            ),
+            ("# \"\ninclude \"a.nft\"\n", Some(2)),
+            ("include \"/a.nft\"; include \"b.nft\"\n", Some(1)),
+            ("flush ruleset; include \"/b.nft\"\n", None),
+            ("table inet a {\n\tinclude \"a.nft\"\n}\n", Some(2)),
+            ("table inet a {include\"a.nft\"\n}\n", Some(1)),
+            (
+                "log prefix \"include \"\nadd chain inet a include-b\n",
+                None,
+            ),
+            ("log prefix \"#\"; include \"a.nft\"\n", Some(1)),
+            ("log prefix \"a\nb\"\ninclude \"a.nft\"\n", Some(3)),
+            ("include \\\n\t \"/a.nft\"\n", None),
+            ("include \\\n \"a.nft\"\n", Some(1)),
+            ("include $rules\n", Some(1)),
+            ("flush ruleset\ninclude", Some(2)),
+            ("flush ruleset\nlog prefix \"a\ninclude \n", Some(2)),
+        ];
+        for (text, refused) in cases {
+            std::fs::write(&path, text).unwrap();
+            fake.inputs.borrow_mut().clear();
+            let want = match refused {
+                None => Ok(()),
+                Some(line) => fail(
+                    1,
+                    &format!(
+                        "line {line} of {file} has an include without an absolute path, or a quote without an end, so nothing is loaded"
+                    ),
+                ),
+            };
+            assert_eq!(load_ruleset(&fake, Some(file)), want, "{text:?}");
+            let loads = fake.inputs.borrow().len();
+            assert_eq!(loads, usize::from(refused.is_none()), "{text:?}");
+        }
+
+        // A file that cannot be read is refused, but nobody looks into a file directly in /etc.
+        let missing = fake.root.join("missing.nft");
+        let missing = missing.to_str().unwrap();
+        let reason = format!("cannot read {missing}, so nothing is loaded");
+        assert_eq!(load_ruleset(&fake, Some(missing)), fail(1, &reason));
+        for file in ["/etc/seawall-missing.nft", "/etc//seawall-missing.nft"] {
+            assert_eq!(load_ruleset(&fake, Some(file)), Ok(()));
         }
     }
 

@@ -114,6 +114,13 @@ for f in "$ruleset_drop_in" "$root/helper/install.md"; do
     fail "$f does not name a path with a space or a %"
 done
 
+# nft on some releases looks for a relative include in the folder of the file that -f names. The
+# helper gives nft the file in another way, so the header and the install steps ask for absolute paths.
+for f in "$ruleset_drop_in" "$root/helper/install.md"; do
+  grep -qF "not directly in" "$f" || fail "$f does not name a file outside /etc"
+  grep -qF "relative path" "$f" || fail "$f does not name an include with a relative path"
+done
+
 # systemd reads one $ as a variable of its own, so each $ of a shell line is doubled.
 if grep -qF '$' < <(lines "$ruleset_drop_in" | sed 's/\$\$//g'); then
   fail "the second drop-in has a \$ that is not doubled"

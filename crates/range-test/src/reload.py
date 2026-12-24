@@ -39,6 +39,7 @@ OPERATOR_DROP_IN = f"{DROP_INS}/override.conf"
 LOCK = "/etc/seawall-target/.lock"
 OTHER = "/etc/seawall-range-other.nft"
 INCLUDED = "/etc/seawall-range-included.nft"
+OUTSIDE_ETC = "/etc/seawall-range-fw"
 
 RELOADS = 300
 RESTARTS = 40
@@ -65,10 +66,10 @@ def must(*command):
     return done.stdout
 
 
-def write(path, text):
+def write(path, text, mode=0o644):
     with open(path, "w", encoding="utf-8") as file:
         file.write(text)
-    os.chmod(path, 0o644)
+    os.chmod(path, mode)
 
 
 def read(path):
@@ -246,16 +247,19 @@ class Case:
     # --- The files that the failure cases change. ---
 
     def save(self, *paths):
+        """Keeps the text and the mode of each file, or `None` for a file that is not there."""
         for path in paths:
-            self.saved[path] = read(path) if os.path.exists(path) else None
+            there = os.path.exists(path)
+            self.saved[path] = (read(path), os.stat(path).st_mode & 0o7777) if there else None
 
     def put_back(self):
         """Every saved file as it was, then a restart that loads them."""
-        for path, text in self.saved.items():
-            if text is None:
+        for path, saved in self.saved.items():
+            if saved is None:
                 remove(path)
             else:
-                write(path, text)
+                write(path, *saved)
+        shutil.rmtree(OUTSIDE_ETC, ignore_errors=True)
         must("systemctl", "daemon-reload")
 
     def tables(self):
@@ -396,7 +400,7 @@ class Case:
         self.both("path of the operator", "other")
         for path in (RULESET_DROP_IN, LOAD_DROP_IN):
             source = f"{WORK}/{os.path.basename(path)}"
-            write(source, self.saved[path])
+            write(source, *self.saved[path])
             must("install", "-o", "root", "-g", "root", "-m", "0644", source, path)
         must("systemctl", "daemon-reload")
         self.both("path of the operator after an upgrade", "other")
@@ -405,6 +409,25 @@ class Case:
             raise Failed("path of the operator: systemctl cat does not show the unit's command")
         remove(PATH_DROP_IN)
         remove(UNIT)
+        must("systemctl", "daemon-reload")
+
+    def relative_include(self):
+        """A file outside /etc with a relative include. On some releases, nft finds the included file only
+        through the stock command, so load-ruleset refuses the file. The same tables load as with nft -f."""
+        main = f"{OUTSIDE_ETC}/main.nft"
+        os.makedirs(f"{OUTSIDE_ETC}/rules.d", exist_ok=True)
+        write(f"{OUTSIDE_ETC}/rules.d/a.nft", "table inet included { }\n")
+        write(main, 'flush ruleset\ntable inet other { }\ninclude "rules.d/*.nft"\n')
+        must("nft", "-f", main)
+        stock = [line.removeprefix("table inet ") for line in self.tables()]
+        if "other" not in stock:
+            raise Failed(f"relative include: nft -f loaded only {stock}")
+        if run(HELPER, "load-ruleset", main).returncode != 1:
+            raise Failed("relative include: load-ruleset did not refuse the file")
+        write(PATH_DROP_IN, f"[Service]\nEnvironment=SEAWALL_RULESET={main}\n")
+        must("systemctl", "daemon-reload")
+        self.both("relative include", *stock)
+        remove(PATH_DROP_IN)
         must("systemctl", "daemon-reload")
 
     def failure_cases(self):
@@ -420,6 +443,7 @@ class Case:
             self.old_drop_in_alone,
             self.second_command,
             self.operator_path,
+            self.relative_include,
         ):
             name = case.__name__.replace("_", " ")
             self.report(f"{name} started", last=False)
