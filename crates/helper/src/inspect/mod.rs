@@ -439,6 +439,8 @@ fn ruleset(host: &dyn Host) -> Result<String, Cannot> {
             left.set(left.get().saturating_sub(took));
             took
         };
+        // Another program is only a guess, so a reason that `nft` gave stands alone.
+        let named = out.code.is_some_and(|code| code != 0) && !error_line(&stderr).is_empty();
         let last = if !out.success() {
             program_failure(out.code, &stderr)
         } else if lists_a_table_twice(&out.stdout) {
@@ -447,9 +449,11 @@ fn ruleset(host: &dyn Host) -> Result<String, Cannot> {
             return Ok(out.stdout);
         };
         if tries == RULESET_TRIES || next > left.get() {
-            let tries = match tries {
-                1 => "1 try, the rules may have changed during it".to_string(),
-                n => format!("{n} tries, the rules may have changed during each of them"),
+            let tries = match (tries, named) {
+                (1, true) => "1 try".to_string(),
+                (n, true) => format!("{n} tries"),
+                (1, false) => "1 try, the rules may have changed during it".to_string(),
+                (n, false) => format!("{n} tries, the rules may have changed during each of them"),
             };
             return Err(Cannot(format!("nft list ruleset failed: {last} ({tries})")));
         }
@@ -603,7 +607,13 @@ mod tests {
             ),
         ] {
             let fake = Fake::new().answers(RULESET, vec![Answer::failed(1, stderr); 10]);
-            assert_eq!(ruleset(&fake), Err(gave_up(want)), "{stderr:?}");
+            // With an error text of `nft`, the reason makes no guess.
+            let reason = if want == "exit 1" {
+                gave_up(want)
+            } else {
+                Cannot(format!("nft list ruleset failed: {want} (10 tries)"))
+            };
+            assert_eq!(ruleset(&fake), Err(reason), "{stderr:?}");
         }
         assert_eq!(
             ruleset(&Fake::new().signal(RULESET)),
@@ -694,9 +704,12 @@ mod tests {
         );
         assert_eq!(fake.clock.get(), Duration::from_millis(12_200));
         // A first listing that leaves no room for a second one.
-        let mut fake = Fake::new().program(RULESET, 1, "");
+        let mut fake = Fake::new().answers(RULESET, vec![Answer::failed(1, b"no")]);
         fake.run_time = Duration::from_secs(5);
-        assert!(ruleset(&fake).is_err());
+        assert_eq!(
+            ruleset(&fake),
+            Err(Cannot::new("nft list ruleset failed: exit 1: no (1 try)"))
+        );
         assert_eq!(fake.ran.borrow().len(), 1);
     }
 

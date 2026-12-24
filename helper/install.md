@@ -471,7 +471,7 @@ When another program changes the rules while `nft` lists them, the listing can f
 seawall-helper: cannot read listening: nft list ruleset failed: exit 1 (10 tries, the rules may have changed during each of them)
 ```
 
-After the exit code comes the error text of `nft`, when it printed one. With an error text, solve that error first. Without one, look for a program that changes the rules all the time, and read the fact again.
+After the exit code comes the error text of `nft`, when it printed one. The line then ends with the number of tries only. With an error text, solve that error first. Without one, look for a program that changes the rules all the time, and read the fact again.
 
 Two other texts can stand in place of the exit code:
 

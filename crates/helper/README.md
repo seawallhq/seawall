@@ -71,7 +71,7 @@ It then runs `nft` again after 200 ms, at most 10 times in all.
 The new tries of one helper call, a batch included, take about 5 seconds together at most.
 The helper starts a new try only when one as long as the last fits into the rest of that time.
 When too little of that time is left, a fact makes one try.
-So slow listings do not use up the time that the gateway gives a fact or a batch.
+So the new tries do not use up the time that the gateway gives a fact or a batch.
 
 When the last try fails too, the fact exits 1.
 The reason has the number of tries and what the last one gave.
@@ -80,6 +80,8 @@ When `nft` exited with a code other than 0, that is the code and the first line 
 ```text
 seawall-helper: cannot read listening: nft list ruleset failed: exit 1 (10 tries, the rules may have changed during each of them)
 ```
+
+When `nft` wrote such a line, the reason gives it with the number of tries only: `(10 tries)`.
 
 In the other two cases, the text `ended by a signal` or `a table is listed twice` stands in place of the exit code.
 
