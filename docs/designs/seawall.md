@@ -250,7 +250,7 @@ It has six modes:
     The permission rule does not name it, so `sudo` refuses it to both accounts.
 *   `load-ruleset <file>` and `load-ruleset none`: loads the operator's ruleset file, or `flush ruleset`, and the tables of the confirmed firewall steps as one transaction.
     `<file>` is an absolute path of at most 255 characters from `A-Z a-z 0-9 . _ / + @ : -`.
-    A file that is not directly in `/etc` and has a relative `include` is not loaded, and the mode exits 1 ([check_library.md](check_library.md), "The firewall boot unit").
+    A file that is not directly in `/etc` and has an `include` is not loaded, and the mode exits 1 ([check_library.md](check_library.md), "The firewall boot unit").
     Only root runs it, through the drop-in `00-seawall.conf` of `nftables.service`, and `sudo` refuses it as it refuses `load-tables`.
 
 The command forms of `apply`, one for each step type, each a fixed number of words:

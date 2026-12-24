@@ -309,11 +309,11 @@ So `nft -f` on the file itself replaces the table in one transaction.
 *   `load-ruleset` gives `nft -f -` one text: an `include` line with the operator's file, or `flush ruleset` for `none`, then the same tables.
     It adds a last rule `drop` to each table.
     The kernel can use a new chain a moment before its `policy drop` is in force, and the rule covers that moment.
+    A path that is there and is no regular file is refused, because `nft` skips an `include` of a folder with no error.
     A file that is not directly in `/etc` is read first.
-    When it has an `include` without an absolute path, the mode loads nothing, names the line and exits 1.
+    When it has an `include`, the mode loads nothing, names the line and exits 1.
     `nft` 1.1.3 looks for a relative path in the folder of the file that `-f` names, and the text on standard input has no folder.
-    The files that the file includes are not read.
-    When `nft` refuses the text, it checks each table alone with `nft -c` and tries once more without those that fail.
+    When `nft` refuses the text, it checks each table alone behind `flush ruleset` with `nft -c` and tries once more without those that fail.
     It exits 1 when that load fails too, or when no table was at fault.
     The loaded ruleset is then as before.
     It exits 0 and prints nothing when it left out a table, because `load-tables` runs after it and names the table.

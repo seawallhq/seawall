@@ -1255,18 +1255,20 @@ The first libseccomp of Ubuntu 20.04 does not know `openat2`, so the filter refu
     The stock commands flush every table, so a restricted port was open until `load-tables` had run.
     A restart is a stop and a start, so the stop is replaced too.
 *   **The text of `load-ruleset`.** The helper gives `nft -f -` the line `include "<file>"` and an empty line, or `flush ruleset` for `none`, then each confirmed table.
-    It never edits the operator's file, and the `define` lines of that file and its `include` lines with an absolute path work as before.
+    It never edits the operator's file, and the `define` lines of that file work as before, and so do the `include` lines of a file directly in `/etc`.
     The empty line is needed, because a file with no line feed at its end breaks the next line.
+    With it, a file that ends with an `include` line and no line feed loads, which `nft -f` refuses.
+    A path that is there and is no regular file gives exit 1, because `nft` skips an `include` of a folder with no error.
     The path is absolute, has at most 255 characters and holds only `A-Z a-z 0-9 . _ / + @ : -`, so it can hold no quote and no pattern.
-*   **A relative `include`.** `nft` 1.1.3 of Debian 13 looks for a relative `include` in the folder of the file that `-f` names, then in `/etc`.
+*   **An `include` outside `/etc`.** `nft` 1.1.3 of Debian 13 looks for a relative `include` in the folder of the file that `-f` names, then in `/etc`.
     The older releases look only in `/etc`.
     The text of `load-ruleset` comes on standard input, which has no folder, so `nft` finds no file or the wrong one in `/etc`.
     A pattern that matches no file is no error, so rules can be missing after an exit 0.
     So when the operator's file is not directly in `/etc`, the helper reads it before it takes the lock.
-    It loads nothing when an `include` has no absolute path, when a quote has no end or when it cannot read the file.
+    It loads nothing when the file has any `include`, when a quote has no end or when it cannot read the file.
     It then names the line or the file and exits 1, and the stock command loads the file.
-    It does so on every release, because a target can get a newer `nft` later.
-    The guard reads only the file itself, not the files that it includes.
+    An `include` with an absolute path counts too, because the file that it names can have a relative one.
+    The helper does so on every release, because a target can get a newer `nft` later.
     An `nft -I` with the folder of the file is no way out: on the older releases, it also loads files that the stock command does not find.
 *   **A closing `drop` rule.** In `load-ruleset`, each table ends with `add rule inet <table> input drop`.
     In a transaction that replaces the whole ruleset, the kernel can use a new chain a moment before its `policy drop` is in force.
@@ -1279,21 +1281,23 @@ The first libseccomp of Ubuntu 20.04 does not know `openat2`, so the filter refu
     `load-tables` gives `nft` any other text as it is written, and also a whole text whose flush form `nft` refuses, such as for a loaded chain with another priority.
     `load-ruleset` leaves out a text that is not whole.
 *   **The stock command is the fallback.** After any exit code but 0, the shell line of the drop-in runs the stock command, and the exit code of that command counts.
-    This covers a helper that is missing, older, killed or hung, a lock that is held, and an error or a relative `include` in the operator's file.
+    This covers a helper that is missing, older, killed or hung, a lock that is held, and an error in the operator's file or an `include` in one outside `/etc`.
     So the service never loses the operator's rules because of Seawall, and the `load-tables` lines then bring the tables back.
     The load is a mode of the helper, and the shell only chooses the fallback: no code of the helper can handle a missing helper, and systemd has no "else" between two commands.
-    When `nft` refuses the text, the helper checks each table alone with `nft -c`, and tries once more without those that fail.
+    When `nft` refuses the text, the helper checks each table alone behind `flush ruleset` with `nft -c`, and tries once more without those that fail.
+    The flush is only in the check, and keeps a loaded chain with another priority from failing a good table.
     It says nothing about a table that it leaves out, because an exit code but 0 starts the fallback, and `load-tables` names the table right after it.
 *   **Two drop-ins.** systemd reads drop-ins in the order of their names, so an `override.conf` of the operator comes after `00-seawall.conf` and wins.
     systemd runs every `ExecStart=`, `ExecReload=` and `ExecStop=` command, and one path cannot stand for two files.
     An operator whose service runs other commands, or more than one command for a start, a reload or a stop, leaves `00-seawall.conf` out, and the tables then load again after each action, with a moment in between.
-    The same holds for a file whose path has a character that `load-ruleset` does not take, and for a file outside `/etc` that has a relative `include`, itself or in a file that it includes.
+    The same holds for a file whose path has a character that `load-ruleset` does not take, and for a file that is not directly in `/etc` and has an `include`.
     For this reason, `apply` and `confirm` do not require that drop-in: a refusal leaves the port open all the time.
 *   **The operator's own path.** The shell line reads the path from `SEAWALL_RULESET`, and uses `/etc/nftables.conf` without it.
+    It gives the helper the path with one `/` in front, so the word `none` in the variable never means the flush of the stop.
     The operator sets it in `/etc/systemd/system/nftables.service.d/seawall-path.conf`, which no install or upgrade step writes.
     The path fits only a service with exactly one command of each kind.
     It holds only the characters that `load-ruleset` takes.
-    When the file is not directly in `/etc`, each `include` in it and in the files that it includes has an absolute path.
+    A file that is not directly in `/etc` has no `include`.
     systemd splits the value of `Environment=` at a space and replaces codes that start with `%`, before the shell line reads it.
     With a space or a `%` in the path, the helper and the stock command both get the wrong path, so the service fails without the operator's rules.
     [helper/install.md](../../helper/install.md) has the operator list every command in effect and compare them before each install and upgrade.
@@ -1872,7 +1876,7 @@ After a failed case, the program also reads the state of the apt jobs of the `de
 | `fix-<step type>` | For every step type, the base design's three included: the fix closes the finding. The reverse restores the fact and the SHA-256, mode, owner and inode of every object. A forced failure of each health type reverses it | not built yet |
 | `guard-reboot` | A signed `sysctl_set` of a `net.` key and a signed `firewall_default_drop` without the tool's port, each followed by a reboot inside the guard delay: after the boot, the change is reversed and the tool's port answers | not built yet |
 | `firewall-persist` | On each `planted` machine, a signed `firewall_restrict_port`: a reboot before `confirm` removes the rule. After `confirm`, the rule is in force after a reboot, after a start, a reload, a restart and a stop of `nftables.service`, in each of 2000 reads beside replacements of the table, and with a bad file beside its own. After `reverse` and a reboot, neither the table nor the file is left | built |
-| `firewall-reload` | On each `planted` machine, a confirmed `firewall_restrict_port`: no connection from an address outside the list gets through during 300 reloads and 40 restarts of `nftables.service`, first idle and then under load. No read of `listening` gives `allowed` beside them or beside 2,000 runs of `load-tables`. Without `00-seawall.conf`, connections must get through, so the case can see a gap. The operator's rules and the table load after each fault: a file with an error, a missing helper, a held lock, other drop-ins, a path of the operator and a relative `include` in a file outside `/etc` | built |
+| `firewall-reload` | On each `planted` machine, a confirmed `firewall_restrict_port`: no connection from an address outside the list gets through during 300 reloads and 40 restarts of `nftables.service`, first idle and then under load. No read of `listening` gives `allowed` beside them or beside 2,000 runs of `load-tables`. Without `00-seawall.conf`, connections must get through, so the case can see a gap. The operator's rules and the table load after each fault: a file with an error, a missing helper, a held lock, other drop-ins, a path of the operator and an `include` in a file outside `/etc` | built |
 | `two-keys` | Two `config_set` plans on two keys of `login.defs`: the second gets `busy` until the first is confirmed, and each reverse restores its own bytes | not built yet |
 | `group-run` | Three signed plans with a forced health failure in the second: the first applied, the second reversed, the third `not_started` | not built yet |
 | `allow-file` | With an allow file that lists one setting id, the helper refuses another with `not_allowed_here`. An invalid allow file refuses every `apply` | not built yet |

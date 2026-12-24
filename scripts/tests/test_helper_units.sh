@@ -82,7 +82,7 @@ got="$(lines "$drop_in")"
 
 # The second drop-in replaces the three stock commands. Each new command falls back to the stock one.
 # shellcheck disable=SC2016 # systemd and the shell of the unit read the $ signs.
-load='/bin/sh -c '\''f=$${SEAWALL_RULESET:-/etc/nftables.conf}; /usr/bin/timeout -k 5 120 /usr/local/sbin/seawall-helper load-ruleset "$$f" || exec /usr/sbin/nft -f "$$f"'\'
+load='/bin/sh -c '\''f=$${SEAWALL_RULESET:-/etc/nftables.conf}; /usr/bin/timeout -k 5 120 /usr/local/sbin/seawall-helper load-ruleset "/$${f#/}" || exec /usr/sbin/nft -f "$$f"'\'
 flush='/bin/sh -c '\''/usr/bin/timeout -k 5 30 /usr/local/sbin/seawall-helper load-ruleset none || exec /usr/sbin/nft flush ruleset'\'
 want="$(printf '%s\n' ExecStart= "ExecStart=$load" ExecReload= "ExecReload=$load" \
   ExecStop= "ExecStop=$flush")"
@@ -115,10 +115,11 @@ for f in "$ruleset_drop_in" "$root/helper/install.md"; do
 done
 
 # nft on some releases looks for a relative include in the folder of the file that -f names. The
-# helper gives nft the file in another way, so the header and the install steps ask for absolute paths.
+# helper gives nft the file in another way and refuses an include outside /etc, so the header and the
+# install steps name the rule.
 for f in "$ruleset_drop_in" "$root/helper/install.md"; do
-  grep -qF "not directly in" "$f" || fail "$f does not name a file outside /etc"
-  grep -qF "relative path" "$f" || fail "$f does not name an include with a relative path"
+  grep -qE 'not directly in .?/etc.*must have no .?include' "$f" ||
+    fail "$f does not name an include in a file outside /etc"
 done
 
 # systemd reads one $ as a variable of its own, so each $ of a shell line is doubled.
@@ -340,6 +341,8 @@ for name in ExecStart ExecReload; do
     run "$name" "load-ruleset /etc/nftables.conf" "-f /etc/nftables.conf" "$path"
   done
   run "$name" "load-ruleset /etc/mine.nft" "-f /etc/mine.nft" /etc/mine.nft
+  # The word that flushes the operator's rules at a stop never comes from the variable.
+  run "$name" "load-ruleset /none" "-f none" none
 done
 run ExecStop "load-ruleset none" "flush ruleset" unset
 

@@ -4,7 +4,7 @@ The operator installs the Seawall helper on each target server with their own ad
 
 *   Two accounts.
 *   The helper binary.
-*   The firewall boot unit and the drop-in of `nftables.service`.
+*   The firewall boot unit and the two drop-ins of `nftables.service`.
 *   The permission rule.
 *   The tool's two public keys.
 *   The approvers file.
@@ -104,8 +104,8 @@ The first two rows are only for a service with exactly one command of each name:
 | The commands | What to do |
 | --- | --- |
 | `/usr/sbin/nft -f /etc/nftables.conf` for the start and the reload, and `/usr/sbin/nft flush ruleset` for the stop | These are the stock commands. If `seawall-path.conf` is there, remove it |
-| `nft -f` with one other file for the start and the reload, and the stock command for the stop. The path and the `include` lines of the file fit the rules below | Write the path of that file into `seawall-path.conf`, as below |
-| Any other command, a path or an `include` line that does not fit the rules below, or more than one command for the start, the reload or the stop | Do not install `nftables-seawall-ruleset.conf`. If `/etc/systemd/system/nftables.service.d/00-seawall.conf` is there, remove it. A restricted port is then open for a moment at each start, reload and stop |
+| `nft -f` with one other file for the start and the reload, and the stock command for the stop. The file fits the rules below | Write the path of that file into `seawall-path.conf`, as below |
+| Any other command, a file that does not fit the rules below, or more than one command for the start, the reload or the stop | Do not install `nftables-seawall-ruleset.conf`. If `/etc/systemd/system/nftables.service.d/00-seawall.conf` is there, remove it. A restricted port is then open for a moment at each start, reload and stop |
 
 For another file, such as `/etc/mine.nft`, write `/etc/systemd/system/nftables.service.d/seawall-path.conf` with these lines. No install or upgrade step replaces it:
 
@@ -118,13 +118,11 @@ The path is absolute and has at most 255 characters. It holds only the letters `
 
 For any other path, such as one with a space or a `%`, use the last row of the table. systemd splits the value of `Environment=` at a space and replaces codes that start with `%`. With one of these in the path, the service gets the wrong path, fails and does not load your rules.
 
-If your file is not directly in `/etc`, also look at its `include` lines. Look at those in the files that it includes too. Each one needs an absolute path, such as `include "/etc/fw/rules.d/*.nft"`. If one has a relative path, make it absolute or use the last row of the table.
+If your file is not directly in `/etc`, it must have no `include` line. If it has one, use the last row of the table.
 
-The `nft` of Debian 13 also looks for a relative path in the folder of your file. With this drop-in, it does not look there, and rules can be missing with no error.
+The `nft` of Debian 13 also looks for an `include` with a relative path in the folder of your file. With this drop-in, it does not look there, and rules can be missing with no error.
 
-The helper refuses your file when it finds such a line in it. The stock command then loads the file, and a restricted port is open for a moment. The journal has the number of the line.
-
-The helper does not read the files that your file includes. Look for such a line there yourself.
+So the helper refuses such a file. The stock command then loads it, and a restricted port is open for a moment.
 
 Then install the files and enable the unit:
 
@@ -146,7 +144,7 @@ The last three commands show whether the install worked. Run them before you res
 *   The first `show` prints a list that holds `/etc/systemd/system/nftables.service.d/seawall.conf`. Without this drop-in, a start of `nftables.service` can remove the rule.
 *   The last command prints `3`: the start, the reload and the stop each run `load-ruleset`. If it prints another number, install `nftables-seawall-ruleset.conf` again and run `systemctl daemon-reload`. When you left this drop-in out, the number is `0`. The number is also lower when a drop-in of your own replaces one of these commands. Your drop-in then comes after `00-seawall.conf` and wins. The number `3` does not show whether the service runs more commands, or whether it loads the right file. Only the comparison with the table shows that.
 
-When you change the commands of `nftables.service` later, also with `systemctl edit --full`, compare them with the table again. Do the same when you add an `include` line to your file. Change `seawall-path.conf` or remove `00-seawall.conf`, as the table says. Then run `systemctl daemon-reload`.
+When you change the commands of `nftables.service` later, also with `systemctl edit --full`, compare them with the table again. Do the same when you add an `include` line to a file that is not directly in `/etc`. Change `seawall-path.conf` or remove `00-seawall.conf`, as the table says. Then run `systemctl daemon-reload`.
 
 Seawall does not see such a change. Without this step, the service can still load the old file, or not run a command that you added.
 
@@ -883,12 +881,17 @@ A restart of the unit can load a rule that somebody reversed. So read "A table w
 
 ### One transaction with your own rules
 
-The drop-in `00-seawall.conf` runs `seawall-helper load-ruleset <file>` in place of `nft -f <file>`, and `seawall-helper load-ruleset none` in place of `nft flush ruleset`. The helper gives `nft` one text. It names your file in an `include` line, then holds the confirmed tables. With `none`, it holds `flush ruleset` in place of your file. The helper does not change your file. The `include` lines in it work as before when the file is directly in `/etc` or when their paths are absolute. `nft` loads the whole text or nothing.
+The drop-in `00-seawall.conf` runs `seawall-helper load-ruleset <file>` in place of `nft -f <file>`, and `seawall-helper load-ruleset none` in place of `nft flush ruleset`. The helper gives `nft` one text. It names your file in an `include` line, then holds the confirmed tables. With `none`, it holds `flush ruleset` in place of your file.
+
+The helper does not change your file. The `include` lines in a file directly in `/etc` work as before. `nft` loads the whole text or nothing.
+
+One file loads this way and not with `nft -f`: a file that ends with an `include` line and no line feed. The stock command refuses such a file. Add the line feed, so that the file also loads when the stock command runs.
 
 When `load-ruleset` does not exit 0, the drop-in runs the stock command. This happens in these cases:
 
 *   Your file has an error. A reload then fails and the loaded ruleset stays. A start fails, as with the stock service, and the confirmed tables load. The journal has the error text of `nft`.
-*   Your file is not directly in `/etc`, and it has an `include` line without an absolute path. The journal has the number of the line. The same happens when the helper cannot read the file, or when a quote in it has no end.
+*   Your file is not directly in `/etc`, and it has an `include` line. The journal has the number of the line. A quote without an end in such a file counts the same.
+*   The path of your file is a folder, or the helper cannot read the file.
 *   Another run of the helper holds the lock of the table files for longer than 10 seconds. The loaded ruleset stays as it is during the wait. During the wait of a start or a restart, your own rules are not loaded yet.
 *   The helper takes longer than 2 minutes, or longer than 30 seconds for a stop.
 *   The helper is an earlier one without this mode, or it was killed.
