@@ -88,6 +88,34 @@ A socket that another process listens on stops the start too.
 On Linux, that includes a process that accepts nothing and has a full backlog.
 The gateway never waits for it.
 
+## The feature `test-faults`
+
+The Cargo feature `test-faults` is off by default, and only tests turn it on.
+A gateway built with it reads the environment variable `SEAWALL_TEST_NOW` once at start and runs at that time.
+The value is a UTC time from 1970 to 9999 in the form `YYYY-MM-DDTHH:MM:SSZ`, such as `2031-03-04T05:06:07Z`.
+Without the variable, the gateway uses the time of the machine.
+
+The time stands still, so a test starts the gateway again with another value to move it.
+A value in another form, the empty value included, ends the start with code 1 before the gateway makes a file:
+
+```text
+seawall-gatewayd: SEAWALL_TEST_NOW is not a UTC time in the form YYYY-MM-DDTHH:MM:SSZ
+```
+
+The times of the record and of the plans follow the set time.
+So do the recovery at start, the age of the security data and the day of the checks.
+Timeouts and the count of the requests without a role follow the real time.
+
+The targets and the other services keep their own clocks.
+So a target refuses a signed plan with `plan_expired` when the set time is far from its own time.
+
+Use a set time only with a test record.
+In a record that mixes set and real times, two failed proofs of a domain can look an hour apart.
+The domain then lapses at once.
+
+A normal build ignores the variable.
+The step `feature-leak` of [scripts/check.sh](../../scripts/check.sh) fails when a manifest turns the feature on.
+
 ## Files
 
 *   [src/lib.rs](src/lib.rs): the library target, with the modules that the gateway shares with other crates and its tests.
@@ -143,6 +171,7 @@ The gateway never waits for it.
     A run of `check` or `retest` reads a target with one batch, and `fix_plan` reads each fact with its own call.
 *   [src/clock.rs](src/clock.rs): the clock of the gateway, the one place that reads the time of the tool's machine.
     It gives the time of plans and answers, and the day in UTC that the checks compare with.
+    With the feature `test-faults`, it takes the time from `SEAWALL_TEST_NOW`.
 *   [src/report.rs](src/report.rs): the current state of each target for `report`, from the record.
     "Current state" of [docs/designs/check_library.md](../../docs/designs/check_library.md) says which run counts.
     The module is in the library, because [crates/web](../web/README.md) uses the same rule.
@@ -167,6 +196,7 @@ The gateway never waits for it.
     It also holds the list of the ports and services that end in normal use, which the two checks leave out.
 *   [tests/gateway_tests.rs](tests/gateway_tests.rs): the operations of the gateway against a test SSH server and a fake executor.
     The names of the test functions say what each case covers.
+    The module `set_time` runs only with the feature `test-faults`.
 *   [tests/ssh_tests.rs](tests/ssh_tests.rs): the SSH client against the test SSH server: its limits, its errors and each way that a run ends.
 *   [tests/lookup_client_tests.rs](tests/lookup_client_tests.rs): the client of the lookup service against a fake service: the responses, the two reasons, the time limit, the connection limit, dropped requests and a service that starts again.
     Two tests use one client on several threads.
@@ -196,17 +226,18 @@ The gateway never waits for it.
     The integration tests, the unit tests of `src/health.rs` and `src/read.rs`, and the unit tests of [crates/range-test](../range-test/README.md) share it.
     A test can change, hold or cut off a reply, or reset a connection, while a run checks a target.
     It can also name the user and give a command a script, so that the server streams lines as a probe does.
-*   [Cargo.toml](Cargo.toml): the crate, its binary `seawall-gatewayd` and the feature `test-ranges`.
-    The feature turns on the test hooks of [crates/domain](../domain/README.md#the-feature-test-ranges).
+*   [Cargo.toml](Cargo.toml): the crate, its binary `seawall-gatewayd` and the features `test-ranges` and `test-faults`.
+    `test-ranges` turns on the test hooks of [crates/domain](../domain/README.md#the-feature-test-ranges).
 
 ## Test
 
 The build needs `helper/SHA256SUMS`.
 In a new clone, write it first with `cargo run --locked -p xtask -- helper-build`.
 
-Run the tests of this crate from the repository root, without the feature and with it:
+Run the tests of this crate from the repository root, without a feature and with each one:
 
 ```sh
 cargo test -p gateway --locked
 cargo test -p gateway --locked --features test-ranges
+cargo test -p gateway --locked --features test-faults
 ```

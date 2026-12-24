@@ -1,13 +1,56 @@
 //! The clock of the gateway: the one place that reads the time of the tool's machine, and the one
 //! conversion of a time to a day. `main.rs` takes the times of plans and of its answers from it,
 //! and the day that `check_flow.rs` gives to the checks.
+//!
+//! With the feature `test-faults`, the environment variable `SEAWALL_TEST_NOW` sets the time, which
+//! then stands still. A build without the feature has none of that code. Timeouts do not use this
+//! module, so they follow the real time in both builds.
 
+#[cfg(feature = "test-faults")]
+use std::ffi::OsStr;
 use std::fmt;
+#[cfg(feature = "test-faults")]
+use std::sync::OnceLock;
+#[cfg(feature = "test-faults")]
+use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// The current time.
+/// The environment variable that sets the time.
+#[cfg(feature = "test-faults")]
+const VARIABLE: &str = "SEAWALL_TEST_NOW";
+
+/// The time that [`set_from_env`] set.
+#[cfg(feature = "test-faults")]
+static SET: OnceLock<SystemTime> = OnceLock::new();
+
+/// The current time, or the set time in a build with the feature `test-faults`.
 pub fn now() -> SystemTime {
+    #[cfg(feature = "test-faults")]
+    if let Some(time) = SET.get() {
+        return *time;
+    }
     SystemTime::now()
+}
+
+/// Sets the time from `SEAWALL_TEST_NOW`. Without the variable, the time stays that of the machine.
+/// `main` calls it once, before anything reads the time.
+#[cfg(feature = "test-faults")]
+pub fn set_from_env() -> Result<(), String> {
+    if let Some(value) = std::env::var_os(VARIABLE) {
+        let time = parse(&value)?;
+        SET.get_or_init(|| time);
+    }
+    Ok(())
+}
+
+/// The time of a value of the variable.
+#[cfg(feature = "test-faults")]
+fn parse(value: &OsStr) -> Result<SystemTime, String> {
+    value
+        .to_str()
+        .and_then(|text| protocol::plan_block::parse_utc(text).ok())
+        .map(|secs| UNIX_EPOCH + Duration::from_secs(secs))
+        .ok_or_else(|| format!("{VARIABLE} is not a UTC time in the form YYYY-MM-DDTHH:MM:SSZ"))
 }
 
 /// The current time in seconds since 1970-01-01T00:00:00Z, and 0 before it.
@@ -82,5 +125,43 @@ mod tests {
         // The day can change between two reads of the clock, and then the last two agree.
         let (before, today, after) = (Date::of(unix_secs()), today_utc(), Date::of(unix_secs()));
         assert!(today == before || today == after);
+    }
+
+    #[cfg(feature = "test-faults")]
+    #[test]
+    fn the_set_time_has_one_form() {
+        use std::os::unix::ffi::OsStrExt;
+
+        for (text, secs) in [
+            ("1970-01-01T00:00:00Z", 0),
+            ("2028-02-29T00:00:00Z", 1_835_395_200),
+            ("9999-12-31T23:59:59Z", 253_402_300_799),
+        ] {
+            let time = UNIX_EPOCH + Duration::from_secs(secs);
+            assert_eq!(parse(OsStr::new(text)), Ok(time), "{text}");
+        }
+        let wrong: [&[u8]; 16] = [
+            b"",
+            b"2031-03-04",
+            b"2031-03-04T05:06:07",
+            b"2031-03-04t05:06:07z",
+            b"2031-03-04 05:06:07Z",
+            b"2031-03-04T05:06:07+00:00",
+            b"2031-03-04T05:06:07.5Z",
+            b" 2031-03-04T05:06:07Z",
+            b"2031-03-04T05:06:07Z\n",
+            b"2031-02-29T00:00:00Z",
+            b"2031-13-01T00:00:00Z",
+            b"2031-03-04T24:00:00Z",
+            b"2031-03-04T05:06:60Z",
+            b"1969-12-31T23:59:59Z",
+            b"1930000000",
+            b"2031-03-04T05:06:07\xff",
+        ];
+        for value in wrong {
+            let value = OsStr::from_bytes(value);
+            let message = "SEAWALL_TEST_NOW is not a UTC time in the form YYYY-MM-DDTHH:MM:SSZ";
+            assert_eq!(parse(value), Err(message.into()), "{value:?}");
+        }
     }
 }

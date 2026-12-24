@@ -136,7 +136,7 @@ if [ "$status" -eq 0 ] || [ "$last" != "check.sh: FAIL test" ] ||
   [[ "$output" != *"xtask: pkg bin shared runs twice"* ]]; then
   report "a second run in the step test" "exit $status, last line '$last', want 'check.sh: FAIL test' and the name of the test"
 fi
-plant "# No manifest may turn test-ranges on, so a normal build never has the hooks: no dependency entry" \
+plant "# No manifest may turn test-ranges or test-faults on, so a normal build never has the hooks: no" \
   "cargo -q t || fail planted" before
 run_check
 if [ "$status" -eq 0 ] || [ "$last" != "check.sh: FAIL planted" ] ||

@@ -17,6 +17,8 @@ path = "src/main.rs"
 # The test hooks of domain assessment. Only a `[features]` table names it (scripts/check.sh, step
 # `feature-leak`).
 test-ranges = ["domain/test-ranges"]
+# The test-only switches of the gateway. Only a `[features]` table names it, as for `test-ranges`.
+test-faults = []
 
 [dependencies]
 advisories = { path = "../advisories" }
