@@ -3442,7 +3442,7 @@ fn fix_approve_unknown() {
     assert_eq!(
         stdout(&out),
         format!(
-            "{}plan: {PLAN_ID}\ntarget: web-1\nstate: unknown\nwhat to do: install the current helper on the target. Then restart the gateway: sudo systemctl restart seawall-gatewayd.service. If this cannot be repaired, wait until 1970-01-12T13:52:41Z and then restart the gateway\nfingerprint: {fingerprint}\n",
+            "{}plan: {PLAN_ID}\ntarget: web-1\nstate: unknown\nwhat to do: do \"Replace an earlier helper\" in helper/install.md first, then install the current helper on the target. Then restart the gateway: sudo systemctl restart seawall-gatewayd.service. If this cannot be repaired, wait until 1970-01-12T13:52:41Z and then restart the gateway\nfingerprint: {fingerprint}\n",
             ssh_card()
         )
     );
@@ -5262,6 +5262,7 @@ fn uninstall_tail(owner_root: bool, placed: &[&str], targets: &[&str]) -> Vec<St
             "systemctl daemon-reload",
             "rm -rf /etc/seawall-target/nftables",
             "rm -rf /var/lib/seawall-target",
+            "rm -rf /var/lib/seawall-pending",
         ]
         .iter()
         .map(|c| format!("on each target: {c}")),
@@ -5373,7 +5374,7 @@ fn uninstall_removes_each_item_and_a_second_run_removes_nothing() {
         json["target_commands"][0],
         "systemctl stop 'seawall-reverse-*.timer'"
     );
-    assert_eq!(json["target_commands"].as_array().unwrap().len(), 8);
+    assert_eq!(json["target_commands"].as_array().unwrap().len(), 9);
     assert_eq!(json["fingerprint"], fp);
 }
 
@@ -5551,7 +5552,7 @@ fn uninstall_stops_at_a_failed_command_and_a_second_run_goes_on() {
     assert_eq!(json["removed"], json!([]));
     assert_eq!(json["placed"][0]["corr"], "p2");
     assert_eq!(json["targets"], json!([]));
-    assert_eq!(json["target_commands"].as_array().unwrap().len(), 8);
+    assert_eq!(json["target_commands"].as_array().unwrap().len(), 9);
     assert_eq!(json["kept"], Value::Null);
     assert_eq!(json["fingerprint"], fp);
     t.commands();

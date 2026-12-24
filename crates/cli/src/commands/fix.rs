@@ -423,7 +423,10 @@ fn reason_advice(reason: &str) -> String {
         "host_key_mismatch" => {
             "find out why the target has another host key before you change the pin"
         }
-        "helper_checksum_mismatch" | "helper_too_old" => "install the current helper on the target",
+        "helper_checksum_mismatch" | "helper_too_old" => {
+            "do \"Replace an earlier helper\" in helper/install.md first, \
+             then install the current helper on the target"
+        }
         "cannot_read" | "helper_refused" | "helper_failed" | "unexpected_value" => {
             "repair the helper or its sudo rule on the target"
         }
@@ -466,7 +469,8 @@ fn cancel_advice(error: Option<&str>) -> (String, Wait) {
             "repair the executor's connection to the target, or find out why the host key differs"
         }
         Some("helper_checksum_mismatch" | "helper_too_old") => {
-            "install the current helper on the target"
+            "do \"Replace an earlier helper\" in helper/install.md first, \
+             then install the current helper on the target"
         }
         Some("cannot_read" | "helper_failed") => {
             "repair the helper or its sudo rule for the write account on the target"
@@ -1045,7 +1049,8 @@ mod tests {
             ),
             (
                 &["helper_checksum_mismatch", "helper_too_old"],
-                "install the current helper on the target",
+                "do \"Replace an earlier helper\" in helper/install.md first, \
+                 then install the current helper on the target",
             ),
             (
                 &[
@@ -1124,7 +1129,8 @@ mod tests {
             ),
             (
                 &[Some("helper_checksum_mismatch"), Some("helper_too_old")],
-                "install the current helper on the target",
+                "do \"Replace an earlier helper\" in helper/install.md first, \
+                 then install the current helper on the target",
             ),
             (
                 &[Some("cannot_read"), Some("helper_failed")],

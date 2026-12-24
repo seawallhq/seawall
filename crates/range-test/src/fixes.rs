@@ -1,5 +1,5 @@
 //! The fix cases: `check`, `fix-closes`, `reverse`, `health-fails`, `guard-reverse`,
-//! `firewall-persist` and `firewall-reload`. They plan, approve and reverse the fixes of the three checks of
+//! `firewall-persist`, `firewall-reload` and `state-kinds`. They plan, approve and reverse the fixes of the three checks of
 //! [`REVERSIBLE`] on the planted machines, through the gateway and the executor of the tree, and
 //! read each fact as `seawall-read` over SSH, as the tool sees it. The assertions on the JSON and
 //! the guard plan blocks are portable, with unit tests. The cases are Linux only, as the range is.
@@ -212,6 +212,69 @@ pub fn persist_block(machine: &str, host_key: &str, plan_id: &str, not_after: u6
         not_after,
         nonce: crate::random_hex(16),
     }
+}
+
+/// The folder of each kind of fix on a target, in the order of [`guard_blocks`].
+pub const KIND_FOLDERS: [&str; 3] = ["ssh", "account", "firewall"];
+
+/// The common lock of the write modes.
+pub const LOCK: &str = "/var/lib/seawall-target/.lock";
+
+/// The three blocks of `state-kinds` for the machine: those of [`guard_blocks`] with new plan ids and
+/// the guard delay [`PERSIST_DELAY`], which outlasts the case.
+pub fn kind_blocks(machine: &str, host_key: &str, not_after: u64) -> [PlanBlock; 3] {
+    let ids = ["kind-ssh", "kind-account", "kind-fw"].map(crate::plan_id);
+    guard_blocks(machine, host_key, &ids, not_after).map(|block| PlanBlock {
+        guard: Some(PERSIST_DELAY),
+        ..block
+    })
+}
+
+/// Each block with the `apply` command of each step of another kind, under the plan id and the guard
+/// delay of the block.
+pub fn calls_of_another_kind(blocks: &[PlanBlock; 3]) -> Vec<(&PlanBlock, String)> {
+    let mut calls = Vec::new();
+    for signed in blocks {
+        for other in blocks.iter().filter(|b| b.step != signed.step) {
+            let call = PlanBlock {
+                step: other.step,
+                args: other.args.clone(),
+                ..signed.clone()
+            };
+            calls.push((signed, apply_words(&call)));
+        }
+    }
+    calls
+}
+
+/// The `apply cancel` command with the words of an `apply` command.
+pub fn cancel_of(apply: &str) -> String {
+    apply.replacen("apply ", "apply cancel ", 1)
+}
+
+/// The paths that three applied plans leave on a target, each with its owner, mode and type as
+/// `stat --format='%U:%G %a %F'` prints them. The ids are in the order of [`KIND_FOLDERS`].
+pub fn state_paths(ids: &[&str; 3]) -> Vec<(String, &'static str)> {
+    const PRIVATE: &str = "root:root 700 directory";
+    const OPEN: &str = "root:root 755 directory";
+    const FILE: &str = "root:root 600 regular empty file";
+    let state = "/var/lib/seawall-target";
+    let names = "/var/lib/seawall-pending";
+    let mut paths = vec![
+        (state.to_string(), PRIVATE),
+        (LOCK.to_string(), FILE),
+        (names.to_string(), OPEN),
+    ];
+    for (kind, id) in KIND_FOLDERS.iter().zip(ids) {
+        paths.extend([
+            (format!("{state}/{kind}"), PRIVATE),
+            (format!("{state}/{kind}/signed"), PRIVATE),
+            (format!("{state}/{kind}/{id}"), PRIVATE),
+            (format!("{names}/{kind}"), OPEN),
+            (format!("{names}/{kind}/{id}"), FILE),
+        ]);
+    }
+    paths
 }
 
 /// Whether the value of `listening` says that no address outside a list reaches the port.
@@ -605,14 +668,16 @@ pub mod linux {
     use std::sync::Arc;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+    use protocol::plan_block::PlanBlock;
     use russh::keys::PrivateKey;
 
     use super::{
-        NETWORK_SERVICES, READ_LIMIT, READ_RUNS, READ_SCRIPT, READS_PER_RUN, RELOAD_SCRIPT,
-        REVERSIBLE, ReadCounts, STAND_IN, STAND_IN_UNIT, apply_words, boot_id,
-        came_before_the_network, diagnose, ended, fact_of, first_start_drop_in, first_start_file,
-        guard_blocks, guard_ids, health_timeout, line_state, lists, persist_block, plan_id_of,
-        reload_result, restricted, shown, sign_exported, so_far,
+        KIND_FOLDERS, LOCK, NETWORK_SERVICES, READ_LIMIT, READ_RUNS, READ_SCRIPT, READS_PER_RUN,
+        RELOAD_SCRIPT, REVERSIBLE, ReadCounts, STAND_IN, STAND_IN_UNIT, apply_words, boot_id,
+        calls_of_another_kind, came_before_the_network, cancel_of, diagnose, ended, fact_of,
+        first_start_drop_in, first_start_file, guard_blocks, guard_ids, health_timeout,
+        kind_blocks, line_state, lists, persist_block, plan_id_of, reload_result, restricted,
+        shown, sign_exported, so_far, state_paths,
     };
     use crate::agent::{Agent, Exec};
     use crate::console;
@@ -995,7 +1060,7 @@ pub mod linux {
     const RELOAD_FILE: &str = "/var/lib/seawall-range/reload.py";
     const RELOAD_RESULT: &str = "/var/lib/seawall-range/reload.result";
 
-    /// One planted machine of `firewall-persist` or `firewall-reload`.
+    /// One planted machine of `firewall-persist`, `firewall-reload` or `state-kinds`.
     struct Persist<'a> {
         reader: &'a Reader,
         machine: &'a str,
@@ -1643,6 +1708,158 @@ pub mod linux {
             self.no_table_file("after the reverse").await?;
             self.reader.not_pending(self.machine, id).await
         }
+
+        /// The fact `nonce` of the block must be `want`.
+        async fn nonce_is(&self, nonce: &str, want: &str) -> Result<(), String> {
+            let command = format!("inspect nonce {nonce}");
+            let value = inspect(self.target, Arc::clone(&self.reader.key), &command).await?;
+            if shown(&value) != want {
+                return Err(format!(
+                    "{}: {command} is {:?}, not {want}",
+                    self.machine,
+                    shown(&value)
+                ));
+            }
+            Ok(())
+        }
+
+        /// A block never works for the step of another kind, and leaves its nonce unused. Then
+        /// `apply cancel` uses up each block, and the fact `nonce` finds it in each kind.
+        async fn refuses_another_kind(&self, approver: &PrivateKey) -> Result<(), String> {
+            let host_key = host_key_fingerprint(&self.target.host_key);
+            let blocks = kind_blocks(self.machine, &host_key, now()? + VALID_FOR);
+            for (block, apply) in calls_of_another_kind(&blocks) {
+                let input = signed_input(block, approver)?;
+                for command in [cancel_of(&apply), apply] {
+                    let out = self.call(&command, Some(&input)).await?;
+                    let reason = "refused: plan_mismatch";
+                    check_refusal(Refuser::Helper, reason, out.exit, &out.stdout, &out.stderr)
+                        .map_err(|e| format!("{}: {command:?}: {e}", self.machine))?;
+                }
+                self.nonce_is(&block.nonce, "unused").await?;
+            }
+            for block in &blocks {
+                let input = signed_input(block, approver)?;
+                self.done(&cancel_of(&apply_words(block)), Some(&input))
+                    .await?;
+                self.nonce_is(&block.nonce, "used").await?;
+                self.reader
+                    .not_pending(self.machine, &block.plan_id)
+                    .await?;
+            }
+            Ok(())
+        }
+
+        /// `cat` of the lock as the account must fail because of the mode.
+        async fn cannot_open_the_lock(&self, account: &str) -> Result<(), String> {
+            let args = ["-u", account, "--", "/usr/bin/cat", LOCK];
+            let run = self.exec("/usr/sbin/runuser", &args).await?;
+            let why = String::from_utf8_lossy(&run.stderr);
+            if run.exit == 0 || !why.contains("Permission denied") {
+                return Err(format!(
+                    "{}: cat {LOCK} as {account} exited {}: {why:?}, not a refused open",
+                    self.machine, run.exit
+                ));
+            }
+            Ok(())
+        }
+
+        /// One applied plan of each kind has its state in the folder of its kind, with the owner and
+        /// the mode of each path. Every account sees the name of the plan, and none opens the lock.
+        async fn state_of_each_kind(&self, blocks: &[PlanBlock; 3]) -> Result<(), String> {
+            let ids = [0, 1, 2].map(|i| blocks[i].plan_id.as_str());
+            for (path, want) in state_paths(&ids) {
+                let args = ["--format=%U:%G %a %F", &path];
+                let seen = self.root("/usr/bin/stat", &args).await?;
+                if shown(&seen) != want {
+                    return Err(format!(
+                        "{}: {path} is {:?}, not {want:?}",
+                        self.machine,
+                        shown(&seen)
+                    ));
+                }
+            }
+            for account in ["seawall-read", "seawall-write", "nobody"] {
+                self.cannot_open_the_lock(account).await?;
+                for (kind, id) in KIND_FOLDERS.iter().zip(&ids) {
+                    let name = format!("/var/lib/seawall-pending/{kind}/{id}");
+                    let args = ["-u", account, "--", "/usr/bin/stat", &name];
+                    self.root("/usr/sbin/runuser", &args).await?;
+                }
+            }
+            Ok(())
+        }
+
+        /// Applies one plan of each kind, checks what each one keeps, and reverses them one by one.
+        /// `pending` lists a plan until its own reverse.
+        async fn applies_each_kind(&self, approver: &PrivateKey) -> Result<(), String> {
+            let host_key = host_key_fingerprint(&self.target.host_key);
+            let blocks = kind_blocks(self.machine, &host_key, now()? + VALID_FOR);
+            let mut before = Vec::new();
+            for r in &REVERSIBLE {
+                before.push(self.reader.fact(self.machine, r.check).await?);
+            }
+            for block in &blocks {
+                let input = signed_input(block, approver)?;
+                self.done(&apply_words(block), Some(&input)).await?;
+                self.nonce_is(&block.nonce, "used").await?;
+            }
+            self.state_of_each_kind(&blocks).await?;
+            for (at, block) in blocks.iter().enumerate() {
+                let pending = self.reader.pending(self.machine).await?;
+                for later in &blocks[at..] {
+                    if !lists(&pending, &later.plan_id) {
+                        return Err(format!(
+                            "{}: pending is {:?}, without {}",
+                            self.machine,
+                            shown(&pending),
+                            later.plan_id
+                        ));
+                    }
+                }
+                self.done(&format!("reverse {}", block.plan_id), None)
+                    .await?;
+                self.reader
+                    .not_pending(self.machine, &block.plan_id)
+                    .await?;
+            }
+            for (r, before) in REVERSIBLE.iter().zip(&before) {
+                let now = self.reader.fact(self.machine, r.check).await?;
+                if &now != before {
+                    return Err(format!(
+                        "{}: {} is {:?} after the reverse, not {:?}",
+                        self.machine,
+                        r.fact,
+                        shown(&now),
+                        shown(before)
+                    ));
+                }
+            }
+            Ok(())
+        }
+    }
+
+    /// `state-kinds`: on each planted machine, the helper keeps the state of each kind of fix in a
+    /// folder of its own. A block that is signed for one kind is refused for the step of another one
+    /// with `plan_mismatch`, by `apply` and by `apply cancel`, and its nonce stays unused. `apply
+    /// cancel` then uses up a block of each kind. One applied plan of each kind has its state, its
+    /// nonce and its name in the folders of its kind, with the owner and mode of each. `seawall-read`,
+    /// `seawall-write` and `nobody` cannot open the lock. `pending` lists each plan until its reverse,
+    /// and each fact is then as before. The record holds no line of this case.
+    pub async fn state_kinds(ctx: &mut Ctx) -> Result<Outcome, String> {
+        let reader = Reader::new(ctx)?;
+        let write_key = load_key(&ctx.run, Account::Write)?;
+        let path = ctx.path("approver_ed25519");
+        let approver = russh::keys::load_secret_key(&path, None)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        // This case restarts no machine, so it resets none.
+        let resets = Cell::new(0);
+        for (machine, _) in planted(ctx) {
+            let case = Persist::new(&ctx.run, &reader, &machine, &write_key, &resets)?;
+            case.refuses_another_kind(&approver).await?;
+            case.applies_each_kind(&approver).await?;
+        }
+        Ok(Outcome::Done)
     }
 
     /// `firewall-persist`: on each planted machine, `firewall_restrict_port 8080 10.0.0.0/8`,
@@ -1928,6 +2145,55 @@ mod tests {
             apply_words(&block),
             format!("apply firewall_restrict_port 8080 10.0.0.0/8 {id} 600")
         );
+    }
+
+    #[test]
+    fn the_blocks_and_calls_of_the_kinds() {
+        let host_key = format!("SHA256:{}", "A".repeat(43));
+        let blocks = kind_blocks("debian-planted", &host_key, 1_766_136_600);
+        for block in &blocks {
+            let bytes = block.to_bytes().unwrap();
+            assert_eq!(PlanBlock::parse(&bytes).unwrap(), *block);
+            assert_eq!(block.guard, Some(PERSIST_DELAY));
+        }
+        let ids = blocks.each_ref().map(|b| b.plan_id.clone());
+        assert!(ids[0].starts_with("kind-ssh-"));
+        let calls = calls_of_another_kind(&blocks);
+        assert_eq!(calls.len(), 6);
+        for (signed, call) in &calls {
+            assert_ne!(*call, apply_words(signed));
+            assert!(call.ends_with(&format!(" {} 600", signed.plan_id)));
+        }
+        assert_eq!(
+            calls[0].1,
+            format!("apply account_lock guest {} 600", ids[0])
+        );
+        assert_eq!(
+            cancel_of(&calls[0].1),
+            format!("apply cancel account_lock guest {} 600", ids[0])
+        );
+        let paths = state_paths(&["a", "b", "c"]);
+        assert_eq!(paths.len(), 18);
+        for (path, form) in [
+            (
+                "/var/lib/seawall-target/.lock",
+                "root:root 600 regular empty file",
+            ),
+            (
+                "/var/lib/seawall-target/account/b",
+                "root:root 700 directory",
+            ),
+            (
+                "/var/lib/seawall-pending/firewall",
+                "root:root 755 directory",
+            ),
+            (
+                "/var/lib/seawall-pending/ssh/a",
+                "root:root 600 regular empty file",
+            ),
+        ] {
+            assert!(paths.contains(&(path.to_string(), form)), "{path}");
+        }
     }
 
     #[test]

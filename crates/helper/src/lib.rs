@@ -29,6 +29,7 @@ mod files;
 pub mod fsops;
 #[cfg(target_os = "linux")]
 pub mod inspect;
+pub mod kind;
 #[cfg(target_os = "linux")]
 pub mod run;
 pub mod signature;

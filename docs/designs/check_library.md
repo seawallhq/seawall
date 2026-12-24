@@ -347,7 +347,7 @@ The changes against the base design:
 The gateway, the executor, the command line and `crates/checks` depend on `crates/protocol`, so the tool and the helper have one copy of every fact, form, table, step type and of Debian version order.
 This replaced the earlier tests that held four copies of the lists equal.
 
-**Same interface.** The modes, argument words, exit codes (0, 1, 2, 64, and 3 for `apply` only, which [seawall.md](seawall.md), "The helper", gives), the one stderr line, the plan id and guard delay forms, the saved-state folder `/var/lib/seawall-target/`, the lock, the transient timers `seawall-reverse-<plan id>.timer` and the `reverse-failed` marker stay as the base design and [helper/install.md](../../helper/install.md) define them.
+**Same interface.** The modes, argument words, exit codes (0, 1, 2, 64, and 3 for `apply` only, which [seawall.md](seawall.md), "The helper", gives), the one stderr line, the plan id and guard delay forms, the saved-state folder `/var/lib/seawall-target/` with a folder for each kind of fix, the lock, the transient timers `seawall-reverse-<plan id>.timer` and the `reverse-failed` marker stay as the base design and [helper/install.md](../../helper/install.md) define them.
 The check library adds five things to that interface: `apply` reads a required signed plan block from standard input ("Approver-signed plans"), `inspect batch` reads its list from standard input ("Batched reads"), `load-tables` loads the table files of the confirmed firewall steps ("The firewall boot unit"), `load-ruleset` loads the operator's ruleset and those tables as one transaction (the same section), and `reverse --boot` reverses every unconfirmed saved state.
 It changes one step type: `firewall_restrict_port` needs the enabled boot unit and keeps its table in a file.
 The binary is installed at `/usr/local/sbin/seawall-helper`, so the `authorized_keys` lines and `helper/sudoers.d/seawall` do not change: its rules already allow `inspect *` and `reverse *`.
@@ -584,20 +584,23 @@ It refuses with exit 64, the target unchanged, and one stderr line `seawall-help
 | `key_unknown` | The signature's public key is none of the keys of the approvers file |
 | `signature_invalid` | The namespace, the hash or the Ed25519 signature is wrong, or a hardware-key signature lacks the user-presence flag |
 | `plan_expired` | The target's clock is past `not-after`, or `not-after` is more than 7 days and 5 minutes ahead |
-| `plan_replayed` | `/var/lib/seawall-target/signed/<nonce>` exists. Checked under the lock. A plan id with a saved state or a loaded timer exits 3, not 64: another run, such as a copy of the same block, applied it |
+| `plan_replayed` | `/var/lib/seawall-target/<kind>/signed/<nonce>` exists. Checked under the lock. A plan id with a saved state or a loaded timer exits 3, not 64: another run, such as a copy of the same block, applied it |
 
 The helper verifies with `ed25519-dalek` (BSD-3-Clause, `verify_strict`) and `sha2`, and parses `SSHSIG` and the OpenSSH public key form in `crates/protocol`.
 For a hardware key, the signed message is the SHA-256 of the key's application string, the flags byte, the counter and the SHA-256 of the `SSHSIG` data, as OpenSSH defines it.
 The host keys are the files `/etc/ssh/ssh_host_*_key.pub` of any key type, read with no link on the path and at most 16 KiB each.
 Their fingerprint is the SHA-256 of the decoded blob, as `ssh-keygen -l` prints it.
-The nonce comes first under the lock.
+The claim of the nonce is the first change under the lock.
+Two checks come before it: the folder of the kind is not on a read-only file system, and no folder of the names is lost.
+When one of them fails, `apply` exits 1 and the plan is not used.
 The helper reads the clock again, since the wait for the lock can outlast the `not-after`, and does not claim an expired block (`plan_expired`).
-It then creates `/var/lib/seawall-target/signed/<nonce>` with `O_EXCL`, in a folder of mode 0700, holding the line `not-after <time>`.
-The file and both names are on the disk before the first change.
+It then creates `/var/lib/seawall-target/<kind>/signed/<nonce>` with `O_EXCL`, in a folder of mode 0700, holding the line `not-after <time>`.
+`<kind>` is `ssh`, `account` or `firewall`, the kind of the step in the block, so both sends of one block use the same folder.
+The file and each name on its path are on the disk before the first change.
 When they cannot reach the disk, `apply` exits 1 with nothing changed, and the plan is used.
 It exits 1 too when it cannot create the file, and the plan is then not used.
 An existing file gives `plan_replayed`, also when its text was cut.
-It then removes the files whose `not-after` passed more than a day ago, and leaves a file it cannot read.
+It then removes the files of that kind whose `not-after` passed more than a day ago, and leaves a file it cannot read.
 The result of the claim counts only after the base design's refusal of a plan id with a saved state or a loaded timer, which exits 3.
 For `firewall_restrict_port`, `apply` then waits for the lock of the table files ("The firewall boot unit").
 It keeps the first lock during that wait and reads the clock once more after it.
@@ -617,11 +620,14 @@ The fact `nonce <nonce>` then says whether the block can still change the target
 
 | Value | Meaning |
 | --- | --- |
-| `unused` | No entry of that name in `/var/lib/seawall-target/signed/` |
+| `unused` | No entry of that name in the folder `signed/` of any kind |
 | `held` | An entry exists, and a run holds the write lock, perhaps a run of another plan |
 | `used` | An entry exists, and the lock is free |
 
-The helper reads the entry first and the lock second.
+The fact does not get the kind of the plan, so the helper looks in the folder of each kind, and one entry is enough.
+A folder that cannot be read gives exit 1 when no other one has the entry, never `unused`.
+A wrong entry in another kind can only make the gateway refuse or settle a plan, and never applies one.
+The helper reads the entries first and the lock second.
 A run that changes the target claims under the lock and holds it to its end, also while it waits for the lock of the table files.
 So `used` means that the run which claimed has ended.
 The other order can see the lock free before a run takes it, claims and works, and then reports that run as ended.
@@ -630,7 +636,7 @@ The gateway uses both after an `apply` that failed or whose reply was lost, befo
 It also uses both at its start, before it settles a plan that the record leaves open ([seawall.md](seawall.md), "Unfinished actions").
 
 The saved state of a signed `apply` holds the file `signature` with the lines `nonce <nonce>`, `key <key id>` and `block-sha256 <hex>`, which `confirm` and `reverse` do not read.
-The plan id `signed` names the nonce folder: `apply`, `confirm` and `reverse` refuse it with exit 1 before any change, and `pending` skips it.
+The plan id `signed` names the nonce folder of each kind: `apply`, `confirm` and `reverse` refuse it with exit 1 before any change, and `pending` skips it.
 
 **Confirm and reverse** need no signature.
 `confirm` and `reverse` act only on a saved state that a signed `apply` created, so their worst effect is to keep a change that an approver signed, or to undo it, which reopens a finding.
@@ -1042,7 +1048,8 @@ Each new fact has a parser module in `crates/protocol/src/parse/` with fixtures 
 | Facts | Source on the target | Module | Status |
 | --- | --- | --- | --- |
 | `approver_keys` | `/etc/seawall-target/approvers` | `approvers` | built |
-| `nonce` | The folder `/var/lib/seawall-target/signed/` and the lock file `.lock` beside it | None: the helper parses no text | built |
+| `nonce` | The folders `/var/lib/seawall-target/<kind>/signed/` and the lock file `/var/lib/seawall-target/.lock` | None: the helper parses no text | built |
+| `pending` | The names in `/var/lib/seawall-pending/<kind>/`, whether `/var/lib/seawall-target/<kind>` exists when that folder is missing, and `systemctl list-units` of the reverse timers | None: the helper checks each plan id | built |
 | `sshd_option`, `sshd_match_keywords` | `sshd -T`, `sshd_config` and its `Include` files | `sshd` | built |
 | `sshd_host_keys` | `sshd -T`, then as `file_meta` for each path | `sshd` | built |
 | `sysctl`, `sysctl_persisted` | `/proc/sys`, `/etc/sysctl.conf`, `/etc/sysctl.d`, `/run/sysctl.d`, `/usr/lib/sysctl.d` | `sysctl_d` | not built yet |
@@ -1285,7 +1292,7 @@ The first libseccomp of Ubuntu 20.04 does not know `openat2`, so the filter refu
     `ProtectSystem=strict` keeps `/tmp` read-only for the unit.
 *   **Only a confirmed table loads.** `load-tables` reads the mark beside each table file, and "The helper" in [seawall.md](seawall.md) gives the rule.
     It never looks at the saved state, so a `/var` that is mounted late, that fails or that somebody emptied changes nothing.
-    `reverse` needs the saved state, and `helper/install.md` gives the removal by hand for a plan that lost it.
+    `reverse` needs the saved state in `/var/lib/seawall-target/firewall/<plan id>`, and `helper/install.md` gives the removal by hand for a plan that lost it.
 *   **The loader is a mode of the helper.** The unit runs `seawall-helper load-tables`, not `nft -f` in a shell line.
     So the load uses the helper's file access with no link on the path, its owner and mode checks, its table names and its lock.
     Each file goes to `nft -f -`, and the table must then be loaded, because `nft` accepts an empty file.
@@ -1965,9 +1972,9 @@ A plant that conflicts with another, such as "no time daemon runs" and "two time
 The Rust test `seawall-range-test --run <run folder> [--distribution <d>] [--case <name>] [--out <folder>] [--export <folder>] [--bless-expected]` (crate `crates/range-test`) holds the range cases, so the range has one test program.
 [crates/range-test/README.md](../../crates/range-test/README.md) gives each case.
 It talks to the gateway and the command line that it builds from the tree.
-The fix cases and `refused-forced` read each fact and `pending` through the helper's `inspect` as `seawall-read` over SSH, as the tool sees it, and `guard-reverse`, `firewall-persist` and `firewall-reload` apply their steps as `seawall-write` over SSH.
-Only `signed-plans`, `hardware-keys-only`, `one-sudo`, `time`, `firewall-persist` and `firewall-reload` use the admin channel of "Range formats", which exists only on range machines.
-The first four read machine state through it, `hardware-keys-only` also changes the approvers file through it, `firewall-persist` reboots its machines, runs `systemctl` and replaces its table through it, and `firewall-reload` runs its script through it.
+The fix cases and `refused-forced` read each fact and `pending` through the helper's `inspect` as `seawall-read` over SSH, as the tool sees it, and `guard-reverse`, `firewall-persist`, `firewall-reload` and `state-kinds` apply their steps as `seawall-write` over SSH.
+Only `signed-plans`, `hardware-keys-only`, `one-sudo`, `time`, `firewall-persist`, `firewall-reload` and `state-kinds` use the admin channel of "Range formats", which exists only on range machines.
+The first four and `state-kinds` read machine state through it, `hardware-keys-only` also changes the approvers file through it, `firewall-persist` reboots its machines, runs `systemctl` and replaces its table through it, and `firewall-reload` runs its script through it.
 After a failure, `firewall-persist` also reads the state of its machine through it.
 After a failed case, the program also reads the state of the apt jobs of the `default` machines through it.
 
@@ -1986,6 +1993,7 @@ After a failed case, the program also reads the state of the apt jobs of the `de
 | `guard-reboot` | A signed `sysctl_set` of a `net.` key and a signed `firewall_default_drop` without the tool's port, each followed by a reboot inside the guard delay: after the boot, the change is reversed and the tool's port answers | not built yet |
 | `firewall-persist` | On each `planted` machine, a signed `firewall_restrict_port`: a reboot before `confirm` removes the rule. After `confirm`, the rule is in force after a reboot, after a start, a reload, a restart and a stop of `nftables.service`, in each of 2000 reads beside replacements of the table, and with a bad file beside its own. After `reverse` and a reboot, neither the table nor the file is left | built |
 | `firewall-reload` | On each `planted` machine, a confirmed `firewall_restrict_port`: no connection from an address outside the list gets through during 300 reloads and 40 restarts of `nftables.service`, first idle and then under load. No read of `listening` gives `allowed` beside them or beside 2,000 runs of `load-tables`. Without `00-seawall.conf`, connections must get through, so the case can see a gap. The operator's rules and the table load after each fault: a file with an error, a missing helper, a held lock, other drop-ins, a path of the operator and an `include` in a file outside `/etc` | built |
+| `state-kinds` | On each `planted` machine: a block that is signed for one kind of fix is refused with `plan_mismatch` for the step of another kind, by `apply` and by `apply cancel`. A cancelled block of each kind is `used`. An applied plan of each kind has its state, its nonce and its name in the folders of its kind, with the owner and mode of each. `seawall-read`, `seawall-write` and `nobody` cannot open the lock. `pending` lists each plan until its reverse | built |
 | `two-keys` | Two `config_set` plans on two keys of `login.defs`: the second gets `busy` until the first is confirmed, and each reverse restores its own bytes | not built yet |
 | `group-run` | Three signed plans with a forced health failure in the second: the first applied, the second reversed, the third `not_started` | not built yet |
 | `allow-file` | With an allow file that lists one setting id, the helper refuses another with `not_allowed_here`. An invalid allow file refuses every `apply` | not built yet |
@@ -2241,11 +2249,12 @@ Ubuntu 26.04 LTS adds three machines.
     No secret leaves a target.
 *   **Load on targets.** One SSH connection and one `sudo` session per target and run, and one file-system walk at the lowest CPU priority and idle I/O class, bounded by 240 seconds.
 *   **Rollback.** Every reversible step has a saved state, a guard and a reverse that the range test checks object by object.
-*   **Uninstall.** `seawall uninstall` lists the files that the record shows as `placed` and not `removed`, now including the drop-ins, the firewall files, the firewall boot unit, the guard boot unit and `/var/lib/seawall-target/signed/`.
+*   **Uninstall.** `seawall uninstall` lists the files that the record shows as `placed` and not `removed`, now including the drop-ins, the firewall files, the firewall boot unit, the guard boot unit and the folders `/var/lib/seawall-target/` and `/var/lib/seawall-pending/`.
     The approvers file belongs to the person who enrolled the keys, and the list names it for them.
     The target commands that `seawall uninstall` prints remove the table files, the firewall boot unit and the drop-ins of `nftables.service`, `seawall-path.conf` included.
     A firewall step that is still applied then lasts only until the next reboot.
-*   **Upgrade.** The operator installs the new helper on each target.
+*   **Upgrade.** The operator finishes each open plan with the old helper, as "Replace an earlier helper" in [helper/install.md](../../helper/install.md) says.
+    Then they install the new helper on each target.
     Until then, the previous helper serves reads, and the executor refuses the target.
     Check ids never change.
 

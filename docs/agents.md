@@ -855,7 +855,7 @@ It gives the text of this table, by the `reason` and the `cancel_error` of the r
 | `read_key_invalid` | Any | repair the read key on the tool's machine | Restart |
 | `unreachable`, `deadline` | Any | repair the connection to the target | Restart |
 | `host_key_mismatch` | Any | find out why the target has another host key before you change the pin | Restart |
-| `helper_checksum_mismatch`, `helper_too_old` | Any | install the current helper on the target | Restart |
+| `helper_checksum_mismatch`, `helper_too_old` | Any | do "Replace an earlier helper" in helper/install.md first, then install the current helper on the target | Restart |
 | `cannot_read`, `helper_refused`, `helper_failed`, `unexpected_value` | Any | repair the helper or its sudo rule on the target | Restart |
 | `write_lock_held` | Any | wait until the run of the helper on the target ends, and look at that process when it does not end | Restart |
 | `recovery_timeout` | Any | the target or the executor answers too slowly: repair the connection or the executor | Restart |
@@ -866,7 +866,7 @@ It gives the text of this table, by the `reason` and the `cancel_error` of the r
 | `block_not_used` | `write_key_invalid` | repair the write key of the executor | Restart, or wait |
 | `block_not_used` | `scope_file_invalid`, `not_in_scope` | repair the scope file that the executor reads | Restart, or wait |
 | `block_not_used` | `unreachable`, `host_key_mismatch` | repair the executor's connection to the target, or find out why the host key differs | Restart, or wait |
-| `block_not_used` | `helper_checksum_mismatch`, `helper_too_old` | install the current helper on the target | Restart, or wait |
+| `block_not_used` | `helper_checksum_mismatch`, `helper_too_old` | do "Replace an earlier helper" in helper/install.md first, then install the current helper on the target | Restart, or wait |
 | `block_not_used` | `cannot_read`, `helper_failed` | repair the helper or its sudo rule for the write account on the target | Restart, or wait |
 | `block_not_used` | `helper_refused` | the target refused the signed plan: outputs.cancel.detail of the record line says why. With plan_expired and a correct clock, only the wait helps. For any other reason, repair the target's approvers file, clock or host key | Restart, or wait |
 | `block_not_used` | `mode_failed`, `no_result` | the helper failed to mark the plan as used: look at the target's disk and the helper | Restart, or wait |
@@ -1421,7 +1421,7 @@ A scope file with no target gives `"targets":[]` and a fingerprint.
 | State | Reason | Meaning |
 | --- | --- | --- |
 | `clean` | null | The host key matches, and the helper checksum is a line of `SHA256SUMS`. |
-| `clean` | `previous_helper` | The host key matches, and the target runs the helper of the previous release, a line of `SHA256SUMS.previous`. Reads run on it, but `fix_plan` refuses it with `helper_too_old`. Install the current helper to fix it. |
+| `clean` | `previous_helper` | The host key matches, and the target runs the helper of the previous release, a line of `SHA256SUMS.previous`. Reads run on it, but `fix_plan` refuses it with `helper_too_old`. To fix it, do "Replace an earlier helper" in [helper/install.md](../helper/install.md), then install the current helper. |
 | `refused` | `host_key_mismatch` | The target offered another host key. No command ran. |
 | `refused` | `helper_checksum_mismatch` | The installed helper is none that the tool ships. The helper printed one line that is no line of either file, even a line that is not a checksum at all. |
 | `check_failed` | `read_key_invalid` | The read key is missing, unreadable or invalid. No connection was made. |
@@ -1539,7 +1539,7 @@ A check that another check names in `requires` runs too, before the check that r
 | `finding` | The check id | The reads of the check are a finding. A finding wins over a failed read. |
 | `check_failed` | The check id | The state cannot be known. The reason says why. |
 | `not_checked` | The check id | A check that this check requires is not `clean`. The reason is `requirement_not_met`. |
-| `not_checked` | The check id | The helper on the target does not know a fact that the check reads, or an id in the fact's argument. No read failed for another reason, and the check is not a finding. The reason is `helper_too_old`. Install the current helper on the target. |
+| `not_checked` | The check id | The helper on the target does not know a fact that the check reads, or an id in the fact's argument. No read failed for another reason, and the check is not a finding. The reason is `helper_too_old`. Do "Replace an earlier helper" in [helper/install.md](../helper/install.md) first, then install the current helper on the target. |
 | `clean` | The check id | Every read of the check arrived whole, and the reads are not a finding. |
 
 A check that does not run on the release of the target writes no line.
@@ -2569,6 +2569,7 @@ It takes these steps for each target of those plans, one target after the other:
 3.  It reads the helper's fact `nonce` for each plan, which says whether the block is used.
     The answer to the `cancel` alone settles nothing.
 4.  It reads the helper's fact `pending`: the plan ids with a saved state or an armed timer on the target.
+    A run of the helper that was cut off can also leave the name of a plan that has neither.
 
 Then it writes one `outcome` line for each open action, with `corr` the plan id:
 
@@ -2577,7 +2578,7 @@ Then it writes one `outcome` line for each open action, with `corr` the plan id:
 | The scope file or the read key is invalid, the target is not in scope, or the gate or a read fails | `unknown`, with the reason |
 | `nonce` is `held`: the block is used, and a run of the helper still works on the target | `unknown`, with the reason `write_lock_held` |
 | `nonce` is `unused`, and the `not-after` passed less than 5 minutes ago or not yet | `unknown`, with the reason `block_not_used` |
-| `pending` lists the plan id: the step is applied, or the timer can still reverse it | `unknown` |
+| `pending` lists the plan id: the step is applied, the timer can still reverse it, or a run that was cut off left the name | `unknown` |
 | `pending` does not list the plan id, and `nonce` is `used`, or `unused` more than 5 minutes after the `not-after` | `failed` for an apply, `reversed` for a reverse |
 
 The steps for one target take at most 270 seconds.
@@ -2596,19 +2597,34 @@ When the target holds a saved state of the plan, an approver can reverse it with
 A plan that ended `reverse_failed` gets no new line when the gateway cannot settle it.
 It goes back into the plan table in plan state `reverse_failed`.
 When the gateway can settle it, it writes an `outcome` line, action `reverse`, state `reversed`, and the target is free.
-So a person who removed the saved state by hand frees the target with a restart.
 
-Without a saved state, `fix_reverse` changes nothing and leaves the plan `unknown`.
-Only another start of the gateway can then settle it.
-Tell the person what to do first, by the `reason` of the `outcome` line.
+Without a saved state, `fix_reverse` does not change the server and leaves the plan `unknown`.
+The helper only clears the name of the plan that `pending` lists, and exits 1.
+It keeps the name when the state folder of the kind is missing, because a missing mount can hide the saved state.
+Only another start of the gateway can then settle the plan.
+
+If a person removed the saved state by hand, tell them to take these steps in this order:
+
+1.  Make sure that no mount of `/var`, `/var/lib` or `/var/lib/seawall-target` is missing and that there is no backup to restore.
+    "A plan with no saved state" in [helper/install.md](../helper/install.md) gives the commands.
+2.  Run `/usr/local/sbin/seawall-helper reverse <plan id>` as root on the target, or `fix_reverse`.
+    Each one fails, because there is nothing to restore, and clears the name.
+    When the reason says that the name stays, remove the file that it names.
+3.  Restart the gateway.
+    It frees the target when the signed block can never run again, as the table above says.
+
+For every other plan that stays `unknown`, the `reason` of the `outcome` line decides what to do first.
 The table is also for an `outcome` line of `fix_approve` with state `unknown`.
-`outputs.cancel.error` is the `cancel_error` of the table in "seawall fix approve", which gives the repair for each error:
+`outputs.cancel.error` is the `cancel_error` of the table in "seawall fix approve", which gives the repair for each error.
+Tell the person what to repair or wait for:
 
 | Reason | What to repair or wait for |
 | --- | --- |
 | `block_not_used` | `outputs.cancel` says why the block is not used. Start or repair the executor service, or repair the write key, the scope file, the approvers files, the helper or its sudo rule. If this cannot be repaired, wait until 5 minutes after the block's `not-after` time. With `key_revoked` or `signature_invalid` in `outputs.cancel.error`, the gateway sends no `cancel`, so wait until that time. With `key_unknown` there, the key is not in the approvers file. If somebody removed its line by mistake, put it back. Otherwise, wait until that time. With `approvers_file_invalid` there, repair the file that `outputs.cancel.detail` names. |
 | `write_lock_held` | Wait until the run of the helper on the target ends, and look at that process when it does not end. |
 | `recovery_timeout` | The target or the executor answers too slowly. Repair the connection or the executor. |
+| `helper_too_old` | Finish each open plan with the old helper, as "Replace an earlier helper" in [helper/install.md](../helper/install.md) says. Then install the current helper on the target. |
+| `cannot_read` | Run `/usr/local/sbin/seawall-helper inspect pending` as root on the target. If it says that a folder in `/var/lib/seawall-pending` is missing, do "A lost folder of the names" in [helper/install.md](../helper/install.md). If it works, do what the table in "seawall fix approve" says for `cannot_read`. |
 | Any other reason | Do what the table in "seawall fix approve" says for that reason. |
 
 When the key of an open plan is revoked, tell the person that the server stays busy until the plan expires.

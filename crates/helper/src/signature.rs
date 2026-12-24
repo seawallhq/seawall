@@ -7,11 +7,11 @@
 //! check, in the order of [`REASONS`] up to `plan_expired`. The checks ask the machine through the
 //! [`SigEnv`] trait, so they build and run on every host.
 //!
-//! On Linux, [`claim_nonce`] creates `<state folder>/signed/<nonce>`, which refuses a block sent a
-//! second time with `plan_replayed`. `apply` claims under the lock of the write modes, before every
-//! other check there. Two callers claim without the lock and change nothing on the target after it:
-//! an `apply` that did not get the lock, and `apply cancel`. [`purge`] removes the nonce files of
-//! plans that expired more than a day ago.
+//! On Linux, [`claim_nonce`] creates `<kind folder>/signed/<nonce>`, which refuses a block sent a
+//! second time with `plan_replayed`. `apply` claims under the lock of the write modes, as its first
+//! change there. Only the two checks that leave the block unused come before it. Two callers claim
+//! without the lock and change nothing on the target after it: an `apply` that did not get the lock,
+//! and `apply cancel`. [`purge`] removes the nonce files of plans that expired more than a day ago.
 
 use protocol::SIGNED_PLANS_REQUIRED;
 use protocol::parse::approvers::{self, ApproversError};
@@ -42,8 +42,8 @@ pub const MAX_AHEAD: u64 = 7 * 86_400 + 300;
 /// How long a nonce file stays after the `not-after` time of its plan.
 pub const KEEP_NONCE: u64 = 86_400;
 
-/// The folder of the nonce files in the state folder. A plan id can have this form, so the write
-/// modes refuse it and `pending` skips it.
+/// The folder of the nonce files in the state folder of a kind. A plan id can have this form, so the
+/// write modes refuse it and `pending` skips it.
 pub const SIGNED_DIR: &str = "signed";
 
 /// The host key files of the target, whose fingerprints a block's `host-key` must match one of.
@@ -293,15 +293,16 @@ mod linux {
         Cannot(String),
     }
 
-    /// Creates the nonce file `<state_dir>/signed/<nonce>` with `O_EXCL`, holding the block's
-    /// `not-after`, and the folder `signed` (mode 0700) when it is absent. The file and the names
-    /// of the file, of the folder and of the state folder are on the disk when it returns, so a
+    /// Creates the nonce file `<kind_dir>/signed/<nonce>` with `O_EXCL`, holding the block's
+    /// `not-after`, and the folder `signed` (mode 0700) when it is absent. `kind_dir` is the folder
+    /// of the kind that the block's step has, in the state folder. The file and the names of the file,
+    /// of `signed`, of the kind folder and of the state folder are on the disk when it returns, so a
     /// power loss after it does not let the same block run again. When the file cannot be written
     /// or synced, the claim fails and the file stays, so the block is used and nothing is changed.
     /// The caller holds the lock of the write modes, or changes nothing after the claim: an `apply`
     /// that did not get the lock, and `apply cancel`. `O_EXCL` decides between two runs.
-    pub fn claim_nonce(state_dir: &Path, signed: &Signed) -> Result<(), ClaimError> {
-        let dir = state_dir.join(SIGNED_DIR);
+    pub fn claim_nonce(kind_dir: &Path, signed: &Signed) -> Result<(), ClaimError> {
+        let dir = kind_dir.join(SIGNED_DIR);
         if !fsops::is_dir_no_follow(&dir)
             && fsops::make_private_dir(&dir).is_err()
             && !fsops::is_dir_no_follow(&dir)
@@ -325,17 +326,17 @@ mod linux {
             .map_err(|_| cannot("write"))?;
         fsops::sync_file(&file)
             .and_then(|()| fsops::sync_dir(&dir))
-            .and_then(|()| fsops::sync_dir(state_dir))
-            .and_then(|()| state_dir.parent().map_or(Ok(()), fsops::sync_dir))
+            // The kind folder, the state folder and the parent of that.
+            .and_then(|()| kind_dir.ancestors().take(3).try_for_each(fsops::sync_dir))
             .map_err(|_| cannot("sync"))
     }
 
-    /// Removes the nonce files whose `not-after` passed more than [`KEEP_NONCE`] seconds before
-    /// `now`. A file that cannot be read or parsed stays, such as one that a power loss cut, and so
-    /// does every file when the folder cannot be listed. No sync follows: a file that comes back
-    /// refuses a block that has expired anyway.
-    pub fn purge(state_dir: &Path, now: u64) {
-        let dir = state_dir.join(SIGNED_DIR);
+    /// Removes the nonce files of one kind whose `not-after` passed more than [`KEEP_NONCE`] seconds
+    /// before `now`. A file that cannot be read or parsed stays, such as one that a power loss cut,
+    /// and so does every file when the folder cannot be listed. No sync follows: a file that comes
+    /// back refuses a block that has expired anyway.
+    pub fn purge(kind_dir: &Path, now: u64) {
+        let dir = kind_dir.join(SIGNED_DIR);
         let Ok(names) = fsops::list_names(&dir) else {
             return;
         };

@@ -5,11 +5,11 @@
 //! copies of the tree, and runs the checks and the fixes through them ([`inspect`], [`fixes`],
 //! [`expected`], [`tools`]). It talks to the machines over SSH, with the keys and the pinned host
 //! keys of the run folder. The fix cases and `refused-forced` read each fact and `pending` as
-//! `seawall-read` over SSH, and `guard-reverse`, `firewall-persist` and `firewall-reload` apply
-//! their steps as `seawall-write`. Only `signed-plans`, `hardware-keys-only`, `one-sudo`, `time`,
-//! `firewall-persist` and `firewall-reload` use the admin channel, the QEMU guest agent of
-//! [`agent`]. The first four read machine state through it, and `hardware-keys-only` also changes
-//! the approvers file through it. `firewall-persist` restarts its machines through it and changes an
+//! `seawall-read` over SSH, and `guard-reverse`, `firewall-persist`, `firewall-reload` and
+//! `state-kinds` apply their steps as `seawall-write`. Only `signed-plans`, `hardware-keys-only`,
+//! `one-sudo`, `time`, `firewall-persist`, `firewall-reload` and `state-kinds` use the admin channel,
+//! the QEMU guest agent of [`agent`]. The first four and `state-kinds` read machine state through it,
+//! and `hardware-keys-only` also changes the approvers file through it. `firewall-persist` restarts its machines through it and changes an
 //! nftables table while the helper reads the rules. After a failure, it also reads the state of its
 //! machine through it. When a machine stops after its Linux has ended ([`console`]),
 //! `firewall-persist` resets it once through QEMU ([`qmp`]). `firewall-reload` runs its script
@@ -21,7 +21,7 @@
 //! *   `default-expected` and `one-sudo` on the default machines, and `time` on the planted Debian
 //!     machine ([`expected`]).
 //! *   The fix cases `check`, `fix-closes`, `reverse`, `health-fails`, `guard-reverse`,
-//!     `firewall-persist` and `firewall-reload` ([`fixes`]).
+//!     `firewall-persist`, `firewall-reload` and `state-kinds` ([`fixes`]).
 //! *   `refused-forced`: every refused case of the helper's tests, sent through the forced
 //!     commands of `seawall-read` and `seawall-write` on each machine, must be refused.
 //! *   `signed-plans`: on the planted machine, a plan of `account_lock guest` signed with the
@@ -88,7 +88,7 @@ use tools::Distribution;
 mod cases;
 
 /// The cases of the program, in the order that a run without `--case` runs them.
-const CASES: [&str; 21] = [
+const CASES: [&str; 22] = [
     "build",
     "full-check",
     "clean-target",
@@ -106,6 +106,7 @@ const CASES: [&str; 21] = [
     "guard-reverse",
     "firewall-persist",
     "firewall-reload",
+    "state-kinds",
     "refused-forced",
     "signed-plans",
     "hardware-keys-only",
@@ -1812,6 +1813,7 @@ mod linux {
             "guard-reverse" => fixes::linux::guard_reverse(ctx).await,
             "firewall-persist" => fixes::linux::firewall_persist(ctx).await,
             "firewall-reload" => fixes::linux::firewall_reload(ctx).await,
+            "state-kinds" => fixes::linux::state_kinds(ctx).await,
             "refused-forced" => refused_forced(ctx).await,
             "signed-plans" => signed_plans(ctx, args.out.as_deref()).await,
             "hardware-keys-only" => hardware_keys_only(ctx).await,
@@ -2212,6 +2214,7 @@ mod tests {
                 "guard-reverse",
                 "firewall-persist",
                 "firewall-reload",
+                "state-kinds",
                 "refused-forced",
                 "signed-plans",
                 "hardware-keys-only",
@@ -2239,6 +2242,7 @@ mod tests {
             "guard-reverse",
             "firewall-persist",
             "firewall-reload",
+            "state-kinds",
             "refused-forced",
             "signed-plans",
             "hardware-keys-only",

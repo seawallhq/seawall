@@ -172,10 +172,13 @@ It refuses with exit 64 and the line `seawall-helper: refused: <reason>`:
 *   `key_unknown`, `signature_invalid`: `protocol::sshsig::verify` refuses the signature.
 *   `plan_expired`: the clock is past `not-after`, or `not-after` is more than 7 days and 5 minutes ahead.
 
-As its first act under the first lock, `apply` creates the nonce file `/var/lib/seawall-target/signed/<nonce>` with `O_EXCL`.
+Under the first lock, `apply` starts with two checks.
+The folder of the kind must not be on a read-only file system, and no folder of the names can be lost.
+When one of these checks fails, `apply` exits 1 and the block stays unused.
+Then, as its first change, `apply` creates the nonce file `/var/lib/seawall-target/<kind>/signed/<nonce>` with `O_EXCL`.
 An existing file gives `plan_replayed`.
 The file holds the line `not-after <time>`.
-`apply` syncs the file, the folder `signed/`, the state folder and its parent before it goes on.
+`apply` syncs the file, the folder `signed/`, the folder of the kind, the state folder and its parent before it goes on.
 So a power loss after a change does not let the block run again.
 When the file cannot be written or a sync fails, `apply` exits 1 with nothing changed, and the block is used.
 It uses the result of the claim only after the checks of the plan id.
@@ -184,7 +187,7 @@ For `firewall_restrict_port`, it then waits for the second lock, with the first 
 When that wait ends or that lock file cannot be opened, it exits 1 and never claims again.
 After that wait, it reads the clock again and refuses an expired block with `plan_expired`.
 The block is used in each of these cases.
-`apply` removes the nonce files whose `not-after` passed more than a day ago.
+`apply` removes the nonce files of its kind whose `not-after` passed more than a day ago.
 
 So a signed block runs at most once, also when a check under the lock or its step fails.
 A refusal before the lock leaves no nonce file, so the same block can come again.
@@ -193,26 +196,56 @@ An `apply` that does not get the first lock claims the nonce too, so a later cop
 `apply cancel` makes the same checks and claims the nonce with the same function.
 It takes neither lock, because a claim changes nothing and `O_EXCL` lets only one claim succeed.
 It exits 0, 1 or 64.
-The fact `nonce` reads the nonce file first and the first lock after it, through `has_entry` and `lock_is_free` of `src/fsops.rs`.
+The fact `nonce` looks for the nonce file in the folder of each kind first and reads the first lock after it, through `has_entry` and `lock_is_free` of `src/fsops.rs`.
 A run that changes the target claims under the lock and holds it to its end.
 So `used` means that this run has ended.
 
 The saved state of a signed `apply` gets the file `signature` with the lines `nonce <nonce>`, `key <key id>` and `block-sha256 <hex>`.
-The plan id `signed` names the nonce folder, so the write modes refuse it with exit 1, and `pending` does not list it.
+The plan id `signed` names the nonce folder of each kind, so the write modes refuse it with exit 1, and `pending` does not list it.
 
 ## How it changes a target
 
-`apply`, `confirm` and `reverse` do what the shell helper does, in the same order.
-The shell helper wrote no table file ("How a firewall step lasts") and no line `ChallengeResponseAuthentication no` in the sshd drop-in.
+The state of each kind of fix is separate.
+`<kind>` below is `ssh`, `account` or `firewall`, from `Kind` in `src/kind.rs`:
 
-The three modes keep the same saved state in `/var/lib/seawall-target/<plan id>/`, with the same files and forms.
-So the Rust helper can reverse or confirm a plan that the shell helper applied.
-They also keep the lock `/var/lib/seawall-target/.lock`, the reverse timer `seawall-reverse-<plan id>.timer` and the `reverse-failed` marker.
+| Path | Mode | Holds |
+| --- | --- | --- |
+| `/var/lib/seawall-target/.lock` | 0600 | Nothing. It is the first lock, common to every kind |
+| `/var/lib/seawall-target/<kind>/<plan id>/` | 0700 | The saved state of one plan |
+| `/var/lib/seawall-target/<kind>/signed/<nonce>` | 0600 | The `not-after` of a used block |
+| `/var/lib/seawall-pending/<kind>/<plan id>` | 0600, in folders of mode 0755 | Nothing. Its name tells `pending` of the saved state |
 
-*   `apply` writes the saved state to a temporary folder and syncs each file and the folder.
-    It renames the folder, then syncs the state folder and its parent.
+No run of a step touches the folders of another kind.
+This limits a fault in the code of one kind.
+It does not limit a helper that somebody took over, because every kind runs as root in this one program.
+The helper does not read, move or report the state that an earlier version left directly in `/var/lib/seawall-target/`.
+[helper/install.md](../../helper/install.md), "Replace an earlier helper", says how to finish the old plans first.
+
+*   `apply` writes the saved state to a temporary folder in the folder of its kind and syncs each file and the folder.
+    It then writes the name for `pending` and syncs the file, its two folders and their parent.
+    It renames the temporary folder, then syncs the folder of the kind, the state folder and its parent.
+    It syncs every folder in each run, also one that was there, because a run that was cut off can have made it.
     Only then does it start the guard and the step, so a reverse finds the whole saved state after a power loss.
-    When a sync fails, `apply` removes the saved state and exits 1 with the target as before.
+    When a sync fails, `apply` removes the saved state and its name and exits 1 with the target as before.
+*   Before the lock, `apply` and `apply cancel` make the folder of the names of the kind when the state folder of the kind is missing.
+    They sync it, then make the state folder of the kind.
+    They exit 1 when any kind has names and no state folder, because a missing mount can hide its saved states.
+    `apply` also exits 1 when any kind has a saved state and no folder of the names, because a missing mount can hide that folder.
+    `apply cancel` writes no name, so it does this only when it has to make the folders of its own kind.
+    The nonce of the block is unused each time.
+*   The write modes have the mask 0077, so `apply` sets the mode 0755 of the folders of the names on their descriptors.
+    It repairs the mode of a folder that root owns.
+    It refuses a folder of another owner, a link and a path that is not a folder.
+*   `confirm` and `reverse` look for the plan id in each kind.
+    A saved state whose step has another kind than its folder gives exit 2.
+    With a plan id in two kinds, `confirm` exits 2 and leaves the timer armed.
+    `reverse` then handles each kind on its own, and gives the highest exit code and every reason.
+    When it reversed one kind and failed in another, it exits 2, because the target is no longer as before.
+*   Both lock files are opened for reading, so that a run with fewer rights can take them.
+    That open also works on a read-only file system, so `is_read_only` of `src/fsops.rs` asks `fstatvfs` about the folder that a mode must change.
+    A read-only folder of the kind gives exit 1 before the timer, the marker or the target is touched.
+    A read-only `/etc/seawall-target` counts as a second lock that cannot be opened.
+    On NFS, an exclusive lock needs a file that is open for writing, so each write mode exits 1 there.
 *   The programs run as for `inspect`.
     Their standard output goes to `/dev/null`, except where the helper reads it.
 *   Every file change goes through `rustix`.
@@ -234,11 +267,20 @@ They also keep the lock `/var/lib/seawall-target/.lock`, the reverse timer `seaw
 *   `usermod`, `chage` and `passwd` sync the new `/etc/shadow` before they rename it, but not the folder.
     So the helper syncs `/etc` after an account step and after its restore.
 *   The saved state goes only when the restored state is on the disk.
-    The helper renames the folder to `.<plan id>.new`, syncs the state folder, then removes what the folder holds.
-    So a run that is cut off leaves the whole saved state or none.
+    The helper renames the folder to `.<plan id>.new` and syncs the folder of the kind.
+    It then removes the name for `pending`, and last what the folder holds.
+    So a run that is cut off leaves the whole saved state or none, and never a saved state with no name.
     With only a part of it, a later `reverse` removes an earlier drop-in and does not put it back.
-    When a sync fails, `reverse` exits 2 and the whole saved state stays.
+    When a sync fails or the name cannot be removed, `reverse` exits 2 and the whole saved state stays.
+    A failed sync after the removal of the name changes nothing, because a power loss can then bring back only the name.
     This holds for each repeated `reverse`, also when the change is undone already.
+*   A name with no saved state only keeps the plan open.
+    `reverse` of its plan id clears the name under the lock and still exits 1.
+    It leaves the name in three cases, and the reason then names the path.
+    In the first, the plan id has an entry that is not a folder.
+    In the second, the folder of the kind cannot be synced, so a removed saved state can still come back.
+    In the third, the state folder or the folder of the kind is missing, so the saved state can be hidden.
+    `confirm` creates and clears nothing.
 *   For `firewall_restrict_port`, the three modes take a second lock after the first one, `/etc/seawall-target/.lock`.
     `load-tables` and `load-ruleset` take only the second one, so they need nothing in `/var`.
     No run takes the first lock while it holds the second, so no two runs wait for each other.
@@ -347,12 +389,15 @@ So `nft -f` on the file itself replaces the table in one transaction.
     Its unit tests use the same fake machine.
 *   [src/signature.rs](src/signature.rs): the checks of a signed plan behind the `SigEnv` trait, which build on every host, and on Linux the nonce store.
     Its unit tests sign blocks with keys made from a fixed seed.
+*   [src/kind.rs](src/kind.rs): the three kinds of fix, the folder name of each and the kind of each step type.
+    It builds on every host.
 *   [src/write.rs](src/write.rs): `apply`, `cancel`, `confirm`, `reverse` and `load_tables`, behind the `Target` trait.
     The unit tests use it with a temporary folder, fake programs and a fixed clock.
 *   [src/run.rs](src/run.rs): runs a program and captures its standard output, or sends it to `/dev/null`, or writes to its standard input.
     For the ruleset, it also captures the standard error.
 *   [src/fsops.rs](src/fsops.rs): all file access of both sides, with the owner and mode checks and the lock.
     `lock_is_free` tells whether a run holds the lock.
+    `is_read_only` has a test hook, because a unit test cannot mount.
     `open_no_links` holds both ways to open with no link, and the unit tests compare them on the same paths.
     `stat_meta` follows a link at the end of a path, and `lstat_meta` does not.
 *   [tests/common/](tests/common/): the refused-input list, the inputs that the helper must refuse with exit 64, each with its reason, and the calls that it must accept.

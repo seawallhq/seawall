@@ -94,7 +94,7 @@ const PROBE_KEY: [&str; 2] = [
 /// target. The guard timers stop first, so none fires later and runs a helper that is gone.
 /// The boot unit is disabled while its file still exists. The table files go, so a firewall fix
 /// that is still applied lasts until the next restart of the target.
-pub(crate) const TARGET_COMMANDS: [&str; 8] = [
+pub(crate) const TARGET_COMMANDS: [&str; 9] = [
     "systemctl stop 'seawall-reverse-*.timer'",
     "systemctl disable seawall-firewall.service",
     "userdel -r seawall-read",
@@ -103,6 +103,7 @@ pub(crate) const TARGET_COMMANDS: [&str; 8] = [
     "systemctl daemon-reload",
     "rm -rf /etc/seawall-target/nftables",
     "rm -rf /var/lib/seawall-target",
+    "rm -rf /var/lib/seawall-pending",
 ];
 
 /// `path`, an absolute path of the live host, under `root`.

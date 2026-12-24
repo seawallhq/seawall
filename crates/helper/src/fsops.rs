@@ -34,8 +34,6 @@ pub enum FsError {
     Io(io::Error),
     /// The path is not a regular file.
     NotRegular,
-    /// The path is not a directory.
-    NotDirectory,
 }
 
 impl fmt::Display for FsError {
@@ -43,7 +41,6 @@ impl fmt::Display for FsError {
         match self {
             Self::Io(e) => e.fmt(f),
             Self::NotRegular => f.write_str("not a regular file"),
-            Self::NotDirectory => f.write_str("not a directory"),
         }
     }
 }
@@ -386,32 +383,6 @@ fn is_dir(path: &Path) -> bool {
     rustix::fs::stat(path).is_ok_and(|s| FileType::from_raw_mode(s.st_mode) == FileType::Directory)
 }
 
-/// The entries of the folder `dir` for `pending`: an absent folder has none, a path that is not a
-/// directory after links is refused, and else the names that do not start with `.` and are
-/// directories after links. An entry that is gone when it is read is skipped. Every other failed
-/// read is an error, because the caller takes a plan that is not listed as one with no saved state.
-/// An entry whose name is not UTF-8 is skipped: no plan id has such a name.
-pub fn plan_dirs(dir: &Path) -> Result<Vec<String>, FsError> {
-    if lstat_meta(dir)?.is_none() {
-        return Ok(Vec::new());
-    }
-    if kind(dir)? != Some(Kind::Folder) {
-        return Err(FsError::NotDirectory);
-    }
-    let mut names = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
-        let name = entry?.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        if name.starts_with('.') || kind(&dir.join(name))? != Some(Kind::Folder) {
-            continue;
-        }
-        names.push(name.to_string());
-    }
-    Ok(names)
-}
-
 /// Reads a regular file with no link on its path ([`open_no_follow`]), at most `max` bytes and one
 /// more, so that the caller can tell a longer file.
 pub fn read_no_follow_max(path: &Path, max: usize) -> Result<Vec<u8>, FsError> {
@@ -635,6 +606,44 @@ pub fn ensure_owned_dir(path: &Path, owner: (u32, u32), mode: u32) -> Result<(),
         .map_err(|e| OwnedDirError::Sync(e.into()))
 }
 
+/// Makes sure that the folder `path` exists with the owner `uid`:`gid` and exactly `mode`. Unlike
+/// [`ensure_owned_dir`], it sets the mode of a folder that `uid` owns already, because a run that was
+/// cut off right after it made the folder left it with mode 0700. Another owner, a link on the path
+/// and a path that is not a folder are refused.
+///
+/// It syncs nothing. The caller syncs the folder, its parent and what it puts in it in every run.
+pub fn ensure_dir_with_mode(
+    path: &Path,
+    owner: (u32, u32),
+    mode: u32,
+) -> Result<(), OwnedDirError> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(OwnedDirError::NotDirectory);
+    };
+    let parent = open_dir_raw(parent)?;
+    let created = match rustix::fs::mkdirat(&parent, name, Mode::from_raw_mode(0o700)) {
+        Ok(()) => true,
+        Err(rustix::io::Errno::EXIST) => false,
+        Err(e) => return Err(e.into()),
+    };
+    let dir = open_dir_raw(path)?;
+    if created {
+        rustix::fs::fchown(
+            &dir,
+            Some(Uid::from_raw(owner.0)),
+            Some(Gid::from_raw(owner.1)),
+        )?;
+    }
+    let stat = rustix::fs::fstat(&dir)?;
+    if stat.st_uid != owner.0 {
+        return Err(OwnedDirError::BadOwner);
+    }
+    if stat.st_mode & 0o7777 != mode {
+        rustix::fs::fchmod(&dir, Mode::from_raw_mode(mode))?;
+    }
+    Ok(())
+}
+
 /// The names in a folder that only its owner may change, as [`list_names`] gives them.
 pub fn list_owned_dir(path: &Path, owner: u32) -> Result<Vec<String>, OwnedDirError> {
     names_in(&open_owned_dir(path, owner)?).map_err(|e| match e {
@@ -664,6 +673,7 @@ pub mod sync_log {
         static FAIL: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
         static FULL: Cell<bool> = const { Cell::new(false) };
         static NO_NEW: Cell<bool> = const { Cell::new(false) };
+        static CUT: Cell<Option<usize>> = const { Cell::new(None) };
     }
 
     /// Forgets the earlier syncs, and makes the syncs with a number in `fail` from now on fail. The
@@ -672,6 +682,14 @@ pub mod sync_log {
         SYNCED.with(|s| s.borrow_mut().clear());
         PATHS.with(|p| p.borrow_mut().clear());
         FAIL.with(|f| f.set((fail.start, fail.end)));
+        CUT.with(|c| c.set(None));
+    }
+
+    /// As [`start`] with no failure, but the run ends at the sync with this number, before the sync,
+    /// as a kill does. The test catches the panic.
+    pub fn start_cut(at: usize) {
+        start(0..0);
+        CUT.with(|c| c.set(Some(at)));
     }
 
     /// From now on, whether each [`fill`] fails, as on a full disk.
@@ -716,6 +734,9 @@ pub mod sync_log {
         });
         let link = format!("/proc/self/fd/{}", fd.as_fd().as_raw_fd());
         PATHS.with(|p| p.borrow_mut().push(std::fs::read_link(link).unwrap()));
+        if CUT.with(Cell::get) == Some(number) {
+            std::panic::resume_unwind(Box::new(()));
+        }
         let (from, to) = FAIL.with(Cell::get);
         if (from..to).contains(&number) {
             return Err(rustix::io::Errno::IO);
@@ -1109,17 +1130,57 @@ pub fn restore_copy(from: &Path, dir: &Path, name: &str) -> Result<bool, FsError
     result
 }
 
-/// Opens the lock file `path` for appending, created with mode 0600 when absent, with no link on
-/// its path: the shell's `exec 9>>"$lock_file"`.
+/// Opens the lock file `path` for reading, created with mode 0600 when absent, with no link on its
+/// path. Reading is enough for an exclusive `flock`, so a run that may not write the file can still
+/// take the lock. It excludes a run that opened the file for writing too. NFS is the exception: an
+/// exclusive lock needs a file that is open for writing there, and [`lock`] fails.
+///
+/// This open also works on a read-only file system, so a write mode asks [`is_read_only`] about the
+/// folder that it changes.
 pub fn open_lock(path: &Path) -> Result<OwnedFd, FsError> {
     let (parent, name) = split(path)?;
     let dir = open_dir(parent)?;
-    open_in(
+    let fd = open_in(
         &dir,
         name,
-        OFlags::WRONLY | OFlags::CREATE | OFlags::APPEND,
-        0o666,
-    )
+        OFlags::RDONLY | OFlags::CREATE | OFlags::NONBLOCK,
+        0o600,
+    )?;
+    regular(&fd)?;
+    Ok(fd)
+}
+
+/// Whether the folder `path` is on a read-only file system or a read-only mount of a writable one. A
+/// folder that cannot be asked counts as read-only.
+pub fn is_read_only(path: &Path) -> bool {
+    #[cfg(test)]
+    if read_only::holds(path) {
+        return true;
+    }
+    !open_dir(path).is_ok_and(|dir| {
+        rustix::fs::fstatvfs(&dir)
+            .is_ok_and(|fs| !fs.f_flag.contains(rustix::fs::StatVfsMountFlags::RDONLY))
+    })
+}
+
+/// The folders that a test calls read-only, because a unit test cannot mount.
+#[cfg(test)]
+pub(crate) mod read_only {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+
+    thread_local! {
+        static FOLDERS: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// From now on, these folders are read-only on this thread, and no other one.
+    pub(crate) fn set(folders: &[&Path]) {
+        FOLDERS.with(|f| *f.borrow_mut() = folders.iter().map(|p| p.to_path_buf()).collect());
+    }
+
+    pub(super) fn holds(path: &Path) -> bool {
+        FOLDERS.with(|f| f.borrow().iter().any(|p| p == path))
+    }
 }
 
 /// Takes the exclusive lock on `fd`, waiting with no limit: the shell's `flock 9`.
@@ -1963,61 +2024,6 @@ mod tests {
         assert!(list_names(&s.0.join("dirlink")).is_err());
     }
 
-    #[test]
-    fn plan_dirs_lists_the_folders() {
-        let s = Scratch::new("plans");
-        let state = s.0.join("state");
-        assert!(plan_dirs(&state).unwrap().is_empty());
-        let file = s.file("file", "");
-        assert!(matches!(plan_dirs(&file), Err(FsError::NotDirectory)));
-        symlink(s.0.join("nothing"), s.0.join("dangling")).unwrap();
-        assert!(matches!(
-            plan_dirs(&s.0.join("dangling")),
-            Err(FsError::NotDirectory)
-        ));
-        std::fs::create_dir(&state).unwrap();
-        for dir in ["p1", ".hidden", "A_1"] {
-            std::fs::create_dir(state.join(dir)).unwrap();
-        }
-        std::fs::write(state.join("plain"), "").unwrap();
-        std::fs::create_dir(s.0.join("elsewhere")).unwrap();
-        symlink(s.0.join("elsewhere"), state.join("linked")).unwrap();
-        let mut names = plan_dirs(&state).unwrap();
-        names.sort();
-        assert_eq!(names, ["A_1", "linked", "p1"]);
-        symlink(&state, s.0.join("state-link")).unwrap();
-        assert_eq!(plan_dirs(&s.0.join("state-link")).unwrap().len(), 3);
-    }
-
-    #[test]
-    fn plan_dirs_reports_a_read_that_fails() {
-        let s = Scratch::new("plans-unread");
-        let state = s.0.join("state");
-        std::fs::create_dir_all(state.join("p1")).unwrap();
-        // A link to itself gives an error for root too. A link to nothing is no plan.
-        symlink("nothing", state.join("dangling")).unwrap();
-        assert_eq!(plan_dirs(&state).unwrap(), ["p1"]);
-        symlink("loop", state.join("loop")).unwrap();
-        assert!(matches!(plan_dirs(&state), Err(FsError::Io(_))));
-        assert!(matches!(
-            plan_dirs(&state.join("loop")),
-            Err(FsError::Io(_))
-        ));
-        std::fs::remove_file(state.join("loop")).unwrap();
-        if rustix::process::getuid().is_root() {
-            skip("root reads every folder");
-            return;
-        }
-        // A folder whose entries cannot be listed, and one whose parent cannot be searched.
-        chmod(&state, 0o300);
-        let unlisted = plan_dirs(&state);
-        chmod(&state, 0o600);
-        let unsearched = plan_dirs(&state.join("p1"));
-        chmod(&state, 0o700);
-        assert!(matches!(unlisted, Err(FsError::Io(_))));
-        assert!(matches!(unsearched, Err(FsError::Io(_))));
-    }
-
     // --- The two ways of open_no_links ----------------------------------------------------------
 
     const NO_LINKS: ResolveFlags = ResolveFlags::NO_SYMLINKS;
@@ -2293,6 +2299,7 @@ mod tests {
         drop(held);
         assert!(lock_within(&other, Duration::ZERO).unwrap());
         assert!(open_lock(&link).is_err());
+        assert!(open_lock(&s.0.join("d")).is_err());
 
         // A link in the tree is removed, and what it names stays.
         let tree = s.0.join("tree");
@@ -2354,6 +2361,8 @@ mod tests {
         write_replace_keep_leaves_the_old_file_after_a_failure();
         ensure_owned_dir_creates_or_checks();
         ensure_owned_dir_syncs_in_each_call();
+        ensure_dir_with_mode_repairs_the_mode();
+        the_lock_file_is_opened_for_reading();
         remove_synced_fails_only_when_the_file_can_be_there();
         list_names_and_read_no_follow_max();
         files_are_created_copied_and_removed();
@@ -2384,6 +2393,99 @@ mod tests {
         assert_eq!(count(), 1);
         drop(file);
         assert_eq!(count(), 0);
+    }
+
+    /// The descriptor of the lock is read-only, and it excludes one that is open for writing.
+    #[test]
+    fn the_lock_file_is_opened_for_reading() {
+        let s = Scratch::new("lock-read");
+        let path = s.0.join(".lock");
+        let held = open_lock(&path).unwrap();
+        let flags = rustix::fs::fcntl_getfl(&held).unwrap();
+        assert_eq!(flags & OFlags::RWMODE, OFlags::RDONLY);
+        assert_eq!(mode(&path), 0o600);
+        lock(&held).unwrap();
+        let writer = OwnedFd::from(
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap(),
+        );
+        assert!(!lock_within(&writer, Duration::ZERO).unwrap());
+        drop(held);
+        assert!(lock_within(&writer, Duration::ZERO).unwrap());
+        assert!(!lock_within(&open_lock(&path).unwrap(), Duration::ZERO).unwrap());
+    }
+
+    /// The mode of a new lock file does not depend on the mask. A mask is of the whole process, so
+    /// the test runs itself again as a process of its own.
+    #[test]
+    fn the_lock_file_is_private_under_any_mask() {
+        const CHILD: &str = "SEAWALL_TEST_LOCK_MASK";
+        if let Some(path) = std::env::var_os(CHILD) {
+            rustix::process::umask(Mode::empty());
+            open_lock(Path::new(&path)).unwrap();
+            return;
+        }
+        let s = Scratch::new("lock-mask");
+        let path = s.0.join(".lock");
+        let name = "fsops::tests::the_lock_file_is_private_under_any_mask";
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name])
+            .env(CHILD, &path)
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(mode(&path), 0o600);
+    }
+
+    #[test]
+    fn is_read_only_asks_the_folder() {
+        let s = Scratch::new("read-only");
+        assert!(!is_read_only(&s.0));
+        // A folder that cannot be asked.
+        assert!(is_read_only(&s.0.join("absent")));
+        // The hook gives the other answer. The runs in a container have a real read-only mount.
+        read_only::set(&[&s.0]);
+        assert!(is_read_only(&s.0));
+        read_only::set(&[]);
+        assert!(!is_read_only(&s.0));
+    }
+
+    #[test]
+    fn ensure_dir_with_mode_repairs_the_mode() {
+        let s = Scratch::new("ensure-mode");
+        let dir = s.0.join("d");
+        sync_log::start(0..0);
+        ensure_dir_with_mode(&dir, me(), 0o755).unwrap();
+        assert_eq!(mode(&dir), 0o755);
+        for left in [0o700, 0o777, 0o1755] {
+            chmod(&dir, left);
+            ensure_dir_with_mode(&dir, me(), 0o755).unwrap();
+            assert_eq!(mode(&dir), 0o755, "{left:o}");
+        }
+        assert!(sync_log::paths().is_empty());
+        // Another owner: the folder keeps its mode.
+        chmod(&dir, 0o700);
+        let other = (me().0 + 1, me().1);
+        assert!(matches!(
+            ensure_dir_with_mode(&dir, other, 0o755),
+            Err(OwnedDirError::BadOwner)
+        ));
+        assert_eq!(mode(&dir), 0o700);
+        let link = s.0.join("link");
+        symlink(&dir, &link).unwrap();
+        for path in [link, s.file("file", "")] {
+            assert!(matches!(
+                ensure_dir_with_mode(&path, me(), 0o755),
+                Err(OwnedDirError::NotDirectory)
+            ));
+        }
+        assert_eq!(mode(&dir), 0o700);
+        assert!(matches!(
+            ensure_dir_with_mode(&s.0.join("absent/d"), me(), 0o755),
+            Err(OwnedDirError::Missing)
+        ));
     }
 
     #[test]

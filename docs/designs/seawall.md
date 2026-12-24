@@ -188,7 +188,8 @@ It does not mean the target is secure.
 | Permission rule | `/etc/sudoers.d/seawall` | Allows `seawall-read` to run `seawall-helper inspect` and `seawall-write` to run `seawall-helper apply`, `reverse` and `confirm`, and also the exact command `seawall-helper inspect helper_checksum`, with no wildcard, for the executor's gate. Each mode has a rule with arguments and a rule for the mode word alone, so that the helper refuses a mode with no further word with exit 64. No mode, an unknown mode and a mode of the other account match no rule and get sudo's refusal with exit 1 | Same |
 | Firewall boot unit | `/etc/systemd/system/seawall-firewall.service` and the drop-ins `seawall.conf` and `00-seawall.conf` in `/etc/systemd/system/nftables.service.d/` | Load the tables of the confirmed firewall steps at boot, and keep them through each start, reload and stop of `nftables.service` ([check_library.md](check_library.md), "The firewall boot unit"). The helper refuses a firewall step on a target that lacks the unit or `seawall.conf` | Same. The operator writes `seawall-path.conf` in the same folder when the service loads another file, and uninstall removes it too |
 | Table files | `/etc/seawall-target/nftables/seawall-<plan id>.nft` with the mark `seawall-<plan id>.mark`, owned by root, mode 0644, written by the helper, and the lock file `/etc/seawall-target/.lock` | The table of each confirmed firewall step | `seawall-helper reverse` removes each. Uninstall removes the rest |
-| Saved states | `/var/lib/seawall-target/`, with the lock file `.lock` of the write modes and the folder `signed/` of the nonces of signed plans | Prior state for each applied step | `seawall-helper reverse` removes each after it restores the state. Uninstall removes the rest |
+| Saved states | `/var/lib/seawall-target/`, with the lock file `.lock` of the write modes and the folders `ssh/`, `account/` and `firewall/`, each with the folder `signed/` of the nonces of its signed plans | Prior state for each applied step, in the folder of its kind | `seawall-helper reverse` removes each after it restores the state. Uninstall removes the rest |
+| Names of the waiting plans | `/var/lib/seawall-pending/`, with the folders `ssh/`, `account/` and `firewall/`, mode 0755, and an empty file for each saved state | What the fact `pending` reads | `seawall-helper reverse` removes each after the saved state. Uninstall removes the rest |
 | Approvers file | `/etc/seawall-target/approvers`, owned by root, mode 0644 | The approver keys whose signature a signed plan needs, and the optional line `hardware-keys-only` ([check_library.md](check_library.md), "Approver-signed plans") | The operator, who wrote it. Seawall never writes it |
 | Timers | Transient systemd timers `seawall-reverse-<plan id>.timer`, started with `systemd-run` | Lock-out guard | Unloaded when `confirm` stops them or when they fire |
 
@@ -232,8 +233,9 @@ It has six modes:
     A signed plan that fails a check is refused with exit 64 and the line `seawall-helper: refused: <reason>`, and the target's configuration stays unchanged.
     Most checks come right after the argument checks, before the helper creates the state folder or takes the lock.
     Two come later for every step type: the second `plan_expired` check, which reads the clock again, and `plan_replayed`.
-    By then the helper has created `/var/lib/seawall-target` if it was missing and taken the lock on its `.lock` file.
-    They are its first act under the lock, with the claim of the block's nonce, so a check that fails later leaves a used block and no copy of the block can run after it.
+    By then the helper has created the folders of the step's kind in `/var/lib/seawall-pending` and `/var/lib/seawall-target` if they were missing, and taken the lock on the `.lock` file.
+    They come with the claim of the block's nonce, which is its first change under the lock, so a check that fails later leaves a used block and no copy of the block can run after it.
+    Only two checks under the lock come before the claim and leave the block unused: the state folder of the kind is not on a read-only file system, and no folder of the names is lost.
     The helper uses their result only after the checks of the plan id: a saved state or a loaded timer exits 3, also when the nonce is used or the block has expired.
     For `firewall_restrict_port`, a third `plan_expired` check follows the wait for the second lock, and the block is used by then.
     The precondition of the step type, which can run `getent passwd` or `nft list tables`, comes last ([check_library.md](check_library.md), "Approver-signed plans", "The helper").
@@ -293,20 +295,59 @@ Exit codes:
     One line on stderr gives the reason.
     An argument refusal comes before the helper runs any command.
     A signed plan that fails a check leaves the target's configuration unchanged.
-    The later `plan_expired` checks and `plan_replayed` come after the helper created the state folder `/var/lib/seawall-target` and its `.lock` file if they were missing, took the lock and ran `systemctl show` for the loaded-timer check, as the `apply` bullet says.
+    The later `plan_expired` checks and `plan_replayed` come after the helper created `/var/lib/seawall-pending` and `/var/lib/seawall-target`, the folder of the kind in each and the `.lock` file if they were missing, took the lock and ran `systemctl show` for the loaded-timer check, as the `apply` bullet says.
     `apply cancel` exits 0, 1 or 64, never 2 or 3.
     It exits 64 with `plan_replayed` for a used nonce, and 1 when it cannot create the nonce file or write it to the disk.
 
 A plan id matches `^[A-Za-z_][A-Za-z0-9_-]{0,63}$`, so it never starts with `-` or a digit.
 A guard delay is all digits, so it never passes as a plan id: `apply ssh_disable_password_login 300` is refused with exit 64.
-The saved state of a plan is the directory `/var/lib/seawall-target/<plan id>`, and its scheduled reverse is the systemd timer `seawall-reverse-<plan id>.timer`.
+The saved state of a plan is the directory `/var/lib/seawall-target/<kind>/<plan id>`, and its scheduled reverse is the systemd timer `seawall-reverse-<plan id>.timer`.
+`<kind>` is `ssh` for `ssh_disable_password_login`, `account` for `account_lock` and `firewall` for `firewall_restrict_port`.
+Each kind also has its own folder `signed/` of nonces, and no step touches the folders of another kind.
+So a fault in the code of one kind cannot change what another kind puts back.
+Every kind still runs as root in one program, so the split does not limit a helper that somebody took over, and the SSH fix and the account fix stay as strong as root.
+The timer has one name for each plan id, so `apply` exits 3 for a plan id that has a saved state in any kind.
+`confirm` and `reverse` get no kind and look in each folder.
+They refuse a saved state whose step has another kind than its folder, with exit 2.
+Only a fault or a person can put one plan id in two kinds.
+`confirm` then exits 2 and leaves the timer armed, and `reverse` handles each kind on its own and gives every reason.
+Its exit code is then the highest one, and 2 when it reversed one kind and failed in another, because the target is no longer as before.
+
+The folder `/var/lib/seawall-pending/<kind>/` holds an empty file for each saved state, with the plan id as its name.
+The fact `pending` merges these names with the timers, so it needs no access to the saved states.
+The folders have mode 0755 and hold no secret, because the timers show the plan ids to every account.
+`apply` puts the name on the disk before the saved state gets its place, and `reverse` removes the name after the saved state.
+So a run that is cut off can leave a name with no saved state, and never a saved state with no name.
+Such a name only keeps the plan open: `reverse` clears it and still exits 1 with `no applied step for <plan id>`, and an `apply` of the plan id accepts it.
+
+The target never says that nothing is applied while a change can still be applied.
+A missing folder can mean a file system that is not mounted, so no mode takes it as a proof that a saved state is gone:
+
+*   `apply` and `apply cancel` make the folder of the names of a kind, and put it on the disk, before the state folder of that kind.
+    So a target that never had a plan of a kind has neither folder, and one folder without the other is a fault or a cut-off first run.
+*   `reverse` clears a name only when the state folder of its kind exists and holds no saved state of the plan.
+    Else it keeps the name, creates nothing and exits 1, and the reason names the missing folder.
+*   `apply` and `apply cancel` exit 1 with the block unused when any kind has names and no state folder.
+    With a new state folder there, a later `reverse` clears a name whose saved state is only hidden.
+*   `apply` exits 1 with the block unused when any kind has a saved state and no folder of the names.
+    A new folder of that kind leaves out that saved state.
+    A new folder of another kind can be below a missing mount, and its names are hidden once the mount is back.
+    `apply cancel` writes no name, so it exits 1 there only when the state folder of its own kind is missing too, because it then has to make both folders.
+*   `pending` exits 1 when the folder of the names is missing and the state folder of its kind exists.
+
+`confirm` creates and clears nothing.
 The saved state of `account_lock` holds the `passwd -S` letter and the prior expiry date of the account, and the reverse restores both exactly, "never" included.
 
-`apply`, `confirm` and `reverse` take an exclusive lock on `/var/lib/seawall-target/.lock`, so that a reverse started by the timer never runs at the same time as a `confirm` or a manual `reverse`.
+`apply`, `confirm` and `reverse` take an exclusive lock on `/var/lib/seawall-target/.lock`, one lock for every kind, so that a reverse started by the timer never runs at the same time as a `confirm` or a manual `reverse`.
 For `firewall_restrict_port`, they then take a second lock, `/etc/seawall-target/.lock`, before they look at a table file.
 `load-tables` and `load-ruleset` take only the second one, because `/var` can be missing at boot, so neither runs at the same time as a change of a table file.
 No run takes the first lock while it holds the second.
 The second lock is a file with mode 0600 and not the folder, because every user can lock a folder that they can open.
+The helper opens both lock files for reading, which is enough for an exclusive `flock` except on NFS, where each write mode exits 1 with `cannot take the lock <path>`.
+An open for reading also works on a read-only file system, so the helper asks `fstatvfs` about the folder that it must change.
+When the folder of the kind is read-only, `apply`, `confirm` and `reverse` exit 1 before they touch the timer, the marker or the target, the run of the timer included.
+A read-only folder of the second lock counts as a lock file that cannot be opened.
+With only `/etc` read-only, `reverse` tries the undo and exits 2 for each part that fails.
 A reverse that the timer started waits for the lock with no time limit, because nothing retries it.
 The helper tells that run by its control group: a line of `/proc/self/cgroup` ends in `:/system.slice/seawall-reverse-<plan id>.service`, with the plan id of the reverse itself.
 A reverse over SSH runs in the session scope of `seawall-write`, under `/user.slice/`, and that account cannot move a process into a system service.
@@ -324,8 +365,9 @@ After that wait, it reads the clock again and refuses a block whose `not-after` 
 `apply cancel` takes neither lock: its claim changes nothing on the target, and only one claim of a nonce can succeed.
 `confirm` and `reverse` exit 1.
 `confirm` takes its locks first, so a `confirm` that gets the lock after a waiting reverse of the timer exits 1, because the reverse ran.
-`apply` works in this order: it checks the input, takes the first lock, claims the nonce, refuses a plan id that has a saved state or a loaded timer with exit 3, takes the second lock for `firewall_restrict_port`, checks the precondition of the step type, and writes the prior state into a temporary directory that it then renames to the plan id.
-It syncs each file and the directory before the rename, and the state folder after it, so a power loss after the first change leaves a whole saved state.
+`apply` works in this order: it checks the input, takes the first lock, makes the two checks that leave the block unused, claims the nonce, refuses a plan id that has a saved state or a loaded timer with exit 3, takes the second lock for `firewall_restrict_port`, checks the precondition of the step type, and writes the prior state into a temporary directory in the folder of the kind.
+It syncs each file and the directory, writes and syncs the name for `pending`, and then renames the directory to the plan id.
+It syncs the folder of the kind, the state folder and its parent after the rename, so a power loss after the first change leaves a whole saved state.
 When a sync fails, `apply` exits 1 and nothing is changed.
 With a guard delay, it then schedules the reverse with `systemd-run --unit=seawall-reverse-<plan id> --on-active=<delay>s --timer-property=AccuracySec=1s --timer-property=RemainAfterElapse=no --collect`, which runs `seawall-helper reverse <plan id>`.
 When `systemd-run` fails, the step does not run, and `apply` stops the timer and the service of the plan id, which `systemd-run` can have created before it failed, so that they do not block a retry.
@@ -337,6 +379,9 @@ A manual `reverse` stops them too, after it took the lock and before it restores
 The timer's own run stops only the timer, because a stop of its service ends the run before it restores.
 
 `reverse` syncs what it restored before it removes the saved state, and it removes the whole saved state with one rename.
+It syncs that rename before it removes the name for `pending`.
+When that sync or the removal of the name fails, the saved state goes back to its place and `reverse` exits 2.
+After a failed `apply`, the saved state goes all the same, and the name stays until a `reverse` clears it.
 So a power loss during a `reverse` leaves either the restored state on the disk or a saved state for a second `reverse`.
 A sync that fails never stops the undo.
 `reverse` first restores the prior state and reloads sshd, then exits 2 and keeps the saved state.
@@ -408,8 +453,12 @@ They live in `crates/protocol`, and [check_library.md](check_library.md) extends
     `not-installed` and `config-files` do not.
     Any other state, such as `half-installed`, exits 1).
     `helper_checksum` (64 hex digits of SHA-256).
-    `pending` (the plan ids with a scheduled reverse or a saved state, one per line and sorted, or `none`).
-    When the state folder or an entry of it cannot be read, `pending` exits 1 and never prints `none`, because the gateway takes a plan that is not listed as one with no saved state.
+    `pending` (the plan ids with a scheduled reverse or a name in `/var/lib/seawall-pending/<kind>/`, one per line and sorted, or `none`).
+    Each saved state has such a name, and a run that was cut off can leave the name of a plan with neither a saved state nor a timer.
+    When a folder of the names cannot be read or is not a folder, `pending` exits 1 and never prints `none`, because the gateway takes a plan that is not listed as one with no saved state.
+    A missing folder gives no name when the state folder of its kind is missing too.
+    When that state folder exists, `pending` exits 1.
+    It asks only whether the folder exists, and never reads what it holds.
     `os_release` (`<id> <version>`, the values of `ID` and `VERSION_ID` in `/etc/os-release`, for example `debian 13` or `ubuntu 24.04`.
     One pair of matching quotes around a value is removed, and each part must match `^[a-z0-9._-]+$`.
     The helper reads only `/etc/os-release`, with no fallback to `/usr/lib/os-release`, its link target on Debian and Ubuntu.
@@ -1098,7 +1147,7 @@ A hardware key there stops only the theft of the key.
         *   Or `nonce` is `unused` and the block's `not-after` passed more than 5 minutes ago by the gateway's clock.
             A plan with no block has no nonce, and its expiry decides alone.
         The outcome is then `failed` for an apply and `reversed` for a reverse.
-        Everything else gives `unknown`: a plan that `pending` lists (a saved state or an armed timer), `nonce` `held`, `unused` before that time, an invalid scope file, a target not in scope, an invalid read key, and a failed gate or read, also after the expiry.
+        Everything else gives `unknown`: a plan that `pending` lists (a saved state, an armed timer or a name that a run left when it was cut off), `nonce` `held`, `unused` before that time, an invalid scope file, a target not in scope, an invalid read key, and a failed gate or read, also after the expiry.
         The answer to the `cancel` decides nothing, because a compromised executor can answer `ok` and keep the block.
     *   The line.
         Recovery writes one `outcome` line for each unsettled plan, action the action to resolve, `corr` the plan id, `inputs` `{"op":"recover"}` and `outputs` `{"plan_id","recovered":true,"nonce":<value or null>,"cancel":<response or null>,"pending":[<ids>] or null,"reason":<reason or null>}`.
@@ -1324,7 +1373,7 @@ The reasons are in the author's landscape research and the investigation notes, 
     The lookup service `seawall-lookupd` sends DNS queries to the internet when the gateway asks it, for `domain_prove` and `domain_daily` ([domain_assessment.md](domain_assessment.md), "The lookup service" and "Outbound traffic").
 *   **Rollback.** Every applied step has a saved state on the target and a reverse.
 *   **Uninstall.** `seawall uninstall` reverses nothing on a target: a step that stays applied stays, except that a firewall step lasts only until the next reboot, because the commands remove the firewall boot unit and its table file.
-    It lists every `placed` event without a matching `removed` event and prints the commands that remove the helper, rule, firewall boot unit with the drop-ins of `nftables.service`, accounts, the accounts' home folders with their key files, table files and saved states, after a command that stops the guard timers.
+    It lists every `placed` event without a matching `removed` event and prints the commands that remove the helper, rule, firewall boot unit with the drop-ins of `nftables.service`, accounts, the accounts' home folders with their key files, table files, saved states and names of the waiting plans, after a command that stops the guard timers.
     On the tool's machine it disables the units and removes the tool's own files: the unit files, `/etc/seawall/`, the keys, the sysusers file, the service users and groups and the programs.
     It keeps the record, given to root, so that it stays checkable without the tool (CUJ 6).
     It keeps the content folder in the same way, because the record names its files.
@@ -1782,7 +1831,7 @@ Crate order, each depending only on those before it: `evidence`.
     A user or group exists when `/etc/passwd` or `/etc/group` under the root names it.
     It keeps `/var/lib/seawall/record/` (CUJ 6), and `/var/lib/seawall/content/` when it exists.
     Before the `userdel` and `groupdel` calls, while one of the tool's users or groups still exists, it gives both folders to root with `chown -R 0:0`, so a user or group that later gets a freed id cannot read it.
-    Output: `removed <path>`, `removed user <name>` or `removed group <name>` for each item in order, or `nothing to remove`, then `kept <record folder>` with ` owner root` on a run that ran the chown, the same line for the content folder when it exists, the `placed` lines, the target names and the target commands: `systemctl stop 'seawall-reverse-*.timer'`, `systemctl disable seawall-firewall.service`, `userdel -r seawall-read`, `userdel -r seawall-write`, `rm -f` of the helper, the rule, the boot unit, the drop-ins `00-seawall.conf`, `seawall.conf` and `seawall-path.conf` and `/etc/seawall-target/.lock`, `systemctl daemon-reload`, `rm -rf /etc/seawall-target/nftables` and `rm -rf /var/lib/seawall-target`.
+    Output: `removed <path>`, `removed user <name>` or `removed group <name>` for each item in order, or `nothing to remove`, then `kept <record folder>` with ` owner root` on a run that ran the chown, the same line for the content folder when it exists, the `placed` lines, the target names and the target commands: `systemctl stop 'seawall-reverse-*.timer'`, `systemctl disable seawall-firewall.service`, `userdel -r seawall-read`, `userdel -r seawall-write`, `rm -f` of the helper, the rule, the boot unit, the drop-ins `00-seawall.conf`, `seawall.conf` and `seawall-path.conf` and `/etc/seawall-target/.lock`, `systemctl daemon-reload`, `rm -rf /etc/seawall-target/nftables`, `rm -rf /var/lib/seawall-target` and `rm -rf /var/lib/seawall-pending`.
     JSON: `removed`, `kept` (`{"path","owner_root"}`), `kept_content` (the same form, or null without the folder), `placed`, `targets`, `target_commands`, `record_error` and `scope_error`.
     A failed command or removal stops the run with `uninstall_failed`, exit 1, after the lines of what it removed so far, the `placed` lines, the target names and the target commands, with the same JSON keys but `kept` and `kept_content`.
     A second run goes on from there.

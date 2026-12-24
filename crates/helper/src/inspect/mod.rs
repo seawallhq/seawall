@@ -63,7 +63,7 @@ mod units;
 pub use firewall::TABLES_DIR;
 pub use helper_checksum::HELPER_PATH;
 pub use nonce::LOCK_FILE;
-pub use pending::STATE_DIR;
+pub use pending::{PENDING_DIR, STATE_DIR};
 
 /// `UID_MIN` and `ENV_SUPATH`.
 const LOGIN_DEFS: &str = "/etc/login.defs";
@@ -122,8 +122,6 @@ pub trait Host {
     fn stat(&self, path: &Path) -> Result<Option<Meta>, FsError>;
     /// The target of a link: [`fsops::read_link`].
     fn read_link(&self, path: &Path) -> Result<Option<PathBuf>, FsError>;
-    /// The plan folders of `pending`: [`fsops::plan_dirs`].
-    fn plan_dirs(&self, dir: &Path) -> Result<Vec<String>, FsError>;
     /// The clock.
     fn now(&self) -> SystemTime;
     /// A steady clock, for the time that something takes.
@@ -226,10 +224,6 @@ impl Host for RealHost {
 
     fn read_link(&self, path: &Path) -> Result<Option<PathBuf>, FsError> {
         fsops::read_link(path)
-    }
-
-    fn plan_dirs(&self, dir: &Path) -> Result<Vec<String>, FsError> {
-        fsops::plan_dirs(dir)
     }
 
     fn now(&self) -> SystemTime {
@@ -790,14 +784,39 @@ mod tests {
         );
         // A value longer than the output limit.
         let mut long = Fake::new().program(LIST_UNITS, 0, "");
-        long.plans = Some((0..2000).map(|i| format!("p{i:063}")).collect());
+        let ids = |count: usize| (0..count).map(|i| format!("p{i:063}")).collect();
+        long.pending.insert("ssh".to_string(), Ok(ids(2000)));
         assert_eq!(
             long.read(Fact::Pending, None).unwrap_err(),
             "the value has an unexpected form"
         );
         let mut fits = Fake::new().program(LIST_UNITS, 0, "");
-        fits.plans = Some((0..100).map(|i| format!("p{i:063}")).collect());
+        fits.pending.insert("ssh".to_string(), Ok(ids(100)));
         assert!(fits.read(Fact::Pending, None).is_ok());
+    }
+
+    /// The names of the three kinds together have the one limit of the value, alone and in a batch.
+    #[test]
+    fn the_names_of_every_kind_fill_one_value() {
+        // 65 bytes for each id with its newline, and a limit of 65,536 bytes.
+        for (count, status) in [(1008, EntryStatus::Ok), (1009, EntryStatus::Cannot)] {
+            let mut fake = Fake::new().program(LIST_UNITS, 0, "");
+            for (i, kind) in ["ssh", "account", "firewall"].into_iter().enumerate() {
+                let ids = (i..count).step_by(3).map(|n| format!("p{n:063}")).collect();
+                fake.pending.insert(kind.to_string(), Ok(ids));
+            }
+            let entries = [entry(Fact::Pending, None), entry(Fact::Pending, None)];
+            let out = run_batch(&fake, &entries, clock(usize::MAX, Duration::ZERO));
+            let parsed = batch::parse_output(out.as_bytes()).unwrap();
+            assert_eq!(parsed.len(), 2);
+            for read in parsed {
+                assert_eq!(read.status, status, "{count}");
+                if status == EntryStatus::Ok {
+                    assert_eq!(read.bytes.len(), 65 * count - 1);
+                    assert_eq!(read.bytes.split(|c| *c == b'\n').count(), count);
+                }
+            }
+        }
     }
 
     /// The real folder reads: this process has a cgroup, and a link in the place of the tables
@@ -839,7 +858,10 @@ mod tests {
             OS_RELEASE,
             &fixture("os_release", "debian-clean.os-release"),
         );
-        fake.plans = None;
+        fake.pending.insert(
+            "ssh".to_string(),
+            Err(|| io::ErrorKind::NotADirectory.into()),
+        );
         fake
     }
 
@@ -852,7 +874,7 @@ mod tests {
         ];
         let out = run_batch(&batch_host(), &entries, clock(usize::MAX, Duration::ZERO));
         let cannot =
-            "seawall-helper: cannot read pending: /var/lib/seawall-target is not a directory";
+            "seawall-helper: cannot read pending: /var/lib/seawall-pending/ssh is not a directory";
         let want = format!(
             "#seawall 1 0 9\ndebian 13\n#seawall 2 64 28\nseawall-helper: unknown fact\n#seawall 3 1 {}\n{cannot}\n",
             cannot.len()
@@ -1017,8 +1039,7 @@ mod tests {
     #[test]
     fn a_batch_value_is_the_single_inspect_value() {
         let fake = batch_host().program(LIST_UNITS, 0, "");
-        let mut multi = fake;
-        multi.plans = Some(vec!["p1".to_string(), "p2".to_string()]);
+        let multi = fake.names("ssh", &["p1", "p2"]);
         let out = run_batch(
             &multi,
             &[entry(Fact::Pending, None), entry(Fact::Pending, None)],
