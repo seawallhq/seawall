@@ -1,31 +1,66 @@
 //! A client of the QEMU Machine Protocol (QMP) of one machine.
 //!
 //! `range/up.sh` gives each machine the Unix socket `<run folder>/<machine>.qmp` of the range host,
-//! where its QEMU process answers. `firewall-persist` asks it for the state of a machine that did not
-//! come back and resets that machine once. QEMU sends one JSON object on each line: a greeting, an
-//! answer to each command, and events at any time, also before an answer.
+//! where its QEMU process answers. After a failure, `firewall-persist` reads the state of its machine and
+//! of the processors there, for the log. It changes nothing in the machine. QEMU sends one JSON object
+//! on each line: a greeting, an answer to each command, and events at any time, also before an answer.
 
 use std::io::ErrorKind;
 use std::path::Path;
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::time::timeout;
 
+use crate::console::printable;
+
 /// How long one exchange may take: the connect with the greeting, or a command with its answer.
 pub const EXCHANGE: Duration = Duration::from_secs(10);
 
+/// The commands of QEMU's monitor whose text goes into the log: the registers of every processor, then
+/// the two values that the UEFI firmware reads at its start and `range/up.sh` clears at each reset, the
+/// memory map at 0x812000 and the number of processors at 0x8120c0.
+const MONITOR: [&str; 3] = ["info registers -a", "xp /3gx 0x812000", "xp /1wx 0x8120c0"];
+
+/// How the lines of the floating-point and vector registers start.
+const LONG_REGISTERS: [&str; 6] = ["FCW=", "FPR", "Opmask", "XMM", "YMM", "ZMM"];
+
+/// The state of a machine for a log, as QEMU gives it: whether the machine runs, then the text of each
+/// command of [`MONITOR`]. The first failure gives one line and ends the reading.
+pub async fn state_lines(run: &Path, machine: &str, limit: Duration) -> Vec<String> {
+    let mut lines = vec![format!("the state of {machine} in QEMU:")];
+    let read = async {
+        let mut qemu = Qmp::connect(&run.join(format!("{machine}.qmp")), limit).await?;
+        lines.push(format!("  query-status: {}", qemu.status().await?));
+        for command in MONITOR {
+            let text = qemu.monitor(command).await?;
+            lines.push(format!("  {command}:"));
+            lines.extend(
+                text.lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .filter(|l| !LONG_REGISTERS.iter().any(|start| l.starts_with(start)))
+                    .map(|l| format!("    {l}")),
+            );
+        }
+        Ok::<(), String>(())
+    };
+    if let Err(e) = read.await {
+        lines.push(format!("  no state from here on: {e}"));
+    }
+    lines.iter().map(|l| printable(l.trim_end())).collect()
+}
+
 /// A connection that is ready for commands.
-pub struct Qmp {
+struct Qmp {
     stream: BufReader<UnixStream>,
     limit: Duration,
 }
 
 impl Qmp {
     /// Connects, reads the greeting and ends the negotiation of the capabilities.
-    pub async fn connect(socket: &Path, limit: Duration) -> Result<Qmp, String> {
+    async fn connect(socket: &Path, limit: Duration) -> Result<Qmp, String> {
         let greet = async {
             let stream = UnixStream::connect(socket).await.map_err(|e| {
                 if e.kind() == ErrorKind::NotFound {
@@ -45,13 +80,14 @@ impl Qmp {
             Ok(qmp)
         };
         let mut qmp = within(limit, "the greeting of QEMU", greet).await?;
-        qmp.command("qmp_capabilities").await?;
+        qmp.command("qmp_capabilities", None, "qmp_capabilities")
+            .await?;
         Ok(qmp)
     }
 
     /// The state of the machine, such as `running`.
-    pub async fn status(&mut self) -> Result<String, String> {
-        let answer = self.command("query-status").await?;
+    async fn status(&mut self) -> Result<String, String> {
+        let answer = self.command("query-status", None, "query-status").await?;
         answer
             .get("status")
             .and_then(Value::as_str)
@@ -59,15 +95,33 @@ impl Qmp {
             .ok_or_else(|| format!("query-status: the answer has no status: {answer}"))
     }
 
-    /// Resets the machine, as its reset button does.
-    pub async fn system_reset(&mut self) -> Result<(), String> {
-        self.command("system_reset").await.map(|_| ())
+    /// The text that a command line of QEMU's monitor prints. QEMU keeps no fixed form for it, and
+    /// answers an unknown command with a text too, so nothing may be decided from it.
+    async fn monitor(&mut self, line: &str) -> Result<String, String> {
+        let arguments = json!({ "command-line": line });
+        let answer = self
+            .command("human-monitor-command", Some(arguments), line)
+            .await?;
+        answer
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| format!("{line}: the answer is no text: {answer}"))
     }
 
-    async fn command(&mut self, name: &str) -> Result<Value, String> {
+    /// Sends a command and reads its answer. An error starts with `name`.
+    async fn command(
+        &mut self,
+        execute: &str,
+        arguments: Option<Value>,
+        name: &str,
+    ) -> Result<Value, String> {
         let limit = self.limit;
+        let mut command = json!({ "execute": execute });
+        if let Some(arguments) = arguments {
+            command["arguments"] = arguments;
+        }
         let exchange = async {
-            let line = format!("{{\"execute\":\"{name}\"}}\n");
+            let line = format!("{command}\n");
             self.stream
                 .get_mut()
                 .write_all(line.as_bytes())
@@ -122,23 +176,41 @@ mod tests {
     const GREETING: &str = "{\"QMP\": {\"version\": {}, \"capabilities\": [\"oob\"]}}\r\n";
     const EMPTY: &str = "{\"return\": {}}\r\n";
     const RUNNING: &str = "{\"return\": {\"status\": \"running\", \"running\": true}}\r\n";
-    const RESET: &str = "{\"timestamp\": {\"seconds\": 1}, \"event\": \"RESET\", \"data\": {\"guest\": false, \"reason\": \"host-qmp-system-reset\"}}\r\n";
+    const EVENT: &str = "{\"timestamp\": {\"seconds\": 1}, \"event\": \"RESET\", \"data\": {\"guest\": true, \"reason\": \"guest-reset\"}}\r\n";
+    const REFUSED: &str = "{\"error\": {\"class\": \"GenericError\", \"desc\": \"no\"}}\r\n";
 
-    /// Status and reset of a stand-in for QEMU that sends the first text after the connect and one
-    /// more after each command. After the last, it closes the socket, or with `silent` keeps it open.
-    /// Returns the result and the commands that came.
-    fn exchange(texts: &[&str], silent: bool) -> (Result<String, String>, Vec<String>) {
+    /// The commands that a full reading sends.
+    const COMMANDS: [&str; 5] = [
+        r#"{"execute":"qmp_capabilities"}"#,
+        r#"{"execute":"query-status"}"#,
+        r#"{"arguments":{"command-line":"info registers -a"},"execute":"human-monitor-command"}"#,
+        r#"{"arguments":{"command-line":"xp /3gx 0x812000"},"execute":"human-monitor-command"}"#,
+        r#"{"arguments":{"command-line":"xp /1wx 0x8120c0"},"execute":"human-monitor-command"}"#,
+    ];
+
+    /// The answer to a monitor command.
+    fn text(text: &str) -> String {
+        format!("{}\r\n", json!({ "return": text }))
+    }
+
+    fn block_on<T>(work: impl Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(work)
+    }
+
+    /// [`state_lines`] with a stand-in for QEMU that sends the first text after the connect and one
+    /// more after each command. After the last, it waits for one more command, then closes the socket.
+    /// With `silent`, it keeps the socket open. Returns the lines and the commands that came.
+    fn exchange(texts: &[&str], silent: bool) -> (Vec<String>, Vec<String>) {
         let folder = crate::tools::Scratch::new().unwrap();
-        let socket = folder.path.join("m.qmp");
         let limit = Duration::from_millis(if silent { 200 } else { 10_000 });
-        let client = async {
-            let mut qmp = Qmp::connect(&socket, limit).await?;
-            let status = qmp.status().await?;
-            qmp.system_reset().await?;
-            Ok(status)
-        };
+        let client = state_lines(&folder.path, "m", limit);
         let server = async {
-            let listener = UnixListener::bind(&socket).unwrap();
+            let listener = UnixListener::bind(folder.path.join("m.qmp")).unwrap();
             let (stream, _) = listener.accept().await.unwrap();
             let mut stream = BufReader::new(stream);
             let mut commands = Vec::new();
@@ -150,89 +222,123 @@ mod tests {
                 }
                 stream.write_all(text.as_bytes()).await.unwrap();
             }
-            (commands, silent.then_some(stream))
+            (commands, stream)
         };
-        tokio::runtime::Builder::new_current_thread()
-            .enable_io()
-            .enable_time()
-            .build()
-            .unwrap()
-            .block_on(async {
-                // The server binds the socket before its first wait, so it is polled first.
-                let ((commands, _open), result) = tokio::join!(biased; server, client);
-                (result, commands)
-            })
+        block_on(async {
+            // The server binds the socket before its first wait, so it is polled first.
+            let serve = async {
+                let (mut commands, mut stream) = server.await;
+                if !silent {
+                    stream.get_mut().shutdown().await.unwrap();
+                }
+                // What comes after the last answer: nothing, unless the reading went on.
+                let mut rest = String::new();
+                while stream.read_line(&mut rest).await.unwrap_or(0) > 0 {}
+                commands.extend(rest.lines().map(str::to_string));
+                commands
+            };
+            let (commands, lines) = tokio::join!(biased; serve, client);
+            (lines, commands)
+        })
     }
 
     #[test]
-    fn the_status_and_a_reset() {
-        let (result, commands) = exchange(&[GREETING, EMPTY, RUNNING, EMPTY], false);
-        assert_eq!(result.as_deref(), Ok("running"));
+    fn the_state_of_a_machine() {
+        let registers = "\r\nCPU#0\r\nRAX=0000000000000000 RBX=000000001fe8f47b\r\nRIP=000000001fe8f47b RFL=00000046 HLT=0\r\nEFER=0000000000000d00\r\nFCW=037f FSW=0000 [ST=0] FTW=00 MXCSR=00001f80\r\nFPR0=0000000000000000 0000\r\nOpmask00=00000000\r\nXMM00=0000000000000000\r\nYMM00=0000000000000000\r\nZMM00=0000000000000000\r\n";
+        let map = "0000000000812000: 0x000020000017a5d0 0x0000000000000268\r\n0000000000812010: 0x0000000000000000\r\n";
+        let count = "00000000008120c0:\t0x00000268\u{1b}[2J\r\n";
+        // An event can come before an answer.
+        let first = format!("{EVENT}{}", text(registers));
+        let texts = [GREETING, EMPTY, RUNNING, &first, &text(map), &text(count)];
+        let (lines, commands) = exchange(&texts, false);
         assert_eq!(
-            commands,
+            lines,
             [
-                "{\"execute\":\"qmp_capabilities\"}",
-                "{\"execute\":\"query-status\"}",
-                "{\"execute\":\"system_reset\"}"
+                "the state of m in QEMU:",
+                "  query-status: running",
+                "  info registers -a:",
+                "    CPU#0",
+                "    RAX=0000000000000000 RBX=000000001fe8f47b",
+                "    RIP=000000001fe8f47b RFL=00000046 HLT=0",
+                "    EFER=0000000000000d00",
+                "  xp /3gx 0x812000:",
+                "    0000000000812000: 0x000020000017a5d0 0x0000000000000268",
+                "    0000000000812010: 0x0000000000000000",
+                "  xp /1wx 0x8120c0:",
+                "    00000000008120c0: 0x00000268 [2J",
             ]
         );
-        // An event can come before an answer.
-        let answer = format!("{RESET}{EMPTY}");
-        let (result, _) = exchange(&[GREETING, EMPTY, RUNNING, &answer], false);
-        assert_eq!(result.as_deref(), Ok("running"));
+        assert_eq!(commands, COMMANDS);
     }
 
     #[test]
-    fn a_failed_exchange_names_its_command() {
-        let refused = "{\"error\": {\"class\": \"GenericError\", \"desc\": \"no\"}}\r\n";
-        for (texts, want) in [
-            (&["{}\r\n"][..], "QEMU sent no greeting but {}"),
-            (&[""], "the socket closed"),
-            (&["QMP\r\n"], "a line that is not JSON"),
-            (&[GREETING, ""], "qmp_capabilities: the socket closed"),
+    fn the_first_failure_ends_the_reading() {
+        let registers = text("CPU#0\r\n");
+        for (texts, sent, want) in [
+            (&["{}\r\n"][..], 0, "QEMU sent no greeting but {}"),
+            (&[""], 0, "the socket closed"),
+            (&["QMP\r\n"], 0, "a line that is not JSON"),
+            (&[GREETING, ""], 1, "qmp_capabilities: the socket closed"),
             (
                 &[GREETING, EMPTY, EMPTY],
+                2,
                 "query-status: the answer has no status",
             ),
             (
-                &[GREETING, EMPTY, RUNNING, refused],
-                "system_reset: QEMU answered {\"error\"",
+                &[GREETING, EMPTY, RUNNING, REFUSED],
+                3,
+                "info registers -a: QEMU answered {\"error\"",
             ),
             (
-                &[GREETING, EMPTY, RUNNING, RESET],
-                "system_reset: the socket closed",
+                &[GREETING, EMPTY, RUNNING, EVENT],
+                3,
+                "info registers -a: the socket closed",
+            ),
+            (
+                &[GREETING, EMPTY, RUNNING, &registers, EMPTY],
+                4,
+                "xp /3gx 0x812000: the answer is no text: {}",
             ),
         ] {
-            let error = exchange(texts, false).0.unwrap_err();
-            assert!(error.starts_with(want), "{error:?}, not {want:?}");
+            let (lines, commands) = exchange(texts, false);
+            let last = lines.last().unwrap();
+            let want = format!("  no state from here on: {want}");
+            assert!(last.starts_with(&want), "{last:?}, not {want:?}");
+            assert_eq!(lines.iter().filter(|l| l.contains("no state")).count(), 1);
+            assert_eq!(commands, COMMANDS[..sent], "{want:?}");
         }
     }
 
     #[test]
     fn a_silent_socket_ends_at_the_limit() {
-        for (texts, what) in [
-            (&[""][..], "the greeting of QEMU"),
-            (&[GREETING, ""], "qmp_capabilities"),
-            (&[GREETING, EMPTY, RUNNING, RESET], "system_reset"),
+        for (texts, sent, what) in [
+            (&[""][..], 0, "the greeting of QEMU"),
+            (&[GREETING, ""], 1, "qmp_capabilities"),
+            (&[GREETING, EMPTY, RUNNING, EVENT], 3, "info registers -a"),
         ] {
-            let error = exchange(texts, true).0.unwrap_err();
-            assert_eq!(error, format!("{what}: no answer within 0.2 seconds"));
+            let (lines, commands) = exchange(texts, true);
+            assert_eq!(
+                lines.last().unwrap(),
+                &format!("  no state from here on: {what}: no answer within 0.2 seconds")
+            );
+            assert_eq!(commands, COMMANDS[..sent]);
         }
     }
 
     #[test]
     fn a_machine_without_the_socket() {
         let folder = crate::tools::Scratch::new().unwrap();
+        let lines = block_on(state_lines(&folder.path, "m", EXCHANGE));
         let socket = folder.path.join("m.qmp");
-        let connect = async { Qmp::connect(&socket, EXCHANGE).await.map(|_| ()) };
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_io()
-            .enable_time()
-            .build()
-            .unwrap();
         assert_eq!(
-            runtime.block_on(connect),
-            Err(format!("no QMP socket {}", socket.display()))
+            lines,
+            [
+                "the state of m in QEMU:".to_string(),
+                format!(
+                    "  no state from here on: no QMP socket {}",
+                    socket.display()
+                ),
+            ]
         );
     }
 }

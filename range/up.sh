@@ -25,7 +25,8 @@
 # guest agent that provision.sh installs answers. Only this host reaches the socket, as only
 # this host reaches the forwards on 127.0.0.1. A socket path is at most 107 bytes, so up.sh
 # refuses a SEAWALL_RANGE_DIR that makes one longer before it starts anything. QEMU itself answers on the
-# Unix socket <dir>/run/<machine>.qmp, through which seawall-range-test can reset a machine. It needs no root.
+# Unix socket <dir>/run/<machine>.qmp, through which seawall-range-test reads the state of a machine after a
+# failure. It needs no root.
 #
 # Each machine gets a plant script, the output of seawall-library plants <machine> [<variant>]
 # (crates/library-tool), on its cloud-init seed as plants.sh. range/provision.sh runs it.
@@ -392,6 +393,22 @@ esac
 for tool in $tools; do
   command -v "$tool" >/dev/null 2>&1 || die "$tool is missing"
 done
+
+# has_loader: whether QEMU has the device loader. QEMU of RHEL and its rebuilds has none and refuses to start
+# with it. A QEMU that fails or hangs here counts as one without the device.
+has_loader() {
+  devices=$(timeout 10 "$qemu" -device help 2>/dev/null </dev/null) || return 1
+  case "$devices" in
+    *'name "loader"'*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+loader=""
+if has_loader; then
+  loader=yes
+else
+  echo "up.sh: $qemu lists no device loader: a machine can hang after a restart when the UEFI firmware lacks the edk2 fix e4f99a85" >&2
+fi
 for f in "$ovmf_code" "$ovmf_vars" "$sudoers" "$boot_unit" "$boot_drop_in" "$ruleset_drop_in" "$provision" "$package_lists"; do
   [ -r "$f" ] || die "$f is missing"
 done
@@ -756,11 +773,19 @@ start_machine() {
   cp "$ovmf_vars" "$run/$name.vars.fd"
   qemu-img create -q -f qcow2 -F qcow2 -b "$(image_file "$image")" "$run/$name.qcow2" "${disk}G"
   qemu_log=$logs.qemu.log
-  # The positional parameters become the extra QEMU arguments: the second disk, when set.
+  # The positional parameters become the extra QEMU arguments: the loader devices and the second disk.
   set --
+  # At each reset, the two devices write zero to two values in RAM that OVMF of edk2-stable202511 reads at its
+  # start: the page count of a memory map and the number of processors. RAM keeps its content over a reset, so
+  # the firmware can find data of the Linux before there, and then hangs before its first output. See
+  # https://bugs.launchpad.net/ubuntu/+source/edk2/+bug/2175541. The devices can go when no range host has a
+  # firmware of that release without the fix.
+  if [ -n "$loader" ]; then
+    set -- -device "loader,addr=0x812008,data=0,data-len=8" -device "loader,addr=0x8120c0,data=0,data-len=8"
+  fi
   if [ "$(get_optional "$m" second_disk)" = true ]; then
     qemu-img create -q -f raw "$run/$name.disk2.img" 1G
-    set -- -drive "if=virtio,format=raw,file=$run/$name.disk2.img"
+    set -- "$@" -drive "if=virtio,format=raw,file=$run/$name.disk2.img"
   fi
   printf '%s\n' "$console" >"$run/$name.console-file"
   date +%s >"$run/$name.started"

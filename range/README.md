@@ -49,6 +49,10 @@ The range runs on a Linux host with hardware virtualization. The account that ru
 *   12 vCPUs and about 13 GiB of free memory for the whole range: each machine has 1 vCPU and 1 GiB. A start of two distributions needs half of that. Right after the start, the QEMU processes of six machines used about 5.6 GiB.
 *   About 10 GB of disk in the range folder: 2 GB for the four images and about 7.3 GB for the twelve machines of a run. A planted machine used 1.1 to 1.3 GB right after its start, and another machine 0.2 to 0.5 GB. Each machine's disk is a qcow2 overlay of at most 8 GiB on its image, so it can grow.
 
+The firmware `ovmf` 2025.11 of Ubuntu has a fault that can stop a machine at a restart. At its start, the firmware reads the page count of a memory map at `0x812008` and the number of processors at `0x8120c0`. RAM keeps its content over a reset, so the firmware can find old data of Linux there. It then hangs before it writes anything to the console ([Ubuntu bug 2175541](https://bugs.launchpad.net/ubuntu/+source/edk2/+bug/2175541)). So `up.sh` gives each machine two QEMU devices of the type `loader`, which write zero to both values at each reset.
+
+QEMU of RHEL and its rebuilds has no device `loader`. `up.sh` then prints a line on standard error and starts the machines without the two devices. A firmware from edk2-stable202602 or later has the fix and does not need them.
+
 The owner's range host is the owner's homelab node, reached over SSH. Its address, host name, SSH user and range folder are in no tracked file of this repository. The owner keeps them in the environment or in `range/local.env`, as "Local settings" says. The range folder there is outside the home folder, which has little free space. The node also runs production services, so every test ends with `down.sh`.
 
 ## Local settings
@@ -201,7 +205,7 @@ A missing or damaged list makes a start slower and never changes a package versi
 *   `<dir>/run/approvers.target`: the approvers file of the targets, one line `range-approver ssh-ed25519 <base64 public key> range-approver`. Each machine gets it as `/etc/seawall-target/approvers`.
 *   `<dir>/run/known_hosts`: the host keys of the run, one line for each forward on `127.0.0.1`.
 *   `<dir>/run/<name>.qga`: the Unix socket of a machine's admin channel, which "The admin channel" describes.
-*   `<dir>/run/<name>.qmp`: the Unix socket where the QEMU process of a machine answers the QEMU Machine Protocol (QMP). `seawall-range-test` can reset a machine through it, as [crates/range-test/README.md](../crates/range-test/README.md) says under "The fix cases".
+*   `<dir>/run/<name>.qmp`: the Unix socket where the QEMU process of a machine answers the QEMU Machine Protocol (QMP). `seawall-range-test` reads the state of a machine through it after a failure, as [crates/range-test/README.md](../crates/range-test/README.md) says under "The fix cases".
 *   `<dir>/run/<name>.console`: the serial console of a machine. Read it during a run to follow cloud-init and the provision script. The script writes the line `seawall-range: step <name> <epoch seconds> <uptime seconds>` at the start of each step. It ends with the line `seawall-range: provision done` or `seawall-range: provision failed`. A machine restarted with a variant writes `<name>.<variant>.console` and `<name>.<variant>.qemu.log`, and one restarted by `--variant-end` writes `<name>.base.console` and `<name>.base.qemu.log`. When a log of that name exists from an earlier start, the new name also gets a number, such as `<name>.<variant>.2.console` or `<name>.base.3.qemu.log`. `<name>.console-file` names the console file of the last start.
 *   `<dir>/run/<name>.started`: the time of the machine's last start, in seconds since 1970.
 *   `<dir>/run/<name>.variant`: the name of the variant that a machine runs, while it runs one.
