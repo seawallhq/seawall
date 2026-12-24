@@ -209,7 +209,7 @@ findmnt -T /etc/seawall-target
 
 The column `TARGET` must show `/`, `/usr` or `/etc`. If it shows another folder, move that folder to the root file system. If you cannot move it, restrict the port by hand, with your own firewall rules. Every other step type works on such a target.
 
-On a target that has the boot unit of an earlier version, do the same steps again. Look at the commands of `nftables.service` first, because you or a package can have changed them since. The install commands replace the unit file and both drop-ins, and leave `seawall-path.conf` as it is. A target without `00-seawall.conf` works as before: a restricted port is open for a moment at each start, reload and stop. The earlier unit file can upset the start order of a target with a mount on the network. Install the new helper too: an earlier one loads a table that nobody confirmed.
+On a target that has the boot unit of an earlier version, do the same steps again. Look at the commands of `nftables.service` first, because you or a package can have changed them since. The install commands replace the unit file and both drop-ins, and leave `seawall-path.conf` as it is. A target without `00-seawall.conf` works as before: a restricted port is open for a moment at each start, reload and stop. With the earlier drop-in `seawall.conf`, only the journal shows a table that did not load after an action of `nftables.service`. No unit is `failed` then. The earlier unit file can upset the start order of a target with a mount on the network. Install the new helper too: an earlier one loads a table that nobody confirmed.
 
 "The firewall boot unit" below describes what the unit does.
 
@@ -886,22 +886,85 @@ The mark `seawall-<plan id>.mark` in the same folder shows whether a plan is con
 
 `load-tables` needs nothing in `/var`. The tables also load when `/var` is not mounted yet or when `/var/lib/seawall-target` is gone.
 
-A table that does not load does not stop the others. `load-tables` then exits 1, and its one line in the journal names each table that is not loaded, with the reason. What systemd shows depends on the job:
-
-*   After a boot, a start or a restart of `seawall-firewall.service`, the unit is `failed`.
-*   After a reload, only the reload job fails. The unit stays `active`, so read the journal.
-*   `nftables.service` does not fail, because its drop-in ignores the exit code of the helper.
-
 `load-tables` reads only files that root owns and that nobody else can write. The folder must pass the same checks, and it must not be a link. If the folder fails a check, `load-tables` loads nothing and exits 1.
 
-To see the state of each table, and the reason of a failure, run as root:
+### A load that failed
+
+A table that does not load does not stop the others. Another program can change the rules during the load. So when `nft` does not load a table, `load-tables` loads all tables again, at most 5 times in all. After 5 seconds, it ends the new tries. The first try always goes through all tables.
+
+If a table is still not loaded, `load-tables` exits 1. The drop-in `seawall.conf` then restarts `seawall-firewall.service`, which runs one more load. What systemd shows depends on that load:
+
+| What happened | What systemd shows |
+| --- | --- |
+| The load of the unit succeeds | The unit is `active`. The journal has the line of the first load |
+| The load of the unit fails, also at a boot | The unit is `failed`, and `systemctl --failed` lists it |
+| After a reload of `nftables.service`, the load of the drop-in succeeds and the load of the unit fails | Only the reload job of the unit fails. The unit stays `active`, so read the journal |
+
+`nftables.service` does not fail because of such a load. The drop-in ignores the exit code of the helper.
+
+A port whose table is not loaded stays as your other rules leave it, as before the fix. Seawall does not close it. A file that another account can change can name any port, also the one of SSH. Each table drops the new traffic that it does not accept. So a wrong table can lock you out of the server. A table that is loaded already stays loaded when a new load of it fails, until something flushes the rules.
+
+To see the failed unit, the state of each table and the reason, run as root:
 
 ```sh
+systemctl --failed
 /usr/local/sbin/seawall-helper inspect seawall_tables
 journalctl -u seawall-firewall.service -u nftables.service
 ```
 
-A restart of the unit can load a rule that somebody reversed. So read "A table with a file that is not loaded" below first. After you repair the cause, run `systemctl restart seawall-firewall.service`.
+The line in the journal names each table, its port and the reason:
+
+```text
+seawall-helper: cannot load the tables seawall-a (port 8080, the file is writable by its group or by others), seawall-b (port 22, nft did not load it)
+```
+
+The port comes from the table file, and `port unknown` means that the file gives none. If another account can change the file or its folder, the line can hold a wrong port or a wrong name.
+
+A restart of the unit can load a rule that somebody reversed. [A table with a file that is not loaded](#a-table-with-a-file-that-is-not-loaded) gives two signs that a restart is safe. Look for both signs for the plan of each table that is not loaded, before each restart. Then find the message in this table:
+
+| Message | Repair |
+| --- | --- |
+| `the file is writable by its group or by others` or `the file has another owner` | Another account can have changed the file. Read the file and its mark first. If both are right, give them back to root as shown below the table, and restart the unit. If not, reverse the plan and make a new one |
+| `the file is not a regular file, or has a link on its path` or `the file has more than 65536 bytes` | The helper never writes such a file. Find out what changed it. Then reverse the plan and make a new one |
+| `the file cannot be read` | The line has the error of the system. `Permission denied` can mean that the file has another owner, because the boot unit cannot read every file. If the owner is not root, do the repair for `the file has another owner`. If it is root, repair the cause of the error and restart the unit |
+| `nft did not load it` | The journal does not have the error text of `nft`. Get it with the command below the table |
+| `did not load the unconfirmed tables` | No restart loads such a table. Reverse the plan, as [A table with a file that is not loaded](#a-table-with-a-file-that-is-not-loaded) says. Then restart the unit to clear its state |
+| `/etc/seawall-target/nftables` with a reason, then `so no table is loaded` | Give the folder back to root with mode 0755, or put the folder back in place of a link. Read each file and mark in it, as for a file with wrong rights. Then restart the unit |
+| `another run of the helper held` | When the other run has ended, restart the unit |
+| `cannot open /etc/seawall-target/.lock` | The lock is no regular file, or has a link on its path. Find out what changed it, and remove it. The next change of a firewall fix makes it again. Then restart the unit |
+| No line of the helper, but one of `timeout` or systemd | The helper is missing or was killed. If it is missing, install it again. Then restart the unit |
+
+To give a table file and its mark back to root:
+
+```sh
+cd /etc/seawall-target/nftables
+chown root:root seawall-<plan id>.nft seawall-<plan id>.mark
+chmod 0644 seawall-<plan id>.nft seawall-<plan id>.mark
+```
+
+For `nft did not load it`, read the file and its mark first. Then run this command as root. It changes no rule:
+
+```sh
+nft -c -f /etc/seawall-target/nftables/seawall-<plan id>.nft
+```
+
+*   When it prints an error with a line of the file, reverse the plan and make a new one.
+*   When it prints another error, repair the cause and restart the unit.
+*   When it exits 0 and the file holds the table of the plan, the rules changed during the load. Restart the unit.
+*   When it exits 0 and the file is empty or holds no rules, the file is not whole. Reverse the plan and make a new one.
+
+After the repair, restart the unit. This loads the tables and clears the state, and the server needs no reboot:
+
+```sh
+systemctl restart seawall-firewall.service
+```
+
+The unit can be `failed` while each table is loaded and the check `firewall-seawall-tables-loaded` is clean. This has two causes:
+
+*   A later action of `nftables.service` loaded the tables. That does not clear the state.
+*   On a slow server, the limit of 5 seconds ended a new try that had loaded the table. Only a try through all tables counts, so the line still names the table with `nft did not load it`.
+
+In both cases, the same restart clears the state.
 
 ### One transaction with your own rules
 
@@ -919,7 +982,7 @@ When `load-ruleset` does not exit 0, the drop-in runs the stock command. This ha
 *   Another run of the helper holds the lock of the table files for longer than 10 seconds. The loaded ruleset stays as it is during the wait. During the wait of a start or a restart, your own rules are not loaded yet.
 *   The helper takes longer than 2 minutes, or longer than 30 seconds for a stop.
 *   The helper is an earlier one without this mode, or it was killed.
-*   The helper is missing. Your rules load, but nothing loads the confirmed tables until the helper is back.
+*   The helper is missing. Your rules load, but nothing loads the confirmed tables, and `seawall-firewall.service` is `failed`. Install the helper again, then restart the unit.
 
 After the stock command, `load-tables` loads the confirmed tables again. The port is open between the two.
 
@@ -927,9 +990,18 @@ After the stock command, `load-tables` loads the confirmed tables again. The por
 
 ### The waits of a load
 
-`load-tables` waits up to 5 minutes for another run of the helper that changes the table files. A start, reload or stop of `nftables.service` waits with it. When the stock command ran before, the confirmed tables are not loaded during that time. After a reload, the unit ends a load that takes longer than 7 minutes. The drop-in ends each command of a start or a reload after 10 minutes. After a start, that service is then `failed`. After a reload, only the reload job fails and the service stays `active`. systemd ends a load after a stop when the stop timeout is over, by default 90 seconds. `nftables.service` is then `failed`. A restart loads the tables after its stop and again after its start.
+`load-tables` waits up to 5 minutes for another run of the helper that changes the table files. A start, reload or stop of `nftables.service` waits with it. When the stock command ran before, the confirmed tables are not loaded during that time. A restart loads the tables after its stop and again after its start.
 
-If the other run takes longer than 5 minutes, `load-tables` loads nothing. After a reload of `nftables.service`, an active `seawall-firewall.service` then runs its own load. That load also waits up to 5 minutes. After any other load, nothing tries again. For each load that gave up, the journal has a line that starts with `seawall-helper: another run of the helper held`. When the other run has ended, restart the unit with the command above.
+The drop-in ends a load that takes longer than these limits, and then restarts `seawall-firewall.service`:
+
+| Action of `nftables.service` | Limit of the load |
+| --- | --- |
+| Start or reload | 5 minutes and 30 seconds |
+| Stop | 40 seconds, because systemd ends a stop after 90 seconds by default |
+
+If you set a stop timeout under 65 seconds for `nftables.service`, the service can end `failed` during such a wait.
+
+If the other run takes longer than 5 minutes, `load-tables` loads nothing. The unit then runs its own load, which also waits up to 5 minutes. systemd ends a load of the unit after 7 minutes. If the load of the unit gives up too, the unit is `failed`. For each load that waited the full 5 minutes, the journal has a line that starts with `seawall-helper: another run of the helper held`. When the other run has ended, restart the unit with `systemctl restart seawall-firewall.service`.
 
 The unit works beside `ufw` and `firewalld`. A reload, a restart or a stop of either one leaves the tables alone. The confirmed tables also come back after each of these actions of `nftables.service`:
 
@@ -978,7 +1050,7 @@ If the answer to the `reverse` is `no applied step for <plan id>`, read "A plan 
 
 If the mark is `confirmed` or `stopping-timer`, there are two causes, and they need opposite steps:
 
-*   Something removed the table of a confirmed fix, such as a `flush ruleset` by hand, or the table did not load. A restart of the unit loads it again.
+*   Something removed the table of a confirmed fix, such as a `flush ruleset` by hand, or the table did not load. If a load failed, repair its cause first, as [A load that failed](#a-load-that-failed) says. A restart of the unit then loads the table again.
 *   A reverse removed the table, but its file and its mark are both left. A restart of the unit then loads the reversed rule again, so do not restart it. Repair the cause, then run `seawall fix reverse <plan id>` again.
 
 To tell them apart, look at the target first:

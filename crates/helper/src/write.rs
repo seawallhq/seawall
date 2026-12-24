@@ -100,12 +100,24 @@ const CONFIRMED: &str = "confirmed";
 /// The most bytes that [`load_tables`] reads of a table file. A file of this helper has under
 /// 2 KiB: one port and at most 16 addresses.
 const MAX_TABLE_FILE: usize = 64 * 1024;
+/// The most tables that [`name_tables`] names. The rest is a number.
+const MAX_NAMED: usize = 20;
+/// The most rounds of one `load-tables` ([`load_tables`]). Another program can change the rules
+/// during a load, and the next round then loads the table.
+const LOAD_TRIES: usize = 5;
+/// The pause before each new round.
+const LOAD_PAUSE: Duration = Duration::from_millis(200);
+/// How long after the start of the first round a new round can still start the load of a table. The
+/// rounds hold the lock that `load-ruleset` waits for, and every restricted port opens for a moment
+/// when that wait ends. So this is well below [`RULESET_LOCK_WAIT`].
+const LOAD_TIME: Duration = Duration::from_secs(5);
 /// The longest wait of `apply`, `confirm` and a `reverse` that the timer did not start, for both of
 /// their locks together. The executor ends its call 30 seconds later.
 pub const LOCK_WAIT: Duration = Duration::from_secs(60);
-/// The longest wait of `load-tables` for its lock. Nothing retries a load after a flush of the
-/// ruleset, so it outlasts a slow run of another mode. It has an end, because `nftables.service`
-/// waits for the load. `TimeoutStartSec=` of the boot unit and of the drop-in is longer.
+/// The longest wait of `load-tables` for its lock. A port can be open until the load, and a run that
+/// gives up leaves the boot unit failed, so it outlasts a slow run of another mode. It has an end,
+/// because `nftables.service` waits for the load. `TimeoutStartSec=` of the boot unit, and the limit
+/// of the drop-in for a start or a reload, are longer. At a stop, the drop-in ends the run earlier.
 pub const LOAD_LOCK_WAIT: Duration = Duration::from_secs(300);
 /// The longest wait of `load-ruleset` for its lock. It is short, because the operator's own rules are
 /// missing while a start of `nftables.service` waits. When it ends, the drop-in runs the stock command.
@@ -180,6 +192,10 @@ pub trait Target: SigEnv {
     fn load_lock_wait(&self) -> Duration;
     /// The longest wait of `load-ruleset` for its lock, [`RULESET_LOCK_WAIT`].
     fn ruleset_lock_wait(&self) -> Duration;
+    /// Waits before a new round of `load-tables`, [`LOAD_PAUSE`].
+    fn pause(&self, time: Duration);
+    /// The clock that [`LOAD_TIME`] is measured with.
+    fn instant(&self) -> Instant;
 }
 
 /// The machine the helper runs on.
@@ -263,6 +279,14 @@ impl Target for RealTarget {
 
     fn ruleset_lock_wait(&self) -> Duration {
         RULESET_LOCK_WAIT
+    }
+
+    fn pause(&self, time: Duration) {
+        std::thread::sleep(time);
+    }
+
+    fn instant(&self) -> Instant {
+        Instant::now()
     }
 }
 
@@ -2048,11 +2072,22 @@ fn lock_to_load(
 /// The table files in [`Target::tables_dir`], sorted by name.
 #[derive(Default)]
 struct TableFiles {
-    /// Each table whose mark says that it is confirmed, with the text of its file. `None` for a file
-    /// that is too long, that cannot be read or that someone else can change.
-    confirmed: Vec<(String, Option<Vec<u8>>)>,
+    /// Each table whose mark says that it is confirmed, with the text of its file, or the reason why
+    /// the file is not used: it is too long, cannot be read, or someone else can change it.
+    confirmed: Vec<(String, Result<Vec<u8>, String>)>,
     /// The other tables. They never load ([`Mark`]).
     unconfirmed: Vec<String>,
+}
+
+/// The tables of Seawall that have a file among these names of the table folder, sorted.
+fn tables_in(names: &[String]) -> Vec<&str> {
+    let mut tables: Vec<&str> = names
+        .iter()
+        .filter_map(|name| name.strip_suffix(".nft"))
+        .filter(|table| valid_seawall_table(table))
+        .collect();
+    tables.sort_unstable();
+    tables
 }
 
 /// Reads the table files for a load, under the lock of [`lock_to_load`]. A name that is not a table
@@ -2071,21 +2106,17 @@ fn table_files(target: &dyn Target) -> Result<TableFiles, Failure> {
             );
         }
     };
-    let mut tables: Vec<&str> = names
-        .iter()
-        .filter_map(|name| name.strip_suffix(".nft"))
-        .filter(|table| valid_seawall_table(table))
-        .collect();
-    tables.sort_unstable();
     let mut files = TableFiles::default();
-    for table in tables {
+    for table in tables_in(&names) {
         match read_mark(target, table) {
             Mark::Missing | Mark::Other => files.unconfirmed.push(table.to_string()),
             Mark::Stopping | Mark::Confirmed => {
                 let path = dir.join(format!("{table}.nft"));
-                let text = fsops::read_owned_file(&path, owner, MAX_TABLE_FILE)
-                    .ok()
-                    .filter(|text| text.len() <= MAX_TABLE_FILE);
+                let text = match fsops::read_owned_file(&path, owner, MAX_TABLE_FILE) {
+                    Ok(text) if text.len() <= MAX_TABLE_FILE => Ok(text),
+                    Ok(_) => Err(format!("the file has more than {MAX_TABLE_FILE} bytes")),
+                    Err(e) => Err(format!("the file {e}")),
+                };
                 files.confirmed.push((table.to_string(), text));
             }
         }
@@ -2093,11 +2124,74 @@ fn table_files(target: &dyn Target) -> Result<TableFiles, Failure> {
     Ok(files)
 }
 
+/// The port that a table file restricts, from the first rule for it that [`firewall_rules`] writes.
+/// Only a port as that function writes it counts, so one with a sign or a leading zero gives `None`.
+fn port_in(text: &[u8]) -> Option<u16> {
+    text.split(|c| *c == b'\n').find_map(|line| {
+        let rest = line.trim_ascii_start().strip_prefix(b"tcp dport ")?;
+        let (port, rest) = rest.split_at(rest.iter().position(|c| *c == b' ')?);
+        if !rest.starts_with(b" ip saddr ") && !rest.starts_with(b" ip6 saddr ") {
+            return None;
+        }
+        let number: u16 = std::str::from_utf8(port).ok()?.parse().ok()?;
+        (number != 0 && number.to_string().as_bytes() == port).then_some(number)
+    })
+}
+
+/// The port of a table for a message: `port <n>`, or `port unknown`. It reads the file also when the
+/// checks of a load refuse it, and nothing is loaded from this read. Another account can have changed
+/// such a file, so the number can be wrong, and only a number gets into the message.
+fn shown_port(target: &dyn Target, table: &str) -> String {
+    let path = target.tables_dir().join(format!("{table}.nft"));
+    match fsops::read_no_follow_max(&path, MAX_TABLE_FILE) {
+        Ok(text) => port_in(&text),
+        Err(_) => None,
+    }
+    .map_or("port unknown".to_string(), |port| format!("port {port}"))
+}
+
+/// The reason of a `load-tables` that reads no table file, with the tables that have one behind
+/// `lead`, or with the words that they are unknown. A folder without a table file changes nothing.
+/// The list is for the message only: the folder can be one that another account can change, or the
+/// run has no lock. It says nothing about the marks, which prove nothing in such a folder.
+fn name_tables(target: &dyn Target, failure: Failure, lead: &str) -> Failure {
+    let names = match fsops::list_names(&target.tables_dir()) {
+        Ok(names) => names,
+        Err(fsops::FsError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => return failure,
+        Err(_) => {
+            let reason = format!("{}, and the tables are unknown", failure.reason);
+            return Failure { reason, ..failure };
+        }
+    };
+    let tables = tables_in(&names);
+    if tables.is_empty() {
+        return failure;
+    }
+    let shown: Vec<String> = tables
+        .iter()
+        .take(MAX_NAMED)
+        .map(|table| format!("{table} ({})", shown_port(target, table)))
+        .collect();
+    let more = match tables.len() - shown.len() {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    let reason = format!("{}{lead}{}{more}", failure.reason, shown.join(", "));
+    Failure { reason, ..failure }
+}
+
 /// `load-tables`: loads the table file of each confirmed plan in [`Target::tables_dir`], sorted by
 /// name, as [`BOOT_UNIT`] and the drop-in of `nftables.service` run it. A name that is not a table of
 /// Seawall is left out. A table whose mark does not say that it is confirmed is not loaded
 /// ([`Mark`]). Neither such a table nor a file that fails stops the others. The one reason names every
-/// table that is not loaded, by its cause, and the mode then exits 1.
+/// table that is not loaded, with its port and its cause, and the mode then exits 1.
+///
+/// Another program can change the rules during the load. So when `nft` did not load a table, a new
+/// round loads every table again, because the same change can have removed one that was loaded. There
+/// are at most [`LOAD_TRIES`] rounds, and a new round stops between two tables after [`LOAD_TIME`].
+/// The first round always runs to its end. Only a whole round clears a table, so a run that is cut
+/// short exits 1. A file that cannot be used and an unconfirmed table get no new round: they are the
+/// same a moment later.
 ///
 /// A table that is loaded stays in place ([`in_place`]). When `nft` refuses that form, for example
 /// over a chain with another priority, or when the text is not whole, it gets the text as written.
@@ -2106,28 +2200,68 @@ fn table_files(target: &dyn Target) -> Result<TableFiles, Failure> {
 /// else can change is never loaded.
 ///
 /// It takes the lock of the table files only ([`tables_lock_path`]), so that it never loads a table
-/// between the removals of a reverse. It waits longer than the other modes, because nothing retries
-/// it. When the wait ends, it loads nothing and exits 1. It writes nothing and never looks at the
-/// state folder: at boot the root file system can be read-only, and `/var` can be missing.
+/// between the removals of a reverse, and holds it through all rounds. It waits longer than the other
+/// modes ([`LOAD_LOCK_WAIT`]). When the wait ends, it loads nothing and exits 1. It writes nothing and
+/// never looks at the state folder: at boot the root file system can be read-only, and `/var` can be
+/// missing. After an exit other than 0, the drop-in of `nftables.service` restarts [`BOOT_UNIT`],
+/// which runs this mode once more and ends failed when it fails again.
 pub fn load_tables(target: &dyn Target) -> Result<(), Failure> {
     enter_write_mode();
-    let _lock = lock_to_load(target, target.load_lock_wait(), "5 minutes")?;
-    let files = table_files(target)?;
+    let _lock = lock_to_load(target, target.load_lock_wait(), "5 minutes")
+        .map_err(|failure| name_tables(target, failure, ". Not loaded by this run: "))?;
+    let files = table_files(target).map_err(|failure| name_tables(target, failure, ": "))?;
     let nft = |text: &[u8]| ok(target.status_with_input(Program::Nft, &["-f", "-"], text));
     // nft accepts an empty file, so the table must also be there after the load.
     let load = |table: &str, text: &[u8]| {
         (in_place(table, text).is_some_and(|text| nft(text.as_bytes())) || nft(text))
             && ok(target.status(Program::Nft, &["list", "table", "inet", table]))
     };
-    let failed: Vec<String> = files
-        .confirmed
-        .into_iter()
-        .filter(|(table, text)| !text.as_ref().is_some_and(|text| load(table, text)))
-        .map(|(table, _)| table)
-        .collect();
+    let start = target.instant();
+    let mut refused: Vec<&str> = Vec::new();
+    for round in 0..LOAD_TRIES {
+        if round > 0 {
+            target.pause(LOAD_PAUSE);
+        }
+        let mut failed: Vec<&str> = Vec::new();
+        let mut cut = false;
+        for (table, text) in &files.confirmed {
+            let Ok(text) = text else { continue };
+            cut = round > 0 && target.instant().duration_since(start) >= LOAD_TIME;
+            if cut {
+                break;
+            }
+            if !load(table, text) {
+                failed.push(table);
+            }
+        }
+        if cut {
+            // The tables of the round before stay refused: this round did not reach every table.
+            refused.append(&mut failed);
+            break;
+        }
+        refused = failed;
+        if refused.is_empty() {
+            break;
+        }
+    }
+    let failed = files.confirmed.iter().filter_map(|(table, text)| {
+        let why = match text {
+            Err(why) => why,
+            Ok(_) if refused.contains(&table.as_str()) => "nft did not load it",
+            Ok(_) => return None,
+        };
+        Some(format!("{table} ({}, {why})", shown_port(target, table)))
+    });
+    let unconfirmed = files
+        .unconfirmed
+        .iter()
+        .map(|table| format!("{table} ({})", shown_port(target, table)));
     let reasons: Vec<String> = [
-        ("cannot load the tables", failed),
-        ("did not load the unconfirmed tables", files.unconfirmed),
+        ("cannot load the tables", failed.collect::<Vec<_>>()),
+        (
+            "did not load the unconfirmed tables",
+            unconfirmed.collect::<Vec<_>>(),
+        ),
     ]
     .into_iter()
     .filter(|(_, tables)| !tables.is_empty())
@@ -2229,7 +2363,7 @@ pub fn load_ruleset(target: &dyn Target, file: Option<&str>) -> Result<(), Failu
         .confirmed
         .into_iter()
         .filter_map(|(table, text)| {
-            let text = in_place(&table, &text?)?;
+            let text = in_place(&table, &text.ok()?)?;
             Some(format!("{text}add rule inet {table} input drop\n"))
         })
         .collect();
@@ -2261,7 +2395,7 @@ pub fn load_ruleset(target: &dyn Target, file: Option<&str>) -> Result<(), Failu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::{HashMap, VecDeque};
     use std::io;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
@@ -2298,6 +2432,12 @@ mod tests {
         wait: Duration,
         load_wait: Duration,
         ruleset_wait: Duration,
+        /// The pauses that the helper asked for. None of them takes time.
+        pauses: RefCell<Vec<Duration>>,
+        /// How far a run of `nft` moves the clock of [`Target::instant`] on.
+        nft_time: Duration,
+        /// The clock of [`Target::instant`]. Only a pause and a run of `nft` move it on.
+        clock: Cell<Instant>,
         mounts: Option<String>,
         hosts: Vec<Vec<u8>>,
         approvers: Result<Vec<u8>, ApproversError>,
@@ -2343,6 +2483,9 @@ mod tests {
                 wait: Duration::from_millis(300),
                 load_wait: Duration::from_millis(300),
                 ruleset_wait: Duration::from_millis(300),
+                pauses: RefCell::new(Vec::new()),
+                nft_time: Duration::ZERO,
+                clock: Cell::new(Instant::now()),
                 mounts: Some(mounts(&["/", "/proc", "/var"])),
                 hosts: vec![testing::host_key_file(testing::HOST)],
                 approvers: Ok(testing::approvers("alice", testing::APPROVER)),
@@ -2452,6 +2595,9 @@ mod tests {
                     .push(format!("{key} [saved={saved}]"));
             } else {
                 self.calls.borrow_mut().push(key.clone());
+            }
+            if program == Program::Nft {
+                self.clock.set(self.clock.get() + self.nft_time);
             }
             let hook = self.hooks.borrow_mut().remove(&key);
             if let Some(hook) = hook {
@@ -2668,6 +2814,15 @@ mod tests {
 
         fn ruleset_lock_wait(&self) -> Duration {
             self.ruleset_wait
+        }
+
+        fn pause(&self, time: Duration) {
+            self.pauses.borrow_mut().push(time);
+            self.clock.set(self.clock.get() + time);
+        }
+
+        fn instant(&self) -> Instant {
+            self.clock.get()
         }
     }
 
@@ -4903,7 +5058,10 @@ mod tests {
             let fake = restarted();
             assert_eq!(fake.mark_text().as_deref(), mark, "{name}");
             assert_eq!(fake.table_file().exists(), file, "{name}");
-            let skipped = fail(1, "did not load the unconfirmed tables seawall-p1");
+            let skipped = fail(
+                1,
+                "did not load the unconfirmed tables seawall-p1 (port 22)",
+            );
             let expected = if file && !loads { skipped } else { Ok(()) };
             assert_eq!(load_tables(&fake), expected, "{name}");
             assert_eq!(fake.called("nft -f -"), loads, "{name}");
@@ -4952,7 +5110,10 @@ mod tests {
                 std::fs::remove_dir_all(fake.saved()).unwrap();
             }
             let expected = if file && !mark {
-                fail(1, "did not load the unconfirmed tables seawall-p1")
+                fail(
+                    1,
+                    "did not load the unconfirmed tables seawall-p1 (port 22)",
+                )
             } else {
                 Ok(())
             };
@@ -5008,7 +5169,10 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(
                 load_tables(&fake),
-                fail(1, "did not load the unconfirmed tables seawall-p1")
+                fail(
+                    1,
+                    "did not load the unconfirmed tables seawall-p1 (port 22)"
+                )
             );
             let gone = "the table inet seawall-p1 is not loaded, so there is no fix to confirm";
             assert_eq!(confirm(&fake, P), fail(1, &format!("{gone}{KEPT}")));
@@ -5664,10 +5828,13 @@ mod tests {
         let fake = Fake::new("load-bad")
             .with_tables(&files)
             .with_marks(&["a", "b", "c"])
-            .reply("nft -f -", &[(0, ""), (1, ""), (0, "")]);
+            .reply(NFT, &[(0, ""), (1, ""), (0, "")].repeat(LOAD_TRIES));
         assert_eq!(
             load_tables(&fake),
-            fail(1, "cannot load the tables seawall-b")
+            fail(
+                1,
+                "cannot load the tables seawall-b (port unknown, nft did not load it)"
+            )
         );
         assert!(fake.called("nft list table inet seawall-a"));
         assert!(fake.called("nft list table inet seawall-c"));
@@ -5679,7 +5846,11 @@ mod tests {
             .reply("nft list table inet seawall-c", &[(1, "")]);
         assert_eq!(
             load_tables(&fake),
-            fail(1, "cannot load the tables seawall-a, seawall-c")
+            fail(
+                1,
+                "cannot load the tables seawall-a (port unknown, nft did not load it), \
+                 seawall-c (port unknown, nft did not load it)"
+            )
         );
         let fake = Fake::new("load-nonft")
             .with_tables(&[("seawall-a.nft", "a")])
@@ -5687,8 +5858,144 @@ mod tests {
             .missing("nft -f -");
         assert_eq!(
             load_tables(&fake),
-            fail(1, "cannot load the tables seawall-a")
+            fail(
+                1,
+                "cannot load the tables seawall-a (port unknown, nft did not load it)"
+            )
         );
+    }
+
+    /// Another program changes the rules during the load, once. The next round loads every table
+    /// again, because the change can have removed one that was loaded already.
+    #[test]
+    fn load_tables_tries_again_after_a_load_that_failed_once() {
+        let [a, b] = ["seawall-a", "seawall-b"].map(text_of);
+        let [in_a, in_b] = [&a, &b].map(|text| flush_form(text));
+        let rows = [
+            (
+                "nft list table inet seawall-a",
+                vec![(1, ""), (0, "")],
+                vec![&in_a, &in_b, &in_a, &in_b],
+            ),
+            (
+                NFT,
+                vec![(1, ""), (1, ""), (0, "")],
+                vec![&in_a, &a, &in_b, &in_a, &in_b],
+            ),
+        ];
+        for (command, replies, inputs) in rows {
+            let fake = with_plans("load-once", &["a", "b"]).reply(command, &replies);
+            assert_eq!(load_tables(&fake), Ok(()), "{command}");
+            assert_eq!(fake.inputs.borrow().iter().collect::<Vec<_>>(), inputs);
+            assert_eq!(*fake.pauses.borrow(), [LOAD_PAUSE], "{command}");
+        }
+    }
+
+    /// The rounds end, and they end long before another run gives up on the lock.
+    #[test]
+    fn load_tables_ends_its_rounds() {
+        let fake = with_plans("load-never", &["a", "b"])
+            .reply("nft list table inet seawall-b", &[(1, "")]);
+        assert_eq!(
+            load_tables(&fake),
+            fail(
+                1,
+                "cannot load the tables seawall-b (port 22, nft did not load it)"
+            )
+        );
+        let loads = |fake: &Fake| fake.calls().iter().filter(|c| *c == NFT).count();
+        // Each round loads both tables. The check after the load of b fails.
+        assert_eq!(loads(&fake), 2 * LOAD_TRIES);
+        assert_eq!(*fake.pauses.borrow(), vec![LOAD_PAUSE; LOAD_TRIES - 1]);
+        assert!(fake.pauses.borrow().iter().sum::<Duration>() < RULESET_LOCK_WAIT / 2);
+
+        // Another try gives the same answer for these two, so there is none.
+        let fake = with_plans("load-no-retry", &["a", "b", "c"]);
+        chmod(&fake.tables().join("seawall-b.nft"), 0o664);
+        std::fs::remove_file(fake.tables().join("seawall-c.mark")).unwrap();
+        assert_eq!(
+            load_tables(&fake),
+            fail(
+                1,
+                "cannot load the tables seawall-b (port 22, the file is writable by its group or by \
+                 others), and did not load the unconfirmed tables seawall-c (port 22)"
+            )
+        );
+        assert_eq!(loads(&fake), 1);
+        assert!(fake.pauses.borrow().is_empty());
+    }
+
+    /// One table that `nft` never loads must not hold the lock for all rounds when `nft` is slow.
+    /// `load-ruleset` would give up on the lock, and the stock command would open every port.
+    #[test]
+    fn load_tables_starts_no_new_try_late() {
+        const FAILS: (i32, &str) = (1, "");
+        const LOADS: (i32, &str) = (0, "");
+        let no_more = "port 22, nft did not load it";
+        let b = format!("seawall-b ({no_more})");
+        let both = format!("seawall-a ({no_more}), {b}");
+        // With 300 ms for each run, the first two rounds end after 3.8 seconds, and the third one
+        // reaches the limit after its second table.
+        let cut = ["a", "b", "c", "a", "b", "c", "a", "b"];
+        for (name, millis, list_a, list_b, loaded, named) in [
+            ("cut", 300, vec![LOADS], vec![FAILS], &cut[..], &b),
+            // The round that is cut short does not clear a table, and it can add one.
+            (
+                "cleared",
+                300,
+                vec![LOADS],
+                vec![FAILS, FAILS, LOADS],
+                &cut,
+                &b,
+            ),
+            (
+                "added",
+                300,
+                vec![LOADS, LOADS, FAILS],
+                vec![FAILS],
+                &cut,
+                &both,
+            ),
+            // The first round loads every table, however long it takes.
+            ("slow", 2000, vec![LOADS], vec![FAILS], &cut[..3], &b),
+        ] {
+            let mut fake = with_plans("load-late", &["a", "b", "c"])
+                .reply("nft list table inet seawall-a", &list_a)
+                .reply("nft list table inet seawall-b", &list_b);
+            fake.nft_time = Duration::from_millis(millis);
+            let reason = format!("cannot load the tables {named}");
+            assert_eq!(load_tables(&fake), fail(1, &reason), "{name}");
+            let loaded: Vec<String> = loaded
+                .iter()
+                .map(|id| flush_form(&text_of(&format!("seawall-{id}"))))
+                .collect();
+            assert_eq!(*fake.inputs.borrow(), loaded, "{name}");
+        }
+    }
+
+    /// The port in the message, also from a text that another account wrote.
+    #[test]
+    fn load_tables_names_the_port_of_a_table() {
+        let rule = |port: &str| format!("\t\ttcp dport {port} ip saddr {{ 10.0.0.1 }} accept\n");
+        for (text, shown) in [
+            (firewall_rules("seawall-a", 8080, "10.0.0.1"), "port 8080"),
+            (firewall_rules("seawall-a", 65535, "fd00::1"), "port 65535"),
+            (firewall_rules("seawall-a", 1, "fd00::1,10.0.0.1"), "port 1"),
+            (rule("8080"), "port 8080"),
+            (rule("0"), "port unknown"),
+            (rule("65536"), "port unknown"),
+            (rule("8080x"), "port unknown"),
+            (rule("+8080"), "port unknown"),
+            (rule("08080"), "port unknown"),
+            (rule("80\u{1b}[31m"), "port unknown"),
+            ("tcp dport 8080 accept\n".to_string(), "port unknown"),
+            ("tcp dport 8080".to_string(), "port unknown"),
+            (String::new(), "port unknown"),
+        ] {
+            let fake = Fake::new("load-port").with_tables(&[("seawall-a.nft", &text)]);
+            let reason = format!("did not load the unconfirmed tables seawall-a ({shown})");
+            assert_eq!(load_tables(&fake), fail(1, &reason), "{text:?}");
+        }
     }
 
     /// What a mark holds, and whether the table loads.
@@ -5734,7 +6041,10 @@ mod tests {
             let expected = if loads {
                 Ok(())
             } else {
-                fail(1, "did not load the unconfirmed tables seawall-p1")
+                fail(
+                    1,
+                    "did not load the unconfirmed tables seawall-p1 (port 22)",
+                )
             };
             assert_eq!(load_tables(&fake), expected, "{name}");
             assert_eq!(fake.called("nft -f -"), loads, "{name}");
@@ -5749,16 +6059,16 @@ mod tests {
                 ("seawall-z.nft", "z"),
             ])
             .with_marks(&["a", "b", "z"])
-            .reply("nft -f -", &[(0, ""), (1, ""), (0, "")]);
+            .reply(NFT, &[(0, ""), (1, ""), (0, "")].repeat(LOAD_TRIES));
         assert_eq!(
             load_tables(&fake),
             fail(
                 1,
-                "cannot load the tables seawall-b, and did not load the unconfirmed tables \
-                 seawall-p1"
+                "cannot load the tables seawall-b (port unknown, nft did not load it), and did not \
+                 load the unconfirmed tables seawall-p1 (port 22)"
             )
         );
-        assert_eq!(*fake.inputs.borrow(), ["a", "bad", "z"]);
+        assert_eq!(*fake.inputs.borrow(), ["a", "bad", "z"].repeat(LOAD_TRIES));
     }
 
     /// `/var` is not mounted yet, or somebody removed the state folder: the load does not differ.
@@ -5780,7 +6090,10 @@ mod tests {
                 .map(|m| m.ino());
             assert_eq!(
                 load_tables(&fake),
-                fail(1, "did not load the unconfirmed tables seawall-b"),
+                fail(
+                    1,
+                    "did not load the unconfirmed tables seawall-b (port unknown)"
+                ),
                 "{i}"
             );
             assert_eq!(*fake.inputs.borrow(), ["a"], "{i}");
@@ -5798,12 +6111,14 @@ mod tests {
     fn load_tables_loads_no_file_that_another_can_change() {
         let fake = Fake::new("load-files")
             .with_tables(&[
-                ("seawall-mode.nft", "x"),
+                ("seawall-mode.nft", &text_of("seawall-mode")),
                 ("seawall-long.nft", &"#".repeat(MAX_TABLE_FILE + 1)),
             ])
-            .with_marks(&["mode", "long", "link"]);
+            .with_marks(&["mode", "long", "link", "folder"]);
+        std::fs::create_dir(fake.tables().join("seawall-folder.nft")).unwrap();
         chmod(&fake.tables().join("seawall-mode.nft"), 0o664);
-        std::fs::write(fake.root.join("real"), "x").unwrap();
+        // The port of a file behind a link never gets into the message.
+        std::fs::write(fake.root.join("real"), text_of("seawall-link")).unwrap();
         symlink(
             fake.root.join("real"),
             fake.tables().join("seawall-link.nft"),
@@ -5813,24 +6128,47 @@ mod tests {
             load_tables(&fake),
             fail(
                 1,
-                "cannot load the tables seawall-link, seawall-long, seawall-mode"
+                "cannot load the tables \
+                 seawall-folder (port unknown, the file is not a regular file, or has a link on its path), \
+                 seawall-link (port unknown, the file is not a regular file, or has a link on its path), \
+                 seawall-long (port unknown, the file has more than 65536 bytes), \
+                 seawall-mode (port 22, the file is writable by its group or by others)"
             )
         );
         assert!(fake.calls().is_empty());
 
-        let fake = Fake::new("load-folder-mode").with_tables(&[("seawall-a.nft", "x")]);
-        chmod(&fake.tables(), 0o775);
-        let reason = format!(
-            "{} is writable by its group or by others, so no table is loaded",
-            fake.tables().display()
-        );
-        assert_eq!(load_tables(&fake), fail(1, &reason));
-        assert!(fake.calls().is_empty());
+        // A folder that another account can change: the message names what is in it.
+        let ids: Vec<String> = (10..31).map(|n| format!("p{n}")).collect();
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let first = ids[..MAX_NAMED]
+            .iter()
+            .map(|id| format!("seawall-{id} (port 22)"));
+        let first = first.collect::<Vec<_>>().join(", ");
+        for (plans, named) in [
+            (
+                &["b", "a"][..],
+                ": seawall-a (port 22), seawall-b (port 22)",
+            ),
+            (&ids[..MAX_NAMED], &format!(": {first}")),
+            (&ids[..], &format!(": {first} and 1 more")),
+            (&[], ""),
+        ] {
+            let fake = with_plans("load-folder-mode", plans)
+                .with_tables(&[("other.nft", "x"), ("seawall-1p.nft", "x")]);
+            chmod(&fake.tables(), 0o775);
+            let reason = format!(
+                "{} is writable by its group or by others, so no table is loaded{named}",
+                fake.tables().display()
+            );
+            assert_eq!(load_tables(&fake), fail(1, &reason));
+            assert!(fake.calls().is_empty());
+        }
         let fake = Fake::new("load-folder-link");
         link_tables(&fake);
         std::fs::write(fake.root.join("elsewhere/seawall-a.nft"), "x").unwrap();
         let reason = format!(
-            "{} is not a folder, or has a link on its path, so no table is loaded",
+            "{} is not a folder, or has a link on its path, so no table is loaded, and the tables are \
+             unknown",
             fake.tables().display()
         );
         assert_eq!(load_tables(&fake), fail(1, &reason));
@@ -5839,11 +6177,7 @@ mod tests {
 
     #[test]
     fn load_tables_waits_for_its_own_lock_only() {
-        let start = |name: &str| {
-            Fake::new(name)
-                .with_tables(&[("seawall-a.nft", "x")])
-                .with_marks(&["a"])
-        };
+        let start = |name: &str| with_plans(name, &["a"]);
         // It makes no lock file, because the root file system can be read-only at boot.
         let fake = start("load-lock");
         assert_eq!(load_tables(&fake), Ok(()));
@@ -5855,14 +6189,25 @@ mod tests {
         drop(other);
         fake.calls.borrow_mut().clear();
         let held = hold(&fake.tables_lock());
-        let reason = format!(
-            "another run of the helper held {} for 5 minutes, so no table is loaded",
-            fake.tables_lock().display()
-        );
-        assert_eq!(load_tables(&fake), fail(1, &reason));
+        let reason = |fake: &Fake, tables: &str| {
+            format!(
+                "another run of the helper held {} for 5 minutes, so no table is loaded{tables}",
+                fake.tables_lock().display()
+            )
+        };
+        let named = ". Not loaded by this run: seawall-a (port 22)";
+        assert_eq!(load_tables(&fake), fail(1, &reason(&fake, named)));
         assert!(fake.calls().is_empty());
+        assert!(fake.pauses.borrow().is_empty());
         drop(held);
         assert_eq!(load_tables(&fake), Ok(()));
+        // The folder is a link too, so its tables are not read.
+        let fake = start("load-lock-link");
+        link_tables(&fake);
+        let held = hold(&fake.tables_lock());
+        let unknown = reason(&fake, ", and the tables are unknown");
+        assert_eq!(load_tables(&fake), fail(1, &unknown));
+        drop(held);
         // A run that holds the lock for longer than the other modes wait does not stop the load.
         assert!(LOAD_LOCK_WAIT > LOCK_WAIT);
         let mut fake = start("load-lock-slow");
@@ -5889,7 +6234,7 @@ mod tests {
             let fake = start("load-nolock");
             place(&fake);
             let reason = format!(
-                "cannot open {}, so no table is loaded",
+                "cannot open {}, so no table is loaded{named}",
                 fake.tables_lock().display()
             );
             assert_eq!(load_tables(&fake), fail(1, &reason));
@@ -5916,9 +6261,17 @@ mod tests {
         let fake = kept("load-neither", Some(CONFIRMED)).reply(NFT, &[(1, "")]);
         assert_eq!(
             load_tables(&fake),
-            fail(1, "cannot load the tables seawall-p1")
+            fail(
+                1,
+                "cannot load the tables seawall-p1 (port 22, nft did not load it)"
+            )
         );
-        assert_eq!(*fake.inputs.borrow(), both);
+        assert_eq!(
+            *fake.inputs.borrow(),
+            std::iter::repeat_n(both, LOAD_TRIES)
+                .flatten()
+                .collect::<Vec<_>>()
+        );
         assert_eq!(text(&fake.table_file()), file_text());
     }
 
@@ -5950,12 +6303,19 @@ mod tests {
                     .with_marks(&[P])
                     .reply(NFT, &[(nft, "")])
                     .reply("nft list table inet seawall-p1", &[(list, "")]);
+                let port = if cut.contains("tcp dport 22 ip saddr") {
+                    "port 22"
+                } else {
+                    "port unknown"
+                };
+                let reason =
+                    format!("cannot load the tables seawall-p1 ({port}, nft did not load it)");
+                assert_eq!(load_tables(&fake), fail(1, &reason), "{cut:?}");
                 assert_eq!(
-                    load_tables(&fake),
-                    fail(1, "cannot load the tables seawall-p1"),
+                    *fake.inputs.borrow(),
+                    vec![cut.as_str(); LOAD_TRIES],
                     "{cut:?}"
                 );
-                assert_eq!(*fake.inputs.borrow(), [cut.as_str()], "{cut:?}");
                 assert_eq!(text(&fake.table_file()), cut);
             }
         }

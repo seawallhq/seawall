@@ -5,7 +5,8 @@ reload.py <table> <result file>
 It opens connections to port 8080 without a pause from a network namespace, whose address the table
 does not allow, while it reloads and restarts nftables.service. It also reads `listening 8080` the
 whole time. A connection that gets through, a read of `allowed` and a command that fails each end the
-script. No step is tried again.
+script. No step is tried again. It then goes through the failure cases. In some of them the table cannot
+load, and the port must be open and seawall-firewall.service failed.
 
 Each phase writes its counts to the result file, also while it runs. The last line of a run that
 passed is `end`. A run that failed has a last line that starts with `fail`.
@@ -29,6 +30,10 @@ OUTSIDE = "198.51.100.3"
 WORK = "/run/seawall-range-reload"
 HELPER = "/usr/local/sbin/seawall-helper"
 SERVICE = "nftables.service"
+FIREWALL = "seawall-firewall.service"
+NFT = "/usr/sbin/nft"
+NFT_ASIDE = "/usr/sbin/nft.seawall-range"
+TABLES = "/etc/seawall-target/nftables"
 CONFIG = "/etc/nftables.conf"
 UNIT = "/etc/systemd/system/nftables.service"
 DROP_INS = "/etc/systemd/system/nftables.service.d"
@@ -40,6 +45,27 @@ LOCK = "/etc/seawall-target/.lock"
 OTHER = "/etc/seawall-range-other.nft"
 INCLUDED = "/etc/seawall-range-included.nft"
 OUTSIDE_ETC = "/etc/seawall-range-fw"
+
+# The drop-in from before a failed load restarted the boot unit. With it, nothing shows the failure.
+SILENT_DROP_IN = f"""[Service]
+ExecStartPost=-{HELPER} load-tables
+ExecReload=-{HELPER} load-tables
+ExecStopPost=-{HELPER} load-tables
+"""
+
+# Stands in for nft. Before each of the first calls of `nft list table` for the table of the plan, as
+# many as {left} says, it deletes the table, as another program that changes the rules. It notes each
+# delete that worked in {deleted}.
+NFT_WRAPPER = """#!/bin/sh
+if [ "$*" = "list table inet {table}" ]; then
+  left=$(cat {left})
+  if [ "$left" -gt 0 ]; then
+    echo $((left - 1)) >{left}
+    {real} delete table inet {table} && echo deleted >>{deleted}
+  fi
+fi
+exec {real} "$@"
+"""
 
 RELOADS = 300
 RESTARTS = 40
@@ -202,8 +228,10 @@ class Case:
     def __init__(self, table, result):
         self.table = table
         self.result = result
+        self.file = f"{TABLES}/{table}.nft"
         self.lines = []
         self.saved = {}
+        self.modes = {}
 
     def report(self, line, last=True):
         """Writes the result file anew, with `line` behind the lines that are kept."""
@@ -252,8 +280,17 @@ class Case:
             there = os.path.exists(path)
             self.saved[path] = (read(path), os.stat(path).st_mode & 0o7777) if there else None
 
+    def put_nft_back(self):
+        if os.path.lexists(NFT_ASIDE):
+            os.replace(NFT_ASIDE, NFT)
+            # A rename between two names of one file does nothing.
+            remove(NFT_ASIDE)
+
     def put_back(self):
-        """Every saved file as it was. The caller then restarts the service."""
+        """Every saved file and mode as it was. The caller then restarts the service and the unit."""
+        self.put_nft_back()
+        for path, mode in self.modes.items():
+            os.chmod(path, mode)
         for path, saved in self.saved.items():
             if saved is None:
                 remove(path)
@@ -271,20 +308,71 @@ class Case:
         for table in (self.table,) + tables:
             if f"table inet {table}" not in now:
                 raise Failed(f"{name}: the table {table} is not loaded: {now}")
-        now = run("systemctl", "is-active", SERVICE).stdout.strip()
-        if now != state:
-            raise Failed(f"{name}: {SERVICE} is {now}")
+        self.unit_is(name, SERVICE, state)
         value = must(HELPER, "inspect", "listening", str(PORT)).strip()
         if value != "non-local firewall=restricted":
             raise Failed(f"{name}: the port is {value!r}")
 
+    def unit_is(self, name, unit, state):
+        now = run("systemctl", "is-active", unit).stdout.strip()
+        if now != state:
+            raise Failed(f"{name}: {unit} is {now}, not {state}")
+
     def settle(self):
-        """Waits for the load that systemd starts in the boot unit after a reload of the service."""
+        """Waits for the load that systemd starts in the boot unit after a reload of the service, and
+        after a load of the drop-in that failed. Both are queued before the action of the service ends."""
         end = time.monotonic() + 60
-        while "seawall-firewall.service" in must("systemctl", "list-jobs", "--no-legend"):
+        while FIREWALL in must("systemctl", "list-jobs", "--no-legend"):
             if time.monotonic() > end:
-                raise Failed("a job of seawall-firewall.service did not end")
+                raise Failed(f"a job of {FIREWALL} did not end")
             time.sleep(0.1)
+
+    def is_open(self, name, state="active", unit="failed"):
+        """The table of the plan is not loaded and the port is open. The service has this state, with
+        the operator's table while it is active, and the boot unit has the state `unit`."""
+        tables = self.tables()
+        states = [run("systemctl", "is-active", each).stdout.strip() for each in (SERVICE, FIREWALL)]
+        port = must(HELPER, "inspect", "listening", str(PORT)).strip()
+        listed = FIREWALL in must("systemctl", "--failed", "--no-legend", "--plain")
+        self.report(f"{name}: {SERVICE}={states[0]} {FIREWALL}={states[1]} failed-list={listed} port={port}")
+        if f"table inet {self.table}" in tables:
+            raise Failed(f"{name}: the table of the plan is loaded")
+        if state == "active" and "table inet operator" not in tables:
+            raise Failed(f"{name}: the operator's table is not loaded: {tables}")
+        if states != [state, unit] or listed != (unit == "failed"):
+            raise Failed(f"{name}: the states must be {state} and {unit}")
+        if port != "non-local firewall=allowed":
+            raise Failed(f"{name}: the port is {port!r}")
+
+    def cursor(self):
+        """The place in the journal behind every line so far."""
+        must("journalctl", "--sync")
+        for line in must("journalctl", "-n", "0", "--show-cursor", "--no-pager").splitlines():
+            if line.startswith("-- cursor: "):
+                return line.removeprefix("-- cursor: ")
+        raise Failed("the journal gives no cursor")
+
+    def messages(self, cursor):
+        """The lines of failed loads since `cursor`. They are found by their text, because their
+        identifier is that of the shell when the drop-in runs the helper."""
+        must("journalctl", "--sync")
+        units = ("-u", SERVICE, "-u", FIREWALL)
+        lines = must("journalctl", "--after-cursor", cursor, *units, "-o", "cat", "--no-pager")
+        return [line for line in lines.splitlines() if line.startswith("seawall-helper: ")]
+
+    def names(self, name, cursor, message):
+        """The journal has this line of the helper since `cursor`."""
+        found = self.messages(cursor)
+        if message not in found:
+            raise Failed(f"{name}: the journal lacks {message!r}: {found}")
+        self.report(f"{name}: journal={message}")
+
+    def repaired(self, name):
+        """With the cause gone, a restart of the boot unit is enough. Nothing restarts the machine."""
+        must("systemctl", "restart", FIREWALL)
+        self.unit_is(name, FIREWALL, "active")
+        self.has(name, "operator")
+        self.report(f"{name}: {FIREWALL}=active port=restricted")
 
     def both(self, name, *tables):
         for verb in ("reload", "restart"):
@@ -292,6 +380,7 @@ class Case:
             self.service(verb)
             self.settle()
             self.has(f"{name}, {verb}", *tables)
+            self.unit_is(f"{name}, {verb}", FIREWALL, "active")
 
     # --- The failure cases. ---
 
@@ -322,18 +411,22 @@ class Case:
         write(CONFIG, good)
 
     def missing_helper(self):
-        """The operator's rules load without the helper. Nothing can load the table of the plan, so it
-        is there again after the helper is back."""
+        """The operator's rules load without the helper. Nothing can load the table of the plan, so the
+        boot unit is failed. The table is there again after the helper is back."""
         aside = f"{HELPER}.aside"
         os.rename(HELPER, aside)
         try:
             for verb in ("reload", "restart"):
                 must("nft", "flush", "ruleset")
                 self.service(verb)
+                self.settle()
                 if "table inet operator" not in self.tables():
                     raise Failed(f"missing helper, {verb}: the operator's table is not loaded")
+                self.unit_is(f"missing helper, {verb}", SERVICE, "active")
+                self.unit_is(f"missing helper, {verb}", FIREWALL, "failed")
         finally:
             os.rename(aside, HELPER)
+        self.repaired("the helper is back")
         self.both("the helper is back", "operator")
 
     def held_lock(self):
@@ -430,9 +523,93 @@ class Case:
         remove(PATH_DROP_IN)
         must("systemctl", "daemon-reload")
 
+    def wrong_rights(self):
+        """A table file that its group can write, and then such a folder. No load can succeed."""
+        name = "wrong rights"
+        good = os.stat(self.file).st_mode & 0o7777
+        # The control: with the earlier drop-in, the same fault shows nowhere.
+        text = read(LOAD_DROP_IN)
+        write(LOAD_DROP_IN, SILENT_DROP_IN)
+        must("systemctl", "daemon-reload")
+        os.chmod(self.file, 0o664)
+        self.service("restart")
+        self.settle()
+        self.is_open(f"{name}, control with the earlier drop-in", unit="active")
+        os.chmod(self.file, good)
+        write(LOAD_DROP_IN, text)
+        must("systemctl", "daemon-reload")
+        self.repaired(f"{name}, after the control")
+
+        message = (
+            f"seawall-helper: cannot load the tables {self.table} "
+            f"(port {PORT}, the file is writable by its group or by others)"
+        )
+        for verb in ("reload", "restart", "stop", "start"):
+            now = f"{name}, {verb}"
+            os.chmod(self.file, 0o664)
+            cursor = self.cursor()
+            self.service(verb)
+            self.settle()
+            self.is_open(now, state="inactive" if verb == "stop" else "active")
+            self.names(now, cursor, message)
+            if verb == "stop":
+                # The start must bring the failed state itself.
+                must("systemctl", "reset-failed", FIREWALL)
+            else:
+                os.chmod(self.file, good)
+                self.repaired(f"{now}, repaired")
+
+        now = f"{name} of the folder, restart"
+        good = os.stat(TABLES).st_mode & 0o7777
+        os.chmod(TABLES, 0o775)
+        cursor = self.cursor()
+        self.service("restart")
+        self.settle()
+        self.is_open(now)
+        self.names(
+            now,
+            cursor,
+            f"seawall-helper: {TABLES} is writable by its group or by others, so no table is loaded: "
+            f"{self.table} (port {PORT})",
+        )
+        os.chmod(TABLES, good)
+        self.repaired(f"{now}, repaired")
+
+    def changed_rules(self):
+        """Another program deletes the table right after a load, a number of times. A few times, the new
+        tries of one load are enough. When they are used up, the restart of the boot unit loads it."""
+        left = f"{WORK}/nft.left"
+        deleted = f"{WORK}/nft.deleted"
+        message = f"seawall-helper: cannot load the tables {self.table} (port {PORT}, nft did not load it)"
+        for times, messages in ((1, []), (5, [message])):
+            name = f"changed rules, {times} times"
+            write(left, f"{times}\n")
+            write(deleted, "")
+            wrapper = f"{NFT_ASIDE}.new"
+            text = NFT_WRAPPER.format(table=self.table, left=left, deleted=deleted, real=NFT_ASIDE)
+            write(wrapper, text, 0o755)
+            os.link(NFT, NFT_ASIDE)
+            os.replace(wrapper, NFT)
+            cursor = self.cursor()
+            self.service("reload")
+            self.settle()
+            counts = (read(left).strip(), len(read(deleted).splitlines()))
+            self.put_nft_back()
+            if counts != ("0", times):
+                raise Failed(f"{name}: the counter and the deletes are {counts}")
+            found = self.messages(cursor)
+            if found != messages:
+                raise Failed(f"{name}: the journal has {found}")
+            self.has(name, "operator")
+            self.unit_is(name, FIREWALL, "active")
+            self.report(f"{name}: {FIREWALL}=active port=restricted messages={len(found)}")
+
     def failure_cases(self):
         write(CONFIG, "flush ruleset\ntable inet operator { }\n")
         write(OTHER, "flush ruleset\ntable inet other { }\n")
+        # The unit can be failed from the boot, because of the planted table file that is set aside now.
+        must("systemctl", "restart", FIREWALL)
+        self.unit_is("before the failure cases", FIREWALL, "active")
         self.both("the operator's file", "operator")
         for case in (
             self.bad_file,
@@ -444,6 +621,8 @@ class Case:
             self.second_command,
             self.operator_path,
             self.relative_include,
+            self.wrong_rights,
+            self.changed_rules,
         ):
             name = case.__name__.replace("_", " ")
             self.report(f"{name} started", last=False)
@@ -498,6 +677,7 @@ class Case:
         self.save(
             CONFIG, UNIT, RULESET_DROP_IN, LOAD_DROP_IN, PATH_DROP_IN, OPERATOR_DROP_IN, OTHER, INCLUDED
         )
+        self.modes = {path: os.stat(path).st_mode & 0o7777 for path in (self.file, TABLES)}
         failure = None
         try:
             self.report("setup", last=False)
@@ -507,6 +687,7 @@ class Case:
         try:
             self.put_back()
             self.service("restart")
+            must("systemctl", "restart", FIREWALL)
             run("ip", "netns", "del", SPACE)
             run("ip", "link", "del", "swr0")
             shutil.rmtree(WORK)

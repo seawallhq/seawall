@@ -185,7 +185,7 @@ It does not mean the target is secure.
 | Key files | `/var/lib/seawall-read/.ssh/authorized_keys` and `/var/lib/seawall-write/.ssh/authorized_keys` | Hold the tool's read key and write key, with the options `restrict,command="set -f; exec sudo -n /usr/local/sbin/seawall-helper $SSH_ORIGINAL_COMMAND"`, so that a key runs only the helper | Same |
 | Helper | `/usr/local/sbin/seawall-helper`, owned by root | The only program either account is allowed to run with elevated rights | Same |
 | Permission rule | `/etc/sudoers.d/seawall` | Allows `seawall-read` to run `seawall-helper inspect` and `seawall-write` to run `seawall-helper apply`, `reverse` and `confirm`, and also the exact command `seawall-helper inspect helper_checksum`, with no wildcard, for the executor's gate. Each mode has a rule with arguments and a rule for the mode word alone, so that the helper refuses a mode with no further word with exit 64. No mode, an unknown mode and a mode of the other account match no rule and get sudo's refusal with exit 1 | Same |
-| Firewall boot unit | `/etc/systemd/system/seawall-firewall.service` and the drop-ins `seawall.conf` and `00-seawall.conf` in `/etc/systemd/system/nftables.service.d/` | Load the tables of the confirmed firewall steps at boot, and keep them through each start, reload and stop of `nftables.service` ([check_library.md](check_library.md), "The firewall boot unit"). The helper refuses a firewall step on a target that lacks the unit or `seawall.conf` | Same. The operator writes `seawall-path.conf` in the same folder when the service loads another file, and uninstall removes it too |
+| Firewall boot unit | `/etc/systemd/system/seawall-firewall.service` and the drop-ins `seawall.conf` and `00-seawall.conf` in `/etc/systemd/system/nftables.service.d/` | Load the tables of the confirmed firewall steps at boot, and keep them through each start, reload and stop of `nftables.service` ([check_library.md](check_library.md), "The firewall boot unit"). A table that does not load leaves `seawall-firewall.service` `failed`, and the journal names the table and the port. The helper refuses a firewall step on a target that lacks the unit or `seawall.conf` | Same. The operator writes `seawall-path.conf` in the same folder when the service loads another file, and uninstall removes it too |
 | Table files | `/etc/seawall-target/nftables/seawall-<plan id>.nft` with the mark `seawall-<plan id>.mark`, owned by root, mode 0644, written by the helper, and the lock file `/etc/seawall-target/.lock` | The table of each confirmed firewall step | `seawall-helper reverse` removes each. Uninstall removes the rest |
 | Saved states | `/var/lib/seawall-target/`, with the lock file `.lock` of the write modes and the folders `ssh/`, `account/` and `firewall/`, each with the folder `signed/` of the nonces of its signed plans | Prior state for each applied step, in the folder of its kind | `seawall-helper reverse` removes each after it restores the state. Uninstall removes the rest |
 | Names of the waiting plans | `/var/lib/seawall-pending/`, with the folders `ssh/`, `account/` and `firewall/`, mode 0755, and an empty file for each saved state | What the fact `pending` reads | `seawall-helper reverse` removes each after the saved state. Uninstall removes the rest |
@@ -247,7 +247,8 @@ It has six modes:
     The saved state stays, so that a later `reverse` can restore it.
     For the firewall step, it first writes the table file that a boot loads, as the paragraphs on that step below say.
 *   `reverse <plan id>`: restores the saved state for that plan and removes it.
-*   `load-tables`: loads the table files of the confirmed firewall steps.
+*   `load-tables`: loads the table files of the confirmed firewall steps, with a few new tries when `nft` does not load one.
+    It exits 1 when a table is not loaded, with one line that names each such table, its port and the reason.
     Only root runs it, through `seawall-firewall.service` and the drop-in `seawall.conf` of `nftables.service`.
     The permission rule does not name it, so `sudo` refuses it to both accounts.
 *   `load-ruleset <file>` and `load-ruleset none`: loads the operator's ruleset file, or `flush ruleset`, and the tables of the confirmed firewall steps as one transaction.
@@ -351,7 +352,9 @@ A reverse that the timer started waits for the lock with no time limit, because 
 The helper tells that run by its control group: a line of `/proc/self/cgroup` ends in `:/system.slice/seawall-reverse-<plan id>.service`, with the plan id of the reverse itself.
 A reverse over SSH runs in the session scope of `seawall-write`, under `/user.slice/`, and that account cannot move a process into a system service.
 When no line matches, the helper also counts a run whose PID is the `MainPID` of `seawall-reverse-<plan id>.service` as the timer's run, because the timer runs the helper as the main process of the service.
-`load-tables` waits at most 5 minutes, because nothing retries a load after a flush either, but `nftables.service` waits for it.
+`load-tables` waits at most 5 minutes, because a port can be open until the load, but `nftables.service` waits for it.
+At a stop of that service, the drop-in ends the wait after 40 seconds.
+After a load that failed, the drop-in restarts the boot unit, which waits and loads once more.
 `load-ruleset` waits at most 10 seconds, because the stock command of the service runs when it gives up.
 Every other run waits at most 60 seconds, for both locks together, and then exits.
 A lock is per target, so the run that holds it can belong to another plan.
@@ -1504,7 +1507,7 @@ Crate order, each depending only on those before it: `evidence`.
     `crates/xtask` generates `helper/SHA256SUMS` for the binaries of the tree, and Git ignores it.
 *   `helper/sudoers.d/seawall` (Create): the permission rule.
 *   `helper/seawall-firewall.service` (Create): the firewall boot unit, which runs `seawall-helper load-tables` before the network services and waits for no mount.
-*   `helper/nftables-seawall.conf` (Create): the drop-in `seawall.conf` of `nftables.service`, which runs `load-tables` after each start, reload and stop.
+*   `helper/nftables-seawall.conf` (Create): the drop-in `seawall.conf` of `nftables.service`, which runs `load-tables` after each start, reload and stop, and restarts the boot unit when that fails.
 *   `helper/nftables-seawall-ruleset.conf` (Create): the drop-in `00-seawall.conf` of `nftables.service`, which runs `load-ruleset` in place of the stock commands, with these as the fallback.
 *   `helper/install.md` (Create): steps for the operator: create both accounts, install the helper, the firewall boot unit with the drop-ins of `nftables.service`, and the rule, install the tool's two public keys.
 *   `helper/README.md` (Create): the files of the folder, its test command and its design sections.
@@ -1914,7 +1917,7 @@ Crate order, each depending only on those before it: `evidence`.
     For the lookup unit, it checks each key of its sandbox, that `IPAddressDeny=` holds exactly the reserved blocks of [domain_assessment.md](domain_assessment.md), and that `sysusers.conf` has its user and the `m` line for `seawall-gw`.
     The gateway unit must want the lookup unit and start after it, and the gateway's default lookup socket must be the lookup unit's socket.
     The unit's second `StateDirectory=`, its `--content`, the gateway's default and the constant of the uninstall must name one content folder.
-*   `scripts/tests/test_helper_units.sh` (Create): checks the directives of `helper/seawall-firewall.service` and of both drop-ins of `nftables.service`, runs the shell lines of `helper/nftables-seawall-ruleset.conf` with stubs, refuses a start order that can make a cycle, and checks that `range/provision.sh`, `helper/install.md`, `docs/install.md` and the uninstall commands of the command line name the same install paths.
+*   `scripts/tests/test_helper_units.sh` (Create): checks the directives of `helper/seawall-firewall.service` and of both drop-ins of `nftables.service`, runs the shell lines of both drop-ins with stubs, refuses a start order that can make a cycle, and checks that `range/provision.sh`, `helper/install.md`, `docs/install.md` and the uninstall commands of the command line name the same install paths.
 *   `docs/install.md` (Create): the install steps on the tool's machine and the layout: programs, `/etc/seawall/` for configuration, the installation identifier and the scope file `scope.toml` (root, 0644), `/var/lib/seawall/record/`, `/var/lib/seawall/content/`, `/var/lib/seawall/keys/gw/` and `/var/lib/seawall/keys/exec/`, and the runtime folders `/run/seawall/`, `/run/seawall-executor/` and `/run/seawall-lookup/`.
 
 #### 9. `range/`

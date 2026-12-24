@@ -387,7 +387,7 @@ A failure names the machine, the state of the unit and the lines so far.
 
 The script makes a network namespace with the address `198.51.100.3`, and opens connections from there without a pause.
 It tries no step a second time.
-It fails when a connection gets through, when a read gives `allowed` or when a command fails.
+It fails when a connection gets through, when a read beside the reloads gives `allowed` or when a command fails.
 Its phases are, in this order:
 
 1.  A control: 20 reloads without `00-seawall.conf`.
@@ -397,8 +397,9 @@ Its phases are, in this order:
 3.  The same with more busy loops than processors.
 4.  2,000 runs of `load-tables` with four readers beside them.
 5.  The faults.
+    The script first restarts `seawall-firewall.service`, which must be `active`.
     After each one, the script flushes the ruleset and reloads, then flushes it and restarts.
-    The operator's table and the table of the plan must be there after both.
+    The operator's table and the table of the plan must be there after both, and `seawall-firewall.service` must be `active`.
 
 On Ubuntu 22.04, `nft` sometimes cannot list a ruleset that changes, and `inspect` then exits 1.
 The script counts such a read as `no_value`, and it does not fail the case.
@@ -407,7 +408,8 @@ The faults are:
 
 *   A ruleset file with an error: the reload fails and changes nothing, and a restart fails and keeps the table of the plan.
 *   A ruleset file with an `include` line.
-*   A missing helper: the operator's rules load, and the table of the plan loads once the helper is back.
+*   A missing helper: the operator's rules load, and `seawall-firewall.service` is `failed`.
+    The table of the plan loads once the helper is back and the unit restarts.
 *   A lock of the table files that is held for 13 seconds.
 *   An `override.conf` with another ruleset file.
 *   No `00-seawall.conf`.
@@ -417,8 +419,18 @@ The faults are:
     The script tests it before and after a second install of both drop-ins.
 *   A ruleset file outside `/etc` with a relative `include`.
     `load-ruleset` refuses the file, and the same tables load as with `nft -f`.
+*   A table file that its group can write.
+    After a reload, a restart, a stop and a start of `nftables.service`, the table is missing and `listening 8080` gives `allowed`.
+    `seawall-firewall.service` must be `failed`, and the journal must name the table, port 8080 and the reason.
+    `nftables.service` must not fail.
+    With the right mode and a restart of the unit, the port is restricted again.
+    A control with the earlier drop-in comes first: both services must stay `active`, or the case cannot see the fault.
+*   The same with a table folder that its group can write.
+*   A program that deletes the table right after a load, in place of `nft`.
+    With one delete, the new tries of the same load are enough, and the journal has no failure.
+    With 5 deletes, the load gives up, and the restart of `seawall-firewall.service` loads the table.
 
-At its end, the script puts every file back, with its text and its mode.
+At its end, the script puts every file back, with its text and its mode, and restarts `seawall-firewall.service`.
 
 A run that fails in `fix-closes` can leave a fix applied on a planted machine.
 End every run with `range/down.sh`.
