@@ -38,6 +38,25 @@ fn run<F: Future>(test: F) -> F::Output {
         .expect("the test hangs")
 }
 
+/// Runs a test to its end, or fails it when it hangs. The session has a thread of its own, so it
+/// goes on while `on_line` blocks.
+fn run_beside_the_session(test: impl Future<Output = ()>) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .unwrap();
+    let handle = runtime.handle().clone();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    std::thread::scope(|threads| {
+        threads.spawn(move || runtime.block_on(stopped));
+        handle
+            .block_on(async { tokio::time::timeout(LONG * 3, test).await })
+            .expect("the test hangs");
+        drop(stop);
+    });
+}
+
 /// A server that accepts `USER` and runs these steps for `COMMAND`, and the key of the user.
 fn server(steps: Vec<Step>) -> (SshServer, Arc<PrivateKey>) {
     let key = random_key();
@@ -366,12 +385,7 @@ fn the_reader_ends_the_run_during_a_flood() {
     const RUNS: usize = 20;
     let (server, key) = server(vec![Step::Flood(b"x\n".to_vec())]);
     let input = vec![b'i'; INPUT_4_MIB];
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_io()
-        .enable_time()
-        .build()
-        .unwrap();
-    let test = async {
+    run_beside_the_session(async {
         let mut connection = connect(&server, &key).await;
         for ended in 1..=RUNS {
             let mut lines = 0;
@@ -392,15 +406,65 @@ fn the_reader_ends_the_run_during_a_flood() {
             assert!(server.inputs()[ended - 1].len() < INPUT_4_MIB);
         }
         runs_another_command(&mut connection).await;
+    });
+}
+
+/// A result that waits in the channel when `on_line` uses up the total time is still the result.
+#[test]
+fn a_result_that_waits_when_the_time_ends() {
+    let limits = LineLimits {
+        total: Duration::from_secs(2),
+        ..LIMITS
     };
-    let handle = runtime.handle().clone();
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let cases = [
+        (
+            vec![out("one\n"), Step::Exit(0), Step::Close],
+            Ok(Some(0)),
+            vec!["one"],
+        ),
+        (
+            vec![out("one\n"), out("two\n"), Step::Exit(3)],
+            Ok(Some(3)),
+            vec!["one", "two"],
+        ),
+        (
+            vec![out("one\n"), out("two\n"), Step::Close],
+            Err(SshError::Closed),
+            vec!["one", "two"],
+        ),
+        // Without a result, no more lines hold the caller.
+        (
+            vec![out("one\n"), out("two\n")],
+            Err(SshError::Timeout),
+            vec!["one"],
+        ),
+        (
+            vec![out("one\n"), Step::Flood(b"x\n".to_vec())],
+            Err(SshError::Timeout),
+            vec!["one"],
+        ),
+    ];
     std::thread::scope(|threads| {
-        threads.spawn(move || runtime.block_on(stopped));
-        handle
-            .block_on(async { tokio::time::timeout(LONG * 3, test).await })
-            .expect("the test hangs");
-        drop(stop);
+        for (steps, expected, expected_lines) in cases {
+            threads.spawn(move || {
+                let (server, key) = server(steps);
+                run_beside_the_session(async {
+                    let mut connection = connect(&server, &key).await;
+                    let mut lines = Vec::new();
+                    let result = connection
+                        .exec_lines(COMMAND, b"", limits, |line| {
+                            if lines.is_empty() {
+                                std::thread::sleep(limits.total);
+                            }
+                            lines.push(String::from_utf8(line.to_vec()).unwrap());
+                            ControlFlow::Continue(())
+                        })
+                        .await;
+                    assert_eq!(result, expected);
+                    assert_eq!(lines, expected_lines);
+                });
+            });
+        }
     });
 }
 

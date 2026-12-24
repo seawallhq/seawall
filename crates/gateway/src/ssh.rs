@@ -12,8 +12,10 @@
 use std::borrow::Cow;
 use std::io::ErrorKind;
 use std::ops::ControlFlow;
+use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use russh::client::{self, Handle};
@@ -26,6 +28,11 @@ use crate::scope;
 /// How long the closing of a channel after a run ended early, or the end of a session, may take,
 /// so that a server that stops reading cannot hold a run whose output has arrived.
 pub(crate) const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// The most messages that a run of [`SshConnection::exec_lines`] still takes from its channel when
+/// its time has passed. It is more than the 100 that the channel buffers, and it ends the run when
+/// the server never stops sending.
+const MAX_WAITING: usize = 128;
 
 /// Where and how to connect.
 pub struct SshConfig {
@@ -41,8 +48,10 @@ pub struct SshConfig {
     /// server does not take.
     pub inactivity: Duration,
     /// The time between two keepalives, and how many may stay unanswered. A server that answers
-    /// nothing is found after the interval times the number plus one. With `None`, the client
-    /// sends no keepalive. The answers count as bytes for `inactivity`.
+    /// nothing is found after the interval times the number plus one. A number of 0 turns this
+    /// detection off: the client then sends keepalives and never ends the session for a missing
+    /// answer. With `None`, the client sends no keepalive. The answers count as bytes for
+    /// `inactivity`.
     pub keepalive: Option<(Duration, usize)>,
 }
 
@@ -407,6 +416,9 @@ impl SshConnection {
     /// stderr count toward `max_total` and are dropped. The idle time starts when the command is
     /// sent, and again after each output and the calls of `on_line` for it. An exit status that
     /// arrived before a time ran out is the result, also when the server keeps the channel open.
+    /// That holds too when `on_line` was still busy at that moment: the output, the exit status
+    /// and the end of the channel that already wait there are then taken first. When they hold no
+    /// result, their lines are not handed over.
     ///
     /// Every early end of a command closes the channel, within `CLOSE_TIMEOUT`, and the session
     /// stays usable. When `total` passes before the server confirms the channel, no command runs
@@ -480,12 +492,11 @@ async fn read_lines(
     tokio::pin!(input);
     let mut writing = true;
     let mut lines = Lines::new(limits);
-    let mut exit = None;
     let mut idle_end = Instant::now() + limits.idle;
     loop {
         // Output that never stops is always ready, so the timeout alone would not end the run.
         if Instant::now() >= end {
-            return lines.result(exit, SshError::Timeout);
+            return lines.late_result(reader, &mut on_line);
         }
         let next = async {
             loop {
@@ -497,41 +508,53 @@ async fn read_lines(
                 }
             }
         };
-        let output = match tokio::time::timeout_at(idle_end.min(end), next).await {
-            Err(_) => return lines.result(exit, SshError::Timeout),
-            Ok(None) => return lines.result(exit, SshError::Closed),
-            Ok(Some(ChannelMsg::Failure)) => {
-                return Err(SshError::Protocol("the server refused the command".into()));
-            }
-            Ok(Some(ChannelMsg::ExitStatus { exit_status })) => {
-                exit = Some(exit_status);
-                false
-            }
-            Ok(Some(ChannelMsg::Data { data })) => {
-                if lines.stdout(&data, &mut on_line)?.is_break() {
-                    return Ok(None);
-                }
-                !data.is_empty()
-            }
-            Ok(Some(ChannelMsg::ExtendedData { data, .. })) => {
-                lines.count(data.len())?;
-                !data.is_empty()
-            }
-            Ok(Some(_)) => false,
+        let msg = match tokio::time::timeout_at(idle_end.min(end), next).await {
+            Err(_) => return lines.late_result(reader, &mut on_line),
+            Ok(None) => return lines.result(SshError::Closed),
+            Ok(Some(msg)) => msg,
         };
-        if output {
-            idle_end = Instant::now() + limits.idle;
+        match lines.message(msg, &mut on_line)? {
+            Taken::Break => return Ok(None),
+            Taken::Output => idle_end = Instant::now() + limits.idle,
+            Taken::Other => {}
         }
     }
 }
 
-/// The lines of a run and the count of its output.
+/// The messages that wait in the channel now, at most `MAX_WAITING`, and whether the channel ended
+/// after them.
+fn waiting(reader: &mut ChannelReadHalf) -> (Vec<ChannelMsg>, bool) {
+    let mut messages = Vec::new();
+    while messages.len() < MAX_WAITING {
+        // Without `unconstrained`, tokio can hold back a message that is there, so that other
+        // tasks get their turn.
+        let next = pin!(tokio::task::unconstrained(reader.wait()));
+        match next.poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(Some(msg)) => messages.push(msg),
+            Poll::Ready(None) => return (messages, true),
+            Poll::Pending => break,
+        }
+    }
+    (messages, false)
+}
+
+/// What a message of the channel was.
+enum Taken {
+    /// Output, and `on_line` ended the run.
+    Break,
+    /// At least one byte of output.
+    Output,
+    Other,
+}
+
+/// The lines of a run, the count of its output and its exit status.
 struct Lines {
     limits: LineLimits,
     /// The start of the line whose line feed has not come yet.
     line: Vec<u8>,
     /// The bytes of stdout and stderr so far.
     total: usize,
+    exit: Option<u32>,
 }
 
 impl Lines {
@@ -540,7 +563,63 @@ impl Lines {
             limits,
             line: Vec::new(),
             total: 0,
+            exit: None,
         }
+    }
+
+    /// Takes one message of the channel.
+    fn message(
+        &mut self,
+        msg: ChannelMsg,
+        on_line: &mut impl FnMut(&[u8]) -> ControlFlow<()>,
+    ) -> Result<Taken, SshError> {
+        let bytes = match msg {
+            ChannelMsg::Failure => {
+                return Err(SshError::Protocol("the server refused the command".into()));
+            }
+            ChannelMsg::ExitStatus { exit_status } => {
+                self.exit = Some(exit_status);
+                0
+            }
+            ChannelMsg::Data { data } => {
+                if self.stdout(&data, on_line)?.is_break() {
+                    return Ok(Taken::Break);
+                }
+                data.len()
+            }
+            ChannelMsg::ExtendedData { data, .. } => {
+                self.count(data.len())?;
+                data.len()
+            }
+            _ => 0,
+        };
+        Ok(if bytes > 0 {
+            Taken::Output
+        } else {
+            Taken::Other
+        })
+    }
+
+    /// The result of a run whose time has passed. `on_line` can have used up the time while the
+    /// end of the run came in, so the messages that wait are read first. Without an end among
+    /// them, they are dropped, so that no more lines hold the caller.
+    fn late_result(
+        &mut self,
+        reader: &mut ChannelReadHalf,
+        on_line: &mut impl FnMut(&[u8]) -> ControlFlow<()>,
+    ) -> Result<Option<u32>, SshError> {
+        let (messages, ended) = waiting(reader);
+        let decides =
+            |msg: &ChannelMsg| matches!(msg, ChannelMsg::ExitStatus { .. } | ChannelMsg::Failure);
+        if self.exit.is_none() && !ended && !messages.iter().any(decides) {
+            return Err(SshError::Timeout);
+        }
+        for msg in messages {
+            if let Taken::Break = self.message(msg, on_line)? {
+                return Ok(None);
+            }
+        }
+        self.result(SshError::Closed)
     }
 
     /// Counts bytes of output. Over `max_total`, it is an error.
@@ -582,8 +661,8 @@ impl Lines {
 
     /// The result of a run whose output is over: the exit status, or `missing` when none arrived.
     /// An exit status after a line that was cut is an error.
-    fn result(&self, exit: Option<u32>, missing: SshError) -> Result<Option<u32>, SshError> {
-        match exit {
+    fn result(&self, missing: SshError) -> Result<Option<u32>, SshError> {
+        match self.exit {
             None => Err(missing),
             Some(_) if !self.line.is_empty() => {
                 Err(SshError::Protocol("the output ended inside a line".into()))
