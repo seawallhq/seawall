@@ -959,7 +959,12 @@ After the repair, restart the unit. This loads the tables and clears the state, 
 systemctl restart seawall-firewall.service
 ```
 
-The unit can be `failed` while each table is loaded and the check `firewall-seawall-tables-loaded` is clean. A later action of `nftables.service` loaded the tables then, and that does not clear the state. The same restart clears it.
+The unit can be `failed` while each table is loaded and the check `firewall-seawall-tables-loaded` is clean. This has two causes:
+
+*   A later action of `nftables.service` loaded the tables. That does not clear the state.
+*   On a slow server, the limit of 5 seconds ended a new try that had loaded the table. Only a try through all tables counts, so the line still names the table with `nft did not load it`.
+
+In both cases, the same restart clears the state.
 
 ### One transaction with your own rules
 

@@ -357,6 +357,7 @@ So `nft -f` on the file itself replaces the table in one transaction.
     Before each new try, it waits 200 ms.
     The first try always goes through all tables.
     After 5 seconds, a new try loads no further table, and the mode exits 1.
+    The line can then name a table that this try loaded, because only a try through all tables clears a name.
     The limit is there because `load-ruleset` waits only 10 seconds for the lock.
     A file that cannot be used and a table that is not confirmed get no new try.
     A table that it does not load does not stop the others.
