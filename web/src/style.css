@@ -77,6 +77,7 @@ main {
   height: var(--header-height);
   display: flex;
   align-items: center;
+  gap: 8px;
   padding: 0 16px 0 20px;
 }
 h1 {
@@ -85,29 +86,33 @@ h1 {
   font-weight: 500;
   letter-spacing: -0.01em;
 }
-.person {
-  margin-left: auto;
-  display: flex;
-  align-items: center;
-  gap: 12px;
+.grow {
+  flex: 1;
+}
+.lead {
   color: var(--q);
+  margin-left: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.person bdi {
-  color: var(--ink);
-}
-.person button {
+.tb {
+  display: inline-flex;
+  align-items: center;
   height: 28px;
-  padding: 0 10px;
-  border: 1px solid var(--line2);
+  padding: 0 8px;
   border-radius: var(--radius);
-  color: var(--ink);
-  font-weight: 500;
+  color: var(--q);
   white-space: nowrap;
 }
 .empty {
   border-top: 1px solid var(--line);
   padding: 48px 20px;
   color: var(--q);
+}
+.empty span {
+  display: block;
+  max-width: 68ch;
 }
 
 /* The side bar. */
@@ -163,7 +168,7 @@ h1 {
 }
 .side nav a,
 .mode,
-.person button {
+.tb {
   transition:
     background 100ms,
     color 100ms;
@@ -173,8 +178,9 @@ h1 {
   background: var(--side-hover);
   color: var(--ink);
 }
-.person button:hover {
-  background: var(--hover);
+.tb:hover {
+  background: var(--sel);
+  color: var(--ink);
 }
 .side nav a[aria-current] {
   background: var(--sel);
@@ -249,15 +255,9 @@ h1 {
     height: auto;
     min-height: var(--header-height);
     flex-wrap: wrap;
-    gap: 4px 12px;
-    padding: 8px 12px 8px 16px;
+    padding: 0 12px 0 16px;
   }
-  .person {
-    flex-wrap: wrap;
-    margin-left: 0;
-    gap: 4px 12px;
-  }
-  .person button {
+  .tb {
     height: 44px;
   }
   .empty {

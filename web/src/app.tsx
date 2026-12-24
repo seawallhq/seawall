@@ -47,14 +47,14 @@ function Person() {
   return (
     <Show when={open()}>
       {(now) => (
-        <div class="person">
-          <p>
-            You are <bdi>{now().user}</bdi>. Your role: {now().role ?? "none"}.
+        <>
+          <p class="lead">
+            <bdi>{now().user}</bdi>, {now().role ?? "no role"}
           </p>
-          <button type="button" onClick={() => void end()}>
+          <button class="tb" type="button" onClick={() => void end()}>
             End this session
           </button>
-        </div>
+        </>
       )}
     </Show>
   );
@@ -64,7 +64,8 @@ const TEXTS = {
   starting: "",
   open: "This page does not read the record yet, so it shows no state.",
   closed: "This session is over. Get a new address in the terminal.",
-  silent: "Seawall gives no answer. If seawall web has ended, close this tab.",
+  silent:
+    "Seawall gives no answer, and this session can still be open. To end it for sure, press Ctrl-C in the terminal of seawall web. If it runs in the background, run fg first. Then close this tab.",
 };
 
 export function App() {
@@ -83,10 +84,11 @@ export function App() {
       <main>
         <header class="top">
           <h1>{place().title}</h1>
+          <div class="grow" />
           <Person />
         </header>
         <p class="empty" role="status">
-          {TEXTS[session().is]}
+          <span>{TEXTS[session().is]}</span>
         </p>
       </main>
     </>

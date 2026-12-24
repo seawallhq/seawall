@@ -114,6 +114,42 @@ test("a refused key is forgotten, and a server that is gone does not cost the ke
   assert.equal(store.size, 0);
 });
 
+test("a server that never answers is given up after 30 seconds, and the key stays", async () => {
+  const { load, server, store } = tab();
+  server.codes.set("c1", "k1").set("c2", "k2");
+  location.hash = "#code=c1";
+  const page = await load();
+  await page.start();
+
+  const limits = [];
+  const timeout = AbortSignal.timeout;
+  AbortSignal.timeout = (ms) => {
+    const limit = new AbortController();
+    limits.push({ ms, end: () => limit.abort() });
+    return limit.signal;
+  };
+  globalThis.fetch = (_path, { signal }) =>
+    new Promise((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason)));
+  try {
+    const ended = page.end();
+    limits[0].end();
+    await ended;
+    assert.deepEqual(page.session(), { is: "silent" });
+    assert.deepEqual([...store.values()], ["k1"]);
+
+    // While a new address opens, no user and no button show.
+    location.hash = "#code=c2";
+    const started = page.start();
+    assert.deepEqual(page.session(), { is: "starting" });
+    limits[1].end();
+    await started;
+    assert.deepEqual(page.session(), { is: "silent" });
+    assert.deepEqual(limits.map(({ ms }) => ms), [30_000, 30_000]);
+  } finally {
+    AbortSignal.timeout = timeout;
+  }
+});
+
 test("a late answer to an old address does not replace the new session", async () => {
   const { load, server, store } = tab();
   server.codes.set("old", "k1").set("new", "k2");

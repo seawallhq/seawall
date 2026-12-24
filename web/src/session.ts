@@ -9,6 +9,9 @@ export type Session =
 
 const KEY = "seawall-key";
 
+/** Longer than the server takes for one request. A program that is stopped, but not gone, never answers. */
+const LIMIT_MS = 30_000;
+
 function savedKey(): string | null {
   try {
     return sessionStorage.getItem(KEY);
@@ -52,7 +55,9 @@ async function run(requests: () => Promise<Session | undefined>): Promise<void> 
 /** The answer to a request, or `undefined` for a 403. Every other refusal throws. */
 async function ask(method: string, path: string, body?: string): Promise<Response | undefined> {
   const headers: Record<string, string> = body === undefined ? { Authorization: `Bearer ${key}` } : {};
-  const answer = await fetch(path, { method, headers, body });
+  // The limit also holds while the body of the answer is read.
+  const signal = AbortSignal.timeout(LIMIT_MS);
+  const answer = await fetch(path, { method, headers, body, signal });
   if (answer.status === 403) return undefined;
   if (!answer.ok) throw new Error(`${path} gave ${answer.status}`);
   return answer;
@@ -67,6 +72,8 @@ export function start(): Promise<void> {
     // At once, so that the code does not stay in the address or in the history.
     history.replaceState(null, "", location.pathname);
     keep(null);
+    // Without a user and a button: an end in the middle would not reach the session that begins now.
+    setSession({ is: "starting" });
   }
   return run(async () => {
     if (code !== null) {

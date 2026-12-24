@@ -18,6 +18,8 @@ The build script takes the page from `web/dist/` into the program. `web/dist/SHA
 4.  Ask `GET /api/state` once at each load. The answer is `{"user":"<name>","role":"operator"}`, with `approver` or null as the other roles.
 5.  End the session with `POST /api/end`, which answers 204.
 6.  At a 403, forget the key and say that a new address comes from the terminal.
+7.  Give up a request after 30 seconds. Then keep the key, and say that the session can still be open and how to end it in the terminal.
+8.  Show no user and no "End this session" while a new address opens.
 
 The content policy lets the page load only its own files. It refuses inline scripts, inline styles and `innerHTML` without a trusted type. The one trusted type policy that it allows has the name `seawall`.
 
