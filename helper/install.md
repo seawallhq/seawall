@@ -890,7 +890,9 @@ The mark `seawall-<plan id>.mark` in the same folder shows whether a plan is con
 
 ### A load that failed
 
-A table that does not load does not stop the others. Another program can change the rules during the load. So when `nft` does not load a table, `load-tables` tries again for about a second. If a table is still not loaded, `load-tables` exits 1. The drop-in `seawall.conf` then restarts `seawall-firewall.service`, which runs one more load. What systemd shows depends on that load:
+A table that does not load does not stop the others. Another program can change the rules during the load. So when `nft` does not load a table, `load-tables` loads all tables again, at most 5 times in all. After 5 seconds, it ends the new tries. The first try always goes through all tables.
+
+If a table is still not loaded, `load-tables` exits 1. The drop-in `seawall.conf` then restarts `seawall-firewall.service`, which runs one more load. What systemd shows depends on that load:
 
 | What happened | What systemd shows |
 | --- | --- |

@@ -355,6 +355,9 @@ So `nft -f` on the file itself replaces the table in one transaction.
     It then requires the table in `nft list table`, because `nft` accepts an empty file.
     When `nft` did not load a table, it loads all of them again, at most 5 times in all.
     Before each new try, it waits 200 ms.
+    The first try always goes through all tables.
+    After 5 seconds, a new try loads no further table, and the mode exits 1.
+    The limit is there because `load-ruleset` waits only 10 seconds for the lock.
     A file that cannot be used and a table that is not confirmed get no new try.
     A table that it does not load does not stop the others.
     It then exits 1 with one line that names each such table, its port and the reason.

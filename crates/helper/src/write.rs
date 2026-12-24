@@ -105,9 +105,12 @@ const MAX_NAMED: usize = 20;
 /// The most rounds of one `load-tables` ([`load_tables`]). Another program can change the rules
 /// during a load, and the next round then loads the table.
 const LOAD_TRIES: usize = 5;
-/// The pause before each new round. All pauses together are under a second, because the start of
-/// `nftables.service` waits for them, and `load-ruleset` can wait for the lock that the rounds hold.
+/// The pause before each new round.
 const LOAD_PAUSE: Duration = Duration::from_millis(200);
+/// How long after the start of the first round a new round can still start the load of a table. The
+/// rounds hold the lock that `load-ruleset` waits for, and every restricted port opens for a moment
+/// when that wait ends. So this is well below [`RULESET_LOCK_WAIT`].
+const LOAD_TIME: Duration = Duration::from_secs(5);
 /// The longest wait of `apply`, `confirm` and a `reverse` that the timer did not start, for both of
 /// their locks together. The executor ends its call 30 seconds later.
 pub const LOCK_WAIT: Duration = Duration::from_secs(60);
@@ -191,6 +194,8 @@ pub trait Target: SigEnv {
     fn ruleset_lock_wait(&self) -> Duration;
     /// Waits before a new round of `load-tables`, [`LOAD_PAUSE`].
     fn pause(&self, time: Duration);
+    /// The clock that [`LOAD_TIME`] is measured with.
+    fn instant(&self) -> Instant;
 }
 
 /// The machine the helper runs on.
@@ -278,6 +283,10 @@ impl Target for RealTarget {
 
     fn pause(&self, time: Duration) {
         std::thread::sleep(time);
+    }
+
+    fn instant(&self) -> Instant {
+        Instant::now()
     }
 }
 
@@ -2178,8 +2187,10 @@ fn name_tables(target: &dyn Target, failure: Failure, lead: &str) -> Failure {
 ///
 /// Another program can change the rules during the load. So when `nft` did not load a table, a new
 /// round loads every table again, because the same change can have removed one that was loaded. There
-/// are at most [`LOAD_TRIES`] rounds. A file that cannot be used and an unconfirmed table get no new
-/// round: they are the same a moment later.
+/// are at most [`LOAD_TRIES`] rounds, and a new round stops between two tables after [`LOAD_TIME`].
+/// The first round always runs to its end. Only a whole round clears a table, so a run that is cut
+/// short exits 1. A file that cannot be used and an unconfirmed table get no new round: they are the
+/// same a moment later.
 ///
 /// A table that is loaded stays in place ([`in_place`]). When `nft` refuses that form, for example
 /// over a chain with another priority, or when the text is not whole, it gets the text as written.
@@ -2204,17 +2215,30 @@ pub fn load_tables(target: &dyn Target) -> Result<(), Failure> {
         (in_place(table, text).is_some_and(|text| nft(text.as_bytes())) || nft(text))
             && ok(target.status(Program::Nft, &["list", "table", "inet", table]))
     };
+    let start = target.instant();
     let mut refused: Vec<&str> = Vec::new();
     for round in 0..LOAD_TRIES {
         if round > 0 {
             target.pause(LOAD_PAUSE);
         }
-        refused = files
-            .confirmed
-            .iter()
-            .filter(|(table, text)| text.as_ref().is_ok_and(|text| !load(table, text)))
-            .map(|(table, _)| table.as_str())
-            .collect();
+        let mut failed: Vec<&str> = Vec::new();
+        let mut cut = false;
+        for (table, text) in &files.confirmed {
+            let Ok(text) = text else { continue };
+            cut = round > 0 && target.instant().duration_since(start) >= LOAD_TIME;
+            if cut {
+                break;
+            }
+            if !load(table, text) {
+                failed.push(table);
+            }
+        }
+        if cut {
+            // The tables of the round before stay refused: this round did not reach every table.
+            refused.append(&mut failed);
+            break;
+        }
+        refused = failed;
         if refused.is_empty() {
             break;
         }
@@ -2370,7 +2394,7 @@ pub fn load_ruleset(target: &dyn Target, file: Option<&str>) -> Result<(), Failu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::{HashMap, VecDeque};
     use std::io;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
@@ -2409,6 +2433,10 @@ mod tests {
         ruleset_wait: Duration,
         /// The pauses that the helper asked for. None of them takes time.
         pauses: RefCell<Vec<Duration>>,
+        /// How far a run of `nft` moves the clock of [`Target::instant`] on.
+        nft_time: Duration,
+        /// The clock of [`Target::instant`]. Only a pause and a run of `nft` move it on.
+        clock: Cell<Instant>,
         mounts: Option<String>,
         hosts: Vec<Vec<u8>>,
         approvers: Result<Vec<u8>, ApproversError>,
@@ -2455,6 +2483,8 @@ mod tests {
                 load_wait: Duration::from_millis(300),
                 ruleset_wait: Duration::from_millis(300),
                 pauses: RefCell::new(Vec::new()),
+                nft_time: Duration::ZERO,
+                clock: Cell::new(Instant::now()),
                 mounts: Some(mounts(&["/", "/proc", "/var"])),
                 hosts: vec![testing::host_key_file(testing::HOST)],
                 approvers: Ok(testing::approvers("alice", testing::APPROVER)),
@@ -2564,6 +2594,9 @@ mod tests {
                     .push(format!("{key} [saved={saved}]"));
             } else {
                 self.calls.borrow_mut().push(key.clone());
+            }
+            if program == Program::Nft {
+                self.clock.set(self.clock.get() + self.nft_time);
             }
             let hook = self.hooks.borrow_mut().remove(&key);
             if let Some(hook) = hook {
@@ -2784,6 +2817,11 @@ mod tests {
 
         fn pause(&self, time: Duration) {
             self.pauses.borrow_mut().push(time);
+            self.clock.set(self.clock.get() + time);
+        }
+
+        fn instant(&self) -> Instant {
+            self.clock.get()
         }
     }
 
@@ -5884,6 +5922,54 @@ mod tests {
         );
         assert_eq!(loads(&fake), 1);
         assert!(fake.pauses.borrow().is_empty());
+    }
+
+    /// One table that `nft` never loads must not hold the lock for all rounds when `nft` is slow.
+    /// `load-ruleset` would give up on the lock, and the stock command would open every port.
+    #[test]
+    fn load_tables_starts_no_new_try_late() {
+        const FAILS: (i32, &str) = (1, "");
+        const LOADS: (i32, &str) = (0, "");
+        let no_more = "port 22, nft did not load it";
+        let b = format!("seawall-b ({no_more})");
+        let both = format!("seawall-a ({no_more}), {b}");
+        // With 300 ms for each run, the first two rounds end after 3.8 seconds, and the third one
+        // reaches the limit after its second table.
+        let cut = ["a", "b", "c", "a", "b", "c", "a", "b"];
+        for (name, millis, list_a, list_b, loaded, named) in [
+            ("cut", 300, vec![LOADS], vec![FAILS], &cut[..], &b),
+            // The round that is cut short does not clear a table, and it can add one.
+            (
+                "cleared",
+                300,
+                vec![LOADS],
+                vec![FAILS, FAILS, LOADS],
+                &cut,
+                &b,
+            ),
+            (
+                "added",
+                300,
+                vec![LOADS, LOADS, FAILS],
+                vec![FAILS],
+                &cut,
+                &both,
+            ),
+            // The first round loads every table, however long it takes.
+            ("slow", 2000, vec![LOADS], vec![FAILS], &cut[..3], &b),
+        ] {
+            let mut fake = with_plans("load-late", &["a", "b", "c"])
+                .reply("nft list table inet seawall-a", &list_a)
+                .reply("nft list table inet seawall-b", &list_b);
+            fake.nft_time = Duration::from_millis(millis);
+            let reason = format!("cannot load the tables {named}");
+            assert_eq!(load_tables(&fake), fail(1, &reason), "{name}");
+            let loaded: Vec<String> = loaded
+                .iter()
+                .map(|id| flush_form(&text_of(&format!("seawall-{id}"))))
+                .collect();
+            assert_eq!(*fake.inputs.borrow(), loaded, "{name}");
+        }
     }
 
     /// The port in the message, also from a text that another account wrote.

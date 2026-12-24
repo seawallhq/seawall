@@ -1305,7 +1305,11 @@ The first libseccomp of Ubuntu 20.04 does not know `openat2`, so the filter refu
     It writes nothing and opens its lock read-only, because the root file system can be read-only at that point of the boot.
 *   **A few new tries.** Another program can change the rules between the load of a table and the check after it.
     So when `nft` did not load a table, the mode loads every table again, at most 5 times in all, with 200 ms before each new try.
-    It keeps its lock during the tries, because the pauses add under a second and the shortest wait of another run is 10 seconds.
+    It keeps its lock during the tries, and the shortest wait of another run, the one of `load-ruleset`, is 10 seconds.
+    So 5 seconds after the start of its first pass over the tables, it starts no new load of a table in a new try.
+    Without this limit, one table that `nft` always refuses makes a target with many tables hold the lock for five passes, and the stock command then opens every restricted port for a moment.
+    The first pass always runs to its end, so every table with a good file gets a load.
+    A try that the limit cuts short did not check every table, so the mode exits 1 and names the tables that the last whole pass or the cut one did not load.
     A file that cannot be used, a table with no mark, a bad folder and the lock get no new try, because another one gives the same answer.
 *   **A load that fails shows.** After any exit of the helper but 0 in `nftables.service`, the drop-in `seawall.conf` restarts the boot unit.
     The restart runs after the action of `nftables.service` and loads once more.
