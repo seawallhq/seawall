@@ -328,9 +328,10 @@ A missing folder can mean a file system that is not mounted, so no mode takes it
     Else it keeps the name, creates nothing and exits 1, and the reason names the missing folder.
 *   `apply` and `apply cancel` exit 1 with the block unused when any kind has names and no state folder.
     With a new state folder there, a later `reverse` clears a name whose saved state is only hidden.
-*   `apply` exits 1 when the folder of the names is missing and the kind has a saved state.
-    A new folder there leaves out that saved state.
-    The nonce of the block is unused then.
+*   `apply` exits 1 with the block unused when any kind has a saved state and no folder of the names.
+    A new folder of that kind leaves out that saved state.
+    A new folder of another kind can be below a missing mount, and its names are hidden once the mount is back.
+    `apply cancel` writes no name, so it exits 1 there only when the state folder of its own kind is missing too, because it then has to make both folders.
 *   `pending` exits 1 when the folder of the names is missing and the state folder of its kind exists.
 
 `confirm` creates and clears nothing.

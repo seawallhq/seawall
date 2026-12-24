@@ -1062,7 +1062,7 @@ The last command fails when the table is not loaded. Then there is nothing to de
 
 ### A lost folder of the names
 
-If a folder in `/var/lib/seawall-pending` is missing while the state folder of its kind is there, `inspect pending` exits 1. An `apply` of that kind exits 1 too when the kind has a saved state. The reason names both folders. `reverse` and `confirm` still work.
+If a folder in `/var/lib/seawall-pending` is missing while the state folder of its kind is there, `inspect pending` exits 1. When that kind has a saved state, an `apply` of any kind exits 1 too. The reason names both folders. `reverse` and `confirm` still work.
 
 Look for a missing mount first. Use the loop of "A plan with no saved state", and add `/var/lib/seawall-pending` to its list. If a mount is missing, repair it. If no mount is missing, make the names again from the saved states. Run as root:
 

@@ -227,8 +227,9 @@ The helper does not read, move or report the state that an earlier version left 
 *   Before the lock, `apply` and `apply cancel` make the folder of the names of the kind when the state folder of the kind is missing.
     They sync it, then make the state folder of the kind.
     They exit 1 when any kind has names and no state folder, because a missing mount can hide its saved states.
-    `apply` also exits 1 when the folder of the names is missing and the kind has a saved state.
-    The nonce of the block is unused in both cases.
+    `apply` also exits 1 when any kind has a saved state and no folder of the names, because a missing mount can hide that folder.
+    `apply cancel` writes no name, so it does this only when it has to make the folders of its own kind.
+    The nonce of the block is unused each time.
 *   The write modes have the mask 0077, so `apply` sets the mode 0755 of the folders of the names on their descriptors.
     It repairs the mode of a folder that root owns.
     It refuses a folder of another owner, a link and a path that is not a folder.

@@ -466,11 +466,13 @@ fn names_dir(target: &dyn Target, kind: Kind) -> PathBuf {
 /// that `pending` can take a kind with no names folder as a fault. When a kind has names and no
 /// folder, its saved states are gone or on a file system that is not mounted. Nothing is made then: a
 /// new folder would be hidden once the file system is back, or would let `reverse` clear the names.
+/// Nor is anything made when a kind has saved states and no names folder ([`names_are_there`]).
 fn kind_folder(target: &dyn Target, kind: Kind) -> Result<PathBuf, Failure> {
     let dir = kind_dir(target, kind);
     if !fsops::is_directory(&dir) {
         let names = names_dir(target, kind);
-        ensure_names_dir(target, &names)
+        names_are_there(target)
+            .and_then(|()| ensure_names_dir(target, &names))
             .and_then(|()| {
                 (names.ancestors().take(3).try_for_each(fsops::sync_dir))
                     .map_err(|_| format!("cannot sync {}", names.display()))
@@ -1270,27 +1272,37 @@ fn ensure_names_dir(target: &dyn Target, names: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Fails when the folder of the names is gone while the kind has saved states. A new folder would let
-/// `pending` leave those out. With no saved state there is nothing to leave out, and [`write_name`]
-/// makes the folder again.
-fn names_are_there(plan: &Plan<'_>) -> Result<(), Failure> {
-    let (names, dir) = (plan.names_dir(), plan.kind_dir());
-    // A path that is no folder gets its reason from write_name.
-    if fsops::has_entry(&names).unwrap_or(true) {
-        return Ok(());
-    }
-    match fsops::list_names(&dir) {
-        Ok(list) if !list.iter().any(|n| valid_plan_id(n) && n != SIGNED_DIR) => Ok(()),
-        Ok(_) => quit(
-            EXIT_CANNOT,
-            format!(
+/// Gives the reason when a kind has saved states and its folder of the names is gone. A new folder of
+/// that kind would let `pending` leave those out. One of another kind would be hidden once a file
+/// system that is not mounted is back, with the name of the new plan in it. With no saved state there
+/// is nothing to leave out, and [`write_name`] makes the folder again.
+///
+/// [`kind_folder`] calls it without the lock. The saved states are read first, and a saved state comes
+/// after its folder of the names, so a first run at the same time is no fault.
+fn names_are_there(target: &dyn Target) -> Result<(), String> {
+    for kind in Kind::ALL {
+        let (names, dir) = (names_dir(target, kind), kind_dir(target, kind));
+        // A path that is no folder holds no saved state.
+        if !fsops::is_directory(&dir) {
+            continue;
+        }
+        let states = fsops::list_names(&dir);
+        // A path of the names that is no folder gets its reason from write_name.
+        if fsops::has_entry(&names).unwrap_or(true) {
+            continue;
+        }
+        let Ok(states) = states else {
+            return Err(format!("{} cannot be read", dir.display()));
+        };
+        if states.iter().any(|n| valid_plan_id(n) && n != SIGNED_DIR) {
+            return Err(format!(
                 "{}, but {} has saved states",
                 missing(&names),
                 dir.display()
-            ),
-        ),
-        Err(_) => quit(EXIT_CANNOT, format!("{} cannot be read", dir.display())),
+            ));
+        }
     }
+    Ok(())
 }
 
 /// Puts the name of the plan where `pending` reads it, on the disk when it returns: the file, the
@@ -1362,9 +1374,9 @@ fn name_stays(plan: &Plan<'_>) -> String {
 /// accepted the words, with `input`, the bytes of its standard input: checks the signed plan
 /// block of `input` before any change ([`signature::check`]), saves the prior state, schedules
 /// the reverse timer when a guard delay is given, then runs the step. A step that fails is
-/// restored at once. A signed block's nonce is claimed as the first act under the first lock, so every
-/// check after it that fails leaves a used block. The saved state records the signature in its file
-/// `signature`.
+/// restored at once. A signed block's nonce is claimed as the first change under the first lock, so
+/// every check after it that fails leaves a used block. The saved state records the signature in its
+/// file `signature`.
 pub fn apply(
     target: &dyn Target,
     step: StepType,
@@ -1395,16 +1407,17 @@ pub fn apply(
     let wait = LockWait::Mode(Instant::now());
     let _lock = take_lock(target, wait)
         .map_err(|failure| no_lock(&kind_dir, signed.as_ref(), failure.reason))?;
-    // The nonce of a signed block, before every other check under the lock. The gateway records an
-    // exit 1 as a plan that failed, so a copy of the block must not run after it: the block is used
-    // from here on, also when a check below or the step fails, or the power is lost. The wait for
+    // The nonce of a signed block. Two checks come before the claim and leave the block unused: the
+    // folder of the kind is on a read-only file system, where nothing can be claimed or changed, or a
+    // folder of the names is gone. Every other check under the lock comes after it. The gateway
+    // records an exit 1 as a plan that failed, so a copy of the block must not run after it: the block
+    // is used from here on, also when a check below or the step fails, or the power is lost. The wait for
     // the lock can outlast the block's `not-after`, so the clock is read again here, and an expired
     // block is not claimed. The result counts only after the checks of the plan id, whose exit 3
-    // says more: another run can have changed the target. On a read-only file system, nothing can be
-    // claimed or changed.
+    // says more: another run can have changed the target.
     let plan = Plan::new(target, step.kind, plan_id);
     let claimed = writable(&kind_dir, EXIT_CANNOT)
-        .and_then(|()| names_are_there(&plan))
+        .and_then(|()| names_are_there(target).or_else(|why| quit(EXIT_CANNOT, why)))
         .and_then(|()| match &signed {
             None => Ok(()),
             Some(signed) => {
@@ -7728,32 +7741,53 @@ mod tests {
         }
     }
 
-    /// An `apply` never makes the folder of the names again beside saved states that it would leave
-    /// out. Without a saved state there is nothing to leave out.
+    /// An `apply` of any kind makes no folder of the names while a kind has saved states and none.
+    /// Without a saved state there is nothing to leave out.
     #[test]
     fn a_lost_folder_of_the_names_is_not_made_again() {
-        for kind in Kind::ALL {
-            let fake = step_machine(kind);
-            let names = fake.name(kind).parent().unwrap().to_path_buf();
-            let other = fake.kind(kind).join("p9");
-            std::fs::create_dir_all(&other).unwrap();
-            let before = tree(&fake.kind(kind));
-            let reason = format!(
-                "{} is missing, and a file system that is not mounted can be the reason, but {} has \
-                 saved states",
-                names.display(),
-                fake.kind(kind).display()
-            );
-            assert_eq!(apply_kind(&fake, kind), fail(1, &reason));
-            assert!(!names.exists());
-            assert_eq!(tree(&fake.kind(kind)), before);
-            assert_eq!(fake.calls(), [LOAD_TIMER]);
-            // A cancel needs no name, so it still uses up its block.
-            assert_eq!(cancel_kind(&fake, kind), Ok(()));
-            assert!(!names.exists());
-            std::fs::remove_dir(&other).unwrap();
-            assert_eq!(apply_kind(&fake, kind), Ok(()));
-            assert_eq!(fake.listed(), [kind]);
+        for lost in Kind::ALL {
+            for kind in Kind::ALL {
+                // The state folder of the step's kind is there or not.
+                for there in [true, false] {
+                    if lost == kind && !there {
+                        continue;
+                    }
+                    let why = format!("{lost:?} {kind:?} {there}");
+                    let fake = step_machine(kind);
+                    let other = fake.kind(lost).join("p9");
+                    std::fs::create_dir_all(&other).unwrap();
+                    if there {
+                        std::fs::create_dir_all(fake.kind(kind)).unwrap();
+                    }
+                    let before = machine(&fake);
+                    let reason = format!(
+                        "{} is missing, and a file system that is not mounted can be the reason, but \
+                         {} has saved states",
+                        fake.name(lost).parent().unwrap().display(),
+                        fake.kind(lost).display()
+                    );
+                    assert_eq!(apply_kind(&fake, kind), fail(1, &reason), "{why}");
+                    assert_eq!(machine(&fake), before, "{why}");
+                    // A cancel needs no name, so it still uses up its block. It fails only when it
+                    // has to make the folders of its kind.
+                    if there {
+                        assert_eq!(fake.calls(), [LOAD_TIMER], "{why}");
+                        assert_eq!(cancel_kind(&fake, kind), Ok(()), "{why}");
+                        assert!(!fake.pending().exists(), "{why}");
+                    } else {
+                        assert!(fake.calls().is_empty(), "{why}");
+                        assert_eq!(cancel_kind(&fake, kind), fail(1, &reason), "{why}");
+                        assert_eq!(machine(&fake), before, "{why}");
+                    }
+                    std::fs::remove_dir(&other).unwrap();
+                    if there {
+                        // The cancel used up the block.
+                        std::fs::remove_dir_all(fake.kind(kind).join(SIGNED_DIR)).unwrap();
+                    }
+                    assert_eq!(apply_kind(&fake, kind), Ok(()), "{why}");
+                    assert_eq!(fake.listed(), [kind], "{why}");
+                }
+            }
         }
     }
 
