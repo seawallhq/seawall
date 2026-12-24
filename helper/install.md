@@ -60,7 +60,7 @@ usermod -p '*' seawall-write
 
 ## 3. Install the helper
 
-If the target has the shell helper of an earlier version, do "Replace a shell helper" below first.
+If the target has the helper of an earlier version, do "Replace an earlier helper" below first.
 
 Check the binary against its line of `SHA256SUMS`. The install runs only when the check passes:
 
@@ -72,15 +72,43 @@ grep "  seawall-helper-$arch\$" SHA256SUMS | sha256sum -c - &&
 
 `sha256sum -c` prints `seawall-helper-<arch>: OK`. If it prints `FAILED`, or if `grep` finds no line, the install does not run. Stop there. Then the binary is not the one of this version, or the architecture has no helper.
 
-### Replace a shell helper
+### Replace an earlier helper
 
-Earlier versions of Seawall shipped the helper as a POSIX shell script at the same path. Before the binary replaces it, make sure that the target has no pending plan:
+This version keeps the state of each kind of fix in a folder of its own: `ssh`, `account` and `firewall`. Earlier versions kept all of it in one folder. The new helper does not read the old saved states or the old nonces, and it does not move them. To look for old state on the target, run as root:
 
 ```sh
-/usr/local/sbin/seawall-helper inspect pending
+ls -A /var/lib/seawall-target
 ```
 
-If it prints anything but `none`, confirm or reverse each plan with the shell helper first. Use the tool, or the commands of "The saved states, the lock and the timers". Then install the binary as above.
+If the folder does not exist, or if it holds only `.lock`, `ssh`, `account` and `firewall`, there is no old state. Install the binary as above. In every other case, finish each plan with the old helper first. Run these steps as root:
+
+1.  On the tool's machine, approve no fix for this target until the new helper is installed.
+2.  List the plans:
+
+    ```sh
+    /usr/local/sbin/seawall-helper inspect pending
+    ```
+
+3.  Reverse each plan with `/usr/local/sbin/seawall-helper reverse <plan id>`. If you still want the fix, make a new plan after the install.
+
+    To keep an SSH or account change for good, run `/usr/local/sbin/seawall-helper confirm <plan id>` instead. After step 5, no helper can undo that change. Always reverse a firewall plan, because the rules of some earlier versions do not last over a reboot.
+4.  Make sure that no timer is left. This command must list no timer:
+
+    ```sh
+    systemctl list-timers --all 'seawall-reverse-*'
+    ```
+
+5.  Remove the old state:
+
+    ```sh
+    rm -rf /var/lib/seawall-target
+    ```
+
+6.  Install the binary as above.
+
+If you install the new helper first, each old plan stays as it is on the target. An old timer then finds no saved state, so it reverses nothing. `confirm` and `reverse` exit 1 with `no applied step for <plan id>`. To repair this, install the old helper again and start at step 2.
+
+The new helper does not know which signed plans the old one used. A copy of such a plan can run once more until its `not-after` time, at most 7 days and 5 minutes after the approval. Only somebody who holds the executor or the write key can send it. If you do not trust one of them, wait until that time before step 6.
 
 ### Install the firewall boot unit
 
@@ -165,32 +193,6 @@ The column `TARGET` must show `/`, `/usr` or `/etc`. If it shows another folder,
 On a target that has the boot unit of an earlier version, do the same steps again. Look at the commands of `nftables.service` first, because you or a package can have changed them since. The install commands replace the unit file and both drop-ins, and leave `seawall-path.conf` as it is. A target without `00-seawall.conf` works as before: a restricted port is open for a moment at each start, reload and stop. The earlier unit file can upset the start order of a target with a mount on the network. Install the new helper too: an earlier one loads a table that nobody confirmed.
 
 "The firewall boot unit" below describes what the unit does.
-
-### Keep the firewall fixes of an earlier helper
-
-An earlier helper wrote no table file when it confirmed a firewall fix, or a table file with no mark. The next reboot removes the rule of such a fix. Do these steps before that reboot, while the table is still loaded. Run them as root:
-
-1.  Install the new helper, the boot unit and the drop-ins as above, with `systemctl daemon-reload`.
-2.  List the firewall plans of the target:
-
-    ```sh
-    grep -l '^firewall_restrict_port ' /var/lib/seawall-target/*/step
-    ```
-
-    The name of the folder is the plan id.
-3.  Leave out each plan that has a timer in the output of this command, because nobody has confirmed it yet:
-
-    ```sh
-    systemctl list-timers --all 'seawall-reverse-*'
-    ```
-
-4.  For each other plan, run `/usr/local/sbin/seawall-helper confirm <plan id>`. It writes the table file and its mark. You can run it again for a plan that has both already.
-5.  Run `/usr/local/sbin/seawall-helper inspect seawall_tables`. It prints `seawall-<plan id> loaded` for each of these plans.
-
-Two answers of `confirm` need another step:
-
-*   The table is not loaded: a reboot has already removed the rule. Reverse the plan and make a new one.
-*   A reverse of the plan failed: `confirm` never succeeds for this plan. Repair the cause and reverse the plan.
 
 ## 4. Install the permission rule
 
@@ -381,7 +383,7 @@ After the install, step 7 prints the installed checksum, and `seawall scope chec
 | `listening` | A TCP port from 1 to 65535, with no leading zero | `not-listening`, `local-only`, `non-local firewall=allowed`, `non-local firewall=restricted` or `non-local firewall=blocked` |
 | `package_version` | A package name that matches `^[a-z0-9][a-z0-9+.-]+$` | The installed version, such as `1:10.0p1-7+deb13u4`, or `not-installed`. The `dpkg` states `installed`, `triggers-pending`, `triggers-awaited`, `half-configured` and `unpacked` count as installed. `not-installed` and `config-files` give `not-installed`. Any other state, such as `half-installed`, exits 1 |
 | `helper_checksum` | None | The 64 hex digits of the SHA-256 checksum of `/usr/local/sbin/seawall-helper` |
-| `pending` | None | The plan ids with a saved state or a scheduled reverse, one per line and sorted, or `none`. When the folder of the saved states cannot be read, the helper exits 1 and never prints `none` |
+| `pending` | None | The plan ids with a saved state or a scheduled reverse, one per line and sorted, or `none`. A run that was cut off can leave the name of a plan with no saved state, and `reverse` clears it. When a folder of the names cannot be read, the helper exits 1 and never prints `none` |
 | `approver_keys` | None | `<key id> <SHA256 fingerprint>` for each key of `/etc/seawall-target/approvers`, one per line in file order. The line `hardware-keys-only` comes first when the file has it and at least one key. The value is `none` when the file has no key line, and `invalid <reason>` when the file is invalid. The reasons are `missing`, `not_regular`, `bad_owner`, `bad_mode`, `bad_line`, `too_many`, `duplicate_id`, `duplicate_key`, `too_big` (more than 64 KiB) and `file_key` (an `ssh-ed25519` key next to the line `hardware-keys-only`). Each value exits 0 |
 | `nonce` | The nonce of a signed plan: 32 lower-case hex digits | `unused` when no `apply` and no `apply cancel` claimed the nonce. `held` when it is claimed and a run of the helper holds the lock `/var/lib/seawall-target/.lock`, also a run of another plan. `used` when it is claimed and that lock is free, so the plan can change nothing any more |
 | `os_release` | None | The distribution as `<id> <version>`: the values of `ID` and `VERSION_ID` in `/etc/os-release`, such as `debian 13` or `ubuntu 24.04`. The helper reads only `/etc/os-release` and never falls back to `/usr/lib/os-release`. On Debian and Ubuntu the first is a link to the second. A missing file, a missing or repeated `ID` or `VERSION_ID`, or a value outside `^[a-z0-9._-]+$` exits 1. Debian testing and unstable have no `VERSION_ID`, so they exit 1 |
@@ -487,10 +489,10 @@ The helper reads each fact with these commands, the same on each release:
 | `listening <port>` | `ss -Hltn`, field 4, then `nft list ruleset`. When the firewall part is `allowed`, `nft list ruleset` a second time |
 | `package_version <name>` | `dpkg-query -W -f='${db:Status-Status} ${Version}\n' <name>` |
 | `helper_checksum` | The SHA-256 of `/usr/local/sbin/seawall-helper` |
-| `pending` | The folders under `/var/lib/seawall-target/`, then `systemctl list-units --all --plain --no-legend --no-pager --type=timer 'seawall-reverse-*.timer'` |
+| `pending` | The names in the folders `ssh`, `account` and `firewall` of `/var/lib/seawall-pending/`, then `systemctl list-units --all --plain --no-legend --no-pager --type=timer 'seawall-reverse-*.timer'` |
 | `os_release` | `/etc/os-release` |
 | `approver_keys` | `/etc/seawall-target/approvers`, opened with no link on its path |
-| `nonce <nonce>` | The entry of that name in `/var/lib/seawall-target/signed/`, then the lock on `/var/lib/seawall-target/.lock`. It tries the lock once and never waits. It runs no command |
+| `nonce <nonce>` | The entry of that name in `ssh/signed/`, `account/signed/` and `firewall/signed/` of `/var/lib/seawall-target/`, then the lock on `/var/lib/seawall-target/.lock`. It tries the lock once and never waits. It runs no command |
 | `sshd_option <keyword>` | `sshd -T` |
 | `sshd_host_keys` | `sshd -T`, then the same as for `file_meta` for each path of its `hostkey` lines |
 | `sshd_match_keywords` | `/etc/ssh/sshd_config` and its `Include` files. It runs no command |
@@ -839,7 +841,7 @@ Before it changes anything, `apply` checks the signed plan in this order. It ref
 
 `plan_replayed` comes last, under the first lock. The wait for the lock can last up to 60 seconds, so `apply` reads the clock again there. A plan whose `not-after` passed during the wait gets `plan_expired`. For `firewall_restrict_port`, `apply` reads the clock once more when it has the second lock, and the plan is used by then. A plan id that has a saved state or a timer exits 3 instead of both. The list of exit codes in "The saved states, the lock and the timers" says why.
 
-As its first act under the first lock, `apply` creates the nonce file `/var/lib/seawall-target/signed/<nonce>` and writes it to the disk. Then it checks the plan id and the precondition of the step type, and only then changes anything. So a signed plan runs at most once. This holds also when a check under the lock or the step fails, or the target loses power. After such an `apply`, repair the cause and make a new plan, because this one is used.
+As its first act under the first lock, `apply` creates the nonce file `/var/lib/seawall-target/<kind>/signed/<nonce>` and writes it to the disk. Then it checks the plan id and the precondition of the step type, and only then changes anything. So a signed plan runs at most once. This holds also when a check under the lock or the step fails, or the target loses power. After such an `apply`, repair the cause and make a new plan, because this one is used.
 
 When the file cannot reach the disk, such as on a full disk, `apply` exits 1 and changes nothing. The reason is `cannot write` or `cannot sync` with the path, and the plan is used too. When the helper cannot create the file, the reason is `cannot create` with the path, and the plan is not used. A refusal before the lock leaves no nonce file, and the same signed plan can come again. An `apply` that does not get the first lock creates the nonce file too, so a later copy gets `plan_replayed`.
 
@@ -963,7 +965,7 @@ If the mark is `confirmed` or `stopping-timer`, there are two causes, and they n
 To tell them apart, look at the target first:
 
 ```sh
-ls /var/lib/seawall-target/<plan id>/reverse-failed
+ls /var/lib/seawall-target/firewall/<plan id>/reverse-failed
 ```
 
 If the file exists, a reverse failed. If it does not exist, that proves nothing: a reverse that cannot write to the folder leaves no such file.
@@ -991,15 +993,31 @@ In every other case, reverse the plan again with `seawall fix reverse <plan id>`
 
 The record does not show two kinds of reverse. One is a `seawall-helper reverse` that somebody ran by hand on the target. The other is a reverse that ended with `record_failed`. After either one, reverse the plan again too. The journal of `seawall-reverse-<plan id>.service` holds only the reverse of the timer, not one that a person sent.
 
-On a read-only file system, `reverse` cannot open the lock. It then exits 1 and leaves the table loaded. The check does not find that table.
+On a read-only file system, the result of `reverse` depends on what is read-only:
+
+*   The state folder: `reverse` exits 1 with `/var/lib/seawall-target/firewall is on a read-only file system` and changes nothing. The table stays loaded, and the check does not find it.
+*   Only `/etc`: `reverse` deletes the table. It then exits 2, because it cannot remove the table file and the mark. The saved state stays.
+
+In both cases, make the file system writable and run the `reverse` again.
 
 ### A plan with no saved state
 
 If somebody removed `/var/lib/seawall-target` or the folder of a plan, the confirmed tables of those plans still load at each boot. `confirm` and `reverse` need the saved state, and both exit 1 with `no applied step for <plan id>`.
 
-If `/var` is a mount of its own, run `findmnt /var` first. If it shows nothing, repair the mount and send the `reverse` again. If you have a backup of the folder, restore it. Then `reverse` works again.
+The folder can also be hidden, because a mount is missing. Check this before you run `reverse`:
 
-If you have neither, and you want to undo the rule, remove its files and its table by hand. Run as root, in this order:
+```sh
+findmnt -n -o TARGET -T /var/lib/seawall-target
+findmnt --fstab -n -o TARGET -T /var/lib/seawall-target
+```
+
+The first command prints the mount that holds the folder now. The second one prints the mount that `/etc/fstab` gives for it. If the two differ, repair the mount first. If you mount `/var` without `/etc/fstab`, check that mount by hand.
+
+If you have a backup, restore `/var/lib/seawall-target` and `/var/lib/seawall-pending` together. Then `reverse` works again.
+
+If no mount is missing and you have no backup, run `/usr/local/sbin/seawall-helper reverse <plan id>` as root. It exits 1 with the same reason. It also clears the name of the plan in `/var/lib/seawall-pending`, so `pending` no longer lists the plan. If the reason also says `cannot remove` with a path, repair that path and run the `reverse` again. The change itself stays on the target.
+
+To undo a firewall rule, remove its files and its table by hand. Run as root, in this order:
 
 ```sh
 rm -f /etc/seawall-target/nftables/seawall-<plan id>.mark
@@ -1061,7 +1079,7 @@ At the end, delete the other rules that open the SSH port to every address, such
 
 The helper also runs on Debian 11 and Ubuntu 20.04 LTS. Only the check `boot-os-supported` runs on them today. So `seawall check` gives `not_checked` with `no_checks_for_distribution` for such a target, and then the line of that check.
 
-The test range has virtual machines of Debian 12 and Ubuntu 22.04. On Debian 11 and Ubuntu 20.04, the facts and the firewall boot unit ran only in containers. A container uses the kernel of its host, so these runs do not show how the helper behaves on the kernel of the release.
+The test range has virtual machines of Debian 12 and Ubuntu 22.04. On Debian 11 and Ubuntu 20.04, the facts, the fixes with their reverses and the firewall boot unit ran only in containers. A container uses the kernel of its host, so these runs do not show how the helper behaves on the kernel of the release.
 
 The limits on Debian 11 and Ubuntu 20.04 are:
 
@@ -1072,10 +1090,14 @@ The limits on Debian 11 and Ubuntu 20.04 are:
 
 ## The saved states, the lock and the timers
 
-*   `apply` saves the prior state in `/var/lib/seawall-target/<plan id>/` before it changes anything. The directory is mode 0700 and owned by root. The whole saved state is on the disk before the first change, so `reverse` still works after a power loss. `reverse` removes it when the restored state is on the disk, and `confirm` keeps it. When a power loss cuts `reverse` off and `pending` still lists the plan id, run `reverse` again. After a signed plan, it also holds the file `signature`, with the lines `nonce <nonce>`, `key <key id>` and `block-sha256 <SHA-256 of the block>`.
-*   The folder `/var/lib/seawall-target/signed/` holds one file for each nonce of a signed plan that `apply` or `apply cancel` used, with the line `not-after <time>`. `apply` removes the files whose `not-after` passed more than a day ago. The plan id `signed` is reserved for this folder: `apply`, `confirm` and `reverse` refuse it with exit 1, and `pending` does not list it.
-*   `apply`, `confirm` and `reverse` take a lock on `/var/lib/seawall-target/.lock`. For `firewall_restrict_port`, they then take a second lock on `/etc/seawall-target/.lock`. `load-tables` and `load-ruleset` take only the second one, so they need nothing in `/var`. A reverse that the timer starts waits for each lock with no time limit. `load-tables` waits at most 5 minutes, `load-ruleset` at most 10 seconds, and every other run at most 60 seconds for both locks together. An `apply` whose wait for the first lock ends, or that cannot open that lock file, claims the nonce of its plan without the lock. It exits 1 then, or 3 when another run claimed the nonce first. An `apply` that waits for the second lock claimed the nonce before that wait, so it exits 1 when the wait ends. `confirm` and `reverse` exit 1. `load-tables` and `load-ruleset` load nothing and exit 1. `load-ruleset` holds the lock while `nft` reads your ruleset file, for at most about 2 minutes. If the wait of a `confirm` or a `reverse` ends during that time, send it again.
-*   When the second lock file cannot be opened, `apply` exits 1 with the nonce used, `confirm` exits 2, and `load-tables` and `load-ruleset` exit 1. None of them changes anything else. `reverse` goes on without the lock. When the file is missing, `load-tables` and `load-ruleset` load the tables without the lock, and the other modes make it.
+*   Each kind of fix has folders of its own. `<kind>` is `ssh` for `ssh_disable_password_login`, `account` for `account_lock` and `firewall` for `firewall_restrict_port`. No step touches the folders of another kind. This limits a fault in the code of one kind. It does not limit a helper that somebody took over, because every kind runs as root in the same program. The SSH fix and the account fix stay as strong as root.
+*   `apply` saves the prior state in `/var/lib/seawall-target/<kind>/<plan id>/` before it changes anything. The directory is mode 0700 and owned by root. The whole saved state is on the disk before the first change, so `reverse` still works after a power loss. `reverse` removes it when the restored state is on the disk, and `confirm` keeps it. When a power loss cuts `reverse` off and `pending` still lists the plan id, run `reverse` again. If the saved state is gone already, that `reverse` exits 1 and clears the name. After a signed plan, it also holds the file `signature`, with the lines `nonce <nonce>`, `key <key id>` and `block-sha256 <SHA-256 of the block>`.
+*   The folder `/var/lib/seawall-pending/<kind>/` holds an empty file for each saved state, with the plan id as its name. `pending` reads these names and not the saved states. The folders have mode 0755, so every account on the target can read the plan ids. The timers show the same ids. `apply` writes the name before the saved state is in place, and `reverse` removes it last. When `apply` cannot write the name, it exits 1 and changes nothing. When `reverse` cannot remove it, it keeps the saved state and exits 2. Never remove `/var/lib/seawall-pending` alone, because `pending` then hides the confirmed plans.
+*   The folder `/var/lib/seawall-target/<kind>/signed/` holds one file for each nonce of a signed plan that `apply` or `apply cancel` used, with the line `not-after <time>`. `apply` removes the files of its kind whose `not-after` passed more than a day ago. The plan id `signed` is reserved for this folder: `apply`, `confirm` and `reverse` refuse it with exit 1, and `pending` does not list it.
+*   `apply`, `confirm` and `reverse` take a lock on `/var/lib/seawall-target/.lock`, which is common to every kind. For `firewall_restrict_port`, they then take a second lock on `/etc/seawall-target/.lock`. `load-tables` and `load-ruleset` take only the second one, so they need nothing in `/var`. A reverse that the timer starts waits for each lock with no time limit. `load-tables` waits at most 5 minutes, `load-ruleset` at most 10 seconds, and every other run at most 60 seconds for both locks together. An `apply` whose wait for the first lock ends, or that cannot open that lock file, claims the nonce of its plan without the lock. It exits 1 then, or 3 when another run claimed the nonce first. An `apply` that waits for the second lock claimed the nonce before that wait, so it exits 1 when the wait ends. `confirm` and `reverse` exit 1. `load-tables` and `load-ruleset` load nothing and exit 1. `load-ruleset` holds the lock while `nft` reads your ruleset file, for at most about 2 minutes. If the wait of a `confirm` or a `reverse` ends during that time, send it again.
+*   `/var/lib/seawall-target` must not be on NFS. The helper opens the lock files for reading only, and NFS gives no exclusive lock on such a file. Each write mode then exits 1 with `cannot take the lock` and the path.
+*   When `/var/lib/seawall-target` is on a read-only file system, `apply`, `confirm` and `reverse` exit 1 and change nothing. The reason names the folder. A timer that fires then reverses nothing either, and it fires only once. Make the file system writable and run `reverse`.
+*   When the second lock file cannot be opened, or its folder is on a read-only file system, `apply` exits 1 with the nonce used and `confirm` exits 2. `load-tables` and `load-ruleset` exit 1 when they cannot open the file. None of them changes anything else. `reverse` goes on without the lock. When the file is missing, `load-tables` and `load-ruleset` load the tables without the lock, and the other modes make it.
 *   With a guard delay, `apply` starts a transient timer `seawall-reverse-<plan id>.timer` with `systemd-run` before it does the step:
 
     ```text

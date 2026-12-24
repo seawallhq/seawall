@@ -107,7 +107,7 @@ mod tests {
         );
         // A link, a file or a folder that cannot be opened.
         for kind in [
-            (|| FsError::NotDirectory) as fn() -> FsError,
+            (|| FsError::NotRegular) as fn() -> FsError,
             || FsError::Io(io::Error::from(io::ErrorKind::NotADirectory)),
             || {
                 FsError::Io(io::Error::from_raw_os_error(

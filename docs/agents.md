@@ -2514,6 +2514,7 @@ It takes these steps for each target of those plans, one target after the other:
 3.  It reads the helper's fact `nonce` for each plan, which says whether the block is used.
     The answer to the `cancel` alone settles nothing.
 4.  It reads the helper's fact `pending`: the plan ids with a saved state or an armed timer on the target.
+    A run of the helper that was cut off can also leave the name of a plan that has neither.
 
 Then it writes one `outcome` line for each open action, with `corr` the plan id:
 
@@ -2522,7 +2523,7 @@ Then it writes one `outcome` line for each open action, with `corr` the plan id:
 | The scope file or the read key is invalid, the target is not in scope, or the gate or a read fails | `unknown`, with the reason |
 | `nonce` is `held`: the block is used, and a run of the helper still works on the target | `unknown`, with the reason `write_lock_held` |
 | `nonce` is `unused`, and the `not-after` passed less than 5 minutes ago or not yet | `unknown`, with the reason `block_not_used` |
-| `pending` lists the plan id: the step is applied, or the timer can still reverse it | `unknown` |
+| `pending` lists the plan id: the step is applied, the timer can still reverse it, or a run that was cut off left the name | `unknown` |
 | `pending` does not list the plan id, and `nonce` is `used`, or `unused` more than 5 minutes after the `not-after` | `failed` for an apply, `reversed` for a reverse |
 
 The steps for one target take at most 270 seconds.
@@ -2541,13 +2542,24 @@ When the target holds a saved state of the plan, an approver can reverse it with
 A plan that ended `reverse_failed` gets no new line when the gateway cannot settle it.
 It goes back into the plan table in plan state `reverse_failed`.
 When the gateway can settle it, it writes an `outcome` line, action `reverse`, state `reversed`, and the target is free.
-So a person who removed the saved state by hand frees the target with a restart.
 
-Without a saved state, `fix_reverse` changes nothing and leaves the plan `unknown`.
-Only another start of the gateway can then settle it.
-Tell the person what to do first, by the `reason` of the `outcome` line.
+Without a saved state, `fix_reverse` does not change the server and leaves the plan `unknown`.
+The helper only clears the name of the plan that `pending` lists, and exits 1.
+Only another start of the gateway can then settle the plan.
+
+If a person removed the saved state by hand, tell them to take these steps in this order:
+
+1.  Make sure that no mount of `/var` or of `/var/lib/seawall-target` is missing and that there is no backup to restore.
+    "A plan with no saved state" in [helper/install.md](../helper/install.md) gives the commands.
+2.  Run `/usr/local/sbin/seawall-helper reverse <plan id>` as root on the target, or `fix_reverse`.
+    Each one clears the name and fails, because there is nothing to restore.
+3.  Restart the gateway.
+    It frees the target when the signed block can never run again, as the table above says.
+
+For every other plan that stays `unknown`, the `reason` of the `outcome` line decides what to do first.
 The table is also for an `outcome` line of `fix_approve` with state `unknown`.
-`outputs.cancel.error` is the `cancel_error` of the table in "seawall fix approve", which gives the repair for each error:
+`outputs.cancel.error` is the `cancel_error` of the table in "seawall fix approve", which gives the repair for each error.
+Tell the person what to repair or wait for:
 
 | Reason | What to repair or wait for |
 | --- | --- |

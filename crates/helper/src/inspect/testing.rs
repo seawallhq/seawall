@@ -16,7 +16,7 @@ use super::accounts::{GROUP, PASSWD, SHADOW};
 use super::login_files::{BASH_BASHRC, ENVIRONMENT, PROFILE, PROFILE_D, ROOT_BASHRC, SHELLS};
 use super::packages::DPKG_FORMAT;
 use super::{
-    Cannot, HELPER_PATH, Host, LOGIN_DEFS, RULESET_RETRY_TIME, STATE_DIR, TABLES_DIR, batch_on,
+    Cannot, HELPER_PATH, Host, LOGIN_DEFS, PENDING_DIR, RULESET_RETRY_TIME, TABLES_DIR, batch_on,
     run_on,
 };
 use crate::BatchEntry;
@@ -83,6 +83,9 @@ pub(crate) enum Exit {
     Signal,
 }
 
+/// The names in a folder, or how the read of it fails.
+pub(crate) type Names = Result<Vec<String>, fn() -> io::Error>;
+
 /// One answer of a program that has a list of them.
 #[derive(Clone)]
 pub(crate) struct Answer {
@@ -141,7 +144,9 @@ pub(crate) struct Fake {
     pub(crate) links: HashMap<PathBuf, Result<PathBuf, io::ErrorKind>>,
     pub(crate) globs: HashMap<String, Vec<PathBuf>>,
     pub(crate) helper: Option<Vec<u8>>,
-    pub(crate) plans: Option<Vec<String>>,
+    /// The names of the waiting plans in the folder of each kind, or how it fails. A kind with no
+    /// entry has no folder.
+    pub(crate) pending: HashMap<String, Names>,
     pub(crate) now: SystemTime,
     /// The pauses between tries, in order. None of them sleeps.
     pub(crate) pauses: RefCell<Vec<Duration>>,
@@ -167,8 +172,8 @@ pub(crate) struct Fake {
     pub(crate) matches: HashMap<String, Vec<PathBuf>>,
     /// Patterns with a folder that cannot be read.
     pub(crate) closed: HashSet<String>,
-    /// Whether the nonce file exists. `None` cannot be read.
-    pub(crate) nonce: Option<bool>,
+    /// Whether each nonce file exists. `None` cannot be read. Any other path has no file.
+    pub(crate) nonces: HashMap<PathBuf, Option<bool>>,
     /// Whether the lock of the write modes is free. `None` cannot be read.
     pub(crate) lock_free: Option<bool>,
 }
@@ -190,7 +195,7 @@ impl Fake {
             links: HashMap::new(),
             globs: HashMap::new(),
             helper: None,
-            plans: Some(Vec::new()),
+            pending: HashMap::new(),
             now: UNIX_EPOCH + Duration::from_secs(20_806 * 86_400 + 3600),
             pauses: RefCell::new(Vec::new()),
             clock: Cell::new(Duration::ZERO),
@@ -206,9 +211,16 @@ impl Fake {
             metas: HashMap::new(),
             matches: HashMap::new(),
             closed: HashSet::new(),
-            nonce: Some(false),
+            nonces: HashMap::new(),
             lock_free: Some(true),
         }
+    }
+
+    /// The names of the waiting plans of one kind.
+    pub(crate) fn names(mut self, kind: &str, names: &[&str]) -> Self {
+        let names = names.iter().map(|n| n.to_string()).collect();
+        self.pending.insert(kind.to_string(), Ok(names));
+        self
     }
 
     pub(crate) fn program(self, command: &str, code: i32, out: &str) -> Self {
@@ -495,14 +507,6 @@ impl Host for Fake {
         }
     }
 
-    fn plan_dirs(&self, dir: &Path) -> Result<Vec<String>, FsError> {
-        assert_eq!(dir, Path::new(STATE_DIR));
-        if self.denied.contains(dir) {
-            return Err(FsError::Io(io::ErrorKind::PermissionDenied.into()));
-        }
-        self.plans.clone().ok_or(FsError::NotDirectory)
-    }
-
     fn now(&self) -> SystemTime {
         self.now
     }
@@ -533,13 +537,23 @@ impl Host for Fake {
     }
 
     fn list_names(&self, dir: &Path) -> Result<Vec<String>, FsError> {
+        if let Ok(kind) = dir.strip_prefix(PENDING_DIR) {
+            return match self.pending.get(kind.to_str().unwrap()) {
+                None => Err(FsError::Io(io::ErrorKind::NotFound.into())),
+                Some(names) => names.clone().map_err(|e| FsError::Io(e())),
+            };
+        }
         assert_eq!(dir, Path::new(TABLES_DIR));
         self.tables.clone().map_err(|e| e())
     }
 
     fn has_entry(&self, path: &Path) -> Result<bool, FsError> {
         self.read.borrow_mut().push(path.to_path_buf());
-        self.nonce.ok_or(FsError::NotDirectory)
+        self.nonces
+            .get(path)
+            .copied()
+            .unwrap_or(Some(false))
+            .ok_or(FsError::NotRegular)
     }
 
     fn lock_is_free(&self, path: &Path) -> Result<bool, FsError> {

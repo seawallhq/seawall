@@ -1,0 +1,78 @@
+//! The kinds of fix. The helper keeps the state of each kind in a folder of its own, so that a fault
+//! in one kind cannot change what another kind puts back. The three kinds still run in one program
+//! with every right of root, so this limits a fault of the code and not a helper that somebody took
+//! over.
+
+use protocol::steps::StepType;
+
+/// A kind of fix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// The settings of the SSH server.
+    Ssh,
+    /// The local accounts.
+    Account,
+    /// The firewall tables.
+    Firewall,
+}
+
+impl Kind {
+    /// Every kind.
+    pub const ALL: [Self; 3] = [Self::Ssh, Self::Account, Self::Firewall];
+
+    /// The name of the kind's folder, in the state folder and in the folder of the names of the
+    /// waiting plans.
+    pub const fn folder(self) -> &'static str {
+        match self {
+            Self::Ssh => "ssh",
+            Self::Account => "account",
+            Self::Firewall => "firewall",
+        }
+    }
+
+    /// The kind of a step type, or `None` for one that the helper does not perform. The match names
+    /// every step type, so a new one does not compile until somebody chose its kind.
+    pub const fn of(step: StepType) -> Option<Self> {
+        match step {
+            StepType::SshDisablePasswordLogin => Some(Self::Ssh),
+            StepType::AccountLock => Some(Self::Account),
+            StepType::FirewallRestrictPort => Some(Self::Firewall),
+            StepType::SshdSet
+            | StepType::SysctlSet
+            | StepType::ConfigSet
+            | StepType::SudoDefaultSet
+            | StepType::FileRestrict
+            | StepType::GlobRestrict
+            | StepType::KmodDisable
+            | StepType::ServiceDisable
+            | StepType::ServiceEnable
+            | StepType::AuditRulesAdd
+            | StepType::AccountLockEmpty
+            | StepType::AccountNologin
+            | StepType::LogfileRestrict
+            | StepType::FirewallDefaultDrop
+            | StepType::MountOptionAdd => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use protocol::steps::IMPLEMENTED_STEPS;
+
+    use super::*;
+
+    /// A step type that joins `IMPLEMENTED_STEPS` needs a kind, and only then.
+    #[test]
+    fn each_implemented_step_has_a_kind() {
+        for step in StepType::ALL {
+            assert_eq!(
+                Kind::of(step).is_some(),
+                IMPLEMENTED_STEPS.contains(&step),
+                "{step:?}"
+            );
+        }
+        let folders = Kind::ALL.map(Kind::folder);
+        assert_eq!(folders, ["ssh", "account", "firewall"]);
+    }
+}

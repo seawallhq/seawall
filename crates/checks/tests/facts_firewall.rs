@@ -153,7 +153,7 @@ fn the_advice_of_a_missing_table_restarts_only_a_fix_that_was_not_reversed() {
         "helper/install.md",
         "Only if ",
         "action apply and state applied",
-        "/var/lib/seawall-target/<plan id> has no file ",
+        "/var/lib/seawall-target/firewall/<plan id> has no file ",
         "reverse-failed",
         "systemctl restart seawall-firewall.service",
         "Else run ",
