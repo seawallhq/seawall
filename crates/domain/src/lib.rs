@@ -13,7 +13,8 @@
 //! messages between the gateway and the probe. [`runs`] makes run ids, and [`reasons`] names why
 //! something did not happen. [`classify`] gives an address of a host its class, from the provider
 //! list of [`data`]. [`mail`] judges the mail and DNS settings of a domain from the answers of the
-//! resolver.
+//! resolver. [`ct`] reads the names under a domain from the answers of the certificate log searches,
+//! and [`rdap`] the owner of an address from the answer of its registry.
 //!
 //! The crate opens no file and writes no record line. Only [`dns`] opens a network connection. An
 //! input from the network never panics: every failure is a value.
@@ -26,6 +27,7 @@
 
 pub mod allowlist;
 pub mod classify;
+pub mod ct;
 pub mod data;
 pub mod decision;
 pub mod dns;
@@ -35,6 +37,7 @@ pub mod mail;
 pub mod net;
 pub mod proof;
 pub mod protocol;
+pub mod rdap;
 pub mod reasons;
 pub mod runs;
 pub mod state;

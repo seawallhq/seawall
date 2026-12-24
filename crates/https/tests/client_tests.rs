@@ -4,6 +4,7 @@
 
 use std::net::IpAddr;
 use std::process::Command;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use https::{Checked, Client, HttpsError, Limits};
@@ -185,6 +186,33 @@ fn a_server_that_stalls_is_a_timeout() {
         );
         assert!(start.elapsed() < Duration::from_secs(10), "{path}");
     }
+}
+
+#[test]
+fn an_abort_ends_a_request() {
+    let head = b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\nbody".to_vec();
+    for stalled in [Vec::new(), head] {
+        let server = Server::with_name(HOST, [("/", Reply::Stall(stalled))]);
+        let client = Client::new(&server.roots(), LIMITS);
+        let request = client.request(&url(&server, HOST, "/"), &local(HOST), LIMITS);
+        let aborter = request.aborter();
+        let sent = thread::spawn(move || request.send());
+        server.wait_for_requests(1);
+        drop(aborter);
+        // Without the abort, the end is a timeout.
+        assert!(is_failed(sent.join().unwrap()));
+        server.wait_until_closed();
+    }
+}
+
+#[test]
+fn a_request_that_was_aborted_before_its_start_sends_nothing() {
+    let server = Server::with_name(HOST, [("/", ok(b"body"))]);
+    let client = Client::new(&server.roots(), LIMITS);
+    let request = client.request(&url(&server, HOST, "/"), &local(HOST), LIMITS);
+    drop(request.aborter());
+    assert!(is_failed(request.send()));
+    assert!(server.requests().is_empty());
 }
 
 #[test]

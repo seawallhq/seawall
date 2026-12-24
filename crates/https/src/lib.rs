@@ -4,7 +4,8 @@
 //! allows: a [`Checked`] holds them, and [`Client::get`] needs one. It follows no redirect and
 //! takes no proxy from the environment. crates/https/README.md says why it is built on `ureq`.
 //!
-//! [`Client::get`] blocks, so an async caller runs it on a blocking thread.
+//! [`Client::get`] blocks, so an async caller runs it on a blocking thread. A caller that can lose
+//! interest makes a [`Request`] with [`Client::request`] in its place, and keeps its [`Aborter`].
 
 #![forbid(unsafe_code)]
 
@@ -166,7 +167,28 @@ pub struct Limits {
 #[derive(Debug)]
 pub struct Client {
     config: Config,
-    max_bytes: u64,
+    limits: Limits,
+}
+
+/// A request that is ready to be sent, on an agent of its own.
+#[derive(Debug)]
+pub struct Request {
+    agent: Agent,
+    url: String,
+    limits: Limits,
+}
+
+/// Ends its [`Request`] when it is dropped, from any thread. A request that was not sent yet then
+/// sends nothing, and one that waits for its server fails at once. Only a TCP connect in progress
+/// goes on, for at most 30 seconds, and nothing is sent over its connection.
+#[derive(Debug)]
+pub struct Aborter(Agent);
+
+impl Drop for Aborter {
+    fn drop(&mut self) {
+        // The agent has no other request, so a finished one loses nothing.
+        self.0.clone().shutdown();
+    }
 }
 
 /// The cryptography of the TLS connections: `ring`, the provider that the workspace uses.
@@ -212,23 +234,46 @@ impl Client {
             .max_redirects(0)
             .http_status_as_error(false)
             .tls_config(tls)
-            .timeout_global(Some(limits.time))
             .timeout_connect(Some(CONNECT_TIME))
             .timeout_recv_response(Some(RESPONSE_HEAD_TIME))
             .build();
-        Self {
-            config,
-            max_bytes: limits.bytes,
-        }
+        Self { config, limits }
     }
 
     /// The body of `url`, an `https` address whose host is the one of `checked`. Only status 200
     /// is a success, and only with a content length or chunks, so that a cut body is an error. It
     /// blocks until the answer is there.
     pub fn get(&self, url: &str, checked: &Checked) -> Result<Vec<u8>, HttpsError> {
+        self.request(url, checked, self.limits).send()
+    }
+
+    /// A request as [`Client::get`] sends it, with limits of its own.
+    pub fn request(&self, url: &str, checked: &Checked, limits: Limits) -> Request {
         let connector = DefaultConnector::default();
-        let agent = Agent::with_parts(self.config.clone(), connector, checked.clone());
-        let response = agent.get(url).call()?;
+        Request {
+            agent: Agent::with_parts(self.config.clone(), connector, checked.clone()),
+            url: url.to_owned(),
+            limits,
+        }
+    }
+}
+
+impl Request {
+    /// What ends the request when the caller drops it.
+    pub fn aborter(&self) -> Aborter {
+        Aborter(self.agent.clone())
+    }
+
+    /// Sends the request and gives the body, by the rules of [`Client::get`]. The time starts here.
+    /// It blocks until the answer is there or the request is aborted.
+    pub fn send(self) -> Result<Vec<u8>, HttpsError> {
+        let response = self
+            .agent
+            .get(&self.url)
+            .config()
+            .timeout_global(Some(self.limits.time))
+            .build()
+            .call()?;
         if response.status() != 200 {
             return Err(HttpsError::Status(response.status().as_u16()));
         }
@@ -241,13 +286,13 @@ impl Client {
         let body = response.into_body();
         if body
             .content_length()
-            .is_some_and(|length| length > self.max_bytes)
+            .is_some_and(|length| length > self.limits.bytes)
         {
             return Err(HttpsError::TooLarge);
         }
         Ok(body
             .into_with_config()
-            .limit(self.max_bytes)
+            .limit(self.limits.bytes)
             .read_to_vec()?)
     }
 }

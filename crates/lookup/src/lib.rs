@@ -3,11 +3,16 @@
 //!
 //! One connection carries one request line and one response line, in the messages of
 //! [`domain::lookup`]. The resolver of [`domain::dns`] does the work of `resolve`, and
-//! [`domain::proof`] that of `proof_dns`, which is no verdict: the caller judges it. The service
-//! keeps the delegation cache of one run, in memory only. It holds no key, opens no file and logs
-//! no name and no answer. docs/designs/domain_assessment.md, "The lookup service", gives its rules.
+//! [`domain::proof`] that of `proof_dns`, which is no verdict: the caller judges it. [`Sources`]
+//! does the work of `ct` and `rdap`, with HTTPS requests to the certificate log searches and the
+//! address registries. The service keeps the delegation cache of one run and the addresses of these
+//! services, in memory only. It holds no key and logs no name and no answer. The program reads the
+//! certificate store of the system at its start, and this library opens no file.
+//! docs/designs/domain_assessment.md, "The lookup service", gives its rules.
 
 #![forbid(unsafe_code)]
+
+mod sources;
 
 use std::fs;
 use std::io::{self, ErrorKind};
@@ -18,8 +23,15 @@ use std::time::Duration;
 
 use domain::dns::{Resolver, ResolverConfig};
 use domain::line::{Line, read_line, write_line};
-use domain::lookup::{MAX_REQUEST, MAX_RESPONSE, Refusal, Request, Response, parse_request};
+use domain::lookup::{
+    Certificates, MAX_REQUEST, MAX_RESPONSE, Refusal, Request, Response, SourceError, SourceState,
+    parse_request,
+};
 use domain::proof;
+use sources::Cache;
+#[cfg(feature = "test-ranges")]
+pub use sources::Times;
+pub use sources::{Sources, Urls};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Semaphore;
@@ -80,18 +92,21 @@ pub async fn bind(socket: &Path) -> io::Result<UnixListener> {
     Ok(listener)
 }
 
-/// The run that the service works for, and the resolver configuration. Clones share both.
+/// The run that the service works for, the resolver configuration and the services that it asks over
+/// HTTPS. Clones share them.
 #[derive(Debug, Clone)]
 pub struct Service {
     config: ResolverConfig,
     current: Arc<Mutex<Option<Run>>>,
+    /// `None` without a certificate store. Then `ct` and `rdap` fail, and the rest works.
+    sources: Option<Arc<Sources>>,
 }
 
 /// The current run.
 #[derive(Debug)]
 struct Run {
     id: String,
-    resolver: Arc<Resolver>,
+    cache: Arc<Cache>,
     /// The open requests of the run. While there is one, no other run takes over.
     open: usize,
 }
@@ -114,7 +129,15 @@ impl Service {
         Service {
             config: config.with_pace(QUERY_GAP),
             current: Arc::default(),
+            sources: None,
         }
+    }
+
+    /// The service with these certificate log searches and address registries. Without them, `ct`
+    /// and `rdap` give `source_unavailable`.
+    pub fn with_sources(mut self, sources: Sources) -> Self {
+        self.sources = Some(Arc::new(sources));
+        self
     }
 
     /// The current run. No holder of the lock waits for anything or leaves a half-made change, so
@@ -123,17 +146,17 @@ impl Service {
         self.current.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn resolver(&self) -> Arc<Resolver> {
-        Arc::new(Resolver::new(self.config.clone()))
+    fn cache(&self) -> Arc<Cache> {
+        Arc::new(Cache::new(Resolver::new(self.config.clone())))
     }
 
-    /// The resolver for a request. The request of a run is open until the caller drops the second
+    /// The resolver for a request, with what it keeps. The request of a run is open until the caller drops the second
     /// value. The requests of one run share its cache and do not wait for each other. Another run
     /// than the current one takes over with an empty cache, or gets `None` while the current one has
     /// an open request. A request without a run keeps no cache.
-    fn open(&self, run: Option<&str>) -> Option<(Arc<Resolver>, Option<Open>)> {
+    fn open(&self, run: Option<&str>) -> Option<(Arc<Cache>, Option<Open>)> {
         let Some(id) = run else {
-            return Some((self.resolver(), None));
+            return Some((self.cache(), None));
         };
         let mut current = self.current();
         if current
@@ -146,21 +169,22 @@ impl Service {
             Some(run) if run.id == id => run,
             _ => Run {
                 id: id.to_owned(),
-                resolver: self.resolver(),
+                cache: self.cache(),
                 open: 0,
             },
         };
         let run = current.insert(run);
         run.open += 1;
-        Some((run.resolver.clone(), Some(Open(self.clone()))))
+        Some((run.cache.clone(), Some(Open(self.clone()))))
     }
 
     /// Drops the cache of the run when it is the current one. Its open requests finish, and the run
-    /// stays the current one until they end. They keep the zone cuts that they still find.
+    /// stays the current one until they end. They keep the zone cuts and the addresses that they
+    /// still find.
     fn end_run(&self, id: &str) {
         let mut current = self.current();
         match current.as_ref() {
-            Some(run) if run.id == id && run.open > 0 => run.resolver.clear(),
+            Some(run) if run.id == id && run.open > 0 => run.cache.clear(),
             Some(run) if run.id == id => *current = None,
             _ => {}
         }
@@ -171,16 +195,41 @@ impl Service {
         let busy = || Response::refused(Refusal::Busy, Some("another run has an open request"));
         match request {
             Request::Resolve { run, name, types } => {
-                let Some((resolver, _open)) = self.open(run.as_deref()) else {
+                let Some((cache, _open)) = self.open(run.as_deref()) else {
                     return busy();
                 };
-                Response::Resolved(resolver.resolve(&name, &types).await)
+                Response::Resolved(cache.resolver.resolve(&name, &types).await)
             }
             Request::ProofDns { run, domain, token } => {
-                let Some((resolver, _open)) = self.open(run.as_deref()) else {
+                let Some((cache, _open)) = self.open(run.as_deref()) else {
                     return busy();
                 };
-                Response::Proof(proof::prove(&resolver, &domain, &token).await)
+                Response::Proof(proof::prove(&cache.resolver, &domain, &token).await)
+            }
+            Request::Ct { run, domain } => {
+                let Some((cache, _open)) = self.open(run.as_deref()) else {
+                    return busy();
+                };
+                let Some(sources) = &self.sources else {
+                    let failed = SourceState::Failed(SourceError::Unavailable);
+                    return Response::Ct(Certificates {
+                        sources: domain::lookup::Sources {
+                            crtsh: failed,
+                            certspotter: failed,
+                        },
+                        names: Vec::new(),
+                    });
+                };
+                Response::Ct(sources.certificates(&cache, &domain).await)
+            }
+            Request::Rdap { run, address } => {
+                let Some((cache, _open)) = self.open(run.as_deref()) else {
+                    return busy();
+                };
+                let Some(sources) = &self.sources else {
+                    return Response::Rdap(Err(SourceError::Unavailable));
+                };
+                Response::Rdap(sources.network(&cache, address).await)
             }
             Request::EndRun { run } => {
                 self.end_run(&run);
