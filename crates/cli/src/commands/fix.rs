@@ -13,7 +13,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use protocol::args::{valid_plan_id, valid_port, valid_table_id};
+use protocol::args::{valid_plan_id, valid_port, valid_table_id, valid_unit_name};
 use protocol::plan_block::valid_target_name;
 use protocol::steps::HealthType;
 use serde_json::{Map, Value};
@@ -47,11 +47,11 @@ const FIX_PLAN_LIMITS: Limits = Limits {
     timeout_hint: REQUEST_HINT,
 };
 
-/// `fix approve`: `apply` (an executor request of at most `EXECUTOR_SECONDS`, 180), the health
-/// checks (`ssh_reconnect` 20 and `tcp_connect` 10), then `confirm` or `reverse` (180): at most 390
-/// seconds, so 570 leaves room.
+/// `fix approve`: the state of the target before the step, `apply`, the health checks, then
+/// `confirm` or `reverse`. The gateway crate gives the sum of their limits, 610 seconds, and a
+/// minute is added.
 const FIX_APPROVE_LIMITS: Limits = Limits {
-    read_timeout: Duration::from_secs(570),
+    read_timeout: Duration::from_secs(gateway::limits::FIX_APPROVE_SECONDS + 60),
     max_response: MAX_RESPONSE,
     timeout_hint: PLAN_HINT,
 };
@@ -233,6 +233,21 @@ fn health_text(health: &str) -> Option<&'static str> {
             "a TCP connection from the tool's machine to the port opens. It does not test that \
              the service answers, or a client at another address",
         ),
+        "ports_unchanged" => Some(
+            "each port that listened before the step still listens, and each TCP port that then \
+             accepted a connection from the tool's machine still does. The ports that the step \
+             closes are left out. It does not test that a service answers",
+        ),
+        "units_unchanged" => Some(
+            "no service that ran before the step failed, restarted by itself, is still starting or is \
+             gone. The services that the step stops are left out. It does not test that a service \
+             works",
+        ),
+        "fact_value" => Some(
+            "the target is read again, and the value is the one that the step sets. When the step \
+             sets none, the value from before the step passes, and so does active with the same unit \
+             file state. It does not test what uses the value",
+        ),
         _ => None,
     }
 }
@@ -375,7 +390,9 @@ fn run_outcome(line: &[u8], run: Run) -> Outcome {
         lines.push(if entry.get("passed") == Some(&Value::Bool(true)) {
             format!("health {words} passed")
         } else {
-            format!("health {words} failed {}", str_of(entry.get("reason")))
+            let item = entry.get("item").and_then(Value::as_str);
+            let reason = with_argument(str_of(entry.get("reason")), item);
+            format!("health {words} failed {reason}")
         });
     }
     let success = state == run.success();
@@ -430,7 +447,25 @@ fn parse_run(line: &[u8], run: Run) -> Result<Map<String, Value>, String> {
     Ok(map)
 }
 
-/// A health check that ran, in a `fix_approve` response.
+/// The argument of a health check: the port of `tcp_connect`, or the read of `fact_value`, which is
+/// the fact `unit` and its unit.
+fn valid_health_argument(argument: &str) -> bool {
+    valid_port(argument) || argument.strip_prefix("unit ").is_some_and(valid_unit_name)
+}
+
+/// The item of a failed health check: a port as `tcp/5432`, a unit, a value of the fact `unit` or
+/// the name of a fact.
+fn valid_health_item(item: &str) -> bool {
+    let word = |word: &str| {
+        !word.is_empty()
+            && word
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"@._:/\\-".contains(&b))
+    };
+    item.len() <= 300 && item.split(' ').all(word)
+}
+
+/// A health check that ran, in a `fix_approve` response. A gateway older than `item` sends none.
 fn check_health_result(entry: &Value) -> Result<(), String> {
     let Value::Object(entry) = entry else {
         return Err("a health check is not a JSON object".into());
@@ -439,8 +474,12 @@ fn check_health_result(entry: &Value) -> Result<(), String> {
         return Err("a health check has no known health type".into());
     }
     let argument = entry.get("argument");
-    if argument != Some(&Value::Null) && !has_form(argument, valid_port) {
-        return Err("a health check's argument is not a port or null".into());
+    if argument != Some(&Value::Null) && !has_form(argument, valid_health_argument) {
+        return Err("a health check's argument is not a port, a unit or null".into());
+    }
+    let item = entry.get("item");
+    if !matches!(item, None | Some(Value::Null)) && !has_form(item, valid_health_item) {
+        return Err("a health check's item does not have its form".into());
     }
     match entry.get("passed") {
         Some(Value::Bool(true)) => Ok(()),
@@ -666,10 +705,8 @@ mod tests {
     /// gateway answers before the command gives up.
     #[test]
     fn the_approve_and_reverse_limits_cover_the_gateway() {
-        use gateway::limits::EXECUTOR_SECONDS;
-        // `ssh_reconnect` has 20 seconds and `tcp_connect` 10. A plan has each at most once.
-        let health = 20 + 10;
-        let approve = Duration::from_secs(2 * EXECUTOR_SECONDS + health + 60);
+        use gateway::limits::{EXECUTOR_SECONDS, FIX_APPROVE_SECONDS};
+        let approve = Duration::from_secs(FIX_APPROVE_SECONDS + 60);
         assert!(FIX_APPROVE_LIMITS.read_timeout >= approve);
         let reverse = Duration::from_secs(EXECUTOR_SECONDS + 60);
         assert!(FIX_REVERSE_LIMITS.read_timeout >= reverse);
@@ -838,6 +875,127 @@ mod tests {
                 "health tcp_connect 8080 failed connect_failed"
             ]
         );
+    }
+
+    #[test]
+    fn approve_names_what_a_health_check_failed_on() {
+        let escaped = "dev-disk\\x2dby.service";
+        for (health, argument, reason, item, line) in [
+            (
+                "ports_unchanged",
+                Value::Null,
+                "port_lost",
+                json!("tcp/5432"),
+                "health ports_unchanged failed port_lost tcp/5432".to_string(),
+            ),
+            (
+                "units_unchanged",
+                Value::Null,
+                "unit_lost",
+                json!(escaped),
+                format!("health units_unchanged failed unit_lost {escaped}"),
+            ),
+            (
+                "fact_value",
+                json!("unit getty@tty1.service"),
+                "value_differs",
+                json!("enabled inactive"),
+                "health fact_value unit getty@tty1.service failed value_differs enabled inactive"
+                    .to_string(),
+            ),
+            (
+                "fact_value",
+                json!("unit cron.service"),
+                "timeout",
+                Value::Null,
+                "health fact_value unit cron.service failed timeout".to_string(),
+            ),
+            (
+                "units_unchanged",
+                Value::Null,
+                "unit_lost",
+                json!("a".repeat(300)),
+                format!(
+                    "health units_unchanged failed unit_lost {}",
+                    "a".repeat(300)
+                ),
+            ),
+        ] {
+            let entry = json!([{
+                "health": health,
+                "argument": argument,
+                "passed": false,
+                "reason": reason,
+                "item": item,
+            }]);
+            let o = approve_of(run_response("reversed", entry));
+            assert_eq!(&o.lines[3..], [line]);
+        }
+    }
+
+    #[test]
+    fn a_health_item_or_argument_of_another_form_is_refused() {
+        let entry = |argument: Value, item: Value| {
+            run_response(
+                "reversed",
+                json!([{
+                    "health": "fact_value",
+                    "argument": argument,
+                    "passed": false,
+                    "reason": "value_differs",
+                    "item": item,
+                }]),
+            )
+        };
+        let unit = || json!("unit cron.service");
+        assert_eq!(approve_of(entry(unit(), json!("not-found"))).lines.len(), 4);
+        for item in [
+            json!(""),
+            json!("a  b"),
+            json!(" a"),
+            json!("a "),
+            json!("a\nstate: applied"),
+            json!("a\u{1b}[2K"),
+            json!("a\u{202e}"),
+            json!("a;b"),
+            json!("a".repeat(301)),
+            json!(5432),
+            json!(["a"]),
+        ] {
+            bad_response(&approve_of(entry(unit(), item)));
+        }
+        for argument in [
+            json!("unit"),
+            json!("unit "),
+            json!("unit cron.service x"),
+            json!("unit cron.service\n"),
+            json!("listening_ports"),
+            json!("package_version openssl"),
+        ] {
+            bad_response(&approve_of(entry(argument, Value::Null)));
+        }
+    }
+
+    #[test]
+    fn card_of_the_checks_that_compare_the_target() {
+        let health = json!([
+            {"health": "ports_unchanged", "argument": null, "expected_closed": [631]},
+            {"health": "units_unchanged", "argument": null, "expected_stopped": []},
+            {"health": "fact_value", "argument": "unit cron.service", "expected": ["enabled active"]},
+        ]);
+        let plan = plan_json("ssh_disable_password_login", &[], json!(300), health);
+        let card = fix_card(plan.as_object().unwrap(), "web-1").unwrap();
+        let lines: Vec<&String> = card
+            .iter()
+            .filter(|l| l.starts_with("health check: "))
+            .collect();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].starts_with("health check: ports_unchanged: each port that listened"));
+        assert!(lines[1].starts_with("health check: units_unchanged: no service that ran"));
+        assert!(lines[2].starts_with("health check: fact_value unit cron.service: the target"));
+        for health in HealthType::ALL {
+            assert!(health_text(health.name()).is_some(), "{health:?}");
+        }
     }
 
     #[test]

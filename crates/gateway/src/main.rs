@@ -81,6 +81,7 @@ mod recover;
 mod retest;
 mod runs;
 mod startup;
+mod unchanged;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
@@ -1327,11 +1328,12 @@ impl Drop for RunEnd<'_> {
 /// `value_head`, with its `bytes` and `sha256`.
 const READ_VALUE_BYTES: usize = 16 * 1024;
 
-/// The `outputs` of the `read` line of one read of a batch: `fact`, `argument`, `status`
+/// The `outputs` of the `read` line of one read of a batch, which is also the form of the reads that
+/// a health check compares: `fact`, `argument`, `status`
 /// (`complete`, or the reason of a read that gave no value, with its `detail`), and `value`,
 /// or for a value over 16 KiB `value_head` (its first 16 KiB, cut at a character boundary),
 /// `bytes` and `sha256`.
-fn read_outputs(key: &ReadKey, result: &Result<String, ReadError>) -> Value {
+fn read_outputs(key: &ReadKey, result: Result<&str, &ReadError>) -> Value {
     let argument = (!key.words.is_empty()).then(|| key.words.join(" "));
     let mut outputs = json!({ "fact": key.fact.name(), "argument": argument });
     match result {
@@ -1774,9 +1776,9 @@ impl Gateway {
         let health: Vec<String> = plan
             .health
             .iter()
-            .map(|check| match check {
-                HealthSpec::SshReconnect => "ssh_reconnect".to_string(),
-                HealthSpec::TcpConnect { port } => format!("tcp_connect {port}"),
+            .map(|check| match fix_flow::health_name(check) {
+                (name, Some(argument)) => format!("{name} {argument}"),
+                (name, None) => name.to_string(),
             })
             .collect();
         json!({
@@ -2413,7 +2415,7 @@ impl Gateway {
             let entry = Entry {
                 kind: Kind::Read,
                 target: Some(target.name.clone()),
-                outputs: read_outputs(key, result),
+                outputs: read_outputs(key, result.as_deref()),
                 state: None,
             };
             let Some((_, seq)) = write(entry) else {
@@ -3186,15 +3188,15 @@ impl<'a> Fix<'a> {
     }
 
     /// Runs `fix_approve`: the refusals, the check of the approver's signature over the plan
-    /// block, the move of the plan to running, then the run of `fix_flow::approve`.
+    /// block, the state of the target before the step, the move of the plan to running, then the run
+    /// of `fix_flow::approve`.
     ///
-    /// The refusals come in this order, each before any target call: `stopped`,
+    /// The refusals come in this order: `stopped`,
     /// `signature_missing`, the plan's `unknown_plan`, `plan_expired` and `plan_not_pending`,
     /// `signature_invalid` for a plan with no block, `approvers_file_invalid`, then `key_unknown`,
     /// `signature_invalid`, `key_revoked` and `key_not_yours` from `approvers::Approvers::check`,
-    /// then the scope file and the read key, and last `stopped` and `executor_busy` of the move to
-    /// running. The tool-side approver files are read at each request, so a revocation takes effect
-    /// at once.
+    /// then the scope file and the read key, all before any target call, and last those of `start`.
+    /// The tool-side approver files are read at each request, so a revocation takes effect at once.
     fn approve(&self, id: &str, signature: Option<&str>) -> Value {
         let gateway = self.gateway;
         // Read first, because `plan_expired` removes the plan.
@@ -3239,16 +3241,25 @@ impl<'a> Fix<'a> {
                 return self.refuse(Some(&plan.target), Some(id), reason, Some(e.detail()));
             }
         };
-        let plan = match gateway.plans.start_approve(id, unix_secs()) {
-            Ok(plan) => plan,
-            Err(reason) => return refused(reason),
-        };
-        let mut executor = fix_flow::SocketExecutor::new(&gateway.config.executor_socket);
         let mut checks = LiveHealth {
             target,
             key,
             runtime: None,
+            comparison: None,
         };
+        let plan = match self.start(&plan, |health| checks.read_before(health)) {
+            Ok(plan) => plan,
+            Err(response) => return response,
+        };
+        if let Some(before) = &plan.before {
+            let health = plan.health.clone();
+            checks.comparison = Some(health::Comparison::new(
+                health,
+                before.clone(),
+                health::TIMES,
+            ));
+        }
+        let mut executor = fix_flow::SocketExecutor::new(&gateway.config.executor_socket);
         let approval = fix_flow::Approval {
             signer,
             signature: signature.to_string(),
@@ -3262,6 +3273,36 @@ impl<'a> Fix<'a> {
             &mut checks,
             &mut write,
         )
+    }
+
+    /// Moves the approved plan to running, or gives the response of the refusal.
+    ///
+    /// For a plan with a health check that compares the target before and after the step,
+    /// `read_before` reads the state of the target first, because a plan can wait for days. Nothing
+    /// has changed yet, so a read that fails refuses the approval with `read_failed` and leaves the
+    /// plan pending. When `MAX_RUNNING` plans run, the refusal `executor_busy` comes before the
+    /// read. The plan can also expire, start or meet a stop during the read, and the last place can
+    /// go to another plan. So `plan_expired`, `plan_not_pending`, `stopped` and `executor_busy` of
+    /// the move can come after it.
+    fn start(
+        &self,
+        plan: &fix_flow::Plan,
+        read_before: impl FnOnce(&[HealthSpec]) -> Result<health::Before, String>,
+    ) -> Result<fix_flow::Plan, Value> {
+        let plans = &self.gateway.plans;
+        let refused =
+            |reason, detail| self.refuse(Some(&plan.target), Some(&plan.id), reason, detail);
+        let mut before = None;
+        if health::compares(&plan.health) {
+            plans
+                .room_to_run()
+                .map_err(|reason| refused(reason, None))?;
+            let read = read_before(&plan.health);
+            before = Some(read.map_err(|detail| refused("read_failed", Some(detail)))?);
+        }
+        plans
+            .start_approve(&plan.id, unix_secs(), before)
+            .map_err(|reason| refused(reason, None))
     }
 
     /// Runs `fix_reverse`: the refusals, the move of the plan to running, then the run of
@@ -3354,31 +3395,44 @@ fn record_state(state: &str) -> State {
 }
 
 /// The health checks of a plan against the target of the scope file, with the read key. The
-/// runtime starts at the first check and ends with the value.
+/// runtime starts at the first use and ends with the value.
 struct LiveHealth {
     target: scope::Target,
     key: Arc<PrivateKey>,
     runtime: Option<Runtime>,
+    /// The checks that compare the target with its state before the step, for a plan that has them.
+    comparison: Option<health::Comparison>,
+}
+
+/// The runtime in `slot`, which starts here when there is none.
+fn started(slot: &mut Option<Runtime>) -> Result<&Runtime, String> {
+    match slot {
+        Some(runtime) => Ok(runtime),
+        none => {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .enable_time()
+                .build()
+                .map_err(|e| format!("starting the SSH runtime: {e}"))?;
+            Ok(none.insert(runtime))
+        }
+    }
+}
+
+impl LiveHealth {
+    /// The state of the target that the checks compare, read now.
+    fn read_before(&mut self, checks: &[HealthSpec]) -> Result<health::Before, String> {
+        let key = Arc::clone(&self.key);
+        let read = health::read_before(&self.target, key, checks, &health::TIMES);
+        started(&mut self.runtime)?.block_on(read)
+    }
 }
 
 impl fix_flow::HealthChecks for LiveHealth {
     fn run(&mut self, check: &HealthSpec) -> health::Outcome {
-        let runtime = match &self.runtime {
-            Some(runtime) => runtime,
-            None => match tokio::runtime::Builder::new_current_thread()
-                .enable_io()
-                .enable_time()
-                .build()
-            {
-                Ok(runtime) => self.runtime.insert(runtime),
-                Err(e) => {
-                    return health::Outcome {
-                        passed: false,
-                        reason: Some("unreachable"),
-                        detail: format!("starting the SSH runtime: {e}"),
-                    };
-                }
-            },
+        let runtime = match started(&mut self.runtime) {
+            Ok(runtime) => runtime,
+            Err(detail) => return health::Outcome::fail("unreachable", detail),
         };
         match check {
             HealthSpec::SshReconnect => runtime.block_on(health::ssh_reconnect(
@@ -3391,6 +3445,16 @@ impl fix_flow::HealthChecks for LiveHealth {
                 *port,
                 health::TCP_CONNECT_TIMEOUT,
             )),
+            compared => match &mut self.comparison {
+                Some(comparison) => {
+                    let key = Arc::clone(&self.key);
+                    runtime.block_on(comparison.run(&self.target, key, compared))
+                }
+                // `Fix::start` reads the state before it moves a plan with such a check.
+                None => {
+                    health::Outcome::fail("read_failed", "no state from before the step".into())
+                }
+            },
         }
     }
 }
@@ -4691,16 +4755,16 @@ pub(crate) mod tests {
             fact: Fact::PackageVersion,
             words: vec!["openssl".into()],
         };
-        let short = read_outputs(&key, &Ok("3.0.0".into()));
+        let short = read_outputs(&key, Ok("3.0.0"));
         assert_eq!(
             short,
             json!({"fact": "package_version", "argument": "openssl", "status": "complete", "value": "3.0.0"})
         );
         let exact = "x".repeat(READ_VALUE_BYTES);
-        assert_eq!(read_outputs(&key, &Ok(exact.clone()))["value"], exact);
+        assert_eq!(read_outputs(&key, Ok(&exact))["value"], exact);
         // A value over 16 KiB keeps its head, cut at a character boundary, its size and hash.
         let long = format!("{}é{}", "a".repeat(READ_VALUE_BYTES - 1), "b".repeat(10));
-        let outputs = read_outputs(&key, &Ok(long.clone()));
+        let outputs = read_outputs(&key, Ok(&long));
         assert!(outputs.get("value").is_none(), "{outputs}");
         assert_eq!(outputs["status"], "complete");
         assert_eq!(outputs["value_head"], "a".repeat(READ_VALUE_BYTES - 1));
@@ -4712,7 +4776,7 @@ pub(crate) mod tests {
         };
         let failed = read_outputs(
             &key,
-            &Err(ReadError::Deadline("the deadline passed".into())),
+            Err(&ReadError::Deadline("the deadline passed".into())),
         );
         assert_eq!(
             failed,
@@ -5196,6 +5260,133 @@ pub(crate) mod tests {
             &caller,
             decide(&complete(r#"{"op":"status"}"#), caller.role),
         )
+    }
+
+    /// The lines of the record of a [`test_gateway`].
+    fn record_lines(gateway: &Gateway) -> Vec<Value> {
+        evidence::read_all(&gateway.config.record).unwrap()
+    }
+
+    /// A pending plan with this id and these health checks in the table of the gateway.
+    fn pending_plan(gateway: &Gateway, id: &str, health: Vec<HealthSpec>) -> fix_flow::Plan {
+        let spec = PlanSpec {
+            step: checks::StepType::AccountLock,
+            words: vec!["guest".into()],
+            health,
+            expected_closed_ports: Vec::new(),
+            expected_stopped_units: Vec::new(),
+        };
+        let settings = gateway::config::Settings {
+            guard_delay: 300,
+            plan_expiry: 3600,
+            check_deadline: 900,
+        };
+        let seal = fix_flow::Seal {
+            host_key: format!("SHA256:{}", "A".repeat(43)),
+            nonce: "0123456789abcdef0123456789abcdef".into(),
+        };
+        let now = unix_secs();
+        let check = "default-account-unlocked";
+        let plan = fix_flow::Plan::new(
+            id.into(),
+            id,
+            check,
+            spec,
+            Some("guest"),
+            settings,
+            now,
+            &seal,
+        )
+        .unwrap();
+        let place = gateway.plans.reserve(id, now).unwrap();
+        place.insert(plan.clone()).unwrap();
+        plan
+    }
+
+    #[test]
+    fn a_state_that_cannot_be_read_refuses_the_approval() {
+        let (gateway, dir) = test_gateway("before-read");
+        let caller = Caller {
+            uid: 0,
+            user: None,
+            role: Some(Role::Approver),
+        };
+        let request = json!({ "op": "fix_approve" });
+        let fix = Fix::new(&gateway, &caller, "fix_approve", &request);
+        let comparing = vec![HealthSpec::UnitsUnchanged {
+            expected_stopped: Vec::new(),
+        }];
+        let plan = pending_plan(&gateway, "p1", comparing);
+        let state = |id: &str| gateway.plans.get(id).unwrap().state;
+
+        let detail = "active_units: unreachable: connecting: x";
+        let answer = fix.start(&plan, |_| Err(detail.to_string())).unwrap_err();
+        assert_eq!(answer["ok"], false);
+        assert_eq!(answer["error"], "read_failed");
+        assert_eq!(state("p1"), fix_flow::PlanState::Pending);
+        // One line, and no approval or intent, so nothing can have gone to the executor.
+        let lines = record_lines(&gateway);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["kind"], "refusal");
+        assert_eq!(lines[0]["action"], "fix_approve");
+        assert_eq!(lines[0]["corr"], "p1");
+        assert_eq!(lines[0]["target"], "p1");
+        assert_eq!(
+            lines[0]["outputs"],
+            json!({ "reason": "read_failed", "detail": detail })
+        );
+
+        // A stop that comes during the read refuses the move, and the plan waits.
+        let read = |checks: &[HealthSpec]| {
+            assert_eq!(checks, plan.health);
+            Ok(health::Before::of(&[], &[80]))
+        };
+        let stopped = fix.start(&plan, |checks| {
+            gateway.plans.stop();
+            read(checks)
+        });
+        assert_eq!(stopped.unwrap_err()["error"], "stopped");
+        assert_eq!(state("p1"), fix_flow::PlanState::Pending);
+        gateway.plans.resume();
+
+        // The next approval reads the state again and starts the plan with it.
+        let running = fix.start(&plan, read).unwrap();
+        assert_eq!(running.state, fix_flow::PlanState::Running);
+        assert_eq!(running.before, Some(health::Before::of(&[], &[80])));
+        assert_eq!(record_lines(&gateway).len(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_plan_reads_the_target_before_its_step_only_when_it_has_room_and_needs_the_state() {
+        let (gateway, dir) = test_gateway("before-room");
+        let caller = Caller {
+            uid: 0,
+            user: None,
+            role: Some(Role::Approver),
+        };
+        let request = json!({ "op": "fix_approve" });
+        let fix = Fix::new(&gateway, &caller, "fix_approve", &request);
+        let never = |_: &[HealthSpec]| -> Result<health::Before, String> {
+            panic!("the target was read");
+        };
+        // The plans of today's steps read nothing before the step.
+        for n in 0..8 {
+            let plan = pending_plan(&gateway, &format!("r{n}"), vec![HealthSpec::SshReconnect]);
+            assert_eq!(fix.start(&plan, never).unwrap().before, None);
+        }
+        let comparing = vec![HealthSpec::PortsUnchanged {
+            expected_closed: Vec::new(),
+        }];
+        let plan = pending_plan(&gateway, "p1", comparing);
+        let answer = fix.start(&plan, never).unwrap_err();
+        assert_eq!(answer["error"], "executor_busy");
+        let state = gateway.plans.get("p1").unwrap().state;
+        assert_eq!(state, fix_flow::PlanState::Pending);
+        let lines = record_lines(&gateway);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["outputs"], json!({ "reason": "executor_busy" }));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

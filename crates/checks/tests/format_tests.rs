@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use checks::{ACCOUNTS, Class, Fact, FormatError, HEALTH_TYPES, Library, Refs, STEP_TYPES};
-use protocol::steps::{HealthType, IMPLEMENTED_STEPS};
+use protocol::steps::{HealthType, IMPLEMENTED_STEPS, StepType};
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -202,9 +202,8 @@ fn rows_match(design: &str) -> Result<(), String> {
 }
 
 /// Checks the step types of check_library.md against crates/protocol. The rows of "Step types" are
-/// `STEP_TYPES`, built or not. Each step type of `IMPLEMENTED_STEPS` has the health types of its
-/// row in "Health types": the names of that cell that the Status table lists, built or not. So a
-/// step type that the helper performs with a short list fails.
+/// `STEP_TYPES`, built or not. Each step type, performed or not, has the health types of its row in
+/// "Health types": the names of that cell that the Status table lists.
 fn steps_match(design: &str) -> Result<(), String> {
     let declared: Vec<String> = table_rows(design, STEP_TABLE)
         .into_iter()
@@ -220,7 +219,7 @@ fn steps_match(design: &str) -> Result<(), String> {
         .flat_map(|r| r.names)
         .collect();
     let rows = table_rows(design, STEP_HEALTH_TABLE);
-    for step in IMPLEMENTED_STEPS {
+    for step in StepType::ALL {
         let name = step.name();
         // The last cell of this table is the list of health types.
         let cell = rows
@@ -280,14 +279,27 @@ fn one_list_matches_the_design() {
     let renamed = library.replace("| `sshd_set` | Table", "| `set_sshd` | Table");
     assert_ne!(renamed, library);
     assert!(steps_match(&renamed).unwrap_err().contains("STEP_TYPES"));
-    // A performed step type whose row has one more health type fails, also one not built yet.
-    let longer = library.replace(
-        "| `firewall_restrict_port` | `ssh_reconnect`, `tcp_connect` (",
-        "| `firewall_restrict_port` | `ssh_reconnect`, `tcp_connect`, `units_unchanged` (",
-    );
-    assert_ne!(longer, library);
-    let error = steps_match(&longer).unwrap_err();
-    assert!(error.contains("firewall_restrict_port"), "{error}");
+    // A step type whose row has one health type more or less fails, also one that the helper does
+    // not perform.
+    for (step, from, to) in [
+        (
+            "firewall_restrict_port",
+            "`tcp_connect` (",
+            "`tcp_connect`, `units_unchanged` (",
+        ),
+        (
+            "firewall_default_drop",
+            "`ports_unchanged` |",
+            "`ports_unchanged`, `units_unchanged` |",
+        ),
+        ("firewall_default_drop", ", `ports_unchanged` |", " |"),
+    ] {
+        let row = format!("| `{step}` | `ssh_reconnect`");
+        let line = library.lines().find(|l| l.starts_with(&row)).unwrap();
+        let changed = library.replace(line, &with(line, from, to));
+        let error = steps_match(&changed).unwrap_err();
+        assert!(error.contains(step), "{error}");
+    }
     let status = |name: &str| {
         table_rows(&library, FACT_TABLE)
             .into_iter()
@@ -298,8 +310,8 @@ fn one_list_matches_the_design() {
     assert_eq!(status("scan"), Some(false));
     // A rename of a built name in the design fails the comparison.
     let renamed = library.replace(
-        "| `ssh_reconnect`, `tcp_connect` | built |",
-        "| `ssh_login`, `tcp_connect` | built |",
+        "| `ssh_reconnect`, `tcp_connect`, `ports_unchanged`, `units_unchanged`, `fact_value` | built |",
+        "| `ssh_login`, `tcp_connect`, `ports_unchanged`, `units_unchanged`, `fact_value` | built |",
     );
     assert_ne!(renamed, library);
     assert!(rows_match(&renamed).is_err());
@@ -329,8 +341,8 @@ fn one_list_matches_the_design() {
     assert!(rows_match(&late).unwrap_err().contains("approver_keys"));
     // A built health type marked not built yet fails too.
     let early = library.replace(
-        "| `ssh_reconnect`, `tcp_connect` | built |",
-        "| `ssh_reconnect`, `tcp_connect` | not built yet |",
+        "| `ssh_reconnect`, `tcp_connect`, `ports_unchanged`, `units_unchanged`, `fact_value` | built |",
+        "| `ssh_reconnect`, `tcp_connect`, `ports_unchanged`, `units_unchanged`, `fact_value` | not built yet |",
     );
     assert_ne!(early, library);
     assert!(rows_match(&early).is_err());
@@ -1875,6 +1887,32 @@ fn area_refs() {
         let text = with(SSH_AREA, "[defaults]\n", &defaults);
         let error = area_refused("ssh", &text, &[key, "unknown field"]);
         assert!(matches!(error, FormatError::Toml(_)), "{key}");
+    }
+}
+
+/// The step type alone gives the health checks of a fix.
+#[test]
+fn a_check_file_cannot_name_a_health_check() {
+    let health = "health = [\"units_unchanged\"]\n";
+    for (from, to) in [
+        ("[defaults]\n", format!("[defaults]\n{health}")),
+        (
+            "id = \"ssh-password-login\"\n",
+            format!("id = \"ssh-password-login\"\n{health}"),
+        ),
+        (
+            "step = \"ssh_disable_password_login\"",
+            "step = \"ssh_disable_password_login\", health = []".to_string(),
+        ),
+    ] {
+        let text = with(SSH_AREA, from, &to);
+        assert!(
+            matches!(
+                area_refused("ssh", &text, &["unknown field", "health"]),
+                FormatError::Toml(_)
+            ),
+            "{to}"
+        );
     }
 }
 

@@ -3685,14 +3685,21 @@ fn a_reload_after_the_apply_does_not_reverse_the_fix() {
 
 #[test]
 fn health_checks_pass_then_the_fix_reverses() {
-    let (gw, _server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
+    let (gw, server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
     let executor = FakeExecutor::ok(&gw);
     let mut client = gw.connect();
     let id = plan_id(&mut client);
+    let (connections, commands) = (server.connections(), server.commands().len());
     let response = approve(&mut client, &id);
     assert_eq!(response["ok"], true, "{response}");
     assert_eq!(response["state"], "applied", "{response}");
     assert_eq!(response["health"][0]["passed"], true);
+    assert_eq!(response["health"][0]["item"], Value::Null);
+    // The plan has no check that compares the target with its state before the step, so the
+    // approval makes the one connection of `ssh_reconnect` and reads nothing else.
+    assert_eq!(server.connections(), connections + 1);
+    assert_eq!(server.commands()[commands..], ["inspect helper_checksum"]);
+    assert!(gw.records()[1]["outputs"].get("before").is_none());
     assert_eq!(executor.ops(), ["apply", "confirm"]);
     assert_eq!(executor.requests()[0]["guard_delay"], 30);
     refused(&approve(&mut client, &id), "plan_not_pending");

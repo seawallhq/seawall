@@ -100,7 +100,8 @@ Version 2 adds no key to a line. Its new fields live in `outputs`, and lines of 
 | `exception` | `outputs` is empty. The request is in `inputs`: `check`, `items` (a list of item keys, or `["*"]` for every item), `reason` (1 to 600 characters), `expires` (a date, `YYYY-MM-DD`) and `by` (the approver's user name) for `add`, or `exception` (the `seq` of the line it removes), `reason` and `by` for `remove` |
 | `data_import` | `url`, `sha256`, `fetch_time`, `feed_time` (or `null`), `data_time`, `entries`, `form_version`, and `older_than` only when the data replaced newer data |
 | `approval` | `key_id`, `key_fingerprint`, `block_sha256`, `signature`, `watch_hours` |
-| plan lines | `block`, the plan block that the approver signs |
+| plan lines | `block`, the plan block that the approver signs, and `before`, the state of the target before the step, when the health checks of the plan compare it. The `approval` line and the `intent` lines have `before`. The line of `fix_plan` has none |
+| `outcome` of an apply | `health`, one entry for each health check that ran, with `health`, `argument`, `passed`, `reason`, `item` and `detail`, and `after` for a check that compares the target before and after the step. Entries of an earlier gateway have no `item`. [agents.md](agents.md), "The state before and after the step", gives the form of `before`, `after` and `item` |
 | gate lines | `expected`, `helper_arch`, `helper_version`, and `approver_keys` on the passing line of `scope_check` only, as in "Gate lines" below |
 | `placed` | `files`, the paths that a step wrote |
 
@@ -281,7 +282,7 @@ A line that gives a reason has it in `outputs.reason`. Version 2 brings the reas
 | `owner_lookup_failed` | `check` | `check_failed`: `getent` gave no answer for the owner of a file |
 | `deadline` | `check` | `check_failed`: the time for the target ran out before every read arrived |
 | `helper_too_old` | `check`, `refusal` | `not_checked` when the previous helper does not know a fact that the check reads, or an id in its argument, and no read failed for another reason. The refusal of `fix_plan` on a target with the previous helper |
-| `read_failed` | `check` | `check_failed`: a read failed or was partial |
+| `read_failed` | `check`, `refusal` | `check_failed`: a read failed or was partial. The refusal of `fix_approve` when the gateway failed to read the target before the step. `outputs.detail` holds the fact and the cause |
 | `unexpected_value` | `check` | `check_failed`: the value does not have the form that the test needs |
 | `release_unknown` | `check` | `check_failed`: the table of the ends of support does not have the Debian or Ubuntu release of the target |
 | `clock_too_early` | `check` | `check_failed`: the day of the tool's machine is before the day on which the table of the ends of support was read |
@@ -309,9 +310,9 @@ A line that gives a reason has it in `outputs.reason`. Version 2 brings the reas
 | `not_allowed_here` | `outcome` | The helper's refusal: the target's allow file does not allow the step |
 | `allow_file_invalid` | `outcome` | The helper's refusal: the target's allow file is invalid |
 | `busy` | `outcome` | Another plan's saved state holds the same object |
-| `port_lost` | `outcome` | The health check after the step found a port that no longer listens or accepts |
-| `unit_lost` | `outcome` | The health check after the step found a unit that failed or stopped |
-| `value_differs` | `outcome` | The fact read after the step differs from the plan's value |
+| `port_lost` | `outcome` | The health check after the step found a port that no longer listens or accepts a connection. `item` names it, such as `tcp/5432` |
+| `unit_lost` | `outcome` | The health check after the step found a service that failed, restarted by itself, is still starting or is gone. `item` names it |
+| `value_differs` | `outcome` | The fact read after the step has none of the values that the plan accepts. `item` is the value that was read |
 | `advisory_parse_failed` | `refusal` | An import of advisory data was refused, for one release or for all. `outputs.cause` says why |
 | `unknown_check` | `refusal` | An exception request names a check that the library does not have |
 | `unknown_item` | `refusal` | An exception request names an item that the check does not have |
