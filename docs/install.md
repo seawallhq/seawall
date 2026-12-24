@@ -72,7 +72,7 @@ Install the two approvers files too. They hold no key yet: step 10 adds the keys
 sudo install -o root -g root -m 0644 packaging/approvers packaging/approvers-revoked /etc/seawall/
 ```
 
-The gateway reads both at each `fix_approve` and each `scope_check`, after a fix that failed, and at its start when a fix is unfinished. `/etc/seawall/approvers` holds one line `<key id> <user> <key type> <base64 public key>` for each approver key, at most 64. `/etc/seawall/approvers-revoked` holds one `SHA256:<base64>` fingerprint for each revoked key. Lines that start with `#` are comments, and no line is empty. A file that is missing or breaks a rule makes `fix_approve` refuse with `approvers_file_invalid`, and makes `seawall scope check` print `approver_keys_unread approvers_file_invalid` for each target that passes.
+The gateway reads both at each `fix_approve` and each `scope_check`, and after a fix that failed. It also reads them at a `seawall fix settle`, and at its start when a fix is unfinished. `/etc/seawall/approvers` holds one line `<key id> <user> <key type> <base64 public key>` for each approver key, at most 64. `/etc/seawall/approvers-revoked` holds one `SHA256:<base64>` fingerprint for each revoked key. Lines that start with `#` are comments, and no line is empty. A file that is missing or breaks a rule makes `fix_approve` refuse with `approvers_file_invalid`, and makes `seawall scope check` print `approver_keys_unread approvers_file_invalid` for each target that passes.
 
 ## 4. Create the installation and the keys
 
@@ -270,7 +270,7 @@ These rules stop an accident, and an agent that runs as a user of its own. They 
 
 To revoke a key, add its fingerprint to `/etc/seawall/approvers-revoked`. `ssh-keygen -lf <key>.pub` prints it as the second field. The gateway refuses the key at the next `fix_approve` with `key_revoked`. Remove the key from each target too, as [helper/install.md](../helper/install.md) says. `seawall scope check` then prints `key_revoked` for each target that still holds the key.
 
-If a fix that this key signed fails, or the gateway restarts while the fix is unfinished, the gateway does not cancel it on the target. The target can then stay busy, and the gateway refuses new fixes for it with `target_busy`. In that case, wait until 5 minutes after the fix expires, then restart the gateway. [agents.md](agents.md), "Recovery at start", gives the rules.
+If a fix that this key signed fails, or the gateway restarts while the fix is unfinished, the gateway does not cancel it on the target. The target can then stay busy, and the gateway refuses new fixes for it with `target_busy`. In that case, wait until 5 minutes after the fix expires, then run `seawall fix settle <target>`. [agents.md](agents.md), "seawall fix settle", describes the command.
 
 ## 11. Prepare each target
 
@@ -338,7 +338,7 @@ It prints the run's `corr` at once, then one line for each target as the gateway
 
 ## Uninstall
 
-Settle each plan that is not settled first. An approver approves a pending plan with `seawall fix approve <plan>`, or lets it expire. Each applied step that you do not want to keep needs `seawall fix reverse <plan>` by an approver. The uninstall reverses nothing: a step that stays applied stays on the target.
+Settle each plan that is not settled first. An approver approves a pending plan with `seawall fix approve <plan>`, or lets it expire. Each applied step that you do not want to keep needs `seawall fix reverse <plan>` by an approver. For a plan whose state is `unknown`, run `seawall fix settle <target>`. The uninstall reverses nothing: a step that stays applied stays on the target.
 
 Keep the record checkable without the tool. Anchor it and export a copy before you uninstall:
 

@@ -29,7 +29,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -45,8 +45,8 @@ use protocol::recipe::checksum_of;
 use protocol::steps::StepType;
 use protocol::sums::Arch;
 use protocol::tables::ACCOUNTS;
-use russh::keys::PrivateKey;
 use russh::keys::ssh_key::LineEnding;
+use russh::keys::{HashAlg, PrivateKey};
 use russh::{Preferred, kex};
 use serde_json::{Value, json};
 use ssh_server::{
@@ -3473,6 +3473,7 @@ fn fix_gateway_printing_to(
 }
 
 const PLAN: &str = r#"{"op":"fix_plan","target":"web-1","check":"ssh-password-login"}"#;
+const SETTLE: &str = r#"{"op":"fix_settle","target":"web-1"}"#;
 
 /// Sends `fix_plan` for password login on `web-1`, asserts a plan and returns its id.
 fn plan_id(client: &mut Client) -> String {
@@ -3925,10 +3926,26 @@ fn a_late_copy_of_a_block_that_was_not_used_up_finds_the_plan_unknown() {
     evidence::verify_chain(&gw.record).unwrap();
 }
 
-/// Nobody reads the standard error of the gateway, which is full, so the message about the gate
-/// that failed cannot be printed. The answer and the outcome line come all the same.
+/// How a plan whose target was not reachable gets its end once the target is back.
+#[derive(Clone, Copy, PartialEq)]
+enum Settles {
+    AtStart,
+    InTheRunningGateway,
+}
+
 #[test]
 fn a_failed_apply_on_a_target_that_is_not_reachable_settles_at_a_later_start() {
+    settles_once_the_target_is_back(Settles::AtStart);
+}
+
+#[test]
+fn a_failed_apply_on_a_target_that_is_not_reachable_settles_with_no_restart() {
+    settles_once_the_target_is_back(Settles::InTheRunningGateway);
+}
+
+/// Nobody reads the standard error of the gateway, which is full, so the message about the gate
+/// that failed cannot be printed. The answer and the outcome line come all the same.
+fn settles_once_the_target_is_back(settles: Settles) {
     let (_reader, stderr) = full_pipe::full_pipe();
     let (mut gw, server) =
         fix_gateway_printing_to(stderr.into(), NO_GROUP, &primary_group(), "enabled");
@@ -3971,12 +3988,43 @@ fn a_failed_apply_on_a_target_that_is_not_reachable_settles_at_a_later_start() {
     refused(&client.send(PLAN), "target_busy");
 
     server.reset_next(0);
-    gw.restart(NO_GROUP, &primary_group());
+    let answer = match settles {
+        Settles::AtStart => {
+            gw.restart(NO_GROUP, &primary_group());
+            None
+        }
+        Settles::InTheRunningGateway => Some(client.send(SETTLE)),
+    };
+    // The same block and signature go to the executor.
+    let requests = executor.requests();
     assert_eq!(executor.ops(), ["apply", "cancel"]);
+    let mut cancel = requests[0].clone();
+    cancel["op"] = json!("cancel");
+    assert_eq!(requests[1], cancel);
     let last = gw.records().last().unwrap().clone();
+    assert_eq!(last["kind"], "outcome");
+    assert_eq!(last["action"], "apply");
+    assert_eq!(last["corr"], id.as_str());
     assert_eq!(last["state"], "failed");
     assert_eq!(last["outputs"]["recovered"], true);
+    match answer {
+        None => assert_eq!(last["inputs"], json!({ "op": "recover" })),
+        Some(answer) => {
+            assert_eq!(last["inputs"]["request"]["op"], "fix_settle");
+            assert_eq!(last["inputs"]["caller"]["role"], "approver");
+            assert_eq!(
+                answer,
+                json!({
+                    "ok": true,
+                    "target": "web-1",
+                    "plans": [{ "plan_id": id, "state": "failed" }],
+                    "fingerprint": evidence::verify_chain(&gw.record).unwrap(),
+                })
+            );
+        }
+    }
     assert_eq!(target.applied(), 0);
+    drop(client);
     plan_id(&mut gw.connect());
     evidence::verify_chain(&gw.record).unwrap();
 }
@@ -5183,12 +5231,22 @@ fn a_start_names_every_plan_that_it_does_not_keep() {
 const NONCE: &str = "00112233445566778899aabbccddeeff";
 
 /// The record of `interrupted_record` with a signed block that expires in a day. It returns the
-/// request that recovery sends to the executor for it.
+/// request that recovery sends to the executor for it. No target has the host key of the block.
 fn signed_record(dir: &TempDir, id: &str) -> Value {
+    signed_record_for(dir, id, format!("SHA256:{}", "A".repeat(43)))
+}
+
+/// The fingerprint of the server's host key, as a signed block has it.
+fn fingerprint_of(server: &SshServer) -> String {
+    server.host_key.fingerprint(HashAlg::Sha256).to_string()
+}
+
+/// The same with the fingerprint of the host key of the plan's target.
+fn signed_record_for(dir: &TempDir, id: &str, host_key: String) -> Value {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let block = PlanBlock {
         target: "web-1".into(),
-        host_key: format!("SHA256:{}", "A".repeat(43)),
+        host_key,
         plan_id: id.into(),
         finding: Finding {
             check: "ssh-password-login".into(),
@@ -5355,17 +5413,27 @@ fn a_later_start_settles_an_action_that_stayed_unknown() {
 }
 
 #[test]
-fn a_stopped_gateway_still_sends_the_cancel_at_start() {
+fn a_stopped_gateway_still_sends_the_cancel_at_start_and_for_a_settlement() {
     let id = "p00112233aabbccdd";
-    let (_server, dir) = recovery_target(Reply::value("used"), "none");
+    let (server, dir) = recovery_target(Reply::value("unused"), "none");
     let mut gw = Gateway::start_in(dir, &primary_group(), NO_GROUP);
     controlled(&gw.connect().send(STOP), true);
-    let request = signed_record(&gw.dir, id);
+    let request = signed_record_for(&gw.dir, id, fingerprint_of(&server));
     let executor = FakeExecutor::ok(&gw);
     gw.restart(&primary_group(), NO_GROUP);
-    assert_eq!(executor.requests(), [request]);
-    assert_eq!(gw.records()[3]["state"], "failed");
-    refused(&gw.connect().send(PLAN), "stopped");
+    assert_eq!(executor.requests(), std::slice::from_ref(&request));
+    assert_eq!(gw.records()[3]["state"], "unknown");
+
+    // An operator can settle the plan while the gateway is stopped.
+    server.set_reply(&format!("inspect nonce {NONCE}"), Reply::value("used"));
+    let mut client = gw.connect();
+    let answer = client.send(SETTLE);
+    assert_eq!(answer["plans"][0]["state"], "failed", "{answer}");
+    assert_eq!(executor.requests(), [request.clone(), request]);
+    let last = gw.records()[4].clone();
+    assert_eq!(last["state"], "failed");
+    assert_eq!(last["inputs"]["caller"]["role"], "operator");
+    refused(&client.send(PLAN), "stopped");
 }
 
 /// A block goes to the executor only when `fix_approve` still accepts the key that signed it.
@@ -5389,7 +5457,7 @@ fn a_block_of_a_key_that_is_not_accepted_gets_no_cancel() {
         for (nonce, state) in [("unused", "unknown"), ("used", "failed")] {
             let case = format!("{file} {text:?} {nonce}");
             let (server, dir) = recovery_target(Reply::value(nonce), "none");
-            signed_record(&dir, id);
+            signed_record_for(&dir, id, fingerprint_of(&server));
             match text {
                 Some(text) => fs::write(dir.path(file), text).unwrap(),
                 None => fs::remove_file(dir.path(file)).unwrap(),
@@ -5415,6 +5483,13 @@ fn a_block_of_a_key_that_is_not_accepted_gets_no_cancel() {
             if state == "unknown" {
                 assert_eq!(outputs["reason"], "block_not_used", "{case}");
                 assert_eq!(server.commands(), recovery_commands()[..2], "{case}");
+                // A settlement in the running gateway sends none either.
+                let answer = client.send(SETTLE);
+                let plan = &answer["plans"][0];
+                assert_eq!(plan["state"], "unknown", "{case}: {answer}");
+                assert_eq!(plan["reason"], "block_not_used", "{case}");
+                assert_eq!(plan["cancel_error"], error, "{case}");
+                assert!(executor.requests().is_empty(), "{case}");
                 refused(&client.send(PLAN), "target_busy");
             } else {
                 assert_eq!(outputs["reason"], Value::Null, "{case}");
@@ -5422,6 +5497,161 @@ fn a_block_of_a_key_that_is_not_accepted_gets_no_cancel() {
             }
         }
     }
+}
+
+/// Asserts a refusal of `fix_settle` that wrote no line.
+fn refused_with_no_line(answer: &Value, reason: &str) {
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert_eq!(answer["error"], reason, "{answer}");
+    assert!(answer.get("fingerprint").is_none(), "{answer}");
+}
+
+#[test]
+fn a_settlement_that_finds_the_block_alive_or_the_plan_listed_keeps_it_unknown() {
+    let id = "p00112233aabbccdd";
+    // The nonce, `pending`, whether the scope file still has the target, and the reason.
+    let cases = [
+        ("used", id, true, None),
+        // The executor answers `ok`, which stands for nothing.
+        ("unused", "none", true, Some("block_not_used")),
+        ("held", "none", true, Some("write_lock_held")),
+        ("used", "none", false, Some("not_in_scope")),
+    ];
+    for (nonce, pending, in_scope, reason) in cases {
+        let case = format!("{nonce} {pending} {in_scope}");
+        let (server, dir) = recovery_target(Reply::value("unused"), pending);
+        signed_record_for(&dir, id, fingerprint_of(&server));
+        let executor = FakeExecutor::start_in(&dir, Box::new(ok_answer));
+        let gw = Gateway::start_in(dir, &primary_group(), NO_GROUP);
+        server.set_reply(&format!("inspect nonce {NONCE}"), Reply::value(nonce));
+        if !in_scope {
+            fs::write(gw.dir.path("scope.toml"), "").unwrap();
+        }
+        let mut client = gw.connect();
+        let answer = client.send(SETTLE);
+        assert_eq!(answer["ok"], true, "{case}: {answer}");
+        let plan = &answer["plans"][0];
+        assert_eq!(plan["plan_id"], id, "{case}");
+        assert_eq!(plan["state"], "unknown", "{case}");
+        assert_eq!(plan["reason"], json!(reason), "{case}");
+        assert!(plan["wait_until"].is_string(), "{case}");
+        let cancels = if in_scope { 2 } else { 1 };
+        assert_eq!(executor.ops().len(), cancels, "{case}");
+        let lines = gw.records();
+        assert_eq!(lines.len(), 4, "{case}");
+        let last = &lines[3];
+        assert_eq!(last["kind"], "outcome", "{case}");
+        assert_eq!(last["state"], "unknown", "{case}");
+        assert_eq!(last["corr"], id, "{case}");
+        assert_eq!(last["outputs"]["reason"], json!(reason), "{case}");
+        assert_eq!(last["inputs"]["request"]["op"], "fix_settle", "{case}");
+
+        // The next request comes too early. It contacts nothing.
+        let connections = server.connections();
+        let answer = client.send(SETTLE);
+        refused_with_no_line(&answer, "settle_wait");
+        assert!(answer["next_try"].as_str().unwrap().ends_with('Z'));
+        assert_eq!(server.connections(), connections, "{case}");
+        assert_eq!(executor.ops().len(), cancels, "{case}");
+        assert_eq!(gw.records().len(), 4, "{case}");
+        let busy = if in_scope {
+            "target_busy"
+        } else {
+            "not_in_scope"
+        };
+        refused(&client.send(PLAN), busy);
+    }
+}
+
+/// The block names another host key than the scope entry, so the machine there says nothing about
+/// the plan.
+#[test]
+fn a_settlement_asks_no_machine_with_another_host_key() {
+    let id = "p00112233aabbccdd";
+    let (server, dir) = recovery_target(Reply::value("unused"), "none");
+    signed_record(&dir, id);
+    let executor = FakeExecutor::start_in(&dir, Box::new(ok_answer));
+    let gw = Gateway::start_in(dir, &primary_group(), NO_GROUP);
+    server.set_reply(&format!("inspect nonce {NONCE}"), Reply::value("used"));
+    let connections = server.connections();
+    let answer = gw.connect().send(SETTLE);
+    assert_eq!(answer["plans"][0]["state"], "unknown", "{answer}");
+    assert_eq!(answer["plans"][0]["reason"], "target_changed", "{answer}");
+    assert_eq!(server.connections(), connections);
+    // Only the start sent one.
+    assert_eq!(executor.ops(), ["cancel"]);
+    assert_eq!(gw.records()[3]["outputs"]["reason"], "target_changed");
+}
+
+#[test]
+fn a_settlement_keeps_other_requests_for_its_plan_out() {
+    let id = "p00112233aabbccdd";
+    let (server, dir) = recovery_target(Reply::value("unused"), "none");
+    signed_record_for(&dir, id, fingerprint_of(&server));
+    // The second `cancel` is the one of the settlement.
+    let (came, comes) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let count = AtomicUsize::new(0);
+    let answer: Answer = Box::new(move |request| {
+        if count.fetch_add(1, Ordering::SeqCst) == 1 {
+            came.send(()).unwrap();
+            released.recv().unwrap();
+        }
+        ok_answer(request)
+    });
+    let executor = FakeExecutor::start_in(&dir, answer);
+    let gw = Gateway::start_in(dir, NO_GROUP, &primary_group());
+    server.set_reply(&format!("inspect nonce {NONCE}"), Reply::value("used"));
+    let mut first = gw.connect();
+    first
+        .stream
+        .write_all(format!("{SETTLE}\n").as_bytes())
+        .unwrap();
+    comes.recv_timeout(TIMEOUT).unwrap();
+
+    let mut client = gw.connect();
+    for _ in 0..101 {
+        refused_with_no_line(&client.send(SETTLE), "target_busy");
+    }
+    assert_eq!(gw.records().len(), 3);
+    refused(&client.send(&reverse(id)), "plan_not_applied");
+    release.send(()).unwrap();
+    let answer = first.read_response();
+    assert_eq!(answer["plans"][0]["state"], "failed", "{answer}");
+
+    let lines = gw.records();
+    assert_eq!(lines.len(), 5);
+    assert_eq!(lines[4]["state"], "failed");
+    assert_eq!(lines[4]["outputs"]["refused_before"], 101);
+    assert_eq!(executor.ops(), ["cancel", "cancel"]);
+    // The plan has its end, so nothing is left to settle.
+    let nothing = json!({ "ok": true, "target": "web-1", "plans": [] });
+    assert_eq!(client.send(SETTLE), nothing);
+    assert_eq!(gw.records().len(), 5);
+}
+
+#[test]
+fn a_target_with_nothing_to_settle_gets_no_line_and_an_unknown_name_is_refused() {
+    let (gw, _server) = fix_gateway(&primary_group(), NO_GROUP, "enabled");
+    let mut client = gw.connect();
+    let nothing = json!({ "ok": true, "target": "web-1", "plans": [] });
+    assert_eq!(client.send(SETTLE), nothing);
+    assert!(gw.records().is_empty());
+    plan_id(&mut client);
+    assert_eq!(client.send(SETTLE), nothing);
+    assert_eq!(gw.records().len(), 1);
+
+    let other = r#"{"op":"fix_settle","target":"web-9"}"#;
+    refused(&client.send(other), "not_in_scope");
+    fs::write(gw.dir.path("scope.toml"), "broken").unwrap();
+    refused(&client.send(other), "scope_file_invalid");
+    let lines = gw.records();
+    assert_eq!(lines.len(), 3);
+    for line in &lines[1..] {
+        assert_eq!(line["kind"], "refusal");
+        assert_eq!(line["action"], "fix_settle");
+    }
+    assert_eq!(lines[1]["target"], "web-9");
 }
 
 #[test]
@@ -6468,6 +6698,7 @@ fn another_record_gets_no_line_of_any_operation() {
             r#"{"op":"check"}"#,
             RETEST,
             r#"{"op":"report","target":"web-9"}"#,
+            r#"{"op":"fix_settle","target":"web-9"}"#,
             &plan("web-3"),
             &signed(&pending, &signature),
             STOP,

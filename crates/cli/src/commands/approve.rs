@@ -449,7 +449,8 @@ pub(crate) fn approve(socket: &Path, plans: &[String], source: &Source, as_json:
     };
     let mut outcomes = Vec::new();
     for (plan, signature) in shown.iter().zip(signatures) {
-        let outcome = fix::approve_signed(socket, &plan.block.plan_id, &signature);
+        let block = &plan.block;
+        let outcome = fix::approve_signed(socket, &block.plan_id, &block.target, &signature);
         let stop = outcome.code != 0;
         outcomes.push(outcome);
         if stop {

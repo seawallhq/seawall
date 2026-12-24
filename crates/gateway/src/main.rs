@@ -4,7 +4,9 @@
 //! from the socket and maps it to the role operator or approver by group. It is the only writer
 //! of the record, and every request but an answered `plan_show`, `status`, `report` or
 //! `advisories_status` writes one or more record lines through the `evidence` crate. An
-//! `advisories_import` that finds no new data and refuses none writes none either.
+//! `advisories_import` that finds no new data and refuses none writes none either. Nor does a
+//! `fix_settle` that finds nothing to settle, or that comes while the target is busy or before the wait
+//! after the last attempt is over: the next attempt records the number of these refusals.
 //!
 //! The requests of a user without a role are the other exception, so that no such user fills the
 //! record. The line of such a request keeps only its length and checksum. A user has at most one
@@ -35,8 +37,9 @@
 //! with its plan block. `plan_show` gives a pending plan's block and card, and writes no record
 //! line. `fix_approve` checks the approver's signature of the block against the approvers files
 //! (`gateway::approvers`), sends the plan with the block and the signature to the executor and
-//! runs its health checks, and `fix_reverse` reverses an applied plan (`fix_flow.rs`). `stop` makes
-//! the gateway refuse new plans and finish no further steps of running ones, and stops the runs
+//! runs its health checks, and `fix_reverse` reverses an applied plan (`fix_flow.rs`). `fix_settle`
+//! takes the steps of the recovery at start for the plans of one target whose end is unknown, after a
+//! person repaired the cause. `stop` makes the gateway refuse new plans and finish no further steps of running ones, and stops the runs
 //! that are going between two targets, and `resume`, by an approver, clears it. Each writes one
 //! `control` line. `retest` reads the record and starts a run too, with action
 //! `retest`: it runs again the checks behind closed findings and open findings that only a person
@@ -145,6 +148,7 @@ use crate::advisories::NotWritten;
 use crate::clock::unix_secs;
 use crate::content::Stored;
 use crate::drafts::{Approvals, Draft, DraftFile, Refused};
+use crate::fix_flow::SettleStart;
 use crate::no_role::{Answer, Count, Refusals};
 use crate::places::Places;
 
@@ -189,6 +193,7 @@ const OPERATIONS: [&str; 21] = [
     "plan_show",
     "fix_approve",
     "fix_reverse",
+    "fix_settle",
     "retest",
     "stop",
     "resume",
@@ -598,6 +603,8 @@ enum Verdict {
     },
     /// Run `fix_reverse` for this plan id.
     FixReverse(String),
+    /// Run `fix_settle` for this target.
+    FixSettle(String),
     /// Run `stop`.
     Stop,
     /// Run `resume`.
@@ -682,8 +689,8 @@ fn valid_source(source: &Value) -> bool {
 /// whose `corr` or `target` is not a string or whose `results` is not a bool, a `status` with
 /// `results` true and no `target`, a `status` whose `from` is not a non-negative integer or comes
 /// without `results`, and a `fix_plan` without a `target` and a `check` string or with an
-/// `argument` that is not a string or `null`, and a `plan_show`, `fix_approve` or `fix_reverse`
-/// without a `plan_id` string. A `fix_approve` without a `signature` string that is not empty is
+/// `argument` that is not a string or `null`, a `fix_settle` without a `target` string, and a
+/// `plan_show`, `fix_approve` or `fix_reverse` without a `plan_id` string. A `fix_approve` without a `signature` string that is not empty is
 /// refused later, with `signature_missing`. `stop`, `resume`, `retest`, `advisories_import`,
 /// `advisories_status` and `domain_daily` take no field, and other fields are ignored. A
 /// `draft_add` without a `text` string or with a `source` that is neither `null` nor of the form of
@@ -773,7 +780,7 @@ fn decide(line: &Line, role: Option<Role>) -> Decision {
         Some(op)
             if matches!(
                 op.as_str(),
-                "fix_plan" | "plan_show" | "fix_approve" | "fix_reverse"
+                "fix_plan" | "plan_show" | "fix_approve" | "fix_reverse" | "fix_settle"
             ) =>
         {
             let field = |name: &str| request.get(name);
@@ -789,7 +796,8 @@ fn decide(line: &Line, role: Option<Role>) -> Decision {
                     check,
                     argument,
                 },
-                ("fix_plan", ..) => Verdict::Refuse("malformed_request"),
+                ("fix_settle", Some(target), ..) => Verdict::FixSettle(target),
+                ("fix_plan" | "fix_settle", ..) => Verdict::Refuse("malformed_request"),
                 (op, ..) => match string("plan_id") {
                     None => Verdict::Refuse("malformed_request"),
                     Some(id) if op == "plan_show" => Verdict::PlanShow(id),
@@ -1017,6 +1025,15 @@ fn refused(reason: &str, fingerprint: Option<String>) -> Value {
         Some(fingerprint) => json!({ "ok": false, "error": reason, "fingerprint": fingerprint }),
         None => record_failed(),
     }
+}
+
+/// The response of a `fix_settle` of the target `name` when a line of it could not be written, with the
+/// plans as it left them.
+fn settle_not_written(name: &str, plans: Vec<Value>) -> Value {
+    let mut response = record_failed();
+    response["target"] = json!(name);
+    response["plans"] = Value::Array(plans);
+    response
 }
 
 /// The response when a record line could not be written.
@@ -1558,6 +1575,9 @@ impl Gateway {
                     .approve(&plan_id, signature.as_deref())
             }
             Verdict::FixReverse(id) => Fix::new(self, caller, "fix_reverse", &request).reverse(&id),
+            Verdict::FixSettle(target) => {
+                Fix::new(self, caller, "fix_settle", &request).settle(&target, Instant::now())
+            }
             Verdict::Stop => self.control(caller, &request, "stop", true),
             Verdict::Resume => self.control(caller, &request, "resume", false),
             Verdict::Retest => self.retest(caller, &request),
@@ -3442,7 +3462,7 @@ impl<'a> Fix<'a> {
                 let mut live = LiveRecovery {
                     config: &gateway.config,
                     scope: scope::load(&gateway.config.scope),
-                    applied: Some(&target),
+                    machine: Machine::Applied(&target),
                     ssh,
                     executor_wait: Duration::ZERO,
                     start: Instant::now(),
@@ -3513,6 +3533,117 @@ impl<'a> Fix<'a> {
         let mut executor = fix_flow::SocketExecutor::new(&gateway.config.executor_socket);
         let mut write = |line: fix_flow::Line| self.write_line(&plan, line);
         fix_flow::reverse(&gateway.plans, &plan, &mut executor, &mut write)
+    }
+
+    /// Runs `fix_settle` for the target `name` at the time `at`: the steps of the recovery at start for
+    /// every plan of the target in state `unknown`. It sends the executor only `cancel`, whose answer
+    /// decides nothing.
+    ///
+    /// The refusals of `Table::start_settle` contact nothing, write no line and have no fingerprint, so
+    /// that a repeated request cannot fill the record. The next line of an attempt has their number.
+    /// With nothing to settle, the answer has no plan and no line, unless neither the table nor the
+    /// scope file has the target: a mistyped name must not look like a free target.
+    ///
+    /// Each plan keeps its target busy until its line is written. A record that cannot be read ends
+    /// the attempt with one `refusal` line that has no plan id, because it can speak of several plans.
+    fn settle(&self, name: &str, at: Instant) -> Value {
+        let gateway = self.gateway;
+        let nothing = || json!({ "ok": true, "target": name, "plans": [] });
+        let mut claim = match gateway.plans.start_settle(name, unix_secs(), at) {
+            SettleStart::Claimed(claim) => claim,
+            SettleStart::Nothing => return nothing(),
+            SettleStart::NoPlan => {
+                return match scope::load(&gateway.config.scope) {
+                    Err(detail) => self.refuse(None, None, "scope_file_invalid", Some(detail)),
+                    Ok(scope) if scope.get(name).is_none() => {
+                        self.refuse(Some(name), None, "not_in_scope", None)
+                    }
+                    Ok(_) => nothing(),
+                };
+            }
+            SettleStart::Refused(reason, wait) => {
+                let mut response = json!({ "ok": false, "error": reason });
+                if let Some(wait) = wait {
+                    // Whole seconds, never before the end of the wait.
+                    let seconds = wait.as_secs() + 2;
+                    response["next_try"] = json!(rfc3339(unix_secs().saturating_add(seconds)));
+                }
+                return response;
+            }
+        };
+        let mut scanner = recover::Scanner::default();
+        if let Err(e) = gateway.read_record(|line| scanner.line(&line)) {
+            let reason = "record_unreadable";
+            let outputs = json!({ "reason": reason, "detail": e.to_string() });
+            let line = claim.write(outputs, |outputs| {
+                let entry = Entry {
+                    kind: Kind::Refusal,
+                    target: Some(name.to_owned()),
+                    outputs,
+                    state: None,
+                };
+                self.write(self.action, None, entry)
+            });
+            if line.is_none() {
+                let unknown = fix_flow::PlanState::Unknown.name();
+                let plan = |p: &fix_flow::Plan| json!({ "plan_id": p.id, "state": unknown });
+                return settle_not_written(name, claim.plans().iter().map(plan).collect());
+            }
+            return refused(reason, line);
+        }
+        let open = recover::claimed(scanner.finish().open, claim.plans());
+        let sealed: Vec<_> = open.iter().map(recover::sealed).collect();
+        let resolution = with_ssh(&gateway.config.read_key, |ssh| {
+            let mut live = LiveRecovery {
+                config: &gateway.config,
+                scope: scope::load(&gateway.config.scope),
+                machine: Machine::HostKeys(sealed.iter().filter_map(|s| s.1.as_deref()).collect()),
+                ssh,
+                executor_wait: Duration::ZERO,
+                start: Instant::now(),
+                during: "fix_settle",
+            };
+            recover::resolve(&open, &mut live, RECOVERY_LIMITS)
+        });
+        let mut plans = Vec::new();
+        let mut last = None;
+        let mut failed = false;
+        for line in resolution.lines {
+            let expires = open
+                .iter()
+                .zip(&sealed)
+                .find(|(plan, _)| plan.plan_id == line.plan_id)
+                .and_then(|(_, sealed)| sealed.0);
+            let written = claim.write(line.outputs.clone(), |outputs| {
+                let entry = Entry {
+                    kind: Kind::Outcome,
+                    target: Some(name.to_owned()),
+                    outputs,
+                    state: Some(line.state),
+                };
+                self.write(line.action, Some(&line.plan_id), entry)
+            });
+            let end = match (&written, line.state) {
+                (Some(_), State::Failed) => fix_flow::PlanState::Failed,
+                (Some(_), State::Reversed) => fix_flow::PlanState::Reversed,
+                // Without its line, the plan has no end that a later start knows.
+                _ => fix_flow::PlanState::Unknown,
+            };
+            claim.end(&line.plan_id, end);
+            let mut plan = json!({ "plan_id": line.plan_id, "state": end.name() });
+            if end == fix_flow::PlanState::Unknown {
+                fix_flow::add_unknown(&mut plan, &line.outputs, expires);
+            }
+            plans.push(plan);
+            match written {
+                Some(fingerprint) => last = Some(fingerprint),
+                None => failed = true,
+            }
+        }
+        if failed {
+            return settle_not_written(name, plans);
+        }
+        json!({ "ok": true, "target": name, "plans": plans, "fingerprint": last })
     }
 
     /// Writes one line of the run of a plan, on the plan's target with `corr` the plan id.
@@ -3736,33 +3867,50 @@ fn bind(socket: &Path) -> UnixListener {
     listener
 }
 
-/// The steps of the recovery at start, and of the settlement of a failed apply, on the targets of
-/// the scope file: the gate of `scope_check` and the reads as `seawall-read`, and the `cancel`
+/// What a target of the scope file must be, so that an answer of it speaks of the plans to settle.
+enum Machine<'a> {
+    /// The entry with the name. The recovery at start takes it: the record does not keep the address
+    /// of a plan's target.
+    Named,
+    /// The target that the failed apply was for, as `fix_approve` resolved it: an entry with the same
+    /// host, port and host key.
+    Applied(&'a scope::Target),
+    /// An entry that pins the host key of each of these fingerprints, from the signed blocks of the
+    /// plans of a `fix_settle`. A new address with the same key is the same machine.
+    HostKeys(Vec<&'a str>),
+}
+
+/// The steps of the recovery at start, of the settlement of a failed apply and of `fix_settle` on the
+/// targets of the scope file: the gate of `scope_check` and the reads as `seawall-read`, and the `cancel`
 /// through the executor.
 struct LiveRecovery<'a> {
     config: &'a Config,
     scope: Result<scope::Scope, String>,
-    /// The target that the failed apply was for, as `fix_approve` resolved it. `None` for the
-    /// recovery at start: the record does not keep the address of a plan's target.
-    applied: Option<&'a scope::Target>,
+    machine: Machine<'a>,
     ssh: &'a Ssh,
     /// What is left of the time to wait for the executor's socket.
     executor_wait: Duration,
     start: Instant,
-    /// What runs the steps, for the lines on standard error: `recovery` or `fix_approve`.
+    /// What runs the steps, for the lines on standard error: `recovery`, `fix_approve` or
+    /// `fix_settle`.
     during: &'static str,
 }
 
 impl LiveRecovery<'_> {
-    /// The target with this name. An entry with another host, port or host key than the target of
-    /// the failed apply gives `target_changed`: another machine says nothing about that apply.
+    /// The target with this name. An entry that is not the [`Machine`] of the plans gives
+    /// `target_changed`: another machine says nothing about them.
     fn target(&self, name: &str) -> Result<&scope::Target, &'static str> {
         let scope = self.scope.as_ref().map_err(|_| "scope_file_invalid")?;
         let entry = scope.get(name).ok_or("not_in_scope")?;
-        match self.applied {
-            Some(applied) if applied.identity() != entry.identity() => Err("target_changed"),
-            _ => Ok(entry),
-        }
+        let same = match &self.machine {
+            Machine::Named => true,
+            Machine::Applied(applied) => applied.identity() == entry.identity(),
+            Machine::HostKeys(keys) => {
+                let pinned = scope::fingerprint(&entry.host_key);
+                keys.iter().all(|key| *key == pinned)
+            }
+        };
+        same.then_some(entry).ok_or("target_changed")
     }
 
     /// Reads a fact on a target that passed the gate.
@@ -3911,7 +4059,7 @@ fn recover(config: &Config, scan: recover::Scan, writer: &mut Writer, plans: &fi
         let mut live = LiveRecovery {
             config,
             scope: scope::load(&config.scope),
-            applied: None,
+            machine: Machine::Named,
             ssh,
             executor_wait: EXECUTOR_START_WAIT,
             start: Instant::now(),
@@ -3947,14 +4095,15 @@ fn recover(config: &Config, scan: recover::Scan, writer: &mut Writer, plans: &fi
     }
 }
 
-/// The limits of the recovery at start, and of the steps after a failed apply in `fix_approve`. The
+/// The limits of the recovery at start, of the steps after a failed apply in `fix_approve` and of
+/// `fix_settle`. The
 /// start of the gateway waits for the recovery, so a target or an executor that does not answer
 /// holds the start for the time of one target at most, and never the next target.
 ///
 /// The time of one target is the sum of the steps of one plan: the gate, the `cancel` and the reads
 /// of `nonce` and `pending`. So a slow gate never cuts the time of the `cancel` below that of every
 /// other request to the executor ([`EXECUTOR_SECONDS`](gateway::limits::EXECUTOR_SECONDS)). At a
-/// start, a second plan of the same target gets what the first one left.
+/// start and in a `fix_settle`, a second plan of the same target gets what the first one left.
 const RECOVERY_LIMITS: recover::Limits = recover::Limits {
     target: Duration::from_secs(gateway::limits::SETTLE_SECONDS),
     read: read::CALL_TIMEOUT,
@@ -4147,6 +4296,7 @@ pub(crate) mod tests {
     use std::os::fd::AsRawFd;
     use std::sync::atomic::{AtomicBool, AtomicU32};
 
+    use crate::health::ssh_server::{Reply, SshServer, helper_checksum, random_key};
     use nix::fcntl::{FcntlArg, FdFlag, fcntl};
     use nix::sys::socket::{AddressFamily, SockFlag, SockType, UnixAddr, connect, socket};
     use russh::keys::ssh_key::LineEnding;
@@ -4451,6 +4601,13 @@ pub(crate) mod tests {
             (&complete(r#"{"op":"fix_approve"}"#), op, "not_allowed"),
             (&complete(r#"{"op":"fix_reverse"}"#), op, "not_allowed"),
             (&complete(r#"{"op":"resume"}"#), op, "not_allowed"),
+            (&complete(r#"{"op":"fix_settle"}"#), op, "malformed_request"),
+            (
+                &complete(r#"{"op":"fix_settle","target":null}"#),
+                ap,
+                "malformed_request",
+            ),
+            (&complete(r#"{"op":"fix_settle"}"#), None, "no_role"),
             (
                 &complete(r#"{"op":"evidence_export"}"#),
                 op,
@@ -5152,6 +5309,13 @@ pub(crate) mod tests {
             decide(&complete(r#"{"op":"fix_reverse","plan_id":"p1"}"#), ap).verdict,
             Verdict::FixReverse("p1".into())
         );
+        for role in [Role::Operator, Role::Approver] {
+            let line = complete(r#"{"op":"fix_settle","target":"web-1"}"#);
+            assert_eq!(
+                decide(&line, Some(role)).verdict,
+                Verdict::FixSettle("web-1".into())
+            );
+        }
     }
 
     #[test]
@@ -5515,8 +5679,14 @@ pub(crate) mod tests {
         evidence::read_all(&gateway.config.record).unwrap()
     }
 
-    /// A pending plan with this id and these health checks in the table of the gateway.
-    fn pending_plan(gateway: &Gateway, id: &str, health: Vec<HealthSpec>) -> fix_flow::Plan {
+    /// A plan with this id on `target`, made at `now` for a machine with this host key.
+    fn plan_for(
+        id: &str,
+        target: &str,
+        host_key: String,
+        now: u64,
+        health: Vec<HealthSpec>,
+    ) -> fix_flow::Plan {
         let spec = PlanSpec {
             step: checks::StepType::AccountLock,
             words: vec!["guest".into()],
@@ -5530,14 +5700,13 @@ pub(crate) mod tests {
             check_deadline: 900,
         };
         let seal = fix_flow::Seal {
-            host_key: format!("SHA256:{}", "A".repeat(43)),
-            nonce: "0123456789abcdef0123456789abcdef".into(),
+            host_key,
+            nonce: NONCE.into(),
         };
-        let now = unix_secs();
         let check = "default-account-unlocked";
-        let plan = fix_flow::Plan::new(
+        fix_flow::Plan::new(
             id.into(),
-            id,
+            target,
             check,
             spec,
             Some("guest"),
@@ -5545,7 +5714,17 @@ pub(crate) mod tests {
             now,
             &seal,
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    /// The nonce of the block of [`plan_for`].
+    const NONCE: &str = "0123456789abcdef0123456789abcdef";
+
+    /// A pending plan with this id and these health checks in the table of the gateway.
+    fn pending_plan(gateway: &Gateway, id: &str, health: Vec<HealthSpec>) -> fix_flow::Plan {
+        let now = unix_secs();
+        let host_key = format!("SHA256:{}", "A".repeat(43));
+        let plan = plan_for(id, id, host_key, now, health);
         let place = gateway.plans.reserve(id, now).unwrap();
         place.insert(plan.clone()).unwrap();
         plan
@@ -5634,6 +5813,173 @@ pub(crate) mod tests {
         let lines = record_lines(&gateway);
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0]["outputs"], json!({ "reason": "executor_busy" }));
+
+        // A `fix_settle` needs room too. Its refusal writes no line.
+        gateway.plans.restore(plan, fix_flow::PlanState::Unknown);
+        assert_eq!(
+            fix.settle("p1", Instant::now()),
+            json!({ "ok": false, "error": "executor_busy" })
+        );
+        assert_eq!(record_lines(&gateway).len(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The time of the plans of [`settling_gateway`], so that their blocks are expired.
+    const PLANNED: u64 = 1_000_000;
+
+    /// A gateway with record files of at most `max_bytes` whose target `web-1` answers that the block
+    /// of [`plan_for`] is used and that no plan is pending.
+    fn settling_gateway(name: &str, max_bytes: u64) -> (Arc<Gateway>, PathBuf, SshServer) {
+        let (gateway, dir) = test_gateway_with(name, max_bytes);
+        let key = random_key();
+        let server = SshServer::start(&key, Reply::checksum(&helper_checksum()));
+        server.set_reply(&format!("inspect nonce {NONCE}"), Reply::value("used"));
+        server.set_reply("inspect pending", Reply::value("none"));
+        fs::write(
+            &gateway.config.scope,
+            server.target("web-1", &server.host_key),
+        )
+        .unwrap();
+        let text = key
+            .to_openssh(russh::keys::ssh_key::LineEnding::LF)
+            .unwrap();
+        fs::write(&gateway.config.read_key, text.as_bytes()).unwrap();
+        fs::set_permissions(&gateway.config.read_key, fs::Permissions::from_mode(0o600)).unwrap();
+        (gateway, dir, server)
+    }
+
+    /// Puts an unknown plan of `web-1` with this id and the host key of the server into the table.
+    fn unknown_plan(gateway: &Gateway, id: &str, server: &SshServer) {
+        let host_key = scope::fingerprint(&server.host_key);
+        let plan = plan_for(id, "web-1", host_key, PLANNED, Vec::new());
+        gateway.plans.restore(plan, fix_flow::PlanState::Unknown);
+    }
+
+    /// Runs `fix_settle` of `web-1` for an operator at the time `at`.
+    fn settle_at(gateway: &Gateway, at: Instant) -> Value {
+        let caller = Caller {
+            uid: 0,
+            user: None,
+            role: Some(Role::Operator),
+        };
+        let request = json!({ "op": "fix_settle", "target": "web-1" });
+        Fix::new(gateway, &caller, "fix_settle", &request).settle("web-1", at)
+    }
+
+    /// Asserts the refusal `settle_wait` right after an attempt.
+    fn assert_waits(gateway: &Gateway) {
+        let answer = settle_at(gateway, Instant::now());
+        assert_eq!(answer["error"], "settle_wait", "{answer}");
+        assert!(answer["next_try"].is_string(), "{answer}");
+        assert!(answer.get("fingerprint").is_none(), "{answer}");
+    }
+
+    /// The target says that both plans are settled. The record takes the line of the first one, and
+    /// no other until its folder can be written again.
+    #[test]
+    fn a_settlement_whose_line_cannot_be_written_leaves_the_plan_unknown() {
+        if nix::unistd::geteuid().is_root() {
+            crate::skip::skip("root writes to a folder of any mode");
+            return;
+        }
+        // The line of `status` and one outcome line fit into the first file, and a second does not.
+        let (gateway, dir, server) = settling_gateway("settle-write", 1200);
+        assert!(status(&gateway)["fingerprint"].is_string());
+        unknown_plan(&gateway, "p1", &server);
+        unknown_plan(&gateway, "p2", &server);
+        let state = |id: &str| gateway.plans.get(id).unwrap().state;
+        let record = &gateway.config.record;
+        let mode = |mode| fs::set_permissions(record, fs::Permissions::from_mode(mode)).unwrap();
+        let hour = Duration::from_secs(3600);
+        let start = Instant::now();
+
+        mode(0o500);
+        let answer = settle_at(&gateway, start);
+        assert_eq!(answer["error"], "record_failed", "{answer}");
+        assert_eq!(answer["target"], "web-1");
+        assert_eq!(
+            answer["plans"][0],
+            json!({ "plan_id": "p1", "state": "reversed" })
+        );
+        assert_eq!(answer["plans"][1]["plan_id"], "p2");
+        assert_eq!(answer["plans"][1]["state"], "unknown");
+        assert_eq!(answer["plans"].as_array().unwrap().len(), 2);
+        assert_eq!(state("p1"), fix_flow::PlanState::Reversed);
+        assert_eq!(state("p2"), fix_flow::PlanState::Unknown);
+        assert_waits(&gateway);
+        // The failed line had the number of the refusals, which stays for the next one.
+        let answer = settle_at(&gateway, start + hour);
+        assert_eq!(answer["error"], "record_failed", "{answer}");
+        assert_eq!(record_lines(&gateway).len(), 2);
+
+        mode(0o700);
+        let answer = settle_at(&gateway, start + 2 * hour);
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert_eq!(
+            answer["plans"],
+            json!([{ "plan_id": "p2", "state": "reversed" }])
+        );
+        let lines = record_lines(&gateway);
+        assert_eq!(lines.len(), 3);
+        for (line, id) in lines[1..].iter().zip(["p1", "p2"]) {
+            assert_eq!(line["kind"], "outcome");
+            assert_eq!(line["corr"], id);
+            assert_eq!(line["state"], "reversed");
+            assert_eq!(line["inputs"]["request"]["op"], "fix_settle");
+            assert_eq!(line["outputs"]["recovered"], true);
+        }
+        assert!(lines[1]["outputs"].get("refused_before").is_none());
+        assert_eq!(lines[2]["outputs"]["refused_before"], 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_settlement_with_a_record_that_cannot_be_read_writes_one_line_and_waits() {
+        let (gateway, dir, server) = settling_gateway("settle-read", RECORD_FILE_BYTES);
+        assert!(status(&gateway)["fingerprint"].is_string());
+        unknown_plan(&gateway, "p1", &server);
+        let executor = UnixListener::bind(&gateway.config.executor_socket).unwrap();
+        executor.set_nonblocking(true).unwrap();
+        let file = evidence::record_files(&gateway.config.record)
+            .unwrap()
+            .remove(0);
+        // The first line is no JSON any more, and the file keeps its length.
+        let text = fs::read_to_string(&file).unwrap();
+        fs::write(&file, text.replacen('{', "x", 1)).unwrap();
+
+        let answer = settle_at(&gateway, Instant::now());
+        assert_eq!(answer["error"], "record_unreadable", "{answer}");
+        assert!(answer["fingerprint"].is_string(), "{answer}");
+        let state = gateway.plans.get("p1").unwrap().state;
+        assert_eq!(state, fix_flow::PlanState::Unknown);
+        assert_waits(&gateway);
+        let text = fs::read_to_string(&file).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2);
+        let line: Value = serde_json::from_str(lines[1]).unwrap();
+        assert_eq!(line["kind"], "refusal");
+        assert_eq!(line["action"], "fix_settle");
+        assert_eq!(line["target"], "web-1");
+        assert_eq!(line["corr"], Value::Null);
+        assert_eq!(line["outputs"]["reason"], "record_unreadable");
+        assert_eq!(server.connections(), 0);
+        let request = executor.accept().map(|_| ());
+        assert_eq!(request.unwrap_err().kind(), ErrorKind::WouldBlock);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The command line reads the same file in its own test, so both sides use one form.
+    #[test]
+    fn the_response_of_a_settlement_is_the_one_that_the_command_line_reads() {
+        let file = include_str!("../tests/support/fix_settle.json");
+        let expected: Value = serde_json::from_str(file).unwrap();
+        let (gateway, dir, server) = settling_gateway("settle-form", RECORD_FILE_BYTES);
+        unknown_plan(&gateway, "p0123456789abcdef", &server);
+        server.reset_always();
+        let mut response = settle_at(&gateway, Instant::now());
+        assert!(response["fingerprint"].is_string(), "{response}");
+        response["fingerprint"] = expected["fingerprint"].clone();
+        assert_eq!(response, expected);
         fs::remove_dir_all(dir).unwrap();
     }
 

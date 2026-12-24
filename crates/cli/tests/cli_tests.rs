@@ -3010,6 +3010,7 @@ fn m2_commands_with_no_gateway() {
         &["fix", "plan", "web-1", "ssh-password-login"][..],
         &["fix", "approve", PLAN_ID, "--signatures", "sigs"],
         &["fix", "reverse", PLAN_ID],
+        &["fix", "settle", "web-1"],
         &["stop"],
         &["resume"],
     ] {
@@ -3474,7 +3475,7 @@ fn fix_approve_unknown() {
     assert_eq!(
         stdout(&out),
         format!(
-            "{}plan: {PLAN_ID}\ntarget: web-1\nstate: unknown\nwhat to do: run seawall fix reverse {PLAN_ID} first. When that changes nothing, restart the gateway: sudo systemctl restart seawall-gatewayd.service\nfingerprint: {FP2}\n",
+            "{}plan: {PLAN_ID}\ntarget: web-1\nstate: unknown\nwhat to do: run seawall fix reverse {PLAN_ID} first. When that changes nothing, run seawall fix settle web-1\nfingerprint: {FP2}\n",
             ssh_card()
         )
     );
@@ -3491,7 +3492,7 @@ fn fix_approve_unknown() {
     assert_eq!(
         stdout(&out),
         format!(
-            "{}plan: {PLAN_ID}\ntarget: web-1\nstate: unknown\nwhat to do: do the whole of \"Replace an earlier helper\" in helper/install.md on the target, with the steps of the way in. Then restart the gateway: sudo systemctl restart seawall-gatewayd.service. If this cannot be repaired, wait until 1970-01-12T13:52:41Z and then restart the gateway\nfingerprint: {fingerprint}\n",
+            "{}plan: {PLAN_ID}\ntarget: web-1\nstate: unknown\nwhat to do: do the whole of \"Replace an earlier helper\" in helper/install.md on the target, with the steps of the way in. Then run seawall fix settle web-1. If this cannot be repaired, wait until 1970-01-12T13:52:41Z and then run the same command\nfingerprint: {fingerprint}\n",
             ssh_card()
         )
     );
@@ -3563,7 +3564,7 @@ fn fix_approve_record_failed_with_the_plan_state() {
     assert_eq!(
         stdout(&out),
         format!(
-            "{}plan: {PLAN_ID}\nstate: unknown\nwhat to do first: repair the write of the record, because a gateway that cannot write its recovery line does not start\nwhat to do: repair the connection to the target. Then restart the gateway: sudo systemctl restart seawall-gatewayd.service\nfingerprint: unknown\n",
+            "{}plan: {PLAN_ID}\nstate: unknown\nwhat to do first: repair the write of the record, because the settlement of the plan must write its line\nwhat to do: repair the connection to the target. Then run seawall fix settle web-1\nfingerprint: unknown\n",
             ssh_card()
         )
     );
@@ -4298,6 +4299,39 @@ fn fix_reverse_refusals() {
             format!("seawall: fix reverse refused: {reason}\n")
         );
     }
+}
+
+/// The response that a unit test of the gateway builds, then one with nothing to settle.
+#[test]
+fn fix_settle_sends_the_target_and_prints_the_plans() {
+    let words = ["fix", "settle", "web-1"];
+    let file = include_str!("../../gateway/tests/support/fix_settle.json");
+    let response: Value = serde_json::from_str(file).unwrap();
+    let response = response.to_string();
+    let (out, request) = ask_gateway(&words, response.clone(), &[]);
+    assert_eq!(request, json!({"op": "fix_settle", "target": "web-1"}));
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "plan: {PLAN_ID}\ntarget: web-1\nstate: unknown\nwhat to do: repair the connection to the target. Then run seawall fix settle web-1\nfingerprint: {}\n",
+            "cd".repeat(32)
+        )
+    );
+    assert_eq!(
+        stderr(&out),
+        format!("seawall: fix settle: still unknown: {PLAN_ID}\n")
+    );
+    let (out, _) = ask_gateway(&words, response.clone(), &["--json"]);
+    assert_eq!(json_of(&out), as_printed(&response));
+
+    let nothing = json!({"ok": true, "target": "web-1", "plans": []}).to_string();
+    let (out, _) = ask_gateway(&words, nothing, &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        "no plan of web-1 has an unknown end\nfingerprint: unknown\n"
+    );
 }
 
 #[test]

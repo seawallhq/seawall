@@ -28,7 +28,8 @@ const PLAN: &str = "p1";
 
 /// The most recovery lines of one plan: `MaxRestarts` of `specs/Record.conform.cfg`. Each
 /// restart of the gateway writes at most one recovery line for a plan, so a plan with more has
-/// more restarts than the conform config allows.
+/// more restarts than the conform config allows. A line of `fix_settle` needs no restart, so it does
+/// not count.
 const MAX_RESTARTS: usize = 4;
 
 /// One trace line: the action of the spec, its arguments after the plan, and the values of the
@@ -49,8 +50,8 @@ struct PlanTrace {
     record: Vec<String>,
     /// The lines of the trace for `specs/FixFlow.tla`, the initial state first.
     fixflow: Vec<String>,
-    /// The `seq` of the recovery line where the FixFlow trace ends, which does not model a
-    /// restart of the gateway.
+    /// The `seq` of the first line of a recovery or of a `fix_settle`, where the FixFlow trace ends. Its
+    /// conform config has no restart of the gateway and no `fix_settle`.
     fixflow_cut: Option<u64>,
 }
 
@@ -91,10 +92,16 @@ fn recovered(line: &Value) -> bool {
     line.pointer("/inputs/op").and_then(Value::as_str) == Some("recover")
 }
 
+/// Whether the line is an outcome that a `fix_settle` of the running gateway wrote.
+fn settled(line: &Value) -> bool {
+    line.pointer("/inputs/request/op").and_then(Value::as_str) == Some("fix_settle")
+}
+
 /// The action of `specs/Record.tla` that writes a line of a plan.
 fn record_action(line: &Value, kind: &str, action: &str) -> Result<&'static str, String> {
     Ok(match (kind, action) {
         ("outcome", "apply" | "reverse") if recovered(line) => "Recover",
+        ("outcome", "apply" | "reverse") if settled(line) => "OutcomeSettle",
         ("check", "fix_plan") => "PlanLine",
         ("refusal", "fix_plan") => "PlanDropped",
         ("refusal", "fix_approve" | "fix_reverse") => "Refuse",
@@ -112,7 +119,8 @@ fn record_action(line: &Value, kind: &str, action: &str) -> Result<&'static str,
 }
 
 /// The action of `specs/FixFlow.tla` for a line of a plan, its arguments after the plan, and
-/// the plan state of the gateway after it when the line fixes it. A recovery line has none.
+/// the plan state of the gateway after it when the line fixes it. A line of a recovery or of a
+/// `fix_settle` has none.
 fn fixflow_step(line: &Value, kind: &str, action: &str, state: Option<&str>) -> Option<Step> {
     let step = |action: &'static str, gw: Option<&'static str>| Step {
         action,
@@ -120,7 +128,7 @@ fn fixflow_step(line: &Value, kind: &str, action: &str, state: Option<&str>) -> 
         state: gw.map(|g| json!({ "gw": { PLAN: g } })),
     };
     Some(match (kind, action, state) {
-        ("outcome", ..) if recovered(line) => return None,
+        ("outcome", ..) if recovered(line) || settled(line) => return None,
         ("check", "fix_plan", _) => {
             // A plan with a guard delay (a reachability-affecting step) arms the guard timer.
             let guard = line
@@ -371,7 +379,7 @@ fn run(args: &[String]) -> Result<Vec<String>, (u8, String)> {
         .filter_map(|p| {
             p.fixflow_cut.map(|seq| {
                 format!(
-                    "record-trace: {} fixflow trace ends before the recovery line {seq}",
+                    "record-trace: {} fixflow trace ends before the recovered line {seq}",
                     p.plan
                 )
             })
@@ -1091,6 +1099,31 @@ mod tests {
         assert_eq!(actions(&p.record)[3..], ["Recover", "IntentReverse"]);
         assert_eq!(actions(&p.fixflow), ["GwPlan", "GwApprove", "GwSendApply"]);
         assert_eq!(p.fixflow_cut, Some(9));
+    }
+
+    #[test]
+    fn the_lines_of_a_settlement_are_no_recovery_lines() {
+        let id = Some("p0s");
+        let mut settlement = line(id, "outcome", "apply", Some("unknown"));
+        settlement["inputs"] = json!({ "caller": {}, "request": { "op": "fix_settle" } });
+        settlement["seq"] = json!(5);
+        let mut lines = vec![
+            line(id, "check", "fix_plan", Some("finding")),
+            line(id, "approval", "fix_approve", None),
+            line(id, "intent", "apply", None),
+            line(id, "outcome", "apply", Some("unknown")),
+        ];
+        // More of them than a plan can have recovery lines.
+        for _ in 0..=MAX_RESTARTS {
+            lines.push(settlement.clone());
+        }
+        let p = &convert(&lines).unwrap().plans[0];
+        assert_eq!(actions(&p.record)[4..], ["OutcomeSettle"; MAX_RESTARTS + 1]);
+        assert_eq!(
+            actions(&p.fixflow),
+            ["GwPlan", "GwApprove", "GwSendApply", "GwApplyUnknown"]
+        );
+        assert_eq!(p.fixflow_cut, Some(5));
     }
 
     #[test]

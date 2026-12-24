@@ -10,18 +10,18 @@
 //! gateway about one run, and `report`, which asks the gateway for the state of each target by
 //! area and exposure. `discover <domain>` asks the gateway to check the mail and DNS settings of a
 //! domain, and with `--wait` follows the run in the record.
-//! The fix commands are `fix plan`, `fix approve`, `fix export`, `fix manual`, which
-//! prints the commands of a plan for a person, `fix reverse`, `stop` and `resume`, `retest`, which
-//! asks the gateway to run again the checks behind closed findings and open findings that only a
-//! person can fix, and every check with `retest = "always"` on every target, and `uninstall`, which removes the
-//! tool's own files. The commands of the security data are `advisories import`, which makes the
-//! gateway read new data, and `advisories status`, which shows how old the data in use is. `web` serves the page to the person who started it, until
-//! a signal ends it. `model statement` prints what the programs of Seawall can send, from the settings
-//! file of the model service and from its unit. Every command accepts `--json`, and every one but a `web` that started ends by printing the latest
-//! fingerprint: `fingerprint: <64 hex>` as the last line of standard output, or
-//! `fingerprint: unknown` when the command did not learn it. With `--json`, standard output is
-//! one JSON object on one line with `ok`, `error`, `detail`, the fields of the command and
-//! `fingerprint`.
+//! The fix commands are `fix plan`, `fix approve`, `fix export`, `fix manual`, which prints the
+//! commands of a plan for a person, `fix reverse`, `fix settle`, `stop` and `resume`, `retest`, which asks the gateway to run again the checks behind closed
+//! findings and open findings that only a person can fix, and every check with `retest = "always"`
+//! on every target, and `uninstall`, which removes the tool's own files. The commands of the
+//! security data are `advisories import`, which makes the gateway read new data, and `advisories
+//! status`, which shows how old the data in use is. `web` serves the page to the person who started
+//! it, until a signal ends it. `model statement` prints what the programs of Seawall can send, from
+//! the settings file of the model service and from its unit. Every command accepts `--json`, and
+//! every one but a `web` that started ends by printing the latest fingerprint: `fingerprint: <64
+//! hex>` as the last line of standard output, or `fingerprint: unknown` when the command did not
+//! learn it. With `--json`, standard output is one JSON object on one line with `ok`, `error`,
+//! `detail`, the fields of the command and `fingerprint`.
 //!
 //! Exit codes: 0 when the command did what it asked and, for `scope check`, `retest` and
 //! `status`, every result is `clean`, for `status` without the targets that have left the scope
@@ -187,7 +187,7 @@ enum Command {
         #[arg(long, default_value = DEFAULT_SOCKET)]
         socket: PathBuf,
     },
-    /// Plan, approve or reverse the fix of a finding.
+    /// Plan, approve, reverse or settle the fix of a finding.
     Fix {
         #[command(subcommand)]
         command: FixCommand,
@@ -327,6 +327,15 @@ enum FixCommand {
     Reverse {
         /// The plan id.
         plan: String,
+        /// The gateway's socket.
+        #[arg(long, default_value = DEFAULT_SOCKET)]
+        socket: PathBuf,
+    },
+    /// Settle every plan of a target whose end is unknown, after a person repaired the cause. It
+    /// applies and reverses nothing.
+    Settle {
+        /// The name of the target.
+        target: String,
         /// The gateway's socket.
         #[arg(long, default_value = DEFAULT_SOCKET)]
         socket: PathBuf,
@@ -567,6 +576,7 @@ fn main() -> ExitCode {
             }
             FixCommand::Manual { plan, socket } => commands::manual::manual(&socket, &plan),
             FixCommand::Reverse { plan, socket } => commands::fix::reverse(&socket, &plan),
+            FixCommand::Settle { target, socket } => commands::fix::settle(&socket, &target),
         },
         Command::Stop { socket } => commands::control::stop(&socket),
         Command::Resume { socket } => commands::control::resume(&socket),
@@ -679,6 +689,7 @@ mod tests {
             &["fix", "plan", "web-1", "default-account-unlocked", "admin"],
             &["fix", "approve", "p0123456789abcdef"],
             &["fix", "reverse", "p0123456789abcdef"],
+            &["fix", "settle", "web-1", "--socket", "s"],
             &["stop"],
             &["resume"],
             &["retest"],
@@ -768,6 +779,8 @@ mod tests {
             &["fix", "plan", "web-1", "open-port", "8080", "extra"],
             &["fix", "approve"],
             &["fix", "reverse"],
+            &["fix", "settle"],
+            &["fix", "settle", "web-1", "db-1"],
             &["fix", "approve", "p1", "--signatures", "s", "--key", "k"],
             &[
                 "fix",

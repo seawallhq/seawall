@@ -29,6 +29,8 @@ Each plan holds its plan block, which an approver signs.
 The gateway checks it against the approvers files of the tool's machine before any target call (`src/approvers.rs`).
 It then sends the plan with the block and the signature to the executor, runs its health checks and reverses the plan when a check fails.
 `fix_reverse` reverses an applied plan.
+`fix_settle` settles the plans of one target that are `unknown`.
+It takes the steps of the recovery at start.
 `stop` makes the gateway refuse new plans and finish no further steps of running ones.
 It also stops the runs of `check` and `retest` that are going, each before its next target.
 `resume`, by an approver, clears the stop.
@@ -71,10 +73,10 @@ seawall-gatewayd --socket <path> --record <dir> --installation <id> --scope <fil
 | `--socket` | Required | The Unix socket to listen on, mode 0666 |
 | `--record` | Required | The record folder. The gateway locks `gateway.lock` in it. |
 | `--installation` | Required | The installation identifier that `seawall init` wrote |
-| `--scope` | Required | The scope file, read at each `scope_check`, `check`, `report`, `retest`, `fix_plan`, `fix_approve`, `fix_reverse`, `domain_add`, `domain_prove`, `discover` and `domain_daily`, and at start when the record leaves plans open |
-| `--approvers` | Required | The approvers file of the tool's machine, `/etc/seawall/approvers` when packaged: one `<key id> <user> <key type> <base64 public key>` line for each approver key, at most 64, and `#` comments. It does not take the line `hardware-keys-only` of a target's file. It is read whole at each `fix_approve` and `scope_check`, and before each `cancel`, at start and after a failed `apply`. It has at most 64 KiB and is not read through a link. |
-| `--approvers-revoked` | Required | The revoked keys, `/etc/seawall/approvers-revoked` when packaged: one `SHA256:<base64>` fingerprint for each line, and `#` comments. It is read as the approvers file is, so a revocation takes effect at the next `fix_approve` and the next start. The next `scope_check` lists each target that still holds the revoked key. |
-| `--read-key` | Required | The private key of `seawall-read`, read at each `scope_check`, `check`, `retest`, `fix_plan` and `fix_approve`, and at start when the record leaves plans open |
+| `--scope` | Required | The scope file, read at each `scope_check`, `check`, `report`, `retest`, `fix_plan`, `fix_approve`, `fix_reverse`, `fix_settle`, `domain_add`, `domain_prove`, `discover` and `domain_daily`, and at start when the record leaves plans open |
+| `--approvers` | Required | The approvers file of the tool's machine, `/etc/seawall/approvers` when packaged: one `<key id> <user> <key type> <base64 public key>` line for each approver key, at most 64, and `#` comments. It does not take the line `hardware-keys-only` of a target's file. It is read whole at each `fix_approve` and `scope_check`. It is also read before each `cancel`: at start, after a failed `apply` and for a `fix_settle`. It has at most 64 KiB and is not read through a link. |
+| `--approvers-revoked` | Required | The revoked keys, `/etc/seawall/approvers-revoked` when packaged: one `SHA256:<base64>` fingerprint for each line, and `#` comments. It is read as the approvers file is. So a revocation takes effect at the next `fix_approve`, `fix_settle` or start. The next `scope_check` lists each target that still holds the revoked key. |
+| `--read-key` | Required | The private key of `seawall-read`, read at each `scope_check`, `check`, `retest`, `fix_plan`, `fix_approve` and `fix_settle`, and at start when the record leaves plans open |
 | `--operators-group` | `seawall-operators` | The group of the operator role |
 | `--approvers-group` | `seawall-approvers` | The group of the approver role |
 | `--config` | `/etc/seawall/config.toml` | The configuration file. The gateway reads it at start and at each `check`, `retest`, `advisories_import` and `advisories_status`. These use two parts of it. `check_deadline_seconds` is the time for one target of a run. The table `[advisories]` gives the folder and the releases of the security data. At each `fix_plan`, it reads the guard delay and the plan expiry, and checks the whole file. Only `fix_plan` needs the file: without it, the others use 900 seconds and the defaults of the table. |
@@ -162,6 +164,7 @@ The step `feature-leak` of [scripts/check.sh](../../scripts/check.sh) fails when
     `call` sends every request to the executor, with one deadline for the connect, the write and the read together.
     A `confirm` or `reverse` waits inside that deadline while the backlog of the executor's socket is full.
     An `apply` does not wait.
+    `Table::start_settle` gives a `fix_settle` the `unknown` plans of its target, and keeps the wait before the next attempt.
     `approve` settles a plan whose `apply` failed or gave no answer, through the steps of `src/recover.rs`, before it writes the outcome.
 *   [src/startup.rs](src/startup.rs): the one read of the record at start, for the recovery, the check files, the state of the domains and the imports of security data.
 *   [src/drafts.rs](src/drafts.rs): the drafts, the approved check files and the taken ids, built from the record lines.
@@ -169,7 +172,7 @@ The step `feature-leak` of [scripts/check.sh](../../scripts/check.sh) fails when
     It reads and writes no file.
 *   [src/content.rs](src/content.rs): the files of the content folder, written and read by digest.
     It also has the sweep of unfinished files at start.
-*   [src/recover.rs](src/recover.rs): the recovery at start, and the settlement of one plan after a failed `apply` of the running gateway.
+*   [src/recover.rs](src/recover.rs): the recovery at start, and two settlements in the running gateway: one plan after a failed `apply`, and the plans of a `fix_settle`.
     It scans the record for the fix actions with no settled outcome and for the stop state.
     It also finds the runs of `discover` and `domain_daily` with no outcome, and the domains that have their line of the run.
     For each target, it runs the gate and uses up the signed blocks of the open plans with the executor's `cancel`.
@@ -231,6 +234,8 @@ The step `feature-leak` of [scripts/check.sh](../../scripts/check.sh) fails when
     The unit tests of `src/advisories.rs` use it too.
 *   [tests/support/fix_approve_unknown.json](tests/support/fix_approve_unknown.json): the response of a `fix_approve` that ended `unknown`.
     A unit test of `src/fix_flow.rs` builds it, and a test of [crates/cli](../cli/README.md) reads it.
+*   [tests/support/fix_settle.json](tests/support/fix_settle.json): the response of a `fix_settle` that left a plan `unknown`.
+    A unit test of `src/main.rs` builds it, and a test of [crates/cli](../cli/README.md) reads it.
 *   [tests/support/signing.rs](tests/support/signing.rs): approver keys made from fixed seeds, their approvers lines and their signatures over a block.
     The unit tests of `src/main.rs` use it too.
 *   [tests/support/ssh_server.rs](tests/support/ssh_server.rs): the test SSH server on `127.0.0.1`.

@@ -2,7 +2,7 @@
 # Run `seawall init` first: the service reads the installation identifier from
 # /etc/seawall/installation and the read key from /var/lib/seawall/keys/gw/read. It reads the
 # approvers files /etc/seawall/approvers and /etc/seawall/approvers-revoked at each fix_approve,
-# and at its start when the record leaves plans open.
+# at a fix_settle of a plan with an unknown end, and at its start when the record leaves plans open.
 [Unit]
 Description=Seawall gateway
 Documentation=https://github.com/seawallhq/seawall/blob/main/docs/install.md

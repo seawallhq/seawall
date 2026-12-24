@@ -606,7 +606,7 @@ The signature is added on top, and the helper checks it, so a compromised gatewa
 *   **Rotation.** Enroll the new key on every target and on the tool's machine, sign with it, then remove the old lines.
     Both keys work in between.
 *   **Revocation.** Add the fingerprint to `/etc/seawall/approvers-revoked`, which makes the gateway refuse it at once with `key_revoked`, and remove the line from every target, which `scope check` then confirms.
-    The gateway sends no `cancel` for a block of a revoked key, neither at its start nor after a failed `apply`, so the target of such an open plan stays busy until the block expired ([seawall.md](seawall.md), "Unfinished actions").
+    The gateway sends no `cancel` for a block of a revoked key, neither at its start, nor after a failed `apply`, nor for a `fix_settle`, so the target of such an open plan stays busy until the block expired ([seawall.md](seawall.md), "Unfinished actions").
     A plan signed with the key before the revocation can still reach a target until its `not-after` time if an attacker holds the executor, at most `plan_expiry_seconds` (up to 7 days).
     The fix card says so, and `helper/install.md` tells the operator to remove the line on the targets first when a key is lost.
 
@@ -748,7 +748,7 @@ So `used` means that the run which claimed has ended.
 The other order can see the lock free before a run takes it, claims and works, and then reports that run as ended.
 The read of the lock opens `/var/lib/seawall-target/.lock` read-only and tries a shared lock without waiting, so it creates and writes nothing.
 The gateway uses both after an `apply` that failed or whose reply was lost, before it writes the outcome ([seawall.md](seawall.md), `fix_approve`).
-It also uses both at its start, before it settles a plan that the record leaves open ([seawall.md](seawall.md), "Unfinished actions").
+It also uses both at its start, and for a `fix_settle`, before it settles a plan that the record leaves open ([seawall.md](seawall.md), "Unfinished actions").
 
 The saved state of a signed `apply` holds the file `signature` with the lines `nonce <nonce>`, `key <key id>` and `block-sha256 <hex>`, which `confirm` and `reverse` do not read.
 The plan id `signed` names the nonce folder of each kind: `apply`, `confirm` and `reverse` refuse it with exit 1 before any change, and `pending` skips it.
@@ -2223,10 +2223,12 @@ It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root.
     `OnlyValidPlansApply`: an expired, altered, unsigned or replayed block never applies, also with two applies at once and a helper restart between the check and the apply.
     `OnlySignedBlocksClaim`: only a block that an enrolled key signed gets a nonce file.
     `OnlySignedRecipeApplies`: a helper with another recipe than the signed one applies nothing.
-    `RevokedKeyStops`: the gateway sends no block of a revoked key, neither in `fix_approve` nor in a `cancel`, at a start or after a failed `apply`.
+    `RevokedKeyStops`: the gateway sends no block of a revoked key, neither in `fix_approve` nor in a `cancel`, at a start, after a failed `apply` or for a `fix_settle`.
     Seeded configs show the violation of each: no signature check, no nonce file, no second clock read under the lock, the revoked keys read once, a recovery that does not read them, a `cancel` that claims nothing, a `cancel` without the checks, and an `apply` that does not compare the recipe.
     `specs/FixFlow.tla` also models a restart of the gateway: a plan that recovery settles as `failed` or `reversed` has no step that stays applied.
     It models the settlement of a failed `apply` in the running gateway too, and a seeded config without it shows a late copy that applies after `failed`.
+    It models `fix_settle` with a late copy, a crash, a restart and a second plan of the target, and `specs/Record.tla` checks that no plan is settled twice.
+    A seeded config for each guard of the claim shows its violation.
 
 **In the `integration` job, before the range:** `scripts/check-integration.sh` runs `cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl`, with `qemu-aarch64` as the target runner and the binfmt entry of `qemu-user-binfmt` (`helper-test` in [crates/xtask/README.md](../../crates/xtask/README.md)), so the aarch64 helper runs its tests.
 

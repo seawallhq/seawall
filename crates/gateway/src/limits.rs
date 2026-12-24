@@ -1,7 +1,7 @@
-//! The bounds of the answers to `status`, `fix_plan` and `fix_approve`, which the command line uses
-//! for its read timeouts and its longest response line, and the limit of a request to the executor.
-//! They live here because the command line depends on this crate and not on `checks`. The tests of
-//! the executor and of the command line hold their own times to the limit of the executor.
+//! The bounds of the answers to `status`, `fix_plan`, `fix_approve` and `fix_settle`, which the
+//! command line uses for its read timeouts and its longest response line, and the limit of a request to
+//! the executor. They live here because the command line depends on this crate and not on `checks`. The
+//! tests of the executor and of the command line hold their own times to the limit of the executor.
 //!
 //! None of the bounds of the answers follows from the number of the checks: the tests of
 //! `check_flow.rs` hold a library of 400 checks to them, and the built-in library.
@@ -42,9 +42,13 @@ pub const CALL_SECONDS: u64 = 30;
 /// that the gateway gave up earlier would still hold one, next to the one of a new request.
 pub const EXECUTOR_SECONDS: u64 = 180;
 
-/// The seconds that the steps for one target take at most, after a failed apply and at a start: the
-/// gate, a `cancel`, and the reads of `nonce` and `pending`.
+/// The seconds that the steps for one target take at most, after a failed apply, in a `fix_settle` and
+/// at a start: the gate, a `cancel`, and the reads of `nonce` and `pending`.
 pub const SETTLE_SECONDS: u64 = 3 * CALL_SECONDS + EXECUTOR_SECONDS;
+
+/// The seconds that one `fix_settle` takes at most: 60 to read the record, which nothing in the gateway
+/// bounds, and the steps for its target.
+pub const FIX_SETTLE_SECONDS: u64 = 60 + SETTLE_SECONDS;
 
 /// The most helper calls of one `fix_plan`: the gate, `os_release` and the reads of one check and
 /// of all its requirements, which the library loader bounds.
