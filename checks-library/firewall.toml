@@ -47,7 +47,7 @@ title = "Every Seawall firewall table with a file is loaded"
 class = "human-only"
 retest = "always"
 read = [{ fact = "seawall_tables", finding_when = { any_line = { 2 = { equals = "missing" } } }, unset_is = "clean" }]
-advice = "A Seawall table is not loaded, or the ruleset is over the helper's work limit. Run nft list table inet seawall-<plan id>. If it shows rules, stop here. If /etc/seawall-target/nftables has no seawall-<plan id>.mark, a restart loads nothing: see \"A table with a file that is not loaded\" in helper/install.md. Else read the last intent or outcome line of the plan in the record. Only if it is an outcome with action apply and state applied, and /var/lib/seawall-target/firewall/<plan id> has no file reverse-failed, run systemctl restart seawall-firewall.service. Else run seawall fix reverse <plan id>."
+advice = "A Seawall table is not loaded, or the ruleset is over the work limit. Run nft list table inet seawall-<plan id>. If it shows rules and no flags dormant, stop here. If /etc/seawall-target/nftables has no seawall-<plan id>.mark, a restart loads nothing: see \"A table with a file that is not loaded\" in helper/install.md. Else read the plan's last intent or outcome in the record. Only if it is an outcome of action apply and state applied, and /var/lib/seawall-target/firewall/<plan id> has no file reverse-failed, run systemctl restart seawall-firewall.service. Else run seawall fix reverse <plan id>."
 refs = "cis-pending"
 
 [[check]]

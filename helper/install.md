@@ -1139,13 +1139,13 @@ Restart the unit only when both of these hold:
 *   The target has no file `reverse-failed` for the plan.
 *   The last line of the output is `outcome apply "applied"`. The gateway writes it after `confirm` succeeded, and a later reverse through Seawall adds lines after it. No output means that this record does not know the plan.
 
-If the restart does not load the table, `journalctl -u seawall-firewall.service` names the reason.
-
 ```sh
 systemctl restart seawall-firewall.service
 ```
 
-In every other case, reverse the plan again with `seawall fix reverse <plan id>`. A restart of the gateway loses most plans, and the command then answers `unknown_plan`. If it does, run the reverse as root on the target:
+If the restart does not load the table, `journalctl -u seawall-firewall.service` names the reason.
+
+When one of the two conditions does not hold, reverse the plan again with `seawall fix reverse <plan id>`. A restart of the gateway loses most plans, and the command then answers `unknown_plan`. If it does, run the reverse as root on the target:
 
 ```sh
 /usr/local/sbin/seawall-helper reverse <plan id>

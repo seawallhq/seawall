@@ -1507,7 +1507,7 @@ A table whose reverse failed to remove the file is a finding too.
 A restart of the unit then loads the reversed rule, so the advice of the check gives the signs that tell the two cases apart.
 A table with no mark is a finding that no restart clears, so the advice names that case before the restart.
 A loaded table is a finding too when the ruleset is over the work limit of the helper ("Firewall values").
-So the advice starts with `nft list table inet seawall-<plan id>`, and a table that shows rules needs no restart and no reverse.
+So the advice starts with `nft list table inet seawall-<plan id>`, and a table that shows rules and no `flags dormant` needs no restart and no reverse.
 
 ### Health types
 
