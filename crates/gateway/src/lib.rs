@@ -2,8 +2,9 @@
 //! the integration tests use.
 //!
 //! `scope` reads the scope file and holds the host-key pin and the checksum of the helper that
-//! ships with the tool. `read` connects to a target over SSH with the pinned host key and runs
-//! the helper. The gateway's binary `seawall-gatewayd` uses both, and so does the executor's
+//! ships with the tool. `ssh` is the one SSH client: it pins the host key, runs commands and can
+//! hand over output line by line. `read` connects to a target with it and runs the helper. The
+//! gateway's binary `seawall-gatewayd` uses `scope` and `read`, and so does the executor's
 //! binary `seawall-executord`, so the two services check a target the same way. The command
 //! line's `seawall uninstall` uses `scope` to list the target names. `approvers` reads the
 //! tool-side approver files and checks an approver's signature over a plan block for the
@@ -25,3 +26,4 @@ pub mod read;
 pub mod report;
 pub mod run_line;
 pub mod scope;
+pub mod ssh;

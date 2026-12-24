@@ -1,6 +1,10 @@
-//! The test SSH server on `127.0.0.1` that the integration tests in `gateway_tests.rs`, the unit
-//! tests of `src/health.rs` and `src/read.rs`, and the unit tests of `src/connect.rs` of
-//! `crates/range-test` share. It never touches a real server or a key of the user.
+//! The test SSH server on `127.0.0.1` that the integration tests in `gateway_tests.rs` and
+//! `ssh_tests.rs`, the unit tests of `src/health.rs` and `src/read.rs`, and the unit tests of
+//! `src/connect.rs` of `crates/range-test` share. It never touches a real server or a key of the
+//! user.
+//!
+//! It plays a target by default. With another user and a script for a command, it plays a server
+//! that streams its output, such as a probe.
 //!
 //! Each crate that includes this file uses only part of it, so dead code is allowed here.
 
@@ -16,7 +20,7 @@ use protocol::batch::{self, EntryStatus};
 use protocol::sums::{Arch, HelperSums};
 use russh::keys::{Algorithm, PrivateKey, PublicKey};
 use russh::server::{self, Auth, ChannelOpenHandle, Msg, Session, VerifiedPublicKey};
-use russh::{Channel, ChannelId, Preferred, kex};
+use russh::{Channel, ChannelId, ChannelOpenFailure, ChannelWriteHalf, Disconnect, Preferred, kex};
 
 /// What the test SSH server answers to a command.
 #[derive(Clone)]
@@ -39,6 +43,29 @@ impl Reply {
             stderr: String::new(),
         }
     }
+}
+
+/// One step of the script of a command. A script without `Exit` sends no exit status, and one
+/// without `Close` leaves the channel open.
+#[derive(Clone)]
+pub enum Step {
+    /// Sends these bytes on stdout, never in one packet with those of another step.
+    Out(Vec<u8>),
+    /// Sends these bytes on stderr.
+    Err(Vec<u8>),
+    /// Sends these bytes on stdout again and again, until the channel or the session ends.
+    Flood(Vec<u8>),
+    /// Waits for the first whole line of the input.
+    WaitLine,
+    /// Waits until the input has this many bytes.
+    WaitInput(usize),
+    Pause(Duration),
+    /// Waits for [`SshServer::release_command`]. The test calls `hold_command` first.
+    WaitRelease,
+    Exit(u32),
+    Close,
+    /// Ends the whole session.
+    Disconnect,
 }
 
 /// The replies of the test SSH server: one for each command it knows, and a default for every
@@ -73,11 +100,12 @@ pub fn random_key() -> PrivateKey {
     PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap()
 }
 
-/// The per-connection handler of the test SSH server. It accepts only `seawall-read` with the
-/// test's read key.
+/// The per-connection handler of the test SSH server. It accepts only one user, `seawall-read` by
+/// default, with the test's read key.
 #[derive(Clone)]
 pub struct TestHandler {
     read_key: PublicKey,
+    user: Arc<Mutex<String>>,
     replies: Arc<Mutex<Replies>>,
     commands: Arc<Mutex<Vec<String>>>,
     /// The channels whose end of input came.
@@ -108,9 +136,23 @@ pub struct TestHandler {
     held: Arc<Mutex<Vec<ChannelOpenHandle>>>,
     /// The commands whose reply waits until the test releases them.
     holding: Arc<Mutex<HashSet<String>>>,
+    /// The commands that run a script in place of a reply.
+    scripts: Arc<Mutex<HashMap<String, Vec<Step>>>>,
+    /// The commands that stop the server's side of the connection for ever.
+    frozen: Arc<Mutex<HashSet<String>>>,
+    /// The commands that the server refuses to start.
+    refused: Arc<Mutex<HashSet<String>>>,
+    /// When set, the server refuses each channel open.
+    refuse_opens: Arc<AtomicBool>,
+    /// The channels that the client closed.
+    client_closes: Arc<AtomicUsize>,
+    /// The channels of this connection that the client closed.
+    closed: Arc<Mutex<HashSet<ChannelId>>>,
+    /// The writing half of each open channel, for the scripts.
+    writers: Arc<Mutex<HashMap<ChannelId, ChannelWriteHalf<Msg>>>>,
 }
 
-/// How often a held reply looks whether the test released its command.
+/// How often a held reply or a script looks whether what it waits for has come.
 const HOLD_POLL: Duration = Duration::from_millis(10);
 
 /// The command of a batch, which the server answers from its single replies.
@@ -161,7 +203,9 @@ impl server::Handler for TestHandler {
         user: &str,
         key: VerifiedPublicKey<'_>,
     ) -> Result<Auth, Self::Error> {
-        if user == "seawall-read" && key.public_key.key_data() == self.read_key.key_data() {
+        if user == *self.user.lock().unwrap()
+            && key.public_key.key_data() == self.read_key.key_data()
+        {
             Ok(Auth::Accept)
         } else {
             Ok(Auth::reject())
@@ -170,13 +214,19 @@ impl server::Handler for TestHandler {
 
     async fn channel_open_session(
         &mut self,
-        _channel: Channel<Msg>,
+        channel: Channel<Msg>,
         reply: ChannelOpenHandle,
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
         if self.hold_opens.load(Ordering::SeqCst) {
             self.held.lock().unwrap().push(reply);
+        } else if self.refuse_opens.load(Ordering::SeqCst) {
+            reply
+                .reject(ChannelOpenFailure::AdministrativelyProhibited)
+                .await;
         } else {
+            let (_, writer) = channel.split();
+            self.writers.lock().unwrap().insert(writer.id(), writer);
             reply.accept().await;
         }
         Ok(())
@@ -212,7 +262,24 @@ impl server::Handler for TestHandler {
             self.input_of.lock().unwrap().insert(channel, inputs.len());
             inputs.push(Vec::new());
         }
+        if self.frozen.lock().unwrap().contains(&command) {
+            // The session waits for this handler, so it answers nothing more.
+            std::future::pending::<()>().await;
+        }
+        if self.refused.lock().unwrap().contains(&command) {
+            return session.channel_failure(channel);
+        }
         session.channel_success(channel)?;
+        let script = self.scripts.lock().unwrap().get(&command).cloned();
+        if let Some(steps) = script {
+            let writer = self.writers.lock().unwrap().remove(&channel);
+            let writer = writer.expect("the first command of an open channel");
+            let (handler, handle) = (self.clone(), session.handle());
+            tokio::spawn(async move {
+                handler.run_script(&command, steps, writer, handle).await;
+            });
+            return Ok(());
+        }
         if stalled {
             return Ok(());
         }
@@ -283,6 +350,18 @@ impl server::Handler for TestHandler {
         }
     }
 
+    /// It runs only for a channel that the client closed first.
+    async fn channel_close(
+        &mut self,
+        channel: ChannelId,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.writers.lock().unwrap().remove(&channel);
+        self.closed.lock().unwrap().insert(channel);
+        self.client_closes.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
     async fn data(
         &mut self,
         channel: ChannelId,
@@ -298,6 +377,63 @@ impl server::Handler for TestHandler {
 }
 
 impl TestHandler {
+    /// Runs the steps of a script in order. An error means that the channel or the session has
+    /// ended, and the later steps then change nothing.
+    async fn run_script(
+        &self,
+        command: &str,
+        steps: Vec<Step>,
+        writer: ChannelWriteHalf<Msg>,
+        session: server::Handle,
+    ) {
+        let index = self.input_of.lock().unwrap()[&writer.id()];
+        let input = |ready: &dyn Fn(&[u8]) -> bool| ready(&self.inputs.lock().unwrap()[index]);
+        for step in steps {
+            match step {
+                Step::Out(bytes) => {
+                    let _ = writer.data(&bytes[..]).await;
+                }
+                Step::Err(bytes) => {
+                    let _ = writer.extended_data(1, &bytes[..]).await;
+                }
+                Step::Flood(bytes) => {
+                    // A write to a closed channel is no error while the session goes on.
+                    while !self.closed.lock().unwrap().contains(&writer.id())
+                        && writer.data(&bytes[..]).await.is_ok()
+                    {}
+                }
+                Step::WaitLine => {
+                    while !input(&|bytes| bytes.contains(&b'\n')) {
+                        tokio::time::sleep(HOLD_POLL).await;
+                    }
+                }
+                Step::WaitInput(length) => {
+                    while !input(&|bytes| bytes.len() >= length) {
+                        tokio::time::sleep(HOLD_POLL).await;
+                    }
+                }
+                Step::Pause(time) => tokio::time::sleep(time).await,
+                Step::WaitRelease => {
+                    while self.holding.lock().unwrap().contains(command) {
+                        tokio::time::sleep(HOLD_POLL).await;
+                    }
+                }
+                Step::Exit(status) => {
+                    let _ = writer.exit_status(status).await;
+                }
+                Step::Close => {
+                    let _ = writer.close().await;
+                }
+                Step::Disconnect => {
+                    let reason = Disconnect::ByApplication;
+                    let _ = session
+                        .disconnect(reason, String::new(), String::new())
+                        .await;
+                }
+            }
+        }
+    }
+
     /// The entries of a batch from its input: one entry per line, from the single reply to
     /// `inspect <line>`, or the default.
     fn batch_entries(&self, channel: ChannelId) -> Vec<Vec<u8>> {
@@ -361,6 +497,14 @@ pub struct SshServer {
     stalled: Arc<Mutex<HashSet<String>>>,
     hold_opens: Arc<AtomicBool>,
     holding: Arc<Mutex<HashSet<String>>>,
+    user: Arc<Mutex<String>>,
+    scripts: Arc<Mutex<HashMap<String, Vec<Step>>>>,
+    frozen: Arc<Mutex<HashSet<String>>>,
+    refused: Arc<Mutex<HashSet<String>>>,
+    refuse_opens: Arc<AtomicBool>,
+    client_closes: Arc<AtomicUsize>,
+    /// The sessions that ended after their handshake.
+    session_ends: Arc<AtomicUsize>,
     /// How many of the next connections the server resets, or `usize::MAX` for all of them.
     resets: Arc<AtomicUsize>,
 }
@@ -411,8 +555,16 @@ impl SshServer {
         let stalled = Arc::new(Mutex::new(HashSet::new()));
         let hold_opens = Arc::new(AtomicBool::new(false));
         let holding = Arc::new(Mutex::new(HashSet::new()));
+        let user = Arc::new(Mutex::new("seawall-read".to_string()));
+        let scripts = Arc::new(Mutex::new(HashMap::new()));
+        let frozen = Arc::new(Mutex::new(HashSet::new()));
+        let refused = Arc::new(Mutex::new(HashSet::new()));
+        let refuse_opens = Arc::new(AtomicBool::new(false));
+        let client_closes = Arc::new(AtomicUsize::new(0));
+        let session_ends = Arc::new(AtomicUsize::new(0));
         let handler = TestHandler {
             read_key: read_key.public_key().clone(),
+            user: Arc::clone(&user),
             replies: Arc::clone(&replies),
             commands: Arc::clone(&commands),
             eofs: Arc::clone(&eofs),
@@ -427,11 +579,19 @@ impl SshServer {
             hold_opens: Arc::clone(&hold_opens),
             held: Arc::new(Mutex::new(Vec::new())),
             holding: Arc::clone(&holding),
+            scripts: Arc::clone(&scripts),
+            frozen: Arc::clone(&frozen),
+            refused: Arc::clone(&refused),
+            refuse_opens: Arc::clone(&refuse_opens),
+            client_closes: Arc::clone(&client_closes),
+            closed: Arc::default(),
+            writers: Arc::default(),
         };
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let port = listener.local_addr().unwrap().port();
         let count = Arc::clone(&connections);
+        let ends = Arc::clone(&session_ends);
         let resets = Arc::new(AtomicUsize::new(0));
         let to_reset = Arc::clone(&resets);
         thread::spawn(move || {
@@ -464,11 +624,15 @@ impl SshServer {
                         waiting: Arc::default(),
                         input_of: Arc::default(),
                         batches: Arc::default(),
+                        closed: Arc::default(),
+                        writers: Arc::default(),
                         ..handler.clone()
                     };
+                    let ends = Arc::clone(&ends);
                     tokio::spawn(async move {
                         if let Ok(session) = server::run_stream(config, socket, handler).await {
                             let _ = session.await;
+                            ends.fetch_add(1, Ordering::SeqCst);
                         }
                     });
                 }
@@ -488,8 +652,52 @@ impl SshServer {
             stalled,
             hold_opens,
             holding,
+            user,
+            scripts,
+            frozen,
+            refused,
+            refuse_opens,
+            client_closes,
+            session_ends,
             resets,
         }
+    }
+
+    /// From now on, accepts only `user`, with the same key.
+    pub fn accept_user(&self, user: &str) {
+        *self.user.lock().unwrap() = user.to_string();
+    }
+
+    /// From now on, `command` runs these steps in place of a reply.
+    pub fn script_command(&self, command: &str, steps: Vec<Step>) {
+        let mut scripts = self.scripts.lock().unwrap();
+        scripts.insert(command.to_string(), steps);
+    }
+
+    /// From now on, `command` stops the server's side of its connection for ever: the server
+    /// answers nothing more there, keepalives included, and keeps the connection open.
+    pub fn freeze_command(&self, command: &str) {
+        self.frozen.lock().unwrap().insert(command.to_string());
+    }
+
+    /// From now on, the server refuses to start `command` and leaves its channel open.
+    pub fn refuse_command(&self, command: &str) {
+        self.refused.lock().unwrap().insert(command.to_string());
+    }
+
+    /// From now on, the server refuses each channel open.
+    pub fn refuse_channel_opens(&self) {
+        self.refuse_opens.store(true, Ordering::SeqCst);
+    }
+
+    /// The number of channels that the client closed before the server did.
+    pub fn client_closes(&self) -> usize {
+        self.client_closes.load(Ordering::SeqCst)
+    }
+
+    /// The number of sessions that ended after their handshake.
+    pub fn session_ends(&self) -> usize {
+        self.session_ends.load(Ordering::SeqCst)
     }
 
     /// Resets the next `n` connections before any byte, as a target whose sshd reloads can do.

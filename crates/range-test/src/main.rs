@@ -1085,7 +1085,7 @@ fn machines(args: &[String]) {
 
 /// The key exchanges that the SSH client offers, best first: those that russh offers by default,
 /// with the three NIST ECDH exchanges after Curve25519, as `preferred` of
-/// `crates/gateway/src/read.rs`. The clean machines offer FIPS-approved key exchanges only.
+/// `crates/gateway/src/ssh.rs`. The clean machines offer FIPS-approved key exchanges only.
 const KEX_ORDER: &[kex::Name] = &[
     kex::CURVE25519,
     kex::CURVE25519_PRE_RFC_8731,

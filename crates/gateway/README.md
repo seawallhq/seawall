@@ -149,10 +149,13 @@ The gateway never waits for it.
 *   [src/retest.rs](src/retest.rs): the pairs of target and check id that `retest` runs, from the record lines.
     A closed pair stays closed, so a weakness that returns after a fix is found again.
     An open finding runs too when only a person can fix it.
-*   [src/read.rs](src/read.rs): connects over SSH with the pinned host key and runs the helper, for one fact, for a batch and for the executor's commands.
-    "Batched reads" of [docs/designs/check_library.md](../../docs/designs/check_library.md) gives the limits, the timeouts and the fallback of a batch.
+*   [src/ssh.rs](src/ssh.rs): the one SSH client: it accepts only the pinned host key and runs commands for a user that the caller names.
     `KEX_ORDER` also offers the three NIST curves after Curve25519, for a server that has no Curve25519.
-    `session_config` turns on TCP_NODELAY for every session, so that a small message does not wait until the target confirms the one before.
+    `session_config` turns on TCP_NODELAY for every session, so that a small message does not wait until the server confirms the one before.
+    `exec_lines` hands over each line of a command's output as it arrives, within the limits of "Reuse" in [domain_assessment.md](../../docs/designs/domain_assessment.md).
+    No program uses `exec_lines` yet.
+*   [src/read.rs](src/read.rs): connects to a target through `src/ssh.rs` and runs the helper, for one fact, for a batch and for the executor's commands.
+    "Batched reads" of [docs/designs/check_library.md](../../docs/designs/check_library.md) gives the limits, the timeouts and the fallback of a batch.
 *   [src/health.rs](src/health.rs): the health checks of a plan.
     Each runs under a time limit and gives a pass, or a fail with a reason.
     `ssh_reconnect` connects through `connect_again`, because the step before it can reload sshd.
@@ -162,6 +165,7 @@ The gateway never waits for it.
     It also holds the list of the ports and services that end in normal use, which the two checks leave out.
 *   [tests/gateway_tests.rs](tests/gateway_tests.rs): the operations of the gateway against a test SSH server and a fake executor.
     The names of the test functions say what each case covers.
+*   [tests/ssh_tests.rs](tests/ssh_tests.rs): the SSH client against the test SSH server: its limits, its errors and each way that a run ends.
 *   [tests/lookup_client_tests.rs](tests/lookup_client_tests.rs): the client of the lookup service against a fake service: the responses, the two reasons, the time limit, the connection limit, dropped requests and a service that starts again.
     Two tests use one client on several threads.
 *   [tests/domain_tests.rs](tests/domain_tests.rs): the three domain operations against the fake lookup service: the roles, each refusal in order, the exact record lines, the waiting run, the stop, the restart, and another record at the path.
@@ -183,6 +187,7 @@ The gateway never waits for it.
 *   [tests/support/ssh_server.rs](tests/support/ssh_server.rs): the test SSH server on `127.0.0.1`.
     The integration tests, the unit tests of `src/health.rs` and `src/read.rs`, and the unit tests of [crates/range-test](../range-test/README.md) share it.
     A test can change, hold or cut off a reply, or reset a connection, while a run checks a target.
+    It can also name the user and give a command a script, so that the server streams lines as a probe does.
 *   [Cargo.toml](Cargo.toml): the crate, its binary `seawall-gatewayd` and the feature `test-ranges`.
     The feature turns on the test hooks of [crates/domain](../domain/README.md#the-feature-test-ranges).
 

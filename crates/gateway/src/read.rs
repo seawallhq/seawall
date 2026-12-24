@@ -1,4 +1,6 @@
-//! Runs `seawall-helper` on a target over SSH, with the pinned host key.
+//! Runs `seawall-helper` on a target over SSH, with the pinned host key. The connection and the run
+//! of a command are in `ssh`. This module adds what holds for a target: the words of the helper, the
+//! limits and the reasons.
 //!
 //! The gateway runs `inspect` as `seawall-read` with the read key. The executor connects as
 //! `seawall-write` with the write key, runs the gate's `inspect helper_checksum` and then one
@@ -25,22 +27,20 @@
 //! `sudo -n /usr/local/sbin/seawall-helper $SSH_ORIGINAL_COMMAND`, so the command that this
 //! module sends holds only the helper's words, such as `inspect helper_checksum`.
 
-use std::borrow::Cow;
-use std::io::ErrorKind;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use checks::ReadKey;
 use protocol::batch::{self, EntryStatus};
 use protocol::facts::Fact;
-use russh::client::{self, Handle};
-use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
-use russh::{ChannelMsg, Disconnect, Preferred, kex};
+use russh::client;
+use russh::keys::PrivateKey;
 use tokio::time::Instant;
 
 use crate::scope::{self, Target};
+pub use crate::ssh::Output;
+use crate::ssh::{self, CLOSE_TIMEOUT, Ran, RunFail, SshConfig, SshConnection, SshError};
 
 /// The user that reads facts on a target.
 pub const READ_USER: &str = "seawall-read";
@@ -69,9 +69,6 @@ const BATCH_SESSION_MARGIN: Duration = Duration::from_secs(10);
 /// The time after the deadline that a batch has to end before it fails whole. It is longer than
 /// `CLOSE_TIMEOUT`, so a run that closes its channel after its end returns its output first.
 pub(crate) const BATCH_CLOSE_GRACE: Duration = Duration::from_secs(2);
-/// How long the closing of a channel after a run ended early, or the end of a session, may take,
-/// so that a target that stops reading cannot hold a run whose output has arrived.
-pub(crate) const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 const _: () = assert!(CLOSE_TIMEOUT.as_millis() < BATCH_CLOSE_GRACE.as_millis());
 
 /// Why a call gave no value.
@@ -227,111 +224,29 @@ pub fn load_key(path: &Path) -> Result<Arc<PrivateKey>, ReadError> {
         .map_err(|e| ReadError::ReadKeyInvalid(format!("{}: {e}", path.display())))
 }
 
-/// The key exchanges that the client offers, best first. They are those that russh offers by
-/// default, with the three NIST ECDH exchanges after Curve25519: a server whose list holds only
-/// FIPS-approved key exchanges, which the check `ssh-kex-fips` asks for, has no Curve25519. The
-/// default of russh leaves the three out, also with its feature `kex-ecdh`. The last four names
-/// stand for protocol extensions, the strict key exchange among them, and must stay.
-const KEX_ORDER: &[kex::Name] = &[
-    kex::CURVE25519,
-    kex::CURVE25519_PRE_RFC_8731,
-    kex::ECDH_SHA2_NISTP256,
-    kex::ECDH_SHA2_NISTP384,
-    kex::ECDH_SHA2_NISTP521,
-    kex::EXTENSION_SUPPORT_AS_CLIENT,
-    kex::EXTENSION_SUPPORT_AS_SERVER,
-    kex::EXTENSION_OPENSSH_STRICT_KEX_AS_CLIENT,
-    kex::EXTENSION_OPENSSH_STRICT_KEX_AS_SERVER,
-];
-
-/// The algorithms that the gateway and the executor offer a target.
-fn preferred() -> Preferred {
-    Preferred {
-        kex: Cow::Borrowed(KEX_ORDER),
-        ..Preferred::DEFAULT
-    }
-}
-
-/// The session config of every SSH client of the gateway and the executor. A session with no
-/// bytes for `inactivity` ends. `nodelay` sets TCP_NODELAY: a call sends several small messages,
-/// and without the option the system holds each one until the target confirms the one before.
+/// The session config of every SSH client of the gateway and the executor for a target: the config
+/// of [`ssh`] with no keepalive. A session with no bytes for `inactivity` ends.
 pub fn session_config(inactivity: Duration) -> Arc<client::Config> {
-    Arc::new(client::Config {
-        preferred: preferred(),
-        inactivity_timeout: Some(inactivity),
-        nodelay: true,
-        ..Default::default()
-    })
-}
-
-/// The SSH client handler: it accepts only the pinned host key, and keeps the fingerprint of
-/// any other key that the target offers.
-struct Pin {
-    target: Target,
-    offered: Arc<Mutex<Option<String>>>,
-    /// Whether the target showed a host key, the pinned one included.
-    seen: Arc<AtomicBool>,
-}
-
-impl client::Handler for Pin {
-    type Error = russh::Error;
-
-    async fn check_server_key(
-        &mut self,
-        key: &PublicKeyOrCertificate,
-    ) -> Result<bool, Self::Error> {
-        self.seen.store(true, Ordering::SeqCst);
-        let fingerprint = match key {
-            PublicKeyOrCertificate::PublicKey { key, .. } => {
-                if scope::same_key(&self.target.host_key, key) {
-                    return Ok(true);
-                }
-                scope::fingerprint(key)
-            }
-            // The client sends no certificate types, so this arm fails closed and never runs.
-            PublicKeyOrCertificate::Certificate(cert) => cert
-                .public_key()
-                .fingerprint(russh::keys::HashAlg::Sha256)
-                .to_string(),
-        };
-        *self.offered.lock().unwrap_or_else(PoisonError::into_inner) = Some(fingerprint);
-        Ok(false)
-    }
+    ssh::session_config(inactivity, None)
 }
 
 /// A signed-in SSH session to one target, whose host key matched the pin.
 pub struct Connection {
-    handle: Handle<Pin>,
+    ssh: SshConnection,
 }
 
 impl Connection {
-    /// Ends the session, within `CLOSE_TIMEOUT`: a target that stops reading can block the
-    /// message. An error does not matter here, so it is dropped, and dropping the handle ends the
-    /// session too.
+    /// Ends the session, as [`SshConnection::close`] does.
     pub async fn disconnect(self) {
-        close_in_time(self.handle.disconnect(Disconnect::ByApplication, "", "en")).await;
+        self.ssh.close().await;
     }
-}
-
-/// Waits for the end of a close, for at most `CLOSE_TIMEOUT`, and drops its result.
-async fn close_in_time<F: Future>(close: F) {
-    let _ = tokio::time::timeout(CLOSE_TIMEOUT, close).await;
-}
-
-/// The exit status and the output of one command.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Output {
-    /// `None` when the channel closed with no exit status.
-    pub exit: Option<u32>,
-    pub stdout: Vec<u8>,
-    pub stderr: Vec<u8>,
 }
 
 /// Why a command gave no `Output`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunError {
-    /// Opening the channel or sending the command failed, or the channel open got no answer
-    /// within the timeout, so the command did not start.
+    /// Opening the channel or sending the command failed, the target refused the command, or the
+    /// channel open got no answer within the timeout, so the command did not start.
     NotStarted(String),
     /// The command started, and its stdout or its stderr went over `MAX_OUTPUT`.
     OutputTooLong,
@@ -364,38 +279,42 @@ impl Attempts {
     }
 }
 
-/// Whether a failed connect can be tried again: the target refused, reset or closed the
-/// connection before it showed a host key, as sshd does while it reloads.
-fn closed_early(error: &russh::Error, key_seen: bool) -> bool {
-    let closed = match error {
-        russh::Error::Disconnect => true,
-        russh::Error::IO(e) => matches!(
-            e.kind(),
-            ErrorKind::ConnectionRefused
-                | ErrorKind::ConnectionReset
-                | ErrorKind::ConnectionAborted
-                | ErrorKind::BrokenPipe
-                | ErrorKind::UnexpectedEof
-        ),
-        _ => false,
-    };
-    closed && !key_seen
+/// The config of a session to the target as `user`. It has `CONNECT_TIMEOUT` and no keepalive.
+fn ssh_config(
+    target: &Target,
+    user: &str,
+    key: Arc<PrivateKey>,
+    inactivity: Duration,
+) -> SshConfig {
+    SshConfig {
+        host: target.host.clone(),
+        port: target.port,
+        user: user.to_string(),
+        key,
+        pinned: target.host_key.clone(),
+        connect_timeout: CONNECT_TIMEOUT,
+        inactivity,
+        keepalive: None,
+    }
 }
 
-/// Why one attempt to connect failed.
-struct ConnectFail {
-    error: ReadError,
-    /// Whether `closed_early` holds, so that `connect_again` tries again.
-    again: bool,
-}
-
-impl From<ReadError> for ConnectFail {
-    /// A failure that is not tried again.
-    fn from(error: ReadError) -> ConnectFail {
-        ConnectFail {
-            error,
-            again: false,
+/// The `ReadError` of a connect with this config that failed.
+fn connect_failed(config: &SshConfig, error: SshError) -> ReadError {
+    match error {
+        SshError::HostKeyMismatch { offered } => ReadError::HostKeyMismatch {
+            pinned: scope::fingerprint(&config.pinned),
+            offered,
+        },
+        SshError::Unreachable { detail, .. } => ReadError::Unreachable(detail),
+        SshError::AuthRefused => {
+            ReadError::Unreachable(format!("the target refused the sign-in as {}", config.user))
         }
+        // The errors of a run, which a connect does not give.
+        SshError::Timeout
+        | SshError::OutputTooLarge
+        | SshError::LineTooLong
+        | SshError::Closed
+        | SshError::Protocol(_) => ReadError::Unreachable(error.reason().into()),
     }
 }
 
@@ -409,9 +328,11 @@ pub async fn connect(
     key: Arc<PrivateKey>,
     inactivity: Duration,
 ) -> Result<Connection, ReadError> {
-    connect_once(target, user, key, inactivity)
-        .await
-        .map_err(|fail| fail.error)
+    let config = ssh_config(target, user, key, inactivity);
+    match ssh::connect(&config).await {
+        Ok(ssh) => Ok(Connection { ssh }),
+        Err(error) => Err(connect_failed(&config, error)),
+    }
 }
 
 /// Connects as `connect` does, and tries again after `RETRY_PAUSE` while the target refuses,
@@ -424,217 +345,36 @@ pub async fn connect_again(
     inactivity: Duration,
     attempts: &mut Attempts,
 ) -> Result<Connection, ReadError> {
+    let config = ssh_config(target, user, key, inactivity);
     loop {
         attempts.count += 1;
-        match connect_once(target, user, Arc::clone(&key), inactivity).await {
-            Err(fail) if fail.again => attempts.last_failure = Some(fail.error.detail()),
+        match ssh::connect(&config).await {
+            Err(SshError::Unreachable {
+                detail,
+                closed_early: true,
+            }) => attempts.last_failure = Some(detail),
             result => {
                 attempts.last_failure = None;
-                return result.map_err(|fail| fail.error);
+                return match result {
+                    Ok(ssh) => Ok(Connection { ssh }),
+                    Err(error) => Err(connect_failed(&config, error)),
+                };
             }
         }
         tokio::time::sleep(RETRY_PAUSE).await;
     }
 }
 
-/// One attempt of `connect` and `connect_again`.
-async fn connect_once(
-    target: &Target,
-    user: &str,
-    key: Arc<PrivateKey>,
-    inactivity: Duration,
-) -> Result<Connection, ConnectFail> {
-    let offered = Arc::new(Mutex::new(None));
-    let seen = Arc::new(AtomicBool::new(false));
-    let handler = Pin {
-        target: target.clone(),
-        offered: Arc::clone(&offered),
-        seen: Arc::clone(&seen),
-    };
-    let address = (target.host.as_str(), target.port);
-    let connect = client::connect(session_config(inactivity), address, handler);
-    let connected = tokio::time::timeout(CONNECT_TIMEOUT, connect).await;
-    let mismatch = offered
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take();
-    if let Some(offered) = mismatch {
-        return Err(ConnectFail::from(ReadError::HostKeyMismatch {
-            pinned: scope::fingerprint(&target.host_key),
-            offered,
-        }));
-    }
-    let mut handle = match connected {
-        Ok(Ok(handle)) => handle,
-        Ok(Err(e)) => {
-            return Err(ConnectFail {
-                again: closed_early(&e, seen.load(Ordering::SeqCst)),
-                error: ReadError::Unreachable(format!("connecting: {e}")),
-            });
-        }
-        Err(_) => {
-            return Err(ConnectFail::from(ReadError::Unreachable(format!(
-                "no connection within {} seconds",
-                CONNECT_TIMEOUT.as_secs()
-            ))));
-        }
-    };
-    let signed_in = match handle
-        .authenticate_publickey(user, PrivateKeyWithHashAlg::new(key, None))
-        .await
-    {
-        Ok(auth) if auth.success() => Ok(()),
-        Ok(_) => Err(ReadError::Unreachable(format!(
-            "the target refused the sign-in as {user}"
-        ))),
-        Err(e) => Err(ReadError::Unreachable(format!("signing in as {user}: {e}"))),
-    };
-    let connection = Connection { handle };
-    match signed_in {
-        Ok(()) => Ok(connection),
-        Err(e) => {
-            connection.disconnect().await;
-            Err(ConnectFail::from(e))
-        }
-    }
-}
-
-/// What the internal run of a command gives: the exit status and the output, whether the end
-/// instant came before the channel closed, and whether the channel opened. A run that timed out
-/// holds the stdout and the stderr that arrived before its end. A run whose channel never opened
-/// sent no command.
-struct Ran {
-    output: Output,
-    timed_out: bool,
-    opened: bool,
-}
-
-/// Closes a channel after its run ended early, within `CLOSE_TIMEOUT`. An error does not matter
-/// here, so it is dropped.
-async fn close_within(channel: &russh::Channel<client::Msg>) {
-    close_in_time(channel.close()).await;
-}
-
-/// Why the internal run of a command gave no `Ran`.
-enum RunFail {
-    /// Opening the channel or sending the command failed, so the command did not start.
-    NotStarted(String),
-    /// The command started, and its stdout or its stderr went over this limit.
-    TooLong(usize),
-}
-
-/// Runs one command on a connected session, with a limit on the bytes of stdout and of stderr,
-/// until `end`. The bytes of `stdin` go to the command's standard input, and the end of input
-/// follows them. With `None`, the end of input follows the command at once. The end instant
-/// bounds the whole run, the opening of the channel and the start of the command included. On
-/// the end instant, the run closes the channel and returns the output received so far, marked as
-/// timed out, unless the exit status has arrived already. A channel that closes with no exit
-/// status after the end instant has passed is timed out too. Each close of the channel after an
-/// early end takes at most `CLOSE_TIMEOUT`. A channel open that gets no answer before `end` is
-/// timed out and not opened.
-async fn run_limited(
-    connection: &mut Connection,
-    command: &str,
-    stdin: Option<&[u8]>,
-    stdout_limit: usize,
-    stderr_limit: usize,
-    end: Instant,
-) -> Result<Ran, RunFail> {
-    let mut output = Output {
-        exit: None,
-        stdout: Vec::new(),
-        stderr: Vec::new(),
-    };
-    // A target that never confirms the channel or the command would hold the run until the
-    // session ends, so the end instant bounds both.
-    let opening = tokio::time::timeout_at(end, connection.handle.channel_open_session()).await;
-    let Ok(opened) = opening else {
-        return Ok(Ran {
-            output,
-            timed_out: true,
-            opened: false,
-        });
-    };
-    let mut channel = opened.map_err(|e| RunFail::NotStarted(format!("opening a channel: {e}")))?;
-    match tokio::time::timeout_at(end, channel.exec(true, command)).await {
-        Ok(started) => {
-            started.map_err(|e| RunFail::NotStarted(format!("starting the command: {e}")))?
-        }
-        Err(_) => {
-            close_within(&channel).await;
-            return Ok(Ran {
-                output,
-                timed_out: true,
-                opened: true,
-            });
-        }
-    }
-    // A command that ended at once can have closed the channel already, and then the input and
-    // the end of input have no reader. The result below tells what happened.
-    let sent = async {
-        if let Some(input) = stdin {
-            let _ = channel.data(input).await;
-        }
-        let _ = channel.eof().await;
-    };
-    if tokio::time::timeout_at(end, sent).await.is_err() {
-        close_within(&channel).await;
-        return Ok(Ran {
-            output,
-            timed_out: true,
-            opened: true,
-        });
-    }
-    loop {
-        let msg = match tokio::time::timeout_at(end, channel.wait()).await {
-            Ok(Some(msg)) => msg,
-            Ok(None) => break,
-            Err(_) => {
-                close_within(&channel).await;
-                // An exit status that arrived before the end instant is the command's result.
-                let timed_out = output.exit.is_none();
-                return Ok(Ran {
-                    output,
-                    timed_out,
-                    opened: true,
-                });
-            }
-        };
-        let (buf, data, limit) = match msg {
-            ChannelMsg::Data { ref data } => (&mut output.stdout, data, stdout_limit),
-            ChannelMsg::ExtendedData { ref data, ext: 1 } => {
-                (&mut output.stderr, data, stderr_limit)
-            }
-            ChannelMsg::ExitStatus { exit_status } => {
-                output.exit = Some(exit_status);
-                continue;
-            }
-            _ => continue,
-        };
-        if buf.len() + data.len() > limit {
-            close_within(&channel).await;
-            return Err(RunFail::TooLong(limit));
-        }
-        buf.extend_from_slice(data);
-    }
-    let timed_out = output.exit.is_none() && Instant::now() >= end;
-    Ok(Ran {
-        output,
-        timed_out,
-        opened: true,
-    })
-}
-
 /// Runs one command on a connected session and returns its exit status and output, for the
 /// caller to map. The command has `timeout` from the call, which covers opening the channel,
 /// starting the command and writing `stdin`, and at most `MAX_OUTPUT` bytes of stdout and of
 /// stderr. A channel open that gets no answer within `timeout` sent no command, so it ends as
-/// `RunError::NotStarted`. A command start that gets no answer within `timeout` ends as
-/// `RunError::TimedOut`, because the target can have started the command. The bytes of `stdin`
-/// go to the command's standard input, and the end of input follows them. With `None`, the end
-/// of input follows the command at once, so a helper mode that reads its standard input reads
-/// nothing. The executor's `apply` sends the plan block and its signature this way, and every
-/// other caller passes `None`.
+/// `RunError::NotStarted`, and so does a command that the target refuses. A command start that
+/// gets no answer within `timeout` ends as `RunError::TimedOut`, because the target can have
+/// started the command. The bytes of `stdin` go to the command's standard input, and the end of
+/// input follows them. With `None`, the end of input follows the command at once, so a helper mode
+/// that reads its standard input reads nothing. The executor's `apply` sends the plan block and
+/// its signature this way, and every other caller passes `None`.
 pub async fn run_command(
     connection: &mut Connection,
     command: &str,
@@ -642,7 +382,11 @@ pub async fn run_command(
     timeout: Duration,
 ) -> Result<Output, RunError> {
     let end = Instant::now() + timeout;
-    match run_limited(connection, command, stdin, MAX_OUTPUT, MAX_OUTPUT, end).await {
+    match connection
+        .ssh
+        .exec(command, stdin, MAX_OUTPUT, MAX_OUTPUT, end)
+        .await
+    {
         Ok(Ran { opened: false, .. }) => Err(RunError::NotStarted(format!(
             "no answer to the channel open within {} seconds",
             timeout.as_secs()
@@ -679,16 +423,11 @@ async fn read_fact(
     command: &str,
 ) -> Result<String, ReadError> {
     let end = Instant::now() + CALL_TIMEOUT;
-    let ran = run_limited(
-        connection,
-        command,
-        None,
-        fact.max_output(),
-        MAX_OUTPUT,
-        end,
-    )
-    .await
-    .map_err(run_failed)?;
+    let ran = connection
+        .ssh
+        .exec(command, None, fact.max_output(), MAX_OUTPUT, end)
+        .await
+        .map_err(run_failed)?;
     if ran.timed_out {
         return Err(no_result(CALL_TIMEOUT));
     }
@@ -903,7 +642,11 @@ async fn read_each(
             .min(channel_end);
         let command = format!("inspect {}", read_line(read));
         let limit = read.fact.max_output();
-        let result = match run_limited(connection, &command, None, limit, MAX_OUTPUT, end).await {
+        let result = match connection
+            .ssh
+            .exec(&command, None, limit, MAX_OUTPUT, end)
+            .await
+        {
             Ok(Ran {
                 timed_out: true, ..
             }) => match ended() {
@@ -946,16 +689,11 @@ async fn batch_on(
     let end = channel_end.min(deadline);
     let limit = batch_output_limit(reads);
     let command = format!("inspect {}", batch::BATCH);
-    let ran = run_limited(
-        connection,
-        &command,
-        Some(input.as_bytes()),
-        limit,
-        MAX_OUTPUT,
-        end,
-    )
-    .await
-    .map_err(run_failed)?;
+    let ran = connection
+        .ssh
+        .exec(&command, Some(input.as_bytes()), limit, MAX_OUTPUT, end)
+        .await
+        .map_err(run_failed)?;
     let Output {
         exit,
         stdout,
@@ -1060,32 +798,6 @@ mod tests {
             port,
             host_key: pin.clone(),
             profile: "baseline".into(),
-        }
-    }
-
-    #[test]
-    fn only_a_connection_that_closes_before_the_host_key_is_tried_again() {
-        let io = |kind: ErrorKind| russh::Error::IO(kind.into());
-        for error in [
-            io(ErrorKind::ConnectionRefused),
-            io(ErrorKind::ConnectionReset),
-            io(ErrorKind::ConnectionAborted),
-            io(ErrorKind::BrokenPipe),
-            io(ErrorKind::UnexpectedEof),
-            russh::Error::Disconnect,
-        ] {
-            assert!(closed_early(&error, false), "{error:?}");
-            assert!(!closed_early(&error, true), "{error:?}");
-        }
-        // A failed name lookup has the kind `Uncategorized`, which has no public name.
-        let lookup = std::net::ToSocketAddrs::to_socket_addrs(&("", 22)).unwrap_err();
-        for error in [
-            io(ErrorKind::TimedOut),
-            russh::Error::IO(lookup),
-            russh::Error::PacketSize(1),
-            russh::Error::UnknownKey,
-        ] {
-            assert!(!closed_early(&error, false), "{error:?}");
         }
     }
 
@@ -1558,26 +1270,6 @@ mod tests {
         );
     }
 
-    /// A russh update that changes its default list fails here, so that the change is seen.
-    #[test]
-    fn the_key_exchanges_are_the_default_and_the_nist_curves() {
-        let mut expected = Preferred::DEFAULT.kex.to_vec();
-        let after = expected
-            .iter()
-            .position(|k| *k == kex::CURVE25519_PRE_RFC_8731)
-            .unwrap();
-        expected.splice(
-            after + 1..after + 1,
-            [
-                kex::ECDH_SHA2_NISTP256,
-                kex::ECDH_SHA2_NISTP384,
-                kex::ECDH_SHA2_NISTP521,
-            ],
-        );
-        assert_eq!(preferred().kex.to_vec(), expected);
-        assert_eq!(expected[0], kex::CURVE25519);
-    }
-
     #[test]
     fn several_lines_only_for_the_facts_that_have_them() {
         for fact in Fact::implemented() {
@@ -1611,15 +1303,6 @@ mod tests {
                 Ok(russh::server::Auth::reject())
             }
         }
-    }
-
-    #[test]
-    fn every_session_sends_small_messages_at_once() {
-        let inactivity = Duration::from_secs(7);
-        let config = session_config(inactivity);
-        assert!(config.nodelay);
-        assert_eq!(config.inactivity_timeout, Some(inactivity));
-        assert_eq!(config.preferred.kex, preferred().kex);
     }
 
     #[test]
@@ -1903,19 +1586,6 @@ mod tests {
         assert_eq!(batch_input(&[]).unwrap_err().reason(), "invalid_fact");
         let too_many = vec![read(Fact::Pending); batch::MAX_LINES + 1];
         assert_eq!(batch_input(&too_many).unwrap_err().reason(), "invalid_fact");
-    }
-
-    #[test]
-    fn a_close_that_never_ends_is_dropped_after_its_timeout() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .unwrap();
-        let start = std::time::Instant::now();
-        runtime.block_on(close_in_time(std::future::pending::<()>()));
-        let took = start.elapsed();
-        assert!(took >= CLOSE_TIMEOUT, "{took:?}");
-        assert!(took < CLOSE_TIMEOUT * 5, "{took:?}");
     }
 
     #[test]
