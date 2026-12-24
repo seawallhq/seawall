@@ -731,7 +731,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         A message that finds the queue full is lost, and the next one that gets a place names the number of the lost ones.
         The stop waits at most 2 seconds until the messages are printed.
         The text of a panic goes the same way, without a backtrace.
-        The thread that panics waits for the print, also at most 2 seconds, and only then frees its locks.
+        The thread that panics waits for a place in a full queue and then for the print, together also at most 2 seconds, and only then frees its locks.
         SIGKILL, a crash or a power loss loses the open counts.
         They cover at most the last minute, and about the last 2 minutes for closed connections, unless writes to the record failed.
     *   The counts have a lock of their own, which a request of a user with a role never takes.
@@ -1228,7 +1228,7 @@ A hardware key there stops only the theft of the key.
         So its target stays busy.
         A plan whose last fix line is an `outcome` reverse `failed` is settled by the same rule: when it cannot be settled, it goes back in plan state `reverse_failed` and no line is written.
         When it is settled, one `outcome` line, action `reverse`, state `reversed`, frees the target.
-        A plan whose `outputs` do not parse is not kept: the outcome is still written, and the gateway logs one line to standard error.
+        A plan whose `outputs` do not parse is not kept: the outcome is still written, and the gateway logs one line to standard error, which names every such plan.
         Plans in other states are lost at a restart.
         Recovery sends the executor only the `cancel` requests, also when the gateway starts stopped.
         A `cancel` can give a compromised executor a signed block that it did not have ([docs/threat-model.md](../threat-model.md), "Limits").
@@ -1691,6 +1691,7 @@ Crate order, each depending only on those before it: `evidence`.
     A record that cannot be written, with a standard error that has no reader or is full: the end by SIGTERM still has the exit code 0.
     For the same two, a unit test of `main.rs` checks that the thread writes the count once the record is back.
     With a full standard error, it also checks that a thread that panics ends, and only after its wait of 2 seconds.
+    A start with more plans that do not parse and more leftover files than the log has places: standard error names every plan and the number of errors of the sweep.
     An unfinished action found at start: an apply intent with no outcome, settled `unknown` or `failed` from `nonce` and `pending`, and `unknown` for a target that is not reachable.
     `retest`: the answer before the run ends, a second `retest` and two at once, a `check` and a `stop` beside it, a restart and a failed record write during it, `config_invalid`, `report` and `fix_plan` after it, a weakness that returns after a fix (CUJ 5), with the exact batch, an `always` check on every target at each `retest` and a `findings` check only with a closed finding, an empty scope file, a package finding that `retest` reports until the version changes (CUJ 4), a check id with no built-in check (`skipped_checks`), a target that left the scope file (`skipped`), a target that fails the gate with and without a line in the record, `scope_file_invalid`, `retest` while stopped and `record_unreadable`.
     Another record at the path (an empty folder, an older copy, a foreign record): no operation writes to it, also not in the middle of a run or a fix, and the gateway goes on when the right folder is back.

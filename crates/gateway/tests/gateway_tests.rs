@@ -5145,6 +5145,36 @@ fn an_unfinished_action_is_found_at_start() {
     }
 }
 
+/// More plans and more leftover files than the log of the gateway has places for messages. Its
+/// standard error is full until the socket answers, and is read from then on.
+#[test]
+fn a_start_names_every_plan_that_it_does_not_keep() {
+    const MANY: usize = 70;
+    let dir = prepare(Some(""), None);
+    let ids: Vec<String> = (0..MANY).map(|i| format!("p{i:016x}")).collect();
+    for (i, id) in ids.iter().enumerate() {
+        interrupted_record_of(&dir, id, json!({}), json!({}));
+        // The sweep cannot remove a folder.
+        fs::create_dir_all(dir.path("content").join(format!("{i:064x}.new"))).unwrap();
+    }
+    let (mut reader, stderr) = full_pipe::full_pipe();
+    let mut gw = Gateway::start_printing_to(stderr.into(), dir, NO_GROUP, &primary_group());
+    let printed = thread::spawn(move || {
+        let mut text = String::new();
+        reader.read_to_string(&mut text).unwrap();
+        text
+    });
+    // The end waits until the messages are printed.
+    stop_with(&mut gw, Signal::SIGTERM);
+    let printed = printed.join().unwrap();
+    let printed = printed.trim_start_matches('x');
+    let missing = ids.iter().filter(|id| !printed.contains(*id)).count();
+    let swept = printed.matches("sweeping ").count();
+    assert_eq!(missing, 0, "plans with no message, {swept} of the sweep");
+    let errors = format!("(errors: {MANY})");
+    assert!(printed.contains(&errors), "{swept} messages of the sweep");
+}
+
 /// The nonce of the block of `signed_record`.
 const NONCE: &str = "00112233445566778899aabbccddeeff";
 

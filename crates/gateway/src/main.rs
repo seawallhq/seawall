@@ -3910,9 +3910,11 @@ fn recover(config: &Config, scan: recover::Scan, writer: &mut Writer, plans: &fi
             state: Some(line.state),
         });
     }
-    for id in resolution.unparsed {
+    // One message for all of them, because the queue of the log has few places.
+    if !resolution.unparsed.is_empty() {
         log::error(format_args!(
-            "the plan {id} in the record does not parse, so it is not kept"
+            "plans in the record that do not parse, so they are not kept: {}",
+            resolution.unparsed.join(", ")
         ));
     }
     for (plan, state) in resolution.restore {

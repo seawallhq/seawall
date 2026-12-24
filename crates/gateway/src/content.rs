@@ -67,7 +67,8 @@ pub fn write(dir: &Path, bytes: &[u8]) -> io::Result<Stored> {
 
 /// Removes each unfinished file that a gateway left when it was stopped in the middle of a write.
 /// Only the start calls it, when no write runs. It touches no other name, and an error is only
-/// logged, because the gateway also works without the folder.
+/// logged, because the gateway also works without the folder. All errors of the entries give one
+/// message, with the first of them, because the queue of the log has few places.
 pub fn sweep(dir: &Path) {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -77,6 +78,8 @@ pub fn sweep(dir: &Path) {
             return;
         }
     };
+    let mut errors = 0;
+    let mut first = None;
     for entry in entries {
         let swept = entry.and_then(|entry| {
             let name = entry.file_name();
@@ -88,8 +91,15 @@ pub fn sweep(dir: &Path) {
             }
         });
         if let Err(e) = swept {
-            log::error(format_args!("sweeping {}: {e}", dir.display()));
+            errors += 1;
+            first.get_or_insert(e);
         }
+    }
+    if let Some(e) = first {
+        log::error(format_args!(
+            "sweeping {}: {e} (errors: {errors})",
+            dir.display()
+        ));
     }
 }
 
