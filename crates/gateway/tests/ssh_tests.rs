@@ -79,21 +79,24 @@ async fn lines_of(
     (result, lines)
 }
 
-/// Runs these steps on a new server, as `lines_of` does, and gives the server too.
+/// Runs these steps on a new server, as `lines_of` does. With `client_closes`, the server must
+/// also see the client close the channel while the session goes on.
 fn run_steps(
     steps: Vec<Step>,
     limits: LineLimits,
-) -> (Result<Option<u32>, SshError>, Vec<String>, SshServer) {
+    client_closes: bool,
+) -> (Result<Option<u32>, SshError>, Vec<String>) {
     let (server, key) = server(steps);
-    let (result, lines) = run(async {
+    run(async {
         let mut connection = connect(&server, &key).await;
         let ended = lines_of(&mut connection, limits).await;
-        // The session goes on after each end of a run, so the server still sees a close.
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        if client_closes {
+            // The server can have a long queue to read before the close.
+            wait_until("the close", || server.client_closes() == 1).await;
+        }
         connection.close().await;
         ended
-    });
-    (result, lines, server)
+    })
 }
 
 async fn wait_until(what: &str, done: impl Fn() -> bool) {
@@ -163,7 +166,7 @@ fn lines_do_not_depend_on_packets() {
         Step::Exit(0),
         Step::Close,
     ];
-    let (result, lines, _) = run_steps(steps, LIMITS);
+    let (result, lines) = run_steps(steps, LIMITS, false);
     assert_eq!(result, Ok(Some(0)));
     assert_eq!(lines, ["one", "two", "", "three", "four"]);
 }
@@ -175,7 +178,7 @@ fn a_line_over_its_limit() {
         ..LIMITS
     };
     let steps = vec![out("12345678\n"), Step::Exit(0), Step::Close];
-    let (result, lines, _) = run_steps(steps, limits);
+    let (result, lines) = run_steps(steps, limits, false);
     assert_eq!(result, Ok(Some(0)));
     assert_eq!(lines, ["12345678"]);
     for long in [
@@ -183,10 +186,9 @@ fn a_line_over_its_limit() {
         vec![out("ok\n123456789")],
         vec![out("ok\n12345678"), out("9")],
     ] {
-        let (result, lines, server) = run_steps(long, limits);
+        let (result, lines) = run_steps(long, limits, true);
         assert_eq!(result, Err(SshError::LineTooLong));
         assert_eq!(lines, ["ok"]);
-        assert_eq!(server.client_closes(), 1);
     }
 }
 
@@ -206,20 +208,19 @@ fn output_over_the_total() {
             Step::Close,
         ]
     };
-    let (result, lines, _) = run_steps(steps(), limits(11));
+    let (result, lines) = run_steps(steps(), limits(11), false);
     assert_eq!(result, Ok(Some(0)));
     assert_eq!(lines, ["abc", "de"]);
     // One byte more than the total, on stdout and on stderr.
     for total in [10, 7] {
-        let (result, lines, _) = run_steps(steps(), limits(total));
+        let (result, lines) = run_steps(steps(), limits(total), false);
         assert_eq!(result, Err(SshError::OutputTooLarge), "{total}");
         assert_eq!(lines, ["abc"], "{total}");
     }
     // The lines before the limit are handed over, also from the packet that goes over it.
-    let (result, lines, server) = run_steps(vec![out("abc\nde\nf")], limits(7));
+    let (result, lines) = run_steps(vec![out("abc\nde\nf")], limits(7), true);
     assert_eq!(result, Err(SshError::OutputTooLarge));
     assert_eq!(lines, ["abc", "de"]);
-    assert_eq!(server.client_closes(), 1);
 }
 
 #[test]
@@ -229,11 +230,10 @@ fn a_silent_command_ends_at_the_idle_time() {
         ..LIMITS
     };
     let start = Instant::now();
-    let (result, lines, server) = run_steps(vec![out("one\n")], limits);
+    let (result, lines) = run_steps(vec![out("one\n")], limits, true);
     let took = start.elapsed();
     assert_eq!(result, Err(SshError::Timeout));
     assert_eq!(lines, ["one"]);
-    assert_eq!(server.client_closes(), 1);
     assert!(took >= limits.idle && took < LONG / 2, "{took:?}");
 }
 
@@ -248,11 +248,10 @@ fn the_total_time_ends_a_command_that_keeps_sending() {
     let slow: Vec<Step> = slow.iter().cycle().take(2000).cloned().collect();
     for steps in [slow, vec![Step::Flood(b"x\n".to_vec())]] {
         let start = Instant::now();
-        let (result, lines, server) = run_steps(steps, limits);
+        let (result, lines) = run_steps(steps, limits, true);
         let took = start.elapsed();
         assert_eq!(result, Err(SshError::Timeout));
         assert!(!lines.is_empty());
-        assert_eq!(server.client_closes(), 1);
         assert!(took >= limits.total && took < LONG / 2, "{took:?}");
     }
 }
@@ -410,13 +409,13 @@ fn an_end_without_a_result() {
     let protocol = |text: &str| Err(SshError::Protocol(text.into()));
     // No exit status, after a whole line and inside one.
     for text in ["whole\n", "whole\npart"] {
-        let (result, lines, _) = run_steps(vec![out(text), Step::Close], LIMITS);
+        let (result, lines) = run_steps(vec![out(text), Step::Close], LIMITS, false);
         assert_eq!(result, Err(SshError::Closed), "{text:?}");
         assert_eq!(lines, ["whole"], "{text:?}");
     }
     // An exit status after a line that was cut.
     let cut = vec![out("whole\npart"), Step::Exit(0), Step::Close];
-    let (result, lines, _) = run_steps(cut, LIMITS);
+    let (result, lines) = run_steps(cut, LIMITS, false);
     assert_eq!(result, protocol("the output ended inside a line"));
     assert_eq!(lines, ["whole"]);
     // The server ends the session during the run, and the next run finds it ended.
@@ -472,25 +471,28 @@ fn an_exit_status_before_the_limit_is_the_result() {
         idle: Duration::from_millis(300),
         ..LIMITS
     };
-    let (result, _, server) = run_steps(vec![out("one\n"), Step::Exit(3)], limits);
+    let (result, _) = run_steps(vec![out("one\n"), Step::Exit(3)], limits, true);
     assert_eq!(result, Ok(Some(3)));
-    assert_eq!(server.client_closes(), 1);
-    let (result, _, _) = run_steps(vec![out("one"), Step::Exit(3)], limits);
+    let (result, _) = run_steps(vec![out("one"), Step::Exit(3)], limits, true);
     assert_eq!(result.unwrap_err().reason(), "protocol");
 }
 
+/// The output has more messages than the channel of the client buffers, so a client that writes all
+/// of its input first never ends. It has few bytes, so it fits in the buffers of the sockets: with
+/// long output, both ends can wait in a write to the socket, and neither then reads.
 #[test]
 fn a_long_input_beside_a_long_output() {
-    const LINES: usize = 4000;
-    let line = format!("{}\n", "o".repeat(1000));
-    let mut steps = vec![out(&line); LINES];
-    steps.extend([Step::WaitInput(INPUT_4_MIB), Step::Exit(0), Step::Close]);
+    const LINES: usize = 300;
+    const INPUT: usize = 16 * 1024 * 1024;
+    let line = "output\n";
+    let mut steps = vec![out(line); LINES];
+    steps.extend([Step::WaitInput(INPUT), Step::Exit(0), Step::Close]);
     let (server, key) = server(steps);
     let limits = LineLimits {
         max_total: LINES * line.len(),
         ..LIMITS
     };
-    let input = vec![b'i'; INPUT_4_MIB];
+    let input = vec![b'i'; INPUT];
     let mut lines = 0;
     let result = run(async {
         let mut connection = connect(&server, &key).await;

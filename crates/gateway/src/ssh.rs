@@ -408,9 +408,16 @@ impl SshConnection {
     /// sent, and again after each output and the calls of `on_line` for it. An exit status that
     /// arrived before a time ran out is the result, also when the server keeps the channel open.
     ///
-    /// Every early end closes the channel, within `CLOSE_TIMEOUT`, and the session stays usable. A
-    /// dropped call sends nothing, so the command goes on until the caller ends the session with
-    /// [`SshConnection::close`] or drops the connection.
+    /// Every early end of a command closes the channel, within `CLOSE_TIMEOUT`, and the session
+    /// stays usable. When `total` passes before the server confirms the channel, no command runs
+    /// and nothing closes the channel: a late confirmation leaves it open at the server until the
+    /// session ends, so the caller then ends the session. A dropped call sends nothing, so the
+    /// command goes on until the caller ends the session with [`SshConnection::close`] or drops
+    /// the connection.
+    ///
+    /// A session that waits in a blocked write to the socket does not read either. A server that
+    /// does the same at that moment can stall the run. The idle or the total time then ends the
+    /// run, but the close can be lost, so the caller then ends the session too.
     pub async fn exec_lines(
         &mut self,
         command: &str,
