@@ -142,7 +142,8 @@ pub trait LoginFiles {
     fn read(&mut self, path: &str, only_regular: bool) -> Result<Option<String>, Self::Error>;
     /// The names of `/etc/profile.d/*.sh`.
     fn profile_d(&mut self) -> Vec<String>;
-    /// The names in one of [`COMPLETION_FOLDERS`], in any order. None without the folder.
+    /// The names in one of [`COMPLETION_FOLDERS`], in any order. None without the folder. A byte of a
+    /// name that is not valid UTF-8 becomes U+FFFD.
     fn completion_files(&mut self, folder: &str) -> Result<Vec<String>, Self::Error>;
 }
 
@@ -425,14 +426,19 @@ impl<F: LoginFiles> Login<'_, F> {
             names.retain(|name| !skipped_completion(name));
             names.sort();
             for name in names {
-                self.followed += 1;
-                if !plain_name(&name) || self.followed > MAX_FILES {
+                // A name with this character can be another one on the disk. Its read then finds no
+                // file, although bash-completion can source one.
+                if name.contains(char::REPLACEMENT_CHARACTER) {
                     return Err(Stop::CannotTell(place.to_string()));
                 }
                 let path = format!("{folder}/{name}");
                 let Some(text) = self.text(&path, true)? else {
                     continue;
                 };
+                self.followed += 1;
+                if !plain_name(&name) || self.followed > MAX_FILES {
+                    return Err(Stop::CannotTell(place.to_string()));
+                }
                 if SHIPPED_COMPLETION.contains(sha256_hex(text.as_bytes()).as_str()) {
                     continue;
                 }
@@ -631,6 +637,7 @@ fn skipped_completion(name: &str) -> bool {
     ];
     name.starts_with('.')
         || name.starts_with("Makefile")
+        || name.len() > 1 && name.starts_with('#') && name.ends_with('#')
         || name.contains(".dpkg-")
         || ENDS.iter().any(|end| name.ends_with(end))
 }

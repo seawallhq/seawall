@@ -282,9 +282,19 @@ fn source_commands() {
                 ("/etc/bash_completion.d/Makefile", "umask 022"),
                 ("/etc/bash_completion.d/a.bak", "umask 022"),
                 ("/etc/bash_completion.d/a.dpkg-new", "umask 022"),
+                ("/etc/bash_completion.d/#a#", "umask 022"),
                 ("/etc/bash_completion.d/c", "# umask 022"),
             ],
             "unset unset unset not-readonly",
+        ),
+        // It reads a file with the name `#`, which its pattern `#*#` does not match.
+        (
+            &[
+                (PROFILE, COMPLETION),
+                package,
+                ("/etc/bash_completion.d/#", "umask 022"),
+            ],
+            "/etc/profile line 3",
         ),
         (
             &[

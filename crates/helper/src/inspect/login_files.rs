@@ -725,6 +725,7 @@ fi
                 .file("/etc/bash_completion.d/a", "umask 022\n")
                 .file("/etc/bash_completion.d/b", "umask 022\n")
                 .pipe("/etc/bash_completion.d/pipe")
+                .folder("/etc/bash_completion.d/old files", &[])
                 .folder(folder, names)
         };
         for (fake, want) in [
@@ -735,6 +736,20 @@ fi
             (
                 completion(&["pipe", "gone"]),
                 Ok("umask_system unset -\numask_root unset -\ntmout unset not-readonly"),
+            ),
+            // The name and the count matter only for a regular file.
+            (
+                completion(&["old files"]),
+                Ok("umask_system unset -\numask_root unset -\ntmout unset not-readonly"),
+            ),
+            (
+                completion(&["pipe"; 300]),
+                Ok("umask_system unset -\numask_root unset -\ntmout unset not-readonly"),
+            ),
+            // A name that was no UTF-8 names no file, so its read cannot tell what is there.
+            (
+                completion(&["a\u{fffd}"]),
+                Err("cannot tell: /etc/profile line 3"),
             ),
             (
                 completion(&[]).denied(folder),

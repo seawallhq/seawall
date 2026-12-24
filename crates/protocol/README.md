@@ -71,6 +71,7 @@ The helper runs the programs of the program table, reads the files and passes th
     [src/parse/completion_files.txt](src/parse/completion_files.txt) holds the SHA-256 of each file that a package ships in `/etc/bash_completion.d`.
     Before you add a file, source it in bash of its release and check that the umask and `TMOUT` stay the same.
     Then add the line that `sha256sum` prints, with the file name alone.
+    The file must be valid UTF-8, because the helper replaces each invalid byte before the reader takes the SHA-256.
     The caller gives the files through the trait `LoginFiles`.
     [tests/login_shell_generated.rs](tests/login_shell_generated.rs) compares the reader with recorded results of seven versions of bash, and its module comment says how to record them again.
 *   [src/parse/dpkg_status.rs](src/parse/dpkg_status.rs): `package_version` from `dpkg-query`.
