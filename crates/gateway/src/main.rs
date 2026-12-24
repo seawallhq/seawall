@@ -83,6 +83,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -1472,7 +1473,8 @@ impl Gateway {
         self.refusals.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Writes the line of one count, and says whether it is in the record.
+    /// Writes the line of one count, and says whether it is in the record. A panic is a failed write
+    /// too: it must end neither the thread of the counts nor the one that stops the gateway.
     fn write_count(&self, count: &Count) -> bool {
         let inputs = match &count.caller {
             Some(caller) => request_inputs(caller, &Value::Null),
@@ -1487,7 +1489,9 @@ impl Gateway {
             outputs: json!({ "reason": "no_role", "counted": count.counted }),
             state: None,
         };
-        self.write_inputs(None, inputs, None, entry).is_some()
+        let write = || self.write_inputs(None, inputs, None, entry).is_some();
+        // A panic poisons the writer lock, so the next append opens the record again.
+        panic::catch_unwind(AssertUnwindSafe(write)).unwrap_or(false)
     }
 
     /// Writes the counts of the windows that ended by `now`. A count whose line cannot be written
@@ -1528,7 +1532,7 @@ impl Gateway {
         let refusals = self.lock_refusals();
         for count in refusals.all() {
             if !self.write_count(&count) {
-                eprintln!("seawall-gatewayd: not in the record: {count}");
+                log_error(format_args!("not in the record: {count}"));
             }
         }
         process::exit(0);
@@ -1863,7 +1867,7 @@ impl Gateway {
         match self.append(&mut event, prepare) {
             Ok(fingerprint) => Some(fingerprint),
             Err(e) => {
-                eprintln!("seawall-gatewayd: writing the record: {e}");
+                log_error(format_args!("writing the record: {e}"));
                 None
             }
         }
@@ -3446,9 +3450,15 @@ impl Drop for Slot {
     }
 }
 
+/// Prints the error, and ignores a standard error that cannot be written, such as a pipe with no
+/// reader. `eprintln!` panics there, which would end a thread that the gateway needs to the end.
+fn log_error(message: impl std::fmt::Display) {
+    let _ = writeln!(io::stderr(), "seawall-gatewayd: {message}");
+}
+
 /// Prints the error and exits with code 1.
 fn fail(message: impl std::fmt::Display) -> ! {
-    eprintln!("seawall-gatewayd: {message}");
+    log_error(message);
     process::exit(1);
 }
 
@@ -5786,6 +5796,59 @@ pub(crate) mod tests {
             assert!(start.elapsed() < Duration::from_secs(10), "no count line");
             thread::sleep(Duration::from_millis(20));
         }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Asserts that the condition holds within 10 seconds.
+    fn wait_until(what: &str, condition: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !condition() {
+            assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// The test runs itself again in a child process, because the standard error of this process
+    /// belongs to every test.
+    #[test]
+    fn the_counts_go_on_with_a_broken_standard_error() {
+        const CHILD: &str = "SEAWALL_TEST_BROKEN_STDERR";
+        if std::env::var_os(CHILD).is_none() {
+            let (reader, stderr) = io::pipe().unwrap();
+            drop(reader);
+            let name = "tests::the_counts_go_on_with_a_broken_standard_error";
+            let output = process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name, "--nocapture"])
+                .env(CHILD, "1")
+                .stderr(stderr)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{stdout}");
+            assert!(stdout.contains("1 passed"), "{stdout}");
+            return;
+        }
+        assert!(writeln!(io::stderr(), "no reader").is_err());
+        let (gateway, dir) = test_gateway("no-role-stderr");
+        *gateway.lock_refusals() = Refusals::new(Duration::from_millis(100));
+        let record = &gateway.config.record;
+        let saved = dir.join("saved");
+        fs::rename(record, &saved).unwrap();
+        fs::write(record, b"not a folder").unwrap();
+        let answer = Peer::new(&gateway, NO_ROLE[0]).send(b"{}\n");
+        assert_eq!(answer["error"], "record_failed");
+        // A failed try of the thread moves the end of the window.
+        let end = gateway.lock_refusals().next_end();
+        assert!(end.is_some());
+        let writer = Arc::clone(&gateway);
+        thread::spawn(move || writer.write_counts());
+        wait_until("no try to write the count", || {
+            gateway.lock_refusals().next_end() != end
+        });
+        fs::remove_file(record).unwrap();
+        fs::rename(&saved, record).unwrap();
+        wait_until("no count line", || !lines(&gateway).is_empty());
+        assert_eq!(lines(&gateway)[0]["outputs"]["counted"], 1);
         fs::remove_dir_all(dir).unwrap();
     }
 

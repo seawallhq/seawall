@@ -381,7 +381,7 @@ fn only_counted(response: &Value) {
 
 /// A gateway whose callers have no role. It takes SIGINT also when the test process ignores it, as a
 /// background job of a shell does: a child inherits that, so Python sets the default action first.
-fn stoppable_gateway() -> Gateway {
+fn stoppable_gateway(stderr: Stdio) -> Gateway {
     const DEFAULT_SIGINT: &str = "import os, signal, sys\n\
         signal.signal(signal.SIGINT, signal.SIG_DFL)\n\
         os.execv(sys.argv[1], sys.argv[1:])";
@@ -392,6 +392,7 @@ fn stoppable_gateway() -> Gateway {
         .args(["-c", DEFAULT_SIGINT, BIN])
         .args(gateway.get_args())
         .stdin(Stdio::null())
+        .stderr(stderr)
         .spawn()
         .unwrap();
     Gateway {
@@ -412,7 +413,7 @@ fn stop_with(gw: &mut Gateway, signal: Signal) {
 #[test]
 fn a_stop_writes_the_counts() {
     for signal in [Signal::SIGTERM, Signal::SIGINT] {
-        let mut gw = stoppable_gateway();
+        let mut gw = stoppable_gateway(Stdio::inherit());
         let mut client = gw.connect();
         refused(&client.send("{}"), "no_role");
         for _ in 1..50 {
@@ -437,10 +438,24 @@ fn a_stop_writes_the_counts() {
 
 #[test]
 fn a_stop_with_no_counts_writes_nothing() {
-    let mut gw = stoppable_gateway();
+    let mut gw = stoppable_gateway(Stdio::inherit());
     refused(&gw.connect().send("{}"), "no_role");
     stop_with(&mut gw, Signal::SIGTERM);
     assert_eq!(gw.records().len(), 1);
+}
+
+/// The count cannot be written, and the message about it cannot be printed.
+#[test]
+fn a_stop_ends_with_a_broken_standard_error() {
+    let (reader, stderr) = std::io::pipe().unwrap();
+    drop(reader);
+    let mut gw = stoppable_gateway(stderr.into());
+    let mut client = gw.connect();
+    refused(&client.send("{}"), "no_role");
+    only_counted(&client.send("{}"));
+    fs::remove_dir_all(&gw.record).unwrap();
+    fs::write(&gw.record, b"not a folder").unwrap();
+    stop_with(&mut gw, Signal::SIGTERM);
 }
 
 /// What the record keeps of a line that is not a JSON object.

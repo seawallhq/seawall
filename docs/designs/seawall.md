@@ -647,6 +647,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         Its request goes into the count.
     *   One thread writes the counts.
         SIGTERM and SIGINT write every open count, then end the gateway with code 0.
+        A failed write of a count ends neither the thread nor the stop, also when standard error cannot take the message about it.
         SIGKILL, a crash or a power loss loses the counts of at most the last minute.
     *   The counts have a lock of their own, which a request of a user with a role never takes.
 
@@ -1470,6 +1471,7 @@ Crate order, each depending only on those before it: `evidence`.
     Stop then resume comes with `stop` and `resume`: a stop by an operator, the `stopped` refusals, a restart on the same record that is still stopped and a resume by an approver.
     A resume by an operator is refused and recorded.
     The end by SIGTERM and by SIGINT: the open count is in the record, the exit code is 0 and the gateway starts again on the record, and with nothing counted the end writes no line.
+    A record and a standard error that both cannot be written: the end by SIGTERM still has the exit code 0, and the thread writes the count once the record is back.
     An unfinished action found at start: an apply intent with no outcome, settled `unknown` or `failed` from `nonce` and `pending`, and `unknown` for a target that is not reachable.
     `retest`: the answer before the run ends, a second `retest` and two at once, a `check` and a `stop` beside it, a restart and a failed record write during it, `config_invalid`, `report` and `fix_plan` after it, a weakness that returns after a fix (CUJ 5), with the exact batch, an `always` check on every target at each `retest` and a `findings` check only with a closed finding, an empty scope file, a package finding that `retest` reports until the version changes (CUJ 4), a check id with no built-in check (`skipped_checks`), a target that left the scope file (`skipped`), a target that fails the gate with and without a line in the record, `scope_file_invalid`, `retest` while stopped and `record_unreadable`.
     Another record at the path (an empty folder, an older copy, a foreign record): no operation writes to it, also not in the middle of a run or a fix, and the gateway goes on when the right folder is back.
