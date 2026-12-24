@@ -6,12 +6,13 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::ErrorKind;
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, SystemTime};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
 
 use advisories::config::{AdvisoriesConfig, Format, Source};
 use advisories::form::{Meta, ReleaseFile};
@@ -21,7 +22,12 @@ use fetch::{FetchError, FromFile, Outcome, run};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+#[path = "../../gateway/tests/support/closed_port.rs"]
+mod closed_port;
+#[path = "../../cli/tests/support/skip.rs"]
+mod skip;
 mod support;
+use closed_port::ClosedPort;
 use support::{
     DEBIAN, Server, cut_chunked, ok, redirect, status, ubuntu, with_length, without_length,
 };
@@ -73,14 +79,15 @@ fn mode(path: &Path, mode: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }
 
-/// Whether modes stop this user. They do not stop root.
+/// Whether modes stop this user. They do not stop root, and then the caller skips its checks.
+#[track_caller]
 fn modes_hold() -> bool {
     let dir = Temp::new();
     mode(&dir.0, 0o500);
     let held = File::create(dir.join("file")).is_err();
     mode(&dir.0, 0o700);
     if !held {
-        eprintln!("skipped: modes do not stop root");
+        skip::skip("modes do not stop root");
     }
     held
 }
@@ -965,16 +972,11 @@ fn write_config(dir: &Temp, url: &str) -> String {
     path.to_str().unwrap().to_string()
 }
 
-/// A port of this machine that nothing listens on.
-fn closed_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
-}
-
 #[test]
 fn exit_codes() {
     let dir = Temp::new();
-    let config = write_config(&dir, &format!("https://127.0.0.1:{}/", closed_port()));
+    let closed = ClosedPort::new();
+    let config = write_config(&dir, &format!("https://127.0.0.1:{}/", closed.port()));
     let feed = dir.join("feed");
     copy(&feed, DEBIAN.as_bytes(), NOW);
     let from = format!("debian-12={}", feed.display());
@@ -1092,6 +1094,23 @@ fn a_run_that_stops_prints_its_failures_first() {
     assert!(lines[1].starts_with("seawall-fetch: current: "), "{err}");
 }
 
+/// The next connection, which must come within 60 seconds.
+fn accept(listener: &TcpListener) -> TcpStream {
+    listener.set_nonblocking(true).unwrap();
+    let start = Instant::now();
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => return stream,
+            Err(error) => assert_eq!(error.kind(), ErrorKind::WouldBlock, "{error}"),
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "the program made no connection"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn a_killed_download_leaves_the_old_generation() {
     let dir = Temp::new();
@@ -1113,7 +1132,7 @@ fn a_killed_download_leaves_the_old_generation() {
         .spawn()
         .unwrap();
     // The connection shows that the download has begun. The server never answers.
-    let connection = listener.accept().unwrap();
+    let connection = accept(&listener);
     download.kill().unwrap();
     download.wait().unwrap();
     drop(connection);
@@ -1126,7 +1145,8 @@ fn a_killed_download_leaves_the_old_generation() {
 #[test]
 fn the_environment_gives_no_proxy() {
     let dir = Temp::new();
-    let config = write_config(&dir, &format!("https://127.0.0.1:{}/", closed_port()));
+    let closed = ClosedPort::new();
+    let config = write_config(&dir, &format!("https://127.0.0.1:{}/", closed.port()));
     let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
     proxy.set_nonblocking(true).unwrap();
     let url = format!("http://{}", proxy.local_addr().unwrap());

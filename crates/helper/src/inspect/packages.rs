@@ -84,12 +84,80 @@ fn dpkg_journal(host: &dyn Host, budget: &mut Budget) -> Result<Option<Vec<Strin
 
 #[cfg(test)]
 mod tests {
+    use std::io::ErrorKind;
     use std::path::PathBuf;
+    use std::process::Command;
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     use protocol::facts::Fact;
 
     use super::*;
     use crate::inspect::testing::*;
+    use crate::skip::skip;
+
+    /// A new folder under the system's temporary folder, removed on drop.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new() -> Self {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            // The write modes set this mask for the whole process, so every test has it.
+            crate::fsops::private_umask();
+            loop {
+                let n = NEXT.fetch_add(1, Ordering::Relaxed);
+                let name = format!("seawall-helper-dpkg-{}-{n}", std::process::id());
+                let path = std::env::temp_dir().join(name);
+                match std::fs::create_dir(&path) {
+                    Ok(()) => return Self(path),
+                    // A killed run left it, and this process got the id of that one.
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                    Err(e) => panic!("{}: {e}", path.display()),
+                }
+            }
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The packages of this machine are those of `dpkg-query`. Both read one copy of the status
+    /// file, so a run of dpkg beside the test changes nothing.
+    #[test]
+    fn package_versions_are_those_of_dpkg_query() {
+        let missing = |e: &std::io::Error| e.kind() == ErrorKind::NotFound;
+        if let Err(e) = Command::new("dpkg-query").arg("--version").output() {
+            assert!(missing(&e), "dpkg-query: {e}");
+            skip("this machine has no dpkg-query to compare with");
+            return;
+        }
+        let folder = Folder::new();
+        let copy = folder.0.join("status");
+        std::fs::copy(DPKG_STATUS, &copy).unwrap_or_else(|e| panic!("{DPKG_STATUS}: {e}"));
+        let text = std::fs::read_to_string(&copy).unwrap();
+        let fake = Fake::new().file(DPKG_STATUS, &text);
+        let value = fake.read(Fact::PackageVersions, None).unwrap();
+
+        let format = "-f=${Package} ${Architecture} ${Version} ${source:Package} \
+                      ${source:Version} ${db:Status-Status}\n";
+        let out = Command::new("dpkg-query")
+            .arg(format!("--admindir={}", folder.0.display()))
+            .args(["-W", format])
+            .output()
+            .unwrap();
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "dpkg-query: {}: {errors}", out.status);
+        let mut want: Vec<&str> = std::str::from_utf8(&out.stdout)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.ends_with(" not-installed") && !l.ends_with(" config-files"))
+            .collect();
+        assert!(!want.is_empty(), "dpkg-query printed no package");
+        want.sort_by_key(|line| line.split(' ').take(2).collect::<Vec<_>>());
+        assert_eq!(value.lines().collect::<Vec<_>>(), want);
+    }
 
     #[test]
     fn package_version_reads_the_fixtures() {

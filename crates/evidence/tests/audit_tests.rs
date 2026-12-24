@@ -19,6 +19,9 @@ use evidence::audit::{
 use evidence::{Event, Kind, State, Writer, ZERO_FINGERPRINT, fingerprint, read_all, verify_chain};
 use serde_json::{Value, json};
 
+#[path = "../../cli/tests/support/skip.rs"]
+mod skip;
+
 const INSTALLATION: &str = "inst-audit-sample";
 const RECORD_1: &str = "record/evidence-000001.jsonl";
 const RECORD_2: &str = "record/evidence-000002.jsonl";
@@ -130,8 +133,10 @@ impl Folder {
     }
 
     /// A copy of the sample, or none under EVIDENCE_BLESS=1, when another test rewrites it.
+    #[track_caller]
     fn sample() -> Option<Folder> {
         if blessing() {
+            skip::skip("EVIDENCE_BLESS=1 rewrites the sample");
             return None;
         }
         let folder = Folder::empty();
@@ -472,6 +477,8 @@ fn an_anchor_beside_an_unsearchable_folder_fails() {
     if refused {
         let detail = failed(result, "manifest", "file_unreadable");
         assert!(detail.contains("content"), "{detail}");
+    } else {
+        skip::skip("root searches a folder of any mode");
     }
 }
 
@@ -985,8 +992,9 @@ fn an_empty_record_and_a_record_alone_pass() {
     assert_eq!(list.last_fingerprint, ZERO_FINGERPRINT);
     assert_eq!(folder.check(None).unwrap().manifest_files, Some(1));
 
-    // Under EVIDENCE_BLESS=1, another test can rewrite the version 4 sample.
+    // Another test can rewrite the version 4 sample.
     if blessing() {
+        skip::skip("EVIDENCE_BLESS=1 rewrites the version 4 sample");
         return;
     }
     let v4 = sample().join("../v4");
@@ -1086,6 +1094,8 @@ fn an_unreadable_file_or_folder_fails() {
         if refused {
             let detail = failed(result, check, reason);
             assert!(check == "chain" || detail.contains(path), "{detail}");
+        } else {
+            skip::skip("root reads a file or folder of any mode");
         }
     }
 }

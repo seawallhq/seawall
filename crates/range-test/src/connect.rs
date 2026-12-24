@@ -183,6 +183,10 @@ async fn connect_once(
 }
 
 #[cfg(test)]
+#[path = "../../gateway/tests/support/clock.rs"]
+mod clock;
+
+#[cfg(test)]
 #[path = "../../gateway/tests/support/ssh_server.rs"]
 mod ssh_server;
 
@@ -202,19 +206,32 @@ mod tests {
         key: PrivateKey,
         limit: Duration,
     ) -> Result<u32, String> {
-        let target = Target {
+        block_on(connect(
+            &target(server, pin),
+            USER,
+            Arc::new(key),
+            INACTIVITY,
+            limit,
+        ))
+        .map(|(_, attempts)| attempts)
+    }
+
+    fn target(server: &SshServer, pin: &PublicKey) -> Target {
+        Target {
             name: "debian-planted".into(),
             host: "127.0.0.1".into(),
             port: server.port,
             host_key: pin.clone(),
-        };
+        }
+    }
+
+    fn block_on<F: Future>(future: F) -> F::Output {
         tokio::runtime::Builder::new_current_thread()
             .enable_io()
             .enable_time()
             .build()
             .unwrap()
-            .block_on(connect(&target, USER, Arc::new(key), INACTIVITY, limit))
-            .map(|(_, attempts)| attempts)
+            .block_on(future)
     }
 
     #[test]
@@ -240,14 +257,18 @@ mod tests {
         let key = random_key();
         let server = SshServer::start(&key, Reply::value("none"));
         server.reset_always();
-        let limit = Duration::from_secs(1);
-        let start = Instant::now();
-        let error = try_connect(&server, &server.host_key, key, limit).unwrap_err();
-        let elapsed = start.elapsed();
-        assert!(
-            elapsed >= limit && elapsed < Duration::from_secs(5),
-            "{elapsed:?}"
-        );
+        let limit = Duration::from_secs(20);
+        let target = target(&server, &server.host_key);
+        let (result, elapsed) = block_on(async {
+            let start = Instant::now();
+            let call = connect(&target, USER, Arc::new(key), INACTIVITY, limit);
+            let steps = clock::pass_with_attempts(limit, || server.connections());
+            (clock::beside(call, steps).await, start.elapsed())
+        });
+        let Err(error) = result else {
+            panic!("the connection opened");
+        };
+        assert!(elapsed >= limit, "{elapsed:?}");
         let n = server.connections();
         assert!(n > 1);
         assert!(error.starts_with("connecting: "), "{error}");

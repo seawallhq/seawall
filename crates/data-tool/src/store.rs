@@ -8,6 +8,16 @@ use std::path::Path;
 
 use domain::data;
 
+/// The open folder, locked for this run. The system frees the lock with the process.
+struct Locked(File);
+
+impl Drop for Locked {
+    /// Closing the file is not enough while a process that is just starting has a copy of it.
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Writes the files and then the file `date` into the folder. Each file gets its name only when all
 /// are written, so a run that fails before that leaves the old files. The lock is on the open
 /// folder, so it needs no file, and the system frees it with the process.
@@ -23,6 +33,7 @@ pub fn write(dir: &Path, files: &[(&str, &[u8])], date: &str) -> Result<(), Stri
         }
         Err(TryLockError::Error(error)) => return named(dir.display(), Err(error)),
     }
+    let folder = Locked(folder);
     let mut files = files.to_vec();
     files.push(("date", date.as_bytes()));
     for (name, bytes) in &files {
@@ -43,14 +54,14 @@ pub fn write(dir: &Path, files: &[(&str, &[u8])], date: &str) -> Result<(), Stri
         let rename = || {
             // The names before this one reach the disk first, so the order also holds after a power
             // failure.
-            folder.sync_all()?;
+            folder.0.sync_all()?;
             fs::rename(dir.join(new_name(name)), dir.join(name))
         };
         named(name, rename()).map_err(|why| {
             format!("{why}. Some files can be new and others old: run the tool again")
         })?;
     }
-    named(dir.display(), folder.sync_all())
+    named(dir.display(), folder.0.sync_all())
 }
 
 /// Whether the date is before the one in the folder. A folder without a readable day has none.

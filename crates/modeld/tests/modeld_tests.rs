@@ -1,5 +1,7 @@
 //! The service and the stand-in, over their sockets. No test needs a model, a secret or a network.
 
+#[path = "../../gateway/tests/support/closed_port.rs"]
+mod closed_port;
 mod common;
 
 use std::fs;
@@ -25,6 +27,7 @@ use model::{Reason, Route};
 use modeld::{LIMITS, Limits, Service};
 use nix::unistd::Uid;
 
+use closed_port::ClosedPort;
 use common::{
     End, Folder, MAX_TOKENS, MODEL, Modeld, NO_FILE, Program, RawServer, Reply, Stub, ask,
     call_request, connect, modeld_command, own_user, plain_settings, prompt, raw_call, read_reply,
@@ -450,7 +453,9 @@ fn a_running_check_makes_a_call_busy_and_answers_a_status() {
     let stub = Stub::start(&folder, "stub", TEST_ANSWER);
     let path = folder.path("model");
     let file = fs::File::create(&path).expect("a file");
-    file.set_len(256 * 1024 * 1024).expect("a sparse file");
+    // 1 TiB that uses no disk. The hash of it takes minutes on any machine, so the check still runs
+    // when the call and the status come.
+    file.set_len(1 << 40).expect("a sparse file of 1 TiB");
     wait_old_file();
     let modeld = Modeld::start(&file_settings(&stub.url("ok"), &path, NO_FILE));
     refused(
@@ -587,9 +592,8 @@ fn no_key_prompt_or_answer_in_the_log_or_a_header() {
     };
 
     keep(modeld.call(&body));
-    let gone = TcpListener::bind("127.0.0.1:0").expect("a port");
-    let nobody = format!("http://{}/v1", gone.local_addr().expect("an address"));
-    drop(gone);
+    let closed = ClosedPort::new();
+    let nobody = format!("http://127.0.0.1:{}/v1", closed.port());
     let not_http = RawServer::start("answer-marker answer-marker\r\n\r\n", End::Close);
     for url in [
         stub.url("ok"),
@@ -724,9 +728,8 @@ fn other_replies_of_a_runtime() {
     modeld.write_settings(&plain_settings(&stalled.url(), "timeout_seconds = 1"));
     refused(&modeld.call(&body).response, Reason::Timeout, None);
 
-    let gone = TcpListener::bind("127.0.0.1:0").expect("a port");
-    let url = format!("http://{}/v1", gone.local_addr().expect("an address"));
-    drop(gone);
+    let closed = ClosedPort::new();
+    let url = format!("http://127.0.0.1:{}/v1", closed.port());
     modeld.write_settings(&plain_settings(&url, ""));
     refused(&modeld.call(&body).response, Reason::Unreachable, None);
 }
@@ -1002,21 +1005,27 @@ fn the_socket_at_the_start() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_socket_with_a_full_backlog_is_in_use() {
-    use std::sync::mpsc;
+    use std::os::fd::AsRawFd;
+
+    use nix::errno::Errno;
+    use nix::sys::socket::{AddressFamily, SockFlag, SockType, UnixAddr};
 
     let folder = Folder::new();
     let socket = folder.path("s");
     let listener = UnixListener::bind(&socket).expect("a socket");
     let shortest = nix::sys::socket::Backlog::new(1).expect("a backlog");
     nix::sys::socket::listen(&listener, shortest).expect("a short backlog");
+    let address = UnixAddr::new(&socket).expect("an address");
     let mut open = Vec::new();
     loop {
-        let (sender, receiver) = mpsc::channel();
-        let path = socket.clone();
-        thread::spawn(move || sender.send(UnixStream::connect(path)));
-        match receiver.recv_timeout(Duration::from_secs(1)) {
-            Ok(stream) => open.push(stream.expect("a connection")),
-            Err(_) => break,
+        // The kernel answers a connect that does not block at once, also when the backlog is full.
+        let (kind, flags) = (SockType::Stream, SockFlag::SOCK_NONBLOCK);
+        let client = nix::sys::socket::socket(AddressFamily::Unix, kind, flags, None);
+        let client = client.expect("a socket");
+        match nix::sys::socket::connect(client.as_raw_fd(), &address) {
+            Ok(()) => open.push(client),
+            Err(Errno::EAGAIN) => break,
+            Err(error) => panic!("filling the backlog: {error}"),
         }
         assert!(open.len() < 100, "the backlog does not fill");
     }

@@ -12,6 +12,13 @@
 
 LGTM_LINE='[✅ LGTM]'
 
+# bare_origin <folder>: makes the bare repository that a test pushes to, with the branch main. A push starts
+# maintenance in the background of the repository that receives it. Its repack can remove an object folder while
+# the next push writes there, and git then refuses that push. So this repository runs none.
+bare_origin() {
+  git init -q --bare -b main "$1" && git -C "$1" config receive.autogc false
+}
+
 # records_gh <gh arguments>: answers the record calls of gh and returns their status, or returns 10 when the
 # call is not a record call.
 records_gh() {

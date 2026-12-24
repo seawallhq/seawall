@@ -763,13 +763,19 @@ mod tests {
     fn a_close_that_never_ends_is_dropped_after_its_timeout() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
+            .start_paused(true)
             .build()
             .unwrap();
-        let start = std::time::Instant::now();
-        runtime.block_on(close_in_time(std::future::pending::<()>()));
-        let took = start.elapsed();
-        assert!(took >= CLOSE_TIMEOUT, "{took:?}");
-        assert!(took < CLOSE_TIMEOUT * 5, "{took:?}");
+        // No socket is involved, so the paused clock of tokio jumps to the limit by itself.
+        let took = runtime.block_on(async {
+            let start = Instant::now();
+            // The outer limit is only for a close that does not end.
+            let close = close_in_time(std::future::pending::<()>());
+            let ended = tokio::time::timeout(CLOSE_TIMEOUT * 5, close).await;
+            assert!(ended.is_ok(), "the close ran past its timeout");
+            start.elapsed()
+        });
+        assert_eq!(took, CLOSE_TIMEOUT);
     }
 
     #[test]

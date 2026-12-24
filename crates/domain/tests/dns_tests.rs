@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use domain::dns::proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
 use domain::dns::proto::rr::rdata::{A, AAAA, CAA, CNAME, MX, NS, PTR, SOA, TXT};
@@ -20,6 +20,10 @@ use domain::lookup::{
 use domain::net::Policy;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::time::Instant;
+
+#[path = "../../gateway/tests/support/clock.rs"]
+mod clock;
 
 const ROOT: &str = "198.51.100.1";
 /// The server of the zone `z.test`, where a test has only one.
@@ -189,6 +193,8 @@ type Handler = Box<dyn FnMut(&Asked) -> Vec<Act> + Send>;
 struct World {
     config: ResolverConfig,
     sockets: BTreeMap<String, SocketAddr>,
+    /// The sockets of the closed ports.
+    closed: Vec<UdpSocket>,
     log: Arc<Mutex<Vec<(String, Asked)>>>,
 }
 
@@ -199,6 +205,7 @@ impl World {
             config: ResolverConfig::new([root], Policy::loopback_for_tests())
                 .with_times(Duration::from_secs(5), Duration::from_secs(40)),
             sockets: BTreeMap::new(),
+            closed: Vec::new(),
             log: Arc::default(),
         }
     }
@@ -254,8 +261,9 @@ impl World {
         } else {
             "127.0.0.1"
         };
-        let (udp, _tcp) = bind_both(host).await;
-        self.map(address, udp.local_addr().expect("address"));
+        let sockets = closed_socket(host).await;
+        self.map(address, sockets[0].local_addr().expect("address"));
+        self.closed.extend(sockets);
     }
 
     fn resolver(&self) -> Resolver {
@@ -289,7 +297,38 @@ impl World {
     async fn resolve(&self, name: &str, types: &[RecordType]) -> Resolved {
         resolve(&self.resolver(), name, types).await
     }
+
+    /// Waits until the server of the address got this many queries.
+    async fn wait_asked(&self, address: &str, count: usize) {
+        let missing = format!("query {count} to {address} did not come");
+        clock::wait_until(&missing, || self.asked(address).len() >= count).await;
+    }
+
+    /// Passes the first steps of [`RESENDS`] for a query to a server that got none before. The
+    /// server must get the query before each step, and again after the last one, when that is not
+    /// the end of the query.
+    async fn pass_resends(&self, address: &str, steps: usize) {
+        for (n, step) in RESENDS.iter().enumerate().take(steps) {
+            self.wait_asked(address, n + 1).await;
+            clock::pass(*step).await;
+        }
+        if steps < RESENDS.len() {
+            self.wait_asked(address, steps + 1).await;
+        }
+    }
 }
+
+/// The time of one query, and of one request, in a test that moves the clock. No test runs this long,
+/// so no limit ends by itself.
+const QUERY_MS: u64 = 500_000;
+const REQUEST_MS: u64 = 10 * QUERY_MS;
+/// The steps to the two resends and to the end of a query of [`QUERY_MS`]: the resends come after one
+/// and three fifths of its time.
+const RESENDS: [Duration; 3] = [
+    Duration::from_secs(100),
+    Duration::from_secs(200),
+    Duration::from_secs(200),
+];
 
 /// One request. Each result must also pass the second parse of the gateway.
 async fn resolve(resolver: &Resolver, name: &str, types: &[RecordType]) -> Resolved {
@@ -303,6 +342,17 @@ async fn resolve(resolver: &Resolver, name: &str, types: &[RecordType]) -> Resol
     let line = response.to_line().expect("line");
     assert_eq!(parse_response(&request, line.as_bytes()), Ok(response));
     resolved
+}
+
+/// A UDP socket whose port refuses the datagrams of every other sender, and that no other socket can
+/// take. It is connected to a peer that sends nothing. A socket that is only closed leaves its port to
+/// other tests.
+async fn closed_socket(host: &str) -> [UdpSocket; 2] {
+    let closed = UdpSocket::bind((host, 0)).await.expect("bind");
+    let peer = UdpSocket::bind((host, 0)).await.expect("bind");
+    let address = peer.local_addr().expect("address");
+    closed.connect(address).await.expect("connect");
+    [closed, peer]
 }
 
 async fn bind_both(host: &str) -> (UdpSocket, TcpListener) {
@@ -759,8 +809,9 @@ async fn a_lost_datagram_is_sent_again() {
             }
         })
         .await;
-        world.times(2000, 20_000);
-        good(world.resolve("www.z.test", &[RecordType::A]).await);
+        world.times(QUERY_MS, REQUEST_MS);
+        let call = world.resolve("www.z.test", &[RecordType::A]);
+        good(clock::beside(call, world.pass_resends(ZONE, lost)).await);
         let asked = world.asked(ZONE);
         assert_eq!(asked.len(), lost + 1);
         // The same bytes, with the id, from the same port.
@@ -771,11 +822,10 @@ async fn a_lost_datagram_is_sent_again() {
 
     // A query is sent three times at most.
     let mut world = one_zone(silent()).await;
-    world.times(1000, 20_000);
-    assert_failed(
-        &world.resolve("www.z.test", &[RecordType::A]).await,
-        TIMEOUT,
-    );
+    world.times(QUERY_MS, REQUEST_MS);
+    let call = world.resolve("www.z.test", &[RecordType::A]);
+    let resolved = clock::beside(call, world.pass_resends(ZONE, 3)).await;
+    assert_failed(&resolved, TIMEOUT);
     assert_eq!(world.asked(ZONE).len(), 3);
 }
 
@@ -794,7 +844,9 @@ async fn repeats_count_as_one_query() {
         }
     };
     many_servers(&mut world, 64, Box::new(handler)).await;
-    good(world.resolve("www.z.test", &[RecordType::A]).await);
+    world.times(QUERY_MS, REQUEST_MS);
+    let call = world.resolve("www.z.test", &[RecordType::A]);
+    good(clock::beside(call, world.pass_resends(ZONE, 1)).await);
     assert_eq!(world.total(), 65);
 }
 
@@ -811,13 +863,19 @@ async fn a_silent_server_is_asked_last_for_the_other_types() {
         RecordType::Caa,
     ];
     let mut world = servers_of_zone(&[ZONE, OTHER, THIRD, HEALTHY]).await;
-    // The silent servers cost 3 seconds once. For each type, that would be 21 seconds.
-    world.times(1000, 10_000);
+    // The silent servers cost the time of 3 queries once. For each type, that would be 21, and a
+    // request has the time of 10.
+    world.times(QUERY_MS, REQUEST_MS);
     for address in [ZONE, OTHER, THIRD] {
         world.server(address, silent()).await;
     }
     world.server(HEALTHY, always(answer(&[]))).await;
-    good(world.resolve("www.z.test", &types).await);
+    let steps = async {
+        for address in [ZONE, OTHER, THIRD] {
+            world.pass_resends(address, 3).await;
+        }
+    };
+    good(clock::beside(world.resolve("www.z.test", &types), steps).await);
     for address in [ZONE, OTHER, THIRD] {
         let mut questions = world.questions(address);
         questions.dedup();
@@ -826,7 +884,7 @@ async fn a_silent_server_is_asked_last_for_the_other_types() {
 
     // It is still asked when the others do not help.
     let mut world = servers_of_zone(&[ZONE, OTHER]).await;
-    world.times(1000, 10_000);
+    world.times(QUERY_MS, REQUEST_MS);
     world
         .server(ZONE, |asked| match asked.rr_type {
             RrType::A => Vec::new(),
@@ -840,7 +898,8 @@ async fn a_silent_server_is_asked_last_for_the_other_types() {
         })
         .await;
     let both = [RecordType::A, RecordType::Txt];
-    good(world.resolve("www.z.test", &both).await);
+    let call = world.resolve("www.z.test", &both);
+    good(clock::beside(call, world.pass_resends(ZONE, 3)).await);
     assert_eq!(world.questions(OTHER), ["www.z.test A", "www.z.test TXT"]);
     assert_eq!(world.order().last().map(String::as_str), Some(ZONE));
 }
@@ -2120,21 +2179,40 @@ async fn resolvers_of_one_configuration_share_the_pace() {
 
 #[tokio::test]
 async fn a_request_dropped_during_its_wait_takes_no_turn() {
-    const GAP: Duration = Duration::from_secs(1);
+    // No test runs this long, so a turn comes only when the clock moves.
+    const GAP_MS: u64 = 1_000_000;
+    const GAP: Duration = Duration::from_millis(GAP_MS);
     let mut world = one_zone(always(answer(&["www.z.test A 192.0.2.1"]))).await;
+    // The reply to a query can still be on its way when the clock moves by a gap. The first resend
+    // comes after two gaps, so the move does not pass it.
+    world.times(10 * GAP_MS, 100 * GAP_MS);
     world.config = world.config.clone().with_pace(GAP);
     let start = Instant::now();
-    // Each of these waits for a turn after the first query, and is dropped before it.
+    // Each of these waits for a turn after the first query, and is dropped before it. The first one
+    // is dropped only after its query to the root server.
     for _ in 0..5 {
         let resolver = world.resolver();
         let dropped = resolver.resolve("www.z.test", &[RecordType::A]);
-        let wait = Duration::from_millis(50);
-        assert!(tokio::time::timeout(wait, dropped).await.is_err());
+        let wait = async {
+            world.wait_asked(ROOT, 1).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        tokio::select! {
+            biased;
+            resolved = dropped => panic!("no wait for a turn: {resolved:?}"),
+            () = wait => {}
+        }
     }
     assert_eq!(world.order(), [ROOT]);
-    good(world.resolve("www.z.test", &[RecordType::A]).await);
+    // One gap for each of its two queries.
+    let steps = async {
+        clock::pass(GAP).await;
+        world.wait_asked(ROOT, 2).await;
+        clock::pass(GAP).await;
+    };
+    good(clock::beside(world.resolve("www.z.test", &[RecordType::A]), steps).await);
     assert_eq!(world.order(), [ROOT, ROOT, ZONE]);
-    // The turns of the dropped requests would add 4 seconds.
+    // The turns of the dropped requests would add 4 gaps.
     assert!(start.elapsed() < 5 * GAP);
 }
 

@@ -80,7 +80,7 @@ new_case() {
   mkdir -p "$GH_STATE" "$TASK_ROUND_DIR"
   printf '# Checklist\n\nSpec review: not required\n\n## Handoff\n\n*   Step done: old.\n*   Next: old.\n\n## Problem\n\nKeep me.\n' \
     >"$TASK_ROUND_DIR/checklist.md"
-  git init -q --bare -b main "$origin"
+  bare_origin "$origin"
   git init -q -b main "$work"
   seq 1 12 >"$work/a.txt"
   mkdir -p "$work/scripts"

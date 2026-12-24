@@ -182,6 +182,10 @@ The gateway never waits for it.
     The unit tests of `src/fix_flow.rs` use it too.
 *   [tests/support/full_pipe.rs](tests/support/full_pipe.rs): a full pipe whose reader does not read, for a standard error that blocks.
     The unit tests of `src/main.rs` use it too.
+*   [tests/support/clock.rs](tests/support/clock.rs): moves tokio's clock past a time limit while a call runs, so a test does not wait in real time.
+    The unit tests of `src/health.rs`, the tests of [crates/domain](../domain/README.md) and the unit tests of [crates/range-test](../range-test/README.md) use it too.
+*   [tests/support/closed_port.rs](tests/support/closed_port.rs): a port that refuses each connection and that no other program can get during the test.
+    The unit tests of `src/health.rs` and the tests of [crates/fetch](../fetch/README.md) and [crates/modeld](../modeld/README.md) use it too.
 *   [tests/support/feed.rs](tests/support/feed.rs): folders of security data as `seawall-fetch` writes them, with small made-up data.
     The unit tests of `src/advisories.rs` use it too.
 *   [tests/support/fix_approve_unknown.json](tests/support/fix_approve_unknown.json): the response of a `fix_approve` that ended `unknown`.

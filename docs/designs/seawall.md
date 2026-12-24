@@ -1540,6 +1540,10 @@ Crate order, each depending only on those before it: `evidence`.
 *   `crates/gateway/tests/support/feed.rs` (Create): writes generations of made-up security data for the tests of the import.
 *   `crates/gateway/tests/support/full_pipe.rs` (Create): a full pipe whose reader does not read, for the tests of the gateway and of `main.rs`.
 *   `crates/gateway/tests/support/fix_approve_unknown.json` (Create): the response of a `fix_approve` that ended `unknown`, which a unit test of the gateway builds and a test of the command line reads.
+*   `crates/gateway/tests/support/clock.rs` (Create): moves tokio's clock past a time limit while a call runs, and waits in real time, with a limit, for what the test server must see first.
+    The tests of `crates/domain` and `crates/range-test` use it too.
+*   `crates/gateway/tests/support/closed_port.rs` (Create): a held port that refuses each connection.
+    The tests of `crates/fetch` and `crates/modeld` use it too.
 *   `crates/gateway/src/clock.rs` (Create): the time of the tool's machine and its day in UTC, for the record, the plans and the release check.
 *   `crates/gateway/src/health.rs` (Create): the five health types, each with its time limit and its outcome, and the read of the state before a step.
     Its unit tests cover a pass, a fail and a timeout of each against the test SSH server and a local listener.
@@ -1791,6 +1795,9 @@ Crate order, each depending only on those before it: `evidence`.
     A child process writes it, so the test program never has the file open for writing, and Linux never refuses to start the script with "Text file busy".
     The tests of `crates/range-test` use it too.
 *   `crates/cli/tests/support/terminal.py` (Create): starts a program on a pseudo-terminal, types at each prompt, and ends the program after 120 seconds.
+*   `crates/cli/tests/support/skip.rs` (Create): says that a test cannot run on this machine, straight to standard error, so the line also shows when the test passes.
+    When `CI` is set, the test fails, so CI never passes a test that did not run.
+    The tests of `helper`, `gateway`, `fetch`, `data-tool` and `evidence` use it too.
 
 #### 8. `packaging/`
 

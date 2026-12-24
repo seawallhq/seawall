@@ -21,6 +21,7 @@ use protocol::sums::{Arch, HelperSums};
 use russh::keys::{Algorithm, PrivateKey, PublicKey};
 use russh::server::{self, Auth, ChannelOpenHandle, Msg, Session, VerifiedPublicKey};
 use russh::{Channel, ChannelId, ChannelOpenFailure, ChannelWriteHalf, Disconnect, Preferred, kex};
+use tokio::sync::oneshot;
 
 /// What the test SSH server answers to a command.
 #[derive(Clone)]
@@ -125,6 +126,8 @@ pub struct TestHandler {
     /// When set, a batch sends this many entries and the start of the next header, then keeps
     /// the channel open with no exit status.
     stall_after: Arc<Mutex<Option<usize>>>,
+    /// How many stalled batches the client has the entries of.
+    arrived: Arc<AtomicUsize>,
     /// When set, a batch sends this many entries and the start of the next header, then ends
     /// its output and closes the channel with no exit status, as a lost session does.
     close_after: Arc<Mutex<Option<usize>>>,
@@ -466,7 +469,17 @@ impl TestHandler {
             if stall.is_none() {
                 session.eof(channel)?;
                 session.close(channel)?;
+                return Ok(());
             }
+            // The client answers a ping only after it handled the data that came before.
+            let (reply, replied) = oneshot::channel();
+            session.send_ping(reply)?;
+            let arrived = Arc::clone(&self.arrived);
+            tokio::spawn(async move {
+                if replied.await.is_ok() {
+                    arrived.fetch_add(1, Ordering::SeqCst);
+                }
+            });
             return Ok(());
         }
         let stdout: Vec<u8> = entries.into_iter().flatten().collect();
@@ -493,9 +506,11 @@ pub struct SshServer {
     after_eof: Arc<AtomicBool>,
     inputs: Arc<Mutex<Vec<Vec<u8>>>>,
     stall_after: Arc<Mutex<Option<usize>>>,
+    arrived: Arc<AtomicUsize>,
     close_after: Arc<Mutex<Option<usize>>>,
     stalled: Arc<Mutex<HashSet<String>>>,
     hold_opens: Arc<AtomicBool>,
+    held: Arc<Mutex<Vec<ChannelOpenHandle>>>,
     holding: Arc<Mutex<HashSet<String>>>,
     user: Arc<Mutex<String>>,
     scripts: Arc<Mutex<HashMap<String, Vec<Step>>>>,
@@ -551,9 +566,11 @@ impl SshServer {
         let after_eof = Arc::new(AtomicBool::new(false));
         let inputs = Arc::new(Mutex::new(Vec::new()));
         let stall_after = Arc::new(Mutex::new(None));
+        let arrived = Arc::new(AtomicUsize::new(0));
         let close_after = Arc::new(Mutex::new(None));
         let stalled = Arc::new(Mutex::new(HashSet::new()));
         let hold_opens = Arc::new(AtomicBool::new(false));
+        let held = Arc::new(Mutex::new(Vec::new()));
         let holding = Arc::new(Mutex::new(HashSet::new()));
         let user = Arc::new(Mutex::new("seawall-read".to_string()));
         let scripts = Arc::new(Mutex::new(HashMap::new()));
@@ -574,10 +591,11 @@ impl SshServer {
             input_of: Arc::new(Mutex::new(HashMap::new())),
             batches: Arc::new(Mutex::new(HashSet::new())),
             stall_after: Arc::clone(&stall_after),
+            arrived: Arc::clone(&arrived),
             close_after: Arc::clone(&close_after),
             stalled: Arc::clone(&stalled),
             hold_opens: Arc::clone(&hold_opens),
-            held: Arc::new(Mutex::new(Vec::new())),
+            held: Arc::clone(&held),
             holding: Arc::clone(&holding),
             scripts: Arc::clone(&scripts),
             frozen: Arc::clone(&frozen),
@@ -648,9 +666,11 @@ impl SshServer {
             after_eof,
             inputs,
             stall_after,
+            arrived,
             close_after,
             stalled,
             hold_opens,
+            held,
             holding,
             user,
             scripts,
@@ -726,6 +746,11 @@ impl SshServer {
         *self.stall_after.lock().unwrap() = Some(n);
     }
 
+    /// The number of stalled batches whose entries the client has.
+    pub fn batches_arrived(&self) -> usize {
+        self.arrived.load(Ordering::SeqCst)
+    }
+
     /// From now on, a batch that the server answers itself sends its first `n` entries and the
     /// start of the next header, then closes the channel with no exit status.
     pub fn close_batch_after(&self, n: usize) {
@@ -752,6 +777,11 @@ impl SshServer {
     /// From now on, the server neither accepts nor refuses a channel open, so no command runs.
     pub fn hold_channel_opens(&self) {
         self.hold_opens.store(true, Ordering::SeqCst);
+    }
+
+    /// The number of channel opens that came and got no answer.
+    pub fn opens_held(&self) -> usize {
+        self.held.lock().unwrap().len()
     }
 
     /// From now on, each command gets its reply only after the end of its input.

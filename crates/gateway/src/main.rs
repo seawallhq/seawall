@@ -80,6 +80,9 @@ mod no_role;
 mod recover;
 mod retest;
 mod runs;
+#[cfg(test)]
+#[path = "../../cli/tests/support/skip.rs"]
+mod skip;
 mod startup;
 mod unchanged;
 
@@ -5986,7 +5989,7 @@ pub(crate) mod tests {
     #[test]
     fn a_refused_line_that_cannot_be_written_is_tried_once_a_minute() {
         if nix::unistd::geteuid().is_root() {
-            eprintln!("skipped: root writes to a folder of any mode");
+            crate::skip::skip("root writes to a folder of any mode");
             return;
         }
         let (gateway, dir) = test_gateway("no-role-failed");

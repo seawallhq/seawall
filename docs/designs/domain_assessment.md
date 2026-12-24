@@ -1542,7 +1542,7 @@ Checked on crates.io on 2026-12-18: each version is the newest stable release on
 
 | Crate | Dependencies | `tokio` features |
 | --- | --- | --- |
-| `domain` (new) | `evidence`, `protocol` (the `SSHSIG` verification of the check library), `checks`, `hickory-proto`, `ipnet`, `rand`, `serde`, `serde_json`, `sha2`, `toml`, `tokio`. `base64ct` and `spki` | `rt`, `net`, `time`, `sync`, `macros`, `io-util` |
+| `domain` (new) | `evidence`, `protocol` (the `SSHSIG` verification of the check library), `checks`, `hickory-proto`, `ipnet`, `rand`, `serde`, `serde_json`, `sha2`, `toml`, `tokio`. `base64ct` and `spki` | `rt`, `net`, `time`, `sync`, `macros`, `io-util`, and `test-util` for its tests |
 | `lookup` (new) | `domain`, `clap`, `tokio`. `https` with the first HTTPS operation (not built yet). `domain::lookup` parses and writes the messages, so `lookup` needs no JSON crate | the same as `domain`, and `test-util` for its tests |
 | `range-stubs` (new) | `domain`, `clap`, `rustls`, `tokio-rustls`, `rustls-pki-types`, `serde_json`, `tokio` | those of `domain`, and `test-util` for its tests |
 | `https` (new) | `domain` (for the resolver and the address policy), `rustls`, `rustls-native-certs`, `ureq`, and `rcgen` for its tests | none |

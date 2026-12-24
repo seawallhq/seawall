@@ -9,6 +9,9 @@ use std::process::{Command, Output};
 use checks::nuclei::TemplateSet;
 use sha2::{Digest, Sha256};
 
+#[path = "../../cli/tests/support/skip.rs"]
+mod skip;
+
 const LOGIN: &str = "http/exposed-panels/example-login.yaml";
 const DNS: &str = "dns/example-version.yaml";
 
@@ -275,12 +278,13 @@ fn a_file_that_cannot_be_read_is_refused() {
     ] {
         let file = release.join(path);
         fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
-        // The mode does not stop root, so there is no read error to test.
-        if fs::read(&file).is_ok() {
-            return;
-        }
-        let output = folder.run();
+        let denied = fs::read(&file).is_err();
+        let output = denied.then(|| folder.run());
         fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        let Some(output) = output else {
+            skip::skip("modes do not stop root");
+            return;
+        };
         assert_eq!(output.status.code(), Some(1), "{path}");
         assert!(stderr(&output).starts_with(&start), "{}", stderr(&output));
         assert_eq!(folder.read_set(), before, "{path}");
@@ -348,11 +352,13 @@ fn a_write_error_leaves_the_set() {
     let before = folder.write_set(&[entry(LOGIN, "")]);
     let parent = folder.0.join("set");
     fs::set_permissions(&parent, fs::Permissions::from_mode(0o555)).unwrap();
-    // The mode does not stop root, so there is no write error to test.
     let denied = fs::write(parent.join("probe"), "").is_err();
     let output = denied.then(|| folder.run());
     fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
-    let Some(output) = output else { return };
+    let Some(output) = output else {
+        skip::skip("modes do not stop root");
+        return;
+    };
     assert_eq!(output.status.code(), Some(1));
     let start = format!("seawall-data: {}: write: ", folder.set().display());
     assert!(stderr(&output).starts_with(&start), "{}", stderr(&output));

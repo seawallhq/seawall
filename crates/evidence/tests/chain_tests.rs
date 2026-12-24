@@ -13,6 +13,9 @@ use evidence::{
 };
 use serde_json::{Value, json};
 
+#[path = "../../cli/tests/support/skip.rs"]
+mod skip;
+
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 /// A folder of its own under the system temporary folder, removed when the test ends.
@@ -1258,8 +1261,9 @@ fn v4_sample_written_by_the_crate() {
 /// the fingerprint in `tests/sample/v4/last-fingerprint`, and the lines keep their own `v`.
 #[test]
 fn v4_sample_verified_by_the_crate() {
-    // Under EVIDENCE_BLESS=1, the test above rewrites the version 4 sample on another thread.
+    // The test above rewrites the version 4 sample on another thread.
     if blessing() {
+        skip::skip("EVIDENCE_BLESS=1 rewrites the version 4 sample");
         return;
     }
     let sample = sample_dir().join("v4");
@@ -1280,8 +1284,9 @@ fn v4_sample_verified_by_the_crate() {
 /// line.
 #[test]
 fn edited_version_4_line_fails() {
-    // Under EVIDENCE_BLESS=1, a test above rewrites the version 4 sample on another thread.
+    // A test above rewrites the version 4 sample on another thread.
     if blessing() {
+        skip::skip("EVIDENCE_BLESS=1 rewrites the version 4 sample");
         return;
     }
     let v4 = sample_dir().join("v4").join("record");

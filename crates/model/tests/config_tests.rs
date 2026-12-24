@@ -1,8 +1,10 @@
 //! The rules of the settings file, and how it is read.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{self, Command};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -334,17 +336,40 @@ fn the_first_broken_rule_gives_the_error() {
     refused("mode = 'local'\n[local]\nother = 1", "local.other");
 }
 
-/// A new empty folder of one test.
-fn folder(name: &str) -> PathBuf {
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("config-{name}"));
-    let _ = fs::remove_dir_all(&path);
-    fs::create_dir_all(&path).expect("a test folder");
-    path
+/// A new empty folder of one test, removed at its end.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        loop {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let name = format!("config-{}-{n}", process::id());
+            let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+            match fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                // A killed run left it, and this process got the id of that one.
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => panic!("{}: {error}", path.display()),
+            }
+        }
+    }
+
+    fn join(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 #[test]
 fn a_missing_file_means_off() {
-    let path = folder("missing").join("model.toml");
+    let folder = Folder::new();
+    let path = folder.join("model.toml");
     let off = Config {
         settings: Settings {
             mode: Mode::Off,
@@ -357,10 +382,10 @@ fn a_missing_file_means_off() {
 
 #[test]
 fn a_file_that_cannot_be_read_is_an_error() {
-    let folder = folder("unreadable");
+    let folder = Folder::new();
     let plain = folder.join("plain");
     fs::write(&plain, "").expect("a file");
-    for path in [folder, plain.join("model.toml")] {
+    for path in [folder.0.clone(), plain.join("model.toml")] {
         let error = load(&path).expect_err("no settings");
         assert_eq!(error.key, None, "{error}");
     }
@@ -369,7 +394,8 @@ fn a_file_that_cannot_be_read_is_an_error() {
 /// The open of a FIFO would wait for a writer, so the load runs in a thread of its own.
 #[test]
 fn a_fifo_is_refused_at_once() {
-    let path = folder("fifo").join("model.toml");
+    let folder = Folder::new();
+    let path = folder.join("model.toml");
     let made = Command::new("mkfifo").arg(&path).status();
     assert!(made.expect("mkfifo runs").success());
     let (sender, receiver) = mpsc::channel();
@@ -386,7 +412,8 @@ fn a_fifo_is_refused_at_once() {
 
 #[test]
 fn a_file_has_a_size_limit() {
-    let path = folder("size").join("model.toml");
+    let folder = Folder::new();
+    let path = folder.join("model.toml");
     let mut text = "#".repeat(64 * 1024);
     fs::write(&path, &text).expect("a file");
     assert_eq!(load(&path).expect("settings").settings.mode, Mode::Off);
@@ -436,7 +463,8 @@ fn a_file_cut_inside_the_table_is_refused() {
 
 #[test]
 fn the_digest_is_the_one_of_the_file() {
-    let path = folder("digest").join("model.toml");
+    let folder = Folder::new();
+    let path = folder.join("model.toml");
     fs::write(&path, "abc = 1").expect("a file");
     assert!(load(&path).is_err());
 
