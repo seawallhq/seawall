@@ -1,6 +1,8 @@
 # Open the page
 
-Seawall has a page for your browser, which you open for yourself with `seawall web`. Today it shows who you are and which role you have. It shows no server yet, and it changes nothing. Approve and undo fixes in the terminal, with the commands of [agents.md](agents.md).
+The page itself is not built yet. If you build `seawall` today, it has no page, and `seawall web` ends with `page_missing`. This guide is for a `seawall` that has the page.
+
+You open the page in your browser, for yourself, with `seawall web`. It shows who you are and which role you have. It shows no server yet, and it changes nothing. Approve and undo fixes in the terminal, with the commands of [agents.md](agents.md).
 
 ## Start the page
 
@@ -12,14 +14,7 @@ Do not click the address. A click can put it into the list of running programs. 
 
 If your browser is on another computer, read "Use a browser on another computer" first.
 
-If the command says `page_missing`, the program was built without the page. Build the page first, then build `seawall` again, in the folder of the source:
-
-```sh
-cargo run --locked -p xtask -- web-build
-cargo build --release --locked
-```
-
-Then install `seawall` again as in step 1 of [install.md](install.md).
+If the command says `page_missing`, your `seawall` has no page. You cannot add one today. Use the commands of [agents.md](agents.md) in the terminal.
 
 ## While the page is open
 

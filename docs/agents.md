@@ -1230,6 +1230,8 @@ seawall web
 ```
 
 The command serves the page of Seawall on 127.0.0.1 to the user who runs it.
+The page itself is not built yet.
+A program that is built today has no page, and the command ends with `page_missing`.
 The page shows the user and the role: `operator`, `approver` or none.
 It shows no server yet, and it sends nothing to the gateway.
 [page.md](page.md) is the guide for a person.
@@ -1264,7 +1266,7 @@ Start the command again for a new address.
 | Reason | Exit | When |
 | --- | --- | --- |
 | `is_root` | 1 | The real or the effective user is root. |
-| `page_missing` | 1 | The program was built without the page. `detail` gives the command that builds it. |
+| `page_missing` | 1 | The program was built without the page. `detail` gives the reason. |
 | `user_check_failed` | 1 | On Linux, the kernel does not say who owns a connection (`NETLINK_SOCK_DIAG`). |
 | `bind_failed` | 1 | No port of 127.0.0.1 is free after 100 tries, or the system refuses one. |
 

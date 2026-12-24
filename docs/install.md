@@ -33,7 +33,7 @@ cargo build --release --locked
 sudo install -o root -g root -m 0755 target/release/seawall target/release/seawall-gatewayd target/release/seawall-executord target/release/seawall-lookupd /usr/local/bin/
 ```
 
-The page of `seawall web` is optional, and you build it before `seawall`. [page.md](page.md) describes it.
+These programs have no page for the browser. The page itself is not built yet, so `seawall web` ends with `page_missing`. No other command needs the page. [page.md](page.md) describes it.
 
 ## 2. Create the users and groups
 

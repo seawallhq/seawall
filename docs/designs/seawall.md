@@ -1913,6 +1913,7 @@ No route gives this data yet.
 *   `crates/web/build.rs`, `crates/web/src/page_list.rs` and `crates/web/src/page.rs` (Create): the page as a fixed list of files in the program.
     The build script takes the files that `web/dist/SHA256SUMS` lists, and ends the build when a name or a SHA-256 does not fit.
     Without that list, everything still builds, and the program has no page.
+    The page itself and the command that writes `web/dist/` are not built yet.
     No path of a request ever becomes the name of a file.
 *   `crates/web/src/server.rs` and `crates/web/src/request.rs` (Create): the server.
     *   The address.

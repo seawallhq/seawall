@@ -1,4 +1,4 @@
-//! The files of a built page, from the folder that `web-build` wrote and its list `SHA256SUMS`.
+//! The files of a built page, from the folder `web/dist/` and its list `SHA256SUMS`.
 //!
 //! The build script includes this file and takes the page into the program with it. The library has
 //! it for its tests only: the program never reads a page from a folder.

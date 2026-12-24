@@ -19,9 +19,9 @@ use web::{Page, PageServer, StartError};
 
 use crate::output::Outcome;
 
-/// How to build the page into this program.
-const BUILD_HINT: &str = "this program was built without the page. In the folder of the source, run \
-                          `cargo run --locked -p xtask -- web-build`, then build seawall again";
+/// Why there is no page. It names no command, because no command builds the page yet.
+const PAGE_MISSING: &str = "this program was built without the page. The page itself is not built \
+                            yet, so `seawall web` cannot open it today";
 
 /// Serves the page. It returns only when the page cannot start.
 pub(crate) fn web(as_json: bool) -> Outcome {
@@ -31,7 +31,7 @@ pub(crate) fn web(as_json: bool) -> Outcome {
         return Outcome::failure("is_root", detail.into(), None);
     }
     let Some(page) = Page::built() else {
-        return Outcome::failure("page_missing", BUILD_HINT.into(), None);
+        return Outcome::failure("page_missing", PAGE_MISSING.into(), None);
     };
     let server = match PageServer::start(page) {
         Ok(server) => Arc::new(server),

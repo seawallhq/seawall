@@ -6,7 +6,7 @@ The page shows the user and the role. No route gives the states of the record ye
 
 ## The files of the page
 
-The build script takes the page from `web/dist/` into the program. `web/dist/SHA256SUMS` lists the files, each as `<64 hex>  <name>`. Its last line has the name `sources` and is no file. The list must have `index.html`, and the other files are HTML, JavaScript, CSS, SVG or WOFF2. When a file does not fit its line, the build ends with the reason. Without the list, everything builds, and `seawall web` says how to build the page.
+The build script takes the page from `web/dist/` into the program. `web/dist/SHA256SUMS` lists the files, each as `<64 hex>  <name>`. Its last line has the name `sources` and is no file. The list must have `index.html`, and the other files are HTML, JavaScript, CSS, SVG or WOFF2. When a file does not fit its line, the build ends with the reason. Without the list, everything builds, and `seawall web` ends with `page_missing`. The page itself and the command that writes this folder are not built yet. "Checks by hand" uses the test page in its place.
 
 ## The contract between the page and the server
 
