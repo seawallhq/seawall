@@ -133,6 +133,7 @@ Every local user can send requests to the gateway. The gateway refuses every req
 *   The `refusal` line of such a request has `action` and `request` `null`. It has `unread` with the length and the SHA-256, also when the request is a JSON object. An earlier gateway kept the whole request and its `op`, and its lines stay valid.
 *   A user has at most one line in a minute. The gateway counts the other refused requests of the user, whatever the reason. It writes the count at the end of the minute.
 *   At most 4 users have a count of their own at a time. The requests of all other users without a role go into one shared count.
+*   The shared count also includes connections that the gateway closed because no place was free ([agents.md](agents.md), "Framing and limits"). Some of them are connections of users without a role. The gateway closed the others before it read the role of the user. So the count can include a connection of an operator or an approver.
 
 A count line has the kind `refusal`. Its `action`, `target`, `corr` and `state` are `null`:
 
@@ -140,9 +141,9 @@ A count line has the kind `refusal`. Its `action`, `target`, `corr` and `state` 
 {"inputs":{"caller":{"role":null,"uid":1001,"user":"guest"},"request":null},"outputs":{"counted":499,"reason":"no_role"}}
 ```
 
-`counted` is the number of refused requests that have no line of their own. It includes the requests that were too long, although `reason` is always `no_role`. In the line of the shared count, `uid` and `user` are `null` too. A count line has no `unread`.
+`counted` is the number of refused requests that have no line of their own. It includes the requests that were too long, although `reason` is always `no_role`. In the shared count, it also includes the closed connections. A shared count can also consist of closed connections alone. In the line of the shared count, `uid` and `user` are `null` too. A count line has no `unread`.
 
-SIGTERM and SIGINT stop the gateway. It writes the open counts first, also before the minute ends. SIGKILL, a crash or a power loss loses the open counts. They cover at most the last minute, unless writes to the record failed.
+SIGTERM and SIGINT stop the gateway. It writes the open counts first, also before the minute ends. SIGKILL, a crash or a power loss loses the open counts. They cover at most the last minute, unless writes to the record failed. For closed connections, they cover about the last 2 minutes.
 
 When the write of a count line fails, the gateway keeps the count and tries again a minute later.
 

@@ -1055,9 +1055,11 @@ The text output is `gateway: stopped` and the fingerprint.
 With `--json`, the output is the gateway's response, `{"ok":true,"error":null,"detail":null,"stopped":true,"fingerprint":"<fp>"}`.
 
 The stop is in force only once the command prints `gateway: stopped`.
-A `stop` needs a free connection slot of the user.
-The gateway serves at most 4 connections for each user.
-It closes a connection over the limit with no response, and the command reports `gateway_unreachable`.
+The gateway serves at most 4 connections for each user, and one more that can only send `stop`.
+So a `stop` gets through while the 4 connections of the user are open.
+Without a free place, the gateway closes the connection with no response, and the command reports `gateway_unreachable`.
+"Framing and limits" gives the places.
+Run the command again then: it makes one try only.
 
 | Reason | Exit | When |
 | --- | --- | --- |
@@ -1396,8 +1398,28 @@ A member of both groups is an approver.
 *   A request line must arrive whole within 60 seconds of the connect or of the previous response.
     Otherwise the gateway closes the connection.
 *   The gateway closes a connection that does not take a response within 60 seconds.
-*   The gateway serves at most 64 connections at once, and at most 4 for each user.
-    It closes a connection over either limit before it reads a request, with no response.
+*   The gateway serves at most 4 connections for each user.
+    It also has a number of places for each role, and no role can use the places of another:
+
+    | Places | Operators | Approvers | Users without a role |
+    | --- | --- | --- | --- |
+    | For any request | 24 | 24 | 8 |
+    | For one `stop` only, at most one for each user | 4 | 4 | None |
+    | For the lookup of the role, at most 5 for each user | 20 | 20 | 40 |
+
+*   A connection of an operator or an approver that finds no place for any request gets a place for one `stop`.
+    The line must arrive whole within 5 seconds.
+    The gateway answers a `stop` and closes the connection.
+    After any other line, it closes the connection with no response and writes no record line.
+*   A connection has a lookup place while the gateway looks up the role of its user.
+    The gateway looks up the role again for each connection.
+    The role of the last lookup decides which lookup places the user has.
+    A lookup that ends with an error does not take them away.
+    A user whom the gateway has not seen with a role uses the 40 places.
+    At its start, the gateway looks up the members that the member lists of the two groups name.
+*   The gateway closes a connection that finds no place, with no response.
+*   At most 128 new connections wait until the gateway accepts them.
+    On Linux, a connect waits while that queue is full, and a connect that does not block fails.
 
 ### Requests and responses
 
@@ -1429,6 +1451,7 @@ The gateway ignores any other field.
 
 An answered `plan_show`, `status`, `report` or `advisories_status` writes no record line, and neither does an `advisories_import` that finds no new data and refuses none.
 For a user without a role, the gateway writes at most one line in a minute and counts the other requests.
+A line that is not a `stop`, on a connection that can only send `stop`, writes none.
 Every other request writes at least one.
 A response after a written line carries `fingerprint`, the fingerprint of the last line that the request wrote.
 A refusal has this form:

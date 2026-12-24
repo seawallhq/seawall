@@ -8,9 +8,14 @@
 //!
 //! The requests of a user without a role are the other exception, so that no such user fills the
 //! record. The line of such a request keeps only its length and checksum. A user has at most one
-//! line in a minute, and the gateway counts the other requests (`no_role.rs`). A thread writes each
-//! count at the end of its minute. SIGTERM and SIGINT write the open counts and end the gateway with
-//! code 0.
+//! line in a minute, and the gateway counts the other requests (`no_role.rs`). It also counts the
+//! connections that it closed for lack of a place, when their user has no role or the role was not
+//! read. A thread writes each count at the end of its minute. SIGTERM and SIGINT write the open
+//! counts and end the gateway with code 0.
+//!
+//! Each role has places of its own for its connections (`places.rs`). A connection of a user with a
+//! role that finds no ordinary place can still send one `stop`. The gateway closes it without an
+//! answer or a record line when it sends anything else.
 //!
 //! Every operation that the gateway knows is built, but `evidence_export`. `scope_check` reads
 //! the scope file, connects to each target over SSH as `seawall-read` with the read key, accepts
@@ -58,6 +63,8 @@
 //! last `control` line. It settles the open runs of `domain_daily` and the unfinished fix actions
 //! (`recover.rs`), for which it asks the executor to use up their signed blocks and reads the
 //! target. Then it takes its kept copy of the security data into use and imports the current data.
+//! Last, it looks up the roles of the members of the two groups, so that a flood of connections
+//! right after the start does not keep them out.
 //! A record that cannot be read, a `proof` line that the gateway does not know, or a line of the
 //! recovery or of the import that cannot be written, ends the start with code 1.
 
@@ -77,16 +84,21 @@ mod full_pipe;
 mod health;
 mod log;
 mod no_role;
+mod places;
 mod recover;
 mod retest;
 mod runs;
+#[cfg(test)]
+#[allow(dead_code)] // The tests here use only a part of it.
+#[path = "../tests/support/signing.rs"]
+mod signing;
 #[cfg(test)]
 #[path = "../../cli/tests/support/skip.rs"]
 mod skip;
 mod startup;
 mod unchanged;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
@@ -94,7 +106,8 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -116,8 +129,9 @@ use gateway::scope;
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg, OFlag, openat};
 use nix::sys::signal::{SigSet, Signal};
+use nix::sys::socket::{Backlog, listen};
 use nix::sys::stat::Mode;
-use nix::unistd::{Uid, User};
+use nix::unistd::{Group, Uid, User};
 use protocol::plan_block::{PlanBlock, PlanError};
 use protocol::sums::{Arch, HelperSums, SumMatch};
 use russh::keys::PrivateKey;
@@ -129,6 +143,7 @@ use crate::clock::unix_secs;
 use crate::content::Stored;
 use crate::drafts::{Approvals, Draft, DraftFile, Refused};
 use crate::no_role::{Answer, Count, Refusals};
+use crate::places::Places;
 
 /// How long the end of the gateway waits for standard error to take the last messages.
 const LOG_WAIT: Duration = Duration::from_secs(2);
@@ -142,12 +157,15 @@ const RECORD_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const LINE_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a response may wait for a peer that does not read before the gateway closes it.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
-/// The most connections served at once. The gateway closes a connection over the limit at once,
-/// so local users cannot use up its threads or file descriptors.
-const MAX_CONNECTIONS: usize = 64;
-/// The most connections served at once for one user, so one user cannot take the slots of
-/// another.
-const MAX_CONNECTIONS_PER_USER: usize = 4;
+/// How long the one line of a connection on a stop place may take to arrive whole.
+const STOP_LINE_TIMEOUT: Duration = Duration::from_secs(5);
+/// The most connections that wait for the accept loop, which takes them in their order. So a short
+/// queue keeps the wait short while other users connect again and again.
+const BACKLOG: i32 = 128;
+/// The most members of one group that the start looks up at the same time.
+const MEMBER_LOOKUPS: usize = 8;
+/// How long the start waits for the roles of the members of the two groups.
+const MEMBERS_WAIT: Duration = Duration::from_secs(5);
 /// The pause after a failed accept, so an error such as EMFILE does not spin the loop.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
@@ -336,12 +354,32 @@ fn allows(role: Role, op: &str) -> bool {
     }
 }
 
+/// The role from the two memberships, by the rule of `role_for`. A membership that could not be
+/// looked up is `None` and gives no role. The second value is false when such a membership could
+/// change the role.
+fn role_read(in_operators: Option<bool>, in_approvers: Option<bool>) -> (Option<Role>, bool) {
+    let role = role_for(in_operators == Some(true), in_approvers == Some(true));
+    let certain = match role {
+        Some(Role::Approver) => true,
+        Some(Role::Operator) => in_approvers.is_some(),
+        None => in_operators.is_some() && in_approvers.is_some(),
+    };
+    (role, certain)
+}
+
 /// The caller of one connection, as the record shows it.
 #[derive(Debug, Clone)]
 struct Caller {
     uid: u32,
     user: Option<String>,
     role: Option<Role>,
+}
+
+/// What the lookup of a user gave.
+struct Found {
+    caller: Caller,
+    /// False when an error of the lookup could have changed the role.
+    certain: bool,
 }
 
 /// The user id of the process at the other end of the socket.
@@ -357,33 +395,122 @@ fn peer_uid(stream: &UnixStream) -> nix::Result<u32> {
     Ok(nix::unistd::getpeereid(stream)?.0.as_raw())
 }
 
-/// Whether `user` is in the group `group`. A failed lookup is logged and counts as no.
-fn is_member(user: &User, group: &str) -> bool {
-    role::in_group(user, group).unwrap_or_else(|e| {
-        eprintln!("seawall-gatewayd: looking up group {group}: {e}");
-        false
-    })
+/// Whether `user` is in the group `group`. A failed lookup is logged and gives `None`.
+fn is_member(user: &User, group: &str) -> Option<bool> {
+    let member = role::in_group(user, group);
+    if let Err(e) = &member {
+        log::error(format_args!("looking up group {group}: {e}"));
+    }
+    member.ok()
 }
 
 /// Looks up the user of `uid` and its role. An unknown user has no role.
-fn identify(uid: u32, config: &Config) -> Caller {
-    let user = match User::from_uid(Uid::from_raw(uid)) {
-        Ok(user) => user,
+fn identify(uid: u32, config: &Config) -> Found {
+    let (user, found) = match User::from_uid(Uid::from_raw(uid)) {
+        Ok(user) => (user, true),
         Err(e) => {
-            eprintln!("seawall-gatewayd: looking up uid {uid}: {e}");
-            None
+            log::error(format_args!("looking up uid {uid}: {e}"));
+            (None, false)
         }
     };
-    let role = user.as_ref().and_then(|u| {
-        role_for(
+    let (role, certain) = user.as_ref().map_or((None, found), |u| {
+        role_read(
             is_member(u, &config.operators_group),
             is_member(u, &config.approvers_group),
         )
     });
-    Caller {
-        uid,
-        user: user.map(|u| u.name),
-        role,
+    Found {
+        caller: Caller {
+            uid,
+            user: user.map(|u| u.name),
+            role,
+        },
+        certain,
+    }
+}
+
+/// The names in the member list of the group. The list does not name a user who has the group only
+/// as the primary group. A group that is missing or cannot be looked up gives no name.
+fn member_names(group: &str) -> Vec<String> {
+    match Group::from_name(group) {
+        Ok(found) => found.map_or_else(Vec::new, |g| g.mem),
+        Err(e) => {
+            log::error(format_args!("looking up group {group}: {e}"));
+            Vec::new()
+        }
+    }
+}
+
+/// Looks up the user with this name and its role, as `identify` does for a connection of the user.
+fn identify_member(name: &str, config: &Config) -> Option<Found> {
+    match User::from_name(name) {
+        Ok(user) => user.map(|u| identify(u.uid.as_raw(), config)),
+        Err(e) => {
+            log::error(format_args!("looking up user {name}: {e}"));
+            None
+        }
+    }
+}
+
+/// Enters the role of each member of these groups into the table of the places, so that a flood of
+/// other users right after the start does not keep them out.
+///
+/// Any lookup can hang. So each group has a thread for its member list and `MEMBER_LOOKUPS` threads
+/// for its members, and one lookup that hangs delays only its own member. The start waits for all of
+/// them for at most `limit`, and they then go on alone.
+fn enter_members<G: Send + 'static, M: Send + 'static>(
+    places: &Places,
+    groups: impl IntoIterator<Item = G>,
+    members_of: impl Fn(G) -> Vec<M> + Send + Sync + 'static,
+    identify: impl Fn(M) -> Option<Found> + Send + Sync + 'static,
+    limit: Duration,
+) {
+    let (members_of, identify) = (Arc::new(members_of), Arc::new(identify));
+    // Nothing is sent. The channel closes when the last thread ends, also after a panic.
+    let (running, ended) = mpsc::channel::<()>();
+    let start = |work: Box<dyn FnOnce() + Send>| {
+        let running = running.clone();
+        let spawned = thread::Builder::new().spawn(move || {
+            let _running = running;
+            work();
+        });
+        if let Err(e) = spawned {
+            log::error(format_args!("starting a thread of the members: {e}"));
+        }
+    };
+    for group in groups {
+        let (sender, members) = mpsc::channel();
+        let members_of = Arc::clone(&members_of);
+        start(Box::new(move || {
+            for member in members_of(group) {
+                // It fails only when no thread for the members could start.
+                let _ = sender.send(member);
+            }
+        }));
+        let members = Arc::new(Mutex::new(members));
+        for _ in 0..MEMBER_LOOKUPS {
+            let (places, identify) = (places.clone(), Arc::clone(&identify));
+            let members = Arc::clone(&members);
+            start(Box::new(move || {
+                loop {
+                    // The lock is free again before the lookup.
+                    let next = members
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .recv();
+                    let Ok(member) = next else { break };
+                    if let Some(found) = identify(member)
+                        && let Some(role) = found.caller.role
+                    {
+                        places.enter(found.caller.uid, role, found.certain);
+                    }
+                }
+            }));
+        }
+    }
+    drop(running);
+    if ended.recv_timeout(limit) == Err(mpsc::RecvTimeoutError::Timeout) {
+        log::error("the lookup of the members of the groups goes on after the start");
     }
 }
 
@@ -1148,6 +1275,9 @@ struct Gateway {
     refusals: Mutex<Refusals>,
     /// Told when the next end of a window of `refusals` changes.
     refusals_changed: Condvar,
+    /// The connections closed for lack of a place that `refusals` does not hold yet. The accept loop
+    /// adds to it, and must not wait for the lock of `refusals`.
+    closed: AtomicU64,
 }
 
 impl Gateway {
@@ -1174,6 +1304,7 @@ impl Gateway {
             domain_runs: runs::RunTable::default(),
             refusals: Mutex::new(Refusals::new(no_role::WINDOW)),
             refusals_changed: Condvar::new(),
+            closed: AtomicU64::new(0),
         }
     }
 }
@@ -1476,9 +1607,21 @@ impl Gateway {
         panic::catch_unwind(AssertUnwindSafe(write)).unwrap_or(false)
     }
 
+    /// Counts a connection that the gateway closes for lack of a place, of a user without a role or
+    /// whose role was not read. It never waits.
+    fn count_closed(&self) {
+        self.closed.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Moves the number of closed connections into the shared count.
+    fn take_closed(&self, refusals: &mut Refusals, now: Instant) {
+        refusals.share(self.closed.swap(0, Ordering::Relaxed), now);
+    }
+
     /// Writes the counts of the windows that ended by `now`. A count whose line cannot be written
     /// stays for one more window.
     fn write_ended_counts(&self, refusals: &mut Refusals, now: Instant) {
+        self.take_closed(refusals, now);
         for count in refusals.due(now) {
             if self.write_count(&count) {
                 refusals.written(count.uid(), now);
@@ -1488,31 +1631,30 @@ impl Gateway {
         }
     }
 
-    /// Writes each count when its window ends. It never returns.
+    /// Writes each count when its window ends. It wakes at least once in each window length, because
+    /// a closed connection does not wake it. It never returns.
     fn write_counts(&self) -> ! {
         let mut refusals = self.lock_refusals();
         loop {
             self.write_ended_counts(&mut refusals, Instant::now());
-            refusals = match refusals.next_end() {
-                Some(end) => {
-                    let left = end.saturating_duration_since(Instant::now());
-                    let waited = self.refusals_changed.wait_timeout(refusals, left);
-                    waited.unwrap_or_else(PoisonError::into_inner).0
-                }
-                None => {
-                    let waited = self.refusals_changed.wait(refusals);
-                    waited.unwrap_or_else(PoisonError::into_inner)
-                }
-            };
+            let left = refusals.wait(Instant::now());
+            let waited = self.refusals_changed.wait_timeout(refusals, left);
+            refusals = waited.unwrap_or_else(PoisonError::into_inner).0;
         }
+    }
+
+    /// Every open count, with the closed connections up to now.
+    fn open_counts(&self, refusals: &mut Refusals) -> Vec<Count> {
+        self.take_closed(refusals, Instant::now());
+        refusals.all()
     }
 
     /// Writes every open count and ends the process with code 0. It holds the lock of the counts to
     /// the end, so no request is counted after the last line. A count that cannot be written goes
     /// to standard error, which has [`LOG_WAIT`] to take it.
     fn stop(&self) -> ! {
-        let refusals = self.lock_refusals();
-        for count in refusals.all() {
+        let mut refusals = self.lock_refusals();
+        for count in self.open_counts(&mut refusals) {
             if !self.write_count(&count) {
                 log::error(format_args!("not in the record: {count}"));
             }
@@ -2797,16 +2939,13 @@ impl Gateway {
         Ok((fingerprint, writer.seq()))
     }
 
-    /// Serves one connection of the user `uid` until its end, a read error, a request line that
-    /// does not arrive whole in time, a response that the peer does not take in time or a line
-    /// that is too long.
-    fn serve(self: &Arc<Self>, stream: UnixStream, uid: u32) {
-        if let Err(e) = stream.set_write_timeout(Some(WRITE_TIMEOUT)) {
-            eprintln!("seawall-gatewayd: setting the write timeout: {e}");
+    /// Serves one connection of the caller until its end, a read error, a request line that does
+    /// not arrive whole in time, a response that the peer does not take in time or a line that is too
+    /// long.
+    fn serve(self: &Arc<Self>, stream: UnixStream, caller: &Caller) {
+        if !limit_writes(&stream) {
             return;
         }
-        let caller = identify(uid, &self.config);
-        let mut out = &stream;
         let mut reader = BufReader::new(LineReader {
             stream: &stream,
             deadline: Instant::now() + LINE_TIMEOUT,
@@ -2817,14 +2956,48 @@ impl Gateway {
                 break;
             };
             let too_long = matches!(line, Line::TooLong(_));
-            let response = self.answer(&caller, decide(&line, caller.role));
-            let mut text = response.to_string();
-            text.push('\n');
-            if out.write_all(text.as_bytes()).is_err() || too_long {
+            let response = self.answer(caller, decide(&line, caller.role));
+            if send_response(&stream, &response).is_err() || too_long {
                 break;
             }
         }
     }
+
+    /// Serves one connection on a stop place: it reads one line and answers it only when it is a
+    /// `stop`. Any other line gets no answer and no record line, as a connection without a place.
+    fn serve_stop(self: &Arc<Self>, stream: UnixStream, caller: &Caller) {
+        if !limit_writes(&stream) {
+            return;
+        }
+        let mut reader = BufReader::new(LineReader {
+            stream: &stream,
+            deadline: Instant::now() + STOP_LINE_TIMEOUT,
+        });
+        let Ok(Some(line)) = read_line(&mut reader) else {
+            return;
+        };
+        let decision = decide(&line, caller.role);
+        if decision.verdict == Verdict::Stop {
+            let response = self.answer(caller, decision);
+            // A recorded stop is in force, also when the peer is gone.
+            let _ = send_response(&stream, &response);
+        }
+    }
+}
+
+/// Sets the time limit of the responses on the connection, and says whether that worked.
+fn limit_writes(stream: &UnixStream) -> bool {
+    let set = stream.set_write_timeout(Some(WRITE_TIMEOUT));
+    if let Err(e) = &set {
+        log::error(format_args!("setting the write timeout: {e}"));
+    }
+    set.is_ok()
+}
+
+fn send_response(mut stream: &UnixStream, response: &Value) -> io::Result<()> {
+    let mut text = response.to_string();
+    text.push('\n');
+    stream.write_all(text.as_bytes())
 }
 
 /// One fix request: the gateway, the caller, the operation and the request, which every record
@@ -3460,54 +3633,6 @@ impl Drop for LiveHealth {
     }
 }
 
-/// The connections open now, in total and for each user.
-#[derive(Default)]
-struct Counts {
-    total: usize,
-    by_uid: HashMap<u32, usize>,
-}
-
-/// The connection slots that all connections share.
-#[derive(Clone, Default)]
-struct Slots(Arc<Mutex<Counts>>);
-
-impl Slots {
-    /// Takes a slot for a connection of the user `uid`, or returns `None` when the total or
-    /// the user is at the limit.
-    fn take(&self, uid: u32) -> Option<Slot> {
-        let mut counts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let mine = counts.by_uid.get(&uid).copied().unwrap_or(0);
-        if counts.total >= MAX_CONNECTIONS || mine >= MAX_CONNECTIONS_PER_USER {
-            return None;
-        }
-        counts.total += 1;
-        *counts.by_uid.entry(uid).or_default() += 1;
-        Some(Slot {
-            slots: self.clone(),
-            uid,
-        })
-    }
-}
-
-/// One counted connection. Dropping it, also in a panic, gives the slot back.
-struct Slot {
-    slots: Slots,
-    uid: u32,
-}
-
-impl Drop for Slot {
-    fn drop(&mut self) {
-        let mut counts = self.slots.0.lock().unwrap_or_else(PoisonError::into_inner);
-        counts.total -= 1;
-        if let Some(n) = counts.by_uid.get_mut(&self.uid) {
-            *n -= 1;
-            if *n == 0 {
-                counts.by_uid.remove(&self.uid);
-            }
-        }
-    }
-}
-
 /// Prints the error, after the messages before it, and exits with code 1.
 fn fail(message: impl std::fmt::Display) -> ! {
     log::error(message);
@@ -3569,6 +3694,14 @@ fn bind(socket: &Path) -> UnixListener {
     }
     let listener = UnixListener::bind(socket)
         .unwrap_or_else(|e| fail(format_args!("binding {}: {e}", socket.display())));
+    // The standard library asks for the longest queue that the system allows. A second call only
+    // changes the length.
+    if let Err(e) = Backlog::new(BACKLOG).and_then(|backlog| listen(&listener, backlog)) {
+        fail(format_args!(
+            "setting the backlog of {}: {e}",
+            socket.display()
+        ));
+    }
     // Every local user may connect: the group check in the gateway is the one gate.
     if let Err(e) = fs::set_permissions(socket, fs::Permissions::from_mode(0o666)) {
         fail(format_args!(
@@ -3825,6 +3958,70 @@ fn stop_on_signal(signals: &SigSet, gateway: &OnceLock<Arc<Gateway>>) -> ! {
     }
 }
 
+/// Accepts the connections and serves each in a thread of its own. It never returns.
+///
+/// The loop itself only reads the user id with `uid_of` and takes a lookup place. `identify` can take
+/// long, so it runs in the thread of the connection. Every connection gets a fresh lookup.
+fn accept(
+    gateway: &Arc<Gateway>,
+    places: &Places,
+    listener: &UnixListener,
+    uid_of: impl Fn(&UnixStream) -> nix::Result<u32>,
+    identify: impl Fn(u32) -> Found + Send + Sync + 'static,
+) -> ! {
+    let identify = Arc::new(identify);
+    loop {
+        let stream = match listener.accept() {
+            Ok((stream, _)) => stream,
+            Err(e) => {
+                log::error(format_args!("accepting a connection: {e}"));
+                thread::sleep(ACCEPT_PAUSE);
+                continue;
+            }
+        };
+        let uid = match uid_of(&stream) {
+            Ok(uid) => uid,
+            Err(e) => {
+                log::error(format_args!(
+                    "reading the caller's user from the socket: {e}"
+                ));
+                continue;
+            }
+        };
+        let place = match places.arrive(uid) {
+            Ok(place) => place,
+            Err(last_role) => {
+                if last_role.is_none() {
+                    gateway.count_closed();
+                }
+                continue;
+            }
+        };
+        let (gateway, identify) = (Arc::clone(gateway), Arc::clone(&identify));
+        let spawned = thread::Builder::new().spawn(move || {
+            let Found { caller, certain } = identify(uid);
+            let Some(place) = place.with_role(caller.role, certain) else {
+                if caller.role.is_none() {
+                    gateway.count_closed();
+                }
+                // Moved here, so the connection closes after it is counted.
+                drop(stream);
+                return;
+            };
+            if place.is_stop() {
+                gateway.serve_stop(stream, &caller);
+            } else {
+                gateway.serve(stream, &caller);
+            }
+        });
+        // On an error the closure is dropped, with the stream and the place, so the connection
+        // closes and the place is free again.
+        if let Err(e) = spawned {
+            log::error(format_args!("starting a connection thread: {e}"));
+        }
+    }
+}
+
 fn main() {
     let config = match parse_args(std::env::args().skip(1)) {
         Ok(config) => config,
@@ -3894,51 +4091,38 @@ fn main() {
         fail(format_args!("starting the thread of the counts: {e}"));
     }
     let _ = ready.set(Arc::clone(&gateway));
+    let places = Places::default();
+    let for_members = Arc::clone(&gateway);
+    enter_members(
+        &places,
+        [
+            gateway.config.operators_group.clone(),
+            gateway.config.approvers_group.clone(),
+        ],
+        |group| member_names(&group),
+        move |name| identify_member(&name, &for_members.config),
+        MEMBERS_WAIT,
+    );
     let listener = bind(&gateway.config.socket);
-    let slots = Slots::default();
-    for stream in listener.incoming() {
-        let stream = match stream {
-            Ok(stream) => stream,
-            Err(e) => {
-                eprintln!("seawall-gatewayd: accepting a connection: {e}");
-                thread::sleep(ACCEPT_PAUSE);
-                continue;
-            }
-        };
-        // The user comes before the limits, so one user's connections never take the slots of
-        // another user.
-        let uid = match peer_uid(&stream) {
-            Ok(uid) => uid,
-            Err(e) => {
-                eprintln!("seawall-gatewayd: reading the caller's user from the socket: {e}");
-                continue;
-            }
-        };
-        let Some(slot) = slots.take(uid) else {
-            drop(stream);
-            continue;
-        };
-        let gateway = Arc::clone(&gateway);
-        let spawned = thread::Builder::new().spawn(move || {
-            let _slot = slot;
-            gateway.serve(stream, uid);
-        });
-        // On an error the closure is dropped, with the stream and the slot, so the connection
-        // closes and the count goes down.
-        if let Err(e) = spawned {
-            eprintln!("seawall-gatewayd: starting a connection thread: {e}");
-        }
-    }
+    let for_callers = Arc::clone(&gateway);
+    accept(&gateway, &places, &listener, peer_uid, move |uid| {
+        identify(uid, &for_callers.config)
+    })
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::collections::{HashMap, HashSet};
+    use std::os::fd::AsRawFd;
+    use std::sync::atomic::{AtomicBool, AtomicU32};
 
     use nix::fcntl::{FcntlArg, FdFlag, fcntl};
-    use nix::unistd::Group;
+    use nix::sys::socket::{AddressFamily, SockFlag, SockType, UnixAddr, connect, socket};
+    use russh::keys::ssh_key::LineEnding;
 
     use super::*;
+    use crate::health::ssh_server::{Replies, Reply, SshServer, helper_checksum, random_key};
+    use crate::places::Kind as PlaceKind;
 
     /// The gate and both reads can take their whole time, and the `cancel` still has all of its own.
     #[test]
@@ -4177,6 +4361,27 @@ pub(crate) mod tests {
             "current": {"x86_64": CUR_X86, "aarch64": CUR_ARM},
             "previous": {"x86_64": PREV_X86, "aarch64": PREV_ARM},
         })
+    }
+
+    #[test]
+    fn a_failed_lookup_that_could_change_the_role_makes_it_uncertain() {
+        let (operator, approver) = (Some(Role::Operator), Some(Role::Approver));
+        // `None` is a group whose lookup failed.
+        for (in_operators, in_approvers, role, certain) in [
+            (Some(false), Some(false), None, true),
+            (Some(true), Some(false), operator, true),
+            (None, Some(true), approver, true),
+            (Some(true), None, operator, false),
+            (Some(false), None, None, false),
+            (None, Some(false), None, false),
+            (None, None, None, false),
+        ] {
+            assert_eq!(
+                role_read(in_operators, in_approvers),
+                (role, certain),
+                "{in_operators:?} {in_approvers:?}"
+            );
+        }
     }
 
     #[test]
@@ -5094,29 +5299,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn slots_cap_each_user_and_the_total() {
-        let slots = Slots::default();
-        let mine: Vec<Slot> = (0..MAX_CONNECTIONS_PER_USER)
-            .map(|_| slots.take(1).unwrap())
-            .collect();
-        assert!(slots.take(1).is_none(), "a fifth slot for one user");
-        // One user at its limit does not stop another user.
-        let other = slots.take(2).unwrap();
-        drop(mine);
-        assert!(slots.take(1).is_some(), "a freed slot is not given back");
-        drop(other);
-        assert_eq!(slots.0.lock().unwrap().total, 0);
-        assert!(slots.0.lock().unwrap().by_uid.is_empty());
-
-        let all: Vec<Slot> = (0..MAX_CONNECTIONS)
-            .map(|i| slots.take(u32::try_from(i).unwrap()).unwrap())
-            .collect();
-        assert!(slots.take(1_000).is_none(), "a slot over the total");
-        drop(all);
-        assert!(slots.take(1_000).is_some());
-    }
-
-    #[test]
     fn a_slow_line_ends_at_its_deadline() {
         let (client, server) = UnixStream::pair().unwrap();
         // One byte every 50 ms never completes a line, so each read alone would not time out.
@@ -5766,21 +5948,62 @@ pub(crate) mod tests {
     /// Two user ids that no machine has, so they have no role.
     const NO_ROLE: [u32; 2] = [4_000_000_001, 4_000_000_002];
 
-    /// One connection of a user, served by a thread of its own.
+    /// A caller of a machine whose user file does not name it.
+    fn caller(uid: u32, role: Option<Role>) -> Caller {
+        Caller {
+            uid,
+            user: None,
+            role,
+        }
+    }
+
+    /// One connection of a user.
     struct Peer {
         stream: BufReader<UnixStream>,
     }
 
     impl Peer {
+        /// A connection of a user without a role that has its place, served by a thread of its own.
         fn new(gateway: &Arc<Gateway>, uid: u32) -> Peer {
+            Peer::of(gateway, caller(uid, None))
+        }
+
+        /// The same for any caller.
+        fn of(gateway: &Arc<Gateway>, caller: Caller) -> Peer {
             let (client, server) = UnixStream::pair().unwrap();
-            client
-                .set_read_timeout(Some(Duration::from_secs(10)))
-                .unwrap();
             let gateway = Arc::clone(gateway);
-            thread::spawn(move || gateway.serve(server, uid));
+            thread::spawn(move || gateway.serve(server, &caller));
+            Peer::over(client)
+        }
+
+        fn over(client: UnixStream) -> Peer {
+            // macOS refuses the option when the gateway has already closed the connection. A read
+            // then ends at once.
+            if let Err(e) = client.set_read_timeout(Some(Duration::from_secs(20))) {
+                assert_eq!(e.kind(), ErrorKind::InvalidInput, "{e}");
+            }
             Peer {
                 stream: BufReader::new(client),
+            }
+        }
+
+        /// Sends these bytes and gives the answer, or `None` when the gateway closes the connection
+        /// without one.
+        fn try_send(&mut self, bytes: &[u8]) -> Option<Value> {
+            // The gateway can have closed the connection already.
+            let _ = self.stream.get_mut().write_all(bytes);
+            self.read()
+        }
+
+        /// The next answer, or `None` at the end of the connection. Linux gives an error in place of
+        /// the end when the gateway left bytes unread.
+        fn read(&mut self) -> Option<Value> {
+            let mut line = String::new();
+            match self.stream.read_line(&mut line) {
+                Ok(0) => None,
+                Ok(_) => Some(serde_json::from_str(&line).unwrap()),
+                Err(e) if e.kind() == ErrorKind::ConnectionReset => None,
+                Err(e) => panic!("no answer and no end of the connection: {e}"),
             }
         }
 
@@ -5791,6 +6014,771 @@ pub(crate) mod tests {
             self.stream.read_line(&mut line).unwrap();
             serde_json::from_str(&line).unwrap()
         }
+    }
+
+    /// The first operator and the first approver of [`Door`].
+    const OPERATOR: u32 = 1_000;
+    const APPROVER: u32 = 2_000;
+    /// The first user without a role of [`Door`].
+    const GUEST: u32 = 4_000_000_000;
+
+    /// The user of a uid of the tests: 1000 to 1999 are operators, 2000 to 2999 approvers.
+    fn test_user(uid: u32) -> Caller {
+        let role = match uid {
+            1_000..2_000 => Some(Role::Operator),
+            2_000..3_000 => Some(Role::Approver),
+            _ => None,
+        };
+        Caller {
+            uid,
+            user: Some(format!("user-{uid}")),
+            role,
+        }
+    }
+
+    /// What the lookups of a test do.
+    #[derive(Default)]
+    struct Lookups {
+        /// The users whose lookup does not end.
+        held: Mutex<HashSet<u32>>,
+        released: Condvar,
+        /// The users who have no role any more.
+        lost: Mutex<HashSet<u32>>,
+        /// The users whose lookup fails, with the role that is left.
+        failing: Mutex<HashMap<u32, Option<Role>>>,
+    }
+
+    impl Lookups {
+        fn identify(&self, uid: u32) -> Found {
+            let held = self.held.lock().unwrap();
+            let held = self.released.wait_while(held, |held| held.contains(&uid));
+            drop(held.unwrap());
+            let mut caller = test_user(uid);
+            if self.lost.lock().unwrap().contains(&uid) {
+                caller.role = None;
+            }
+            let failed = self.failing.lock().unwrap().get(&uid).copied();
+            if let Some(left) = failed {
+                caller.role = left;
+            }
+            Found {
+                caller,
+                certain: failed.is_none(),
+            }
+        }
+
+        fn hold(&self, uids: impl IntoIterator<Item = u32>) {
+            self.held.lock().unwrap().extend(uids);
+        }
+
+        fn release(&self) {
+            self.held.lock().unwrap().clear();
+            self.released.notify_all();
+        }
+    }
+
+    /// The user of a test client, from the name of its own socket, `<uid>-<number>`. A client that is
+    /// already gone has no name on macOS. It counts as a new user without a role each time.
+    fn test_uid(stream: &UnixStream) -> nix::Result<u32> {
+        static GONE: AtomicU32 = AtomicU32::new(3_000_000_000);
+        let address = stream.peer_addr().ok();
+        let path = address.as_ref().and_then(|a| a.as_pathname());
+        let name = path.and_then(|p| p.file_name()?.to_str());
+        Ok(name.map_or_else(
+            || GONE.fetch_add(1, Ordering::Relaxed),
+            |name| name.split_once('-').unwrap().0.parse().unwrap(),
+        ))
+    }
+
+    /// A test gateway behind the accept loop, on a real socket. All clients belong to the user of
+    /// the test process, so the gateway takes the user from the name of the client's socket.
+    struct Door {
+        gateway: Arc<Gateway>,
+        places: Places,
+        lookups: Arc<Lookups>,
+        dir: PathBuf,
+    }
+
+    impl Door {
+        /// Opens the door. The thread of the accept loop ends with the test process.
+        fn open(name: &str) -> Door {
+            let (gateway, dir) = test_gateway(name);
+            fs::create_dir(dir.join("c")).unwrap();
+            let door = Door {
+                gateway,
+                places: Places::default(),
+                lookups: Arc::default(),
+                dir,
+            };
+            let listener = bind(&door.gateway.config.socket);
+            let (gateway, places) = (Arc::clone(&door.gateway), door.places.clone());
+            let lookups = Arc::clone(&door.lookups);
+            thread::spawn(move || {
+                accept(&gateway, &places, &listener, test_uid, move |uid| {
+                    lookups.identify(uid)
+                })
+            });
+            door
+        }
+
+        fn try_connect(&self, uid: u32) -> nix::Result<UnixStream> {
+            static NUMBER: AtomicU32 = AtomicU32::new(0);
+            let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+            let own = self.dir.join("c").join(format!("{uid}-{number}"));
+            let flags = SockFlag::empty();
+            let client = socket(AddressFamily::Unix, SockType::Stream, flags, None)?;
+            // A child process of another test must not keep the connection open.
+            fcntl(&client, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC))?;
+            nix::sys::socket::bind(client.as_raw_fd(), &UnixAddr::new(&own)?)?;
+            let to = UnixAddr::new(&self.gateway.config.socket)?;
+            let connected = connect(client.as_raw_fd(), &to);
+            fs::remove_file(own).unwrap();
+            connected.map(|()| client.into())
+        }
+
+        fn connect(&self, uid: u32) -> Peer {
+            Peer::over(self.try_connect(uid).unwrap())
+        }
+
+        /// Sends one request on a connection of its own.
+        fn ask(&self, uid: u32, request: &Value) -> Option<Value> {
+            self.connect(uid)
+                .try_send(format!("{request}\n").as_bytes())
+        }
+
+        /// Asks for `status`. An operator and an approver get `not_available`.
+        fn status(&self, uid: u32) -> Option<Value> {
+            let answer = self.ask(uid, &json!({ "op": "status" }))?;
+            let role = test_user(uid).role;
+            let expected = if role.is_some() {
+                "not_available"
+            } else {
+                "no_role"
+            };
+            assert_eq!(answer["error"], expected, "{answer}");
+            Some(answer)
+        }
+
+        /// Asserts that a `stop` of the user gets through.
+        fn stop(&self, uid: u32) {
+            let answer = self.ask(uid, &json!({ "op": "stop" }));
+            let answer = answer.unwrap_or_else(|| panic!("no answer to the stop of {uid}"));
+            assert_eq!(answer["ok"], true, "{answer}");
+            assert_eq!(answer["stopped"], true, "{answer}");
+        }
+
+        /// Four idle connections of the user, each with its ordinary place.
+        fn hold_four(&self, uid: u32) -> Vec<Peer> {
+            let peers = (0..4).map(|_| {
+                let mut peer = self.connect(uid);
+                peer.try_send(b"{\"op\":\"status\"}\n").unwrap();
+                peer
+            });
+            peers.collect()
+        }
+
+        fn wait_taken(&self, kind: PlaceKind, role: Option<Role>, count: usize) {
+            wait_until(
+                &format!("not {count} places of {kind:?} for {role:?}"),
+                || self.places.taken(kind, role) == count,
+            );
+        }
+
+        fn closed(&self) -> u64 {
+            self.gateway.closed.load(Ordering::Relaxed)
+        }
+
+        fn remove(self) {
+            fs::remove_dir_all(self.dir).unwrap();
+        }
+    }
+
+    /// The answers of a target with password login and no other known value.
+    fn password_target(key: &PrivateKey) -> SshServer {
+        let value = |name: &str, value: &str| (format!("inspect {name}"), Reply::value(value));
+        SshServer::start_with(
+            key,
+            Replies {
+                by_command: HashMap::from([
+                    value("helper_checksum", &helper_checksum()),
+                    value("os_release", "debian 13"),
+                    value("ssh_password_login", "enabled"),
+                ]),
+                default: Reply {
+                    exit: 1,
+                    stdout: String::new(),
+                    stderr: "no reply for this command\n".into(),
+                },
+            },
+        )
+    }
+
+    /// An executor that answers every request with `ok`.
+    fn fake_executor(socket: &Path) {
+        let listener = UnixListener::bind(socket).unwrap();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let stream = stream.unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                let request: Value = serde_json::from_str(&line).unwrap();
+                let answer = json!({
+                    "ok": true,
+                    "error": null,
+                    "detail": null,
+                    "op": request["op"],
+                    "target": request["target"],
+                    "plan_id": request["plan_id"],
+                });
+                send_response(&stream, &answer).unwrap();
+            }
+        });
+    }
+
+    /// Users without a role hold every place they can get and try again all the time. An operator
+    /// still checks and plans, an approver approves, and a stop gets through.
+    #[test]
+    fn users_without_a_role_keep_nobody_out() {
+        let door = Door::open("flood");
+        let key = random_key();
+        let server = password_target(&key);
+        let write = |name: &str, text: &str| fs::write(door.dir.join(name), text).unwrap();
+        write("scope.toml", &server.target("web-1", &server.host_key));
+        write("read-key", &key.to_openssh(LineEnding::LF).unwrap());
+        let mode = fs::Permissions::from_mode(0o600);
+        fs::set_permissions(door.dir.join("read-key"), mode).unwrap();
+        let approver = test_user(APPROVER).user.unwrap();
+        write("approvers", &signing::approvers_line("key-1", &approver, 7));
+        write("approvers-revoked", "");
+        let feed = door.dir.join("feed");
+        let config = format!(
+            "guard_delay_seconds = 30\nplan_expiry_seconds = 3600\nadvisories.feed_dir = \"{}\"\n",
+            feed.display()
+        );
+        write("config.toml", &config);
+        fake_executor(&door.gateway.config.executor_socket);
+
+        let stop = AtomicBool::new(false);
+        let (held, tries, closed) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
+        thread::scope(|s| {
+            let _stop = StopOnDrop(&stop);
+            for uid in GUEST..GUEST + 16 {
+                let (door, stop, held, tries, closed) = (&door, &stop, &held, &tries, &closed);
+                s.spawn(move || {
+                    let mut mine = Vec::new();
+                    while !stop.load(Ordering::Relaxed) {
+                        if mine.len() == 4 {
+                            thread::sleep(Duration::from_millis(5));
+                            continue;
+                        }
+                        let mut peer = door.connect(uid);
+                        tries.fetch_add(1, Ordering::Relaxed);
+                        match peer.try_send(b"{}\n") {
+                            Some(answer) => {
+                                assert_eq!(answer["error"], "no_role");
+                                held.fetch_add(1, Ordering::Relaxed);
+                                mine.push(peer);
+                            }
+                            None => {
+                                closed.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                });
+            }
+            wait_until("the users without a role hold no 8 places", || {
+                held.load(Ordering::Relaxed) == 8
+            });
+            wait_until("no connection was closed", || {
+                closed.load(Ordering::Relaxed) > 0
+            });
+
+            let ask = |uid, request: Value| {
+                let answer = door.ask(uid, &request);
+                let answer = answer.unwrap_or_else(|| panic!("no answer to {request}"));
+                assert_eq!(answer["ok"], true, "{answer}");
+                answer
+            };
+            let check = ask(OPERATOR, json!({ "op": "check" }));
+            let start = Instant::now();
+            loop {
+                let status = ask(OPERATOR, json!({ "op": "status", "corr": check["corr"] }));
+                if status["state"] != "running" {
+                    assert_eq!(status["state"], "complete", "{status}");
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(60), "{status}");
+                thread::sleep(Duration::from_millis(20));
+            }
+            let request =
+                json!({ "op": "fix_plan", "target": "web-1", "check": "ssh-password-login" });
+            let plan = ask(OPERATOR, request)["plan"].clone();
+            let signature = signing::sign(plan["block"].as_str().unwrap().as_bytes(), 7);
+            let request = json!({
+                "op": "fix_approve",
+                "plan_id": plan["plan_id"],
+                "signature": signature,
+            });
+            assert_eq!(ask(APPROVER, request)["state"], "applied");
+            door.stop(OPERATOR);
+        });
+
+        // The lines of the users without a role, first without a count.
+        let of_guests = || -> Vec<Value> {
+            let lines = lines(&door.gateway).into_iter();
+            lines
+                .filter(|line| line["outputs"]["reason"] == "no_role")
+                .collect()
+        };
+        let mut before = of_guests().len();
+        assert!(before <= 4, "{before} lines");
+        for windows in [1, 3, 5] {
+            write_counts_after(&door.gateway, windows);
+            let now = of_guests().len();
+            assert!(now - before <= 5, "{} lines in one window", now - before);
+            before = now;
+        }
+        assert!(door.gateway.lock_refusals().all().is_empty());
+        let recorded: u64 = of_guests()
+            .iter()
+            .map(|line| line["outputs"]["counted"].as_u64().unwrap_or(1))
+            .sum();
+        assert_eq!(recorded, tries.load(Ordering::Relaxed));
+        evidence::verify_chain(&door.gateway.config.record).unwrap();
+        door.remove();
+    }
+
+    /// Ends the other threads of a test, also when its assertion fails.
+    struct StopOnDrop<'a>(&'a AtomicBool);
+
+    impl Drop for StopOnDrop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn a_fifth_connection_takes_one_stop() {
+        let door = Door::open("fifth");
+        let operator = Some(Role::Operator);
+        let held = door.hold_four(OPERATOR);
+        let before = lines(&door.gateway).len();
+        let mut fifth = door.connect(OPERATOR);
+        let answer = fifth.try_send(b"{\"op\":\"stop\"}\n").unwrap();
+        assert_eq!(answer["stopped"], true, "{answer}");
+        assert_eq!(fifth.read(), None);
+        assert!(door.gateway.plans.stopped());
+        assert_eq!(lines(&door.gateway).len(), before + 1);
+
+        let mut long = vec![b'a'; MAX_LINE + 1];
+        long.push(b'\n');
+        let others: [&[u8]; 4] = [
+            b"{\"op\":\"status\"}\n",
+            b"{\"op\":\"evidence_export\"}\n{\"op\":\"stop\"}\n",
+            &long,
+            b"stop\n",
+        ];
+        for bytes in others {
+            // The place of the last connection comes back shortly after its end.
+            door.wait_taken(PlaceKind::Stop, operator, 0);
+            assert_eq!(door.connect(OPERATOR).try_send(bytes), None);
+        }
+        assert_eq!(lines(&door.gateway).len(), before + 1);
+        assert_eq!(door.closed(), 0);
+        drop(held);
+        door.wait_taken(PlaceKind::Ordinary, operator, 0);
+        door.remove();
+    }
+
+    #[test]
+    fn a_stop_place_waits_five_seconds_for_its_line() {
+        let door = Door::open("slow-stop");
+        let ended = |slow: bool| {
+            let uid = OPERATOR + u32::from(slow);
+            let _held = door.hold_four(uid);
+            let start = Instant::now();
+            let mut peer = door.connect(uid);
+            let mut writer = peer.stream.get_ref().try_clone().unwrap();
+            thread::scope(|s| {
+                if slow {
+                    s.spawn(move || {
+                        // It fails once the gateway closed the connection.
+                        for _ in 0..20 {
+                            if writer.write_all(b"{").is_err() {
+                                break;
+                            }
+                            thread::sleep(Duration::from_secs(1));
+                        }
+                    });
+                }
+                assert_eq!(peer.read(), None);
+                let took = start.elapsed();
+                assert!(took >= STOP_LINE_TIMEOUT, "{took:?}");
+                assert!(took < Duration::from_secs(15), "{took:?}");
+            });
+        };
+        thread::scope(|s| {
+            s.spawn(|| ended(false));
+            s.spawn(|| ended(true));
+        });
+        door.wait_taken(PlaceKind::Stop, Some(Role::Operator), 0);
+        door.remove();
+    }
+
+    #[test]
+    fn one_role_leaves_the_other_its_places() {
+        let roles = [(OPERATOR, Role::Operator), (APPROVER, Role::Approver)];
+        for (name, (full, full_role), (free, _)) in [
+            ("full-operators", roles[0], roles[1]),
+            ("full-approvers", roles[1], roles[0]),
+        ] {
+            let door = Door::open(name);
+            let digest = add_draft(&door.gateway, "a-draft")["digest"].clone();
+            let held: Vec<Vec<Peer>> = (full..full + 6).map(|uid| door.hold_four(uid)).collect();
+            assert_eq!(door.places.taken(PlaceKind::Ordinary, Some(full_role)), 24);
+            assert_eq!(door.status(full + 6), None);
+            door.wait_taken(PlaceKind::Stop, Some(full_role), 0);
+            door.stop(full + 6);
+            door.wait_taken(PlaceKind::Stop, Some(full_role), 0);
+
+            let stops: Vec<Peer> = (full..full + 4).map(|uid| door.connect(uid)).collect();
+            door.wait_taken(PlaceKind::Stop, Some(full_role), 4);
+            door.status(free).unwrap();
+            if free == APPROVER {
+                let approve = json!({ "op": "check_approve", "digest": digest });
+                for request in [approve, json!({ "op": "resume" })] {
+                    let answer = door.ask(free, &request).unwrap();
+                    assert_eq!(answer["ok"], true, "{answer}");
+                }
+            }
+            door.stop(free);
+            assert_eq!(door.closed(), 0);
+            drop((held, stops));
+            door.wait_taken(PlaceKind::Ordinary, Some(full_role), 0);
+            door.remove();
+        }
+    }
+
+    /// Other users connect and close without a pause. An operator whom the gateway has seen gets
+    /// each answer soon.
+    #[test]
+    fn a_flood_of_connects_does_not_keep_an_operator_out() {
+        let door = Door::open("connects");
+        door.status(OPERATOR).unwrap();
+        let stop = AtomicBool::new(false);
+        let next = AtomicU32::new(GUEST);
+        thread::scope(|s| {
+            let _stop = StopOnDrop(&stop);
+            for _ in 0..4 {
+                s.spawn(|| {
+                    while !stop.load(Ordering::Relaxed) {
+                        // macOS refuses a connect when the queue is full.
+                        let _ = door.try_connect(next.fetch_add(1, Ordering::Relaxed));
+                    }
+                });
+            }
+            for _ in 0..20 {
+                let start = Instant::now();
+                let stream = loop {
+                    match door.try_connect(OPERATOR) {
+                        Ok(stream) => break stream,
+                        Err(Errno::ECONNREFUSED) if cfg!(target_os = "macos") => {}
+                        Err(e) => panic!("connecting: {e}"),
+                    }
+                    assert!(start.elapsed() < Duration::from_secs(10), "no connection");
+                };
+                let answer = Peer::over(stream).try_send(b"{\"op\":\"status\"}\n");
+                assert_eq!(answer.unwrap()["error"], "not_available");
+                let took = start.elapsed();
+                assert!(took < Duration::from_secs(10), "{took:?}");
+            }
+        });
+        door.remove();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_socket_has_a_short_backlog() {
+        let (gateway, dir) = test_gateway("backlog");
+        let socket = &gateway.config.socket;
+        let _listener = bind(socket);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut waiting = Vec::new();
+            // Linux takes one more than the backlog.
+            for _ in 0..=BACKLOG {
+                waiting.push(tokio::net::UnixStream::connect(socket).await.unwrap());
+            }
+            let error = tokio::net::UnixStream::connect(socket).await.unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::WouldBlock);
+        });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Asserts that the record has one line, the shared count with this number.
+    fn assert_shared_count(gateway: &Gateway, counted: u64) {
+        let lines = lines(gateway);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(
+            lines[0]["inputs"],
+            json!({ "caller": { "uid": null, "user": null, "role": null }, "request": null })
+        );
+        assert_eq!(
+            lines[0]["outputs"],
+            json!({ "reason": "no_role", "counted": counted })
+        );
+    }
+
+    #[test]
+    fn the_thread_writes_the_closed_connections() {
+        let (gateway, dir) = test_gateway("closed-thread");
+        *gateway.lock_refusals() = Refusals::new(Duration::from_millis(100));
+        let writer = Arc::clone(&gateway);
+        thread::spawn(move || writer.write_counts());
+        // The thread waits with no open window when they come.
+        thread::sleep(Duration::from_millis(50));
+        for _ in 0..3 {
+            gateway.count_closed();
+        }
+        let counted = || -> u64 {
+            let lines = lines(&gateway).into_iter();
+            lines
+                .map(|line| line["outputs"]["counted"].as_u64().unwrap())
+                .sum()
+        };
+        wait_until("no line with every closed connection", || counted() >= 3);
+        assert_eq!(counted(), 3);
+        // The number was taken, so no later line has it again.
+        assert_eq!(gateway.closed.load(Ordering::Relaxed), 0);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_stop_writes_the_closed_connections() {
+        let (gateway, dir) = test_gateway("closed-stop");
+        for _ in 0..3 {
+            gateway.count_closed();
+        }
+        let mut refusals = gateway.lock_refusals();
+        assert!(refusals.all().is_empty());
+        let counts = gateway.open_counts(&mut refusals);
+        assert_eq!(counts.len(), 1);
+        assert!(gateway.write_count(&counts[0]));
+        assert_shared_count(&gateway, 3);
+        assert_eq!(gateway.closed.load(Ordering::Relaxed), 0);
+        drop(refusals);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Lookups that do not end keep only their own lookup places.
+    #[test]
+    fn a_lookup_that_hangs_leaves_the_others_their_places() {
+        let door = Door::open("hanging");
+        door.lookups.hold(GUEST..GUEST + 8);
+        let mut held: Vec<Peer> = (0..5).map(|_| door.connect(GUEST)).collect();
+        door.wait_taken(PlaceKind::Lookup, None, 5);
+        assert_eq!(door.places.last_role(OPERATOR), None);
+        door.status(OPERATOR).unwrap();
+        door.stop(OPERATOR);
+        assert_eq!(door.status(GUEST), None);
+        assert_eq!(door.closed(), 1);
+
+        door.status(APPROVER).unwrap();
+        for uid in GUEST + 1..GUEST + 8 {
+            held.extend((0..5).map(|_| door.connect(uid)));
+        }
+        door.wait_taken(PlaceKind::Lookup, None, 40);
+        for uid in [OPERATOR, APPROVER] {
+            door.status(uid).unwrap();
+            door.stop(uid);
+        }
+        let new = OPERATOR + 1;
+        assert_eq!(door.status(new), None);
+        assert_eq!(door.closed(), 2);
+
+        door.lookups.release();
+        door.wait_taken(PlaceKind::Lookup, None, 0);
+        // 8 of them got a place without a role. A thread counts a closed connection after it gave
+        // the lookup place back.
+        wait_until("not every closed connection is counted", || {
+            door.closed() == 2 + 32
+        });
+        drop(held);
+        door.wait_taken(PlaceKind::Ordinary, None, 0);
+        door.status(new).unwrap();
+
+        door.lookups.lost.lock().unwrap().insert(OPERATOR);
+        let answer = door.ask(OPERATOR, &json!({ "op": "stop" })).unwrap();
+        assert_eq!(answer["error"], "no_role");
+        assert_eq!(door.places.last_role(OPERATOR), None);
+        door.remove();
+    }
+
+    /// An error of the lookup does not make the gateway forget a user whom it has seen.
+    #[test]
+    fn a_failed_lookup_keeps_the_last_role() {
+        let door = Door::open("failing");
+        for uid in [OPERATOR, APPROVER] {
+            door.status(uid).unwrap();
+        }
+        // The user lookup of the operator fails, and for the approver only that of the approvers group.
+        let left = [(OPERATOR, None), (APPROVER, Some(Role::Operator))];
+        door.lookups.failing.lock().unwrap().extend(left);
+        let status = json!({ "op": "status" });
+        assert_eq!(door.ask(OPERATOR, &status).unwrap()["error"], "no_role");
+        let resume = door.ask(APPROVER, &json!({ "op": "resume" })).unwrap();
+        assert_eq!(resume["ok"], false, "{resume}");
+        assert_eq!(door.places.last_role(OPERATOR), Some(Role::Operator));
+        assert_eq!(door.places.last_role(APPROVER), Some(Role::Approver));
+
+        door.lookups.failing.lock().unwrap().clear();
+        let others = GUEST..GUEST + 8;
+        door.lookups.hold(others.clone());
+        let held: Vec<Peer> = others
+            .flat_map(|uid| [uid; 5])
+            .map(|uid| door.connect(uid))
+            .collect();
+        door.wait_taken(PlaceKind::Lookup, None, 40);
+        for uid in [OPERATOR, APPROVER] {
+            door.status(uid).unwrap();
+            door.stop(uid);
+        }
+        door.lookups.release();
+        drop(held);
+        door.wait_taken(PlaceKind::Lookup, None, 0);
+        door.remove();
+    }
+
+    /// Enters the members of these groups with the lookups of the test.
+    fn enter_test_members(
+        places: &Places,
+        lookups: &Arc<Lookups>,
+        groups: [Vec<u32>; 2],
+        limit: Duration,
+    ) {
+        let lookups = Arc::clone(lookups);
+        let identify = move |uid| Some(lookups.identify(uid));
+        enter_members(places, groups, |group| group, identify, limit);
+    }
+
+    #[test]
+    fn the_members_have_their_lookup_places_from_the_start() {
+        let door = Door::open("members");
+        // One member has lost the role. The lookup of two others fails, and gives a role for one.
+        door.lookups.lost.lock().unwrap().insert(OPERATOR + 1);
+        let failing = [(APPROVER + 1, Some(Role::Operator)), (APPROVER + 2, None)];
+        door.lookups.failing.lock().unwrap().extend(failing);
+        enter_test_members(
+            &door.places,
+            &door.lookups,
+            [
+                vec![GUEST, OPERATOR + 1, OPERATOR],
+                vec![APPROVER + 1, APPROVER + 2, APPROVER],
+            ],
+            Duration::from_secs(60),
+        );
+        for uid in [GUEST, OPERATOR + 1, APPROVER + 2] {
+            assert_eq!(door.places.last_role(uid), None);
+        }
+        // The role that was read counts, also when an error left it uncertain.
+        assert_eq!(door.places.last_role(APPROVER + 1), Some(Role::Operator));
+
+        let others = GUEST + 1..GUEST + 9;
+        door.lookups.hold(others.clone());
+        let held: Vec<Peer> = others
+            .flat_map(|uid| [uid; 5])
+            .map(|uid| door.connect(uid))
+            .collect();
+        door.wait_taken(PlaceKind::Lookup, None, 40);
+        for uid in [OPERATOR, APPROVER] {
+            door.status(uid).unwrap();
+            door.stop(uid);
+        }
+        door.lookups.release();
+        drop(held);
+        door.wait_taken(PlaceKind::Lookup, None, 0);
+        door.remove();
+    }
+
+    #[test]
+    fn a_member_whose_lookup_hangs_delays_only_itself() {
+        let places = Places::default();
+        let lookups = Arc::new(Lookups::default());
+        lookups.hold([OPERATOR]);
+        let start = Instant::now();
+        enter_test_members(
+            &places,
+            &lookups,
+            [vec![OPERATOR, OPERATOR + 1], vec![APPROVER]],
+            Duration::from_millis(200),
+        );
+        let took = start.elapsed();
+        assert!(took >= Duration::from_millis(200), "{took:?}");
+        assert!(took < Duration::from_secs(10), "{took:?}");
+        wait_until("the other members are not in the table", || {
+            places.last_role(OPERATOR + 1).is_some() && places.last_role(APPROVER).is_some()
+        });
+        assert_eq!(places.last_role(OPERATOR), None);
+        lookups.release();
+        wait_until("the late member is not in the table", || {
+            places.last_role(OPERATOR).is_some()
+        });
+    }
+
+    #[test]
+    fn a_group_whose_lookups_hang_leaves_the_other_group_its_threads() {
+        let places = Places::default();
+        let lookups = Arc::new(Lookups::default());
+        let last = OPERATOR + u32::try_from(MEMBER_LOOKUPS).unwrap();
+        lookups.hold(OPERATOR..last);
+        enter_test_members(
+            &places,
+            &lookups,
+            [(OPERATOR..=last).collect(), vec![APPROVER]],
+            Duration::from_millis(200),
+        );
+        wait_until("the other group is not in the table", || {
+            places.last_role(APPROVER).is_some()
+        });
+        assert_eq!(places.last_role(last), None, "more lookups than the limit");
+        lookups.release();
+        wait_until("the late members are not in the table", || {
+            (OPERATOR..=last).all(|uid| places.last_role(uid).is_some())
+        });
+    }
+
+    #[test]
+    fn a_member_list_that_hangs_leaves_the_other_group() {
+        let places = Places::default();
+        let lookups = Arc::new(Lookups::default());
+        lookups.hold([GUEST]);
+        let (for_lists, for_members) = (Arc::clone(&lookups), Arc::clone(&lookups));
+        enter_members(
+            &places,
+            [(GUEST, OPERATOR), (GUEST + 1, APPROVER)],
+            move |(list, member)| {
+                for_lists.identify(list);
+                vec![member]
+            },
+            move |uid| Some(for_members.identify(uid)),
+            Duration::from_millis(200),
+        );
+        wait_until("the other group is not in the table", || {
+            places.last_role(APPROVER).is_some()
+        });
+        assert_eq!(places.last_role(OPERATOR), None);
+        lookups.release();
+        wait_until("the late group is not in the table", || {
+            places.last_role(OPERATOR).is_some()
+        });
+    }
+
+    #[test]
+    fn a_group_that_does_not_exist_has_no_members() {
+        assert!(member_names("seawall-test-no-such-group").is_empty());
     }
 
     /// Writes the counts whose window ends in the next `windows` windows.
@@ -5897,15 +6885,12 @@ pub(crate) mod tests {
 
     #[test]
     fn an_operator_is_served_while_others_send() {
-        let (mut gateway, dir) = test_gateway("no-role-operator");
-        let user = User::from_uid(nix::unistd::geteuid()).unwrap().unwrap();
-        let group = Group::from_gid(user.gid).unwrap().unwrap();
-        Arc::get_mut(&mut gateway).unwrap().config.operators_group = group.name;
+        let (gateway, dir) = test_gateway("no-role-operator");
         let stop = AtomicBool::new(false);
         // Every connection of the other user has its first answer before the operator starts.
-        let started = std::sync::Barrier::new(MAX_CONNECTIONS_PER_USER + 1);
+        let started = std::sync::Barrier::new(4 + 1);
         thread::scope(|s| {
-            for _ in 0..MAX_CONNECTIONS_PER_USER {
+            for _ in 0..4 {
                 s.spawn(|| {
                     let mut peer = Peer::new(&gateway, NO_ROLE[0]);
                     peer.send(b"{}\n");
@@ -5916,7 +6901,7 @@ pub(crate) mod tests {
                 });
             }
             started.wait();
-            let mut operator = Peer::new(&gateway, user.uid.as_raw());
+            let mut operator = Peer::of(&gateway, caller(OPERATOR, Some(Role::Operator)));
             let answers: Vec<Value> = (0..20)
                 .map(|_| operator.send(b"{\"op\":\"evidence_export\"}\n"))
                 .collect();

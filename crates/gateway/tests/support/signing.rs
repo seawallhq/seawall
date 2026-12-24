@@ -1,5 +1,5 @@
-//! Approver keys and `SSHSIG` signatures for the gateway tests, from fixed Ed25519 seeds: the
-//! test keys are made at run time, and no test reads a real key.
+//! Approver keys and `SSHSIG` signatures for `gateway_tests.rs` and the unit tests of `src/main.rs`,
+//! from fixed Ed25519 seeds: the test keys are made at run time, and no test reads a real key.
 
 use ed25519_dalek::{Signer, SigningKey};
 use protocol::sshsig::{BEGIN, END, HASH, NAMESPACE, PublicKey, SSH_ED25519};

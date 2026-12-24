@@ -548,7 +548,7 @@ mod closed_port;
 
 #[cfg(test)]
 #[path = "../tests/support/ssh_server.rs"]
-mod ssh_server;
+pub(crate) mod ssh_server;
 
 #[cfg(test)]
 mod tests {

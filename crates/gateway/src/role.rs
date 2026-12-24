@@ -12,7 +12,7 @@ pub const OPERATORS_GROUP: &str = "seawall-operators";
 pub const APPROVERS_GROUP: &str = "seawall-approvers";
 
 /// The role of a user.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Role {
     Operator,
     Approver,

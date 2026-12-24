@@ -1,5 +1,5 @@
 //! The refused requests of the callers without a role: which of them get a record line, and the
-//! counts of the others.
+//! counts of the others and of the closed connections.
 //!
 //! Every local user can connect to the socket, and a record line can never be removed. So the lines
 //! of these requests have a limit over time. The first request of a user gets a line and opens a
@@ -7,6 +7,9 @@
 //! opens the next one. At most [`MAX_USERS`] users have a window at a time. The requests of all
 //! other users go into one shared count. So all of them together get at most `MAX_USERS + 1` lines
 //! in one window length, whatever the number of accounts.
+//!
+//! The shared count also takes the connections that the gateway closed for lack of a place, when
+//! their user has no role or the gateway did not read the role.
 //!
 //! This file holds no record and no thread: `main.rs` writes the lines, and gives the time.
 
@@ -29,7 +32,8 @@ pub enum Answer {
     Counted,
 }
 
-/// The requests of one window that have no line of their own.
+/// The requests of one window that have no line of their own, in the shared count with the closed
+/// connections.
 #[derive(Debug, Clone)]
 pub struct Count {
     /// The user, or `None` for the shared count.
@@ -46,10 +50,17 @@ impl Count {
 
 impl fmt::Display for Count {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{} refused requests of ", self.counted)?;
+        let counted = self.counted;
         match self.uid() {
-            Some(uid) => write!(f, "uid {uid}, which has no role"),
-            None => write!(f, "other users without a role"),
+            Some(uid) => write!(
+                f,
+                "{counted} refused requests of uid {uid}, which has no role"
+            ),
+            None => write!(
+                f,
+                "{counted} refused requests and closed connections of other users without a role, \
+                 or whose role was not read"
+            ),
         }
     }
 }
@@ -87,11 +98,20 @@ impl Refusals {
             self.open(Some(caller.clone()), 0, now);
             return Answer::Write;
         }
-        match self.window(None) {
-            Some(shared) => shared.count.counted += 1,
-            None => self.open(None, 1, now),
-        }
+        self.share(1, now);
         Answer::Counted
+    }
+
+    /// Adds refused requests or closed connections to the shared count. It opens the shared window
+    /// when there is none.
+    pub fn share(&mut self, counted: u64, now: Instant) {
+        if counted == 0 {
+            return;
+        }
+        match self.window(None) {
+            Some(shared) => shared.count.counted += counted,
+            None => self.open(None, counted, now),
+        }
     }
 
     /// Counts the first request of the user's window, whose line could not be written.
@@ -136,6 +156,13 @@ impl Refusals {
     /// The earliest end of a window.
     pub fn next_end(&self) -> Option<Instant> {
         self.windows.iter().map(|window| window.end).min()
+    }
+
+    /// How long the thread of the counts can wait from `now` on: to the next end of a window, or for
+    /// one window length when none is open. So it takes the number of closed connections in time.
+    pub fn wait(&self, now: Instant) -> Duration {
+        self.next_end()
+            .map_or(self.length, |end| end.saturating_duration_since(now))
     }
 
     /// The window of this user, or the shared one for `None`.
@@ -288,5 +315,65 @@ mod tests {
         assert_eq!(numbers(&refusals.due(first + WINDOW)), [(Some(1), 2)]);
         refusals.written(Some(1), first + WINDOW);
         assert!(refusals.all().is_empty());
+    }
+
+    #[test]
+    fn closed_connections_go_into_the_shared_count() {
+        let mut refusals = Refusals::new(WINDOW);
+        let start = Instant::now();
+        refusals.share(0, start);
+        assert_eq!(refusals.next_end(), None);
+        assert_eq!(refusals.wait(start), WINDOW);
+
+        // They open the shared window, and take no window of a user.
+        refusals.share(3, start);
+        let first = start + WINDOW;
+        assert_eq!(refusals.next_end(), Some(first));
+        assert_eq!(refusals.wait(start + SECOND), WINDOW - SECOND);
+        assert_eq!(refusals.wait(first + SECOND), Duration::ZERO);
+        for uid in 0..4 {
+            assert_eq!(refusals.refuse(&caller(uid), start), Answer::Write);
+        }
+        // They add to an open window, together with requests.
+        assert_eq!(refusals.refuse(&caller(4), start), Answer::Counted);
+        refusals.share(5, start + SECOND);
+        assert_eq!(numbers(&refusals.due(first)), [(None, 9)]);
+
+        // A failed write keeps them for one more window.
+        refusals.failed(None, first);
+        refusals.share(1, first);
+        assert!(refusals.due(first + WINDOW - SECOND).is_empty());
+        let counts = write_due(&mut refusals, first + WINDOW);
+        assert_eq!(numbers(&counts), [(None, 10)]);
+        assert!(refusals.all().is_empty());
+        assert_eq!(
+            counts[0].to_string(),
+            "10 refused requests and closed connections of other users without a role, or whose role \
+             was not read"
+        );
+    }
+
+    #[test]
+    fn closed_connections_add_no_lines() {
+        let mut refusals = Refusals::new(WINDOW);
+        let start = Instant::now();
+        let (mut shared, mut counted) = (0, 0);
+        for second in 0..600 {
+            let now = start + SECOND * second;
+            for count in write_due(&mut refusals, now) {
+                if count.uid().is_none() {
+                    shared += 1;
+                    counted += count.counted;
+                }
+            }
+            for uid in 0..10 {
+                refusals.refuse(&caller(uid), now);
+            }
+            refusals.share(7, now);
+        }
+        // One line at the end of each window but the last, which is still open.
+        assert_eq!(shared, 9);
+        let open = refusals.all().into_iter().find(|c| c.uid().is_none());
+        assert_eq!(counted + open.unwrap().counted, 600 * (6 + 7));
     }
 }
