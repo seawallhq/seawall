@@ -3572,20 +3572,24 @@ impl SshAgent {
             .spawn()
             .expect("ssh-agent");
         let agent = SshAgent { child, socket };
-        for _ in 0..500 {
-            if Path::new(&agent.socket).exists() {
-                break;
+        let start = std::time::Instant::now();
+        loop {
+            let added = Command::new("ssh-add")
+                .arg(key)
+                .env("SSH_AUTH_SOCK", &agent.socket)
+                .stdin(Stdio::null())
+                .output()
+                .expect("ssh-add");
+            if added.status.success() {
+                return agent;
             }
+            // Exit 2 says that no agent answers. The path of the socket is there before the agent
+            // listens on it, so only an answer shows that the agent is ready.
+            let waits = added.status.code() == Some(2)
+                && start.elapsed() < std::time::Duration::from_secs(5);
+            assert!(waits, "{}", stderr(&added));
             thread::sleep(std::time::Duration::from_millis(10));
         }
-        let added = Command::new("ssh-add")
-            .arg(key)
-            .env("SSH_AUTH_SOCK", &agent.socket)
-            .stdin(Stdio::null())
-            .output()
-            .expect("ssh-add");
-        assert!(added.status.success(), "{}", stderr(&added));
-        agent
     }
 }
 
