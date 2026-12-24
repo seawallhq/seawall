@@ -2733,6 +2733,7 @@ It takes these steps for each target of those plans, one target after the other:
 1.  It runs the gate of `scope_check`.
 2.  It sends the executor a `cancel` for each plan, which uses up the signed block on the target.
     It sends none when the block's `not-after` passed more than 5 minutes ago.
+    It also sends none when the block is not in the form of this version, such as the block of an earlier version.
     It also sends none when the key that signed the block is revoked or unknown.
     When it cannot read an approvers file of the tool's machine, every key counts as revoked.
     It reads both files again for each plan.
@@ -2747,9 +2748,9 @@ Then it writes one `outcome` line for each open action, with `corr` the plan id:
 | --- | --- |
 | The scope file or the read key is invalid, the target is not in scope, or the gate or a read fails | `unknown`, with the reason |
 | `nonce` is `held`: the block is used, and a run of the helper still works on the target | `unknown`, with the reason `write_lock_held` |
-| `nonce` is `unused`, and the `not-after` passed less than 5 minutes ago or not yet | `unknown`, with the reason `block_not_used` |
+| `nonce` is `unused`, or null because the gateway cannot read the block, and the `not-after` passed less than 5 minutes ago or not yet | `unknown`, with the reason `block_not_used` |
 | `pending` lists the plan id: the step is applied, the timer can still reverse it, or a run that was cut off left the name | `unknown` |
-| `pending` does not list the plan id, and `nonce` is `used`, or `unused` more than 5 minutes after the `not-after` | `failed` for an apply, `reversed` for a reverse |
+| `pending` does not list the plan id, and `nonce` is `used`, or it is `unused` or null more than 5 minutes after the `not-after` | `failed` for an apply, `reversed` for a reverse |
 
 The steps for one target take at most 270 seconds.
 After that, its open plans stay `unknown` with the reason `recovery_timeout`, and the next target starts.
@@ -2758,6 +2759,7 @@ The gateway answers on its socket only after the last target.
 The line has `inputs` `{"op":"recover"}`, because no caller asked for it, and `outputs` `{"plan_id":"<id>","recovered":true,"nonce":<value or null>,"cancel":<response or null>,"pending":[<ids>] or null,"reason":<reason or null>}`.
 `cancel` is the executor's response.
 When the gateway did not accept the signing key, it is `{"ok":false,"error":"<reason>","detail":<text or null>}`, with the reason `key_revoked`, `key_unknown`, `signature_invalid` or `approvers_file_invalid`.
+When the block is not in the form of this version, `cancel` has the same form with the reason `plan_malformed`, and `nonce` is null.
 
 A running gateway takes the same steps after a failed `apply` of `fix_approve` ("A failed apply").
 Its line has the caller and the request in `inputs`, and no `recovered`.
@@ -2790,7 +2792,7 @@ Tell the person what to repair or wait for:
 
 | Reason | What to repair or wait for |
 | --- | --- |
-| `block_not_used` | `outputs.cancel` says why the block is not used. Start or repair the executor service, or repair the write key, the scope file, the approvers files, the helper or its sudo rule. If this cannot be repaired, wait until 5 minutes after the block's `not-after` time. With `key_revoked` or `signature_invalid` in `outputs.cancel.error`, the gateway sends no `cancel`, so wait until that time. With `key_unknown` there, the key is not in the approvers file. If somebody removed its line by mistake, put it back. Otherwise, wait until that time. With `approvers_file_invalid` there, repair the file that `outputs.cancel.detail` names. |
+| `block_not_used` | `outputs.cancel` says why the block is not used. Start or repair the executor service, or repair the write key, the scope file, the approvers files, the helper or its sudo rule. If this cannot be repaired, wait until 5 minutes after the block's `not-after` time. With `key_revoked` or `signature_invalid` in `outputs.cancel.error`, the gateway sends no `cancel`, so wait until that time. With `plan_malformed` there, the block usually comes from an earlier version. The gateway sends no `cancel` for it either, so wait until that time. With `key_unknown` there, the key is not in the approvers file. If somebody removed its line by mistake, put it back. Otherwise, wait until that time. With `approvers_file_invalid` there, repair the file that `outputs.cancel.detail` names. |
 | `write_lock_held` | Wait until the run of the helper on the target ends, and look at that process when it does not end. |
 | `recovery_timeout` | The target or the executor answers too slowly. Repair the connection or the executor. |
 | `helper_too_old` | Finish each open plan with the old helper, as "Replace an earlier helper" in [helper/install.md](../helper/install.md) says. Then install the current helper on the target. |

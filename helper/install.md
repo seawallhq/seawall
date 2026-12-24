@@ -74,13 +74,17 @@ grep "  seawall-helper-$arch\$" SHA256SUMS | sha256sum -c - &&
 
 ### Replace an earlier helper
 
-This version keeps the state of each kind of fix in a folder of its own: `ssh`, `account` and `firewall`. Earlier versions kept all of it in one folder. The new helper does not read the old saved states or the old nonces, and it does not move them. To look for old state on the target, run as root:
+This version keeps the state of each kind of fix in a folder of its own: `ssh`, `account` and `firewall`. Earlier versions kept all of it in one folder. The new helper does not read the old saved states or the old nonces, and it does not move them.
+
+Before you replace a helper, finish every plan for its target with the old gateway and the old helper. Do this also when the target has the three folders already. In [docs/install.md](../docs/install.md), step 1 of the upgrade in "9. Start the lookup service" says how. The new helper refuses the signed text of an earlier version with `plan_malformed`. If you leave a plan open, its target can stay busy until 5 minutes after the plan expires. The gateway then needs a restart.
+
+To look for old state on the target, run as root:
 
 ```sh
 ls -A /var/lib/seawall-target
 ```
 
-If the folder does not exist, or if it holds only `.lock`, `ssh`, `account` and `firewall`, there is no old state. Install the binary as above. In every other case, finish each plan with the old helper first. Run these steps as root:
+If the folder does not exist, or if it holds only `.lock`, `ssh`, `account` and `firewall`, there is no old state. When every plan is finished, install the binary as above. In every other case, finish each plan with the old helper first. Run these steps as root:
 
 1.  On the tool's machine, approve no fix for this target until the new helper is installed.
 2.  List the plans:

@@ -374,6 +374,8 @@ struct Block<'a> {
     /// The block and its text. `None` for an intent without a block of this plan and target. The
     /// helper refuses the apply of such a plan.
     block: Option<(PlanBlock, &'a str)>,
+    /// Why the block of the intent does not parse, such as one of an earlier release.
+    malformed: Option<&'static str>,
     /// The expiry of the block, or of the plan when there is no block.
     expires: Option<u64>,
 }
@@ -381,8 +383,13 @@ struct Block<'a> {
 impl Block<'_> {
     fn of(plan: &OpenPlan) -> Block<'_> {
         let text = |key: &str| plan.plan.as_ref()?.get(key)?.as_str();
-        let block = text("block").and_then(|text| {
-            let block = PlanBlock::parse(text.as_bytes()).ok()?;
+        let parsed = text("block").map(|text| (PlanBlock::parse(text.as_bytes()), text));
+        let malformed = match &parsed {
+            Some((Err(error), _)) => Some(error.reason()),
+            _ => None,
+        };
+        let block = parsed.and_then(|(block, text)| {
+            let block = block.ok()?;
             let same = block.plan_id == plan.plan_id
                 && Some(block.target.as_str()) == plan.target.as_deref();
             same.then_some((block, text))
@@ -391,7 +398,11 @@ impl Block<'_> {
             Some((block, _)) => Some(block.not_after),
             None => text("expires").and_then(|time| parse_utc(time).ok()),
         };
-        Block { block, expires }
+        Block {
+            block,
+            malformed,
+            expires,
+        }
     }
 
     /// Whether the target refuses the block by its expiry.
@@ -406,7 +417,7 @@ impl Block<'_> {
 struct Found {
     /// The executor's reply to the `cancel` as the outcome line keeps it, or in the same form why
     /// the gateway sent none. `None` when the gate of the target failed, the plan has no target,
-    /// there was no block to use up or no time was left.
+    /// there was no block to use up, the block expired or no time was left.
     cancel: Option<Value>,
     /// The value of the fact `nonce`, when it was read.
     nonce: Option<&'static str>,
@@ -447,6 +458,10 @@ fn steps(target: &str, plans: &[&OpenPlan], live: &mut dyn Live, limits: Limits)
                     Some(json!({ "ok": false, "error": reason, "detail": detail }))
                 }
             };
+        } else if let Some(reason) = block.malformed
+            && !block.expired(live.now())
+        {
+            one.cancel = Some(json!({ "ok": false, "error": reason, "detail": null }));
         }
         found.push(one);
     }
@@ -1501,6 +1516,14 @@ mod tests {
                 assert_eq!(live.calls, calls, "{block}");
                 assert_eq!(settled(&resolution), [("p1", state, reason)], "{block}");
                 assert_eq!(resolution.lines[0].outputs["nonce"], Value::Null);
+                // Only a block that does not parse, such as one of an earlier release, has a reason.
+                let cancel = match (&block, reason) {
+                    (Value::String(text), Some(_)) if text == "seawall-plan 1\n" => {
+                        json!({ "ok": false, "error": "plan_malformed", "detail": null })
+                    }
+                    _ => Value::Null,
+                };
+                assert_eq!(resolution.lines[0].outputs["cancel"], cancel, "{block}");
             }
         }
 

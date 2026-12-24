@@ -188,7 +188,10 @@ Each start or restart of the gateway also starts the lookup service, even when y
 
 Follow these steps on a machine that already runs Seawall, with or without the lookup service. Replace all four programs. Never mix programs of different versions. An older `seawall` cannot remove the lookup service.
 
-1.  Settle each open plan, as "Uninstall" says. Then make and approve no plan until the services have restarted in step 6. A restart of the gateway drops each pending plan.
+1.  While the installed version still runs, settle each open plan, as "Uninstall" says. A plan that ended `reverse_failed` or `unknown` is open too. [agents.md](agents.md), "Recovery at start", says how to settle it. Then make and approve no plan until the services have restarted in step 6. A restart of the gateway drops each pending plan.
+
+    This version does not read the signed text of a plan from an earlier version. If you leave such a plan open, the gateway can refuse every new fix for its target with `target_busy`. The `outcome` line of the plan then has the reason `block_not_used` and the `cancel` error `plan_malformed`. Wait until 5 minutes after the plan expires, which is at most 7 days after somebody made it. Then restart the gateway. If the fix is still applied on the target, an approver must also run `seawall fix reverse <plan>`.
+
 2.  Build and install the four programs as in step 1 of this guide.
 3.  Do step 2 of this guide again. It creates the user `seawall-lookup` when the machine does not have it.
 4.  Install the units of the gateway, the lookup service and the re-test. The unit of the re-test has no time limit, because `seawall retest` ends by itself. With an older unit, systemd can stop `seawall retest` early.

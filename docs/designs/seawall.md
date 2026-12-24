@@ -1192,6 +1192,7 @@ A hardware key there stops only the theft of the key.
             The block is the one of the apply intent, and the signature the one of the last `approval` line before it.
             The request is left out once the block's `not-after` passed more than 5 minutes ago.
             It is also left out when `fix_approve` does not accept the key that signed the block: `key_revoked`, `key_unknown` (also for an approval with no signature), `signature_invalid` or `approvers_file_invalid`.
+            A block that does not parse, such as one of an earlier version, gets no request, and `cancel` then holds the error `plan_malformed`.
             The gateway reads both approvers files again for each plan, and it does not check the owner of the key, because recovery has no caller and `fix_approve` checked it before the `apply`.
             A person who revokes a key wants nothing that it signed to run, and the `cancel` can be the first to give the block to the executor.
             The other steps do not change, so such a plan is settled when its `nonce` is `used`, or by the expiry below.
