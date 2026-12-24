@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Tests scripts/helper-sums.sh in its two modes: "linux", which the job helper-sums of .github/workflows/ci.yml
 # runs on the checksums of the Linux build, and "compare", which the job helper-compare runs on those of Linux
-# and macOS. It also reads ci.yml and release.yml: when the jobs run, what each one waits for, their rights,
-# and that a release compares both builds with helper/SHA256SUMS.release.
+# and macOS. It also reads ci.yml and release.yml: when the jobs run, what each one waits for, which checksums
+# it uploads and downloads, their rights, and that a release compares both builds with
+# helper/SHA256SUMS.release.
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)" || exit 1
@@ -140,6 +141,7 @@ has "helper-build" "$build" "          overwrite: true"
 build_macos="$(job "$ci" helper-build-macos)"
 has "helper-build-macos" "$build_macos" "    runs-on: macos-26"
 has "helper-build-macos" "$build_macos" "          overwrite: true"
+has "helper-build-macos" "$build_macos" "          name: helper-sums-macos"
 ! grep -q 'continue-on-error' <<<"$build_macos" || fail "helper-build-macos hides a failed build"
 ! grep -qE '^    if:' <<<"$build"$'\n'"$build_macos" || fail "a helper build does not always run"
 
@@ -161,6 +163,10 @@ has "helper-compare" "$compare" "          MACOS_RESULT: \${{ needs.helper-build
 [ "$(after "$compare" "Compare the checksums")" = "        if: always()" ] ||
   fail "the compare step does not always run"
 grep -qE '^          scripts/helper-sums\.sh compare ' <<<"$compare" || fail "helper-compare does not run the script"
+# Each system's own file, so that no build is compared with itself.
+has "helper-compare" "$compare" "          name: helper-sums-linux"
+has "helper-compare" "$compare" "          name: helper-sums-macos"
+has "helper-compare" "$compare" "            \"\${RUNNER_TEMP}/linux/SHA256SUMS\" \"\${RUNNER_TEMP}/macos/SHA256SUMS\" \\"
 for text in "$sums" "$compare"; do
   has "helper-sums or helper-compare" "$text" "    if: always()"
   ! grep -q 'continue-on-error' <<<"$text" || fail "helper-sums or helper-compare may fail without an effect"
@@ -175,12 +181,16 @@ for name in build build-macos; do
   has "release.yml, $name" "$text" "          overwrite: true"
 done
 has "release.yml, build-macos" "$text" "    runs-on: macos-26"
+has "release.yml, build-macos" "$text" "          name: macos-sums"
+has "release.yml, build-macos" "$text" "          path: helper/SHA256SUMS"
 unpublished="$(job "$release" not-published)"
 has "not-published" "$unpublished" "    needs: [build, build-macos]"
 has "not-published" "$unpublished" "    if: always() && needs.build-macos.result != 'success'"
 has "not-published" "$unpublished" "          exit 1"
 publish="$(job "$release" publish)"
 has "publish" "$publish" "    needs: [build, build-macos]"
+has "publish" "$publish" "          name: macos-sums"
+has "publish" "$publish" "          path: target/macos"
 # The step itself, in a folder like the workspace of the job.
 step="$(printf '%s\n' "$publish" | awk '/name: Check the helpers/ { on = 1 } /name: Publish/ { on = 0 } on' | sed -n '/run: |/,$p' | sed 1d)"
 [ -n "$step" ] || fail "publish has no step that checks the helpers"
