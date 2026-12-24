@@ -147,7 +147,7 @@ fn entries(reply: &Reply, records: &[&str]) -> Vec<String> {
     records.iter().map(|record| entry(name, record)).collect()
 }
 
-// Tag lists: DMARC, DKIM and MTA-STS.
+// Tag lists: DMARC and DKIM.
 
 fn trim(text: &str) -> &str {
     text.trim_matches([' ', '\t', '\r', '\n'])
@@ -603,7 +603,8 @@ pub fn spf_lookups(domain: &str, replies: &BTreeMap<String, Reply>) -> Outcome {
 
 // DMARC.
 
-/// Whether the first tag is `v=DMARC1`.
+/// Whether the first tag is `v=DMARC1`. Whitespace before it counts too: receivers can differ on such
+/// a record, and beside a second one it can make them discard both. [`parse_dmarc`] gives it no policy.
 fn is_dmarc(text: &str) -> bool {
     let first = text.split(';').next().unwrap_or_default();
     tags(first).first() == Some(&("v", "DMARC1"))
@@ -625,7 +626,9 @@ fn parse_dmarc(text: &str) -> Dmarc {
     let word = |name| tag(&tags, name).map(str::to_ascii_lowercase);
     let known = |word: &str| matches!(word, "none" | "quarantine" | "reject");
     let subdomains = [("sp", word("sp")), ("np", word("np"))];
-    let applies = !repeats_a_tag(&tags)
+    // The grammar has no whitespace before `v` (RFC 9989, section 4.8).
+    let applies = text.starts_with('v')
+        && !repeats_a_tag(&tags)
         && subdomains
             .iter()
             .all(|(_, value)| value.as_deref().is_none_or(known));
@@ -847,18 +850,56 @@ pub fn dkim_keys(selectors: &[(String, Reply)]) -> Outcome {
 
 // MTA-STS, CAA and aliases.
 
+/// The whitespace of the grammar of RFC 8461, section 3.1.
+const WSP: [char; 2] = [' ', '\t'];
+
 /// Whether the text starts with `v=STSv1`, with a `;` after optional whitespace.
 fn is_mta_sts(text: &str) -> bool {
     text.strip_prefix("v=STSv1")
-        .is_some_and(|rest| rest.trim_start_matches([' ', '\t']).starts_with(';'))
+        .is_some_and(|rest| rest.trim_start_matches(WSP).starts_with(';'))
 }
 
-/// Whether the record has one `id` of 1 to 32 letters and digits (RFC 8461, section 3.1).
-fn has_valid_id(text: &str) -> bool {
-    let tags = tags(text);
-    let mut ids = tags.iter().filter(|tag| tag.0 == "id").map(|tag| tag.1);
-    matches!((ids.next(), ids.next()), (Some(id), None)
-        if (1..=32).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+/// Whether a record that [`is_mta_sts`] accepts follows the grammar of RFC 8461, section 3.1, to its
+/// end and has one `id`. Senders ignore a record with a syntax error anywhere.
+fn valid_mta_sts(text: &str) -> bool {
+    let rest = text.strip_prefix("v=STSv1").unwrap_or_default();
+    // One `;` can end the record. Whitespace is valid only beside a `;`.
+    let fields = match rest.trim_end_matches(WSP).strip_suffix(';') {
+        Some(fields) => fields,
+        None if rest.ends_with(WSP) => return false,
+        None => rest,
+    };
+    let mut ids = 0;
+    // The first part is what stands between the version and its `;`.
+    for field in fields.split(';').skip(1) {
+        let Some((name, value)) = field.trim_matches(WSP).split_once('=') else {
+            return false;
+        };
+        let valid = if name == "id" {
+            ids += 1;
+            (1..=32).contains(&value.len())
+                && value.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        } else {
+            valid_extension(name, value)
+        };
+        if !valid {
+            return false;
+        }
+    }
+    ids == 1
+}
+
+/// Whether a field other than `id` has a valid name and a valid value.
+fn valid_extension(name: &str, value: &str) -> bool {
+    name.len() <= 32
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_-.".contains(&byte))
+        && !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && byte != b'=')
 }
 
 /// `mta_sts_record`, from the MX reply of the domain and the TXT reply of `_mta-sts.<domain>`. The
@@ -875,7 +916,7 @@ pub fn mta_sts_record(apex: &Reply, record: &Reply) -> Outcome {
     }
     match texts(record, is_mta_sts) {
         Ok(records) => {
-            let present = matches!(records.as_slice(), [one] if has_valid_id(one));
+            let present = matches!(records.as_slice(), [one] if valid_mta_sts(one));
             let value = if present { "present" } else { "missing" };
             Outcome::new(Judged::Value(value), entries(record, &records))
         }

@@ -695,13 +695,13 @@ The code behind these rules is `crates/domain/src/mail.rs`. It is pure: it sends
 
 **DMARC policy.** A record counts when its first tag is `v=DMARC1`. The policy follows RFC 9989, and RFC 7489 only for `pct`, which RFC 9989 removed and a receiver can still apply.
 
-*   The value is `none` when receivers can apply no policy: `p=none`, several records, a missing or unknown `p`, an unknown `sp` or `np`, or a tag that occurs twice.
+*   The value is `none` when receivers can apply no policy: `p=none`, several records, a missing or unknown `p`, an unknown `sp` or `np`, or a tag that occurs twice. A record with whitespace before `v` gives `none` too: the grammar has none there (section 4.8), and receivers can differ. `dmarc_record` still counts it.
 *   `t=y` asks receivers to apply the policy one level lower. So it gives `reject_partial` or `quarantine_partial`, as `pct` below 100 does. For receivers that follow RFC 9989, `p=quarantine` with `t=y` has the effect of `p=none`, so the spoofing level is then `high`.
 *   An unknown `t`, and a `pct` that is not a number from 0 to 100, count as absent.
 
 **DKIM keys.** `dkim_keys` reads RSA and Ed25519 keys. The size of an RSA key is the bit length of its modulus, and an Ed25519 key is never weak. A revoked key (an empty `p`), a key of another type and a malformed record count as no key.
 
-**MTA-STS, CAA and aliases.** `mta_sts_record` gives `no_mx` when the domain has no MX record, or only the null MX of RFC 7505. The `_mta-sts` answer is then not read. `present` needs exactly one record that starts with `v=STSv1;` and has one valid `id` (RFC 8461, section 3.1). Any CAA record of the domain counts as `present`, also a set without the tag `issue`. `cname_target` is `nxdomain` when the end of the host's alias chain does not exist.
+**MTA-STS, CAA and aliases.** `mta_sts_record` gives `no_mx` when the domain has no MX record, or only the null MX of RFC 7505. The `_mta-sts` answer is then not read. `present` needs exactly one record that starts with `v=STSv1;` and follows the grammar of RFC 8461, section 3.1, to its end, because senders ignore a record with a syntax error anywhere. Each part after the version is `name=value`, without whitespace around the `=` or in the value. Exactly one part is an `id`, of 1 to 32 letters and digits. Whitespace is valid only beside a `;`, and one `;` can end the record. Any other record is `missing`. Any CAA record of the domain counts as `present`, also a set without the tag `issue`. `cname_target` is `nxdomain` when the end of the host's alias chain does not exist.
 
 **Failed and cut answers.** A DNS answer that failed gives `check_failed` with its reason, never a value. That holds for each answer that an observation reads, also when another answer already shows a weakness. `spoofing_level` reads every answer that `dmarc_policy`, `spf_all` and `spf_lookups` read. A TXT list that the resolver cut to 64 entries, and a TXT record that it can have cut at 4 KiB, give `check_failed` with `limit`. For MX and CAA one record is enough, so a cut list counts.
 

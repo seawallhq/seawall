@@ -625,7 +625,9 @@ fn a_dmarc_record_is_counted_by_its_first_tag() {
             "missing",
         ),
         (&["v=DMARC1"], "one"),
-        (&[" v = DMARC1 ; p = reject", "other text"], "one"),
+        (&["v = DMARC1 ; p = reject", "other text"], "one"),
+        (&[" v=DMARC1; p=reject"], "one"),
+        (&[" v=DMARC1; p=none", "v=DMARC1; p=reject"], "multiple"),
         (&["v=DMARC1; p=none; p=none"], "one"),
         (&["v=DMARC1; p=reject", "v=DMARC1; p=reject"], "multiple"),
     ] {
@@ -690,6 +692,15 @@ fn the_dmarc_policy_is_what_receivers_apply() {
     ] {
         let record = format!("v=DMARC1; {tags}");
         assert_eq!(policy_of(&record), Judged::Value(expected), "{record}");
+    }
+    assert_eq!(
+        policy_of("v = DMARC1 ; p = reject"),
+        Judged::Value("reject")
+    );
+    // Whitespace before the first tag.
+    for space in [" ", "\t", "\n"] {
+        let record = format!("{space}v=DMARC1; p=reject");
+        assert_eq!(policy_of(&record), Judged::Value("none"), "{record:?}");
     }
     let two = dmarc_policy(&txt(DMARC, &["v=DMARC1; p=reject", "v=DMARC1; p=reject"]));
     assert_eq!(two.result, Judged::Value("none"));
@@ -778,9 +789,14 @@ fn an_mta_sts_record_is_present_only_in_its_form() {
     let name = "_mta-sts.example.test";
     let long = format!("v=STSv1; id={}", "a".repeat(32));
     let too_long = format!("v=STSv1; id={}", "a".repeat(33));
+    let long_name = format!("v=STSv1; id=1; {}=1", "a".repeat(32));
+    let too_long_name = format!("v=STSv1; id=1; {}=1", "a".repeat(33));
     for (records, expected) in [
         (&["v=STSv1; id=20260101T000000;"][..], "present"),
-        (&["v=STSv1 ;id = 1", "other text"], "present"),
+        (&["v=STSv1 ;id=1", "other text"], "present"),
+        (&["v=STSv1\t; \tid=1 ; "], "present"),
+        (&["v=STSv1; a.b-c_1=x:y; id=1"], "present"),
+        (&[&long_name], "present"),
         (&[&long], "present"),
         (&[], "missing"),
         (&[&too_long], "missing"),
@@ -790,6 +806,27 @@ fn an_mta_sts_record_is_present_only_in_its_form() {
         (&["v=STSv1; id=2026-01-01"], "missing"),
         (&["v=STSv1; id=1; id=2"], "missing"),
         (&["v=STSv10; id=1"], "missing"),
+        (&[" v=STSv1; id=1"], "missing"),
+        // One bad part makes the whole record invalid.
+        (&["v=STSv1; id=1; junk"], "missing"),
+        (&["v=STSv1; junk; id=1"], "missing"),
+        (&["v=STSv1; id=1; mode: enforce"], "missing"),
+        (&["v=STSv1; id=1; x=a b"], "missing"),
+        (&["v=STSv1; id=1; x=a=b"], "missing"),
+        (&["v=STSv1; id=1; x="], "missing"),
+        (&["v=STSv1; id=1; x=\u{e9}"], "missing"),
+        (&["v=STSv1; id=1; =x"], "missing"),
+        (&["v=STSv1; id=1; -x=1"], "missing"),
+        (&["v=STSv1; id=1; x+y=1"], "missing"),
+        (&[&too_long_name], "missing"),
+        (&["v=STSv1 ;id = 1"], "missing"),
+        (&["v=STSv1; id= 1"], "missing"),
+        (&["v=STSv1; ID=1"], "missing"),
+        // An empty part, and whitespace that is not beside a `;`.
+        (&["v=STSv1;; id=1"], "missing"),
+        (&["v=STSv1; id=1;; "], "missing"),
+        (&["v=STSv1; id=1 "], "missing"),
+        (&["v=STSv1; id=1;\n"], "missing"),
         (&["id=1; v=STSv1;"], "missing"),
         (&["v=STSv1; id=1", "v=STSv1; id=1"], "missing"),
     ] {
@@ -844,12 +881,13 @@ fn every_combination_of_dmarc_and_spf_has_its_spoofing_level() {
         Reject,
     }
     let reject = "v=DMARC1; p=reject";
-    let dmarc: [(&[&str], Policy); 15] = [
+    let dmarc: [(&[&str], Policy); 16] = [
         (&[], Policy::Open),
         (&[reject, reject], Policy::Open),
         (&["v=DMARC1; p=none"], Policy::Open),
         (&["v=DMARC1; p=reject; p=reject"], Policy::Open),
         (&["v=DMARC1; p=none; sp=reject"], Policy::Open),
+        (&[" v=DMARC1; p=reject"], Policy::Open),
         (&["v=DMARC1; p=quarantine; t=y"], Policy::Open),
         (&["v=DMARC1; p=quarantine; t=y; pct=50"], Policy::Open),
         (&["v=DMARC1; p=quarantine"], Policy::Partial),

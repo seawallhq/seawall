@@ -226,6 +226,7 @@ fn the_mail_cards_name_what_makes_a_record_invalid() {
                 "has p=none or no valid p, replace",
                 // The advice never lowers a policy.
                 "already has p=reject or p=quarantine, keep p.",
+                "Put v=DMARC1 at the very start of the record",
                 "invalid or repeated tag, and remove pct and t=y",
                 "When p itself is repeated, keep the strictest one",
             ],
