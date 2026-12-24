@@ -160,7 +160,7 @@ id = "ssh-match-overrides"
 title = "No Match block overrides a setting that Seawall checks"
 problem = "Some logins can follow other rules than the rest"
 problem_one = "The setting {item} has an exception for some logins"
-means = "The settings for logins over the network have an exception: some logins get their own rule. For example, everybody has 4 tries to log in, but one user has 20. The exception is about a setting that Seawall checks. It can be there on purpose, and it can be stricter or less strict."
+means = "The settings for logins over the network have an exception: some logins get their own rule. For example, everybody has 4 tries to log in, but one user has 20. The exception is about a setting that Seawall checks. It can be there on purpose, and it can be stricter, less strict or the same."
 why = "Most of the other checks look only at the general settings. If the exception is less strict, those checks do not show it. A login that it covers can then be more open than you expect."
 class = "human-only"
 profiles = ["strict"]
@@ -174,6 +174,7 @@ read = [{ fact = "sshd_match_keywords", unset_is = "clean", finding_when = { any
     "clientaliveinterval",
     "denygroups",
     "denyusers",
+    "disableforwarding",
     "gssapiauthentication",
     "hostbasedauthentication",
     "ignorerhosts",
@@ -257,7 +258,12 @@ problem = "People can pass other connections through this server"
 means = "People who can log in over the network can also pass other connections through this server. The setting allows one of two ways, or both: from their own computer through this server to other computers, or from this server back to their own computer and what it can reach."
 why = "The first way, for example: a person at home opens a database that only this server can reach. The second way, for example: a person lets programs on this server reach a computer in their home. Each way can get around a firewall."
 profiles = ["strict"]
-read = [{ fact = "sshd_option", argument = "allowtcpforwarding", finding_when = { not_equals = "no" }, unset_is = "finding" }]
+# sshd -T prints AllowTcpForwarding as it is written, also when DisableForwarding yes stops it.
+read = [
+  { fact = "sshd_option", argument = "allowtcpforwarding", finding_when = { not_equals = "no" }, unset_is = "finding" },
+  { fact = "sshd_option", argument = "disableforwarding", finding_when = { not_equals = "yes" }, unset_is = "finding" },
+]
+combine = "all"
 fix = { step = "sshd_set", setting = "allowtcpforwarding-no" }
 advice = "SSH forwards TCP connections, so an account of this server can reach other services of its network through it. To fix it, write AllowTcpForwarding no in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. Tunnels through this server stop, so a person or program that reaches another service through SSH loses it."
 refs = "cis-pending"
@@ -277,11 +283,19 @@ refs = "cis-pending"
 id = "ssh-x11-forwarding-off"
 title = "SSH does not forward X11"
 problem = "Programs here can open windows on a person's screen"
-means = "A person who logs in over the network can see windows of programs that run on this server. This happens only when the person's computer asks for it."
+means = "A person who logs in over the network can see windows of programs that run on this server. This happens only when the person's computer asks for it. Another setting can stop this, and the check cannot always tell."
 why = "The risk is for the person who connects in this way. Somebody who controls this server can then read what the person types and sees."
-read = [{ fact = "sshd_option", argument = "x11forwarding", finding_when = { not_equals = "no" }, unset_is = "finding" }]
+# DisableForwarding yes stops X11 only from the fix of CVE-2025-32728 on, and sshd -T prints the same
+# on both sides of the fix. So the check trusts it only on a package with the fix.
+read = [
+  { fact = "sshd_option", argument = "x11forwarding", finding_when = { not_equals = "no" }, unset_is = "finding" },
+  { fact = "sshd_option", argument = "disableforwarding", finding_when = { not_equals = "yes" }, unset_is = "finding" },
+  { fact = "package_version", argument = "openssh-server", finding_when = { version_below = "1:10.0p1-1" }, finding_when_by_distribution = { "debian 12" = { version_below = "1:9.2p1-2+deb12u6" }, "ubuntu 24.04" = { version_below = "1:9.6p1-3ubuntu13.11" }, "ubuntu 22.04" = { version_below = "1:8.9p1-3ubuntu0.13" } } },
+  { fact = "package_version", argument = "openssh-server", finding_when = { equals = "not-installed" } },
+]
+combine = "first-and-any"
 fix = { step = "sshd_set", setting = "x11forwarding-no" }
-advice = "SSH forwards X11, so a program on this server can read the keyboard and the screen of a person who signs in with X11 forwarding. To fix it, write X11Forwarding no in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. Graphical programs of this server no longer show on the client's screen."
+advice = "SSH forwards X11, so a program on this server can read the keyboard and the screen of a person who signs in with X11 forwarding. To fix it, write X11Forwarding no in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. Graphical programs of this server no longer show on the client's screen. DisableForwarding yes is not enough when openssh-server is older than the fix of CVE-2025-32728 or is not installed as a package, because SSH can then still forward X11."
 refs = "cis-pending"
 
 # Each comparison of the file checks is a read of its own, so a wrong mode or a wrong owner alone

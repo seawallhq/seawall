@@ -1627,6 +1627,7 @@ The keys:
 *   `combine` is `any` (a finding when any read is a finding, the default), `all` or `first-and-any`.
     `first-and-any` is a finding when the first read and at least one other read are findings, and needs two or more reads.
     It serves `pam-pwquality-classes`: `minclass` is below 4, and one of the four credits does not ask for its class.
+    It also serves `ssh-x11-forwarding-off`: `X11Forwarding` is not `no`, and `DisableForwarding` is not `yes` or the `openssh-server` package is not known to apply it to X11.
     `all` serves checks such as "no time daemon runs", which reads `unit chrony.service` and `unit systemd-timesyncd.service`.
 *   `retest` is `findings` (the default: the re-test timer re-runs the check when it has a closed finding, or an open one that only a person can fix, as "Re-test" in [seawall.md](seawall.md) says) or `always` (the re-test timer runs it on every target each time).
     `always` serves checks whose state can change without a fix: `boot-os-supported`, `firewall-seawall-tables-loaded`, `kernel-reboot-pending`, `package-below-fixed` and the advisory data checks.
@@ -1773,7 +1774,7 @@ For each area: the number of checks, the facts, the reversible steps, the human-
 
 | Area | Checks | Facts | Reversible steps | Human-only, and why |
 | --- | --- | --- | --- | --- |
-| `ssh` | 34 | `sshd_option`, `sshd_host_keys`, `sshd_match_keywords`, `file_meta`, `glob_meta`, `config_value`, `ssh_password_login` | `sshd_set`, `ssh_disable_password_login`, `file_restrict`, `glob_restrict` | `AllowUsers` and `AllowGroups`: the people are the site's, and a wrong list locks out its administrators. A setting that a `Match` block overrides: the steps write global drop-ins only |
+| `ssh` | 34 | `sshd_option`, `sshd_host_keys`, `sshd_match_keywords`, `file_meta`, `glob_meta`, `config_value`, `ssh_password_login`, `package_version` | `sshd_set`, `ssh_disable_password_login`, `file_restrict`, `glob_restrict` | `AllowUsers` and `AllowGroups`: the people are the site's, and a wrong list locks out its administrators. A setting that a `Match` block overrides: the steps write global drop-ins only |
 | `sudo` | 10 | `sudo_defaults`, `sudo_rules`, `file_meta`, `glob_meta`, `pam_stack`, `groups`, `package_version` | `sudo_default_set` (`use_pty`, `logfile`, `timestamp_timeout`) | `NOPASSWD` rules, `!authenticate` and `exempt_group` settings: removing one can break automation the tool cannot see. Who can use `su`: the site's choice |
 | `accounts` | 32 | `accounts`, `groups`, `shells`, `root_path`, `shell_settings`, `config_value`, `account_state` | `config_set` (`PASS_MAX_DAYS`, `PASS_MIN_DAYS`, `PASS_WARN_AGE`, `ENCRYPT_METHOD`, `UMASK`, `INACTIVE`), `account_lock`, `account_lock_empty`, `account_nologin` | Aging of existing accounts: a maximum age on an old password expires it at once. UID 0 other than root, duplicate UIDs, GIDs and names, members of `shadow`: a person decides which account is wrong. The root password |
 | `pam` | 21 | `pam_stack`, `config_value` | `config_set` of `pwquality` (drop-in) and `faillock` (line) | Adding or removing a PAM module, or removing `nullok`: PAM governs every login path, the console included, and `ssh_reconnect` tests only the tool's key login. Debian's `pam-auth-update` also rewrites the files. The `config_set` checks require the module check |
@@ -2135,7 +2136,8 @@ Ubuntu 26.04 LTS adds three machines.
     A variant's plant has `planted` actions only, and a read of it without `planted_value` fails on the variant.
     The plants of a variant run before the first plant that writes an entry of `/etc/passwd`, `/etc/shadow` or `/etc/group`, because an odd entry can stop the scripts of a package.
     The variant `dpkg-unreadable` of `package-below-fixed` installs the planted version, then appends a line without a colon to `/var/lib/dpkg/status` with `append_line`.
-    That line is not a dpkg field, so `dpkg-query` exits 2 and the check is `check_failed` with `read_failed`, as is every other check that reads `package_version`.
+    That line is not a dpkg field, so `dpkg-query` exits 2 and the check is `check_failed` with `read_failed`, as is every other check that reads `package_version`, except `ssh-x11-forwarding-off`.
+    That check stays a finding on a planted machine, because its first two reads, `x11forwarding` `yes` and `disableforwarding` `no`, prove it.
     Moving the file aside does not do it: `dpkg-query` then exits 1, the helper prints `not-installed`, and `version_below` is clean on it.
     The variant `ufw-allow-ssh` plants `firewall-ufw-rate-limit`: ufw is on, with the rules files that `ufw allow 22/tcp` writes.
     The variant `two-managers` plants `firewall-one-manager`: the same ufw beside the table of a clean machine.

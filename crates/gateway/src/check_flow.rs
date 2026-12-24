@@ -1242,6 +1242,8 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
                 "sshd_option usepam",
                 "sshd_option permituserenvironment",
                 "sshd_option x11forwarding",
+                "sshd_option disableforwarding",
+                "package_version openssh-server",
                 "package_version sudo",
                 "sudo_defaults",
                 "sudo_rules",

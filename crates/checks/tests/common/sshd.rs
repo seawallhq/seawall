@@ -36,9 +36,9 @@ pub const SSHD_CHECKS: [SshRow; 27] = [
     ("ssh-max-startups", "initial-access", true, Some("maxstartups-10-30-60"), &["maxstartups"]),
     ("ssh-pubkey-auth", "initial-access", true, Some("pubkeyauthentication-yes"), &["pubkeyauthentication"]),
     ("ssh-root-login-off", "initial-access", true, Some("permitrootlogin-no"), &["permitrootlogin"]),
-    ("ssh-tcp-forwarding-off", "initial-access", false, Some("allowtcpforwarding-no"), &["allowtcpforwarding"]),
+    ("ssh-tcp-forwarding-off", "initial-access", false, Some("allowtcpforwarding-no"), &["allowtcpforwarding", "disableforwarding"]),
     ("ssh-use-pam", "initial-access", true, Some("usepam-yes"), &["usepam"]),
     ("ssh-user-environment-off", "privilege-escalation", true, Some("permituserenvironment-no"), &["permituserenvironment"]),
-    ("ssh-x11-forwarding-off", "initial-access", true, Some("x11forwarding-no"), &["x11forwarding"]),
+    ("ssh-x11-forwarding-off", "initial-access", true, Some("x11forwarding-no"), &["x11forwarding", "disableforwarding"]),
     ("ssh-x11-localhost", "hardening", false, Some("x11uselocalhost-yes"), &["x11uselocalhost"]),
 ];

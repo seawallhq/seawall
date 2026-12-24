@@ -88,7 +88,7 @@ Any other form prints the usage and exits 2. So does a list with an empty or rep
 ```sh
 range/up.sh
 range/up.sh --variant dpkg-unreadable <dir>/run
-# ... each check that reads package_version on each planted machine is check_failed with read_failed ...
+# ... each check that reads package_version on each planted machine, except ssh-x11-forwarding-off, is check_failed with read_failed ...
 range/up.sh --variant-end <dir>/run
 range/down.sh
 ```
@@ -413,9 +413,9 @@ The other checks of the SSH server's settings read `sshd_option` or `sshd_match_
 | `ssh-max-startups` | `MaxStartups 10:30:100` | `sshd_option maxstartups`: `10:30:100` | `MaxStartups 10:30:60`: `10:30:60` |
 | `ssh-pubkey-auth` | Not planted: the tool signs in with a key | `sshd_option pubkeyauthentication`: `yes` | The default: `yes` |
 | `ssh-root-login-off` | `PermitRootLogin yes` | `sshd_option permitrootlogin`: `yes` | `PermitRootLogin no`: `no` |
-| `ssh-tcp-forwarding-off` | `AllowTcpForwarding yes` | `sshd_option allowtcpforwarding`: `yes` | `AllowTcpForwarding no`: `no` |
+| `ssh-tcp-forwarding-off` | `AllowTcpForwarding yes` | `sshd_option allowtcpforwarding`: `yes`, and `disableforwarding`: `no` | `AllowTcpForwarding no`: `no` |
 | `ssh-use-pam` | `UsePAM no` | `sshd_option usepam`: `no` | `UsePAM yes`: `yes` |
-| `ssh-x11-forwarding-off` | `X11Forwarding yes` | `sshd_option x11forwarding`: `yes` | `X11Forwarding no`: `no` |
+| `ssh-x11-forwarding-off` | `X11Forwarding yes` | `sshd_option x11forwarding`: `yes`, `disableforwarding`: `no`, and `package_version openssh-server`: the version of the image | `X11Forwarding no`: `no` |
 | `ssh-user-environment-off` | `PermitUserEnvironment yes` | `sshd_option permituserenvironment`: `yes` | `PermitUserEnvironment no`: `no` |
 | `ssh-log-level` | `LogLevel QUIET` | `sshd_option loglevel`: `SILENT` | `LogLevel VERBOSE`: `VERBOSE` |
 | `ssh-banner` | `Banner none` | `sshd_option banner`: `none` | `Banner /etc/issue.net`: `/etc/issue.net` |
@@ -603,7 +603,7 @@ The Debian images have no `cron`. So a clean Debian machine has no `/etc/crontab
 
 The planted package of `package-below-fixed` is `libde265-0`, the HEVC decoder library. It is in none of the cloud images. It has a security update after the release on each distribution. It depends only on libraries that the images have. Only a planted machine holds it, as it holds each package that a plant installs. A held package is state that a later package check can read. A clean machine needs no hold, because its apt jobs are masked.
 
-The variant `dpkg-unreadable` replaces the plant of `package-below-fixed` on each planted machine. It installs the planted version and then appends a line that is not a `dpkg` field to `/var/lib/dpkg/status`. `dpkg-query` then fails, so the check is `check_failed` with `read_failed`. So is each `package-*` check of `services`, because it reads `package_version` too. `at-allow-exists` reads it for the package `at`, so it is `check_failed` as well. No apt or `dpkg` command runs on the machine after it.
+The variant `dpkg-unreadable` replaces the plant of `package-below-fixed` on each planted machine. It installs the planted version and then appends a line that is not a `dpkg` field to `/var/lib/dpkg/status`. `dpkg-query` then fails, so the check is `check_failed` with `read_failed`. So is each `package-*` check of `services`, because it reads `package_version` too. `at-allow-exists` reads it for the package `at`, so it is `check_failed` as well. `ssh-x11-forwarding-off` reads it for `openssh-server` but stays a finding, because its two `sshd_option` reads prove the finding. No apt or `dpkg` command runs on the machine after it.
 
 ufw changes the state that the other firewall plants need. So two variants plant the last two firewall checks, on each planted machine:
 
