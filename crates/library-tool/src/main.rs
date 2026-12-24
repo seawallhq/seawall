@@ -8,8 +8,12 @@
 //!
 //! `seawall-library advisories-fixture` writes a fixed set of advisory data for the range, from the
 //! pins of the images in a machines file (`fixture.rs`).
+//!
+//! `seawall-library import-stig` writes the mapping of a DISA STIG to standard output, with every rule
+//! `unreviewed`, from the XCCDF file that DISA publishes (`import_stig.rs`).
 
 mod fixture;
+mod import_stig;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -18,7 +22,7 @@ use std::process::ExitCode;
 use checks::Library;
 use checks::plants::{Action, Password, Plants, Role, Verb};
 
-const USAGE: &str = "usage: seawall-library plants <machine> [<variant>] | seawall-library advisories-fixture --machines <file> --out <folder> [--data-time <time>] [--empty]";
+const USAGE: &str = "usage: seawall-library plants <machine> [<variant>] | seawall-library advisories-fixture --machines <file> --out <folder> [--data-time <time>] [--empty] | seawall-library import-stig <xccdf file> --version <V1R6> --source-url <url> --source-sha256 <hex>";
 
 /// The options of every apt-get call: those of range/provision.sh, and --no-install-recommends.
 /// Recommended packages would make a planted machine install two to four times as many packages,
@@ -40,13 +44,17 @@ fn main() -> ExitCode {
             Some(options) => fixture::run(&options).map(|()| String::new()),
             None => return usage(),
         },
+        [command, rest @ ..] if command == "import-stig" => match import_stig_options(rest) {
+            Some(options) => import_stig::run(&options),
+            None => return usage(),
+        },
         _ => return usage(),
     };
     match output {
-        Ok(script) => {
+        Ok(text) => {
             // Not print!, which panics on a closed pipe.
             let mut out = std::io::stdout().lock();
-            match out.write_all(script.as_bytes()).and_then(|()| out.flush()) {
+            match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     eprintln!("seawall-library: standard output: {e}");
@@ -91,6 +99,32 @@ fn fixture_options(args: &[String]) -> Option<fixture::Options<'_>> {
         out: out?,
         data_time,
         empty,
+    })
+}
+
+/// The arguments of import-stig: the file, then the three options in any order, each once. `None`
+/// for wrong ones.
+fn import_stig_options(args: &[String]) -> Option<import_stig::Options<'_>> {
+    let (file, options) = args.split_first()?;
+    let (mut version, mut source_url, mut source_sha256) = (None, None, None);
+    let mut args = options.iter();
+    while let Some(arg) = args.next() {
+        let slot = match arg.as_str() {
+            "--version" => &mut version,
+            "--source-url" => &mut source_url,
+            "--source-sha256" => &mut source_sha256,
+            _ => return None,
+        };
+        let value = args.next().filter(|value| !value.starts_with("--"))?;
+        if slot.replace(value.as_str()).is_some() {
+            return None;
+        }
+    }
+    Some(import_stig::Options {
+        file: Some(file.as_str()).filter(|file| !file.starts_with("--"))?,
+        version: version?,
+        source_url: source_url?,
+        source_sha256: source_sha256?,
     })
 }
 

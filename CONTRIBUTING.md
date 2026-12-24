@@ -139,7 +139,7 @@ Record each step in the review records of the task. Give the person, the date an
 
 ## Map a check to a benchmark
 
-A mapping file lists every rule of one version of a DISA STIG or a CIS Benchmark, with the checks that cover each rule. The files go into `checks-library/mapping/`. The library has none yet. "Mapping files" in [docs/designs/check_library_profiles.md](docs/designs/check_library_profiles.md) gives the format.
+A mapping file lists every rule of one version of a DISA STIG or a CIS Benchmark, with the checks that cover each rule. The files go into `checks-library/mapping/`. The library has none yet. "Mapping files" in [docs/designs/check_library_profiles.md](docs/designs/check_library_profiles.md) gives the format. To start the mapping of a new STIG, run `seawall-library import-stig`, as [crates/library-tool/README.md](crates/library-tool/README.md) says. It lists every rule as `unreviewed`.
 
 1.  In each mapping of a release that the check runs on, find the rules that the check covers. Add the check id to `checks` of each of these items.
 2.  Set the `status` of each item that you changed:

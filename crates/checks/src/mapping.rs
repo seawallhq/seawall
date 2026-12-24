@@ -327,13 +327,15 @@ fn cci(s: &str) -> bool {
     s.strip_prefix("CCI-").is_some_and(|s| digits_of(s, 6))
 }
 
-fn source_url(s: &str) -> bool {
+/// The form of `source_url`: an `https://` address.
+pub fn valid_source_url(s: &str) -> bool {
     s.strip_prefix("https://").is_some_and(|s| !s.is_empty())
         && s.chars().count() <= MAX_SOURCE_URL
         && !s.contains(|c: char| c.is_whitespace() || c.is_control())
 }
 
-fn sha256(s: &str) -> bool {
+/// The form of `source_sha256`: 64 lower-case hexadecimal digits.
+pub fn valid_source_sha256(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
@@ -356,13 +358,13 @@ impl Mapping {
             let source_url = at.form(
                 "source_url",
                 at.required("source_url", raw.source_url)?,
-                source_url,
+                valid_source_url,
                 &format!("an https:// address of at most {MAX_SOURCE_URL} characters"),
             )?;
             let source_sha256 = at.form(
                 "source_sha256",
                 at.required("source_sha256", raw.source_sha256)?,
-                sha256,
+                valid_source_sha256,
                 "64 lower-case hexadecimal digits",
             )?;
             let version = at.form("version", raw.version, stig_version, "V<n>R<n>")?;

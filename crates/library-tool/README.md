@@ -1,11 +1,12 @@
 # crates/library-tool
 
-This crate builds `seawall-library`, a build-time tool of the check library. It does not ship with Seawall. The tool has two commands for the test range:
+This crate builds `seawall-library`, a build-time tool of the check library. It does not ship with Seawall. The tool has these commands:
 
 *   `plants` writes the plant script of a range machine, a POSIX `sh` file. The script plants what [range/plants.toml](../../range/plants.toml) gives for the role and distribution of the machine.
 *   `advisories-fixture` writes a small, fixed set of advisory data for the images of the range.
+*   `import-stig` writes a mapping that lists every rule of a DISA STIG as `unreviewed`. A person then compares the rules with the check library.
 
-"Range formats" in [docs/designs/check_library.md](../../docs/designs/check_library.md) describes both range files. "Testing" in [docs/designs/check_library_advisories.md](../../docs/designs/check_library_advisories.md) describes the advisory data of the range.
+"Range formats" in [docs/designs/check_library.md](../../docs/designs/check_library.md) describes both range files. "Testing" in [docs/designs/check_library_advisories.md](../../docs/designs/check_library_advisories.md) describes the advisory data of the range. "Mapping files" in [docs/designs/check_library_profiles.md](../../docs/designs/check_library_profiles.md) describes the mappings.
 
 `range/up.sh` runs `plants` for each machine it starts and puts the script on the machine's seed. `range/provision.sh` runs the script inside the machine, as [range/README.md](../../range/README.md) says.
 
@@ -76,17 +77,57 @@ Each `[image.<name>]` table gives one release, that of the machines that name th
 
 The checks of [crates/advisories](../advisories/README.md) run on the data before the command makes the folder. They also run on the pins with `--empty`. After a write error, the command removes the folder again. If a run was killed, delete its folder before you use the same path again.
 
+## The command `import-stig`
+
+DISA publishes a STIG as a zip archive with one XCCDF file, whose name ends in `xccdf.xml`. Download the archive, compute its SHA-256, and unpack it outside the repository. Then run the command from the repository root:
+
+```sh
+cargo run --locked -p library-tool -- import-stig <xccdf file> --version <V1R6> --source-url <url> --source-sha256 <hex> > <new file> &&
+    mkdir -p checks-library/mapping &&
+    test ! -e checks-library/mapping/<short>.toml &&
+    mv <new file> checks-library/mapping/<short>.toml
+```
+
+`<new file>` is a path outside `checks-library/mapping/`, on the same file system as the repository. The `mv` is then one rename, and a stopped `mv` leaves no part of the mapping. `<short>` is the value of `short` in the output, such as `stig-ubuntu-24.04-v1r6`.
+
+Keep the file only when the command exits 0. A stopped run can leave a part of the mapping that is still valid TOML. Never write the output over a reviewed mapping, because that deletes its judgments.
+
+When the mapping exists already, `test` stops the command line without a message. The output then stays in `<new file>`.
+
+| Argument | Meaning |
+| --- | --- |
+| `<xccdf file>` | The XML file from the archive. It comes before the options |
+| `--version <V1R6>` | The version and release of the STIG. The command refuses a file of another release |
+| `--source-url <url>` | The `https://` address of the archive |
+| `--source-sha256 <hex>` | The SHA-256 of the archive, not of the XML file, as 64 lower-case hexadecimal digits. The command checks only the form, because it does not have the archive |
+
+All three options are required, in any order, each once.
+
+The output has the keys of the benchmark, then one `[[item]]` for each rule in the order of the file: `id`, `vuln_id`, `rule_id`, `severity`, `cci` and `status = "unreviewed"`. It holds no title, description, check or fix text of DISA. An `ident` of the system `http://cyber.mil/legacy` holds an id of the rule in an older STIG. The command skips it.
+
+So that no rule is left out, the command refuses the file in these cases:
+
+*   The file is not complete, is not UTF-8 text, or has a document type declaration.
+*   The command finds an XML error, such as a wrong end tag. It does not find every error in the parts that it does not read, such as a malformed attribute.
+*   The title is not that of a STIG for an LTS release of Ubuntu.
+*   A group has no rule or more than one, or a group or a rule stands at another place.
+*   The groups differ from those that a profile of the file selects, or a `select` is not `selected`.
+*   A rule has no id, no CCI, an `ident` of an unknown system, or a severity other than `high`, `medium` and `low`.
+*   A value does not have the form that a mapping needs, or an id occurs twice.
+
 ## Exit codes
 
-*   0: the script of `plants` is on standard output, or the folder of `advisories-fixture` is complete. `advisories-fixture` prints nothing.
-*   1: the tool refused the input, for example an unknown machine, a refused variant, a bad pin, an `--out` that exists, or a file that does not load. One line `seawall-library: <reason>` goes to standard error, and nothing to standard output. When the tool cannot write the script, for example to a closed pipe, it also prints one line, `seawall-library: standard output: <error>`.
+*   0: the script of `plants` or the mapping of `import-stig` is on standard output, or the folder of `advisories-fixture` is complete. `advisories-fixture` prints nothing.
+*   1: the tool refused the input, for example an unknown machine, a refused variant, a bad pin, an `--out` that exists, a refused STIG file, or a file that does not load. One line `seawall-library: <reason>` goes to standard error, and nothing to standard output. When the tool cannot write the script or the mapping, for example to a closed pipe, it also prints one line, `seawall-library: standard output: <error>`.
 *   2: the arguments are wrong. The usage line goes to standard error.
 
 ## Files
 
 *   [src/main.rs](src/main.rs): the arguments, and the command `plants` with the shell commands of each action. Its unit tests run the commands that change files with `sh` in a temporary folder, and only compare the text of the unit and package commands.
 *   [src/fixture.rs](src/fixture.rs): the command `advisories-fixture`.
+*   [src/import_stig.rs](src/import_stig.rs): the command `import-stig`.
 *   [tests/advisories_fixture_tests.rs](tests/advisories_fixture_tests.rs): reads the data of `advisories-fixture` with the checks of `crates/advisories`, and checks the refusals. Its table of kernel versions moves with the pins of the images.
+*   [tests/import_stig_tests.rs](tests/import_stig_tests.rs): runs `import-stig` on `tests/fixtures/xccdf-small.xml`, a made-up file, and compares the output with `tests/fixtures/xccdf-small.toml`. It also checks the refusals.
 *   [tests/plants_tests.rs](tests/plants_tests.rs): runs `plants` for each machine of `range/machines.toml` and each variant. It compares the output with the files of `tests/expected/`, and a file there that no run writes fails the test. It also checks the refusals.
 *   `tests/expected/`: the committed scripts, one per machine, `<machine>.sh`, and one per variant, `<machine>.<variant>.sh`. `scripts/check.sh` runs shellcheck on them. A copy of the folder is what `SEAWALL_RANGE_PLANTS` of `range/up.sh` names on a range host without `cargo`.
 
