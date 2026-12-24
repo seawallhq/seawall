@@ -54,7 +54,7 @@ The links are relative to the repository root. The specs in docs/designs/ descri
 - [specs/README.md](specs/README.md): the TLA+ models of the fix flow, signed plans and the record, their invariants and the trace conformance check
 - [crates/web/README.md](crates/web/README.md): the page of seawall web: its server, and the library that follows the record and folds it into the states of servers, runs and plans
 - [crates/xtask/README.md](crates/xtask/README.md): the build tool that builds and tests the static helper, writes helper/SHA256SUMS, compares a build with helper/SHA256SUMS.release, and builds the page of web/
-- [web/README.md](web/README.md): the source of the page, how to build and check it, and the form of its list of hashes. No program serves the page yet
+- [web/README.md](web/README.md): the source of the page, how to build and check it, and the form of its list of hashes
 - [helper/README.md](helper/README.md): the install files of the helper and the SHA-256 lines of its binaries
 - [scripts/README.md](scripts/README.md): the checks, the merge gate and the verifier
 - [range/README.md](range/README.md): the test range of six virtual machines

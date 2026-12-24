@@ -172,7 +172,7 @@ It does not mean the target is secure.
 | Lock-out guard | Scheduled reverse on the target, inside the helper | Review |
 | License | Apache-2.0 | Author |
 | Test range | Virtual machines, used for testing only | Author (virtual machines). Review (testing only) |
-| Page | The source of a page for the browser is in `web/`: SolidJS 2, bundled by esbuild, with no other package in the browser. The same source gives the same bytes in each folder and on each system. The built page is not in Git. No program serves it yet | Owner |
+| Page | The source of a page for the browser is in `web/`: SolidJS 2, bundled by esbuild, with no other package in the browser. The same source gives the same bytes in each folder and on each system. The built page is not in Git. `seawall web` serves it | Owner |
 | Approval | An approver signs each plan's block with their own key, and the helper on the target applies only a plan that a key enrolled there signed ([check_library.md](check_library.md), "Approver-signed plans") | Owner |
 
 ### What the tool places on a target
@@ -1439,7 +1439,8 @@ Crate order, each depending only on those before it: `evidence`.
 *   `web/` (Create): the source of the page, its lock file, its fonts, its build script `build.mjs` and its tests.
     `cargo run --locked -p xtask -- web-build` builds it into `web/dist/`, which Git ignores.
     [web/README.md](../../web/README.md) describes the output, the forbidden words and the size limits.
-    No program serves the page yet.
+    `src/session.ts` is the page's half of the contract with the server.
+    It exchanges the code in the address for a key, and asks for the user and the role.
 *   `crates/record-trace/` (Create): `seawall-record-trace`, a build-time program that converts the record of a run, and the helper calls of the `signed-plans` range case, into traces for `everystate conform`.
     It does not ship.
 *   `.github/workflows/release.yml` (Create): on a pushed version tag `vX.Y.Z`, rebuilds both helpers, checks them against `helper/SHA256SUMS.release` and publishes a GitHub release.
@@ -1913,7 +1914,7 @@ No route gives this data yet.
 *   `crates/web/build.rs`, `crates/web/src/page_list.rs` and `crates/web/src/page.rs` (Create): the page as a fixed list of files in the program.
     The build script takes the files that `web/dist/SHA256SUMS` lists, and ends the build when a name or a SHA-256 does not fit.
     Without that list, everything still builds, and the program has no page.
-    The page itself and the command that writes `web/dist/` are not built yet.
+    `cargo run --locked -p xtask -- web-build` writes `web/dist/`.
     No path of a request ever becomes the name of a file.
 *   `crates/web/src/server.rs` and `crates/web/src/request.rs` (Create): the server.
     *   The address.
@@ -2047,6 +2048,7 @@ When a quiet machine with 8 cores misses the limit, a saved point to start from 
 *   **Page**: the step `web` of `scripts/check.sh` runs `cargo run --locked -p xtask -- web-build --check`.
     It refuses a forbidden word, a type mistake and a file above its size limit, and compares two builds in two folders.
     The tests in `web/test/` plant each of these faults.
+    They also run the session of the page against a stand-in for the server.
     The step prints the SHA-256 of each file, so a person can compare a CI run on Linux with a build on macOS.
     Without Node.js, the step is a tool skip, which fails in CI.
 *   **Page server**: the tests of `crates/web` send each route a request with each wrong `Host`, `Origin`, `Sec-Fetch-Site`, code and key.

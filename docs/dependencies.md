@@ -49,7 +49,7 @@ Three updates are open: `russh` 0.67.1, `ssh-key` 0.7.1 and `rustix` 1.1.7. Ever
 
 ## Packages of the page
 
-The page in [web/](../web/README.md) uses these npm packages. No Rust crate needs them, and no program ships the page yet. `web/package.json` pins the exact version of each direct package. `web/package-lock.json` pins the SHA-512 of every package. `npm ci --ignore-scripts` installs them, so no package runs code at the install. The `ci` workflow also runs `npm audit signatures`, which checks the signature of the registry on each package.
+The page in [web/](../web/README.md) uses these npm packages. No Rust crate needs them. `seawall` holds the built page, which `seawall web` serves. `web/package.json` pins the exact version of each direct package. `web/package-lock.json` pins the SHA-512 of every package. `npm ci --ignore-scripts` installs them, so no package runs code at the install. The `ci` workflow also runs `npm audit signatures`, which checks the signature of the registry on each package.
 
 Checked on 2026-12-24 in the npm registry. Each version is the newest stable release on that day. The license is the one in the package's metadata.
 

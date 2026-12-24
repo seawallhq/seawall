@@ -1,6 +1,6 @@
 # web
 
-This folder holds the source of the page of Seawall. Today the page has the side bar, light and dark, and no data. No program serves it yet.
+This folder holds the source of the page of Seawall. `seawall web` serves the page ([crates/web](../crates/web/README.md)). Today it has the side bar, light and dark, the user and the role, and no data of a server.
 
 ## Build
 
@@ -10,7 +10,7 @@ Install Node.js 22.12.0 or later, which includes `npm`. CI uses the version that
 cargo run --locked -p xtask -- web-build
 ```
 
-The command installs the packages, checks the sources and writes the page to `web/dist/`. Git ignores that folder. [crates/xtask/README.md](../crates/xtask/README.md), "web-build", gives each step.
+The command installs the packages, checks the sources and writes the page to `web/dist/`. Git ignores that folder. The next build of `seawall` takes the page in. [crates/xtask/README.md](../crates/xtask/README.md), "web-build", gives each step.
 
 Before you push, run the command with `--check`:
 
@@ -34,7 +34,7 @@ It also runs the tests and builds the page a second time in another folder. It f
 | The style `app.css` | 50 KB |
 | The two fonts together | 140 KB |
 
-Never write a `style` attribute in the source. The content policy that is planned for the page blocks it. Put a color into a class, and a position into an SVG attribute.
+Never write a `style` attribute in the source. The content policy of the page blocks it. Put a color into a class, and a position into an SVG attribute.
 
 ## Output
 
@@ -75,15 +75,17 @@ A source is every file in `web/` except these:
 
 *   [index.html](index.html): the page that loads the script and the style.
 *   [src/](src/main.tsx): the code of the page in SolidJS 2, and its style.
+*   [src/session.ts](src/session.ts): the session. It keeps the contract that [crates/web](../crates/web/README.md) gives.
 *   [tokens.css](tokens.css): the colors of both modes, the sizes and the spaces, as CSS variables only.
 *   [fonts/](fonts/OFL.txt): the fonts Geist and Geist Mono with their license.
 *   [build.mjs](build.mjs): the checks and the bundle.
 *   [test/build.test.mjs](test/build.test.mjs): the tests of the build. Each one plants a fault that the build must refuse, or checks the list and the colors.
+*   [test/session.test.mjs](test/session.test.mjs): the tests of the session, with a stand-in for the browser and the server.
 
 ## Test
 
 `web-build --check` runs the tests. To run them alone after a build, use this command from `web/`:
 
 ```sh
-node --test test/build.test.mjs
+node --test test/build.test.mjs test/session.test.mjs
 ```

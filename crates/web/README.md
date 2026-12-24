@@ -6,11 +6,11 @@ The page shows the user and the role. No route gives the states of the record ye
 
 ## The files of the page
 
-The build script takes the page from `web/dist/` into the program. `web/dist/SHA256SUMS` lists the files, each as `<64 hex>  <name>`. Its last line has the name `sources` and is no file. The list must have `index.html`, and the other files are HTML, JavaScript, CSS, SVG or WOFF2. When a file does not fit its line, the build ends with the reason. Without the list, everything builds, and `seawall web` ends with `page_missing`. The page itself and the command that writes this folder are not built yet. "Checks by hand" uses the test page in its place.
+The build script takes the page from `web/dist/` into the program. `web/dist/SHA256SUMS` lists the files, each as `<64 hex>  <name>`. Its last line has the name `sources` and is no file. The list must have `index.html`, and the other files are HTML, JavaScript, CSS, SVG or WOFF2. When a file does not fit its line, the build ends with the reason. Without the list, everything builds, and `seawall web` ends with `page_missing`. `cargo run --locked -p xtask -- web-build` writes this folder from the source in [web/](../../web/README.md).
 
 ## The contract between the page and the server
 
-A page must do this:
+[web/src/session.ts](../../web/src/session.ts) is the page's half of this contract. A page must do this:
 
 1.  Take the code from the part of the address after `#`, and remove it from the address at once with `history.replaceState`. Do the same at the event `hashchange`. The browser loads nothing when a person pastes a new address into the same tab.
 2.  Send `POST /api/session` with the body `{"code":"<code>"}`, through `fetch` in its default mode. The answer is `{"key":"<key>"}`.
@@ -83,11 +83,10 @@ On Linux, three tests connect as the user `nobody`, with `sudo -n` and `python3`
 
 ## Checks by hand
 
-To try the test page in a browser, copy it to `web/dist/` and start the command:
+To try the page in a browser, build it and start the command:
 
 ```sh
-mkdir -p web/dist
-cp crates/web/tests/page/* web/dist/
+cargo run --locked -p xtask -- web-build
 cargo run --locked -p cli -- web
 ```
 
@@ -96,9 +95,9 @@ Paste the address into the browser and check these points:
 *   The page says your user and your role.
 *   The address line has no code any more.
 *   The page still says your user after a reload.
+*   A new address in the same tab opens the page again.
 *   "End this session" ends it, also after a reload.
-
-Then remove `web/dist/`.
+*   The console of the browser shows no refusal by the content policy.
 
 The next check measures the time to read a record of 1 GB. Run it on a quiet machine, because a busy machine gives a longer time. The test prints the load before and after. The folder must be empty, and the test leaves the record in it:
 

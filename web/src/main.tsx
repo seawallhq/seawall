@@ -1,5 +1,9 @@
 import { render, setTrustedTypesPolicy } from "@solidjs/web";
 import { App } from "./app";
+import { start, startAtNewAddress } from "./session";
+
+void start();
+addEventListener("hashchange", startAtNewAddress);
 
 // SolidJS makes its elements from markup that is fixed at build time. The policy of the page lets only
 // the policy with this name write markup, so it has to exist before the first render.

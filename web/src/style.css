@@ -85,6 +85,25 @@ h1 {
   font-weight: 500;
   letter-spacing: -0.01em;
 }
+.person {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--q);
+}
+.person bdi {
+  color: var(--ink);
+}
+.person button {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--line2);
+  border-radius: var(--radius);
+  color: var(--ink);
+  font-weight: 500;
+  white-space: nowrap;
+}
 .empty {
   border-top: 1px solid var(--line);
   padding: 48px 20px;
@@ -143,7 +162,8 @@ h1 {
   color: var(--q);
 }
 .side nav a,
-.mode {
+.mode,
+.person button {
   transition:
     background 100ms,
     color 100ms;
@@ -152,6 +172,9 @@ h1 {
 .mode:hover {
   background: var(--side-hover);
   color: var(--ink);
+}
+.person button:hover {
+  background: var(--hover);
 }
 .side nav a[aria-current] {
   background: var(--sel);
@@ -223,7 +246,19 @@ h1 {
     margin: 0;
   }
   .top {
-    padding: 0 12px 0 16px;
+    height: auto;
+    min-height: var(--header-height);
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    padding: 8px 12px 8px 16px;
+  }
+  .person {
+    flex-wrap: wrap;
+    margin-left: 0;
+    gap: 4px 12px;
+  }
+  .person button {
+    height: 44px;
   }
   .empty {
     padding-inline: 16px;

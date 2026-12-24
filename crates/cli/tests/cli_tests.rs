@@ -5804,13 +5804,13 @@ fn sign_in(address: &str) -> (String, String) {
 /// Whether the page is built in depends on `web/dist/` at the build, so this checks the case that
 /// holds.
 #[test]
-fn web_serves_the_page_or_says_that_it_is_not_built_yet() {
+fn web_serves_the_page_or_says_how_to_build_it() {
     if web::Page::built().is_none() {
         let out = run(&["web"]);
         assert_eq!(out.status.code(), Some(1));
         let error = stderr(&out);
         assert!(error.starts_with("seawall: page_missing: "), "{error}");
-        let reason = "The page itself is not built yet";
+        let reason = "`cargo run --locked -p xtask -- web-build`";
         assert!(error.contains(reason), "{error}");
         assert_eq!(stdout(&out), "fingerprint: unknown\n");
         let out = run(&["web", "--json"]);

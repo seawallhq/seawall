@@ -19,9 +19,9 @@ use web::{Page, PageServer, StartError};
 
 use crate::output::Outcome;
 
-/// Why there is no page. It names no command, because no command builds the page yet.
-const PAGE_MISSING: &str = "this program was built without the page. The page itself is not built \
-                            yet, so `seawall web` cannot open it today";
+/// Why there is no page, and how to get it.
+const PAGE_MISSING: &str = "this program was built without the page. In the source of Seawall, run \
+                            `cargo run --locked -p xtask -- web-build`, then build seawall again";
 
 /// Serves the page. It returns only when the page cannot start.
 pub(crate) fn web(as_json: bool) -> Outcome {

@@ -26,9 +26,13 @@ pub fn web_build(workspace: &Path, check: bool) -> Result<(), String> {
     remove_leftovers(&web)?;
     install(&web)?;
     if check {
-        // The file stands here by its name: with a folder, Node 22 fails, and a pattern without a
+        // The files stand here by their names: with a folder, Node 22 fails, and a pattern without a
         // match passes.
-        run(&web, "node", &["--test", "test/build.test.mjs"])?;
+        run(
+            &web,
+            "node",
+            &["--test", "test/build.test.mjs", "test/session.test.mjs"],
+        )?;
     }
     run(&web, "node", &["build.mjs", "dist.new"])?;
     if check {

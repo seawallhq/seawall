@@ -1230,8 +1230,6 @@ seawall web
 ```
 
 The command serves the page of Seawall on 127.0.0.1 to the user who runs it.
-The page itself is not built yet.
-A program that is built today has no page, and the command ends with `page_missing`.
 The page shows the user and the role: `operator`, `approver` or none.
 It shows no server yet, and it sends nothing to the gateway.
 [page.md](page.md) is the guide for a person.
@@ -1248,7 +1246,9 @@ Copy this address, do not click it. It works once, for 2 minutes.
 Enter gives a new address and ends the session. Ctrl-C ends the page.
 ```
 
-Each line on standard input makes a new address, which ends the session of the old one.
+A line on standard input makes a new address, which ends the session of the old one.
+Lines that arrive together make one address.
+Wait for the new address before you send the next line.
 The end of the input ends nothing.
 One more line then says that a new address needs a new start.
 That line starts with `The input has ended`.
@@ -1266,7 +1266,7 @@ Start the command again for a new address.
 | Reason | Exit | When |
 | --- | --- | --- |
 | `is_root` | 1 | The real or the effective user is root. |
-| `page_missing` | 1 | The program was built without the page. `detail` gives the reason. |
+| `page_missing` | 1 | The program was built without the page. `detail` gives the command that builds it. |
 | `user_check_failed` | 1 | On Linux, the kernel does not say who owns a connection (`NETLINK_SOCK_DIAG`). |
 | `bind_failed` | 1 | No port of 127.0.0.1 is free after 100 tries, or the system refuses one. |
 
