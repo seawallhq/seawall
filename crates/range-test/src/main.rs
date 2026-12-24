@@ -8,9 +8,11 @@
 //! `seawall-read` over SSH, and `guard-reverse` and `firewall-persist` apply their steps as
 //! `seawall-write`. Only `signed-plans`, `hardware-keys-only`, `one-sudo` and `time` read machine
 //! state through the admin channel, the QEMU guest agent of [`agent`]. `hardware-keys-only` also
-//! changes the approvers file through it, and `firewall-persist` restarts its machines through it.
-//! After a failed case, the program also reads the state of the apt jobs of the default machines
-//! through it. The cases, in the order of [`CASES`]:
+//! changes the approvers file through it. `firewall-persist` restarts its machines through it and
+//! changes an nftables table while the helper reads the rules. When a machine stops after its Linux
+//! has ended ([`console`]), `firewall-persist` resets it once through QEMU ([`qmp`]). After a
+//! failed case, the program also reads the state of the apt jobs of the default machines through the
+//! admin channel. The cases, in the order of [`CASES`]:
 //!
 //! *   `build`, then the check cases `full-check`, `clean-target`, `host-key`, `helper-checksum`,
 //!     `helper-fails` and `detect` ([`inspect`]).
@@ -66,10 +68,13 @@ use serde::Deserialize;
 mod agent;
 #[cfg(any(target_os = "linux", test))]
 mod connect;
+mod console;
 mod domain;
 mod expected;
 mod fixes;
 mod inspect;
+#[cfg(unix)]
+mod qmp;
 mod tools;
 
 use tools::Distribution;
