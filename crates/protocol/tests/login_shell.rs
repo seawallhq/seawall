@@ -115,7 +115,7 @@ fn other_lines_give_no_value() {
         "umask 8",
         "umask 02$X",
         "umask 1022",
-        "TMOUT=$T",
+        "TMOUT=9$T",
         "TMOUT=abc",
         "TMOUT=2147483648",
         "declare -g TMOUT=9",
