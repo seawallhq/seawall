@@ -245,8 +245,8 @@ impl Connection {
 /// Why a command gave no `Output`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunError {
-    /// Opening the channel or sending the command failed, or the channel open got no answer
-    /// within the timeout, so the command did not start.
+    /// Opening the channel or sending the command failed, the target refused the command, or the
+    /// channel open got no answer within the timeout, so the command did not start.
     NotStarted(String),
     /// The command started, and its stdout or its stderr went over `MAX_OUTPUT`.
     OutputTooLong,
@@ -369,12 +369,12 @@ pub async fn connect_again(
 /// caller to map. The command has `timeout` from the call, which covers opening the channel,
 /// starting the command and writing `stdin`, and at most `MAX_OUTPUT` bytes of stdout and of
 /// stderr. A channel open that gets no answer within `timeout` sent no command, so it ends as
-/// `RunError::NotStarted`. A command start that gets no answer within `timeout` ends as
-/// `RunError::TimedOut`, because the target can have started the command. The bytes of `stdin`
-/// go to the command's standard input, and the end of input follows them. With `None`, the end
-/// of input follows the command at once, so a helper mode that reads its standard input reads
-/// nothing. The executor's `apply` sends the plan block and its signature this way, and every
-/// other caller passes `None`.
+/// `RunError::NotStarted`, and so does a command that the target refuses. A command start that
+/// gets no answer within `timeout` ends as `RunError::TimedOut`, because the target can have
+/// started the command. The bytes of `stdin` go to the command's standard input, and the end of
+/// input follows them. With `None`, the end of input follows the command at once, so a helper mode
+/// that reads its standard input reads nothing. The executor's `apply` sends the plan block and
+/// its signature this way, and every other caller passes `None`.
 pub async fn run_command(
     connection: &mut Connection,
     command: &str,

@@ -15,7 +15,6 @@ use std::ops::ControlFlow;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use russh::client::{self, Handle};
@@ -33,6 +32,15 @@ pub(crate) const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 /// its time has passed. It is more than the 100 that the channel buffers, and it ends the run when
 /// the server never stops sending.
 const MAX_WAITING: usize = 128;
+
+/// How long a run of [`SshConnection::exec_lines`] still takes those messages. On a runtime with
+/// one thread, the session cannot read the socket while `on_line` runs, so it needs this time to
+/// hand over what came in meanwhile.
+const LATE_RESULT: Duration = Duration::from_millis(250);
+
+/// The longest idle and total time of a run, about 30 years. An `Instant` cannot hold the end of a
+/// time such as `Duration::MAX`.
+const MAX_TIME: Duration = Duration::from_secs(30 * 365 * 24 * 60 * 60);
 
 /// Where and how to connect.
 pub struct SshConfig {
@@ -62,9 +70,10 @@ pub struct LineLimits {
     pub max_line: usize,
     /// The most bytes of stdout and stderr together, line feeds included.
     pub max_total: usize,
-    /// How long the command may send no byte of output.
+    /// How long the command may send no byte of output. `Duration::MAX` sets no limit.
     pub idle: Duration,
-    /// How long the whole run may take, the opening of the channel included.
+    /// How long the whole run may take, the opening of the channel included. `Duration::MAX` sets
+    /// no limit.
     pub total: Duration,
 }
 
@@ -195,7 +204,7 @@ async fn close_in_time<F: Future>(close: F) {
 }
 
 /// The exit status and the output of one command.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Output {
     /// `None` when the channel closed with no exit status.
     pub exit: Option<u32>,
@@ -215,7 +224,8 @@ pub struct Ran {
 
 /// Why [`SshConnection::exec`] gave no [`Ran`].
 pub enum RunFail {
-    /// Opening the channel or sending the command failed, so the command did not start.
+    /// Opening the channel or sending the command failed, or the server refused the command, so
+    /// the command did not start.
     NotStarted(String),
     /// The command started, and its stdout or its stderr went over this limit.
     TooLong(usize),
@@ -306,13 +316,14 @@ pub struct SshConnection {
 impl SshConnection {
     /// Runs one command, with a limit on the bytes of stdout and of stderr, until `end`. The bytes
     /// of `stdin` go to the command's standard input, and the end of input follows them. With
-    /// `None`, the end of input follows the command at once. The end instant bounds the whole run,
-    /// the opening of the channel and the start of the command included. On the end instant, the
-    /// run closes the channel and returns the output received so far, marked as timed out, unless
-    /// the exit status has arrived already. A channel that closes with no exit status after the end
-    /// instant has passed is timed out too. Each close of the channel after an early end takes at
-    /// most `CLOSE_TIMEOUT`. A channel open that gets no answer before `end` is timed out and not
-    /// opened.
+    /// `None`, the end of input follows the command at once. The input is written while the output
+    /// is read, so a command can answer before it has read all of its input. The end instant bounds
+    /// the whole run, the opening of the channel and the start of the command included. On the end
+    /// instant, the run closes the channel and returns the output received so far, marked as timed
+    /// out, unless the exit status has arrived already. A channel that closes with no exit status
+    /// after the end instant has passed is timed out too. Each close of the channel after an early
+    /// end takes at most `CLOSE_TIMEOUT`. A channel open that gets no answer before `end` is timed
+    /// out and not opened.
     pub async fn exec(
         &mut self,
         command: &str,
@@ -321,90 +332,37 @@ impl SshConnection {
         stderr_limit: usize,
         end: Instant,
     ) -> Result<Ran, RunFail> {
-        let mut output = Output {
-            exit: None,
-            stdout: Vec::new(),
-            stderr: Vec::new(),
-        };
         // A target that never confirms the channel or the command would hold the run until the
         // session ends, so the end instant bounds both.
         let opening = tokio::time::timeout_at(end, self.handle.channel_open_session()).await;
         let Ok(opened) = opening else {
             return Ok(Ran {
-                output,
+                output: Output::default(),
                 timed_out: true,
                 opened: false,
             });
         };
-        let mut channel =
-            opened.map_err(|e| RunFail::NotStarted(format!("opening a channel: {e}")))?;
-        match tokio::time::timeout_at(end, channel.exec(true, command)).await {
-            Ok(started) => {
-                started.map_err(|e| RunFail::NotStarted(format!("starting the command: {e}")))?
-            }
-            Err(_) => {
-                close_in_time(channel.close()).await;
-                return Ok(Ran {
-                    output,
-                    timed_out: true,
-                    opened: true,
-                });
-            }
-        }
-        // A command that ended at once can have closed the channel already, and then the input and
-        // the end of input have no reader. The result below tells what happened.
-        let sent = async {
-            if let Some(input) = stdin {
-                let _ = channel.data(input).await;
-            }
-            let _ = channel.eof().await;
-        };
-        if tokio::time::timeout_at(end, sent).await.is_err() {
-            close_in_time(channel.close()).await;
-            return Ok(Ran {
-                output,
-                timed_out: true,
-                opened: true,
-            });
-        }
-        loop {
-            let msg = match tokio::time::timeout_at(end, channel.wait()).await {
-                Ok(Some(msg)) => msg,
-                Ok(None) => break,
+        let channel = opened.map_err(|e| RunFail::NotStarted(format!("opening a channel: {e}")))?;
+        let (mut reader, writer) = channel.split();
+        let result = async {
+            match tokio::time::timeout_at(end, writer.exec(true, command)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    return Err(RunFail::NotStarted(format!("starting the command: {e}")));
+                }
                 Err(_) => {
-                    close_in_time(channel.close()).await;
-                    // An exit status that arrived before the end instant is the command's result.
-                    let timed_out = output.exit.is_none();
                     return Ok(Ran {
-                        output,
-                        timed_out,
+                        output: Output::default(),
+                        timed_out: true,
                         opened: true,
                     });
                 }
-            };
-            let (buf, data, limit) = match msg {
-                ChannelMsg::Data { ref data } => (&mut output.stdout, data, stdout_limit),
-                ChannelMsg::ExtendedData { ref data, ext: 1 } => {
-                    (&mut output.stderr, data, stderr_limit)
-                }
-                ChannelMsg::ExitStatus { exit_status } => {
-                    output.exit = Some(exit_status);
-                    continue;
-                }
-                _ => continue,
-            };
-            if buf.len() + data.len() > limit {
-                close_in_time(channel.close()).await;
-                return Err(RunFail::TooLong(limit));
             }
-            buf.extend_from_slice(data);
+            read_output(&mut reader, &writer, stdin, stdout_limit, stderr_limit, end).await
         }
-        let timed_out = output.exit.is_none() && Instant::now() >= end;
-        Ok(Ran {
-            output,
-            timed_out,
-            opened: true,
-        })
+        .await;
+        end_channel(reader, &writer).await;
+        result
     }
 
     /// Runs one command and hands each line of its stdout to `on_line` when it arrives, without
@@ -416,9 +374,10 @@ impl SshConnection {
     /// stderr count toward `max_total` and are dropped. The idle time starts when the command is
     /// sent, and again after each output and the calls of `on_line` for it. An exit status that
     /// arrived before a time ran out is the result, also when the server keeps the channel open.
-    /// That holds too when `on_line` was still busy at that moment: the output, the exit status
-    /// and the end of the channel that already wait there are then taken first. When they hold no
-    /// result, their lines are not handed over.
+    /// That holds too when `on_line` was still busy at that moment: for at most `LATE_RESULT` more,
+    /// the run then takes the output, the exit status and the end of the channel that came in
+    /// meanwhile, up to `MAX_WAITING` messages. When they hold no result, their lines are not
+    /// handed over.
     ///
     /// Every early end of a command closes the channel, within `CLOSE_TIMEOUT`, and the session
     /// stays usable. When `total` passes before the server confirms the channel, no command runs
@@ -437,7 +396,7 @@ impl SshConnection {
         limits: LineLimits,
         on_line: impl FnMut(&[u8]) -> ControlFlow<()>,
     ) -> Result<Option<u32>, SshError> {
-        let end = Instant::now() + limits.total;
+        let end = end_of(limits.total);
         let opening = tokio::time::timeout_at(end, self.handle.channel_open_session()).await;
         let channel = opening
             .map_err(|_| SshError::Timeout)?
@@ -451,11 +410,7 @@ impl SshConnection {
             read_lines(&mut reader, &writer, stdin, limits, end, on_line).await
         }
         .await;
-        // The session waits while the buffer of an unread channel is full, and then it does not
-        // take the close either. Without a reader, it drops the rest of the output. The write of
-        // the input has ended with the run.
-        drop(reader);
-        close_in_time(writer.close()).await;
+        end_channel(reader, &writer).await;
         result
     }
 
@@ -476,10 +431,92 @@ fn lost_or_refused(step: &str, error: &russh::Error) -> SshError {
     }
 }
 
-/// The run of [`SshConnection::exec_lines`] after its command was sent, until `end`.
+/// The end of a time that starts now.
+fn end_of(time: Duration) -> Instant {
+    Instant::now() + time.min(MAX_TIME)
+}
+
+/// Closes the channel of a run that is over, within `CLOSE_TIMEOUT`. It does nothing when the
+/// server has closed the channel already.
 ///
-/// The input is written while the output is read: a server can wait for the client to read before
-/// it takes more input.
+/// The session waits while the buffer of an unread channel is full, and then it does not take the
+/// close either. Without a reader, it drops the rest of the output. The write of the input must
+/// have ended before, because the close waits behind it.
+async fn end_channel(reader: ChannelReadHalf, writer: &ChannelWriteHalf<client::Msg>) {
+    drop(reader);
+    close_in_time(writer.close()).await;
+}
+
+/// The next message of the channel, or `None` at its end. The input is written meanwhile, because a
+/// server can wait for the client to read before it takes more input. `writing` says whether the
+/// input still has bytes to write.
+async fn next_message(
+    reader: &mut ChannelReadHalf,
+    input: &mut (impl Future<Output = ()> + Unpin),
+    writing: &mut bool,
+) -> Option<ChannelMsg> {
+    loop {
+        tokio::select! {
+            msg = reader.wait() => return msg,
+            () = &mut *input, if *writing => *writing = false,
+        }
+    }
+}
+
+/// The run of [`SshConnection::exec`] after its command was sent, until `end`.
+async fn read_output(
+    reader: &mut ChannelReadHalf,
+    writer: &ChannelWriteHalf<client::Msg>,
+    stdin: Option<&[u8]>,
+    stdout_limit: usize,
+    stderr_limit: usize,
+    end: Instant,
+) -> Result<Ran, RunFail> {
+    // A command that ended at once can have closed the channel already, and then the input and the
+    // end of input have no reader. The messages of the channel tell what happened.
+    let mut input = pin!(async {
+        if let Some(stdin) = stdin {
+            let _ = writer.data(stdin).await;
+        }
+        let _ = writer.eof().await;
+    });
+    let mut writing = true;
+    let mut output = Output::default();
+    // The channel ends, or the end instant comes.
+    while let Ok(Some(msg)) =
+        tokio::time::timeout_at(end, next_message(reader, &mut input, &mut writing)).await
+    {
+        let (buf, data, limit) = match msg {
+            ChannelMsg::Data { ref data } => (&mut output.stdout, data, stdout_limit),
+            ChannelMsg::ExtendedData { ref data, ext: 1 } => {
+                (&mut output.stderr, data, stderr_limit)
+            }
+            ChannelMsg::ExitStatus { exit_status } => {
+                output.exit = Some(exit_status);
+                continue;
+            }
+            ChannelMsg::Failure => {
+                return Err(RunFail::NotStarted(
+                    "starting the command: the server refused it".into(),
+                ));
+            }
+            _ => continue,
+        };
+        if buf.len() + data.len() > limit {
+            return Err(RunFail::TooLong(limit));
+        }
+        buf.extend_from_slice(data);
+    }
+    // An exit status that arrived before the end instant is the command's result.
+    let timed_out = output.exit.is_none() && Instant::now() >= end;
+    Ok(Ran {
+        output,
+        timed_out,
+        opened: true,
+    })
+}
+
+/// The run of [`SshConnection::exec_lines`] after its command was sent, until `end`.
 async fn read_lines(
     reader: &mut ChannelReadHalf,
     writer: &ChannelWriteHalf<client::Msg>,
@@ -488,51 +525,42 @@ async fn read_lines(
     end: Instant,
     mut on_line: impl FnMut(&[u8]) -> ControlFlow<()>,
 ) -> Result<Option<u32>, SshError> {
-    let input = writer.data(stdin);
-    tokio::pin!(input);
+    // An error of the write alone does not end the run: the channel then ends and gives the result.
+    let mut input = pin!(async {
+        let _ = writer.data(stdin).await;
+    });
     let mut writing = true;
     let mut lines = Lines::new(limits);
-    let mut idle_end = Instant::now() + limits.idle;
+    let mut idle_end = end_of(limits.idle);
     loop {
         // Output that never stops is always ready, so the timeout alone would not end the run.
         if Instant::now() >= end {
-            return lines.late_result(reader, &mut on_line);
+            return lines.late_result(reader, &mut on_line).await;
         }
-        let next = async {
-            loop {
-                tokio::select! {
-                    msg = reader.wait() => return msg,
-                    // An error of the write alone does not end the run: the channel then ends
-                    // and gives the result.
-                    _ = &mut input, if writing => writing = false,
-                }
-            }
-        };
+        let next = next_message(reader, &mut input, &mut writing);
         let msg = match tokio::time::timeout_at(idle_end.min(end), next).await {
-            Err(_) => return lines.late_result(reader, &mut on_line),
+            Err(_) => return lines.late_result(reader, &mut on_line).await,
             Ok(None) => return lines.result(SshError::Closed),
             Ok(Some(msg)) => msg,
         };
         match lines.message(msg, &mut on_line)? {
             Taken::Break => return Ok(None),
-            Taken::Output => idle_end = Instant::now() + limits.idle,
+            Taken::Output => idle_end = end_of(limits.idle),
             Taken::Other => {}
         }
     }
 }
 
-/// The messages that wait in the channel now, at most `MAX_WAITING`, and whether the channel ended
-/// after them.
-fn waiting(reader: &mut ChannelReadHalf) -> (Vec<ChannelMsg>, bool) {
+/// The messages that the channel gives within `LATE_RESULT`, at most `MAX_WAITING`, and whether
+/// the channel ended after them.
+async fn waiting(reader: &mut ChannelReadHalf) -> (Vec<ChannelMsg>, bool) {
+    let end = Instant::now() + LATE_RESULT;
     let mut messages = Vec::new();
     while messages.len() < MAX_WAITING {
-        // Without `unconstrained`, tokio can hold back a message that is there, so that other
-        // tasks get their turn.
-        let next = pin!(tokio::task::unconstrained(reader.wait()));
-        match next.poll(&mut Context::from_waker(Waker::noop())) {
-            Poll::Ready(Some(msg)) => messages.push(msg),
-            Poll::Ready(None) => return (messages, true),
-            Poll::Pending => break,
+        match tokio::time::timeout_at(end, reader.wait()).await {
+            Ok(Some(msg)) => messages.push(msg),
+            Ok(None) => return (messages, true),
+            Err(_) => break,
         }
     }
     (messages, false)
@@ -603,12 +631,12 @@ impl Lines {
     /// The result of a run whose time has passed. `on_line` can have used up the time while the
     /// end of the run came in, so the messages that wait are read first. Without an end among
     /// them, they are dropped, so that no more lines hold the caller.
-    fn late_result(
+    async fn late_result(
         &mut self,
         reader: &mut ChannelReadHalf,
         on_line: &mut impl FnMut(&[u8]) -> ControlFlow<()>,
     ) -> Result<Option<u32>, SshError> {
-        let (messages, ended) = waiting(reader);
+        let (messages, ended) = waiting(reader).await;
         let decides =
             |msg: &ChannelMsg| matches!(msg, ChannelMsg::ExitStatus { .. } | ChannelMsg::Failure);
         if self.exit.is_none() && !ended && !messages.iter().any(decides) {
