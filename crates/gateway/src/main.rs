@@ -87,9 +87,9 @@ mod startup;
 mod unchanged;
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
-use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -113,8 +113,9 @@ use gateway::report;
 use gateway::run_line::{ListedTarget, RunLine, RunLineBody, Subject};
 use gateway::scope;
 use nix::errno::Errno;
-use nix::fcntl::{Flock, FlockArg};
+use nix::fcntl::{Flock, FlockArg, OFlag, openat};
 use nix::sys::signal::{SigSet, Signal};
+use nix::sys::stat::Mode;
 use nix::unistd::{Group, Uid, User};
 use protocol::plan_block::{PlanBlock, PlanError};
 use protocol::sums::{Arch, HelperSums, SumMatch};
@@ -3546,49 +3547,20 @@ fn fail(message: impl std::fmt::Display) -> ! {
     process::exit(1);
 }
 
-/// Takes the exclusive lock on the record folder, so only one gateway writes it. The lock lasts
-/// as long as the returned value.
-fn lock_record(record: &Path) -> Flock<File> {
-    if let Err(e) = create_dirs(record) {
-        fail(format_args!("creating {}: {e}", record.display()));
-    }
-    let path = record.join("gateway.lock");
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(&path)
-        .unwrap_or_else(|e| fail(format_args!("opening {}: {e}", path.display())));
+/// Takes the exclusive lock on the open record folder, so only one gateway writes it. The lock
+/// lasts as long as the returned value. `dir` is the path of the folder, for the error texts.
+fn lock_record(dir: &Path, folder: &File) -> Result<Flock<File>, String> {
+    let path = dir.join("gateway.lock");
+    let flags = OFlag::O_RDWR | OFlag::O_CREAT | OFlag::O_CLOEXEC;
+    let mode = Mode::from_bits_truncate(0o600);
+    let file = openat(folder, "gateway.lock", flags, mode)
+        .map(File::from)
+        .map_err(|e| format!("opening {}: {e}", path.display()))?;
     match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
-        Ok(lock) => lock,
-        Err((_, Errno::EWOULDBLOCK)) => fail("record in use"),
-        Err((_, e)) => fail(format_args!("locking {}: {e}", path.display())),
+        Ok(lock) => Ok(lock),
+        Err((_, Errno::EWOULDBLOCK)) => Err("record in use".into()),
+        Err((_, e)) => Err(format!("locking {}: {e}", path.display())),
     }
-}
-
-/// Creates `dir` and its missing parents, and syncs the parent of each directory it creates, so
-/// every new directory entry is on disk before the record writer relies on it.
-fn create_dirs(dir: &Path) -> io::Result<()> {
-    let mut missing = Vec::new();
-    let mut cur = dir;
-    while !cur.exists() {
-        missing.push(cur);
-        match cur.parent() {
-            Some(p) if !p.as_os_str().is_empty() => cur = p,
-            _ => break,
-        }
-    }
-    fs::create_dir_all(dir)?;
-    for d in missing.iter().rev() {
-        let parent = match d.parent() {
-            Some(p) if !p.as_os_str().is_empty() => p,
-            _ => Path::new("."),
-        };
-        File::open(parent)?.sync_all()?;
-    }
-    Ok(())
 }
 
 /// Connects to the socket and closes the connection. It never waits: tokio connects without
@@ -3909,9 +3881,12 @@ fn main() {
         fail(format_args!("starting the thread of the stop signals: {e}"));
     }
     // The lock comes before the open, so a second gateway never truncates a line that the first
-    // one is writing, and the record opens before the socket binds.
-    let _lock = lock_record(&config.record);
-    let mut writer = Writer::open(&config.record, RECORD_FILE_BYTES)
+    // one is writing, and the record opens before the socket binds. Both use the same open folder,
+    // so another folder that comes to the path cannot part them.
+    let folder = evidence::open_folder(&config.record)
+        .unwrap_or_else(|e| fail(format_args!("opening the record: {e}")));
+    let _lock = lock_record(&config.record, &folder).unwrap_or_else(|e| fail(e));
+    let mut writer = Writer::open_in(&config.record, folder, RECORD_FILE_BYTES)
         .unwrap_or_else(|e| fail(format_args!("opening the record: {e}")));
     let library = Library::built_in()
         .unwrap_or_else(|e| fail(format_args!("the built-in check library: {e}")));
@@ -3987,6 +3962,8 @@ fn main() {
 pub(crate) mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    use nix::fcntl::{FcntlArg, FdFlag, fcntl};
+
     use super::*;
 
     /// The gate and both reads can take their whole time, and the `cancel` still has all of its own.
@@ -4021,6 +3998,28 @@ pub(crate) mod tests {
             .unwrap(),
             profile: "baseline".into(),
         }
+    }
+
+    #[test]
+    fn the_lock_is_in_the_folder_that_is_open() {
+        let tmp = std::env::temp_dir().join(format!("gwu-{}-lock", process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let (dir, moved) = (tmp.join("record"), tmp.join("moved"));
+        let folder = evidence::open_folder(&dir).unwrap();
+        fs::rename(&dir, &moved).unwrap();
+        fs::create_dir(&dir).unwrap();
+
+        let lock = lock_record(&dir, &folder).unwrap();
+        assert!(moved.join("gateway.lock").exists());
+        assert!(!dir.join("gateway.lock").exists());
+        // A child process that inherits the file keeps the lock after the gateway ended.
+        let flags = fcntl(&*lock, FcntlArg::F_GETFD).unwrap();
+        assert!(FdFlag::from_bits_retain(flags).contains(FdFlag::FD_CLOEXEC));
+
+        assert_eq!(lock_record(&dir, &folder).unwrap_err(), "record in use");
+        drop(lock);
+        lock_record(&dir, &folder).unwrap();
+        fs::remove_dir_all(&tmp).unwrap();
     }
 
     #[test]

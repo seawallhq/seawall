@@ -577,6 +577,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     The unit does not let the gateway create the folder of `--advisories-dir` yet (not built yet).
     At start, after it settles unfinished actions and before it answers, the gateway imports the security data.
     At start it takes an exclusive lock on the file `gateway.lock` in the record folder and holds it until it exits, so a second gateway on the same record exits with code 1.
+    It opens the record folder once, and takes the lock and opens the writer through that handle, so both belong to the same folder ("Record", "One record").
     It writes only to the record that it read at its start ("Record", "One record").
     A second gateway on a socket that a gateway listens on also exits with code 1.
     The probe of an existing socket never waits, so on Linux a process that accepts nothing on it counts as listening too.
@@ -1044,6 +1045,8 @@ A hardware key there stops only the theft of the key.
     The writer keeps the record folder and the last file open from the start until the gateway exits.
     Before each line, it compares the device and inode numbers of both with those at the path, and the length of the file with the length after its last line.
     When one differs, or the folder is missing, the operation answers `record_failed` and nothing is written.
+    The same holds when another program made the next record file, and the gateway goes on without a restart once that file is out of the folder.
+    The gateway looks for that file last, because a second writer that changed the last file can have made the next one with lines of the record.
     The line goes through the open handles, and a new file is created relative to the open folder, so a swap after the comparison cannot redirect a line.
     The original folder at the path again is enough for the next request.
     A copy has other numbers, so the gateway works on it only after a restart: `gateway.lock` does not cover a copy.
@@ -1058,7 +1061,7 @@ A hardware key there stops only the theft of the key.
 *   **Unfinished actions.** At start, the gateway finds each intent with no outcome, uses up the signed block of the plan unless its key is revoked, asks the helper for `nonce` and `pending` on that target, writes an outcome from what it finds or `unknown` if it cannot tell, and refuses new plans for that target while the outcome is `unknown`.
     `crates/gateway/src/recover.rs` does it, and settles one plan with the same steps and the same rule after a failed `apply` of the running gateway (`fix_approve`, "Settlement of a failed apply"):
     *   Start order.
-        Lock the record folder, open the writer with the last file open for writing, read the whole record once with `evidence::read_chain` (`crates/gateway/src/startup.rs`, which also takes the approved check files, the taken ids and the imports of security data from it), set the stop state, run the recovery and write its lines, then bind the socket.
+        Open the record folder, take the lock on `gateway.lock` through that handle, open the writer on the same handle with the last file open for writing, read the whole record once with `evidence::read_chain` (`crates/gateway/src/startup.rs`, which also takes the approved check files, the taken ids and the imports of security data from it), set the stop state, run the recovery and write its lines, then bind the socket.
         The read must end at the writer's last line, or else another record came to the path and the start ends with code 1.
         No request runs before recovery ends.
         A record that cannot be read (also a broken chain or a malformed line), or a recovery line that cannot be written, ends the start with code 1 and `seawall-gatewayd: cannot read the record: <error>` or the error of the write: a gateway that starts anyway forgets the unfinished actions.
@@ -1467,13 +1470,14 @@ Crate order, each depending only on those before it: `evidence`.
     The design's `append` is `Writer::append` in `writer.rs`.
 *   `crates/evidence/src/event.rs` (Create): kinds, states and key order.
 *   `crates/evidence/src/writer.rs` (Create): `Writer::open` and `Writer::append`: serialise, append, flush, rotate by size.
-    `Writer::check` compares the open folder and file with the path, and `Writer::check_for_read` does it for a read ("Record", "One record").
+    `open_folder` opens the folder and creates it when it is missing, and `Writer::open_in` opens the writer on that handle, for a caller that locks the folder first.
+    `Writer::check` compares the open folder and file with the path and refuses a next record file that another program made, and `Writer::check_for_read` does it for a read ("Record", "One record").
 *   `crates/evidence/src/audit.rs` (Create): the check of a folder made for an auditor: the chain, the anchor, the file list and the stored content.
     [models_local_operation.md](models_local_operation.md), "Audit export", describes the folder.
 *   `crates/evidence/src/follow.rs` (Create): `Follower`, which checks files side by side, follows the record and reads a part of it again ("Record", "Following the record").
 *   `crates/evidence/tests/follow_tests.rs` (Create): files side by side against `verify_chain` on the samples and on broken copies, and parts that are read again.
 *   `crates/evidence/tests/audit_tests.rs` (Create): writes the sample audit folder, and checks it and changed copies of it.
-*   `crates/evidence/tests/chain_tests.rs` (Create): cases: edited line, removed line, swapped lines, continuation across two files, and another folder or file in the place of the record.
+*   `crates/evidence/tests/chain_tests.rs` (Create): cases: edited line, removed line, swapped lines, continuation across two files, another folder or file in the place of the record, and a next record file that another program made.
     It also writes each fixed sample with the crate, compares it byte for byte, and verifies it with `verify_chain`.
     With `scripts/tests/test_verify_chain.sh`, which runs `scripts/verify_chain.py` on the same samples, it shows that the crate and the verifier agree byte for byte.
 *   `crates/evidence/tests/sample/` (Create): the fixed samples, each a record and its last fingerprint in the anchor file format.

@@ -6,7 +6,7 @@ This crate is the library of the record: it writes record lines, reads them back
 
 *   [src/lib.rs](src/lib.rs): the entry point, with `read_all`, `record_files`, `verify_chain` and `read_chain`, which checks the chain and reads the lines in one pass. `Snapshot` fixes the end of the record, so a read can go on while the writer appends.
 *   [src/event.rs](src/event.rs): the versions, the kinds and the states of each version, the reasons of version 2 and the key order of a line.
-*   [src/writer.rs](src/writer.rs): `Writer::open` and `Writer::append`, which write, flush and start a new file by size. `Writer::check` refuses another record at the path.
+*   [src/writer.rs](src/writer.rs): `Writer::open` and `Writer::append`, which write, flush and start a new file by size. `Writer::check` refuses another record at the path and a next record file that another program made. `Writer::check_for_read` does the same for a caller that only reads. `open_folder` and `Writer::open_in` are for a caller that locks the folder first. The lock and the writer then belong to the same folder.
 *   [src/audit.rs](src/audit.rs): the check of a folder made for an auditor, and the form of its file list.
 *   [src/follow.rs](src/follow.rs): `Follower`, for a program that only reads. It checks the files side by side, looks for new lines, and reads a part of the record again. "Following the record" in the design gives the rules.
 *   [tests/audit_tests.rs](tests/audit_tests.rs): writes the sample audit folder, and checks it and changed copies of it.
