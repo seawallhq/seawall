@@ -554,6 +554,7 @@ mod ssh_server;
 mod tests {
     use std::net::TcpListener;
     use std::thread;
+    use std::time::Instant;
 
     #[cfg(target_os = "linux")]
     use nix::sys::socket::{Backlog, listen};
