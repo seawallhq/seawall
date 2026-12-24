@@ -494,7 +494,7 @@ pub fn shown(fact: &[u8]) -> String {
 pub mod linux {
     //! The fix cases on the range.
 
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -879,6 +879,8 @@ pub mod linux {
         open: Vec<u8>,
         /// The step that runs, for the message of a failure.
         step: RefCell<String>,
+        /// The resets of the whole case, over all its machines.
+        resets: &'a Cell<u32>,
     }
 
     impl Persist<'_> {
@@ -1201,6 +1203,7 @@ pub mod linux {
                 self.machine,
                 console::SILENCE.as_secs()
             );
+            self.resets.set(self.resets.get() + 1);
             qemu.system_reset().await
         }
 
@@ -1424,24 +1427,31 @@ pub mod linux {
     /// table is replaced. It also outlasts a restart with `nftables.service` and a firewall that
     /// conflicts with it enabled, and that firewall starts.
     /// After `reverse` and a restart, neither the table nor its file nor its mark is left. The case
-    /// sets the firewall plants of the machine aside and puts them back at its end. The record holds
-    /// no line of this case.
+    /// sets the firewall plants of the machine aside and puts them back at its end. Its last line, also
+    /// after a failure, has the number of resets. The record holds no line of this case.
     pub async fn firewall_persist(ctx: &mut Ctx) -> Result<Outcome, String> {
         let reader = Reader::new(ctx)?;
         let write_key = load_key(&ctx.run, Account::Write)?;
         let path = ctx.path("approver_ed25519");
         let approver = russh::keys::load_secret_key(&path, None)
             .map_err(|e| format!("{}: {e}", path.display()))?;
+        let resets = Cell::new(0);
+        let mut result = Ok(Outcome::Done);
         for (machine, _) in planted(ctx) {
-            let run = persists_on(&ctx.run, &reader, &machine, &write_key, &approver);
+            let run = persists_on(&ctx.run, &reader, &machine, &write_key, &approver, &resets);
             if let Err(e) = run.await {
                 for line in console::last_lines(&ctx.run, &machine) {
                     println!("{line}");
                 }
-                return Err(e);
+                result = Err(e);
+                break;
             }
         }
-        Ok(Outcome::Done)
+        println!(
+            "range-test: firewall-persist: resets of a machine: {}",
+            resets.get()
+        );
+        result
     }
 
     /// The case on one planted machine. An error names the machine and the step.
@@ -1451,6 +1461,7 @@ pub mod linux {
         machine: &str,
         write_key: &Arc<PrivateKey>,
         approver: &PrivateKey,
+        resets: &Cell<u32>,
     ) -> Result<(), String> {
         let mut case = Persist {
             reader,
@@ -1461,6 +1472,7 @@ pub mod linux {
             socket: run.join(format!("{machine}.qga")),
             open: Vec::new(),
             step: RefCell::new("before the first step".to_string()),
+            resets,
         };
         let result = async {
             case.open = case.port().await?;

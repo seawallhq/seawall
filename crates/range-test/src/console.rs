@@ -61,8 +61,9 @@ impl Silence {
 
 /// Whether the machine may be reset: what it wrote since its restart began ends with the kernel's
 /// restart line, it has been silent for [`SILENCE`] since then, and it was not reset before. The
-/// kernel writes that line last, so Linux has ended and nothing of the next start has run. After any
-/// later byte, the fault can lie in the start of the machine, and a reset would hide it.
+/// kernel writes that line last, so Linux has ended, and nothing of the next start has written to the
+/// console. After any later byte, the fault can lie in the start of the machine, and a reset would
+/// hide it.
 pub fn reset_is_due(since: Option<&[u8]>, silent: Duration, was_reset: bool) -> bool {
     !was_reset && silent >= SILENCE && since.is_some_and(ends_with_the_restart_line)
 }

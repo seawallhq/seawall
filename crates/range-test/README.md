@@ -78,7 +78,8 @@ Without `--out` and `--export`, the program writes no file outside its scratch f
 Each case that passes prints `ok <case>`, and a skipped case `skip <case>: <reason>`.
 The first failure prints `FAIL <case>: <what differed>` and stops the run.
 For a wrong check line, the message has the items, the reason and the details of the results.
-The details name the port of a finding, for example.
+The items name the port of a finding, for example.
+The details hold the error of a failed read.
 After it come the last 20 lines of the output of the gateway and of the executor, when they wrote any.
 Then comes one line for each default machine of the chosen distributions, with the state of its apt jobs ("The apt jobs after a failure" below).
 The last line is `range-test: PASS` or `range-test: FAIL <case>`.
@@ -294,6 +295,12 @@ The log then has this line, with the state that QEMU gives:
 
 ```text
 range-test: firewall-persist: debian-planted wrote nothing after the kernel's restart line for 60 seconds, QEMU says running: reset once
+```
+
+The case ends with the number of resets on all machines, also when it fails:
+
+```text
+range-test: firewall-persist: resets of a machine: 1
 ```
 
 A machine that halts, hangs in its shutdown or writes anything after that line gets no reset.
