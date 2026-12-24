@@ -86,7 +86,7 @@ The `[defaults]` table of each area file but `boot.toml` lists the four releases
 
 #### When a check cannot tell
 
-`accounts-root-umask` and `accounts-shell-timeout` read the login files of `root` and do not run them. The helper knows a list of lines. At any other line it stops, because that line can change the umask or `TMOUT` in a way that the helper cannot see. Both checks then have the state `check_failed` and the reason `cannot_tell`. One line is enough for both, also when it can change only one of the two values.
+`accounts-root-umask` and `accounts-shell-timeout` read the login files of `root` and do not run them. The helper knows a list of lines. At any other line it stops, because that line can change the umask or `TMOUT` in a way that the helper cannot see. Both checks then have the state `check_failed` and the reason `cannot_tell`. One line is enough for both, also when it can change only one of the two values. The helper also stops at some lines that Debian or Ubuntu ships. An earlier line or another file can change what these lines do.
 
 The check then has no answer: the server does not count as clean, and there is no finding.
 
@@ -96,12 +96,15 @@ Look at the file and the line that the check names, such as `/etc/profile line 1
 *   Move the line out of the login files.
 *   Keep the line, and read the values yourself. Log in as `root` and run `umask` and `echo $TMOUT`. The umask must be `0027` or `0077`, and `TMOUT` must be from 1 to 900. `readonly -p` must list `TMOUT`.
 
+If the check names a line that Debian or Ubuntu ships in that file, leave the line as it is. The cause is an earlier line, or a file that the shipped line looks for. [helper/install.md](../helper/install.md), "The account and login files", lists these cases after "The fact also ends this way in these cases".
+
 The check names only the first such line. After you change it, run the check again, because a later line can stop it too.
 
-Two causes are common:
+Three causes are common:
 
 *   A version manager, such as one for Node.js or Python, added lines to the `.bashrc` of `root`.
 *   A line exports a variable that is not on the list, such as `export APP_ENV=production`.
+*   A line puts a folder first in `PATH`, such as `export PATH=/usr/local/go/bin:$PATH`. The check then names a later shipped line, such as the one with `lesspipe` in the `.bashrc` of `root`. If the order of the folders does not matter to you, write `export PATH=$PATH:/usr/local/go/bin`.
 
 ### The login stack checks
 

@@ -659,7 +659,7 @@ The helper does not evaluate shell code. It knows a closed list of lines:
 *   `TMOUT=<seconds>`, alone or after `export`, `readonly`, `declare` or `typeset`. The last two take the options `-r` and `-x`. `readonly TMOUT`, `export TMOUT` and `unset TMOUT` count too.
 *   A source command, `.` or `source`, for one of the files that the table of commands above names for `shell_settings`. `~`, `$HOME` and `${HOME}` can stand for `/root`. A test of the same file can stand before it, as in `[ -f ~/.bashrc ] && . ~/.bashrc`, or around it with `if`. Only spaces and tabs can separate the words, so a line with a Windows line end is not on the list.
 *   An assignment to one of the variables that the next list names, with plain text or values such as `$HOME`. It can stand alone or after `export`, `declare` or `typeset`. `unset` of such a variable counts too.
-*   An assignment to `PATH`.
+*   An assignment to `PATH`. A value that does not start with `$PATH:` can end the fact at a later shipped line, as the cases after these lists say.
 *   `alias` with plain text. The name cannot be a command that the helper knows, and no part of it can be a word of a shipped command. So `alias run-parts=...` is not on the list.
 *   Comments, and `echo`, `true`, `:`, `mesg`, `stty`, `clear`, `date`, `uptime`, `uname` and `hostname` with plain words.
 *   The commands of the login files that Debian 11 to 13 and Ubuntu 20.04 to 26.04 ship, word for word. [login_forms.txt](../crates/protocol/src/parse/login_forms.txt) holds them.
@@ -682,6 +682,9 @@ The fact also ends this way in these cases:
 *   One of root's own files for `bash-completion` exists, and a shipped file reads it.
 *   `/etc/byobu/autolaunch` exists, and a shipped file tests for it. `byobu` then starts another program at the login.
 *   `/etc/profile` reads a file of `/etc/profile.d` whose name has other characters than letters, digits, `_`, `-` and `.`. The place is then the line of `/etc/profile`.
+*   A value of `PATH` does not start with `$PATH:`, and a shipped line with `run-parts`, `dircolors` or `lesspipe` comes later. Another folder can then hold another program of that name. The place is then the shipped line. `PATH=$PATH:/opt/bin` keeps the value, and `PATH=/opt/bin:$PATH` does not.
+*   A file of `/etc/profile.d` has a shipped command with `eval "$(`, such as `eval "$(dircolors)"`. Another file of the folder can change `PATH` before it. In the `.bashrc` of root, the same command keeps the value.
+*   A shipped line looks for `/etc/profile.d/vte*.sh`, and a file with such a name exists. `/etc/bash.bashrc` of Ubuntu 26.04 has that line.
 *   A file has a NUL character in a line. bash does not read a file with many of them.
 *   The login files have more than 20,000 lines together, or source more than 256 files.
 
@@ -692,7 +695,7 @@ On Debian 13 and Ubuntu 26.04, `/etc/profile` calls the program `run-parts` to l
 *   An earlier line gives a variable a value with `~` and a name, such as `export LESS=~deploy`. The home folder of that account can have a path of any length. `~` alone, `~/` and `~:` do not count.
 *   An earlier line is a shipped command with `dircolors`. Its output comes from `~/.dircolors`, which can have any size.
 
-To get a value, change the line to one of the list, or move it out of the login files.
+To get a value, change the line to one of the list, or move it out of the login files. If the place is a line that the distribution ships in that file, leave the line as it is. Change what the case names instead, such as the earlier line or the file.
 
 A real login can still differ from `shell_settings` in these cases:
 

@@ -1559,7 +1559,8 @@ The reasons of `check_failed` are:
 *   `cannot_tell`: the helper read a file of the target and does not know what a line of it does.
     No read is a finding.
     The `detail` of the read names the file and the line, such as `/etc/profile line 12`.
-    [helper/install.md](../helper/install.md), "The account and login files", lists the lines that the helper knows.
+    That line can be one that Debian or Ubuntu ships, and the cause is then an earlier line or another file.
+    [helper/install.md](../helper/install.md), "The account and login files", lists the lines that the helper knows and these cases.
 *   `deadline`: a read passed its deadline, and no read is a finding.
 *   `unexpected_value`: the helper printed a value that the fact cannot print.
 *   `release_unknown`: `boot-os-supported` does not know the Debian or Ubuntu release of the target, such as one that is newer than the installed Seawall.
