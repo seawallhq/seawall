@@ -70,6 +70,7 @@ The specs in `docs/designs/` also describe parts that are not built yet. They co
 *   The threat model, for the operator: [docs/threat-model.md](docs/threat-model.md)
 *   What Seawall can send, and the model settings, for the operator: [docs/model.md](docs/model.md)
 *   The libraries and tools, with their versions: [docs/dependencies.md](docs/dependencies.md)
+*   How to rebuild the command line and compare the bytes: [docs/reproducible-builds.md](docs/reproducible-builds.md)
 *   The Dagger and sccache pilot, with its recommendation: [docs/dagger-pilot.md](docs/dagger-pilot.md)
 *   The license, Apache-2.0: [LICENSE](LICENSE)
 *   How to report a flaw: [SECURITY.md](SECURITY.md)

@@ -16,3 +16,11 @@ codegen-units = 1
 panic = "abort"
 strip = true
 debug = false
+
+# The command line for a release, built by crates/xtask: docs/reproducible-builds.md. `strip` and
+# `codegen-units` are the only departures from `release`.
+[profile.cli]
+inherits = "release"
+codegen-units = 1
+strip = true
+debug = false

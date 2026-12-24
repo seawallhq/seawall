@@ -6,9 +6,11 @@ The command `web-build` builds the page of [web/](../../web/README.md).
 
 Two more commands serve the tests of the workspace. `test-run` finds a test that runs twice, and `test-lines` counts the lines of tests and of the product.
 
-"Reproducible builds" in "The Rust helper" of [docs/designs/check_library.md](../../docs/designs/check_library.md) gives the flags.
+For a release, `xtask` builds the command line `seawall` for Linux and macOS. It also writes the checksum file of a folder and compares two files.
 
-`scripts/check.sh`, `range/up.sh`, `range/domain/up.sh` and `ci.yml` run `helper-build`, and `release.yml` runs `helper-build --check-release`. `scripts/check.sh` also starts its test binaries through `test-run`, and `ci.yml` runs `test-lines` on a pull request. `scripts/check-integration.sh` runs `helper-test` for aarch64 before the range starts. [helper/install.md](../../helper/install.md) tells a person to build and check the binaries with `helper-build`.
+"Reproducible builds" in "The Rust helper" of [docs/designs/check_library.md](../../docs/designs/check_library.md) gives the flags of the helper. [docs/reproducible-builds.md](../../docs/reproducible-builds.md) tells a person how to rebuild the command line and compare it.
+
+`scripts/check.sh`, `range/up.sh`, `range/domain/up.sh` and `ci.yml` run `helper-build`, and `release.yml` runs `helper-build --check-release`. `scripts/check.sh` also runs `cli-check` for Linux amd64 and starts its test binaries through `test-run`, and `ci.yml` runs `test-lines` on a pull request. `scripts/check-integration.sh` runs `helper-test` for aarch64 before the range starts. [helper/install.md](../../helper/install.md) tells a person to build and check the binaries with `helper-build`.
 
 ## Commands
 
@@ -18,6 +20,10 @@ Run each command from the repository root:
 cargo run --locked -p xtask -- helper-build [--target <triple>] [--check-release]
 cargo run --locked -p xtask -- helper-test --target <triple>
 cargo run --locked -p xtask -- web-build [--check]
+cargo run --locked -p xtask -- cli-build --target <triple> [--release <name>]
+cargo run --locked -p xtask -- cli-check --target <triple> [--release <name>]
+cargo run --locked -p xtask -- sums <folder>
+cargo run --locked -p xtask -- compare <file> <file>
 cargo run --locked -p xtask -- test-lines <base>
 ```
 
@@ -27,7 +33,7 @@ Only `scripts/check.sh` calls `test-run`, as the runner of cargo:
 xtask test-run <ledger> <refuse|skip> <test binary> [<argument of the test binary>...]
 ```
 
-`<triple>` is `x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl`. `rust-toolchain.toml` lists both targets, so rustup installs them with the toolchain. When rustup has not added them yet, add them by hand:
+`<triple>` is `x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl`. `cli-build` and `cli-check` also take `aarch64-apple-darwin` and `x86_64-apple-darwin`, on macOS only. `rust-toolchain.toml` lists both Linux targets, so rustup installs them with the toolchain. When rustup has not added them yet, add them by hand:
 
 ```sh
 rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
@@ -138,13 +144,49 @@ The second build installs its own packages. A link to the first `node_modules/` 
 
 When you stop only `xtask` with `kill`, its `npm` or `node` can still run and disturb the next `web-build`. If that one fails, wait until the old program ends. Then run `web-build` again.
 
+### cli-build
+
+`cli-build` builds `seawall` for one target and copies it to `target/seawall/seawall-<triple>`. It prints the checksum line of the program on standard output:
+
+```text example
+<64 lower-case hex>  seawall-<triple>
+```
+
+It runs this command from the repository root:
+
+```sh
+cargo build --locked -p cli --bin seawall --profile cli --target <triple> --target-dir <workspace>/target/xtask/cli-<hash>
+```
+
+Run `helper-build` first. The gateway embeds `helper/SHA256SUMS`. Without that file, or with the sums of other sources, the build fails and names the command. For a program with the page of `seawall web`, also run `web-build`. Without `web/dist/`, the build passes and the program has no page.
+
+`--release <name>` compiles a release name into the program, and `seawall --version` prints it. The name has the form of a release tag, `v1.2.3`. `cli-build` does not check that the tag exists or that the source is the one of the tag.
+
+After a build for Linux, `cli-build` reads the ELF headers. It fails when the program names a program interpreter or a shared library.
+
+### cli-check
+
+`cli-check` builds the program in this folder and in a copy of the source in `target/xtask/cli copy/other folder/`. The copy has the files that git tracks and the new files that git does not ignore. It also has the files that git ignores and the program embeds: the two generated files of `helper-build` and the page in `web/dist/`. git lists them all, so `cli-check` needs a git clone. It then makes these checks:
+
+*   The two programs are equal byte for byte.
+*   The program holds no path of this machine: the two source folders, the cargo home, the rustup home, the library folder of zig and the home folder. A folder behind a symbolic link counts under both names. A home folder with one part, such as `/root`, does not count, because Seawall names that folder itself. `/seawall` and `/cargo` do not count, because every program holds these names ("The flags").
+*   When the program runs on this host, its `--version` prints the given release name. Without one, it prints `not a release build`.
+
+After a pass, it prints the same line as `cli-build`. It never writes `target/seawall/`.
+
+### sums and compare
+
+`sums` writes `<folder>/SHA256SUMS` with one line for each file of the folder, sorted by name. `sha256sum -c` and `shasum -a 256 -c` read the file. `sums` refuses an empty folder, a subfolder and a symbolic link. It also refuses a name that is not UTF-8 or holds a backslash or a control character. A refusal leaves an existing `SHA256SUMS` as it is.
+
+`compare` prints `equal: <SHA-256>` for two equal files. For different files, it prints both sizes, both checksums and the first different byte on standard error, and exits 1.
+
 ### Exit codes
 
 | Code | When |
 | --- | --- |
 | 0 | The command succeeded. |
-| 1 | A `cargo` run failed, an output is missing, a source changed during the build, the running `xtask` was built from other sources, a file cannot be read, written or locked, a `--check-release` line differs, or `helper-test` runs off Linux. In `web-build`: `npm` or `node` is missing or failed, the two builds differ, or a file cannot be read, written or renamed. In `test-run`: a test runs twice, the program is a doc test, or the test list, the ledger or the binary cannot be used. In `test-lines`: `git` failed. |
-| 2 | A usage error: no subcommand, an unknown subcommand or option, a repeated option, a missing or unknown triple, or `helper-test` without `--target`. In `test-run`: a missing argument, an unknown mode, or an argument for the test binary in the mode `skip`. In `test-lines`: no base, or more than one. |
+| 1 | A `cargo` run failed, an output is missing, a source changed during the build, the running `xtask` was built from other sources, a file cannot be read, written or locked, a `--check-release` line differs, or `helper-test` runs off Linux. In `cli-build` and `cli-check`: zig is missing or has another version, a macOS target is built off macOS or without an SDK, a Linux program is not static, or a check of `cli-check` fails. `sums` refused the folder, or the files of `compare` differ. In `web-build`: `npm` or `node` is missing or failed, the two builds differ, or a file cannot be read, written or renamed. In `test-run`: a test runs twice, the program is a doc test, or the test list, the ledger or the binary cannot be used. In `test-lines`: `git` failed. |
+| 2 | A usage error: no subcommand, an unknown subcommand or option, a repeated option, a missing or unknown triple, a missing `--target`, a release name of another form, or a missing or extra path. In `test-run`: a missing argument, an unknown mode, or an argument for the test binary in the mode `skip`. In `test-lines`: no base, or more than one. |
 
 After `test-run` starts the test binary, the exit code is that of the binary.
 
@@ -203,7 +245,8 @@ Cargo rebuilds a crate when its flags change, but it does not read the linker sc
 
 *   `RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS` and every `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`. Cargo already ignores them once `CARGO_ENCODED_RUSTFLAGS` is set, so their removal only keeps the environment plain.
 *   Every `CARGO_PROFILE_HELPER_*` and `CARGO_PROFILE_RELEASE_*` variable. The profile `helper` inherits `release`, so a variable such as `CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS` reaches the helper build when it is set.
-*   `CARGO_INCREMENTAL` and every `CARGO_TARGET_<TRIPLE>_LINKER`.
+*   `CARGO_INCREMENTAL` and `CARGO_BUILD_INCREMENTAL`. The child gets `CARGO_INCREMENTAL=0` instead, because an incremental build gives other bytes. That value also wins over `build.incremental` in a `.cargo/config.toml`.
+*   Every `CARGO_TARGET_<TRIPLE>_LINKER`.
 *   `RUSTC`, `CARGO_BUILD_RUSTC`, `RUSTC_WORKSPACE_WRAPPER` and `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER`.
 *   `RUSTC_WRAPPER` and `CARGO_BUILD_RUSTC_WRAPPER`. The child gets `xtask` as its `RUSTC_WRAPPER` instead.
 *   `CARGO_TARGET_DIR` and `CARGO_BUILD_TARGET_DIR`. The explicit `--target-dir` wins anyway, so their removal only keeps the environment plain.
@@ -221,16 +264,65 @@ A `.cargo/config.toml` in a parent folder of the clone, or in the cargo home, ca
 
 Its `rustflags` settings cannot, because Cargo uses `CARGO_ENCODED_RUSTFLAGS` before any of them. Its `build.target-dir` cannot move the outputs, because of the explicit `--target-dir`. The comparison of two builds assumes that no such file sets these settings.
 
+## The build of the command line
+
+`cli-build` and `cli-check` use the rustc wrapper, the fixed metadata and the toolchain check of the helper, and remove the same variables. A Linux target also has the flags of the helper. This section gives what differs.
+
+### The flags of a macOS target
+
+*   `-C linker=rust-lld` and `-C linker-flavor=ld64.lld`: the linker of the Rust toolchain. Apple's linker writes the version of the SDK into the program.
+*   `-C link-arg=-S`: no debug entries. Without it, `rust-lld` mixes the path of the toolchain folder into the `LC_UUID` of the program. `cli-check` cannot show that, because its two builds use one toolchain folder.
+*   The two `--remap-path-prefix` flags of the helper.
+
+`MACOSX_DEPLOYMENT_TARGET` is `11.0`. The program still names the version of libSystem that the SDK gives, so two macOS builds need the same SDK.
+
+### The C compiler
+
+The crate `ring` compiles C and assembly code. `zig cc` of zig 0.17.1 compiles it for all four targets, so the same clang runs on every host. `xtask` takes zig from `SEAWALL_ZIG`, else the first `zig` on `PATH`. It refuses another version before it builds. `zig version` and `zig env` have 60 seconds.
+
+The `zig` that `xtask` finds can be the shim of a version manager, which chooses a zig for each folder. So `xtask` runs `zig env` once in the current folder and reads the path of the real program from `zig_exe`. The version check and every compile use that path.
+
+`CC_<triple>` names the link `target/xtask/xtask-cc`, which leads to `xtask` itself. Started under that name, `xtask` is the C compiler of the build scripts. It runs `zig cc -target <zig target>` with the arguments that it got. It leaves out the `--target=` of the crate `cc`, which zig cannot read, and refuses the value of another target. `xtask` passes it the path of zig in `XTASK_ZIG` and the triple in `XTASK_CC_TARGET`.
+
+### Folders and the lock
+
+Cargo's outputs and the cache of zig are in `target/xtask/cli-<hash>/` of each source folder. `<hash>` covers what cargo cannot see, so a change to any of these starts an empty folder:
+
+*   `SCHEME` in [src/main.rs](src/main.rs), the version of the metadata scheme. For macOS, no flag names the linker script, so only the folder shows a new `SCHEME`.
+*   `CLI_SCHEME` in [src/cli.rs](src/cli.rs). A change to the arguments that the C compiler wrapper adds raises it in the same commit.
+*   The zig version and the deployment target.
+*   For a macOS target, the build number of the SDK, which `xcrun --sdk macosx --show-sdk-build-version` prints. `xcrun` has 60 seconds.
+
+One run at a time builds the command line in a clone. A second run prints `xtask: waiting for another build of the command line` and waits for the lock `target/xtask/cli.lock`.
+
+### More variables removed
+
+These variables go too, because they can change the program:
+
+*   `SEAWALL_RELEASE_TAG`. Only `--release` sets a release name.
+*   Every `CARGO_*` except `CARGO_BUILD_JOBS`, `CARGO_HTTP_*`, `CARGO_NET_*` and `CARGO_TERM_*`. Cargo reads each of its settings from such a variable. The ones that stay choose the number of jobs, the network and the messages.
+*   `CC`, `CFLAGS`, `CPPFLAGS`, `AR`, `ARFLAGS`, `RANLIB` and `RANLIBFLAGS`: alone, with `TARGET_` or `HOST_` before the name, and with each triple after it, written with `-` or `_`.
+*   Other names that the crate `cc` reads: `CC_FORCE_DISABLE`, `CC_KNOWN_WRAPPER_CUSTOM`, `CC_SHELL_ESCAPED_FLAGS`, `CRATE_CC_NO_DEFAULTS` and `CROSS_COMPILE`.
+*   Names that clang, zig or `xcrun` read: `CCC_OVERRIDE_OPTIONS`, `CLANG_NO_DEFAULT_CONFIG`, `COMPILER_PATH`, `CPATH`, `C_INCLUDE_PATH`, `GCC_EXEC_PREFIX`, `MACOSX_DEPLOYMENT_TARGET`, `RC_DEBUG_OPTIONS`, `RC_DEBUG_PREFIX_MAP`, `SDKROOT`, `SOURCE_DATE_EPOCH`, `TOOLCHAINS`, `ZIG_LIBC` and `ZIG_LIB_DIR`.
+*   Names that the build scripts of the libraries read: `ICU4X_DATA_DIR`, `LIBC_CI`, every `RUST_LIBC_UNSTABLE_*`, `RING_PREGENERATE_ASM`, `RUSTC_BOOTSTRAP` and `RUSTC_STAGE`.
+
+`cli-check` cannot find a name that is missing here, because both of its builds have the same environment. `DEVELOPER_DIR` stays, so a person can choose the Xcode.
+
+The caller's rustc wrapper does not run in these builds. A shared cache such as sccache can give the second build the output of the first. The comparison then proves nothing.
+
 ## Files
 
 *   [Cargo.toml](Cargo.toml): the package `xtask`, not published, with `sha2` as its only dependency.
 *   [no-comment.ld](no-comment.ld): the linker script that drops the `.comment` section. `xtask` passes a copy of it under `target/xtask/`.
 *   [src/lib.rs](src/lib.rs): the library, with the SHA-256 in hex form.
 *   [src/inputs.rs](src/inputs.rs): the inputs of the helper, their digest, and the verdict on `helper/SHA256SUMS`: fresh, missing or old.
-*   [src/main.rs](src/main.rs): the program, and the rustc wrapper of the child `cargo`. The pure parts have unit tests in the same file, and the parts that run `cargo` and rustc stay thin.
+*   [src/main.rs](src/main.rs): the arguments, the build of the helper, what both builds share, and the rustc wrapper of the child `cargo`. The pure parts have unit tests in the same file, and the parts that run `cargo` and rustc stay thin.
 *   [src/test_run.rs](src/test_run.rs): `test-run`.
 *   [src/test_lines.rs](src/test_lines.rs): `test-lines`.
 *   [src/web.rs](src/web.rs): the command `web-build`, with unit tests for the comparison, the copy and the rename.
+*   [src/cli.rs](src/cli.rs): `cli-build` and `cli-check`, the search for zig, the C compiler wrapper and the lock. Its tests use stand-ins for zig and cargo.
+*   [src/files.rs](src/files.rs): `sums`, `compare` and the copy of the source for `cli-check`.
+*   [tests/cc_wrapper.rs](tests/cc_wrapper.rs): starts `xtask` through a link, as a build script starts its C compiler.
 
 ## Test
 

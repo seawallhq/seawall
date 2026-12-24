@@ -17,6 +17,7 @@ The links are relative to the repository root. The specs in docs/designs/ descri
 - [docs/evidence-schema.md](docs/evidence-schema.md): the record format and how to run the verifier
 - [docs/model.md](docs/model.md): what the programs of Seawall can send, as seawall model statement prints it, and the model settings file
 - [helper/install.md](helper/install.md): the install steps of the helper on a target
+- [docs/reproducible-builds.md](docs/reproducible-builds.md): how to rebuild the command line and compare the bytes
 
 ## Design
 
@@ -55,7 +56,7 @@ The links are relative to the repository root. The specs in docs/designs/ descri
 - [crates/record-trace/README.md](crates/record-trace/README.md): the build-time converter seawall-record-trace, from the record of a run to traces for everystate conform
 - [specs/README.md](specs/README.md): the TLA+ models of the fix flow, signed plans and the record, their invariants and the trace conformance check
 - [crates/web/README.md](crates/web/README.md): the page of seawall web: its server, and the library that follows the record and folds it into the states of servers, runs and plans
-- [crates/xtask/README.md](crates/xtask/README.md): the build tool that builds and tests the static helper, writes helper/SHA256SUMS, compares a build with helper/SHA256SUMS.release, and builds the page of web/
+- [crates/xtask/README.md](crates/xtask/README.md): the build tool that builds and tests the static helper, writes helper/SHA256SUMS, compares a build with helper/SHA256SUMS.release, builds the page of web/, and makes the reproducible builds of the command line
 - [web/README.md](web/README.md): the source of the page, how to build and check it, and the form of its list of hashes
 - [helper/README.md](helper/README.md): the install files of the helper and the SHA-256 lines of its binaries
 - [scripts/README.md](scripts/README.md): the checks, the merge gate and the verifier

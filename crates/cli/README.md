@@ -4,7 +4,7 @@ This crate is `seawall`, the command line of Seawall. It implements the commands
 
 ## Files
 
-*   [src/main.rs](src/main.rs): the program. It parses the arguments with clap, runs the command and maps its result to the exit code. It holds the clap types, the default paths and users, and the parser tests.
+*   [src/main.rs](src/main.rs): the program. It parses the arguments with clap, runs the command and maps its result to the exit code. It holds the clap types, the default paths and users, the text of `--version`, and the parser tests. The release name in that text comes from `SEAWALL_RELEASE_TAG` at compile time, which [crates/xtask](../xtask/README.md#cli-build) sets for a release build.
 *   [src/gateway.rs](src/gateway.rs): the client of the gateway socket. It builds the request line and holds the time and size limits of a request. Each request has its own connection. It writes the request and reads the response. A failed exchange gives `gateway_unreachable`. A refusal reason must be one lower-case word. It also parses the parts of a response that every command of the socket uses. An accepted answer must have a fingerprint, except for the two `advisories` commands: the gateway gives them one only after a written record line.
 *   [src/output.rs](src/output.rs): the result of a command and how it is printed: the text lines or the one `--json` line in printable ASCII, and the fingerprint line.
 *   [src/record.rs](src/record.rs): the direct reads of the record. It verifies the record, with one retry after a failed read, and gives the failure of a read.

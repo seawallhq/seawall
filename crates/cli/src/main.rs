@@ -29,6 +29,9 @@
 //! data that is not stale. `model statement` exits 0 when the settings file is missing or valid,
 //! also when systemd gives no answer. 1 for any other result. 2 for a usage error.
 //!
+//! `--version` prints the version and the release name on standard output, like `--help` without a
+//! fingerprint line, and exits 0.
+//!
 //! This file holds the parser, the dispatch and the exit code. Each command group has its module
 //! in `commands/`. `gateway.rs` is the socket client, `output.rs` prints the text or the `--json`
 //! line, and `record.rs` reads the record directly.
@@ -40,6 +43,7 @@ mod record;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::LazyLock;
 
 use clap::{Parser, Subcommand, ValueEnum};
 // No command uses the crate yet. The feature `test-ranges` reaches the command line through it, and
@@ -55,9 +59,22 @@ const DEFAULT_GATEWAY_USER: &str = "seawall-gw";
 const DEFAULT_EXECUTOR_USER: &str = "seawall-exec";
 const DEFAULT_MODEL_CONFIG: &str = "/etc/seawall/model.toml";
 
+/// What `--version` prints after the program name. `crates/xtask` sets `SEAWALL_RELEASE_TAG` for a
+/// build with a release name.
+static VERSION: LazyLock<String> =
+    LazyLock::new(|| version_text(option_env!("SEAWALL_RELEASE_TAG")));
+
+/// The version of the crate and the release name. An empty name counts as none.
+fn version_text(release: Option<&str>) -> String {
+    let release = release
+        .filter(|name| !name.is_empty())
+        .unwrap_or("not a release build");
+    format!("{} {release}", env!("CARGO_PKG_VERSION"))
+}
+
 /// The command line of Seawall.
 #[derive(Debug, Parser)]
-#[command(name = "seawall", about = "The command line of Seawall")]
+#[command(name = "seawall", about = "The command line of Seawall", version = VERSION.as_str())]
 struct Cli {
     /// Print one JSON object on one line instead of text lines.
     #[arg(long, global = true)]
@@ -545,6 +562,15 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
         Cli::try_parse_from(std::iter::once("seawall").chain(args.iter().copied()))
+    }
+
+    #[test]
+    fn the_version_names_the_release() {
+        let version = env!("CARGO_PKG_VERSION");
+        assert_eq!(version_text(Some("v1.2.3")), format!("{version} v1.2.3"));
+        let none = format!("{version} not a release build");
+        assert_eq!(version_text(None), none);
+        assert_eq!(version_text(Some("")), none);
     }
 
     #[test]

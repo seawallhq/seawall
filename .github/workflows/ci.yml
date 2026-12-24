@@ -72,6 +72,9 @@ jobs:
       # The newest long-term support release. The digest is its line in SHASUMS256.txt of the release.
       NODE_VERSION: 26.15.1
       NODE_SHA256: 1866b4e5a0116e006cdffd40c32980429760613406df18fa5e8900efd0a662cd
+      # The checksum of zig-x86_64-linux-0.17.1.tar.xz in https://ziglang.org/download/index.json
+      ZIG_VERSION: 0.17.1
+      ZIG_SHA256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -185,6 +188,18 @@ jobs:
           tar -xzf "$dir/$name.tar.gz" -C "$dir"
           echo "$dir/$name/bin" >> "$GITHUB_PATH"
           "$dir/$name/bin/node" --version
+      # The C compiler of the step cli-check of scripts/check.sh (docs/reproducible-builds.md).
+      - name: Install zig
+        run: |
+          dir="${RUNNER_TEMP}/zig"
+          name="zig-x86_64-linux-${ZIG_VERSION}"
+          mkdir -p "$dir"
+          curl -fsSL --max-time 300 -o "$dir/$name.tar.xz" \
+            "https://ziglang.org/download/${ZIG_VERSION}/$name.tar.xz"
+          echo "${ZIG_SHA256}  $dir/$name.tar.xz" | sha256sum -c -
+          tar -xJf "$dir/$name.tar.xz" -C "$dir"
+          echo "$dir/$name" >> "$GITHUB_PATH"
+          "$dir/$name/zig" version
 
       # Puts sccache on PATH and exports ACTIONS_RESULTS_URL and ACTIONS_RUNTIME_TOKEN, which the GHA
       # backend of sccache needs and which a run: step does not get by itself.
