@@ -2615,10 +2615,10 @@ fn a_run_of_another_profile_leaves_the_report() {
     let strict = run_check(&mut client, r#"{"op":"check"}"#);
     let before = client.send(r#"{"op":"report"}"#);
     assert_eq!(before["exit"], 1, "{before}");
-    assert_eq!(
-        before["targets"][0]["findings"],
-        findings_and_release("ssh-tcp-forwarding-off")
-    );
+    let mut findings = findings_and_release("ssh-tcp-forwarding-off");
+    // The check reads `AllowTcpForwarding` and `DisableForwarding`, and each is an item.
+    findings.as_array_mut().unwrap().last_mut().unwrap()["items"] = json!(2);
+    assert_eq!(before["targets"][0]["findings"], findings);
     let baseline = run_check(&mut client, r#"{"op":"check","profile":"baseline"}"#);
     assert_ne!(baseline["corr"], strict["corr"]);
     assert_eq!(baseline["status"]["exit"], clean_exit());
