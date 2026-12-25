@@ -530,6 +530,25 @@ edit_round "/^\\*   Old base: / { print \"*   Old base: $side_base\"; next } /^\
 run_merge
 expect_refuse MISSING "old base not on main"
 
+# Both heads get a merge commit that adds a file of its own. git range-diff leaves merge commits out.
+name="a changed merge commit"
+# with_merge <head> <base>: a merge commit of both on top of the head, with one more file.
+with_merge() {
+  git -C "$work" checkout -q --detach "$1"
+  echo "$1" >"$work/merge.txt"
+  git -C "$work" add merge.txt
+  git -C "$work" commit-tree "$(git -C "$work" write-tree)" -p "$1" -p "$2" -m "merge"
+  git -C "$work" reset -q --hard
+}
+old_merge="$(with_merge "${heads[0]}" "${heads[0]}~1")"
+new_merge="$(with_merge "${heads[1]}" "${heads[1]}~1")"
+git -C "$work" checkout -q -B task/t-1 "$new_merge"
+push_head
+set_run "$old_merge" "pull_request completed success 2026-12-01T10:00:00Z"
+edit_round "/^\\*   Old head: / { print \"*   Old head: $old_merge\"; next } /^\\*   New head: / { print \"*   New head: $new_merge\"; next } /^Reviewed head: / { print \"Reviewed head: $new_merge\"; next } { print }"
+run_merge
+ALLOW_OTHER=1 expect_refuse MISSING "merge commit"
+
 # A chain of 11 clean rebases, built once, with the run on the first old head only.
 new_fixture
 for _ in 1 2 3 4 5 6 7 8 9 10 11; do

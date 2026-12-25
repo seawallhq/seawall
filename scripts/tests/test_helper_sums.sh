@@ -199,6 +199,8 @@ has "daily.yml, ci" "$(job "$daily" ci)" "      without-macos: true"
 has "ci.yml, check" "$(job "$ci" check)" "          SEAWALL_CHECK_ALL: \${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}"
 integration="$(grep -vE '^ *#' "$root/.github/workflows/integration.yml")"
 has "integration.yml, range" "$(job "$integration" range)" "          SEAWALL_CHECK_ALL: \${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}"
+[ "$(grep -c 'uses: actions/upload-artifact@' <<<"$integration")" = "$(grep -cx '          overwrite: true' <<<"$integration")" ] ||
+  fail "integration.yml has an upload that a rerun of a failed leg cannot repeat"
 # The required check. GitHub takes a skipped one as passed, so it runs also after a failed leg.
 judge="$(job "$integration" integration)"
 has "integration.yml, integration" "$judge" "    if: always()"

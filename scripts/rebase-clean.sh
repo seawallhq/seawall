@@ -257,12 +257,19 @@ if [ "$skills_process" = 0 ]; then
 fi
 
 # 5. The range-diff: every task commit paired, the same number of commits on both sides, and no changed
-# added or removed line and no changed file header line.
+# added or removed line and no changed file header line. git range-diff leaves merge commits out, so a range with one
+# is not clean.
 range_diff="$out_dir/rebase-clean-$task_id-round-$next_round.range-diff"
 old_count="$(git rev-list --count "$old_base..$old_head")"
 new_count="$(git rev-list --count "$new_base..$new_head")"
 # A rebase that drops every task commit leaves no range to compare: that is not clean.
 if [ "$new_count" = 0 ]; then
+  restore
+  result 2 "NOT-CLEAN range-diff"
+fi
+if [ "$(git rev-list --merges --count "$old_base..$old_head")" != 0 ] ||
+  [ "$(git rev-list --merges --count "$new_base..$new_head")" != 0 ]; then
+  echo "a merge commit is in the range of the old or of the new head"
   restore
   result 2 "NOT-CLEAN range-diff"
 fi

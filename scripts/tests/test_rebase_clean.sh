@@ -415,6 +415,25 @@ run_script t-1
 expect_result 2 "rebase-clean: NOT-CLEAN range-diff"
 expect_unchanged
 
+# Case: the branch has a merge commit with a file of its own, and git keeps merges in a rebase. The rebase makes the
+# merge again without the file, and git range-diff leaves merge commits out.
+new_case "merge commit"
+git -C "$work" config rebase.rebaseMerges true
+task_commit "feat: task change" '{ print } NR == 9 { print "B" }'
+git -C "$work" checkout -q -b side
+echo side >"$work/side.txt"
+git -C "$work" add side.txt && git -C "$work" commit -qm "feat: side"
+git -C "$work" checkout -q task/t-1
+git -C "$work" merge -q --no-ff --no-commit side >/dev/null 2>&1
+echo merge >"$work/merge.txt"
+git -C "$work" add merge.txt && git -C "$work" commit -qm "merge side"
+records
+main_commit "feat: other file" sh -c 'echo b >b.txt'
+save_old
+run_script t-1
+expect_result 2 "rebase-clean: NOT-CLEAN range-diff"
+expect_unchanged
+
 # Cases: a check PASS line with -dirty, one for another sha, and a FAIL.
 for mode in dirty other fail; do
   new_case "check $mode"
