@@ -5240,10 +5240,11 @@ fn a_start_names_every_plan_that_it_does_not_keep() {
     let printed = printed.join().unwrap();
     let printed = printed.trim_start_matches('x');
     let recovery = recovery_lines(printed);
-    let gates = (0..MANY)
-        .filter(|i| recovery.contains(&format!("the gate of gone-{i}: unreachable").as_str()))
-        .count();
-    assert_eq!(gates, MANY, "targets with a line of their own");
+    // An entry of `web-1` that went out on its own would come before the message.
+    let gates: Vec<String> = (0..MANY)
+        .map(|i| format!("the gate of gone-{i}: unreachable"))
+        .collect();
+    assert_eq!(recovery[..recovery.len().min(MANY)], gates);
     for text in [
         r#"the cancel of plan "paaaaaaaaaaaaaaaa" on "web-1": "helper_refused": "plan_replayed""#,
         "no cancel of plan pbbbbbbbbbbbbbbbb on web-1: key_unknown",

@@ -1693,15 +1693,15 @@ impl Gateway {
 
     /// Writes every open count and ends the process with code 0. It holds the lock of the counts to
     /// the end, so no request is counted after the last line. A count that cannot be written goes
-    /// to standard error, which has until `end` to take it.
-    fn stop(&self, end: Instant) -> ! {
+    /// to standard error, which has the time `wait` to take it.
+    fn stop(&self, wait: Duration) -> ! {
         let mut refusals = self.lock_refusals();
         for count in self.open_counts(&mut refusals) {
             if !self.write_count(&count) {
                 log::error(format_args!("not in the record: {count}"));
             }
         }
-        log::wait(end.saturating_duration_since(Instant::now()));
+        log::wait(wait);
         process::exit(0);
     }
 
@@ -4217,17 +4217,19 @@ fn stop_on_signal(
     // There is no error to handle. `sigwait` returns its error number, and `SigSet::wait` looks for
     // -1 only, so it never gives an `Err`. The set is fixed and valid, so `sigwait` has no error.
     let _ = signals.wait();
-    // Both waits for standard error end here.
-    let end = Instant::now() + LOG_WAIT;
+    // What is left for the waits for standard error. The writes of the counts do not use it up.
+    let mut wait = LOG_WAIT;
     // Held to the end of the process, so a recovery that still runs cannot end during the wait.
     let mut messages = recovery.lock();
     if gateway.get().is_none() {
         send_recovery(&mut messages);
-        log::wait(end.saturating_duration_since(Instant::now()));
+        let start = Instant::now();
+        log::wait(wait);
+        wait = wait.saturating_sub(start.elapsed());
     }
     // A start whose recovery had ended can be ready by now.
     match gateway.get() {
-        Some(gateway) => gateway.stop(end),
+        Some(gateway) => gateway.stop(wait),
         None => process::exit(0),
     }
 }
