@@ -45,7 +45,7 @@ The `[defaults]` table of each area file but `boot.toml` lists the four releases
 | `accounts-duplicate-name` | Two accounts have the same name | Both |
 | `accounts-duplicate-uid` | Two accounts have the same user id | Both |
 | `accounts-encrypt-method` | `ENCRYPT_METHOD` is not `YESCRYPT` or `SHA512` | Both |
-| `accounts-home-owner-mode` | The home folder of a login account has another owner, is open to more users than mode 0750 allows, or cannot be read. The folders of `seawall-read` and `seawall-write` can also belong to root | Both |
+| `accounts-home-owner-mode` | The home folder of a login account has another owner, is open to more users than mode 0750 allows, or cannot be read. For `seawall-read` and `seawall-write`, the owner must be root and not the account | Both |
 | `accounts-invalid-shell-locked` | An account with no login shell has a password | `strict` |
 | `accounts-root-gid0` | The primary group of `root` is not group 0 | Both |
 | `accounts-root-path` | A folder of root's `PATH` is relative, writable by others or not owned by `root`, or another user can make or replace it | Both |
