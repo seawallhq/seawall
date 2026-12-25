@@ -27,9 +27,6 @@ pub const CASES: [Case; 6] = [
 
 /// The socket of the lookup service in `tool`.
 const SOCKET: &str = "/run/seawall-lookup/lookup.sock";
-/// The export of the record in `tool`, and the name of its copy in the run folder.
-const EXPORT: &str = "/tmp/lookup-record";
-const EXPORT_COPY: &str = "lookup-record";
 /// How long `sink` may take to log a packet.
 const SINK_TIME: Duration = Duration::from_secs(10);
 
@@ -39,7 +36,7 @@ pub async fn run_case(suite: &Suite, name: &str) -> Result<(), String> {
         "lookup-refused-key" => refused_key(suite).await,
         "lookup-scope-check" => scope_check(suite).await,
         "lookup-planted" => planted(suite).await,
-        "lookup-record" => record(suite).await,
+        "lookup-record" => record(suite, "lookup-record").await,
         "lookup-capture" => capture(suite).await,
         _ => Err("the case has no code".to_owned()),
     }
@@ -92,7 +89,10 @@ async fn refused_key(suite: &Suite) -> Result<(), String> {
 /// The number of lines of the gateway's record.
 async fn record_lines(suite: &Suite) -> Result<usize, String> {
     let count = "cat /var/lib/seawall/record/evidence-*.jsonl 2>/dev/null | wc -l";
-    let out = suite.operator(&["sh", "-c", count]).await?.success()?;
+    let out = suite
+        .operator(&["sh", "-c", count], None)
+        .await?
+        .success()?;
     let number = out.trim().parse();
     number.map_err(|_| format!("not a number of lines: {out:?}"))
 }
@@ -100,7 +100,7 @@ async fn record_lines(suite: &Suite) -> Result<usize, String> {
 async fn scope_check(suite: &Suite) -> Result<(), String> {
     let before = record_lines(suite).await?;
     let words = ["seawall", "--json", "scope", "check"];
-    let answer = suite.operator(&words).await?.success()?;
+    let answer = suite.operator(&words, None).await?.success()?;
     let value: serde_json::Value =
         serde_json::from_str(&answer).map_err(|error| format!("{error}: {answer}"))?;
     if value["ok"] != true {
@@ -150,12 +150,14 @@ fn not_in_sink(log: &str) -> Vec<String> {
         .collect()
 }
 
-async fn record(suite: &Suite) -> Result<(), String> {
-    let export = suite.operator(&["seawall", "evidence", "export", EXPORT]);
-    export.await?.success()?;
-    let copy = suite.run_folder().join(EXPORT_COPY);
+/// Exports the record of the gateway to a folder with this name in the run folder and checks it there.
+pub(super) async fn record(suite: &Suite, name: &str) -> Result<(), String> {
+    let export = format!("/tmp/{name}");
+    let words = ["seawall", "evidence", "export", &export];
+    suite.operator(&words, None).await?.success()?;
+    let copy = suite.run_folder().join(name);
     let to = copy.to_str().ok_or("the run folder is not UTF-8")?;
-    let from = format!("tool:{EXPORT}");
+    let from = format!("tool:{export}");
     suite.compose(&["cp", &from, to], None).await?.success()?;
     let mut verify = Command::new("python3");
     verify.arg(&suite.verify_chain).arg(&copy);

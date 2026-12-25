@@ -131,7 +131,7 @@ host_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA..."
 
 On the target, `cat /etc/ssh/ssh_host_ed25519_key.pub` prints its host key line. The design gives the rules of the file in "Processes on the tool's machine", under "Scope file".
 
-The file can also hold up to five `[[domain]]` tables for domain assessment. The gateway operations `domain_add`, `domain_prove` and `domain_daily` read them. No command of `seawall` sends these operations yet, so you can leave the tables out. The gateway checks them, and one bad table makes the whole file invalid. A gateway or an executor from before these tables refuses a file that has one, so replace all programs first. [docs/designs/domain_assessment.md](designs/domain_assessment.md), "Scope file", gives the rules.
+The file can also hold up to five `[[domain]]` tables for domain assessment. The gateway operations `domain_add`, `domain_prove`, `discover` and `domain_daily` read them. `seawall discover <domain>` checks the mail and DNS settings of a domain in these tables. It needs a proof record in the DNS zone of the domain. The operation `domain_add` gives that record, and no command of `seawall` sends it yet ([agents.md](agents.md), "The domain_add operation"). When you check no domain, leave the tables out. The gateway checks them, and one bad table makes the whole file invalid. A gateway or an executor from before these tables refuses a file that has one, so replace all programs first. [docs/designs/domain_assessment.md](designs/domain_assessment.md), "Scope file", gives the rules.
 
 ## 6. Start the gateway
 
@@ -174,7 +174,7 @@ A failed run of `seawall-retest.service` shows in the system journal. The failur
 
 ## 9. Start the lookup service
 
-The lookup service asks DNS servers on the internet for domain assessment. It can also search crt.sh and Cert Spotter for certificates, and ask the address registries who owns an address. It holds no key. The gateway asks it only for the operations `domain_prove` and `domain_daily`, which need only DNS. No command of `seawall` and no timer sends them yet.
+The lookup service asks DNS servers on the internet for domain assessment. It can also search crt.sh and Cert Spotter for certificates, and ask the address registries who owns an address. It holds no key. The gateway asks it only for the operations `domain_prove`, `discover` and `domain_daily`, which need only DNS. `seawall discover` sends `discover`. No command of `seawall` and no timer sends the other two yet.
 
 ```sh
 sudo install -o root -g root -m 0644 packaging/seawall-lookupd.service /etc/systemd/system/

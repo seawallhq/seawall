@@ -354,6 +354,11 @@ impl OutsideCheck {
         self.observation.scope
     }
 
+    /// Whether a passive run judges the check once for a domain.
+    pub fn is_passive_of_domain(&self) -> bool {
+        (self.phase(), self.scope()) == (Phase::Passive, Scope::Domain)
+    }
+
     /// The observation that the check judges.
     pub fn observation(&self) -> &'static Observation {
         self.observation
@@ -667,6 +672,21 @@ impl OutsideLibrary {
     /// The DKIM selectors, in the order of the file.
     pub fn dkim_selectors(&self) -> &[String] {
         &self.dkim_selectors
+    }
+
+    /// The data that decides the passive results about a domain itself: each check file of that phase
+    /// and scope, and the DKIM selectors. Each entry is the logical name, which is the path under
+    /// checks-library/, and the text.
+    pub fn domain_data(&self) -> Vec<(String, &'static str)> {
+        let files = FILES.iter().filter(|(file_name, _)| {
+            let id = file_name.strip_suffix(".toml");
+            id.and_then(|id| self.check(id))
+                .is_some_and(OutsideCheck::is_passive_of_domain)
+        });
+        files
+            .chain([&("dkim-selectors.txt", DKIM_SELECTORS)])
+            .map(|(file_name, text)| (format!("outside/{file_name}"), *text))
+            .collect()
     }
 }
 

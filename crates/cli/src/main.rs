@@ -8,7 +8,8 @@
 //! start a run of the checks of its built-in library and follows the run until it ends, `status`,
 //! which reads the latest state of each check from the record, or with `--run <corr>` asks the
 //! gateway about one run, and `report`, which asks the gateway for the state of each target by
-//! area and exposure.
+//! area and exposure. `discover <domain>` asks the gateway to check the mail and DNS settings of a
+//! domain, and with `--wait` follows the run in the record.
 //! The fix commands are `fix plan`, `fix approve`, `fix export`, `fix reverse`, `stop` and `resume`, `retest`, which
 //! asks the gateway to run again the checks behind closed findings and open findings that only a
 //! person can fix, and every check with `retest = "always"` on every target, and `uninstall`, which removes the
@@ -24,7 +25,9 @@
 //! Exit codes: 0 when the command did what it asked and, for `scope check`, `retest` and
 //! `status`, every result is `clean`, for `status` without the targets that have left the scope
 //! file. `check` and `status --run` exit with the run's `exit`,
-//! and `report` with the answer's, which the gateway gives. `commands/fix.rs` and `commands/control.rs` give the exit 0
+//! and `report` with the answer's, which the gateway gives. `discover` exits 0 when the run started,
+//! and with `--wait` when the run completed with a check and every check is `clean`.
+//! `commands/fix.rs` and `commands/control.rs` give the exit 0
 //! of the fix commands. `advisories import` and `advisories status` exit 0 when every release has
 //! data that is not stale. `model statement` exits 0 when the settings file is missing or valid,
 //! also when systemd gives no answer. 1 for any other result. 2 for a usage error.
@@ -46,9 +49,6 @@ use std::process::ExitCode;
 use std::sync::LazyLock;
 
 use clap::{Parser, Subcommand, ValueEnum};
-// No command uses the crate yet. The feature `test-ranges` reaches the command line through it, and
-// Cargo warns about a dependency without a use.
-use domain as _;
 
 const DEFAULT_SOCKET: &str = "/run/seawall/gateway.sock";
 const DEFAULT_RECORD: &str = "/var/lib/seawall/record";
@@ -167,6 +167,21 @@ enum Command {
         /// The name of one target. Without it, every target of the scope file.
         #[arg(long)]
         target: Option<String>,
+        /// The gateway's socket.
+        #[arg(long, default_value = DEFAULT_SOCKET)]
+        socket: PathBuf,
+    },
+    /// Check the mail and DNS settings of one proved domain of the scope file. The gateway starts the
+    /// run and answers at once.
+    Discover {
+        /// The domain.
+        domain: String,
+        /// Follow the run until it ends, and print each check with its state.
+        #[arg(long)]
+        wait: bool,
+        /// The record folder, for --wait.
+        #[arg(long, default_value = DEFAULT_RECORD, requires = "wait")]
+        record: PathBuf,
         /// The gateway's socket.
         #[arg(long, default_value = DEFAULT_SOCKET)]
         socket: PathBuf,
@@ -511,6 +526,15 @@ fn main() -> ExitCode {
             }
         },
         Command::Report { target, socket } => commands::report::report(&socket, target.as_deref()),
+        Command::Discover {
+            domain,
+            wait,
+            record,
+            socket,
+        } => {
+            let record = wait.then_some(record.as_path());
+            commands::discover::discover(&socket, &domain, record, cli.json)
+        }
         Command::Fix { command } => match command {
             FixCommand::Plan {
                 target,
@@ -575,7 +599,7 @@ mod tests {
 
     #[test]
     fn json_goes_before_or_after_the_command_words() {
-        let commands: [&[&str]; 40] = [
+        let commands: [&[&str]; 42] = [
             &["init"],
             &["key", "create", "--id", "alice-laptop"],
             &["key", "show"],
@@ -630,6 +654,8 @@ mod tests {
             ],
             &["evidence", "export", "out"],
             &["evidence", "anchor", "anchor.txt"],
+            &["discover", "a.example", "--socket", "s"],
+            &["discover", "a.example", "--wait", "--record", "r"],
             &["fix", "plan", "web-1", "ssh-password-login"],
             &["fix", "plan", "web-1", "default-account-unlocked", "admin"],
             &["fix", "approve", "p0123456789abcdef"],
@@ -714,6 +740,9 @@ mod tests {
             &["check", "web-1"],
             &["check", "--target"],
             &["status", "web-1"],
+            &["discover"],
+            &["discover", "a.example", "b.example"],
+            &["discover", "a.example", "--record", "r"],
             &["fix"],
             &["fix", "plan"],
             &["fix", "plan", "web-1"],

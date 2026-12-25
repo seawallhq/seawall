@@ -1,9 +1,14 @@
-//! The daily run of the domains: `domain_daily` checks the proof of every domain of the scope file.
+//! The runs of domains: `domain_daily` checks the proof of every domain of the scope file, and
+//! `discover` checks the proof of one domain and then its mail and DNS settings (`passive.rs`).
 //!
-//! One run goes at a time, and one more can wait behind it. The table is apart from the runs of
-//! `check` and `retest`, so neither blocks the other. A run writes its `intent` line before it enters
-//! the table, a `proof` or a `refusal` line for each domain, and one `outcome` line at its end. All
-//! have the run id as `corr`. A run that a restart cut off gets its `outcome` from `recover.rs`.
+//! One run goes at a time. A daily run can wait behind it, and a `discover` never waits. The table is
+//! apart from the runs of `check` and `retest`, so neither blocks the other. A run writes its
+//! `intent` line before it enters the table, a `proof` or a `refusal` line for each domain, and one
+//! `outcome` line at its end. A `discover` also writes a `check` line for each check. All have the run
+//! id as `corr`. A run that a restart cut off gets its `outcome` from `recover.rs`.
+//!
+//! A `discover` asks the lookup service for nothing before its answer went out. The thread that serves
+//! the connection says so with [`RunTable::answered`].
 //!
 //! The lock of the table is held for every change of it, with the record line that belongs to the
 //! change, and never during a lookup. The locks are taken in this order: the control lock, the table,
@@ -12,31 +17,45 @@
 //! See docs/designs/domain_assessment.md, "Runs", "Gateway operations" and "Record".
 
 use std::io;
+use std::slice;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
 use domain::data::{ROOT_HINTS, ROOT_HINTS_NAME, data_sha256};
-use domain::lookup::DnsProof;
+use domain::lookup::{DnsProof, RecordType};
 use domain::reasons::Reason;
 use domain::runs::new_run_id;
 use evidence::{Kind, State};
-use gateway::scope;
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 use tokio::sync::watch;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 
-use crate::domain_flow::{NoProof, Refused, ask_end_run, ask_now, ask_proof, runtime};
-use crate::{Caller, Entry, Gateway, log, record_failed, request_inputs};
+use crate::domain_flow::{
+    NoProof, ProofLine, Refused, ask_end_run, ask_now, ask_proof, ask_resolve, runtime, state_of,
+};
+use crate::passive::{CheckLine, outcome_entry};
+use crate::recover::OpenRun;
+use crate::{Caller, Entry, Gateway, WRITE_TIMEOUT, log, record_failed, request_inputs};
 
 /// The `action` of the `intent` and the `outcome` line of a run.
 pub(crate) const RUN: &str = "run";
 /// The operation, and the `action` of its `refusal` lines.
 pub(crate) const DOMAIN_DAILY: &str = "domain_daily";
+/// The operation, and the `action` of its `refusal` lines.
+pub(crate) const DISCOVER: &str = "discover";
+/// The `action` of the `proof` lines of a daily run.
+pub(crate) const DAILY: &str = "daily";
+/// The `action` of the `proof` line of a `discover`.
+pub(crate) const BEFORE_RUN: &str = "before_run";
+/// The `action` of the `check` lines of a `discover`.
+const OUTSIDE_CHECK: &str = "outside_check";
 /// The time that a run has for each domain, and the time added once, in seconds.
-const DOMAIN_SECONDS: usize = 1800;
+const DOMAIN_SECONDS: u32 = 1800;
 const EXTRA_SECONDS: usize = 60;
+/// How long a `discover` waits until its answer went out: twice the longest time of that write.
+const ANSWERED_TIME: Duration = WRITE_TIMEOUT.saturating_mul(2);
 /// How long a run that ended waits for the service to take note of it.
 const END_RUN_TIME: Duration = Duration::from_secs(5);
 
@@ -55,8 +74,8 @@ pub(crate) struct RunTable {
 /// A run waits only behind a running one.
 #[derive(Default)]
 struct Places {
-    running: Option<Arc<DailyRun>>,
-    waiting: Option<Arc<DailyRun>>,
+    running: Option<Arc<DomainRun>>,
+    waiting: Option<Arc<DomainRun>>,
 }
 
 impl Default for RunTable {
@@ -91,10 +110,35 @@ impl RunTable {
             run.stop.send_replace(true);
         }
     }
+
+    /// Lets the `discover` with this id start its work, because the write of its answer came back. A
+    /// caller that is gone does not end a run, so a write that failed counts too.
+    pub(crate) fn answered(&self, id: &str) {
+        let running = self.lock().running.clone();
+        if let Some(run) = running.filter(|run| run.id == id)
+            && let Job::Discover { answered, .. } = &run.job
+        {
+            answered.send_replace(true);
+        }
+    }
 }
 
-/// One daily run.
-struct DailyRun {
+/// What a run does.
+enum Job {
+    /// The proof check of every domain of the scope file.
+    Daily,
+    /// The proof check of one domain and its passive checks.
+    Discover {
+        domain: String,
+        /// The DKIM selectors of the domain in the scope file.
+        selectors: Vec<String>,
+        /// Set when the write of the answer came back.
+        answered: watch::Sender<bool>,
+    },
+}
+
+/// One run of domains.
+struct DomainRun {
     /// The `corr` of its lines.
     id: String,
     /// Who asked for the run, for its `refusal` lines.
@@ -102,9 +146,61 @@ struct DailyRun {
     request: Value,
     /// The domains of the scope file at the request, in file order.
     domains: Vec<String>,
+    job: Job,
     /// Set by a `stop`.
     stop: watch::Sender<bool>,
 }
+
+impl DomainRun {
+    fn new(caller: &Caller, request: &Value, domains: Vec<String>, job: Job) -> Self {
+        DomainRun {
+            id: new_run_id(),
+            caller: caller.clone(),
+            request: request.clone(),
+            domains,
+            job,
+            stop: watch::Sender::new(false),
+        }
+    }
+
+    /// The operation that asked for the run.
+    fn operation(&self) -> &'static str {
+        match self.job {
+            Job::Daily => DOMAIN_DAILY,
+            Job::Discover { .. } => DISCOVER,
+        }
+    }
+
+    /// The domains that the run is about.
+    fn own_domains(&self) -> &[String] {
+        match &self.job {
+            Job::Daily => &self.domains,
+            Job::Discover { domain, .. } => slice::from_ref(domain),
+        }
+    }
+
+    /// The `target` of the `intent` and the `outcome` line.
+    fn target(&self) -> Option<String> {
+        match &self.job {
+            Job::Daily => None,
+            Job::Discover { domain, .. } => Some(domain.clone()),
+        }
+    }
+
+    /// The result of the work, or `None` when a stop ends the run first. A stop comes before a result
+    /// that is ready, so a stopped run sends nothing more. It drops the work with its open lookups.
+    async fn unless_stopped<T>(&self, work: impl Future<Output = T>) -> Option<T> {
+        let mut stop = self.stop.subscribe();
+        tokio::select! {
+            biased;
+            Ok(_) = stop.wait_for(|stopped| *stopped) => None,
+            result = work => Some(result),
+        }
+    }
+}
+
+/// The state of a run that ended, and the `domains` of its `outcome` line.
+type Ended = (State, Vec<Value>);
 
 /// Gives the running place back when the thread of a run ends, also by a panic, so the waiting run
 /// starts.
@@ -119,11 +215,23 @@ impl Drop for RunPlace<'_> {
     }
 }
 
-/// The `outputs` of the `outcome` line of a run. `domains` holds the domains that got their `proof`
-/// or `refusal` line in the run. A run of proof checks has no probe session.
-pub(crate) fn outcome_outputs(state: State, domains: &[String]) -> Value {
+/// The `outputs` of the `outcome` line of a run. `domains` holds an entry for each domain that got its
+/// `proof` or `refusal` line in the run: the name in a daily run, and [`outcome_entry`] in a
+/// `discover`. Neither run has a probe session.
+fn outcome_outputs(state: State, domains: &[Value]) -> Value {
     let reason = (state == State::Stopped).then_some(Reason::Stopped.as_str());
     json!({ "sessions": 0, "sessions_done": 0, "reason": reason, "domains": domains })
+}
+
+/// The `outputs` of the `outcome` line that ends a run which a restart cut off. Only a `discover` has
+/// a target.
+pub(crate) fn unknown_outputs(run: &OpenRun) -> Value {
+    let entry = |domain: &String| match run.target {
+        Some(_) => outcome_entry(domain, false),
+        None => json!(domain),
+    };
+    let domains: Vec<Value> = run.domains.iter().map(entry).collect();
+    outcome_outputs(State::Unknown, &domains)
 }
 
 /// Checks the domains one after the other. It gives the state of the run and the domains whose line
@@ -162,42 +270,79 @@ impl Gateway {
     pub(crate) fn domain_daily(self: &Arc<Self>, caller: &Caller, request: &Value) -> Value {
         match self.new_daily_run(caller, request) {
             Ok(run) => self.enter(run),
-            Err(refused) => self.refuse_daily(caller, request, refused),
+            Err(refused) => {
+                let reason = refused.reason.as_str();
+                self.refuse_domain(caller, DOMAIN_DAILY, request, None, reason, refused.detail)
+            }
         }
     }
 
-    fn refuse_daily(&self, caller: &Caller, request: &Value, refused: Refused) -> Value {
-        let reason = refused.reason.as_str();
-        self.refuse_domain(caller, DOMAIN_DAILY, request, None, reason, refused.detail)
+    /// Runs `discover`: starts a passive run of one domain and answers at once. The refusals come in
+    /// this order: `stopped`, `run_in_progress`, `scope_file_invalid`, `not_in_scope`, `no_token`,
+    /// `lookup_unavailable`, `lookup_bad_output` and `proof_lapsed`.
+    pub(crate) fn discover(
+        self: &Arc<Self>,
+        caller: &Caller,
+        request: &Value,
+        domain: &str,
+    ) -> Value {
+        match self.new_discover(caller, request, domain) {
+            Ok(run) => self.enter(run),
+            Err(NoProof::Record) => record_failed(),
+            Err(NoProof::Refused(refused)) => {
+                let (reason, detail) = (refused.reason.as_str(), refused.detail);
+                self.refuse_domain(caller, DISCOVER, request, Some(domain), reason, detail)
+            }
+        }
+    }
+
+    /// The run of a `discover`, after the refusals. It asks the service for the end of the new run, as
+    /// [`Gateway::new_daily_run`] does.
+    fn new_discover(
+        &self,
+        caller: &Caller,
+        request: &Value,
+        domain: &str,
+    ) -> Result<DomainRun, NoProof> {
+        self.has_place(&self.domain_runs.lock(), DISCOVER)?;
+        let scope = self.scope_domains()?;
+        let entry = scope.iter().find(|entry| entry.name == domain);
+        let job = Job::Discover {
+            domain: domain.to_owned(),
+            selectors: entry.ok_or(Reason::NotInScope)?.dkim_selectors.clone(),
+            answered: watch::Sender::new(false),
+        };
+        self.token(domain)?;
+        let domains = scope.into_iter().map(|entry| entry.name).collect();
+        let run = DomainRun::new(caller, request, domains, job);
+        ask_now(runtime, ask_end_run(&self.lookup, &run.id))?;
+        if self.lapsed(domain)? {
+            return Err(Reason::ProofLapsed.into());
+        }
+        Ok(run)
     }
 
     /// The run of a request, after the refusals. The last one asks the service for the end of the new
     /// run, which changes nothing there and causes no DNS query, so it shows whether the service
     /// answers.
-    fn new_daily_run(&self, caller: &Caller, request: &Value) -> Result<DailyRun, Refused> {
-        self.has_place(&self.domain_runs.lock())?;
-        let scope = scope::load(&self.config.scope).map_err(|detail| Refused {
-            reason: Reason::ScopeFileInvalid,
-            detail: Some(detail),
-        })?;
-        if scope.domains.is_empty() {
+    fn new_daily_run(&self, caller: &Caller, request: &Value) -> Result<DomainRun, Refused> {
+        self.has_place(&self.domain_runs.lock(), DOMAIN_DAILY)?;
+        let scope = self.scope_domains()?;
+        if scope.is_empty() {
             return Err(Reason::NoDomain.into());
         }
-        let id = new_run_id();
-        ask_now(runtime, ask_end_run(&self.lookup, &id))?;
-        Ok(DailyRun {
-            id,
-            caller: caller.clone(),
-            request: request.clone(),
-            domains: scope.domains.into_iter().map(|d| d.name).collect(),
-            stop: watch::Sender::new(false),
-        })
+        let domains = scope.into_iter().map(|entry| entry.name).collect();
+        let run = DomainRun::new(caller, request, domains, Job::Daily);
+        ask_now(runtime, ask_end_run(&self.lookup, &run.id))?;
+        Ok(run)
     }
 
-    /// Whether a new run can start or wait now.
-    fn has_place(&self, places: &Places) -> Result<(), Refused> {
+    /// Whether a new run of this operation can start now, or wait when it is a daily one.
+    fn has_place(&self, places: &Places, operation: &str) -> Result<(), Refused> {
         if self.plans.stopped() {
             Err(Reason::Stopped.into())
+        } else if operation == DISCOVER && places.running.is_some() {
+            Err(Reason::RunInProgress.into())
         } else if places.waiting.is_some() {
             Err(Reason::ChainQueued.into())
         } else {
@@ -208,22 +353,33 @@ impl Gateway {
     /// Writes the `intent` line of a run and gives it a place. A stop or another request can have
     /// come since the first test, so the test runs again with the lock held. A stop that comes later
     /// waits for the lock and then marks the run.
-    fn enter(self: &Arc<Self>, run: DailyRun) -> Value {
+    fn enter(self: &Arc<Self>, run: DomainRun) -> Value {
         let mut places = self.domain_runs.lock();
-        if let Err(refused) = self.has_place(&places) {
-            return self.refuse_daily(&run.caller, &run.request, refused);
+        let (operation, target) = (run.operation(), run.target());
+        if let Err(refused) = self.has_place(&places, operation) {
+            let (target, reason) = (target.as_deref(), refused.reason.as_str());
+            let (caller, request) = (&run.caller, &run.request);
+            return self.refuse_domain(caller, operation, request, target, reason, refused.detail);
         }
         let queued_after = places.running.as_ref().map(|running| running.id.clone());
         let queued = queued_after.is_some();
-        let wait_seconds = run.domains.len() * DOMAIN_SECONDS + EXTRA_SECONDS;
+        let domains = run.own_domains();
+        let wait_seconds = domains.len() * DOMAIN_SECONDS as usize + EXTRA_SECONDS;
+        let (trigger, data) = match run.job {
+            Job::Daily => (
+                DAILY,
+                &data_sha256(&[(ROOT_HINTS_NAME, ROOT_HINTS.as_bytes())]),
+            ),
+            Job::Discover { .. } => ("manual", &self.outside.data_sha256),
+        };
         let mut inputs = json!({
             "phase": "passive",
-            "trigger": "daily",
+            "trigger": trigger,
             "queued_after": queued_after,
-            "domains": run.domains,
+            "domains": domains,
             "scope_domains": run.domains,
             "provider_list_date": null,
-            "data_sha256": data_sha256(&[(ROOT_HINTS_NAME, ROOT_HINTS.as_bytes())]),
+            "data_sha256": data,
             "allowlist_sha256": null,
             "hello": null,
             "nuclei_isolation": null,
@@ -233,20 +389,22 @@ impl Gateway {
         }
         let entry = Entry {
             kind: Kind::Intent,
-            target: None,
+            target,
             outputs: json!({ "sessions": [], "hosts": [], "wait_seconds": wait_seconds }),
             state: None,
         };
         let Some(fingerprint) = self.write_run_line(&run.id, RUN, inputs, entry) else {
             return record_failed();
         };
-        let answer = json!({
+        let mut answer = json!({
             "ok": true,
             "run": run.id,
-            "queued": queued,
             "wait_seconds": wait_seconds,
             "fingerprint": fingerprint,
         });
+        if operation == DOMAIN_DAILY {
+            answer["queued"] = json!(queued);
+        }
         if queued {
             places.waiting = Some(Arc::new(run));
         } else {
@@ -258,7 +416,7 @@ impl Gateway {
     /// Puts a run in the running place and starts it. A run that cannot start gets its `outcome`
     /// `failed` and leaves the place before the lock ends, so no request waits behind a run that no
     /// thread drives.
-    fn begin(self: &Arc<Self>, places: &mut Places, run: Arc<DailyRun>) {
+    fn begin(self: &Arc<Self>, places: &mut Places, run: Arc<DomainRun>) {
         places.running = Some(Arc::clone(&run));
         let (gateway, own) = (Arc::clone(self), Arc::clone(&run));
         // The work holds no `RunPlace`: a start that fails drops the work on this thread, which
@@ -267,27 +425,24 @@ impl Gateway {
         if let Err(e) = (self.domain_runs.start)(work) {
             log::error(format_args!("starting the run {}: {e}", run.id));
             places.running = None;
-            self.write_outcome(&run.id, State::Failed, &[]);
+            self.write_outcome(&run, State::Failed, &[]);
         }
     }
 
     /// Does the work of a run, on the thread of the run.
-    fn drive(self: &Arc<Self>, run: &DailyRun, runtime: &Runtime) {
+    fn drive(self: &Arc<Self>, run: &DomainRun, runtime: &Runtime) {
         let _place = RunPlace {
             gateway: self,
             id: &run.id,
         };
-        let ask = |domain| async move {
-            let token = self.token(domain)?;
-            Ok(ask_proof(&self.lookup, Some(&run.id), domain, token).await?)
+        let (state, domains) = match &run.job {
+            Job::Daily => runtime.block_on(self.check_proofs(run)),
+            Job::Discover {
+                domain,
+                selectors,
+                answered,
+            } => runtime.block_on(self.check_settings_of(run, domain, selectors, answered)),
         };
-        let write = |domain: &str, result: Result<DnsProof, NoProof>| match result {
-            Ok(proof) => self.write_check(&run.id, domain, &proof),
-            Err(NoProof::Refused(refused)) => self.write_refused(run, domain, &refused),
-            Err(NoProof::Record) => false,
-        };
-        let checks = check_domains(&run.domains, run.stop.subscribe(), ask, write);
-        let (state, domains) = runtime.block_on(checks);
         self.leave(&run.id, Some((state, &domains)));
         // After a stop nothing more goes to the service. The place is free, and a run whose end the
         // service never hears of blocks nothing, so the result does not matter.
@@ -297,8 +452,125 @@ impl Gateway {
         }
     }
 
+    /// Asks for the proof of a domain in a run.
+    async fn ask_proof_in(&self, run: &DomainRun, domain: &str) -> Result<DnsProof, NoProof> {
+        let token = self.token(domain)?;
+        Ok(ask_proof(&self.lookup, Some(&run.id), domain, token).await?)
+    }
+
+    /// The work of a daily run.
+    async fn check_proofs(&self, run: &DomainRun) -> Ended {
+        let ask = |domain| self.ask_proof_in(run, domain);
+        let write = |domain: &str, result: Result<DnsProof, NoProof>| match result {
+            Ok(proof) => self.write_run_proof(run, domain, &proof).is_some(),
+            Err(NoProof::Refused(refused)) => self.write_refused(run, domain, &refused),
+            Err(NoProof::Record) => false,
+        };
+        let checks = check_domains(&run.domains, run.stop.subscribe(), ask, write);
+        let (state, domains) = checks.await;
+        (state, domains.into_iter().map(Value::from).collect())
+    }
+
+    /// The work of a `discover`: the proof check, and for a proved domain its passive checks. The time
+    /// of the domain begins when the answer went out. A stop gives each check a line that says so,
+    /// because none has a line before the last answer is there.
+    async fn check_settings_of(
+        &self,
+        run: &DomainRun,
+        domain: &str,
+        selectors: &[String],
+        answered: &watch::Sender<bool>,
+    ) -> Ended {
+        let stopped = |domains| {
+            let written = self.write_checks(run, domain, self.outside.stopped());
+            (
+                if written {
+                    State::Stopped
+                } else {
+                    State::Failed
+                },
+                domains,
+            )
+        };
+        let mut answered = answered.subscribe();
+        let sent = timeout(ANSWERED_TIME, answered.wait_for(|answered| *answered));
+        match run.unless_stopped(sent).await {
+            None => return stopped(Vec::new()),
+            Some(Ok(_)) => {}
+            Some(Err(_)) => {
+                log::error(format_args!("the run {}: its answer was not sent", run.id));
+                return (State::Failed, Vec::new());
+            }
+        }
+        let end = Instant::now() + Duration::from_secs(DOMAIN_SECONDS.into());
+        let Some(proof) = run.unless_stopped(self.ask_proof_in(run, domain)).await else {
+            return stopped(Vec::new());
+        };
+        let entry = |truncated| vec![outcome_entry(domain, truncated)];
+        let refused = match proof {
+            Ok(proof) => match self.write_run_proof(run, domain, &proof) {
+                None => return (State::Failed, Vec::new()),
+                Some(_) if state_of(&proof) == State::Proved => None,
+                Some(line) if line.lapsed => Some(Reason::ProofLapsed.into()),
+                Some(_) => Some(Reason::NotProved.into()),
+            },
+            Err(NoProof::Refused(refused)) => Some(refused),
+            Err(NoProof::Record) => return (State::Failed, Vec::new()),
+        };
+        if let Some(refused) = refused {
+            let written = self.write_refused(run, domain, &refused);
+            let state = if written {
+                State::Completed
+            } else {
+                State::Failed
+            };
+            return (state, entry(false));
+        }
+        let ask =
+            |name: String, record: RecordType| ask_resolve(&self.lookup, &run.id, name, record);
+        let checks = self.outside.run(domain, selectors, end, ask);
+        let Some(judged) = run.unless_stopped(checks).await else {
+            return stopped(entry(false));
+        };
+        let state = if self.write_checks(run, domain, judged.lines) {
+            State::Completed
+        } else {
+            State::Failed
+        };
+        (state, entry(judged.truncated))
+    }
+
+    /// Writes the `proof` line of a domain in a run.
+    fn write_run_proof(
+        &self,
+        run: &DomainRun,
+        domain: &str,
+        proof: &DnsProof,
+    ) -> Option<ProofLine> {
+        let action = match run.job {
+            Job::Daily => DAILY,
+            Job::Discover { .. } => BEFORE_RUN,
+        };
+        self.write_result(Some(&run.id), action, domain, proof)
+    }
+
+    /// Writes the `check` lines of a domain, and says whether every write worked. The first one that
+    /// fails is the last one.
+    fn write_checks(&self, run: &DomainRun, domain: &str, lines: Vec<CheckLine>) -> bool {
+        lines.into_iter().all(|line| {
+            let entry = Entry {
+                kind: Kind::Check,
+                target: Some(domain.to_owned()),
+                outputs: line.outputs,
+                state: Some(line.state),
+            };
+            self.write_run_line(&run.id, OUTSIDE_CHECK, json!({}), entry)
+                .is_some()
+        })
+    }
+
     /// Writes the `refusal` line of one domain of a run, and says whether the write worked.
-    fn write_refused(&self, run: &DailyRun, domain: &str, refused: &Refused) -> bool {
+    fn write_refused(&self, run: &DomainRun, domain: &str, refused: &Refused) -> bool {
         let entry = Entry {
             kind: Kind::Refusal,
             target: Some(domain.to_owned()),
@@ -306,19 +578,20 @@ impl Gateway {
             state: None,
         };
         let inputs = request_inputs(&run.caller, &run.request);
-        self.write_run_line(&run.id, DOMAIN_DAILY, inputs, entry)
+        self.write_run_line(&run.id, run.operation(), inputs, entry)
             .is_some()
     }
 
     /// Writes the `outcome` line of a run, and says whether the write worked.
-    fn write_outcome(&self, id: &str, state: State, domains: &[String]) -> bool {
+    fn write_outcome(&self, run: &DomainRun, state: State, domains: &[Value]) -> bool {
         let entry = Entry {
             kind: Kind::Outcome,
-            target: None,
+            target: run.target(),
             outputs: outcome_outputs(state, domains),
             state: Some(state),
         };
-        self.write_run_line(id, RUN, json!({}), entry).is_some()
+        self.write_run_line(&run.id, RUN, json!({}), entry)
+            .is_some()
     }
 
     /// Ends a run: writes its `outcome` line, frees its place and starts the waiting run. When the
@@ -326,25 +599,25 @@ impl Gateway {
     /// so the waiting run does not start. Without `ended`, the thread of the run panicked, and the
     /// next start of the gateway writes the line. A run that has no running place any more changes
     /// nothing.
-    fn leave(self: &Arc<Self>, id: &str, ended: Option<(State, &[String])>) {
+    fn leave(self: &Arc<Self>, id: &str, ended: Option<(State, &[Value])>) {
         let mut places = self.domain_runs.lock();
-        if places.running.as_ref().is_none_or(|run| run.id != id) {
+        let Some(run) = places.running.clone().filter(|run| run.id == id) else {
             return;
-        }
+        };
         let written = ended.is_none_or(|(state, domains)| {
-            self.write_outcome(id, state, domains)
-                || (state != State::Failed && self.write_outcome(id, State::Failed, domains))
+            self.write_outcome(&run, state, domains)
+                || (state != State::Failed && self.write_outcome(&run, State::Failed, domains))
         });
         places.running = None;
         let Some(next) = places.waiting.take() else {
             return;
         };
         if *next.stop.borrow() {
-            self.write_outcome(&next.id, State::Stopped, &[]);
+            self.write_outcome(&next, State::Stopped, &[]);
         } else if written {
             self.begin(&mut places, next);
         } else {
-            self.write_outcome(&next.id, State::Failed, &[]);
+            self.write_outcome(&next, State::Failed, &[]);
         }
     }
 }
@@ -401,8 +674,8 @@ mod tests {
         (gateway, dir, start)
     }
 
-    fn run(id: &str) -> DailyRun {
-        DailyRun {
+    fn run(id: &str) -> DomainRun {
+        DomainRun {
             id: id.into(),
             caller: Caller {
                 uid: 0,
@@ -411,14 +684,28 @@ mod tests {
             },
             request: json!({ "op": DOMAIN_DAILY }),
             domains: vec!["a.example".into(), "b.example".into()],
+            job: Job::Daily,
             stop: watch::Sender::new(false),
+        }
+    }
+
+    /// A `discover` of `a.example`.
+    fn discover(id: &str) -> DomainRun {
+        DomainRun {
+            request: json!({ "op": DISCOVER }),
+            job: Job::Discover {
+                domain: "a.example".into(),
+                selectors: Vec::new(),
+                answered: watch::Sender::new(false),
+            },
+            ..run(id)
         }
     }
 
     /// The ids of the running and the waiting run.
     fn places(gateway: &Gateway) -> (Option<String>, Option<String>) {
         let places = gateway.domain_runs.lock();
-        let id = |place: &Option<Arc<DailyRun>>| place.as_ref().map(|run| run.id.clone());
+        let id = |place: &Option<Arc<DomainRun>>| place.as_ref().map(|run| run.id.clone());
         (id(&places.running), id(&places.waiting))
     }
 
@@ -471,6 +758,63 @@ mod tests {
             let ended = runtime().unwrap().block_on(checks);
             assert_eq!(ended, (state, domains[..written].to_vec()));
             assert_eq!(asks.get(), asked);
+        }
+
+        // A `discover` whose check lines cannot be written is failed and not stopped.
+        let (gateway, dir, _) = gateway("discover-lines");
+        let run = discover("r1");
+        run.stop.send_replace(true);
+        fs::remove_dir_all(&gateway.config.record).unwrap();
+        let answered = watch::Sender::new(true);
+        let work = gateway.check_settings_of(&run, "a.example", &[], &answered);
+        let ended = runtime().unwrap().block_on(work);
+        assert_eq!(ended, (State::Failed, Vec::new()));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The domain has no token, so its `refusal` line shows that the run went on to its first lookup.
+    #[test]
+    fn a_passive_run_asks_nothing_before_its_answer() {
+        let entry = r#"[{"domain":"a.example","truncated":null}]"#;
+        let refusal = r#"refusal r1 - "a.example""#.to_owned();
+        let check = r#"check r1 not_checked "a.example""#.to_owned();
+        for (event, expected) in [
+            (
+                "answered",
+                vec![refusal, format!("outcome r1 completed {entry}")],
+            ),
+            (
+                "stop",
+                [vec![check; 9], vec!["outcome r1 stopped []".into()]].concat(),
+            ),
+            ("nothing", vec!["outcome r1 failed []".into()]),
+        ] {
+            let (gateway, dir, start) = gateway("discover-answer");
+            assert_eq!(gateway.enter(discover("r1"))["run"], "r1");
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .start_paused(true)
+                .build()
+                .unwrap();
+            let own = Arc::clone(&gateway);
+            runtime.spawn(async move {
+                tokio::time::sleep(ANSWERED_TIME - Duration::from_secs(1)).await;
+                assert_eq!(lines(&own), [r#"intent r1 - "a.example""#]);
+                match event {
+                    "answered" => {
+                        // The answer of another run changes nothing.
+                        own.domain_runs.answered("r2");
+                        own.domain_runs.answered("r1");
+                    }
+                    "stop" => own.domain_runs.stop(),
+                    _ => {}
+                }
+            });
+            let work = start.started.lock().unwrap().remove(0);
+            work(runtime);
+            assert_eq!(lines(&gateway)[1..], expected, "{event}");
+            assert_eq!(places(&gateway), (None, None));
+            fs::remove_dir_all(dir).unwrap();
         }
     }
 

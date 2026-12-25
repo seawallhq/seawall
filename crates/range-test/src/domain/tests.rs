@@ -49,7 +49,7 @@ fn parse(args: &[&str]) -> Result<Args, String> {
     parse_args(&strings(&[&["--suite", "domain"], args].concat()))
 }
 
-const ALL: [&str; 8] = [
+const ALL: [&str; 9] = [
     "lookup-resolve",
     "lookup-refused-key",
     "lookup-scope-check",
@@ -58,6 +58,7 @@ const ALL: [&str; 8] = [
     "lookup-capture",
     "discovery-zones",
     "discovery-stubs",
+    "discovery-run",
 ];
 
 #[test]

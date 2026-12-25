@@ -441,9 +441,9 @@ impl Suite {
     }
 
     /// Runs a program in the container `tool` as the operator.
-    async fn operator(&self, args: &[&str]) -> Result<Output, String> {
+    async fn operator(&self, args: &[&str], input: Option<&str>) -> Result<Output, String> {
         let exec = ["exec", "-T", "-u", "range-operator", "tool"];
-        self.compose(&[&exec, args].concat(), None).await
+        self.compose(&[&exec, args].concat(), input).await
     }
 
     /// Runs one program of a case to its end, with the input on its standard input.

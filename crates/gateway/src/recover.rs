@@ -48,7 +48,7 @@ use protocol::plan_block::{PlanBlock, parse_utc};
 use serde_json::{Value, json};
 
 use crate::fix_flow::{Plan, PlanState, Reply, cancel_request};
-use crate::runs::{DOMAIN_DAILY, RUN};
+use crate::runs::{BEFORE_RUN, DAILY, DISCOVER, DOMAIN_DAILY, RUN};
 
 /// The seconds after its expiry from which a block that is not used counts as dead: the target
 /// refuses it by its own clock then, unless that clock is further behind the clock of the gateway.
@@ -90,6 +90,8 @@ pub struct OpenPlan {
 pub struct OpenRun {
     /// The run id, the `corr` of its lines.
     pub id: String,
+    /// The `target` of its `intent` line: the domain of a `discover`, and none for a daily run.
+    pub target: Option<String>,
     /// The domains that have their `proof` or `refusal` line of the run, in record order.
     pub domains: Vec<String>,
 }
@@ -149,12 +151,17 @@ impl Scanner {
             match (kind, text("action")) {
                 (Some("intent"), Some(RUN)) => self.runs.push(OpenRun {
                     id: corr.to_owned(),
+                    target: text("target").map(str::to_owned),
                     domains: Vec::new(),
                 }),
                 (Some("outcome"), Some(RUN)) => self.runs.retain(|run| run.id != corr),
-                (Some("proof"), Some("daily")) | (Some("refusal"), Some(DOMAIN_DAILY)) => {
+                (Some("proof"), Some(DAILY | BEFORE_RUN))
+                | (Some("refusal"), Some(DOMAIN_DAILY | DISCOVER)) => {
                     let run = self.runs.iter_mut().find(|run| run.id == corr);
-                    if let (Some(run), Some(domain)) = (run, text("target")) {
+                    // A `discover` that is not proved has a line of each kind.
+                    if let (Some(run), Some(domain)) = (run, text("target"))
+                        && !run.domains.iter().any(|known| known == domain)
+                    {
                         run.domains.push(domain.to_owned());
                     }
                 }
@@ -899,8 +906,9 @@ mod tests {
 
     #[test]
     fn a_run_without_an_outcome_is_open_with_the_domains_of_its_lines() {
-        let open = |id: &str, domains: &[&str]| OpenRun {
+        let open = |id: &str, target: Option<&str>, domains: &[&str]| OpenRun {
             id: id.into(),
+            target: target.map(str::to_owned),
             domains: domains.iter().map(|d| d.to_string()).collect(),
         };
         let mut lines = vec![
@@ -917,17 +925,27 @@ mod tests {
             // A run of `check` is none of these runs.
             run_line("run", "check", "r4", None),
             json!({ "kind": "control", "action": "stop", "corr": null }),
+            // The domain of this run is not proved, so it has two lines.
+            run_line("intent", "run", "r5", Some("a.example")),
+            run_line("proof", "before_run", "r5", Some("a.example")),
+            run_line("refusal", "discover", "r5", Some("a.example")),
         ];
         let found = scan(&lines);
-        let expected = [open("r2", &["b.example", "a.example"]), open("r3", &[])];
+        let discover = open("r5", Some("a.example"), &["a.example"]);
+        let expected = [
+            open("r2", None, &["b.example", "a.example"]),
+            open("r3", None, &[]),
+            discover.clone(),
+        ];
         assert_eq!(found.runs, expected);
         assert!(found.stopped);
         assert!(found.open.is_empty());
 
         // A start that was cut off between two outcomes leaves the second run open.
         lines.push(run_line("outcome", "run", "r2", None));
-        assert_eq!(scan(&lines).runs, [open("r3", &[])]);
+        assert_eq!(scan(&lines).runs, [open("r3", None, &[]), discover]);
         lines.push(run_line("outcome", "run", "r3", None));
+        lines.push(run_line("outcome", "run", "r5", Some("a.example")));
         assert!(scan(&lines).runs.is_empty());
     }
 

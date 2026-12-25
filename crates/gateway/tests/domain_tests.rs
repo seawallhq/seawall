@@ -1,18 +1,22 @@
-//! The operations `domain_add`, `domain_prove` and `domain_daily` of a running gateway, against a fake
-//! lookup service. Each test ends with the independent verifier of the record.
+//! The operations `domain_add`, `domain_prove`, `discover` and `domain_daily` of a running gateway,
+//! against a fake lookup service. Each test ends with the independent verifier of the record.
 
 #[path = "support/domain_gateway.rs"]
 mod domain_gateway;
 
 use std::fs;
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use domain::data::{ROOT_HINTS, ROOT_HINTS_NAME, data_sha256};
-use domain::lookup::{Answer, MAX_RESPONSE, ProofError, Refusal, Request, Response};
+use domain::lookup::{
+    Answer, Answers, MAX_RESPONSE, Mx, ProofError, Rcode, RecordType, Refusal, Request,
+    ResolveError, Response,
+};
 use domain_gateway::{
-    Gateway, NO_GROUP, PATIENCE, Service, add, bad, daily, good, group, proof, prove,
-    record_failed, refused, scope,
+    Gateway, NO_GROUP, PATIENCE, Service, add, bad, daily, discover, good, group, no_record, proof,
+    prove, record_failed, refused, resolved, scope, texts,
 };
 use evidence::{Event, Kind, State, VERSION, Writer};
 use serde_json::{Value, json};
@@ -170,13 +174,14 @@ fn the_roles() {
         gateway.add(A);
         refused(&gateway.send(&prove(A)), "lookup_unavailable");
         refused(&gateway.send(&daily()), "lookup_unavailable");
+        refused(&gateway.send(&discover(A)), "lookup_unavailable");
         for line in &gateway.lines()[1..] {
             assert_eq!(line["inputs"]["caller"]["role"], role);
         }
         gateway.verify();
     }
     let gateway = Gateway::start_with(&[A], NO_GROUP, NO_GROUP, &[]);
-    for request in [add(A), prove(A), daily()] {
+    for request in [add(A), prove(A), daily(), discover(A)] {
         let answer = gateway.send(&request);
         assert_eq!(answer["error"], "no_role", "{answer}");
         // A refusal before the operation has the common shape.
@@ -289,7 +294,7 @@ fn the_refusals_of_domain_daily_in_order() {
     assert_eq!(refused(&gateway.send(&daily()), "no_domain"), None);
     gateway.write_scope(&scope(&[A]));
     // The late `end_run` of the last run goes to this service and not to the next one.
-    service.no_proof();
+    service.no_lookup();
     drop(service);
     assert!(refused(&gateway.send(&daily()), "lookup_unavailable").is_some());
     let mut service = gateway.service();
@@ -491,7 +496,7 @@ fn one_daily_run_waits_and_a_third_is_refused() {
     let second = start_daily(&gateway, &mut service, true);
     refused(&service.during(&gateway, &daily()), "chain_queued");
     // The waiting run asks nothing before the outcome of the first.
-    service.no_proof();
+    service.no_lookup();
     service.answer(call, &good(A));
     let call = service.proof(&second, A);
     assert_eq!(gateway.after_outcomes(1).len(), 6);
@@ -610,7 +615,7 @@ fn the_domains_go_on_when_the_record_is_back() {
     let token = gateway.add(A);
     let mut service = gateway.service();
     let saved = gateway.lose_record();
-    for request in [add(A), prove(A), daily()] {
+    for request in [add(A), prove(A), daily(), discover(A)] {
         assert_eq!(service.during(&gateway, &request), record_failed());
     }
     assert!(!gateway.record().exists());
@@ -619,7 +624,7 @@ fn the_domains_go_on_when_the_record_is_back() {
     let again = gateway.send(&add(A));
     refused(&again, "domain_exists");
     assert_eq!(again["value"], format!("seawall-proof={token}"));
-    service.no_proof();
+    service.no_lookup();
     let answer = service.prove(&gateway, A, &token, &good(A));
     assert_eq!(answer["state"], "proved", "{answer}");
     let run = start_daily(&gateway, &mut service, false);
@@ -678,7 +683,7 @@ fn another_record_gets_no_line_of_the_domains() {
                 let answer = gateway.send(&json!({ "op": "status" }));
                 assert_eq!(answer, record_failed(), "{kind}");
             }
-            for request in [add(A), add(B), prove(A), daily()] {
+            for request in [add(A), add(B), prove(A), daily(), discover(A)] {
                 let answer = service.during(&gateway, &request);
                 assert_eq!(answer, record_failed(), "{kind} {request}");
             }
@@ -781,7 +786,7 @@ fn a_daily_run_writes_nothing_to_another_record() {
     fs::create_dir(gateway.record()).expect("an empty folder");
     service.answer(call, &good(A));
     // The run asks for no other domain, and the waiting one does not start.
-    service.no_proof();
+    service.no_lookup();
     for request in [add(A), daily()] {
         assert_eq!(service.during(&gateway, &request), record_failed());
     }
@@ -836,7 +841,7 @@ fn a_daily_run_blocks_no_other_work() {
 
     gateway.send(&control("stop"));
     // The late `end_run` of the daily run is not the lookup of the next proof.
-    service.no_proof();
+    service.no_lookup();
     let answer = service.prove(&gateway, A, &token, &good(A));
     assert_eq!(answer["state"], "proved", "{answer}");
     gateway.verify();
@@ -868,5 +873,465 @@ fn a_proof_line_that_is_not_known_stops_the_start() {
     let expected = "seawall-gatewayd: cannot read the record: record line 2: ";
     assert!(stderr.starts_with(expected), "{stderr}");
     assert_eq!(gateway.lines().len(), 2);
+    gateway.verify();
+}
+
+/// The files of checks-library/ whose content decides the results of a `discover`.
+const DISCOVER_DATA: [&str; 11] = [
+    "providers/root-hints.txt",
+    "outside/caa-missing.toml",
+    "outside/dkim-weak.toml",
+    "outside/dmarc-missing.toml",
+    "outside/dmarc-weak.toml",
+    "outside/mta-sts-missing.toml",
+    "outside/spf-lookup-limit.toml",
+    "outside/spf-missing.toml",
+    "outside/spf-permissive.toml",
+    "outside/spoofing-risk.toml",
+    "outside/dkim-selectors.txt",
+];
+
+fn library_file(name: &str) -> Vec<u8> {
+    let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../checks-library");
+    fs::read(library.join(name)).expect("a file of the library")
+}
+
+/// The bare `intent` line of a `discover` with a scope file of these domains.
+fn discover_intent(run: &Value, domain: &str, scope_domains: &[&str]) -> Value {
+    let files = DISCOVER_DATA.map(|name| (name, library_file(name)));
+    let files = files.each_ref().map(|(name, bytes)| (*name, &bytes[..]));
+    let mut line = intent_line(run, &Value::Null, scope_domains);
+    line["target"] = json!(domain);
+    line["inputs"]["trigger"] = json!("manual");
+    line["inputs"]["domains"] = json!([domain]);
+    line["inputs"]["data_sha256"] = json!(data_sha256(&files));
+    line["outputs"]["wait_seconds"] = json!(1860);
+    line
+}
+
+/// The bare `refusal` line of the domain of a `discover`.
+fn discover_refusal(
+    gateway: &Gateway,
+    domain: &str,
+    run: &Value,
+    reason: &str,
+    detail: Option<&str>,
+) -> Value {
+    let mut line = refusal_line(gateway, domain, run, reason, detail);
+    line["action"] = json!("discover");
+    line["inputs"] = asked(gateway, &discover(domain));
+    line
+}
+
+/// The bare `outcome` line of a `discover`. `listed` says whether the domain got its `proof` or
+/// `refusal` line.
+fn discover_outcome(run: &Value, state: &str, domain: &str, listed: bool) -> Value {
+    let mut line = outcome_line(run, state, &[]);
+    line["target"] = json!(domain);
+    if listed {
+        line["outputs"]["domains"] = json!([{ "domain": domain, "truncated": null }]);
+    }
+    line
+}
+
+/// The bare `check` line of a `discover`.
+fn check_line(run: &Value, domain: &str, check: [&str; 2], state: &str, reason: &Value) -> Value {
+    json!({
+        "kind": "check",
+        "action": "outside_check",
+        "target": domain,
+        "corr": run,
+        "inputs": {},
+        "outputs": {
+            "check": check[0],
+            "phase": "passive",
+            "observe": check[1],
+            "part": null,
+            "scope_target": null,
+            "egress": null,
+            "reason": reason,
+            "results": [],
+        },
+        "state": state,
+    })
+}
+
+/// The checks of a domain with their observations, in the order of their lines.
+const CHECKS: [[&str; 2]; 9] = [
+    ["caa-missing", "caa_record"],
+    ["dkim-weak", "dkim_keys"],
+    ["dmarc-missing", "dmarc_record"],
+    ["dmarc-weak", "dmarc_policy"],
+    ["mta-sts-missing", "mta_sts_record"],
+    ["spf-lookup-limit", "spf_lookups"],
+    ["spf-missing", "spf_record"],
+    ["spf-permissive", "spf_all"],
+    ["spoofing-risk", "spoofing_level"],
+];
+
+/// The lines of the checks that a stop ended.
+fn stopped_checks(run: &Value, domain: &str) -> Vec<Value> {
+    let line = |check| check_line(run, domain, check, "not_checked", &json!("stopped"));
+    CHECKS.map(line).to_vec()
+}
+
+/// Starts a `discover` and gives its id.
+fn start_discover(gateway: &Gateway, service: &mut Service, domain: &str) -> Value {
+    let answer = service.during(gateway, &discover(domain));
+    assert_eq!(answer["ok"], true, "{answer}");
+    answer["run"].clone()
+}
+
+/// The number of questions of a domain without an SPF record: TXT, MX and CAA of the domain, two more
+/// names and the built-in selectors.
+const QUESTIONS: usize = 5 + 20;
+
+#[test]
+fn the_refusals_of_discover_in_order() {
+    let gateway = Gateway::start(&[]);
+    gateway.write_scope("not a scope file");
+    gateway.send(&control("stop"));
+    assert_eq!(refused(&gateway.send(&discover(B)), "stopped"), None);
+    gateway.send(&control("resume"));
+    gateway.write_scope(&scope(&[A]));
+    gateway.add(A);
+    let mut service = gateway.service();
+    let run = start_discover(&gateway, &mut service, A);
+    let call = service.proof(&run, A);
+    gateway.write_scope("not a scope file");
+    assert_eq!(
+        refused(&gateway.send(&discover(B)), "run_in_progress"),
+        None
+    );
+    service.answer(call, &bad(A));
+    gateway.after_outcomes(1);
+    // The late `end_run` of the run goes to this service and not to the next one.
+    service.no_lookup();
+    drop(service);
+
+    assert!(refused(&gateway.send(&discover(B)), "scope_file_invalid").is_some());
+    gateway.write_scope(&scope(&[A, B]));
+    assert_eq!(refused(&gateway.send(&discover(C)), "not_in_scope"), None);
+    assert_eq!(refused(&gateway.send(&discover(B)), "no_token"), None);
+    gateway.add(B);
+    assert!(refused(&gateway.send(&discover(B)), "lookup_unavailable").is_some());
+    let mut service = gateway.service();
+    let answer = service.raw(&gateway, &discover(B), b"text\n", |request| {
+        assert!(matches!(request, Request::EndRun { .. }));
+    });
+    let detail = refused(&answer, "lookup_bad_output");
+    let line = discover_refusal(
+        &gateway,
+        B,
+        &Value::Null,
+        "lookup_bad_output",
+        detail.as_deref(),
+    );
+    let lines = gateway.bare_lines();
+    assert_eq!(lines.last(), Some(&line));
+    // Each refused request has one line, with its domain.
+    let refusals = lines.iter().filter(|line| line["kind"] == "refusal");
+    let of_no_run = refusals.filter(|line| line["corr"].is_null());
+    let targets: Vec<&Value> = of_no_run.map(|line| &line["target"]).collect();
+    assert_eq!(targets, [B, B, B, C, B, B, B]);
+    gateway.verify();
+}
+
+/// The domain has only its proof, and one DKIM selector of its own in the scope file.
+#[test]
+fn a_passive_run_writes_one_line_for_each_check() {
+    let gateway = Gateway::start(&[]);
+    let own = "dkim_selectors = [\"own\"]\n";
+    gateway.write_scope(&format!("{}{own}{}", scope(&[A]), scope(&[B])));
+    gateway.add(A);
+    let mut service = gateway.service();
+    // The answer comes while no lookup has one.
+    let answer = service.during(&gateway, &discover(A));
+    let run = &answer["run"];
+    assert!(domain::runs::valid_run_id(run.as_str().expect("a run id")));
+    let mut expected = json!({ "ok": true, "run": run, "wait_seconds": 1860 });
+    expected["fingerprint"] = answer["fingerprint"].clone();
+    assert_eq!(answer, expected);
+
+    let call = service.proof(run, A);
+    service.answer(call, &good(A));
+    let asked = service.resolve_all(run, QUESTIONS + 1, |name, record| {
+        no_record(name, Rcode::Noerror, record)
+    });
+    let selectors = library_file("outside/dkim-selectors.txt");
+    let selectors = String::from_utf8(selectors).expect("text") + "own";
+    let mut questions: Vec<(String, RecordType)> = selectors
+        .lines()
+        .map(|selector| (format!("{selector}._domainkey.{A}"), RecordType::Txt))
+        .collect();
+    for record in [RecordType::Txt, RecordType::Mx, RecordType::Caa] {
+        questions.push((A.to_owned(), record));
+    }
+    for label in ["_dmarc", "_mta-sts"] {
+        questions.push((format!("{label}.{A}"), RecordType::Txt));
+    }
+    questions.sort();
+    assert_eq!(asked, questions);
+
+    let lines = gateway.after_outcomes(1);
+    let result = |check, value: &str, state: &str, reason: &Value, evidence: Value| {
+        let mut line = check_line(run, A, check, state, reason);
+        line["outputs"]["results"] = json!([{
+            "address": null,
+            "port": null,
+            "value": value,
+            "state": state,
+            "reason": reason,
+            "evidence": evidence,
+        }]);
+        line
+    };
+    let finding =
+        |check, value, evidence| result(check, value, "finding", &Value::Null, json!(evidence));
+    let not_checked = |check, reason| {
+        let evidence = json!([]);
+        result(check, reason, "not_checked", &json!(reason), evidence)
+    };
+    let none: [&str; 0] = [];
+    let keys: Vec<String> = selectors
+        .lines()
+        .map(|selector| format!("{selector}: no TXT record"))
+        .collect();
+    let mut no_key = not_checked(CHECKS[1], "no_selector");
+    no_key["outputs"]["results"][0]["evidence"] = json!(keys);
+    let [caa, _, dmarc, policy, mta_sts, lookups, spf, end, risk] = CHECKS;
+    assert_eq!(
+        lines[1..],
+        [
+            discover_intent(run, A, &[A, B]),
+            proof_line(A, "before_run", run, "token", false),
+            finding(caa, "missing", &none[..]),
+            no_key,
+            finding(dmarc, "missing", &none),
+            not_checked(policy, "no_dmarc"),
+            not_checked(mta_sts, "no_mx"),
+            not_checked(lookups, "no_spf"),
+            finding(spf, "missing", &none),
+            not_checked(end, "no_spf"),
+            finding(risk, "high", &["dmarc_record: missing"]),
+            discover_outcome(run, "completed", A, true),
+        ]
+    );
+    gateway.verify();
+}
+
+#[test]
+fn a_failed_lookup_fails_its_checks_only() {
+    let mail = |name: &str| {
+        let answers = Answers {
+            mx: Some(vec![Mx {
+                preference: 10,
+                exchange: "mail.example".into(),
+            }]),
+            ..Answers::default()
+        };
+        resolved(name, Rcode::Noerror, None, answers)
+    };
+    let failed = |name: &str, error| resolved(name, Rcode::Servfail, error, Answers::default());
+    let spf = ["v=spf1 include:spf.example -all"];
+    // Every server of the MX records gives an error code, and none of the SPF name replies.
+    let failures = |name: &str, record| match (name, record) {
+        (A, RecordType::Mx) => failed(name, None),
+        (A, RecordType::Txt) => texts(name, &spf),
+        ("spf.example", _) => failed(name, Some(ResolveError::Timeout)),
+        _ => no_record(name, Rcode::Noerror, record),
+    };
+    // The servers of the domain contradict each other.
+    let contradiction = |name: &str, record| match (name, record) {
+        (A, RecordType::Mx) => mail(name),
+        (A, RecordType::Txt) => no_record(name, Rcode::Nxdomain, record),
+        _ => no_record(name, Rcode::Noerror, record),
+    };
+    type Answered<'a> = &'a dyn Fn(&str, RecordType) -> Response;
+    let rows: [(Answered, usize, [&str; 9]); 2] = [
+        (
+            &failures,
+            QUESTIONS + 1,
+            [
+                "finding",
+                "no_selector",
+                "finding",
+                "no_dmarc",
+                "servfail",
+                "timeout",
+                "clean",
+                "timeout",
+                "timeout",
+            ],
+        ),
+        (
+            &contradiction,
+            QUESTIONS,
+            [
+                "servfail",
+                "no_selector",
+                "finding",
+                "no_dmarc",
+                "servfail",
+                "servfail",
+                "servfail",
+                "servfail",
+                "servfail",
+            ],
+        ),
+    ];
+    for (answer, count, expected) in rows {
+        let gateway = Gateway::start(&[A]);
+        gateway.add(A);
+        let mut service = gateway.service();
+        let run = start_discover(&gateway, &mut service, A);
+        let call = service.proof(&run, A);
+        service.answer(call, &good(A));
+        service.resolve_all(&run, count, answer);
+        let lines = gateway.after_outcomes(1);
+        let found: Vec<&str> = lines[3..12]
+            .iter()
+            .map(|line| {
+                let state = line["state"].as_str().expect("a state");
+                let reason = line["outputs"]["reason"].as_str();
+                let failed = reason.is_some_and(|reason| !reason.starts_with("no_"));
+                assert_eq!(state == "check_failed", failed, "{line}");
+                reason.unwrap_or(state)
+            })
+            .collect();
+        assert_eq!(found, expected);
+        assert_eq!(lines[12], discover_outcome(&run, "completed", A, true));
+        gateway.verify();
+    }
+}
+
+#[test]
+fn one_run_of_domains_goes_at_a_time() {
+    let gateway = Gateway::start(&[A, B]);
+    gateway.add(A);
+    let mut service = gateway.service();
+    let first = start_discover(&gateway, &mut service, A);
+    let call = service.proof(&first, A);
+    refused(&service.during(&gateway, &discover(A)), "run_in_progress");
+    let second = start_daily(&gateway, &mut service, true);
+    refused(&service.during(&gateway, &discover(A)), "run_in_progress");
+    // The daily run asks nothing before the outcome of the first run.
+    service.no_lookup();
+    service.answer(call, &bad(A));
+    let call = service.proof(&second, A);
+    refused(&service.during(&gateway, &discover(A)), "run_in_progress");
+    service.answer(call, &good(A));
+
+    let lines = gateway.after_outcomes(2);
+    let detail = |run| discover_refusal(&gateway, A, run, "run_in_progress", None);
+    let no_run = Value::Null;
+    assert_eq!(
+        lines[1..],
+        [
+            discover_intent(&first, A, &[A, B]),
+            detail(&no_run),
+            intent_line(&second, &first, &[A, B]),
+            detail(&no_run),
+            proof_line(A, "before_run", &first, "none", false),
+            discover_refusal(&gateway, A, &first, "not_proved", None),
+            discover_outcome(&first, "completed", A, true),
+            detail(&no_run),
+            proof_line(A, "daily", &second, "token", false),
+            refusal_line(&gateway, B, &second, "no_token", None),
+            outcome_line(&second, "completed", &[A, B]),
+        ]
+    );
+    gateway.verify();
+}
+
+#[test]
+fn a_stop_ends_a_passive_run() {
+    for during_proof in [true, false] {
+        let gateway = Gateway::start(&[A]);
+        gateway.add(A);
+        let mut service = gateway.service();
+        let run = start_discover(&gateway, &mut service, A);
+        let call = service.proof(&run, A);
+        let mut open = Vec::new();
+        if during_proof {
+            open.push(call);
+        } else {
+            service.answer(call, &good(A));
+            let (call, name, record) = service.resolve(&run);
+            service.answer(call, &no_record(&name, Rcode::Noerror, record));
+            open.extend((0..8).map(|_| service.resolve(&run).0));
+        }
+        gateway.send(&control("stop"));
+        for call in &mut open {
+            service.closed(call);
+        }
+        let lines = gateway.after_outcomes(1);
+        let proofs = usize::from(!during_proof);
+        assert_eq!(lines[2 + proofs]["kind"], "control");
+        assert_eq!(
+            lines[3 + proofs..],
+            [
+                stopped_checks(&run, A),
+                vec![discover_outcome(&run, "stopped", A, !during_proof)],
+            ]
+            .concat()
+        );
+        service.quiet();
+        gateway.verify();
+    }
+}
+
+#[test]
+fn a_restart_ends_a_passive_run_as_unknown() {
+    let mut gateway = Gateway::start(&[A]);
+    gateway.add(A);
+    let mut service = gateway.service();
+    let run = start_discover(&gateway, &mut service, A);
+    let call = service.proof(&run, A);
+    service.answer(call, &good(A));
+    let (mut call, ..) = service.resolve(&run);
+    gateway.restart();
+    service.closed(&mut call);
+    let lines = gateway.bare_lines();
+    assert_eq!(
+        lines[1..],
+        [
+            discover_intent(&run, A, &[A]),
+            proof_line(A, "before_run", &run, "token", false),
+            discover_outcome(&run, "unknown", A, true),
+        ]
+    );
+    gateway.restart();
+    assert_eq!(gateway.bare_lines(), lines);
+    start_discover(&gateway, &mut service, A);
+    gateway.verify();
+}
+
+#[test]
+fn a_domain_that_is_not_proved_gets_no_check() {
+    let gateway = Gateway::start(&[A]);
+    gateway.add(A);
+    let mut service = gateway.service();
+    let first = start_discover(&gateway, &mut service, A);
+    let call = service.proof(&first, A);
+    service.answer(call, &bad(A));
+    gateway.after_outcomes(1);
+    let second = start_discover(&gateway, &mut service, A);
+    drop(service.proof(&second, A));
+    let lines = gateway.after_outcomes(2);
+    service.no_lookup();
+    let closed = "the service closed the connection without a response";
+    assert_eq!(
+        lines[1..],
+        [
+            discover_intent(&first, A, &[A]),
+            proof_line(A, "before_run", &first, "none", false),
+            discover_refusal(&gateway, A, &first, "not_proved", None),
+            discover_outcome(&first, "completed", A, true),
+            discover_intent(&second, A, &[A]),
+            discover_refusal(&gateway, A, &second, "lookup_unavailable", Some(closed)),
+            discover_outcome(&second, "completed", A, true),
+        ]
+    );
     gateway.verify();
 }
