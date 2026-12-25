@@ -2424,7 +2424,7 @@ When a quiet machine with 8 cores misses the limit, a saved point to start from 
     *   The fix cases of the range test check, for each of the three reversible checks whose step the helper performs, that the fix closes the finding, that the reverse restores the fact to its prior value, and that a failed health check triggers the reverse.
         For each of the three steps, applied with a guard delay and never confirmed, the target reverses the step by itself when the tool is disconnected.
         The case `refused-forced` sends each refused case of the list through the forced commands of every planted machine, and each is refused.
-        On the other machines, it sends for each account the first case that the helper refuses and the first that `sudo` refuses.
+        On the other machines, it sends only the first case for each account.
         In the daily run and before a release, every machine gets the whole list.
         `verify-chain` copies the checked export of the fix cases' record to a folder that the `integration` workflow uploads.
         The record of one CI run is in `docs/runs/fixes/`.
