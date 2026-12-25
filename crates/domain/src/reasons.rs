@@ -118,13 +118,15 @@ pub enum Reason {
     Limit,
     /// No server gave a usable answer.
     Servfail,
+    /// Two name servers of the domain gave different answers.
+    ServersDisagree,
     /// There is no answer for a name or a record type that the check needs.
     NoAnswer,
 }
 
 impl Reason {
     /// Every reason of the list.
-    pub const ALL: [Reason; 56] = [
+    pub const ALL: [Reason; 57] = [
         Reason::Stopped,
         Reason::RunInProgress,
         Reason::ChainQueued,
@@ -180,6 +182,7 @@ impl Reason {
         Reason::Malformed,
         Reason::Limit,
         Reason::Servfail,
+        Reason::ServersDisagree,
         Reason::NoAnswer,
     ];
 
@@ -241,6 +244,7 @@ impl Reason {
             Reason::Malformed => "malformed",
             Reason::Limit => "limit",
             Reason::Servfail => "servfail",
+            Reason::ServersDisagree => "servers_disagree",
             Reason::NoAnswer => "no_answer",
         }
     }

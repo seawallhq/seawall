@@ -78,6 +78,15 @@ pub enum Request {
         name: String,
         types: Vec<RecordType>,
     },
+    /// Ask every authoritative server of a name for its records of one type, which must agree.
+    ResolveAgreed {
+        /// The run that asks, or null outside a run.
+        #[serde(deserialize_with = "Option::deserialize")]
+        run: Option<String>,
+        name: String,
+        #[serde(rename = "type")]
+        record_type: RecordType,
+    },
     /// Ask every authoritative server of a domain for its proof record.
     ProofDns {
         /// The run that asks, or null outside a run.
@@ -109,7 +118,7 @@ pub enum Request {
 /// The response to a request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Response {
-    /// `resolve` ran. It can still have failed: `rcode` and `error` say so.
+    /// `resolve` or `resolve_agreed` ran. It can still have failed: `rcode` and `error` say so.
     Resolved(Resolved),
     /// `proof_dns` ran. It is no verdict: [`crate::proof::proved`] judges it.
     Proof(DnsProof),
@@ -123,7 +132,7 @@ pub enum Response {
     Refused(Refused),
 }
 
-/// The values of the `resolve` response.
+/// The values of the response to `resolve` and to `resolve_agreed`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolved {
     pub name: String,
@@ -154,6 +163,8 @@ pub enum ResolveError {
     Malformed,
     /// A limit of the resolver ended the work or cut a list.
     Limit,
+    /// Two servers gave different answers. Only `resolve_agreed` compares them.
+    Disagree,
 }
 
 /// The records of a `resolve`, by type. A type that was not asked is `None` here and has no key
@@ -187,7 +198,7 @@ pub struct Answers {
 }
 
 /// One MX record.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Mx {
     pub preference: u16,
@@ -196,7 +207,7 @@ pub struct Mx {
 }
 
 /// One CAA record.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Caa {
     pub flags: u8,
@@ -510,6 +521,14 @@ impl Request {
                     return bad("`types` names a type twice");
                 }
             }
+            Request::ResolveAgreed { run, name, .. } => {
+                if run.as_deref().is_some_and(|run| !valid_run_id(run)) {
+                    return bad("`run` is not a run id");
+                }
+                if !valid_name(name) {
+                    return bad("`name` is not a lower-case DNS name");
+                }
+            }
             Request::ProofDns { run, domain, token } => {
                 if run.as_deref().is_some_and(|run| !valid_run_id(run)) {
                     return bad("`run` is not a run id");
@@ -758,14 +777,16 @@ pub fn parse_response(request: &Request, line: &[u8]) -> Result<Response, BadMes
             Ok(Response::Ended)
         }
         Request::Resolve { name, types, .. } => {
-            let line: ResolvedLine = serde_json::from_slice(line)?;
-            let resolved = Resolved {
-                name: line.name,
-                rcode: line.rcode,
-                error: line.error,
-                answers: line.answers,
-            };
-            resolved.check(name, types)?;
+            let resolved = parse_resolved(line, name, types)?;
+            if resolved.error == Some(ResolveError::Disagree) {
+                return bad("a `resolve` compares no servers");
+            }
+            Ok(Response::Resolved(resolved))
+        }
+        Request::ResolveAgreed {
+            name, record_type, ..
+        } => {
+            let resolved = parse_resolved(line, name, &[*record_type])?;
             Ok(Response::Resolved(resolved))
         }
         Request::ProofDns { domain, .. } => {
@@ -804,6 +825,19 @@ pub fn parse_response(request: &Request, line: &[u8]) -> Result<Response, BadMes
             }
         }
     }
+}
+
+/// The values of a response about this name and these types.
+fn parse_resolved(line: &[u8], name: &str, types: &[RecordType]) -> Result<Resolved, BadMessage> {
+    let line: ResolvedLine = serde_json::from_slice(line)?;
+    let resolved = Resolved {
+        name: line.name,
+        rcode: line.rcode,
+        error: line.error,
+        answers: line.answers,
+    };
+    resolved.check(name, types)?;
+    Ok(resolved)
 }
 
 impl Certificates {
@@ -923,7 +957,7 @@ impl DnsProof {
 }
 
 impl Resolved {
-    /// Whether these are values that a `resolve` of this name and these types can have.
+    /// Whether these are values that a request for this name and these types can have.
     fn check(&self, name: &str, types: &[RecordType]) -> Result<(), BadMessage> {
         if self.name != name {
             return bad("`name` is not the name that was asked");
@@ -1034,7 +1068,7 @@ fn valid_caa_tag(tag: &str) -> bool {
 }
 
 /// One record of an answer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Value {
     Address(IpAddr),
     Cname(String),
@@ -1344,6 +1378,59 @@ mod tests {
         let mut json = good.clone();
         json["extra"] = json!(1);
         assert!(parse(&json).is_err());
+    }
+
+    fn ask_agreed() -> Request {
+        Request::ResolveAgreed {
+            run: Some(RUN.into()),
+            name: "example.org".into(),
+            record_type: RecordType::Txt,
+        }
+    }
+
+    #[test]
+    fn a_request_to_every_server_has_one_form() {
+        let line = ask_agreed().to_line().expect("line");
+        assert_eq!(
+            line,
+            r#"{"op":"resolve_agreed","run":"r0123456789abcdef","name":"example.org","type":"TXT"}"#
+        );
+        assert_eq!(parse_request(line.as_bytes()), Ok(ask_agreed()));
+        let good: Json = serde_json::from_str(&line).expect("json");
+        for (key, value) in [
+            ("run", json!("r1")),
+            ("name", json!("Example.org")),
+            ("type", json!("SOA")),
+            ("type", json!(["TXT"])),
+            ("types", json!(["TXT"])),
+        ] {
+            let mut json = good.clone();
+            json[key] = value;
+            assert!(request(&json).is_err(), "{json}");
+        }
+    }
+
+    #[test]
+    fn only_a_request_to_every_server_can_find_a_disagreement() {
+        let disagree = json!({"ok": true, "name": "example.org", "rcode": "servfail", "error": "disagree", "answers": {}});
+        let line = disagree.to_string();
+        let parsed = parse_response(&ask_agreed(), line.as_bytes()).expect("a response");
+        let expected = Resolved {
+            name: "example.org".into(),
+            rcode: Rcode::Servfail,
+            error: Some(ResolveError::Disagree),
+            answers: Answers::default(),
+        };
+        assert_eq!(parsed, Response::Resolved(expected));
+        let written: Json = serde_json::from_str(&parsed.to_line().expect("line")).expect("json");
+        assert_eq!(written, disagree);
+
+        assert!(response(&[RecordType::Txt], &disagree).is_err());
+        let mut answered = answered(json!({"TXT": []}));
+        let parse = |json: &Json| parse_response(&ask_agreed(), json.to_string().as_bytes());
+        assert!(parse(&answered).is_ok());
+        answered["error"] = json!("disagree");
+        assert!(parse(&answered).is_err());
     }
 
     #[test]

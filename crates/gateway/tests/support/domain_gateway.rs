@@ -385,7 +385,10 @@ pub fn bad(domain: &str) -> Response {
     )
 }
 
-/// The answer to a `resolve` of one type, with these records.
+/// A name, the one type that is asked for, and the operation that asks.
+pub type Question = (String, RecordType, &'static str);
+
+/// The answer to a `resolve` or a `resolve_agreed` of one type, with these records.
 pub fn resolved(
     name: &str,
     rcode: Rcode,
@@ -421,9 +424,8 @@ pub fn texts(name: &str, texts: &[&str]) -> Response {
     resolved(name, Rcode::Noerror, None, answers)
 }
 
-/// The fake lookup service. The test takes each `proof_dns` and `resolve` itself and decides what
-/// comes back. An `end_run` gets its answer at once, because the time of the one at the end of a run
-/// is open.
+/// The fake lookup service. The test takes each lookup itself and decides what comes back. An
+/// `end_run` gets its answer at once, because the time of the one at the end of a run is open.
 pub struct Service {
     runtime: Runtime,
     /// The calls whose request has arrived, from a task that accepts every connection. A wait on the
@@ -557,39 +559,44 @@ impl Service {
         call
     }
 
-    /// The next lookup, which is a `resolve` of this run, with the name and the one type that it
-    /// asks for.
-    pub fn resolve(&mut self, run: &Value) -> (Call, String, RecordType) {
+    /// The next lookup, which is a `resolve` or a `resolve_agreed` of this run, with the question
+    /// that it asks.
+    pub fn resolve(&mut self, run: &Value) -> (Call, Question) {
         let call = self.lookup();
-        match &call.request {
+        let (of, question) = match &call.request {
             Request::Resolve {
                 run: Some(of),
                 name,
                 types,
             } => {
-                assert_eq!(json!(of), *run);
                 let [record] = types[..] else {
                     panic!("not one type: {types:?}");
                 };
-                let name = name.clone();
-                (call, name, record)
+                (of, (name.clone(), record, "resolve"))
             }
+            Request::ResolveAgreed {
+                run: Some(of),
+                name,
+                record_type,
+            } => (of, (name.clone(), *record_type, "resolve_agreed")),
             other => panic!("another request: {other:?}"),
-        }
+        };
+        assert_eq!(json!(of), *run);
+        (call, question)
     }
 
-    /// Answers this many `resolve` requests of a run, and gives their questions in order of the names.
+    /// Answers this many questions of a run, and gives them in order of the names.
     pub fn resolve_all(
         &mut self,
         run: &Value,
         count: usize,
         answer: impl Fn(&str, RecordType) -> Response,
-    ) -> Vec<(String, RecordType)> {
+    ) -> Vec<Question> {
         let mut asked = Vec::new();
         for _ in 0..count {
-            let (call, name, record) = self.resolve(run);
-            self.answer(call, &answer(&name, record));
-            asked.push((name, record));
+            let (call, question) = self.resolve(run);
+            self.answer(call, &answer(&question.0, question.1));
+            asked.push(question);
         }
         asked.sort();
         asked

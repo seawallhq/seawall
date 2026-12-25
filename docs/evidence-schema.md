@@ -192,7 +192,7 @@ A `check` line of a `discover` has the state `finding`, `clean`, `check_failed` 
 *   `check` is the id of a file in [checks-library/outside/](../checks-library/README.md#outside-check-files), and `observe` is the observation of that file.
 *   `part`, `scope_target` and `egress` are `null`.
 *   `results` holds one result with `address`, `port`, `value`, `state`, `reason` and `evidence`. `address` and `port` are `null`. `value` is what the DNS answers say, and `null` when one of them failed. `evidence` is a list of texts.
-*   `reason` of the line is that of its result, and `null` for `finding` and `clean`. `not_checked` has `no_spf`, `no_dmarc`, `no_selector` or `no_mx`: the record that the check reads is not there. `check_failed` says why a DNS answer failed, such as `timeout` or `servfail`, or `time_limit` when the 30 minutes ended first.
+*   `reason` of the line is that of its result, and `null` for `finding` and `clean`. `not_checked` has `no_spf`, `no_dmarc`, `no_selector` or `no_mx`: the record that the check reads is not there. `check_failed` says why a DNS answer failed, such as `timeout` or `servfail`. It is `servers_disagree` when two name servers of the domain hold different records, and `time_limit` when the 30 minutes ended first.
 *   A `stop` before the last answer gives nine lines with the state `not_checked`, the reason `stopped` and no result.
 
 The `outcome` of both kinds of run has one of these states:

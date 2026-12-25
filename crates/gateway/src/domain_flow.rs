@@ -140,8 +140,8 @@ pub(crate) async fn ask_proof(
     }
 }
 
-/// Asks for the records of one type of a name, for this run. The reply of a request that failed is its
-/// reason.
+/// Asks for the records of one type of a name, for this run. The first usable answer of its name
+/// servers counts. The reply of a request that failed is its reason.
 pub(crate) async fn ask_resolve(
     client: &LookupClient,
     run: &str,
@@ -153,7 +153,26 @@ pub(crate) async fn ask_resolve(
         name,
         types: vec![record],
     };
-    let answer = match client.ask(&request).await {
+    ask_records(client, &request).await
+}
+
+/// The same, from every name server of the name. When two of them differ, the reply says so.
+pub(crate) async fn ask_agreed(
+    client: &LookupClient,
+    run: &str,
+    name: String,
+    record: RecordType,
+) -> Reply {
+    let request = Request::ResolveAgreed {
+        run: Some(run.to_owned()),
+        name,
+        record_type: record,
+    };
+    ask_records(client, &request).await
+}
+
+async fn ask_records(client: &LookupClient, request: &Request) -> Reply {
+    let answer = match client.ask(request).await {
         Ok(Response::Resolved(resolved)) => return Ok(resolved),
         Ok(response) => no_answer(response),
         Err(error) => error,

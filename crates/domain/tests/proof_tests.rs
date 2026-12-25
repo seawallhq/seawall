@@ -1,4 +1,5 @@
-//! The ownership proof against scripted DNS servers on 127.0.0.1 and ::1.
+//! The two requests that ask every authoritative server, the ownership proof and `resolve_agreed`,
+//! against scripted DNS servers on 127.0.0.1 and ::1.
 //!
 //! Each server stands for an address of a documentation block, through the address map of the
 //! feature `test-ranges`. No test sends a packet off the machine.
@@ -21,6 +22,7 @@ use domain::net::Policy;
 use domain::proof::{
     new_token, prove, proved, record_name, record_value, valid_token, without_token,
 };
+use domain::servers::resolve_agreed;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
 
@@ -299,6 +301,33 @@ async fn check(resolver: &Resolver, domain: &str) -> DnsProof {
     let line = response.to_line().expect("line");
     assert_eq!(parse_response(&request, line.as_bytes()), Ok(response));
     proof
+}
+
+/// The outcome of a `resolve_agreed` for the TXT records of a name, with a new resolver: the rcode,
+/// the error and the texts. It must also pass the second parse of the gateway.
+async fn agreed(world: &World, name: &str) -> (Rcode, Option<ResolveError>, Vec<String>) {
+    let resolved = resolve_agreed(&world.resolver(), name, RecordType::Txt).await;
+    let request = Request::ResolveAgreed {
+        run: None,
+        name: name.to_owned(),
+        record_type: RecordType::Txt,
+    };
+    let response = Response::Resolved(resolved.clone());
+    let line = response.to_line().expect("line");
+    assert_eq!(parse_response(&request, line.as_bytes()), Ok(response));
+    let texts = resolved.answers.txt.unwrap_or_default();
+    (resolved.rcode, resolved.error, texts)
+}
+
+/// The outcome with these texts.
+fn texts(texts: &[&str]) -> (Rcode, Option<ResolveError>, Vec<String>) {
+    let texts = texts.iter().map(|text| text.to_string()).collect();
+    (Rcode::Noerror, None, texts)
+}
+
+/// The outcome of a failed request.
+fn no_texts(error: Option<ResolveError>) -> (Rcode, Option<ResolveError>, Vec<String>) {
+    (Rcode::Servfail, error, Vec::new())
 }
 
 /// The local address for a server that stands for this one.
@@ -762,6 +791,9 @@ async fn a_truncated_reply_counts_only_when_it_is_whole_over_tcp() {
         ];
         assert_eq!(list(&proof.servers), expected, "{case}");
         assert_failed_by(&proof, &["ns1.z.test"]);
+        let timeout = no_texts(Some(ResolveError::Timeout));
+        let outcome = agreed(&world, "_seawall-proof.z.test").await;
+        assert_eq!(outcome, timeout, "{case}");
 
         // For `resolve`, the same server gives no reply.
         let mut world = World::new(&[("z.test", &["ns1.z.test"], &Z_GLUE[..1])]).await;
@@ -954,6 +986,175 @@ async fn a_record_and_a_cname_beside_each_other_count() {
     let proof = world.prove("z.test").await;
     assert_eq!(list(&proof.servers), both("token", "cname"));
     assert_proved(&proof);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The records on which all servers agree.
+
+#[tokio::test]
+async fn the_servers_must_agree() {
+    /// A reply with these TXT records of `z.test`.
+    fn has(texts: &[&str]) -> Act {
+        let records: Vec<String> = texts.iter().map(|t| format!("z.test TXT {t}")).collect();
+        Act::Send(answer(&records))
+    }
+    let many: Vec<String> = (0..64).map(|n| format!("t{n}")).collect();
+    let many_and = |last| {
+        let mut texts: Vec<&str> = many.iter().map(String::as_str).collect();
+        texts.push(last);
+        has(&texts)
+    };
+    let no_name = || Act::Send(code(ResponseCode::NXDomain));
+    let beside_another = || Act::Send(answer(&["other.z.test TXT a", "z.test TXT a"]));
+    let disagree = || no_texts(Some(ResolveError::Disagree));
+    // What the servers reply to the TXT question. Z1 and Z6 are the addresses of the first one.
+    let cases = [
+        (
+            "another record",
+            vec![(Z1, has(&["a", "b"])), (Z2, has(&["a", "c"]))],
+            disagree(),
+        ),
+        (
+            "another order, and a repeat",
+            vec![(Z1, has(&["a", "b", "a"])), (Z2, has(&["b", "a"]))],
+            texts(&["a", "b"]),
+        ),
+        (
+            "two records with one text in other strings",
+            vec![(Z1, has(&["ab", "a|b"])), (Z2, has(&["a|b", "ab"]))],
+            texts(&["ab", "ab"]),
+        ),
+        (
+            "only one of two records with one text",
+            vec![(Z1, has(&["ab", "a|b"])), (Z2, has(&["ab"]))],
+            disagree(),
+        ),
+        (
+            "one record in other strings",
+            vec![(Z1, has(&["ab"])), (Z2, has(&["a|b"]))],
+            texts(&["ab"]),
+        ),
+        (
+            "no record",
+            vec![(Z1, has(&["a"])), (Z2, has(&[]))],
+            disagree(),
+        ),
+        (
+            "no record and no name",
+            vec![(Z1, has(&[])), (Z2, no_name())],
+            disagree(),
+        ),
+        (
+            "no name on both",
+            vec![(Z1, no_name()), (Z2, no_name())],
+            (Rcode::Nxdomain, None, Vec::new()),
+        ),
+        (
+            "the text of another name first",
+            vec![(Z1, beside_another()), (Z2, beside_another())],
+            texts(&["a"]),
+        ),
+        (
+            "another record after the 64th",
+            vec![(Z1, many_and("x")), (Z2, many_and("y"))],
+            disagree(),
+        ),
+        (
+            "refused",
+            vec![(Z1, has(&["a"])), (Z2, refused())],
+            no_texts(None),
+        ),
+        (
+            "silent",
+            vec![(Z1, has(&["a"])), (Z2, Act::Silent)],
+            no_texts(Some(ResolveError::Timeout)),
+        ),
+        (
+            "broken",
+            vec![(Z1, has(&["a"])), (Z2, Act::Broken)],
+            no_texts(Some(ResolveError::Malformed)),
+        ),
+        (
+            "another record on the second address",
+            vec![(Z1, has(&["a"])), (Z6, has(&["b"]))],
+            disagree(),
+        ),
+        (
+            "a silent second address",
+            vec![(Z1, has(&["a"])), (Z6, Act::Silent)],
+            texts(&["a"]),
+        ),
+        (
+            "another record, and a third server that refuses",
+            vec![(Z1, has(&["a"])), (Z2, has(&["b"])), (Z3, refused())],
+            disagree(),
+        ),
+    ];
+    for (case, servers, expected) in cases {
+        let mut world = World::new(&[("z.test", &["ns1.z.test"], &Z_GLUE[..1])]).await;
+        world.times(500, 20_000);
+        let records: Vec<String> = servers
+            .iter()
+            .flat_map(|(address, _)| {
+                let (ns, family) = match *address {
+                    Z1 => ("ns1.z.test", "A"),
+                    Z6 => ("ns1.z.test", "AAAA"),
+                    Z2 => ("ns2.z.test", "A"),
+                    _ => ("ns3.z.test", "A"),
+                };
+                [
+                    format!("z.test NS {ns}"),
+                    format!("{ns} {family} {address}"),
+                ]
+            })
+            .collect();
+        for (address, act) in servers {
+            let handler = serves_but(&records, on(RrType::TXT, act));
+            world.server(address, handler).await;
+        }
+        assert_eq!(agreed(&world, "z.test").await, expected, "{case}");
+    }
+
+    // The servers agree, but the zone names none of its own, so it can have more.
+    let mut world = two_zones().await;
+    for address in [Z1, Z2] {
+        let records = [Z_GLUE[0], Z_GLUE[1], "z.test TXT a"];
+        world.server(address, serves(&records)).await;
+    }
+    assert_eq!(agreed(&world, "z.test").await, no_texts(None));
+
+    // The one known address replies, and the server can have another one.
+    let servfail = Act::Send(code(ResponseCode::ServFail));
+    let world = failed_family(RrType::AAAA, servfail).await;
+    assert_eq!(agreed(&world, "z.test").await, no_texts(None));
+}
+
+#[tokio::test]
+async fn an_alias_needs_all_servers_of_its_target() {
+    let link = "www.z.test CNAME t.other.test";
+    let disagree = || no_texts(Some(ResolveError::Disagree));
+    for (second, expected) in [
+        ("t.other.test TXT a", texts(&["a"])),
+        ("t.other.test TXT b", disagree()),
+    ] {
+        let world = linked(&[link], &["t.other.test TXT a"], &[second]).await;
+        assert_eq!(agreed(&world, "www.z.test").await, expected, "{second}");
+    }
+
+    // An alias on one server, and the record of its target on the other.
+    let target = ["t.other.test TXT a"];
+    let mut world = linked(&[link], &target, &target).await;
+    world.server(Z2, serves(&z(&["www.z.test TXT a"]))).await;
+    assert_eq!(agreed(&world, "www.z.test").await, disagree());
+
+    // Nine links in one zone, one in each reply. The limit of 8 counts over all steps.
+    let mut world = World::new(&[("z.test", &["ns1.z.test"], &Z_GLUE[..1])]).await;
+    let links = (0..9).map(|n| format!("l{n}.z.test CNAME l{}.z.test", n + 1));
+    let mut records: Vec<String> = links.collect();
+    records.extend(["z.test NS ns1.z.test", Z_GLUE[0], "l9.z.test TXT a"].map(str::to_owned));
+    world.server(Z1, serves(&records)).await;
+    let limit = no_texts(Some(ResolveError::Limit));
+    assert_eq!(agreed(&world, "l0.z.test").await, limit);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1248,11 +1449,14 @@ async fn at_most_32_addresses_are_asked() {
 
         let proof = world.prove("z.test").await;
         let of_target = proof.cname.as_ref().map(|cname| cname.servers.len());
+        let agreed = agreed(&world, "_seawall-proof.z.test").await;
         if passes {
+            assert_eq!(agreed, texts(&[&record_value(TOKEN)]));
             assert_proved(&proof);
             assert_eq!(proof.servers.len(), own);
             assert_eq!(of_target, (more > 0).then_some(more));
         } else {
+            assert_eq!(agreed, no_texts(Some(ResolveError::Limit)));
             assert_eq!(proof.error, Some(ProofError::Limit));
             assert!(!proved(&proof));
             let first = if more > 0 { own } else { 0 };
@@ -1304,8 +1508,8 @@ async fn the_search_sends_64_queries_at_most() {
     world
         .server(Z3, serves(&other(&["a.other.test A 198.51.100.13"])))
         .await;
-    let records = ["_seawall-proof.z.test CNAME p.t.test"];
-    let handler = serves_but(&records, on(RrType::NS, refused()));
+    let link = "_seawall-proof.z.test CNAME p.t.test";
+    let handler = serves_but(&[link], on(RrType::NS, refused()));
     world.server(O1, handler).await;
     let mut records = many_names("t.test", Z2, 31);
     records.push(token_at("p.t.test"));
@@ -1314,6 +1518,12 @@ async fn the_search_sends_64_queries_at_most() {
     let own = [format!("ns1.other.test {O1} cname")];
     assert_error(&proof, ProofError::Limit, &own);
     assert_eq!(target(&proof), ("p.t.test", Vec::new()));
+
+    // The same for `resolve_agreed`, which follows the alias only when its zone has no error.
+    let records = ["z.test NS ns1.other.test", link];
+    world.server(O1, serves(&records)).await;
+    let limit = no_texts(Some(ResolveError::Limit));
+    assert_eq!(agreed(&world, "_seawall-proof.z.test").await, limit);
 }
 
 /// The last `count` labels of a name.
@@ -1407,6 +1617,11 @@ async fn the_deadline_leaves_no_entries() {
     let proof = world.prove("z.test").await;
     assert_error(&proof, ProofError::Timeout, &[""; 0]);
     assert_eq!(proof.cname, None);
+    // Without the deadline, it ends after the 20 seconds of the query.
+    let late = agreed(&world, "_seawall-proof.z.test");
+    let late = tokio::time::timeout(Duration::from_secs(10), late).await;
+    let timeout = no_texts(Some(ResolveError::Timeout));
+    assert_eq!(late.expect("the deadline"), timeout);
 
     let mut world = World::new(&[]).await;
     world.server(ROOT, silent()).await;

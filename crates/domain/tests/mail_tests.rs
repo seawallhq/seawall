@@ -127,6 +127,10 @@ fn failures(name: &str) -> Vec<(Reply, Reason)> {
             Reason::Malformed,
         ),
         (servfail(name, Some(ResolveError::Limit)), Reason::Limit),
+        (
+            servfail(name, Some(ResolveError::Disagree)),
+            Reason::ServersDisagree,
+        ),
         (servfail(name, None), Reason::Servfail),
         (Err(Reason::LookupUnavailable), Reason::LookupUnavailable),
         (Err(Reason::LookupBadOutput), Reason::LookupBadOutput),
