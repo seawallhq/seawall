@@ -449,8 +449,8 @@ cargo run --locked --release -p range-test -- --run "$dir/run" --export "$dir/fi
 # everystate conform checks against specs/SignedPlans.tla. A missing file or trace fails the step.
 # The bounds of unlogged steps are those that specs/README.md gives. The step reads only those two
 # folders, so it runs last, while the range is still up and down.sh still runs from the trap: a
-# failure here does not hide the results of the range test. The proof that an
-# altered record or call fails is scripts/tests/test_record_conform.sh in scripts/check.sh;
+# failure here does not hide the results of the range test. The proofs that an altered record and an
+# altered call fail are scripts/tests/test_record_conform.sh and test_signed_plans_conform.sh;
 # scripts/tests/test_check_integration.sh tests this step with a stub everystate.
 conform_hidden_record=3
 conform_hidden_fixflow=12

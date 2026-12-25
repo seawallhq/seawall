@@ -2,8 +2,8 @@
 # Tests crates/gateway/build.rs with the real cargo in a small temporary workspace: the real build script,
 # crates/xtask, crates/helper, crates/protocol and its dev-dependency crates/generated-input, and a stub in
 # place of the code of the gateway. A build without helper/SHA256SUMS fails and names the command. Old sums
-# fail a release build and give a warning in a debug build. Edited sums still build, as the range case
-# helper-checksum needs.
+# fail a release build and give a warning in a debug build. Edited sums still build, because the build script has
+# nothing to compare them with: that needs a build of the helper.
 #
 # cargo check runs build scripts as cargo build does, and is faster. The debug and the release check run at
 # the same time, each with a target folder of its own.

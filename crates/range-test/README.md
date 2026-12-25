@@ -7,8 +7,9 @@ It runs the checks and the fixes of the tool through them.
 It talks to the machines over SSH, with the keys and the pinned host keys of the run folder.
 The fix cases and `refused-forced` read each fact and `pending` as `seawall-read` over SSH.
 `guard-reverse`, `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand` apply their steps as `seawall-write`.
-Only `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `way-in`, `way-in-cut` and `way-in-old` use the admin channel, the QEMU guest agent of each machine.
-The first four and `state-kinds` read machine state through it.
+Only `helper-checksum`, `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `way-in`, `way-in-cut` and `way-in-old` use the admin channel, the QEMU guest agent of each machine.
+`helper-checksum` changes the helper of a clean machine through it and puts the first file back.
+The next four and `state-kinds` read machine state through it.
 `hardware-keys-only` also changes the approvers file through it.
 `firewall-persist` reboots its machines, runs `systemctl` and replaces a firewall table through it.
 After a failure, it also reads the state of its machine through it.
@@ -35,7 +36,7 @@ cargo run --locked --release -p range-test -- --run <run folder> [--distribution
 It needs `cargo` and `python3`, and no root.
 The run folder is `<dir>/run/` of `range/up.sh`.
 It must hold `scope.toml`, `read_key`, `write_key`, `approver_ed25519` and `approvers`.
-The cases `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `way-in`, `way-in-cut`, `way-in-old`, `signed-plans` and `hardware-keys-only` use the admin channel.
+The cases `helper-checksum`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `way-in`, `way-in-cut`, `way-in-old`, `signed-plans` and `hardware-keys-only` use the admin channel.
 They also need the socket `<machine>.qga` of their machine, and check it themselves.
 After a failure, `firewall-persist` and `by-hand` also read the socket `<machine>.qmp`, `<machine>.console-file` and the console file that it names.
 When one of them is missing, the log says so.
@@ -51,6 +52,8 @@ Without `--case`, the program runs every case, in this order:
 6.  The cases of the way in: `way-in`, `way-in-cut` and `way-in-old`
 7.  `refused-forced`, `signed-plans` and `hardware-keys-only`
 8.  `verify-chain`
+
+With `SEAWALL_CHECK_ALL=true` in the environment, `refused-forced` sends its whole list to every machine ("The case refused-forced" below).
 
 `scripts/check-integration.sh` runs every case with `--export <dir>/fixes-record --out <dir>/signed-plans-record`, as [AGENTS.md](../../AGENTS.md) "The integration check" says.
 
@@ -110,19 +113,19 @@ It writes an approvers file with no key for the check cases, and an empty revoke
 It also writes the configuration of the fix gateway: a guard delay of 120 seconds and a plan expiry of 3600 seconds.
 
 The case `build` runs `cargo build --release --locked -p gateway -p executor -p cli` on the tree, with `CARGO_TARGET_DIR` or else `target/` of the tree.
-Then it builds three gateways from changed copies of the tree, each in the scratch folder.
-A copy leaves out `target/`, `.git` and a `CARGO_TARGET_DIR` that lies inside the tree under another name:
+Then it builds the gateway `gateway-changed` from a changed copy of the tree in the scratch folder.
+The copy leaves out `target/`, `.git` and a `CARGO_TARGET_DIR` that lies inside the tree under another name.
+It has two changes, each for one case:
 
-| Gateway | The change |
+| The change | The case |
 | --- | --- |
-| `gateway-helper` | The `seawall-helper-x86_64` line of `helper/SHA256SUMS` has 64 zeros as its SHA-256 |
-| `gateway-broken` | `argument = "libde265-0"` in `checks-library/packages.toml` names `seawall-range-broken` |
-| `gateway-ssh-health` | `SSH_RECONNECT_TIMEOUT` in `crates/gateway/src/health.rs` is 1 millisecond |
+| `argument = "libde265-0"` in `checks-library/packages.toml` names `seawall-range-broken` | `helper-fails` |
+| `SSH_RECONNECT_TIMEOUT` in `crates/gateway/src/health.rs` is 1 millisecond | `health-fails` |
 
 Each change must match exactly once, or the case fails before the build.
-The copies build in `<build folder>/range-test-copies`, so that they never replace a binary of the tree's own build.
-Each copied file gets a new modification time, so that Cargo builds each copy again.
-The four gateways must be four different binaries.
+The copy builds in `<build folder>/range-test-copies`, so that it never replaces a binary of the tree's own build.
+Each copied file gets a new modification time, so that Cargo builds the copy again.
+The two gateways must be different binaries.
 
 A case starts the gateway that it needs and stops the one before, with SIGTERM.
 A process that still runs 10 seconds later gets SIGKILL, and one line on standard error gives its process id.
@@ -170,9 +173,17 @@ Each check line must have a fingerprint of 64 hexadecimal digits.
 | `full-check` | `gateway-main` on the planted and clean machines | Exit 1. One line for each check on each target, no more. Each check is `finding` with no reason on each planted machine, except those of `NOT_PLANTED`, which are `clean`. Each check is `clean` on each clean machine. The checks of `VARIANT_ONLY` are `clean` on the planted machines too, because only a variant plants them. The checks are those of the first clean machine's lines, which must be those of `CHECKS` in [src/inspect.rs](src/inspect.rs). The second call prints and exits as "The text form" says |
 | `clean-target` | `gateway-main`, `--target` the clean machine | Exit 0, and each check is `clean` |
 | `host-key` | `gateway-main`. The scope file pins the clean machine's host key for the planted machine, `--target` the planted machine | Exit 1, and the one line is `refused` with no check and `host_key_mismatch` |
-| `helper-checksum` | `gateway-helper`, `--target` the clean machine | Exit 1, and the one line is `refused` with `helper_checksum_mismatch` |
-| `helper-fails` | `gateway-broken`, `--target debian-planted` | Exit 1. `package-below-fixed` is `check_failed` with `read_failed`, and its one result for `seawall-range-broken` has `read_reason` `cannot_read`. Each other check has its state of `full-check` |
+| `helper-checksum` | `gateway-main`, `--target` the clean machine, whose helper has one more byte | Exit 1, and the one line is `refused` with `helper_checksum_mismatch`. The first helper is back at the end, with the same SHA-256 |
+| `helper-fails` | `gateway-changed`, `--target debian-planted` | Exit 1. `package-below-fixed` is `check_failed` with `read_failed`, and its one result for `seawall-range-broken` has `read_reason` `cannot_read`. Each other check has its state of `full-check` |
 | `detect` | `gateway-main` on the planted and the clean machine of each chosen distribution, `--profile strict` | Exit 1. One line for each check that `range/plants.toml` plants for the distribution, no more: `finding` on the planted machine and `clean` on the clean one, with no reason |
+
+`helper-checksum` changes the helper through the admin channel.
+It writes a copy with one more byte beside the helper and keeps the first file as `/usr/local/sbin/seawall-helper.range-first`.
+Then it moves the copy into place.
+It puts the first file back, also after a failure.
+When the file `seawall-helper.range-first` is already there, an earlier run was stopped before it put the helper back.
+The case then fails and names the file.
+Move the file back to `/usr/local/sbin/seawall-helper`, or start a new range.
 
 `range/provision.sh` leaves `seawall-range-broken` half-installed on `debian-planted` only.
 
@@ -252,7 +263,7 @@ When `--distribution` leaves out Debian 13, the case is skipped.
 
 The fix cases plan, approve and reverse the fixes of three reversible checks on the planted machines.
 These are the checks whose step the helper performs.
-They go through `gateway-main` and the executor, and through `gateway-ssh-health` for `health-fails`.
+They go through `gateway-main` and the executor, and through `gateway-changed` for `health-fails`.
 Each approval signs outside `seawall`, because the range has no terminal and its test approver key has no passphrase.
 The case runs `fix export` to a new folder and signs the block with `approver_ed25519`.
 Then it runs `fix approve --signatures` on that folder.
@@ -267,9 +278,9 @@ Each response of the command line must have a fingerprint.
 | `check` | `seawall check` on the planted machines | Exit 1. `ssh-password-login`, `default-account-unlocked` and `management-port-public` are `finding` on each planted machine |
 | `fix-closes` | For each of those three checks on each planted machine: `fix plan`, `fix approve`, then `seawall check --target` | `fix plan` exits 0 with a plan id for the check. The plan state is `applied`. The check exits 0 or 1, and the check is `clean` |
 | `reverse` | `fix reverse` of each of those plans | The plan state is `reversed`. The fact equals its value before the plan, and `pending` does not list the plan id |
-| `health-fails` | With `gateway-ssh-health`, `fix plan` and `fix approve` for each of those checks on each planted machine | `fix approve` exits 1. The plan state is `reversed`, and the one `ssh_reconnect` line failed with `timeout`. The fact equals its value before the plan, and `pending` does not list the plan id |
+| `health-fails` | With `gateway-changed`, `fix plan` and `fix approve` for each of those checks on each planted machine | `fix approve` exits 1. The plan state is `reversed`, and the one `ssh_reconnect` line failed with `timeout`. The fact equals its value before the plan, and `pending` does not list the plan id |
 | `guard-reverse` | On each planted machine, `ssh_disable_password_login`, `account_lock guest` and `firewall_restrict_port 8080 10.0.0.0/8`, applied as `seawall-write` with a guard delay of 30 seconds and no `confirm` | Each apply exits 0, and each fact changes. Within 120 seconds of the last apply, `pending` lists none of the plan ids, and each fact equals its value before the apply. The case reads `pending` every 5 seconds |
-| `firewall-persist` | On each planted machine, `firewall_restrict_port 8080 10.0.0.0/8`, applied as `seawall-write` with a guard delay of 600 seconds. First with a reboot before `confirm`, then with `confirm` and a reboot, then with `reverse` and a reboot | The port is open after the first reboot, `confirm` exits 1 and `reverse` exits 0. The port is restricted after the second reboot, after a start, a reload, a restart and a stop of `nftables.service`, and in each of 2000 reads while the table is replaced. After `reverse` and the third reboot, the port is open, and neither the table nor its files are left |
+| `firewall-persist` | On all planted machines at the same time, `firewall_restrict_port 8080 10.0.0.0/8`, applied as `seawall-write` with a guard delay of 600 seconds. First with a reboot before `confirm`, then with `confirm` and a reboot, then with `reverse` and a reboot | The port is open after the first reboot, `confirm` exits 1 and `reverse` exits 0. The port is restricted after the second reboot, after a start, a reload, a restart and a stop of `nftables.service`, and in each of 2000 reads while the table is replaced. After `reverse` and the third reboot, the port is open, and neither the table nor its files are left |
 | `firewall-reload` | On each planted machine, the same step, confirmed. Then [src/reload.py](src/reload.py) runs as root on all planted machines at the same time. It reloads and restarts `nftables.service` while it opens connections to port 8080 from an address outside the list. It then goes through the faults below | The script ends with success and `end` as the last line of its result file. No connection gets through and no read of `listening 8080` gives `allowed`. After `reverse`, the port is open and the table file is gone |
 | `state-kinds` | On each planted machine, a signed block for each of the three steps of `guard-reverse`. First each block with the words of each other step, then `apply cancel` of each block. Then a new block for each step, applied as `seawall-write` with a guard delay of 600 seconds and reversed | Each call with the words of another step exits 64 with `plan_mismatch`, and `inspect nonce` of the block prints `unused`. After `apply cancel`, it prints `used`. Each applied plan has its folders and files in the folders of its kind, with the expected owner, mode and type. `seawall-read`, `seawall-write` and `nobody` cannot open the lock file, and they see the names of the plans. `pending` lists each plan until its `reverse`, and each fact then equals its value before the apply |
 | `by-hand` | On each planted machine, at the same time. First the three steps of `guard-reverse`, applied and confirmed as `seawall-write`, then a reboot and `reverse`. Then the commands of `seawall fix manual` for the same plans, run as root through the admin channel, a start, a reload, a restart and a stop of `nftables.service`, a reboot and the printed undo. Last, the printed SSH and firewall commands with a guard delay of 30 seconds and no confirm step, and the printed undo after the timers | Each printed command answers as its text says. The drop-in, the shadow line of `guest`, the rules, the table file and the three facts are the same in both forms, after the change and after the reboot. The hand-made table is loaded after each command to `nftables.service`. After each undo, they are as before. Within 120 seconds, the timers undo both changes. After each printed undo, no file of the commands is left |
@@ -290,8 +301,9 @@ For each reboot, the case reads `/proc/sys/kernel/random/boot_id` through the ad
 It then waits up to 180 seconds for a new boot id and for the planted listener.
 A machine that does not come back fails the case.
 
-When the case fails, its message ends with the machine and the step.
-Before that message, the case prints three parts about the machine.
+When one machine fails, the others still run to their end.
+The message of the case has the error of each failed machine, with the machine and the step.
+Before that message, the case prints three parts about each failed machine.
 A space stands for each control character of the machine and of QEMU.
 
 The first part comes from the machine itself, through the admin channel:
@@ -558,14 +570,18 @@ A check that leaves out a distribution needs a change to both, to `clean-target`
 ## The case refused-forced
 
 The case sends every refused case of the helper's tests, the list of `crates/helper/tests/common/mod.rs`, through the forced commands of the range machines.
-It sends each case as `seawall-read` and as `seawall-write`, to every machine of the chosen distributions.
+It sends each case as `seawall-read` and as `seawall-write`, to each planted machine of the chosen distributions.
+The helper, the sudoers rules and the forced command are the same on every machine.
+So each clean and default machine gets only two cases for each account: the first that the helper refuses and the first that `sudo` refuses.
+With `SEAWALL_CHECK_ALL=true`, every machine gets every case.
+The daily run and the run before a release set the variable.
 
 ### Which cases it sends
 
 The forced command, `set -f; exec /usr/local/sbin/seawall-helper ask $SSH_ORIGINAL_COMMAND`, splits the command on blanks.
 A case with no words, with an empty word, or with whitespace inside a word reaches the helper as other words.
 The case sends only the other cases, each as its words joined by one space.
-It prints how many cases it sends and how many it does not send, and fails when it sends none.
+It prints for each machine how many cases it sends and how many it does not send, and fails when it sends none.
 
 ### What passes
 
@@ -772,6 +788,7 @@ A unit test checks the number of cases of each mode and each fact.
 That file uses only the standard library.
 On Linux, one test writes and starts scripts in four threads at the same time.
 It fails when a script start gives "Text file busy".
+It starts 20 scripts, and 500 with `SEAWALL_CHECK_ALL=true`.
 
 The unit tests of `src/connect.rs` use the test SSH server of the gateway, `crates/gateway/tests/support/ssh_server.rs`, also with `#[path]`.
 They also use `clock.rs` from the same folder, which moves tokio's clock past a time limit.
