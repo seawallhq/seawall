@@ -1,20 +1,70 @@
 //! The cases of the stage `discovery`: the name servers give the planted records of every test domain,
-//! the switches reach the stubs, and `web-planted` logs each request. No case runs a discovery yet.
+//! the switches reach the stubs, `web-planted` logs each request, and `seawall discover` finds what is
+//! wrong with the mail and DNS settings of three domains.
 
 use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, Ipv6Addr};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use domain::lookup::{
     Answer, Answers, DnsProof, Rcode, RecordType, Request, Resolved, Response, parse_response,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::time::{Instant, sleep};
 
-use super::lookup::{ask, case};
+use super::lookup::{ask, case, record};
 use super::{Case, Suite};
 
-pub const CASES: [Case; 2] = [case("discovery-zones", &[]), case("discovery-stubs", &[])];
+pub const CASES: [Case; 3] = [
+    case("discovery-zones", &[]),
+    case("discovery-stubs", &[]),
+    case("discovery-run", &[]),
+];
+
+/// The socket of the gateway in `tool`.
+const GATEWAY: &str = "/run/seawall/gateway.sock";
+/// The name servers that hold the zones of the domains.
+const ZONE_SERVERS: [&str; 2] = ["ns-a", "ns-b"];
+/// The start of the line of the proof record in a zone file.
+const PROOF_LINE: &str = "_seawall-proof IN TXT \"";
+/// The checks of a run in the order of their lines.
+const CHECKS: [&str; 9] = [
+    "caa-missing",
+    "dkim-weak",
+    "dmarc-missing",
+    "dmarc-weak",
+    "mta-sts-missing",
+    "spf-lookup-limit",
+    "spf-missing",
+    "spf-permissive",
+    "spoofing-risk",
+];
+/// Three domains, and for each of [`CHECKS`] the reason of its line, or its state when it has none.
+const RUNS: [(&str, [&str; 9]); 3] = [
+    (
+        "range.test",
+        [
+            "finding", "finding", "clean", "finding", "finding", "clean", "clean", "finding",
+            "finding",
+        ],
+    ),
+    ("clean.test", ["clean"; 9]),
+    (
+        "bare.test",
+        [
+            "finding",
+            "no_selector",
+            "finding",
+            "no_dmarc",
+            "no_mx",
+            "no_spf",
+            "finding",
+            "no_spf",
+            "finding",
+        ],
+    ),
+];
 
 /// The domains of the scope file. Each has a proof record.
 const DOMAINS: [&str; 5] = [
@@ -60,6 +110,7 @@ pub async fn run_case(suite: &Suite, name: &str) -> Result<(), String> {
     match name {
         "discovery-zones" => zones(suite).await,
         "discovery-stubs" => stubs(suite).await,
+        "discovery-run" => run(suite).await,
         _ => Err("the case has no code".to_owned()),
     }
 }
@@ -170,21 +221,7 @@ pub(super) fn planted() -> Vec<Planted> {
 
 async fn zones(suite: &Suite) -> Result<(), String> {
     for domain in DOMAINS {
-        let request = Request::ProofDns {
-            run: None,
-            domain: domain.to_owned(),
-            token: token(suite, domain)?,
-        };
-        let answer = send(suite, &request).await?;
-        let proved = match parse_response(&request, answer.as_bytes()) {
-            Ok(Response::Proof(proof)) => proved_everywhere(&proof),
-            _ => false,
-        };
-        if !proved {
-            return Err(format!(
-                "{domain}: not the token from each address of both servers: {answer}"
-            ));
-        }
+        proved(suite, domain).await?;
     }
     for planted in planted() {
         let request = Request::Resolve {
@@ -207,20 +244,126 @@ async fn zones(suite: &Suite) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether each address of both servers gives the token that stands in the zone file of the domain. An
+/// error is the answer.
+async fn proved(suite: &Suite, domain: &str) -> Result<(), String> {
+    let request = Request::ProofDns {
+        run: None,
+        domain: domain.to_owned(),
+        token: token(suite, domain)?,
+    };
+    let answer = send(suite, &request).await?;
+    match parse_response(&request, answer.as_bytes()) {
+        Ok(Response::Proof(proof)) if proved_everywhere(&proof) => Ok(()),
+        _ => Err(format!(
+            "{domain}: not the token from each address of both servers: {answer}"
+        )),
+    }
+}
+
+/// Adds each domain, puts its token into its zone, and checks it with `seawall discover`.
+async fn run(suite: &Suite) -> Result<(), String> {
+    for (domain, expected) in RUNS {
+        add(suite, domain).await?;
+        let words = ["seawall", "--json", "discover", domain, "--wait"];
+        let ended = suite.operator(&words, None).await?;
+        let shown = format!(
+            "{domain}: {} {} {}",
+            ended.status, ended.stdout, ended.stderr
+        );
+        let answer: Value =
+            serde_json::from_str(&ended.stdout).map_err(|error| format!("{error}: {shown}"))?;
+        let clean = expected == ["clean"; 9];
+        if results(&answer) != Some(CHECKS.into_iter().zip(expected).collect())
+            || answer["outcome"] != "completed"
+            || ended.status.code() != Some(if clean { 0 } else { 1 })
+        {
+            return Err(format!("not the expected results: {shown}"));
+        }
+    }
+    record(suite, "discovery-record").await
+}
+
+/// The id of each check in the answer of `discover`, with its reason, or its state when it has none.
+fn results(answer: &Value) -> Option<Vec<(&str, &str)>> {
+    let checks = answer["checks"].as_array()?.iter();
+    checks
+        .map(|check| {
+            let reason = check["reason"].as_str().or(check["state"].as_str());
+            Some((check["check"].as_str()?, reason?))
+        })
+        .collect()
+}
+
+/// Adds the domain in the gateway, writes its new proof record into its zone file, and waits until both
+/// servers give it.
+async fn add(suite: &Suite, domain: &str) -> Result<(), String> {
+    let request = json!({ "op": "domain_add", "domain": domain, "proof": "dns" });
+    let words = ["seawall-range-test", "--lookup-request", GATEWAY];
+    let line = format!("{request}\n");
+    let answer = suite.operator(&words, Some(&line)).await?.success()?;
+    let added: Value =
+        serde_json::from_str(&answer).map_err(|error| format!("{error}: {answer}"))?;
+    let value = added["value"].as_str();
+    let value = value.ok_or_else(|| format!("{domain} was not added: {answer}"))?;
+
+    let (path, zone) = zone_file(suite, domain)?;
+    let lines = zone.lines().map(|line| {
+        if line.starts_with(PROOF_LINE) {
+            format!("{PROOF_LINE}{value}\"\n")
+        } else {
+            format!("{line}\n")
+        }
+    });
+    // The rename shows a name server the old zone or the new one, never a part.
+    let new = path.with_extension("new");
+    std::fs::write(&new, lines.collect::<String>())
+        .and_then(|()| std::fs::rename(&new, &path))
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    for server in ZONE_SERVERS {
+        let config = format!("/etc/nsd/{server}.conf");
+        let words = [
+            "exec",
+            "-T",
+            server,
+            "nsd-control",
+            "-c",
+            &config,
+            "reload",
+            domain,
+        ];
+        suite.compose(&words, None).await?.success()?;
+    }
+    let deadline = Instant::now() + SHOW_TIME;
+    loop {
+        match proved(suite, domain).await {
+            Err(why) if Instant::now() >= deadline => return Err(why),
+            Err(_) => sleep(PAUSE).await,
+            Ok(()) => return Ok(()),
+        }
+    }
+}
+
 async fn send(suite: &Suite, request: &Request) -> Result<String, String> {
     let line = request.to_line().map_err(|error| error.to_string())?;
     ask(suite, &line).await
 }
 
-/// The token that `up.sh` wrote into the zone of the domain.
-fn token(suite: &Suite, domain: &str) -> Result<String, String> {
+/// The zone file of a domain in the run folder, and its text.
+fn zone_file(suite: &Suite, domain: &str) -> Result<(PathBuf, String), String> {
     let path = suite.run_folder().join(format!("zones/{domain}.zone"));
     let zone =
         std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok((path, zone))
+}
+
+/// The token in the zone of the domain.
+fn token(suite: &Suite, domain: &str) -> Result<String, String> {
+    let (path, zone) = zone_file(suite, domain)?;
     zone.lines()
         .find_map(|line| {
-            let text = line.strip_prefix("_seawall-proof IN TXT \"seawall-proof=")?;
-            text.strip_suffix('"')
+            let text = line.strip_prefix(PROOF_LINE)?;
+            text.strip_prefix("seawall-proof=")?.strip_suffix('"')
         })
         .map(str::to_owned)
         .ok_or_else(|| format!("{} has no proof record", path.display()))

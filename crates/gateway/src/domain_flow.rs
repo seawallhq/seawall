@@ -18,7 +18,8 @@
 use std::io;
 use std::sync::MutexGuard;
 
-use domain::lookup::{DnsProof, Request, Response, valid_name};
+use domain::lookup::{DnsProof, RecordType, Request, Response, valid_name};
+use domain::mail::Reply;
 use domain::proof::{new_token, proved, record_name, record_value};
 use domain::reasons::Reason;
 use domain::state::Domains;
@@ -77,10 +78,10 @@ impl Refused {
 }
 
 /// A `proof` line that was written.
-struct ProofLine {
+pub(crate) struct ProofLine {
     fingerprint: String,
     /// Whether the domain is lapsed after the line.
-    lapsed: bool,
+    pub(crate) lapsed: bool,
 }
 
 /// A runtime for the lookups of one request or one run.
@@ -137,6 +138,27 @@ pub(crate) async fn ask_proof(
         Response::Proof(proof) => Ok(proof),
         response => Err(no_answer(response)),
     }
+}
+
+/// Asks for the records of one type of a name, for this run. The reply of a request that failed is its
+/// reason.
+pub(crate) async fn ask_resolve(
+    client: &LookupClient,
+    run: &str,
+    name: String,
+    record: RecordType,
+) -> Reply {
+    let request = Request::Resolve {
+        run: Some(run.to_owned()),
+        name,
+        types: vec![record],
+    };
+    let answer = match client.ask(&request).await {
+        Ok(Response::Resolved(resolved)) => return Ok(resolved),
+        Ok(response) => no_answer(response),
+        Err(error) => error,
+    };
+    Err(answer.reason)
 }
 
 /// Tells the service that a run ended. For a run that it does not know, it changes nothing.
@@ -229,17 +251,28 @@ impl Gateway {
         })
     }
 
-    /// Whether the scope file, read again for each request, holds the domain.
-    fn in_scope(&self, domain: &str) -> Result<(), Refused> {
+    /// The domains of the scope file, read again for each request.
+    pub(crate) fn scope_domains(&self) -> Result<Vec<scope::Domain>, Refused> {
         let scope = scope::load(&self.config.scope).map_err(|detail| Refused {
             reason: Reason::ScopeFileInvalid,
             detail: Some(detail),
         })?;
-        if scope.domains.iter().any(|d| d.name == domain) {
+        Ok(scope.domains)
+    }
+
+    /// Whether the scope file holds the domain.
+    fn in_scope(&self, domain: &str) -> Result<(), Refused> {
+        if self.scope_domains()?.iter().any(|d| d.name == domain) {
             Ok(())
         } else {
             Err(Reason::NotInScope.into())
         }
+    }
+
+    /// Whether the domain is lapsed now.
+    pub(crate) fn lapsed(&self, domain: &str) -> Result<bool, NoProof> {
+        let domains = self.current_domains().ok_or(NoProof::Record)?;
+        Ok(domains.get(domain).is_some_and(|state| state.lapsed))
     }
 
     /// The token of a domain for a proof check, or `no_token`. No lookup goes out for a line that the
@@ -259,13 +292,8 @@ impl Gateway {
         Ok(token)
     }
 
-    /// Writes the result of a proof check and says whether the write worked.
-    pub(crate) fn write_check(&self, run: &str, domain: &str, proof: &DnsProof) -> bool {
-        self.write_result(Some(run), "daily", domain, proof)
-            .is_some()
-    }
-
-    fn write_result(
+    /// Writes the result of a proof check, for this run or outside a run.
+    pub(crate) fn write_result(
         &self,
         corr: Option<&str>,
         action: &str,
@@ -329,7 +357,7 @@ impl Gateway {
         })
     }
 
-    /// Writes a line of a daily run that is no `proof` line, so it changes no state.
+    /// Writes a line of a run of domains that is no `proof` line, so it changes no state.
     pub(crate) fn write_run_line(
         &self,
         run: &str,
@@ -379,7 +407,7 @@ impl Gateway {
 }
 
 /// The state of the `proof` line of these answers.
-fn state_of(proof: &DnsProof) -> State {
+pub(crate) fn state_of(proof: &DnsProof) -> State {
     if proved(proof) {
         State::Proved
     } else {

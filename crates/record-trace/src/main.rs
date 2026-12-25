@@ -182,10 +182,22 @@ fn trace_line(step: &Step) -> String {
     Value::Object(line).to_string()
 }
 
+/// The actions of the lines of a run of domains: `run` of its `intent` and its `outcome`, `daily` and
+/// `before_run` of a `proof`, `domain_daily` and `discover` of a refusal, and `outside_check` of a
+/// `check`.
+const DOMAIN_ACTIONS: [&str; 6] = [
+    "run",
+    "daily",
+    "before_run",
+    "domain_daily",
+    "discover",
+    "outside_check",
+];
+
 /// Converts the lines of a record, in write order. A line with a `corr` belongs to that plan;
 /// a line with none, such as a gate line of `fix_plan` or a line of `draft_add`, `check_approve`
 /// or `check_withdraw`, a line of a run, whose `corr` is the run's id (action `check` or
-/// `retest`, or for a run of domains `run`, `daily` or `domain_daily`), and a line of an import of
+/// `retest`, or for a run of domains one of [`DOMAIN_ACTIONS`]), and a line of an import of
 /// security data (action `import`, whose `corr` is the id of a run or of the import), belong to no
 /// plan and are counted and skipped.
 fn convert(lines: &[Value]) -> Result<Converted, String> {
@@ -202,14 +214,12 @@ fn convert(lines: &[Value]) -> Result<Converted, String> {
             no_plan += 1;
             continue;
         };
-        // The `run`, `read`, gate, `check` and refusal lines of a run of checks, the `intent`,
-        // `proof`, refusal and `outcome` lines of a run of domains, and the `data_import` and
-        // refusal lines of an import.
+        // The `run`, `read`, gate, `check` and refusal lines of a run of checks, and the
+        // `data_import` and refusal lines of an import.
         let action = text(line, "action").map_err(at)?;
-        if matches!(
-            action,
-            Some("check" | "retest" | "run" | "daily" | "domain_daily" | "import")
-        ) {
+        if matches!(action, Some("check" | "retest" | "import"))
+            || action.is_some_and(|action| DOMAIN_ACTIONS.contains(&action))
+        {
             no_plan += 1;
             continue;
         }
@@ -919,6 +929,9 @@ mod tests {
             line(run, "intent", "run", None),
             plan[1].clone(),
             line(run, "proof", "daily", Some("proved")),
+            line(run, "proof", "before_run", Some("proved")),
+            line(run, "check", "outside_check", Some("finding")),
+            line(run, "refusal", "discover", None),
             line(None, "proof", "domain_prove", Some("proved")),
             plan[2].clone(),
             line(run, "refusal", "domain_daily", None),
@@ -926,7 +939,7 @@ mod tests {
             plan[3].clone(),
         ];
         let converted = convert(&lines).unwrap();
-        assert_eq!(converted.no_plan, 5);
+        assert_eq!(converted.no_plan, 8);
         assert_eq!(converted.plans, convert(&plan).unwrap().plans);
     }
 

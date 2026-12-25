@@ -279,14 +279,11 @@ fn valid_domain(name: &str) -> bool {
         && name.parse::<IpAddr>().is_err()
 }
 
-/// A DKIM selector: `^[a-z0-9][a-z0-9._-]{0,62}$`.
+/// A DKIM selector: `^[a-z0-9][a-z0-9._-]{0,62}$`, in labels that a DNS query can carry.
 fn valid_selector(selector: &str) -> bool {
-    let bytes = selector.as_bytes();
-    (1..=63).contains(&bytes.len())
-        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
-        && bytes
-            .iter()
-            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-'))
+    selector.len() <= 63
+        && selector.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && lookup::valid_name(selector)
 }
 
 /// One declared range. A range with host bits is refused and not cut, because the cut range would

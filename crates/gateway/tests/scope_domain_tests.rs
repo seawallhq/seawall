@@ -253,10 +253,12 @@ fn a_range_in_a_test_block_with_the_feature() {
 #[test]
 fn the_selectors() {
     let longest = "a".repeat(63);
-    let good = ["s1", "1", "a.b_c-d", "a.", &longest];
+    let good = ["s1", "1", "a.b_c-d", &longest];
     assert_eq!(domains(&with_selectors(&good))[0].dkim_selectors, good);
     let long = "a".repeat(64);
-    for bad in ["", "S1", ".a", "_a", "-a", "a b", "é", &long] {
+    for bad in [
+        "", "S1", ".a", "a.", "a..b", "a-", "_a", "-a", "a b", "é", &long,
+    ] {
         refused(&with_selectors(&["s1", bad]), "the DKIM selector");
     }
     let many = many_selectors();

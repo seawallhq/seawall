@@ -11,7 +11,8 @@ It describes the command `seawall web`, which asks the gateway only whether a ch
 For the security data of the distributions, it describes the operations `advisories_import` and `advisories_status`, and their commands `seawall advisories import` and `seawall advisories status`.
 It also describes `seawall model statement`, which says what the programs of Seawall can send.
 The operations on check files, `draft_add`, `check_approve` and `check_withdraw`, have no command yet.
-Neither have the three operations of domain assessment, `domain_add`, `domain_prove` and `domain_daily`.
+For domain assessment, it describes the operation `discover` and its command `seawall discover`.
+The operations `domain_add`, `domain_prove` and `domain_daily` have no command yet.
 The design is [docs/designs/seawall.md](designs/seawall.md), and the record format is [docs/evidence-schema.md](evidence-schema.md).
 
 ## What an agent can do
@@ -52,8 +53,8 @@ The line cannot prove that a key lives in a device.
 So the person with root on the target enrolls only a key that they know was made on one.
 The SSH fix and the account fix are as strong as root on the target.
 
-An agent in the operators group can run the commands `seawall scope check`, `seawall check`, `seawall report`, `seawall retest`, `seawall fix plan`, `seawall stop`, `seawall advisories import` and `seawall advisories status`.
-They send the operations `scope_check`, `check`, `report`, `retest`, `fix_plan`, `stop`, `advisories_import` and `advisories_status`.
+An agent in the operators group can run the commands `seawall scope check`, `seawall check`, `seawall report`, `seawall discover`, `seawall retest`, `seawall fix plan`, `seawall stop`, `seawall advisories import` and `seawall advisories status`.
+They send the operations `scope_check`, `check`, `report`, `discover`, `retest`, `fix_plan`, `stop`, `advisories_import` and `advisories_status`.
 An agent can also send `domain_add`, `domain_prove` and `domain_daily` on the gateway socket.
 No command of `seawall` sends these three operations yet.
 A plan from `fix plan` waits for a person in the approvers group to run `seawall fix approve`.
@@ -71,7 +72,7 @@ It uses no socket of Seawall and no record.
 
 The program is `seawall`.
 Its code is in [crates/cli/](../crates/cli/README.md), with one file for each command group in [crates/cli/src/commands/](../crates/cli/src/commands/mod.rs).
-It has twenty-three commands:
+It has twenty-four commands:
 
 | Command | What it does |
 | --- | --- |
@@ -83,6 +84,7 @@ It has twenty-three commands:
 | `seawall check` | Asks the gateway to run its checks against each target, or one, and follows the run until it ends |
 | `seawall status` | Prints the latest state of each check and target from the record, or the state of one run |
 | `seawall report` | Asks the gateway for the state of each target, or one, from its latest complete run of `check` with its own profile: the findings by rank, and the counts by exposure and area |
+| `seawall discover <domain>` | Asks the gateway to check the mail and DNS settings of a proved domain. With `--wait`, it prints each result |
 | `seawall evidence verify [<record>]` | Checks the chain of the record, or a copy of a record or a whole audit folder |
 | `seawall evidence export <dir>` | Copies the record files to a new folder and checks the copy |
 | `seawall evidence anchor <file>` | Writes the last fingerprint of the record to a file |
@@ -120,7 +122,7 @@ A refusal with any other reason is `bad_response`.
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | The command did what it asked. For `scope check`, every target is `clean`, with no approver key line. For `retest`, the run completed and every result is `clean`. For `status`, every result is `clean`, and every target that a run named had a full check. A target that has left the scope file does not count for `status`. For `check` and `status --run`, the run's `exit` is 0. For `report`, the answer's `exit` is 0. For `fix plan`, the gateway made a plan. For `key create`, the key pair is written, and for `key show`, the line is printed. For `probe key`, the key pair is written. For `fix approve`, every plan ended `applied`. For `fix export`, every file is written. For `fix reverse`, the plan state is `reversed`. For `stop` and `resume`, the gateway accepted the request. For `advisories import` and `advisories status`, every release has data that is not stale. For `model statement`, the settings file is missing or valid, also when systemd gave no answer. For `uninstall`, every removal and command succeeded. `web` never ends with 0. |
+| 0 | The command did what it asked. For `scope check`, every target is `clean`, with no approver key line. For `retest`, the run completed and every result is `clean`. For `status`, every result is `clean`, and every target that a run named had a full check. A target that has left the scope file does not count for `status`. For `check` and `status --run`, the run's `exit` is 0. For `report`, the answer's `exit` is 0. For `discover`, the run started, and with `--wait` it also completed with at least one check and every check is `clean`. For `fix plan`, the gateway made a plan. For `key create`, the key pair is written, and for `key show`, the line is printed. For `probe key`, the key pair is written. For `fix approve`, every plan ended `applied`. For `fix export`, every file is written. For `fix reverse`, the plan state is `reversed`. For `stop` and `resume`, the gateway accepted the request. For `advisories import` and `advisories status`, every release has data that is not stale. For `model statement`, the settings file is missing or valid, also when systemd gave no answer. For `uninstall`, every removal and command succeeded. `web` never ends with 0. |
 | 1 | Any other result. `error` gives the reason. For `fix approve` and `fix reverse`, `state` gives the result when `error` is null. |
 | 2 | A usage error, such as an unknown command or a missing argument |
 
@@ -137,7 +139,7 @@ The reasons of the record, which every command that reads the record can give, `
 *   `record_broken`: the chain breaks at a line.
     The detail names the file and the line.
 
-`status`, the evidence commands and the fingerprint of `init` read the record folder themselves.
+`status`, `discover --wait`, the evidence commands and the fingerprint of `init` read the record folder themselves.
 When the first check fails, they check once more after 100 ms, because the gateway can be in the middle of an append.
 This second try holds for `evidence verify` on the record of the installation, and not for its check of a copy.
 
@@ -391,6 +393,7 @@ seawall status --run <corr> [--results --target <name>] [--socket <path>]
 
 Without `--run`, `--record` is the record folder, by default `/var/lib/seawall/record`.
 The command reads the record itself and does not use the socket.
+It does not show the results of `seawall discover` yet.
 It checks the chain and reads the lines in one pass, so the fingerprint covers exactly the lines it read.
 When the first read fails, it reads once more after 100 ms.
 
@@ -522,6 +525,74 @@ With `--json`, the output is the gateway's answer, with any missing `error`, `de
 | A refusal reason of the gateway | 1 | The gateway refused the request. Standard error has `seawall: report refused: <reason>`. |
 | `gateway_unreachable` | 1 | A connection failed, the gateway closed it before it answered, or no answer came in time. |
 | `bad_response` | 1 | The answer is not of the gateway's form. |
+
+### seawall discover
+
+```text
+seawall discover <domain> [--wait [--record <dir>]] [--socket <path>]
+```
+
+An agent can run this command.
+It sends `{"op":"discover","domain":"<name>"}`, which starts a run that checks the proof of one domain and then its mail and DNS settings.
+"The discover operation" says what the run does and which refusals exist.
+The run sends only DNS queries.
+Each DNS server on the way sees the name that is asked.
+The SPF records of a domain often name a third party, and its servers see a query too.
+
+The domain must be in a `[[domain]]` table of the scope file, with its proof record in its DNS zone.
+The operation `domain_add` gives that record.
+
+The request has a read timeout of 120 seconds.
+When that time passes, the run can still have started.
+The record then has its id, as the `corr` of the `intent` line with action `run`.
+
+Without `--wait`, the command prints `run: <id>` and the fingerprint of the `intent` line.
+With `--wait`, it follows the run in the record folder, by default `/var/lib/seawall/record`:
+
+```text
+run: <id>
+<domain> caa-missing finding
+<domain> dkim-weak not_checked no_selector
+<domain> dmarc-missing clean
+...
+outcome: completed
+fingerprint: <fp>
+```
+
+*   It checks the last file of the record before it sends the request.
+    When that file cannot be read, no run starts.
+*   It reads the new lines of the record every 2 seconds.
+    The run writes the lines of its nine checks together, near its end.
+*   The last line is the fingerprint of the run's `outcome` line.
+*   It gives up after `wait_seconds`, and the run goes on.
+    An interrupted command also leaves the run going.
+
+[checks-library/README.md](../checks-library/README.md#outside-check-files) says what each check finds.
+The `check` line in the record also has the evidence, such as the text of the SPF record.
+The files in `checks-library/outside/` say what a person can change.
+After a change, run `seawall discover <domain>` again, because the daily run does not read these records yet.
+Seawall changes nothing in the DNS zone.
+
+With `--json`, the command prints one object at the end:
+
+```json
+{"ok":true,"error":null,"detail":null,"run":"<id>","wait_seconds":1860,"checks":[{"target":"<domain>","check":"<id>","state":"<state>","reason":<text or null>,"results":[]}],"outcome":"<state>","fingerprint":"<fp>"}
+```
+
+`checks` and `outcome` exist only with `--wait`.
+`results` is that of the `check` line in the record.
+`outcome` is null when the command did not see the end of the run.
+
+| Reason | Exit | When |
+| --- | --- | --- |
+| None | 0 | Without `--wait`: the run started. With `--wait`: the run completed, and every check is `clean`. |
+| None | 1 | The run completed, and at least one check is not `clean`. |
+| None | 1 | The run ended `stopped`, `failed` or `unknown`. Standard error has `seawall: the run <id> is <state>`. |
+| `not_proved`, `proof_lapsed`, `lookup_unavailable`, `lookup_bad_output` | 1 | The proof check inside the run failed, so the run has no check. The output has `outcome: completed`, and standard error has `seawall: the domain was not checked: <reason>`. |
+| A refusal reason of the gateway | 1 | The gateway refused the request, and no run started. Standard error has `seawall: discover refused: <reason>`. |
+| `wait_timeout` | 1 | The run has no `outcome` line after `wait_seconds`. The record holds the lines that the run has written so far. |
+| A reason of the record | 1 | The record cannot be read. When the output has `run: <id>`, the run can still be going. |
+| `gateway_unreachable`, `bad_response` | 1 | As for `seawall check`. |
 
 ### seawall evidence verify
 
@@ -1421,7 +1492,7 @@ The gateway reads the caller's user from the socket and gives the user a role by
 
 | Role | Group | Operations |
 | --- | --- | --- |
-| Approver | `seawall-approvers`, or the name in `--approvers-group` | All twenty |
+| Approver | `seawall-approvers`, or the name in `--approvers-group` | All twenty-one |
 | Operator | `seawall-operators`, or the name in `--operators-group` | All but `fix_approve`, `fix_reverse`, `resume`, `check_approve` and `check_withdraw` |
 | None | Neither group | None: every request is `no_role`, or `line_too_long` |
 
@@ -1488,6 +1559,7 @@ The gateway ignores any other field.
 | `check_withdraw` | No: `not_allowed` | Yes | Built |
 | `domain_add` | Yes | Yes | Built for the proof by DNS. With `proof` `"file"`, `not_available` |
 | `domain_prove` | Yes | Yes | Built |
+| `discover` | Yes | Yes | Built for the proof check and the mail and DNS checks of one domain |
 | `domain_daily` | Yes | Yes | Built for the proof check of every domain |
 
 An answered `plan_show`, `status`, `report` or `advisories_status` writes no record line, and neither does an `advisories_import` that finds no new data and refuses none.
@@ -1513,9 +1585,9 @@ The gateway checks the refusal reasons in this order:
     So is a `fix_plan` without a `target` string and a `check` string, or with an `argument` that is not a string or `null`, and a `plan_show`, `fix_approve` or `fix_reverse` without a `plan_id` string.
     So is a `draft_add` without a `text` string, or with a `source` that does not have the form in "The draft_add operation".
     So is a `check_approve` without a `digest` string, and a `check_withdraw` without an `id` string.
-    So is a `domain_add` or `domain_prove` without a `domain` string, and a `domain_add` whose `proof` is not `"dns"` or `"file"`.
+    So is a `domain_add`, `domain_prove` or `discover` without a `domain` string, and a `domain_add` whose `proof` is not `"dns"` or `"file"`.
     The gateway checks these fields after `not_allowed`, so an operator's `fix_approve` is `not_allowed` whatever its fields.
-4.  `unknown_operation`: `op` is not one of the twenty operations.
+4.  `unknown_operation`: `op` is not one of the twenty-one operations.
 5.  `not_allowed`: the role cannot run the operation.
 6.  `not_available`: this version does not build the operation, or the form of it that the request asks for.
 
@@ -2321,9 +2393,10 @@ While the gateway is stopped:
     The target in progress ends first, within its deadline.
     The run writes its `run` line `stopped`.
     A `check` or `retest` after the stop starts a new run.
-*   A running `domain_daily` drops its open lookup and ends at once, and a waiting one ends without a lookup.
+*   A running `discover` or `domain_daily` drops its open lookups and ends at once, and a waiting `domain_daily` ends without a lookup.
     Each writes its `outcome` line `stopped`.
-    A new `domain_daily` is refused with `stopped`.
+    Before that line, a `discover` writes each of its checks as `not_checked` with `stopped`.
+    A new `discover` or `domain_daily` is refused with `stopped`.
     `domain_add` and `domain_prove` still run.
 
 The gateway writes one `control` line, action `stop`, with `target` and `corr` null and `outputs` `{"stopped":true,"was_stopped":<true or false>}`.
@@ -2633,7 +2706,7 @@ Otherwise the response is:
 The person who controls the DNS zone adds a TXT record with the name `label` and the text `value`.
 A domain keeps its token over a restart of the gateway.
 
-A refusal of `domain_add`, `domain_prove` and `domain_daily` also has `detail`, a text or null:
+A refusal of `domain_add`, `domain_prove`, `discover` and `domain_daily` also has `detail`, a text or null:
 
 ```json
 {"ok":false,"error":"<reason>","detail":"<text>","fingerprint":"<fp>"}
@@ -2641,9 +2714,9 @@ A refusal of `domain_add`, `domain_prove` and `domain_daily` also has `detail`, 
 
 The refusals of "Requests and responses" come before the operation starts and have no `detail`.
 
-When the record write of one of the three operations fails, the response is `record_failed`.
+When the record write of one of these four operations fails, the response is `record_failed`.
 The tokens and the proof results stay as they were.
-While the record is missing, or another one is in its place, each of the three operations answers `record_failed`.
+While the record is missing, or another one is in its place, each of the four operations answers `record_failed`.
 A refusal such as `not_in_scope` then also becomes `record_failed`.
 No DNS query goes out in that case.
 
@@ -2672,7 +2745,55 @@ Otherwise it is `not_proved`, and `servers` shows what each server gave.
 `lapsed` is true when the proof has failed for at least one hour, and a `proved` result ends the lapse.
 "Ownership proof" of [docs/designs/domain_assessment.md](designs/domain_assessment.md) gives each `answer` and `error`.
 
-The operation runs beside a daily run, and also while the gateway is stopped.
+The operation runs beside a `discover` or a daily run, and also while the gateway is stopped.
+
+### The discover operation
+
+`{"op":"discover","domain":"<name>"}` starts a run that checks the proof of one domain and then its mail and DNS settings.
+The refusals, in order:
+
+*   `stopped`: the gateway is stopped.
+*   `run_in_progress`: another `discover` or a `domain_daily` is going or waits.
+    A `discover` never waits.
+    A `check` or `retest` does not count.
+*   `scope_file_invalid`, `not_in_scope` and `no_token`: as for `domain_prove`.
+*   `lookup_unavailable` and `lookup_bad_output`: as for `domain_prove`.
+    The gateway only asks the lookup service whether it answers, and no DNS query goes out.
+*   `proof_lapsed`: the domain is lapsed.
+    A `domain_prove` with the result `proved` ends the lapse.
+
+Otherwise the gateway answers before the first DNS query:
+
+```json
+{"ok":true,"run":"<run id>","wait_seconds":1860,"fingerprint":"<fp>"}
+```
+
+`wait_seconds` is the longest time that the run can take, 1800 for the domain plus 60.
+The run writes these lines, each with the run id as `corr` and the domain as `target`:
+
+1.  An `intent` line, action `run`, before the answer.
+2.  A `proof` line, action `before_run`.
+    When the domain is not proved, a `refusal` line with action `discover` and the reason `not_proved` or `proof_lapsed` follows.
+    When the lookup failed, there is only the `refusal` line, with `lookup_unavailable` or `lookup_bad_output`.
+    After a `refusal` line, the run writes no `check` line and ends `completed`.
+3.  A `check` line, action `outside_check`, for each of nine checks.
+4.  An `outcome` line, action `run`, with a state as for `domain_daily`.
+    It is `completed` also when a check has a finding or failed.
+    It is `failed` also when the answer did not go out within 120 seconds.
+
+The run asks for the TXT, MX and CAA records of the domain and the TXT records of `_dmarc` and `_mta-sts`.
+It also asks for the names in the SPF records.
+For DKIM, it asks for the selectors that Seawall knows and for those of the scope file.
+A DNS answer that failed makes only the checks that read it `check_failed`.
+
+Two limits can hide a problem:
+
+*   When two DNS servers of the domain give different records of one type, the run does not see it.
+    It uses the first usable answer.
+*   A DKIM key with a selector that Seawall does not know is not seen.
+    A person can add the selector to `dkim_selectors` of the domain in the scope file.
+
+`status` does not know the run, and a restart ends it, as for a daily run.
 
 ### The domain_daily operation
 
@@ -2680,7 +2801,7 @@ The operation runs beside a daily run, and also while the gateway is stopped.
 The refusals, in order:
 
 *   `stopped`: the gateway is stopped.
-*   `chain_queued`: one daily run is going and another one waits.
+*   `chain_queued`: a `domain_daily` waits already.
 *   `scope_file_invalid`: the scope file is missing, unreadable or invalid.
 *   `no_domain`: the scope file has no domain.
 *   `lookup_unavailable` and `lookup_bad_output`: as for `domain_prove`.
@@ -2691,7 +2812,7 @@ Otherwise the gateway answers, without a wait for the first proof check:
 {"ok":true,"run":"<run id>","queued":<true or false>,"wait_seconds":<n>,"fingerprint":"<fp>"}
 ```
 
-`queued` is true when the run waits for the daily run that is going.
+`queued` is true when the run waits for the `discover` or the daily run that is going.
 `wait_seconds` is the longest time that the run can take, 1800 for each domain plus 60.
 It does not count the time of a run ahead.
 
@@ -2818,8 +2939,8 @@ Then the person restarts the gateway:
 sudo systemctl restart seawall-gatewayd.service
 ```
 
-A `domain_daily` run with no `outcome` line gets one with state `unknown`, before the gateway connects to any target.
-The gateway does not start that run again, and a new `domain_daily` can start at once.
+A run of `discover` or `domain_daily` with no `outcome` line gets one with state `unknown`, before the gateway connects to any target.
+The gateway does not start that run again, and a new one can start at once.
 The gateway also takes the token and the proof results of each domain from the `proof` lines.
 
 A plan that really ended `applied` but lost its `outcome` line keeps its saved state, because the state stays after `confirm`.
@@ -2870,7 +2991,7 @@ The lookup socket `/run/seawall-lookup/lookup.sock` is not for agents.
 The lookup service `seawall-lookupd` asks DNS servers, two certificate search services and the address registries on the internet.
 Only root and the group `seawall-lookup` can connect to it.
 The gateway's user is the one member of that group.
-The gateway asks it for `domain_prove` and `domain_daily`, which need only DNS.
+The gateway asks it for `domain_prove`, `discover` and `domain_daily`, which need only DNS.
 An agent never connects to this socket, never runs `seawall-lookupd` and never joins the group.
 
 ## Check your own work

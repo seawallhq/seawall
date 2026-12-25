@@ -8,7 +8,7 @@ mod domain_gateway;
 use std::thread;
 use std::time::Duration;
 
-use domain_gateway::{Gateway, NO_GROUP, bad, daily, good, group, usage};
+use domain_gateway::{Gateway, NO_GROUP, bad, daily, discover, good, group, refused, usage};
 
 const A: &str = "a.example";
 
@@ -40,6 +40,41 @@ fn a_second_failure_after_the_interval_lapses_the_domain() {
     gateway.restart();
     pause();
     assert!(lapsed(&gateway, bad(A)));
+    gateway.verify();
+}
+
+/// A run whose own proof check makes the domain lapse says so, and the next request is refused.
+#[test]
+fn a_lapsed_domain_gets_no_passive_run() {
+    let lapse = ["--lapse-seconds", "1"];
+    let gateway = Gateway::start_with(&[A], NO_GROUP, &group(), &lapse);
+    gateway.add(A);
+    let mut service = gateway.service();
+    for (count, reason) in [(1, "not_proved"), (2, "proof_lapsed")] {
+        let answer = service.during(&gateway, &discover(A));
+        assert_eq!(answer["ok"], true, "{answer}");
+        let call = service.proof(&answer["run"], A);
+        service.answer(call, &bad(A));
+        let lines = gateway.after_outcomes(count);
+        let [.., proof, refusal, outcome] = &lines[..] else {
+            panic!("too few lines");
+        };
+        assert_eq!(proof["outputs"]["lapsed"], reason == "proof_lapsed");
+        assert_eq!(refusal["outputs"]["reason"], reason);
+        assert_eq!(outcome["state"], "completed");
+        // The times of the record have whole seconds.
+        thread::sleep(Duration::from_millis(1100));
+    }
+    let count = gateway.lines().len();
+    assert_eq!(
+        refused(&service.during(&gateway, &discover(A)), "proof_lapsed"),
+        None
+    );
+    service.no_lookup();
+    // The service is asked first, so without it the reason is another one.
+    drop(service);
+    refused(&gateway.send(&discover(A)), "lookup_unavailable");
+    assert_eq!(gateway.lines().len(), count + 2);
     gateway.verify();
 }
 

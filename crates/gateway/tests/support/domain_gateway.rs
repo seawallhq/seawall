@@ -18,7 +18,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use domain::lookup::{Answer, DnsProof, ProofError, Request, Response, ServerAnswer};
+use domain::lookup::{
+    Answer, Answers, DnsProof, ProofError, Rcode, RecordType, Request, ResolveError, Resolved,
+    Response, ServerAnswer,
+};
 use serde_json::{Value, json};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::mpsc;
@@ -322,6 +325,10 @@ pub fn daily() -> Value {
     json!({ "op": "domain_daily" })
 }
 
+pub fn discover(domain: &str) -> Value {
+    json!({ "op": "discover", "domain": domain })
+}
+
 /// The answer when a record line cannot be written.
 pub fn record_failed() -> Value {
     json!({ "ok": false, "error": "record_failed" })
@@ -378,14 +385,51 @@ pub fn bad(domain: &str) -> Response {
     )
 }
 
-/// The fake lookup service. The test takes each `proof_dns` itself and decides what comes back. An
-/// `end_run` gets its answer at once, because the time of the one at the end of a run is open.
+/// The answer to a `resolve` of one type, with these records.
+pub fn resolved(
+    name: &str,
+    rcode: Rcode,
+    error: Option<ResolveError>,
+    answers: Answers,
+) -> Response {
+    Response::Resolved(Resolved {
+        name: name.into(),
+        rcode,
+        error,
+        answers,
+    })
+}
+
+/// The answer that the name has no record of the type.
+pub fn no_record(name: &str, rcode: Rcode, record: RecordType) -> Response {
+    let mut answers = Answers::default();
+    match record {
+        RecordType::Txt => answers.txt = Some(Vec::new()),
+        RecordType::Mx => answers.mx = Some(Vec::new()),
+        RecordType::Caa => answers.caa = Some(Vec::new()),
+        _ => panic!("another type: {record:?}"),
+    }
+    resolved(name, rcode, None, answers)
+}
+
+/// The answer to a TXT question with these texts.
+pub fn texts(name: &str, texts: &[&str]) -> Response {
+    let answers = Answers {
+        txt: Some(texts.iter().map(|text| text.to_string()).collect()),
+        ..Answers::default()
+    };
+    resolved(name, Rcode::Noerror, None, answers)
+}
+
+/// The fake lookup service. The test takes each `proof_dns` and `resolve` itself and decides what
+/// comes back. An `end_run` gets its answer at once, because the time of the one at the end of a run
+/// is open.
 pub struct Service {
     runtime: Runtime,
     /// The calls whose request has arrived, from a task that accepts every connection. A wait on the
     /// channel can end early and loses no call, but an `accept` that is dropped can lose one.
     calls: mpsc::UnboundedReceiver<Call>,
-    proofs: VecDeque<Call>,
+    lookups: VecDeque<Call>,
 }
 
 impl Service {
@@ -400,7 +444,7 @@ impl Service {
         Service {
             runtime,
             calls,
-            proofs: VecDeque::new(),
+            lookups: VecDeque::new(),
         }
     }
 
@@ -413,14 +457,14 @@ impl Service {
             let mut call = call.expect("the task that accepts");
             match call.request {
                 Request::EndRun { .. } => call.answer(&Response::Ended).await,
-                _ => self.proofs.push_back(call),
+                _ => self.lookups.push_back(call),
             }
             true
         })
     }
 
     /// Sends a request to the gateway and serves the lookup socket until the answer is there. It
-    /// keeps each `proof_dns` for [`Service::proof`].
+    /// keeps each other lookup for [`Service::proof`] and [`Service::resolve`].
     pub fn during(&mut self, gateway: &Gateway, request: &Value) -> Value {
         let socket = gateway.folder.path("s");
         thread::scope(|scope| {
@@ -430,6 +474,21 @@ impl Service {
             }
             sender.join().expect("an answer")
         })
+    }
+
+    /// Sends a request that asks the service for the end of a run, and closes the connection before
+    /// the service answers. So the gateway cannot write its answer.
+    pub fn hang_up(&mut self, gateway: &Gateway, request: &Value) {
+        let mut stream = UnixStream::connect(gateway.folder.path("s")).expect("a connection");
+        stream
+            .write_all(format!("{request}\n").as_bytes())
+            .expect("a request");
+        let call = async { timeout(PATIENCE, self.calls.recv()).await };
+        let call = self.runtime.block_on(call);
+        let call = call.expect("a lookup").expect("the task that accepts");
+        assert!(matches!(call.request, Request::EndRun { .. }));
+        drop(stream);
+        self.answer(call, &Response::Ended);
     }
 
     /// Sends a `domain_prove` to the gateway, checks the request that it causes and answers it.
@@ -472,24 +531,68 @@ impl Service {
         })
     }
 
-    /// The next `proof_dns`, of this run and domain.
-    pub fn proof(&mut self, run: &Value, domain: &str) -> Call {
+    /// The next lookup.
+    pub fn lookup(&mut self) -> Call {
         let start = Instant::now();
         loop {
-            if let Some(call) = self.proofs.pop_front() {
-                match &call.request {
-                    Request::ProofDns {
-                        run: Some(of),
-                        domain: asked,
-                        ..
-                    } => assert_eq!((json!(of), asked.as_str()), (run.clone(), domain)),
-                    other => panic!("another request: {other:?}"),
-                }
+            if let Some(call) = self.lookups.pop_front() {
                 return call;
             }
-            assert!(start.elapsed() < PATIENCE, "no lookup of {domain}");
+            assert!(start.elapsed() < PATIENCE, "no lookup");
             self.step(Duration::from_millis(10));
         }
+    }
+
+    /// The next lookup, which is a `proof_dns` of this run and domain.
+    pub fn proof(&mut self, run: &Value, domain: &str) -> Call {
+        let call = self.lookup();
+        match &call.request {
+            Request::ProofDns {
+                run: Some(of),
+                domain: asked,
+                ..
+            } => assert_eq!((json!(of), asked.as_str()), (run.clone(), domain)),
+            other => panic!("another request: {other:?}"),
+        }
+        call
+    }
+
+    /// The next lookup, which is a `resolve` of this run, with the name and the one type that it
+    /// asks for.
+    pub fn resolve(&mut self, run: &Value) -> (Call, String, RecordType) {
+        let call = self.lookup();
+        match &call.request {
+            Request::Resolve {
+                run: Some(of),
+                name,
+                types,
+            } => {
+                assert_eq!(json!(of), *run);
+                let [record] = types[..] else {
+                    panic!("not one type: {types:?}");
+                };
+                let name = name.clone();
+                (call, name, record)
+            }
+            other => panic!("another request: {other:?}"),
+        }
+    }
+
+    /// Answers this many `resolve` requests of a run, and gives their questions in order of the names.
+    pub fn resolve_all(
+        &mut self,
+        run: &Value,
+        count: usize,
+        answer: impl Fn(&str, RecordType) -> Response,
+    ) -> Vec<(String, RecordType)> {
+        let mut asked = Vec::new();
+        for _ in 0..count {
+            let (call, name, record) = self.resolve(run);
+            self.answer(call, &answer(&name, record));
+            asked.push((name, record));
+        }
+        asked.sort();
+        asked
     }
 
     pub fn answer(&self, mut call: Call, response: &Response) {
@@ -505,16 +608,16 @@ impl Service {
     /// Asserts that no request comes for a while.
     pub fn quiet(&mut self) {
         assert!(!self.step(WATCH), "a request came");
-        assert!(self.proofs.is_empty(), "a lookup came");
+        assert!(self.lookups.is_empty(), "a lookup came");
     }
 
-    /// Asserts that no `proof_dns` comes for a while.
-    pub fn no_proof(&mut self) {
+    /// Asserts that no lookup comes for a while.
+    pub fn no_lookup(&mut self) {
         let start = Instant::now();
         while start.elapsed() < WATCH {
             self.step(Duration::from_millis(10));
         }
-        assert!(self.proofs.is_empty(), "a lookup came");
+        assert!(self.lookups.is_empty(), "a lookup came");
     }
 }
 

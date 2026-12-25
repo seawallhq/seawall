@@ -51,16 +51,17 @@
 //! `approval` or `withdrawal` line. An approved file does not run yet. The start removes the
 //! unfinished files that a stopped gateway left in the content folder.
 //! `domain_add` makes the proof token of a domain of the scope file, and `domain_prove` checks its
-//! proof by DNS through the lookup service (`domain_flow.rs`). `domain_daily` starts a run that
-//! checks the proof of every domain of the scope file. One such run goes at a time, one more can
-//! wait, and a `stop` ends both (`runs.rs`).
+//! proof by DNS through the lookup service (`domain_flow.rs`). `discover` starts a run that checks
+//! the proof of one domain and then its mail and DNS settings (`passive.rs`). `domain_daily` starts a
+//! run that checks the proof of every domain of the scope file. One run of the two goes at a time, a
+//! daily one can wait behind it, and a `stop` ends both (`runs.rs`).
 //! The gateway refuses every other operation with a reason, records the refusal and answers with
 //! the fingerprint of the new record line.
 //!
 //! At start, after it locks and opens the record and before it binds the socket, the gateway
 //! reads the whole record once (`startup.rs`). It takes from it the drafts, the approved files,
 //! the taken ids, the imports of security data, the state of the domains and the stop state of the
-//! last `control` line. It settles the open runs of `domain_daily` and the unfinished fix actions
+//! last `control` line. It settles the open runs of domains and the unfinished fix actions
 //! (`recover.rs`), for which it asks the executor to use up their signed blocks and reads the
 //! target. Then it takes its kept copy of the security data into use and imports the current data.
 //! Last, it looks up the roles of the members of the two groups, so that a flood of connections
@@ -84,6 +85,7 @@ mod full_pipe;
 mod health;
 mod log;
 mod no_role;
+mod passive;
 mod places;
 mod recover;
 mod retest;
@@ -111,6 +113,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use checks::outside::OutsideLibrary;
 use checks::{
     Check, CheckLine, Covers, Fact, FindingItem, HealthSpec, Library, NoPlan, PlanInputs, PlanSpec,
     ReadKey, counts_as_accepted,
@@ -177,7 +180,7 @@ const USAGE: &str = "usage: seawall-gatewayd --socket <path> --record <dir> --in
                      [--lookup-socket <path>] [--advisories-dir <dir>] [--content <dir>]";
 
 /// The gateway operations of the designs, in their order.
-const OPERATIONS: [&str; 20] = [
+const OPERATIONS: [&str; 21] = [
     "scope_check",
     "check",
     "status",
@@ -197,6 +200,7 @@ const OPERATIONS: [&str; 20] = [
     "check_withdraw",
     "domain_add",
     "domain_prove",
+    "discover",
     "domain_daily",
 ];
 
@@ -216,7 +220,7 @@ struct Config {
     record: PathBuf,
     installation: String,
     /// The scope file, read at each `scope_check`, `check`, `report`, `retest`, `domain_add`,
-    /// `domain_prove` and `domain_daily` request.
+    /// `domain_prove`, `discover` and `domain_daily` request.
     scope: PathBuf,
     /// The private key of `seawall-read`, read at each `scope_check`, `check` and `retest`
     /// request.
@@ -233,7 +237,7 @@ struct Config {
     config_file: PathBuf,
     /// The socket of the executor.
     executor_socket: PathBuf,
-    /// The socket of the lookup service, which `domain_prove` and `domain_daily` ask.
+    /// The socket of the lookup service, which `domain_prove`, `discover` and `domain_daily` ask.
     lookup_socket: PathBuf,
     /// The folder of the kept copy of the security data.
     advisories_dir: PathBuf,
@@ -614,6 +618,8 @@ enum Verdict {
     DomainAdd(String),
     /// Run `domain_prove` for this domain.
     DomainProve(String),
+    /// Start a run of `discover` for this domain.
+    Discover(String),
     /// Start a run of `domain_daily`.
     DomainDaily,
 }
@@ -682,10 +688,10 @@ fn valid_source(source: &Value) -> bool {
 /// `advisories_status` and `domain_daily` take no field, and other fields are ignored. A
 /// `draft_add` without a `text` string or with a `source` that is neither `null` nor of the form of
 /// [`valid_source`], a `check_approve` without a `digest` string and a `check_withdraw` without an
-/// `id` string are `malformed_request` too. So are a `domain_add` or `domain_prove` without a
-/// `domain` string and a `domain_add` whose `proof` is neither `dns` nor `file`. The proof by `file`
-/// is not built yet. A `status` without `corr` asks for the current state of a target, which is not
-/// built yet. They and every other operation that is not built yet are refused as `not_available`.
+/// `id` string are `malformed_request` too. So are a `domain_add`, `domain_prove` or `discover`
+/// without a `domain` string and a `domain_add` whose `proof` is neither `dns` nor `file`. The proof
+/// by `file` is not built yet. A `status` without `corr` asks for the current state of a target, which
+/// is not built yet. They and every other operation that is not built yet are refused as `not_available`.
 ///
 /// The text of a draft can hold a secret, so the record never keeps it, whatever the verdict. The
 /// field `text` is left out for every `op`, because a misspelled one can be a `draft_add`, and a
@@ -820,10 +826,11 @@ fn decide(line: &Line, role: Option<Role>) -> Decision {
             };
             verdict.unwrap_or(Verdict::Refuse("malformed_request"))
         }
-        Some(op) if matches!(op.as_str(), "domain_add" | "domain_prove") => {
+        Some(op) if matches!(op.as_str(), "domain_add" | "domain_prove" | "discover") => {
             let string = |name: &str| request.get(name).and_then(Value::as_str);
             match (op.as_str(), string("domain"), string("proof")) {
                 ("domain_prove", Some(domain), _) => Verdict::DomainProve(domain.to_owned()),
+                ("discover", Some(domain), _) => Verdict::Discover(domain.to_owned()),
                 ("domain_add", Some(domain), Some("dns")) => Verdict::DomainAdd(domain.to_owned()),
                 ("domain_add", Some(_), Some("file")) => Verdict::Refuse("not_available"),
                 _ => Verdict::Refuse("malformed_request"),
@@ -1239,11 +1246,20 @@ fn gate_outcome(
     }
 }
 
+/// The built-in outside checks of a domain. An outside check can name a check of the library.
+fn outside_checks(library: &Library) -> Result<passive::Checks, String> {
+    let ids = library.ids().collect();
+    let outside = OutsideLibrary::built_in(&ids).map_err(|e| e.to_string())?;
+    passive::Checks::new(&outside)
+}
+
 /// The state that all connections share.
 struct Gateway {
     config: Config,
     /// The built-in check library, loaded once at start.
     library: Library,
+    /// The outside checks of a domain, loaded once at start.
+    outside: passive::Checks,
     /// The record writer. It lives as long as the gateway, and it writes only to the record that it
     /// opened at start. So every state of the gateway belongs to this one record.
     record: Mutex<Writer>,
@@ -1267,7 +1283,7 @@ struct Gateway {
     /// The proof state of the domains, as the `proof` lines of the record give it. The writer lock is
     /// taken inside this one, and nothing takes them the other way round.
     domains: Mutex<Domains>,
-    /// The runs of `domain_daily`.
+    /// The runs of `discover` and `domain_daily`.
     domain_runs: runs::RunTable,
     /// The refused requests of the callers without a role. The lock is held over the write of
     /// their lines. The writer lock is taken inside this one, and nothing takes them the other way
@@ -1285,6 +1301,7 @@ impl Gateway {
     fn new(
         config: Config,
         library: Library,
+        outside: passive::Checks,
         writer: Writer,
         plans: fix_flow::Table,
         approvals: Approvals,
@@ -1295,6 +1312,7 @@ impl Gateway {
             lookup: LookupClient::new(&config.lookup_socket),
             config,
             library,
+            outside,
             record: Mutex::new(writer),
             plans,
             control: Mutex::new(()),
@@ -1555,6 +1573,7 @@ impl Gateway {
             Verdict::CheckWithdraw(id) => self.check_withdraw(caller, &request, &id),
             Verdict::DomainAdd(domain) => self.domain_add(caller, &request, &domain),
             Verdict::DomainProve(domain) => self.domain_prove(caller, &request, &domain),
+            Verdict::Discover(domain) => self.discover(caller, &request, &domain),
             Verdict::DomainDaily => self.domain_daily(caller, &request),
         }
     }
@@ -1851,7 +1870,7 @@ impl Gateway {
     }
 
     /// Runs `stop` or `resume`: one `control` line, then the flag. A `stop` also stops each run
-    /// that is going: a run of `check` or `retest` between two targets, and a run of
+    /// that is going: a run of `check` or `retest` between two targets, and a run of `discover` or
     /// `domain_daily` at once, with the one that waits. A failed write is `record_failed` and leaves
     /// the flag as it was.
     fn control(&self, caller: &Caller, request: &Value, action: &str, stop: bool) -> Value {
@@ -2957,7 +2976,12 @@ impl Gateway {
             };
             let too_long = matches!(line, Line::TooLong(_));
             let response = self.answer(caller, decide(&line, caller.role));
-            if send_response(&stream, &response).is_err() || too_long {
+            let sent = send_response(&stream, &response);
+            // A run of `discover` waits until the write of its answer came back, whatever its result.
+            if let Some(run) = response["run"].as_str() {
+                self.domain_runs.answered(run);
+            }
+            if sent.is_err() || too_long {
                 break;
             }
         }
@@ -3865,6 +3889,7 @@ fn recover(config: &Config, scan: recover::Scan, writer: &mut Writer, plans: &fi
         }
     };
     for run in scan.runs {
+        let outputs = runs::unknown_outputs(&run);
         write(Event {
             version: VERSION,
             installation: config.installation.clone(),
@@ -3872,10 +3897,10 @@ fn recover(config: &Config, scan: recover::Scan, writer: &mut Writer, plans: &fi
             corr: Some(run.id),
             kind: Kind::Outcome,
             component: Some("gateway".into()),
-            target: None,
+            target: run.target,
             action: Some(runs::RUN.into()),
             inputs: json!({}),
-            outputs: runs::outcome_outputs(State::Unknown, &run.domains),
+            outputs,
             state: Some(State::Unknown),
         });
     }
@@ -4066,6 +4091,8 @@ fn main() {
     if let Err(e) = strict_profile(&library) {
         fail(format_args!("the built-in check library: {e}"));
     }
+    let outside = outside_checks(&library)
+        .unwrap_or_else(|e| fail(format_args!("the built-in outside checks: {e}")));
     let found = startup::read(&config.record, config.no_domains())
         .unwrap_or_else(|e| fail(format_args!("cannot read the record: {e}")));
     if found.last != writer.fingerprint() {
@@ -4078,6 +4105,7 @@ fn main() {
     let gateway = Gateway::new(
         config,
         library,
+        outside,
         writer,
         plans,
         found.approvals,
@@ -4431,6 +4459,7 @@ pub(crate) mod tests {
             (&complete(r#"{"op":"domain_add"}"#), None, "no_role"),
             (&complete(r#"{"op":"domain_prove"}"#), None, "no_role"),
             (&complete(r#"{"op":"domain_daily"}"#), None, "no_role"),
+            (&complete(r#"{"op":"discover"}"#), None, "no_role"),
             (&complete(r#"{"op":"domain_add"}"#), op, "malformed_request"),
             (
                 &complete(r#"{"op":"domain_add","domain":"example.org"}"#),
@@ -4459,6 +4488,12 @@ pub(crate) mod tests {
             ),
             (
                 &complete(r#"{"op":"domain_prove","domain":null}"#),
+                ap,
+                "malformed_request",
+            ),
+            (&complete(r#"{"op":"discover"}"#), op, "malformed_request"),
+            (
+                &complete(r#"{"op":"discover","domain":1}"#),
                 ap,
                 "malformed_request",
             ),
@@ -5294,6 +5329,10 @@ pub(crate) mod tests {
                     r#"{"op":"domain_prove","domain":"a.example"}"#,
                     Verdict::DomainProve("a.example".into()),
                 ),
+                (
+                    r#"{"op":"discover","domain":"a.example"}"#,
+                    Verdict::Discover("a.example".into()),
+                ),
                 (r#"{"op":"domain_daily","x":1}"#, Verdict::DomainDaily),
             ] {
                 assert_eq!(decide(&complete(line), Some(role)).verdict, verdict);
@@ -5375,10 +5414,12 @@ pub(crate) mod tests {
         };
         let domains = config.no_domains();
         let library = Library::built_in().unwrap();
+        let outside = outside_checks(&library).unwrap();
         let plans = fix_flow::Table::default();
         let gateway = Gateway::new(
             config,
             library,
+            outside,
             writer,
             plans,
             Approvals::default(),

@@ -10,6 +10,8 @@ use std::fmt;
 pub enum Reason {
     /// The stop state is set, or a stop ended the run.
     Stopped,
+    /// Another run of domains is in progress or waits.
+    RunInProgress,
     /// A daily run already waits for the run in progress.
     ChainQueued,
     /// The scope file does not load.
@@ -20,6 +22,10 @@ pub enum Reason {
     NoDomain,
     /// The domain has no proof token.
     NoToken,
+    /// The proof check of the run found no proof.
+    NotProved,
+    /// The domain is lapsed.
+    ProofLapsed,
     /// The domain has a proof token already.
     DomainExists,
     /// The lookup service did not answer on its socket in time.
@@ -102,6 +108,8 @@ pub enum Reason {
     NoMx,
     /// The host is not an alias.
     NoCname,
+    /// The time of the domain in the run ended before the answer.
+    TimeLimit,
     /// No server replied in time.
     Timeout,
     /// A reply did not parse.
@@ -116,13 +124,16 @@ pub enum Reason {
 
 impl Reason {
     /// Every reason of the list.
-    pub const ALL: [Reason; 52] = [
+    pub const ALL: [Reason; 56] = [
         Reason::Stopped,
+        Reason::RunInProgress,
         Reason::ChainQueued,
         Reason::ScopeFileInvalid,
         Reason::NotInScope,
         Reason::NoDomain,
         Reason::NoToken,
+        Reason::NotProved,
+        Reason::ProofLapsed,
         Reason::DomainExists,
         Reason::LookupUnavailable,
         Reason::LookupBadOutput,
@@ -164,6 +175,7 @@ impl Reason {
         Reason::NoSelector,
         Reason::NoMx,
         Reason::NoCname,
+        Reason::TimeLimit,
         Reason::Timeout,
         Reason::Malformed,
         Reason::Limit,
@@ -175,11 +187,14 @@ impl Reason {
     pub fn as_str(self) -> &'static str {
         match self {
             Reason::Stopped => "stopped",
+            Reason::RunInProgress => "run_in_progress",
             Reason::ChainQueued => "chain_queued",
             Reason::ScopeFileInvalid => "scope_file_invalid",
             Reason::NotInScope => "not_in_scope",
             Reason::NoDomain => "no_domain",
             Reason::NoToken => "no_token",
+            Reason::NotProved => "not_proved",
+            Reason::ProofLapsed => "proof_lapsed",
             Reason::DomainExists => "domain_exists",
             Reason::LookupUnavailable => "lookup_unavailable",
             Reason::LookupBadOutput => "lookup_bad_output",
@@ -221,6 +236,7 @@ impl Reason {
             Reason::NoSelector => "no_selector",
             Reason::NoMx => "no_mx",
             Reason::NoCname => "no_cname",
+            Reason::TimeLimit => "time_limit",
             Reason::Timeout => "timeout",
             Reason::Malformed => "malformed",
             Reason::Limit => "limit",

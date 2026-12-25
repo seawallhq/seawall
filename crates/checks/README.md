@@ -17,7 +17,8 @@ Each one describes a weakness of a domain that is seen from outside a server.
 `OutsideLibrary` loads them.
 "Outside checks" in [docs/designs/domain_assessment.md](../../docs/designs/domain_assessment.md#outside-checks) gives their format.
 The files are in [checks-library/outside/](../../checks-library/README.md#outside-check-files), with the host labels and the DKIM selectors.
-No program uses them yet.
+The gateway uses the checks of scope `domain` and the DKIM selectors.
+No program uses the check `cname-dangling` or the host labels yet.
 
 `TemplateSet::parse` reads the nuclei template set and refuses one that breaks its form or a safety rule.
 Only the maintainer tool `seawall-data` of [crates/data-tool](../data-tool/README.md) uses it.
