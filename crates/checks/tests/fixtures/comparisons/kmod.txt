@@ -1,0 +1,5 @@
+common 0
+own 3
+own fits { any_line = { 2 = { equals = "loadable" } } }
+own refuses { any_line = { 2 = { equals = "unloaded" } } }
+own refuses { equals = "loaded" }

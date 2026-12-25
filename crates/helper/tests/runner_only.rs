@@ -77,7 +77,7 @@ const SHARED_WRITERS: [&str; 2] = ["remove_file", "sync_dir"];
 const MODE_WRITERS: [&str; 2] = ["open_lock", "private_umask"];
 
 /// The functions of `fsops` that change nothing. They are free.
-const READS: [&str; 31] = [
+const READS: [&str; 32] = [
     "check_owned_dir",
     "exists",
     "exists_or_link",
@@ -90,6 +90,7 @@ const READS: [&str; 31] = [
     "is_file",
     "is_link",
     "is_read_only",
+    "kernel_release",
     "kind",
     "list_config",
     "list_names",
@@ -208,6 +209,11 @@ const ALLOWED: &[(&str, &[&str], &[&str])] = &[
             "run :: run_with_stderr ( program , args )",
             ". run_with_stderr ( Program :: Nft",
         ],
+    ),
+    (
+        "helper/src/inspect/kmod.rs",
+        &["run_with_stderr"],
+        &[". run_with_stderr ( Program :: Modprobe"],
     ),
     ("helper/src/inspect/", &["run"], &["fn run", ". run ("]),
     (
