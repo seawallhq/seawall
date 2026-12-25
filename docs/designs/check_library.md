@@ -510,6 +510,7 @@ The JSON has the same warning in the field `warning`.
 The undo of the firewall removes the two folders that the text can make, `/etc/seawall-manual` and `nftables.service.d`, when they are empty.
 The second one can be the operator's own, so the text leaves the mark `made-nftables.service.d` in the first one when it makes it, and removes the folder only with that mark.
 The mark stays as long as the folder, because the tables of several ports share both.
+The name `/etc/seawall-manual` belongs to the text, so the undo removes that folder without a mark, also when it was there empty before.
 The text tells the person to save it before the first step: a restart of the gateway loses the plan, and only the text has the undo of the firewall.
 It sets `LC_ALL=C` first, because its sentences name English words and `ls` answers in the language of the session.
 It stops at an sshd drop-in that is a link, as the helper does.

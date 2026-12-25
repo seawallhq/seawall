@@ -339,13 +339,14 @@ impl Form<'_> {
         format!("{}/{}.conf", self.drop_in_dir(), self.table())
     }
 
-    /// The command that makes the folder of the drop-in when it is missing, and then the mark. Its mode does
-    /// not depend on the umask of the person.
+    /// The command that makes the folder of the drop-in when it is missing, after the mark: when the
+    /// command stops between the two, a second run still knows the folder as its own. The mode of the
+    /// folder does not depend on the umask of the person.
     fn make_drop_in_dir(&self) -> String {
         let dir = self.drop_in_dir();
         format!(
-            "{SUDO}test -d {dir} || {{ {SUDO}install -d -m 0755 {dir} && \
-             {SUDO}touch {MADE_DROP_IN_DIR}; }}"
+            "{SUDO}test -d {dir} || {{ {SUDO}touch {MADE_DROP_IN_DIR} && \
+             {SUDO}install -d -m 0755 {dir}; }}"
         )
     }
 

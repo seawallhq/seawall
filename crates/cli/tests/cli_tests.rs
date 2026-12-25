@@ -4093,6 +4093,13 @@ fn fix_manual_prints_the_commands() {
     assert_eq!(request, json!({"op": "plan_show", "plan_id": PLAN_ID}));
     let text = by_hand.text();
     assert_eq!(stdout(&out), format!("{text}fingerprint: unknown\n"));
+    // The warning not to approve the plan stands before the first step, with its time and its target.
+    let head = text.split("\n# 1. ").next().unwrap().replace('\n', " ");
+    assert!(head.contains(&by_hand.warning), "{text}");
+    let open = format!("It stays open until {}.", by_hand.not_after);
+    assert!(by_hand.warning.contains(&open), "{}", by_hand.warning);
+    let waits = format!("no other fix for {}.", by_hand.target);
+    assert!(by_hand.warning.contains(&waits), "{}", by_hand.warning);
 
     let (out, _) = ask_gateway(&words, show_response(&block), &["--json"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));

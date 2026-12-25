@@ -726,6 +726,17 @@ fn a_second_run_stops_and_the_undo_makes_room() {
         let again = machine.run(change);
         assert_works(&again);
         assert!(looks(&again).1, "{case:?}: {again:?}");
+
+        // The rules of a second port share the folders. The undo of the first port keeps them.
+        if case.step == StepType::FirewallRestrictPort {
+            let other = Case::firewall("1", "10.0.0.0/8").by_hand();
+            let (other_undo, other_change) = other.parts.split_last().unwrap();
+            assert_works(&machine.run(other_change));
+            assert_works(&machine.run([undo]));
+            assert!(machine.at("/etc/seawall-manual/port-1.nft").exists());
+            assert_works(&machine.run([other_undo]));
+            assert_eq!(machine.state(), before, "{case:?}");
+        }
     }
 }
 
