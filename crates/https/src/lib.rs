@@ -30,7 +30,6 @@ use ureq::{Agent, Body};
 const MAX_ADDRESSES: usize = 16;
 /// The connection, over all addresses, with its TLS handshake.
 const CONNECT_TIME: Duration = Duration::from_secs(30);
-const RESPONSE_HEAD_TIME: Duration = Duration::from_secs(60);
 /// They replace the certificate store of the system, and with it the authorities that count.
 const STORE_VARIABLES: [&str; 2] = ["SSL_CERT_FILE", "SSL_CERT_DIR"];
 
@@ -159,7 +158,7 @@ impl resolver::Resolver for Checked {
 pub struct Limits {
     /// The most bytes of a body.
     pub bytes: u64,
-    /// The longest time of the whole request.
+    /// The longest time of the whole request. The wait for the head of the answer has no other limit.
     pub time: Duration,
 }
 
@@ -235,7 +234,6 @@ impl Client {
             .http_status_as_error(false)
             .tls_config(tls)
             .timeout_connect(Some(CONNECT_TIME))
-            .timeout_recv_response(Some(RESPONSE_HEAD_TIME))
             .build();
         Self { config, limits }
     }
@@ -321,6 +319,54 @@ mod tests {
     use super::*;
     use domain::lookup::{Answers, MAX_ENTRIES};
     use std::net::{Ipv4Addr, Ipv6Addr};
+    use std::sync::Mutex;
+    use ureq::unversioned::transport::{
+        Buffers, ConnectionDetails, Connector, LazyBuffers, Transport,
+    };
+
+    /// A connection to a server that never answers. It notes how long the client would wait.
+    #[derive(Debug, Clone, Default)]
+    struct Silent(Arc<Mutex<Option<Duration>>>);
+
+    #[derive(Debug)]
+    struct SilentTransport(Silent, LazyBuffers);
+
+    impl Connector for Silent {
+        type Out = SilentTransport;
+
+        fn connect(
+            &self,
+            _: &ConnectionDetails,
+            _: Option<()>,
+        ) -> Result<Option<Self::Out>, ureq::Error> {
+            let buffers = LazyBuffers::new(1024, 1024);
+            Ok(Some(SilentTransport(self.clone(), buffers)))
+        }
+    }
+
+    impl Transport for SilentTransport {
+        fn buffers(&mut self) -> &mut dyn Buffers {
+            &mut self.1
+        }
+
+        fn transmit_output(&mut self, _: usize, _: NextTimeout) -> Result<(), ureq::Error> {
+            Ok(())
+        }
+
+        fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
+            *self.0.0.lock().unwrap() = Some(*timeout.after);
+            Err(ureq::Error::Timeout(timeout.reason))
+        }
+
+        fn is_open(&mut self) -> bool {
+            true
+        }
+
+        // The client refuses to send over a connection without TLS.
+        fn is_tls(&self) -> bool {
+            true
+        }
+    }
 
     fn answer(a: &[&str], aaaa: &[&str]) -> Resolved {
         Resolved {
@@ -399,6 +445,25 @@ mod tests {
         let expected = ["8.8.8.8", "2001:4860::1"];
         let expected = expected.map(|text| text.parse::<IpAddr>().unwrap());
         assert_eq!(checked(cut).unwrap().addresses, expected);
+    }
+
+    #[test]
+    fn only_the_time_of_the_request_limits_the_wait_for_an_answer() {
+        let limits = Limits {
+            bytes: 1,
+            time: Duration::from_secs(3600),
+        };
+        let checked = checked(answer(&["8.8.8.8"], &[])).unwrap();
+        let config = Client::new(&[], limits).config;
+        let server = Silent::default();
+        let request = Request {
+            agent: Agent::with_parts(config, server.clone(), checked),
+            url: "https://host.example/".to_owned(),
+            limits,
+        };
+        assert_eq!(request.send(), Err(HttpsError::Timeout));
+        let wait = server.0.lock().unwrap().expect("a wait for the answer");
+        assert!(wait > limits.time / 2, "{wait:?}");
     }
 
     #[test]

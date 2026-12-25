@@ -191,6 +191,8 @@ The service reads the certificate store only at its start. Its journal can have 
 
 Follow these steps on a machine that already runs Seawall, with or without the lookup service. Replace all four programs. Never mix programs of different versions. An older `seawall` cannot remove the lookup service.
 
+After the update, a certificate search no longer asks Cert Spotter, unless you [turn it on](#turn-on-cert-spotter).
+
 1.  While the installed version still runs, settle each open plan, as "Uninstall" says. A plan that ended `reverse_failed` or `unknown` is open too. [agents.md](agents.md), "Recovery at start", says how to settle it. Then make and approve no plan until the services have restarted in step 6. A restart of the gateway drops each pending plan.
 
     This version does not read the signed text of a plan from an earlier version. If you leave such a plan open, the gateway can refuse every new fix for its target with `target_busy`. The `outcome` line of the plan then has the reason `block_not_used` and the `cancel` error `plan_malformed`. Wait until 5 minutes after the plan expires, which is at most 7 days after somebody made it. Then restart the gateway. If the fix is still applied on the target, an approver must also run `seawall fix reverse <plan>`.
@@ -240,7 +242,7 @@ Without Cert Spotter, a search depends on crt.sh alone. crt.sh is often not avai
     sudo systemctl edit seawall-lookupd.service
     ```
 
-3.  Add these lines and save the file. The empty `ExecStart=` removes the command of the unit. Without it, systemd refuses the unit.
+3.  Add these lines between the two comments at the top of the file, then save it. `systemctl edit` discards text that you add below the second comment. The empty `ExecStart=` removes the command of the unit. Without it, systemd refuses the unit.
 
     ```ini
     [Service]
@@ -254,7 +256,15 @@ Without Cert Spotter, a search depends on crt.sh alone. crt.sh is often not avai
     sudo systemctl restart seawall-lookupd.service
     ```
 
-The drop-in is `/etc/systemd/system/seawall-lookupd.service.d/override.conf`. It stays when you install a new version of the unit. To turn Cert Spotter off again, remove the file and restart the service:
+5.  Check that the output of this command holds the lines of step 3. If it does not, go back to step 2.
+
+    ```sh
+    systemctl cat seawall-lookupd.service
+    ```
+
+The drop-in is `/etc/systemd/system/seawall-lookupd.service.d/override.conf`. It stays when you install a new version of the unit, and its command replaces the one of the unit. At each update, compare its last `ExecStart=` line with the `ExecStart=` line of the new unit.
+
+To turn Cert Spotter off again, remove the file, then reload systemd and restart the service. If the file holds other settings, remove only its two `ExecStart=` lines in place of the first command:
 
 ```sh
 sudo rm /etc/systemd/system/seawall-lookupd.service.d/override.conf
@@ -410,7 +420,7 @@ It keeps the content folder `/var/lib/seawall/content/` in the same way, because
 sudo rm -rf /var/lib/seawall/record /var/lib/seawall/content
 ```
 
-`seawall uninstall` does not remove the drop-in of "Turn on Cert Spotter", because you made that file. If you leave it, a later install of Seawall turns Cert Spotter on again. Remove it by hand:
+`seawall uninstall` does not remove the drop-in of "Turn on Cert Spotter", because you made that file. If you leave it, a later install of Seawall turns Cert Spotter on again. If the file holds other settings, remove only its two `ExecStart=` lines. Otherwise, remove the file by hand:
 
 ```sh
 sudo rm /etc/systemd/system/seawall-lookupd.service.d/override.conf
