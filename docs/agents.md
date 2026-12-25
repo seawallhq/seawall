@@ -73,7 +73,7 @@ It uses no socket of Seawall and no record.
 
 The program is `seawall`.
 Its code is in [crates/cli/](../crates/cli/README.md), with one file for each command group in [crates/cli/src/commands/](../crates/cli/src/commands/mod.rs).
-It has twenty-four commands:
+It has twenty-five commands:
 
 | Command | What it does |
 | --- | --- |
