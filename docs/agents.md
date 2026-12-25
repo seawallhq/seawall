@@ -1066,6 +1066,17 @@ It sends `plan_show` for the plan and checks the block as `fix approve` does.
 The gateway answers for a plan in any state, and the command does not know the state.
 So the text tells the person not to run the commands when Seawall has applied the plan.
 
+The gateway does not see a change by hand, so the plan stays open.
+An approver never approves it after the person starts, also not with a signature that exists already.
+An approval does not look for the finding again.
+The target then saves the changed state as the earlier one.
+A later `seawall fix reverse` ends with the state `reversed`, and the old setting does not come back.
+No command ends a pending plan.
+It stays open until `not_after`, or until the gateway restarts.
+Until then, the gateway refuses another fix of the target, and a reverse of its other plans, with `target_busy`.
+The text says this before the first step.
+After `UNDO`, an approver can approve the plan again.
+
 The gateway keeps a waiting plan in memory only.
 After a restart of the gateway, the command answers `unknown_plan` for it and cannot print the text again.
 So the text tells the person to save it before the first step, because `UNDO` is in it.
@@ -1073,6 +1084,7 @@ So the text tells the person to save it before the first step, because `UNDO` is
 The text has these parts, in this order:
 
 *   The target, the change, the plan id and the end of the plan's validity.
+*   The warning not to approve the plan, and what to do before the first step.
 *   The reason for the fix, its worst effect and what its rights allow.
     The SSH fix and the account fix are as strong as root, and the text says so.
 *   What is not the same as with Seawall.
@@ -1086,6 +1098,7 @@ The text has these parts, in this order:
     The SSH fix and the firewall fix start a timer that undoes the change when the person does not stop it.
     The account fix has no timer.
 *   `UNDO`, which takes the change back.
+    For the firewall fix, it also removes the folders that the commands made, when they are empty.
 *   The command that checks the target again.
 
 These differences from Seawall can come up, and no other:
@@ -1097,12 +1110,22 @@ These differences from Seawall can come up, and no other:
     An SSH change that nobody confirmed then stays, and a firewall table that nobody confirmed is gone.
 *   Seawall saves nothing.
     The commands for SSH and for an account keep the earlier state in `/root`.
-*   The check of the `Match` blocks is stricter in one case.
-    With `UsePAM no`, the text goes to `UNDO` for a block that turns on only keyboard-interactive login, and Seawall accepts that block.
+*   The check of the SSH login is stricter in one case.
+    With `UsePAM no`, the text goes to `UNDO` for a server or a block that turns on only keyboard-interactive login.
+    Seawall accepts both.
 
-The JSON has `plan_id`, `target`, `title`, `not_after`, `why`, `worst_effect`, `rights`, `differences` and `parts`.
+The JSON has `plan_id`, `target`, `title`, `not_after`, `warning`, `why`, `worst_effect`, `rights`, `differences` and `parts`.
 Each part has a `kind` (`look`, `step`, `check`, `confirm` or `undo`), a `number`, `sentences` and `commands`.
 The `number` of the undo is null.
+`warning` says not to approve the plan after the start, why, and how long the plan stays open.
+The JSON leaves out the other sentences at the start and the end of the text.
+So an agent that passes on the commands also passes on `warning`, and tells the person three things:
+
+*   Do not run the commands when Seawall has applied the plan.
+*   Save all parts before the first step.
+    `UNDO` is in them, and a restart of the gateway loses the plan.
+*   Keep the session open until the end.
+
 The fingerprint is unknown, because `plan_show` writes no record line.
 
 | Reason | Exit | When |

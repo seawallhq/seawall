@@ -308,7 +308,7 @@ echo 'the rules file:'; show \"$1\"";
 
 /// Prints what the printed commands left. After the undo, that is nothing.
 pub const BY_HAND_LEFT: &str = "\
-ls -d /root/seawall-* /etc/seawall-manual/* /etc/systemd/system/manual-port-* \
+ls -d /root/seawall-* /etc/seawall-manual /etc/systemd/system/manual-port-* \
 /etc/systemd/system/nftables.service.d/manual-port-* 2>/dev/null; exit 0";
 
 /// The tables of `nft list ruleset` in the order of their names. A restart can load them in another

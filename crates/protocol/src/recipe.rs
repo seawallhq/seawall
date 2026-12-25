@@ -659,7 +659,8 @@ pub struct Rights {
 
 /// What the change by hand, without Seawall, does not do as the helper does it
 /// (`crates/protocol/src/by_hand.rs`). Everything else is the same, but the person reads the `Match`
-/// blocks of sshd, and the text accepts fewer of them than the helper when `UsePAM` is off.
+/// blocks of sshd, and when `UsePAM` is off, the text is stricter than the helper: it refuses a server or a
+/// block that turns on only keyboard-interactive login.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Difference {
     /// The firewall table has a name, a file, a unit and a drop-in of its own. So its file is written

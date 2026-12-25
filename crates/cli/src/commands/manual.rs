@@ -43,6 +43,7 @@ pub(crate) fn manual(socket: &Path, plan: &str) -> Outcome {
             ("target", Value::from(by_hand.target.as_str())),
             ("title", Value::from(by_hand.title.as_str())),
             ("not_after", Value::from(by_hand.not_after.as_str())),
+            ("warning", Value::from(by_hand.warning.as_str())),
             ("why", Value::from(by_hand.why)),
             ("worst_effect", Value::from(by_hand.worst_effect)),
             ("rights", Value::from(by_hand.rights)),

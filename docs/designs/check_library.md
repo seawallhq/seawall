@@ -502,13 +502,21 @@ The confirm step stops the timer and then its service, because a stop of the tim
 The account has no timer, so the text asks for a second login with another account first.
 The text writes the changed files to the disk with `sync -f /etc`, where the helper syncs each file and its folder.
 For SSH and an account, `sync -f /root` writes the undo script and the earlier state to the disk before the first change.
+The change by hand leaves the plan pending in the gateway, which does not see it, and no request ends a pending plan.
+An approval after it does not look for the finding again, so the helper saves the changed state as the earlier one, and a later `reverse` ends `reversed` without the old setting.
+For the firewall, Seawall's table then comes beside the hand-made one, which stays after the reverse.
+So the text says before the first step not to approve the plan, until when it stays open, and that the target takes no other fix until then.
+The JSON has the same warning in the field `warning`.
+The undo of the firewall removes the two folders that the text can make, `/etc/seawall-manual` and `nftables.service.d`, when they are empty.
+The second one can be the operator's own, so the text leaves the mark `made-nftables.service.d` in the first one when it makes it, and removes the folder only with that mark.
+The mark stays as long as the folder, because the tables of several ports share both.
 The text tells the person to save it before the first step: a restart of the gateway loses the plan, and only the text has the undo of the firewall.
 It sets `LC_ALL=C` first, because its sentences name English words and `ls` answers in the language of the session.
 It stops at an sshd drop-in that is a link, as the helper does.
 `sshd -T` shows only the global values, so before the reload a `grep` also shows the `Match` blocks, the `Include` lines and the keywords that `ssh_password_login` reads.
 The shell of root expands the file pattern of that `grep`, because a hardened server can let only root list the folder.
 The person goes to the undo when a `Match` block turns the password on, or holds an `Include`, which the helper refuses too.
-The text is stricter than the helper in one case: with `UsePAM no`, the helper accepts a block that turns on only keyboard-interactive login.
+The text is stricter than the helper in one case: with `UsePAM no`, the helper accepts a server or a block that turns on only keyboard-interactive login.
 
 The write side of the helper has three parts:
 

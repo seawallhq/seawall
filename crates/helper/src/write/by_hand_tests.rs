@@ -526,12 +526,12 @@ impl Machine {
         (0..self.calls().len()).map(read).collect()
     }
 
-    /// Everything that a form can leave: the files of the folders that it writes, the loaded tables
+    /// Everything that a form can leave: the folders that it writes with their files, the loaded tables
     /// and units, and the values of the account.
     fn state(&self) -> String {
         let out = Command::new("/bin/sh")
             .arg("-c")
-            .arg("find root etc live/tables live/units -type f -exec stat -c '%n %a' {} + -exec cat {} + | sort; cat live/letter live/expiry")
+            .arg("find root etc -type d | sort; find root etc live/tables live/units -type f -exec stat -c '%n %a' {} + -exec cat {} + | sort; cat live/letter live/expiry")
             .current_dir(&self.root)
             .output()
             .unwrap();
@@ -677,13 +677,24 @@ fn same_calls() {
 }
 
 /// The first look stops a second run, and the undo makes a new run possible: after a whole run, and
-/// after the timer has undone the change. Each undo leaves the machine as it was. The person has a strict
-/// umask, and the first look of a person who is not root must still see into the folder of the rules.
+/// after the timer has undone the change. Each undo leaves the machine as it was: it removes the folders
+/// that the text made, and keeps an empty one that was there before. The person has a strict umask, and
+/// the first look of a person who is not root must still see into the folder of the rules.
 #[test]
 fn a_second_run_stops_and_the_undo_makes_room() {
-    for case in Case::each() {
+    let [ssh, account, firewall] = Case::each();
+    let cases = [
+        (ssh, false),
+        (account, false),
+        (firewall.clone(), false),
+        (firewall, true),
+    ];
+    for (case, drop_in_folder) in cases {
         let mut machine = Machine::new(&case);
         machine.umask = "027";
+        if drop_in_folder {
+            std::fs::create_dir(machine.at("/etc/systemd/system/nftables.service.d")).unwrap();
+        }
         let before = machine.state();
         let by_hand = case.by_hand();
         let (undo, change) = by_hand.parts.split_last().unwrap();

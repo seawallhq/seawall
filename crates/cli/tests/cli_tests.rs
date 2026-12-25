@@ -4097,6 +4097,20 @@ fn fix_manual_prints_the_commands() {
     let (out, _) = ask_gateway(&words, show_response(&block), &["--json"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let printed = json_of(&out);
+    let differences: Vec<&str> = by_hand.differences.iter().map(|d| d.sentence()).collect();
+    for (name, value) in [
+        ("plan_id", json!(by_hand.plan_id)),
+        ("target", json!(by_hand.target)),
+        ("title", json!(by_hand.title)),
+        ("not_after", json!(by_hand.not_after)),
+        ("warning", json!(by_hand.warning)),
+        ("why", json!(by_hand.why)),
+        ("worst_effect", json!(by_hand.worst_effect)),
+        ("rights", json!(by_hand.rights)),
+        ("differences", json!(differences)),
+    ] {
+        assert_eq!(printed[name], value, "{name}");
+    }
     let parts = printed["parts"].as_array().unwrap();
     assert_eq!(parts.len(), by_hand.parts.len());
     for (printed, part) in parts.iter().zip(&by_hand.parts) {

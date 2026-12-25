@@ -21,6 +21,9 @@ use crate::tables::Program;
 
 /// The folder of the rules files that a person writes.
 const RULES_DIR: &str = "/etc/seawall-manual";
+/// The mark that says that the commands made the folder of the drop-in of `nftables.service`. The tables of
+/// all ports share it, so it goes with the folder and not with the first table.
+const MADE_DROP_IN_DIR: &str = "/etc/seawall-manual/made-nftables.service.d";
 /// The main configuration file of the SSH server, which includes the files of [`DROP_IN_DIR`].
 const SSHD_CONFIG: &str = "/etc/ssh/sshd_config";
 /// The lines that can turn a password on again for some people, outside comments: those that
@@ -101,6 +104,8 @@ pub struct ByHand {
     pub title: String,
     /// The end of the plan's validity, as a UTC time.
     pub not_after: String,
+    /// Why nobody may approve the plan after the change by hand, and how long it stays open.
+    pub warning: String,
     /// [`Recipe::why`].
     pub why: &'static str,
     /// [`Recipe::worst_effect`].
@@ -151,11 +156,13 @@ impl ByHand {
         for (at, part) in numbered.enumerate() {
             part.number = Some(at + 1);
         }
+        let not_after = format_utc(block.not_after).map_err(|e| e.to_string())?;
         Ok(Self {
             target: block.target.clone(),
             plan_id: block.plan_id.clone(),
             title,
-            not_after: format_utc(block.not_after).map_err(|e| e.to_string())?,
+            warning: warning(&block.target, &not_after),
+            not_after,
             why: recipe.why,
             worst_effect: recipe.worst_effect,
             rights: recipe.rights.sentence,
@@ -169,11 +176,14 @@ impl ByHand {
         let mut text = format!(
             "BY HAND ON {}: {}\n\
              Plan {}, valid until {}. Later, ask for a new plan first.\n\
-             Do not run these when Seawall has applied this plan.\n\
-             Save this whole text before step 1, because UNDO is in it. You cannot print it\n\
+             Do not run these when Seawall has applied this plan.\n",
+            self.target, self.title, self.plan_id, self.not_after
+        );
+        text.push_str(&wrapped(&self.warning, "", ""));
+        text.push_str(
+            "Save this whole text before step 1, because UNDO is in it. You cannot print it\n\
              again after the gateway restarts.\n\
              Keep this session open until the end. Run the steps one by one.\n\n",
-            self.target, self.title, self.plan_id, self.not_after
         );
         for (name, sentence) in [
             ("Why", self.why),
@@ -206,6 +216,18 @@ impl ByHand {
         ));
         text
     }
+}
+
+/// The gateway does not see the change by hand, so the plan stays pending. No request ends a pending plan.
+/// An approval does not look for the finding again, and the helper then saves the changed state as the
+/// one from before.
+fn warning(target: &str, not_after: &str) -> String {
+    format!(
+        "Do not approve this plan after you start, and tell the other approvers. Otherwise Seawall \
+         takes your change as the earlier state. A later \"seawall fix reverse\" then does not bring \
+         back the old setting. No command ends the plan. It stays open until {not_after}. Until then, \
+         Seawall makes and reverses no other fix for {target}."
+    )
 }
 
 /// The text in lines of at most [`WIDTH`] characters, with a prefix for the first and the other lines.
@@ -315,6 +337,30 @@ impl Form<'_> {
 
     fn drop_in(&self) -> String {
         format!("{}/{}.conf", self.drop_in_dir(), self.table())
+    }
+
+    /// The command that makes the folder of the drop-in when it is missing, and then the mark. Its mode does
+    /// not depend on the umask of the person.
+    fn make_drop_in_dir(&self) -> String {
+        let dir = self.drop_in_dir();
+        format!(
+            "{SUDO}test -d {dir} || {{ {SUDO}install -d -m 0755 {dir} && \
+             {SUDO}touch {MADE_DROP_IN_DIR}; }}"
+        )
+    }
+
+    /// The commands that remove the folders that the text made, when they are empty. The mark goes only
+    /// when its folder is gone, because the drop-in of another port can still be there.
+    fn remove_folders(&self) -> Vec<String> {
+        let dir = self.drop_in_dir();
+        let rmdir = "rmdir --ignore-fail-on-non-empty";
+        vec![
+            format!(
+                "{SUDO}test ! -e {MADE_DROP_IN_DIR} || {SUDO}test ! -d {dir} || {SUDO}{rmdir} {dir}"
+            ),
+            format!("{SUDO}test -d {dir} || {SUDO}rm -f {MADE_DROP_IN_DIR}"),
+            format!("{SUDO}test ! -d {RULES_DIR} || {SUDO}{rmdir} {RULES_DIR}"),
+        ]
     }
 
     /// The undo timer and its service, without the end of the name.
@@ -897,11 +943,13 @@ impl Form<'_> {
                  stops, and these lines load yours again.",
                 "The port is open for a moment while that service reloads. Seawall closes this gap, \
                  and these lines do not.",
+                "The first command makes the folder of that service when it is missing, and leaves a \
+                 mark for UNDO.",
                 "The last command writes the files to the disk, so that a power loss cannot lose them.",
                 "After an error, run this step again, or go to UNDO.",
             ],
             vec![
-                format!("{SUDO}mkdir -p {}", self.drop_in_dir()),
+                self.make_drop_in_dir(),
                 tee(&drop_in, &drop_in_text),
                 systemctl("daemon-reload"),
                 systemctl(&format!("enable {service}")),
@@ -917,6 +965,7 @@ impl Form<'_> {
             let removes_unit = matches!(action, Action::Remove(_)) && !own.is_empty();
             commands.extend(own);
             if removes_unit {
+                commands.extend(self.remove_folders());
                 commands.push(systemctl("daemon-reload"));
                 commands.push(format!("{SUDO}{SYNC}"));
             }
@@ -931,6 +980,7 @@ impl Form<'_> {
                 "These errors are fine: \"not loaded\" for the timer and its service, \"does not \
                  exist\" for the unit, and \"No such file\" for the table. Run the lines after them \
                  too.",
+                "UNDO also removes the folders that these commands made, when they are empty.",
                 &answer,
             ],
             commands,
