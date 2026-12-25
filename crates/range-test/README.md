@@ -571,8 +571,8 @@ A check that leaves out a distribution needs a change to both, to `clean-target`
 
 The case sends every refused case of the helper's tests, the list of `crates/helper/tests/common/mod.rs`, through the forced commands of the range machines.
 It sends each case as `seawall-read` and as `seawall-write`, to each planted machine of the chosen distributions.
-The helper, the sudoers rules and the forced command are the same on every machine.
-So each clean and default machine gets only two cases for each account: the first that the helper refuses and the first that `sudo` refuses.
+The helper and the forced command are the same on every machine.
+So each clean and default machine gets only the first case for each account, which shows that both are in place there.
 With `SEAWALL_CHECK_ALL=true`, every machine gets every case.
 The daily run and the run before a release set the variable.
 

@@ -1208,6 +1208,7 @@ fi
 # The integration workflow has no run on main, so the run of the merge queue on the merge commit is the proof that
 # the range passed on what is now on main. It also shows when integration is no required check of main any more.
 if [ "$queue" = "queue" ] && git cat-file -e "$main_sha:.github/workflows/integration.yml" 2>/dev/null; then
+  echo "merge.sh: PR #$pr is merged as $merge_commit, reading its integration run in the merge queue"
   queue_state="$(queue_integration_run "$merge_commit")"
   if [ "$queue_state" != "success" ]; then
     echo "ERROR: PR #$pr is merged, but the integration run of the merge queue on $merge_commit is $queue_state"
