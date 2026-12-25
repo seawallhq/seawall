@@ -1108,6 +1108,7 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
                 "apt_setting APT::Get::AllowUnauthenticated",
                 "apt_setting Acquire::AllowInsecureRepositories",
                 "apt_setting APT::Periodic::Unattended-Upgrade",
+                "package_version unattended-upgrades",
                 "banner issue",
                 "banner issue_net",
                 "banner motd",
