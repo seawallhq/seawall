@@ -176,14 +176,17 @@ Two pull requests that change the helper then merge without a rebase when their 
 
 | Question | Decision | Trade-off accepted |
 | --- | --- | --- |
-| The checksums of the helper in Git | `helper/SHA256SUMS` is a build output that Git ignores. Git holds the lines of a release only, in `helper/SHA256SUMS.release`. The comparison of a Linux and a macOS build becomes a required check | `main` holds no reviewed value between releases. Somebody who installs from `main` trusts their own build, and can compare it with the summary of the check |
+| The checksums of the helper in Git | `helper/SHA256SUMS` is a build output that Git ignores. Git holds the lines of a release only, in `helper/SHA256SUMS.release`. The comparison of a Linux and a macOS build is required for a release ("Decided on 2026-12-24") | `main` holds no reviewed value between releases. Somebody who installs from `main` trusts their own build, and can compare it with the summary of the check |
 
 ### Decided on 2026-12-24
 
-The owner decided this question too.
+The owner decided two questions.
+The decision on Linux and macOS replaces the part of the decision of 2026-12-23 that made the comparison of the two builds a required check of each pull request.
+GitHub often has no macOS machine for hours, and a change that was right then failed.
 
 | Question | Decision | Trade-off accepted |
 | --- | --- | --- |
+| The comparison of Linux and macOS | A pull request, the merge queue and `main` need the Linux build only. A missing macOS build is shown as not compared, and a different one fails its own check without holding the merge. `release.yml` publishes nothing unless both builds equal `helper/SHA256SUMS.release` | A change that breaks the reproducible build can merge, and is then fixed before the next release. A release waits until GitHub has a macOS machine |
 | Who has the last word on the explanations of the checks | The owner reads the texts of the SSH checks before they merge and sets the tone. For every other area, two reviews are enough: a reviewer who knows Linux, then a reader without that knowledge | The owner does not read every text |
 
 ### Assumptions
@@ -421,9 +424,9 @@ Missing sums fail every build.
 An old or missing digest fails a release build and gives a warning in a debug build.
 The build script never compares the sums themselves, because the range case `helper-checksum` edits them in a scratch copy that must still build.
 `helper/SHA256SUMS.release` is tracked and has the same form for the newest release, or no line before the first release.
-The release task writes it, and `release.yml` compares its own build with it before it publishes.
-The job `helper-sums` of `ci.yml` fails when the Linux and the macOS build of a pull request give different lines.
-Its summary shows the lines of the base and of the head.
+The release task writes it, and `release.yml` compares its own builds on Linux and on macOS with it before it publishes.
+The job `helper-sums` of `ci.yml` fails when the Linux build is wrong or missing, and its summary shows the lines of the base and of the head.
+The job `helper-compare` fails when the macOS build gives other lines than the Linux build, and says so when there is no macOS build to compare.
 `helper/SHA256SUMS.previous` has the same form for the helper of the previous release, or no line before the first release that changes the helper.
 The release that changes the helper copies the `helper/SHA256SUMS.release` of the last tag into it.
 
@@ -2116,7 +2119,7 @@ It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root.
 *   `crates/helper/tests/fixtures/fix-calls.txt`: the calls, syncs, reasons and files of the three fixes, from the code before the recipes.
     The unit test `calls_and_files_are_those_of_the_old_list` of `write.rs`, Linux only, compares the helper with this list, also with each call and each sync failing in turn.
 *   `cargo run --locked -p xtask -- helper-build`: the helper and its checksums.
-    The job `helper-sums` of `ci.yml` checks that the build is reproducible, as "Why the bytes match on every host" of [crates/xtask/README.md](../../crates/xtask/README.md) explains.
+    The job `helper-compare` of `ci.yml` checks that the build is reproducible, as "Why the bytes match on every host" of [crates/xtask/README.md](../../crates/xtask/README.md) explains.
 *   `cargo run --locked -p xtask -- release-check`: builds the gateway as packaging builds it and fails when the binary contains any test-only name (`SEAWALL_TEST_NOW`, `SEAWALL_TEST_FAULT`, `SEAWALL_TEST_WATCH_INTERVAL_SECONDS`, and every later name with the `SEAWALL_TEST_` prefix), so the `test-faults` feature never reaches a release.
 *   `crates/checks` tests: the format and its refusals, unique ids and no `requires` cycle among them, every comparison, the evaluation of a check, its plans, the built-in and custom profiles and `counts_as_accepted`, and `plant_tests.rs`, which evaluates every check on the planted and clean values of its entry in `range/plants.toml` for each distribution it lists, so a new check needs no new test.
     `comparison_tests.rs` tries every comparison of `fixtures/comparisons/common.txt` on every fact that the helper reads, and the file of each fact there names those that fit.
@@ -2457,7 +2460,7 @@ Ubuntu 26.04 LTS adds three machines.
 | An approver key is stolen or lost | Signed changes on every target that enrolled it | Passphrase or hardware key, offline signing, revocation, plan expiry of at most 7 days | Until the line is removed from each target |
 | A target's clock is wrong | Plans expire early or late | The `time` area checks the clock's sync | A clock wrong by more than the plan expiry |
 | A flaw in the helper or its dependencies | Code runs as root | Rust with no unsafe code of its own, four dependencies, closed tables, refused-input tests, the spec review, an outside review | Not removed |
-| The reproducible build breaks | Operators cannot compare | The check `helper-sums` of `ci.yml`, which compares a Linux and a macOS build on each pull request | A toolchain change, caught by the same check |
+| The reproducible build breaks | Operators cannot compare | The check `helper-compare` of `ci.yml`, which compares a Linux and a macOS build when GitHub has a macOS machine, and `release.yml`, which publishes nothing without that comparison | A toolchain change, caught by the same check or at the latest by the release |
 | The library outgrows its maintainers | Checks go stale | Data-only checks, the cap on untested checks, expectations, the drift job | One maintainer |
 | The range outgrows the CI runner | The `integration` job fails or slows | Measurement of the job time, the matrix | [Assumption A4] |
 | A scheduled job stops silently | Drift or feed changes go unnoticed | Each job opens an issue on failure. `CONTRIBUTING.md` lists the jobs that are built and how to re-enable them after 60 days without repository activity | A disabled job that nobody re-enables |

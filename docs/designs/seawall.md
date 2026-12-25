@@ -1533,7 +1533,9 @@ Crate order, each depending only on those before it: `evidence`.
 *   `CONTRIBUTING.md` (Create): contribution terms.
 *   `deny.toml` (Create): allowed licenses.
 *   `.github/workflows/ci.yml` (Create): runs `scripts/check.sh` (build, unit tests and lint) on pull requests, in the merge queue and on pushes to `main`, on a GitHub-hosted runner, with sccache on the GitHub Actions cache.
-    Its jobs `helper-build` and `helper-sums` build the helper on Linux and on macOS and fail when the checksums differ (`scripts/helper-sums.sh`).
+    Its jobs `helper-build` and `helper-sums` build the helper on Linux and fail when that build is wrong or missing (`scripts/helper-sums.sh`).
+    Its jobs `helper-build-macos` and `helper-compare` build it on macOS and fail when the checksums differ.
+    A missing macOS build is shown as not compared, and a merge does not wait for it.
     On a pull request, it also shows the lines of tests and of the product, as information only.
     Range tests run where "Test range" says.
 *   `CLAUDE.md` (Create): points to `AGENTS.md` and `llms.txt`, for tools that read `CLAUDE.md` and not `AGENTS.md`.
@@ -1552,8 +1554,9 @@ Crate order, each depending only on those before it: `evidence`.
     It exchanges the code in the address for a key, and asks for the user and the role.
 *   `crates/record-trace/` (Create): `seawall-record-trace`, a build-time program that converts the record of a run, and the helper calls of the `signed-plans` range case, into traces for `everystate conform`.
     It does not ship.
-*   `.github/workflows/release.yml` (Create): on a pushed version tag `vX.Y.Z`, rebuilds both helpers, checks them against `helper/SHA256SUMS.release` and publishes a GitHub release.
-    Its job `publish`, which runs no build, has `contents: write`, and its build job has `contents: read`.
+*   `.github/workflows/release.yml` (Create): on a pushed version tag `vX.Y.Z`, rebuilds both helpers on Linux and on macOS, checks both builds against `helper/SHA256SUMS.release` and publishes a GitHub release with the helpers of Linux.
+    Without a macOS build that passed, it publishes nothing, and its job `not-published` says why.
+    Its job `publish`, which runs no build, has `contents: write`, and its build jobs have `contents: read`.
     `CONTRIBUTING.md` says how a release is made.
 *   `.github/workflows/advisory-feeds.yml` and `scripts/advisory-feeds.sh` (Create): once a week and by hand, run `seawall-fetch` on the live security feeds.
     Its job `feeds`, which builds and runs the program, has `contents: read` only.
@@ -2180,7 +2183,8 @@ When a quiet machine with 8 cores misses the limit, a saved point to start from 
 *   **Helper**: the tests of `crates/helper` run every case of the refused-input list with its exact words on the build machine, in the `test` step of `scripts/check.sh`, from the list in `crates/helper/tests/common/`.
     That includes the cases that SSH cannot carry: no words, an empty word and a blank inside a word.
     The `helper-build` step of `scripts/check.sh` builds both binaries and writes `helper/SHA256SUMS`.
-    The job `helper-sums` of `ci.yml` compares the Linux and the macOS build.
+    The job `helper-sums` of `ci.yml` checks the Linux build, and `helper-compare` compares it with the macOS build when there is one.
+    `release.yml` publishes only when both builds equal `helper/SHA256SUMS.release`.
 *   **Page**: the step `web` of `scripts/check.sh` runs `cargo run --locked -p xtask -- web-build --check`.
     It refuses a forbidden word, a type mistake and a file above its size limit, and compares two builds in two folders.
     The tests in `web/test/` plant each of these faults.

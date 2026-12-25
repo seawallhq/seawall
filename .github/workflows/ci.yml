@@ -1,11 +1,21 @@
 # ci: runs scripts/check.sh (build, unit tests and lint) on every pull request, in the merge queue and on
 # each push to main. It also builds the static helper on Linux and on macOS and compares the two.
 #
-# The jobs "helper-build" and "helper-sums" stand in for a checksum in Git: helper/SHA256SUMS is a build
-# output. "helper-build" builds both architectures on each system. "helper-sums" fails unless both systems
-# gave the same checksums, and prints those of the base and of the head in the job summary, so that a
-# reviewer sees whether the helper changed. It always runs, also after a failed build, because GitHub takes
-# a skipped required check as passed. The rest of this comment is about the job "check".
+# Four jobs stand in for a checksum in Git, because helper/SHA256SUMS is a build output. "helper-build" and
+# "helper-build-macos" build both architectures, each on its system.
+#
+# "helper-sums" is the half that the owner can make required. It needs the Linux build only, because GitHub
+# can take most of an hour to give up on a macOS machine. It fails on a wrong or missing Linux build, and
+# prints the checksums of the base and of the head in the job summary, so that a reviewer sees whether the
+# helper changed. It always runs, also after a failed build, because GitHub takes a skipped required check
+# as passed.
+#
+# "helper-compare" waits for both builds and fails when they gave different checksums. "NOT COMPARED" in its
+# summary means that the macOS build did not pass, mostly because no machine took it. That fails nothing
+# here. The result can come after the merge, so this job never holds one. release.yml enforces the
+# comparison: it publishes nothing without an equal macOS build.
+#
+# The rest of this comment is about the job "check".
 #
 # The job runs on a GitHub-hosted runner. In a public repository, a pull request from a fork runs this
 # job too, and on a self-hosted runner its code would run on the owner's network. This repository
@@ -266,29 +276,16 @@ jobs:
           notice="$(printf '%s\n' "$table" | awk -F ' *[|] *' 'NR > 2 { printf "%s%s: %s to %s (%s)", sep, $2, $3, $4, $5; sep = ", " }')"
           echo "::notice title=Lines of tests and of the product::$notice"
 
-  # Both systems build on every run: standard runners, macOS among them, are free for a public repository.
   helper-build:
-    name: helper-build (${{ matrix.system }})
-    strategy:
-      # Both results are worth reading when one build fails.
-      fail-fast: false
-      matrix:
-        include:
-          - system: linux
-            runner: ubuntu-26.04
-            rustup_host: x86_64-unknown-linux-gnu
-            rustup_sha256: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
-          - system: macos
-            runner: macos-26
-            rustup_host: aarch64-apple-darwin
-            rustup_sha256: 217d1f3386b158fa54c14e234bf59b060abfb955d511e2603e94ace0467796f8
-    runs-on: ${{ matrix.runner }}
+    name: helper-build (linux)
+    runs-on: ubuntu-26.04
     # A cold build of both helpers, of the head and of the base.
     timeout-minutes: 45
     env:
-      # The rustup pin of integration.yml, release.yml, advisory-feeds.yml and this job. Change all four
-      # together. Its checksums are in the matrix.
+      # The rustup pin of integration.yml, advisory-feeds.yml, the two build jobs of ci.yml and the two of
+      # release.yml. Change them all together.
       RUSTUP_VERSION: 1.29.4
+      RUSTUP_SHA256: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -298,15 +295,12 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        env:
-          RUSTUP_HOST: ${{ matrix.rustup_host }}
-          RUSTUP_SHA256: ${{ matrix.rustup_sha256 }}
         run: |
           dir="${RUNNER_TEMP}/rustup"
           mkdir -p "$dir"
           curl -fsSL --proto '=https' --tlsv1.2 -o "$dir/rustup-init" \
-            "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/${RUSTUP_HOST}/rustup-init"
-          echo "${RUSTUP_SHA256}  $dir/rustup-init" | shasum -a 256 -c -
+            "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
+          echo "${RUSTUP_SHA256}  $dir/rustup-init" | sha256sum -c -
           chmod +x "$dir/rustup-init"
           "$dir/rustup-init" -y --no-modify-path --default-toolchain none
           echo "${HOME}/.cargo/bin" >> "$GITHUB_PATH"
@@ -326,7 +320,6 @@ jobs:
       # Only for the summary, so a base that does not build fails nothing: a fix of a broken main must be able
       # to merge. SHA256SUMS.base then stays empty, and the summary says so.
       - name: Build the helpers of the base
-        if: matrix.system == 'linux'
         timeout-minutes: 20
         continue-on-error: true
         run: |
@@ -354,16 +347,63 @@ jobs:
           cargo run --locked -p xtask -- helper-build
           cp helper/SHA256SUMS "$sums/SHA256SUMS.base"
 
-      # A rerun of one leg uploads under the same name again.
+      # A rerun of this job uploads under the same name again.
       - name: Upload the checksums
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: helper-sums-${{ matrix.system }}
+          name: helper-sums-linux
           path: ${{ runner.temp }}/helper-sums/
           if-no-files-found: error
           overwrite: true
           retention-days: 1
 
+  # Standard runners, macOS among them, are free for a public repository. When no machine comes, GitHub shows
+  # this job as cancelled and gives helper-compare the result "abandoned". That needs no fix and no rerun:
+  # helper-compare then says NOT COMPARED.
+  helper-build-macos:
+    name: helper-build (macos)
+    runs-on: macos-26
+    # A cold build of both helpers.
+    timeout-minutes: 45
+    env:
+      # The rustup version of the job helper-build, with the checksum for macOS. Change it with the other pins.
+      # The job build-macos of release.yml has the same checksum, and no test compares the two.
+      RUSTUP_VERSION: 1.29.4
+      RUSTUP_SHA256: 217d1f3386b158fa54c14e234bf59b060abfb955d511e2603e94ace0467796f8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          dir="${RUNNER_TEMP}/rustup"
+          mkdir -p "$dir"
+          curl -fsSL --proto '=https' --tlsv1.2 -o "$dir/rustup-init" \
+            "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/aarch64-apple-darwin/rustup-init"
+          echo "${RUSTUP_SHA256}  $dir/rustup-init" | shasum -a 256 -c -
+          chmod +x "$dir/rustup-init"
+          "$dir/rustup-init" -y --no-modify-path --default-toolchain none
+          echo "${HOME}/.cargo/bin" >> "$GITHUB_PATH"
+          # Installs the channel, components and both musl targets of rust-toolchain.toml.
+          "${HOME}/.cargo/bin/rustup" toolchain install
+          "${HOME}/.cargo/bin/rustc" --version
+
+      - name: Build the helpers
+        timeout-minutes: 20
+        run: cargo run --locked -p xtask -- helper-build
+
+      # A rerun of this job uploads under the same name again.
+      - name: Upload the checksums
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: helper-sums-macos
+          path: helper/SHA256SUMS
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  # The required half. It must not wait for the macOS build.
   helper-sums:
     needs: helper-build
     if: always()
@@ -381,19 +421,49 @@ jobs:
           name: helper-sums-linux
           path: ${{ runner.temp }}/linux
 
+      # The job before this one ran code of the pull request, so the files can hold any text. The script
+      # prints only lines of the exact form. It also runs after a failed download, to name what is missing.
+      - name: Check the checksums
+        if: always()
+        env:
+          LINUX_RESULT: ${{ needs.helper-build.result }}
+        run: |
+          scripts/helper-sums.sh linux "$LINUX_RESULT" "${RUNNER_TEMP}/linux/SHA256SUMS" \
+            "${RUNNER_TEMP}/linux/SHA256SUMS.base" \
+            "$(git rev-parse HEAD^1)" "$(git rev-parse HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Compares the two systems. It never holds a merge.
+  helper-compare:
+    needs: [helper-build, helper-build-macos]
+    if: always()
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the checksums of Linux
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: helper-sums-linux
+          path: ${{ runner.temp }}/linux
+
+      # Only after a macOS build that passed: the download of an artifact that does not exist fails the job.
       - name: Download the checksums of macOS
+        if: ${{ always() && needs.helper-build-macos.result == 'success' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: helper-sums-macos
           path: ${{ runner.temp }}/macos
 
-      # The jobs before this one ran code of the pull request, so the files can hold any text. The script
-      # prints only lines of the exact form. It also runs after a failed download, to name what is missing.
+      # As in helper-sums, the files can hold any text, and the script also runs after a failed download.
       - name: Compare the checksums
         if: always()
         env:
-          BUILD_RESULT: ${{ needs.helper-build.result }}
+          LINUX_RESULT: ${{ needs.helper-build.result }}
+          MACOS_RESULT: ${{ needs.helper-build-macos.result }}
         run: |
-          scripts/helper-sums.sh "$BUILD_RESULT" "${RUNNER_TEMP}/linux/SHA256SUMS" \
-            "${RUNNER_TEMP}/macos/SHA256SUMS" "${RUNNER_TEMP}/linux/SHA256SUMS.base" \
-            "$(git rev-parse HEAD^1)" "$(git rev-parse HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
+          scripts/helper-sums.sh compare "$LINUX_RESULT" "$MACOS_RESULT" \
+            "${RUNNER_TEMP}/linux/SHA256SUMS" "${RUNNER_TEMP}/macos/SHA256SUMS" \
+            "$(git rev-parse HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
