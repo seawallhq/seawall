@@ -1,0 +1,26 @@
+# seawall-check-root.socket: the way in of the check service to the reads that still need root.
+# FR-10 removes it with its service.
+# Installed as /etc/systemd/system/seawall-check-root.socket, root:root, mode 0644, and enabled.
+# helper/install.md has the steps.
+#
+# Only the check service connects here: the group of the socket file is seawall-check, and no person
+# and no key has that group.
+#
+# seawall-check.socket says why MaxConnections= and TriggerLimitIntervalSec=0 are here. A check service
+# has one connection at a time, so 16 of them never reach the limit.
+
+[Unit]
+Description=Seawall: the way in for the reads that need root for the check service
+
+[Socket]
+ListenStream=/run/seawall-target/check-root.sock
+SocketUser=root
+SocketGroup=seawall-check
+SocketMode=0660
+DirectoryMode=0755
+Accept=yes
+MaxConnections=16
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=sockets.target

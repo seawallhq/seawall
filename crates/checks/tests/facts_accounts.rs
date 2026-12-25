@@ -8,6 +8,7 @@ use std::path::Path;
 
 use checks::{Class, Fact, NoPlan, PlanInputs, ReadKey, State};
 use protocol::parse::{FileMeta, config, login_shell, passwd_shadow, shell_settings};
+use protocol::tables::{CHECK_ACCOUNT, FILES_ACCOUNT, NEVER_NOLOGIN};
 
 use common::{
     NO_LOGIN_SHELLS, RELEASES, accounts::ACCOUNT_CHECKS, built_in, get, item, key, repo, state_of,
@@ -219,7 +220,8 @@ fn the_account_checks_on_the_files_of_each_image() {
 }
 
 /// The accounts that accounts-system-no-shell leaves out are those that `account_nologin` never
-/// changes, by their whole name.
+/// changes, by their whole name. The accounts of the services have no login shell, so a shell of one
+/// is a finding.
 #[test]
 fn the_exceptions_of_the_system_accounts() {
     let check = &accounts_file()["accounts-system-no-shell"];
@@ -230,7 +232,9 @@ fn the_exceptions_of_the_system_accounts() {
         .iter()
         .map(|name| name.as_str().unwrap())
         .collect();
-    assert_eq!(names, protocol::tables::NEVER_NOLOGIN);
+    let mut never = NEVER_NOLOGIN.to_vec();
+    never.retain(|name| ![CHECK_ACCOUNT, FILES_ACCOUNT].contains(name));
+    assert_eq!(names, never);
 
     let line =
         |name: &str| format!("{name} 990 990 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes");
@@ -240,11 +244,15 @@ fn the_exceptions_of_the_system_accounts() {
     }
     assert_eq!(
         state(&format!(
-            "{}\n{}",
+            "{}\n{}\n{}",
+            line("seawall-files"),
             line("seawall-read"),
             line("seawall-read2")
         )),
-        (State::Finding, vec!["seawall-read2".to_string()])
+        (
+            State::Finding,
+            vec!["seawall-files".to_string(), "seawall-read2".to_string()]
+        )
     );
 }
 

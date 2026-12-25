@@ -30,6 +30,7 @@ mod linux {
     use helper::way_in::{self, Front, Service, fail};
     use helper::write::{self, Failure, RealTarget};
     use helper::{Command, Refusal, fsops, parse_args, parse_batch, read_batch, words_from_os};
+    use helper::{reader, sandbox};
     use protocol::{EXIT_CANNOT, EXIT_OK, EXIT_REFUSED};
 
     /// The standard input of `apply` and `apply cancel`: at most one byte more than a signed plan can
@@ -48,10 +49,20 @@ mod linux {
         }
     }
 
+    /// Who reads the facts of a call.
+    #[derive(Clone, Copy)]
+    enum Reads {
+        /// This process, as root.
+        Root,
+        /// This process as the check service, which has no rights.
+        Check,
+    }
+
     /// Runs a command and gives its exit code: for a direct call with the streams of the process, and
     /// for `serve` with those of the connection. A write that fails, such as EPIPE on a closed stdout,
     /// is an exit code and never a panic, which ends the helper on SIGABRT under panic = "abort".
     fn perform(
+        reads: Reads,
         command: &Command,
         input: &mut dyn Read,
         out: &mut dyn Write,
@@ -62,7 +73,11 @@ mod linux {
         let target = RealTarget::default();
         let result = match command {
             Command::Inspect { fact, arguments } => {
-                return match inspect::run(*fact, arguments) {
+                let value = match reads {
+                    Reads::Root => inspect::run(*fact, arguments),
+                    Reads::Check => inspect::service::run(*fact, arguments),
+                };
+                return match value {
                     Ok(value) => {
                         if writeln!(out, "{value}").and_then(|()| out.flush()).is_ok() {
                             EXIT_OK
@@ -81,11 +96,18 @@ mod linux {
                     Ok(entries) => entries,
                     Err(Refusal(reason)) => return fail(err, EXIT_REFUSED, &reason),
                 };
-                let written = inspect::batch(&entries, out).and_then(|()| out.flush());
-                return match written {
+                let written = match reads {
+                    Reads::Root => inspect::batch(&entries, out),
+                    Reads::Check => inspect::service::batch(&entries, out),
+                };
+                return match written.and_then(|()| out.flush()) {
                     Ok(()) => EXIT_OK,
                     Err(_) => fail(err, EXIT_CANNOT, "cannot write batch"),
                 };
+            }
+            Command::Read { path } => return copied(reader::read(path), "the file", out, err),
+            Command::Meta { folder } => {
+                return copied(reader::meta(folder), "the folder", out, err);
             }
             Command::Apply {
                 step,
@@ -112,7 +134,26 @@ mod linux {
         }
     }
 
-    /// `serve <service>` on standard input, which systemd makes the connection.
+    /// Writes an answer of the file reader. The path of the request is not in a reason.
+    fn copied(
+        answer: Result<Vec<u8>, String>,
+        what: &str,
+        out: &mut dyn Write,
+        err: &mut dyn Write,
+    ) -> i32 {
+        let written = answer.and_then(|answer| {
+            let result = out.write_all(&answer).and_then(|()| out.flush());
+            result.map_err(|_| "it cannot be passed on".to_string())
+        });
+        match written {
+            Ok(()) => EXIT_OK,
+            Err(why) if why == reader::NOT_REGULAR => fail(err, EXIT_CANNOT, &why),
+            Err(why) => fail(err, EXIT_CANNOT, &format!("cannot read {what}: {why}")),
+        }
+    }
+
+    /// `serve <service>` on standard input, which systemd makes the connection. A service that has other
+    /// rights than its unit gives answers with that and reads no request.
     fn serve(words: &[&str], err: &mut dyn Write) -> i32 {
         let service = match Service::from_words(words) {
             Ok(service) => service,
@@ -124,13 +165,21 @@ mod linux {
         };
         let cgroup = fsops::read_self_cgroup().unwrap_or_default();
         let uid = way_in::client_uid(service, &cgroup);
+        if let Err(reason) = sandbox::check(service) {
+            way_in::refuse(service, uid, &stream, err, &reason);
+            return EXIT_CANNOT;
+        }
+        let reads = match service {
+            Service::Check => Reads::Check,
+            _ => Reads::Root,
+        };
         way_in::serve(
             service,
             uid,
             way_in::REQUEST_WAIT,
             &stream,
             err,
-            &mut perform,
+            &mut |command, input, out, err| perform(reads, command, input, out, err),
         );
         EXIT_OK
     }
@@ -153,11 +202,13 @@ mod linux {
                     hello: way_in::HELLO_WAIT,
                     answer: way_in::ANSWER_WAIT,
                 };
-                way_in::ask(&front, words, &mut input, &mut out, err, &mut perform)
+                let local: way_in::Run =
+                    &mut |command, input, out, err| perform(Reads::Root, command, input, out, err);
+                way_in::ask(&front, words, &mut input, &mut out, err, local)
             }
             Some((&"serve", words)) => serve(words, err),
             _ => match parse_args(&words) {
-                Ok(command) => perform(&command, &mut input, &mut out, err),
+                Ok(command) => perform(Reads::Root, &command, &mut input, &mut out, err),
                 Err(Refusal(reason)) => fail(err, EXIT_REFUSED, &reason),
             },
         }

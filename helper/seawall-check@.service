@@ -3,8 +3,15 @@
 # /etc/systemd/system/seawall-check@.service, root:root, mode 0644. Nobody enables or starts it by
 # hand. helper/install.md has the steps.
 #
-# It runs as root with no other limit. The helper checks every word and the input again, and it runs
-# only the calls of this service.
+# It runs as the account seawall-check with no capability, and it holds the parsers. It asks
+# seawall-files.socket for a closed file and seawall-check-root.socket for a fact that needs root. The
+# helper checks its own rights first. With one right too many it answers "sandbox_missing" and reads
+# nothing.
+#
+# A folder that a directive replaces or hides looks empty to the service, and a fact would then say
+# that a file is missing. So these four are not here: PrivateTmp=, PrivateDevices=,
+# ProtectKernelModules= and ProtectKernelLogs=. DevicePolicy=, ReadOnlyPaths= and SystemCallFilter=
+# do their work. It keeps the network, because "getent passwd" can ask a source of accounts there.
 #
 # RuntimeMaxSec= ends a run that hangs. The answer then has no last frame, and the front says that the
 # result is unknown.
@@ -22,3 +29,22 @@ StandardInput=socket
 StandardOutput=journal
 StandardError=journal
 RuntimeMaxSec=300
+User=seawall-check
+Group=seawall-check
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadOnlyPaths=-/dev/shm -/dev/mqueue
+ReadOnlyPaths=/proc/sys /sys
+DevicePolicy=closed
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+ProtectClock=yes
+ProtectHostname=yes
+SystemCallArchitectures=native
+SystemCallFilter=~open_by_handle_at name_to_handle_at @mount @debug @module @reboot @swap @raw-io @clock @cpu-emulation @obsolete syslog
+SystemCallErrorNumber=EPERM
+UMask=0077

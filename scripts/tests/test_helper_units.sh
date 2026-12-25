@@ -396,19 +396,44 @@ grep -qF "\"$(basename "$unit_path")\"" "$recipe" ||
 grep -qF "\"$tables_dir\"" "$recipe" ||
   fail "the helper does not name $tables_dir"
 
-# The way in: four sockets, each with a service of its name for each connection.
+# The way in: the sockets, each with a service of its name for each connection.
 way_in="$root/crates/helper/src/way_in.rs"
-names="check fix-ssh fix-account fix-firewall"
-sockets="seawall-check.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket"
+names="check files check-root fix-ssh fix-account fix-firewall"
+sockets="seawall-check.socket seawall-files.socket seawall-check-root.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket"
+
+# The limits that the check service and the file reader both have.
+shared_limits=(NoNewPrivileges=yes ProtectSystem=strict "ReadOnlyPaths=-/dev/shm -/dev/mqueue"
+  "ReadOnlyPaths=/proc/sys /sys")
+late_limits=(RestrictNamespaces=yes RestrictRealtime=yes LockPersonality=yes
+  MemoryDenyWriteExecute=yes ProtectClock=yes ProtectHostname=yes SystemCallArchitectures=native)
+refused_calls="SystemCallFilter=~open_by_handle_at name_to_handle_at @mount @debug @module @reboot @swap @raw-io @clock @cpu-emulation @obsolete"
 
 # bad_way_in <socket|service> <name> <file>: prints the difference and succeeds when the directives,
 # with their sections, are not the ones of this unit. A lost group or mode opens the socket to
 # another account. A lost TriggerLimitIntervalSec= lets 200 calls close it for good. A lost
-# StandardOutput= or StandardError= puts stray text on the connection.
+# StandardOutput= or StandardError= puts stray text on the connection. A lost limit of the check
+# service or of the file reader gives a flaw there more rights than docs/threat-model.md says.
 bad_way_in() {
-  local kind="$1" name="$2" file="$3" group=seawall-write most=8 about want got
+  local kind="$1" name="$2" file="$3" group=seawall-write most=8 limits=() about want got
   case "$name" in
-    check) group=seawall-read most=16 about="the reads of seawall-read" ;;
+    check)
+      group=seawall-read most=16 about="the reads of seawall-read"
+      limits=(User=seawall-check Group=seawall-check CapabilityBoundingSet= AmbientCapabilities=
+        "${shared_limits[@]}" DevicePolicy=closed "${late_limits[@]}" "$refused_calls syslog"
+        SystemCallErrorNumber=EPERM UMask=0077)
+      ;;
+    files)
+      group=seawall-check most=16 about="the closed files for the check service"
+      limits=(User=seawall-files Group=seawall-files CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+        AmbientCapabilities=CAP_DAC_READ_SEARCH "${shared_limits[@]}" TemporaryFileSystem=/run:ro
+        "InaccessiblePaths=-/root/.ssh -/home -/etc/ssh -/etc/security/opasswd -/etc/gshadow -/var/lib/seawall-target"
+        PrivateTmp=yes PrivateDevices=yes PrivateNetwork=yes RestrictAddressFamilies=AF_UNIX
+        ProtectKernelModules=yes ProtectKernelLogs=yes "${late_limits[@]}" "$refused_calls"
+        SystemCallErrorNumber=EPERM UMask=0077)
+      ;;
+    check-root)
+      group=seawall-check most=16 about="the reads that need root for the check service"
+      ;;
     fix-ssh) about="the fixes of the SSH server for seawall-write" ;;
     fix-account) about="the fixes of the local accounts for seawall-write" ;;
     fix-firewall) about="the fixes of the firewall for seawall-write" ;;
@@ -422,7 +447,7 @@ bad_way_in() {
   else
     want="$(printf '%s\n' '[Unit]' "Description=Seawall: $about" CollectMode=inactive-or-failed \
       '[Service]' "ExecStart=/usr/local/sbin/seawall-helper serve $name" StandardInput=socket \
-      StandardOutput=journal StandardError=journal RuntimeMaxSec=300)"
+      StandardOutput=journal StandardError=journal RuntimeMaxSec=300 ${limits[@]+"${limits[@]}"})"
   fi
   got="$(grep -v -e '^#' -e '^$' "$file")"
   [ "$got" != "$want" ] || return 1
@@ -462,16 +487,27 @@ done
 grep -qxF 'pub const SOCKET_DIR: &str = "/run/seawall-target";' "$way_in" ||
   fail "the helper looks for the sockets in another folder"
 
+# A folder that the unit replaces looks empty to the check service, and its fact is then wrong.
+if grep -E '^(PrivateTmp|PrivateDevices|ProtectKernelModules|ProtectKernelLogs)=' \
+  "$root/helper/seawall-check@.service"; then
+  fail "the check service has a directive that changes what it sees"
+fi
+# Another process with this account can open what the file reader must not see.
+got="$(grep -l '^User=seawall-files$' "$root"/helper/*.service "$root"/packaging/*.service)"
+[ "$got" = "$root/helper/seawall-files@.service" ] || fail "seawall-files is the account of: $got"
+
 # The front waits longer than systemd lets a service run, so an answer is never given up too early.
 wait="$(sed -n 's/^.*const ANSWER_WAIT: Duration = Duration::from_secs(\([0-9]*\));$/\1/p' "$way_in")"
 [ -n "$wait" ] || fail "the helper has no ANSWER_WAIT in seconds"
 [ "$wait" -gt 300 ] || fail "ANSWER_WAIT of $wait seconds is not above RuntimeMaxSec=300"
 
-# The range and the install steps install the eight units, enable the four sockets and give root the
-# login folders. The key line starts the front and not sudo.
+# The range and the install steps make the accounts of the services, install the units of the way in,
+# enable the sockets and give root the login folders. The key line starts the front and not sudo.
 for f in range/provision.sh helper/install.md; do
   # shellcheck disable=SC2016 # The text of the files.
-  for text in "for unit in seawall-check seawall-fix-ssh seawall-fix-account seawall-fix-firewall; do" \
+  for text in "for unit in seawall-check seawall-files seawall-check-root seawall-fix-ssh seawall-fix-account seawall-fix-firewall; do" \
+    "for account in seawall-check seawall-files; do" \
+    'useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$account"' \
     "systemctl enable --now $sockets" /etc/seawall-target/login \
     'command=\"set -f; exec /usr/local/sbin/seawall-helper ask \$SSH_ORIGINAL_COMMAND\"'; do
     grep -qF -- "$text" "$root/$f" || fail "$f lacks '$text'"
@@ -527,9 +563,11 @@ while systemctl list-units --plain --no-legend --state=activating,active,deactiv
 # Undo each listed plan that must not stay: /usr/local/sbin/seawall-helper reverse <plan id>
 systemctl stop 'seawall-reverse-*.timer'
 while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-reverse-*.service' | grep -q .; do sleep 1; done
-systemctl stop 'seawall-check@*.service'
+systemctl stop 'seawall-check@*.service' 'seawall-files@*.service' 'seawall-check-root@*.service'
 userdel seawall-read
 userdel seawall-write
+userdel seawall-check
+userdel seawall-files
 rm -f /usr/local/sbin/seawall-helper
 systemctl daemon-reload
 rm -rf /var/lib/seawall-target

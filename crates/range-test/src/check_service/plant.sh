@@ -1,0 +1,59 @@
+#!/bin/sh
+# Closes files and folders that a fact reads, plants a value in each, and keeps what was there for
+# back.sh, which runs first. The agent runs it as root.
+set -eu
+kept=/var/lib/seawall-range-kept
+mkdir -m 0700 "$kept"
+# Every path that this script makes or changes, a folder before its files.
+for path in etc/ssh/ssh_host_rsa_key etc/environment etc/security/limits.d \
+  etc/security/limits.d/zz-seawall-range.conf etc/sudoers.d etc/sudoers.d/seawall-range \
+  etc/rsyslog.conf etc/rsyslog.d etc/rsyslog.d/seawall-range.conf \
+  etc/chrony etc/chrony/chrony.conf etc/chrony/conf.d etc/chrony/conf.d/seawall-range.conf \
+  etc/aide etc/aide/aide.conf etc/aide/aide.conf.d etc/aide/aide.conf.d/seawall-range \
+  tmp/seawall-range-path var/tmp/seawall-range-home; do
+  if [ -e "/$path" ]; then echo "$path" >>"$kept/old"; else echo "$path" >>"$kept/new"; fi
+done
+tar -C / --no-recursion -cf "$kept/old.tar" -T "$kept/old"
+
+# closed <path>: the file, with the text of the standard input, which only root can read.
+closed() {
+  mkdir -p "$(dirname "$1")"
+  cat >"$1"
+  chmod 0640 "$1"
+}
+chmod 0644 /etc/ssh/ssh_host_rsa_key
+closed /etc/security/limits.d/zz-seawall-range.conf <<EOF
+* hard core 4242
+EOF
+chmod 0750 /etc/security/limits.d
+closed /etc/sudoers.d/seawall-range <<EOF
+seawall-range ALL=(root) /usr/bin/true
+EOF
+chmod 0750 /etc/sudoers.d
+[ -e /etc/rsyslog.conf ] || echo "\$IncludeConfig /etc/rsyslog.d/*.conf" >/etc/rsyslog.conf
+closed /etc/rsyslog.d/seawall-range.conf <<EOF
+module(load="imtcp")
+input(type="imtcp" port="514")
+EOF
+if [ ! -e /etc/chrony/chrony.conf ]; then
+  mkdir -p /etc/chrony
+  echo "confdir /etc/chrony/conf.d" >/etc/chrony/chrony.conf
+fi
+closed /etc/chrony/conf.d/seawall-range.conf <<EOF
+server range.invalid maxpoll 9
+EOF
+if [ ! -e /etc/aide/aide.conf ]; then
+  mkdir -p /etc/aide
+  echo "@@x_include /etc/aide/aide.conf.d ^[a-zA-Z0-9_-]+\$" >/etc/aide/aide.conf
+fi
+closed /etc/aide/aide.conf.d/seawall-range <<EOF
+/usr/sbin/auditctl p+i+n+u+g+s+b+acl+xattrs+sha512
+EOF
+# Two folders that a private /tmp of the check service would hide.
+mkdir -m 0777 /tmp/seawall-range-path
+chmod 0777 /tmp/seawall-range-path
+grep -v '^PATH=' /etc/environment >"$kept/environment" || true
+echo 'PATH="/usr/sbin:/usr/bin:/tmp/seawall-range-path"' >>"$kept/environment"
+cat "$kept/environment" >/etc/environment
+useradd --no-create-home --home-dir /var/tmp/seawall-range-home --shell /bin/sh seawall-range
+install -d -o seawall-range -g seawall-range -m 0751 /var/tmp/seawall-range-home

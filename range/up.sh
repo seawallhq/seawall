@@ -86,6 +86,8 @@ plants_var=${SEAWALL_RANGE_PLANTS:-}
 sums=$repo/helper/SHA256SUMS
 # The sockets of the way in and the services behind them, in helper/.
 way_in_units="seawall-check.socket seawall-check@.service
+  seawall-files.socket seawall-files@.service
+  seawall-check-root.socket seawall-check-root@.service
   seawall-fix-ssh.socket seawall-fix-ssh@.service
   seawall-fix-account.socket seawall-fix-account@.service
   seawall-fix-firewall.socket seawall-fix-firewall@.service"

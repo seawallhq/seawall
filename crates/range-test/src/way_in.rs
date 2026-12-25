@@ -7,6 +7,8 @@
 
 /// The look at the sockets, of step 7 of helper/install.md.
 pub const LOOK_SCRIPT: &str = include_str!("way_in/look.sh");
+/// The connections of each account to the two inner sockets.
+pub const INNER_SCRIPT: &str = include_str!("way_in/inner.sh");
 /// The tries of an account to change its key file.
 pub const KEYS_SCRIPT: &str = include_str!("way_in/keys.sh");
 /// The kill of a service that runs.
@@ -33,14 +35,35 @@ enabled
 enabled
 enabled
 enabled
+enabled
+enabled
 active
 active
 active
 active
+active
+active
+/run/seawall-target/check-root.sock root seawall-check 660
 /run/seawall-target/check.sock root seawall-read 660
+/run/seawall-target/files.sock root seawall-check 660
 /run/seawall-target/fix-account.sock root seawall-write 660
 /run/seawall-target/fix-firewall.sock root seawall-write 660
 /run/seawall-target/fix-ssh.sock root seawall-write 660
+";
+
+/// What [`INNER_SCRIPT`] prints: only the check service reaches the inner sockets. The front has no
+/// words for them, so the script connects by itself.
+pub const INNER: &str = "\
+files seawall-read no
+files seawall-write no
+files seawall-files no
+files nobody no
+files seawall-check yes
+check-root seawall-read no
+check-root seawall-write no
+check-root seawall-files no
+check-root nobody no
+check-root seawall-check yes
 ";
 
 /// What [`KEYS_SCRIPT`] prints when no try worked.
@@ -61,7 +84,7 @@ pub struct Reach {
     pub stderr: String,
 }
 
-/// A call to each socket as each of the two accounts and as `nobody`. An account of the socket gets an
+/// A call to each outer socket as each of the two accounts and as `nobody`. An account of the socket gets an
 /// answer of the service, and every other one gets no connection.
 pub fn reaches() -> Vec<Reach> {
     // The answer of the service to a call that changes nothing.
@@ -152,8 +175,8 @@ pub mod linux {
     use russh::keys::PrivateKey;
 
     use super::{
-        BACK_SCRIPT, BURST_SCRIPT, KEYS_SCRIPT, KILLED_SCRIPT, LOOK, LOOK_SCRIPT, OLD_REASON,
-        OLD_RULE, OLD_SCRIPT, burst, keys_of_root, killed, reaches,
+        BACK_SCRIPT, BURST_SCRIPT, INNER, INNER_SCRIPT, KEYS_SCRIPT, KILLED_SCRIPT, LOOK,
+        LOOK_SCRIPT, OLD_REASON, OLD_RULE, OLD_SCRIPT, burst, keys_of_root, killed, reaches,
     };
     use crate::agent::{Agent, Exec};
     use crate::fixes::linux::{GUARD_DEADLINE, Reader, VALID_FOR, now, planted};
@@ -175,13 +198,13 @@ pub mod linux {
     const POLL: Duration = Duration::from_millis(500);
 
     /// The admin channel of one machine.
-    struct Machine {
+    pub struct Machine {
         name: String,
         socket: PathBuf,
     }
 
     impl Machine {
-        fn new(ctx: &Ctx, name: &str) -> Result<Machine, String> {
+        pub fn new(ctx: &Ctx, name: &str) -> Result<Machine, String> {
             Ok(Machine {
                 name: name.to_string(),
                 socket: admin_socket(&ctx.run, name)?,
@@ -211,8 +234,8 @@ pub mod linux {
             Ok(stdout)
         }
 
-        /// A shell script of `way_in/`, with its word if it takes one.
-        async fn script(&self, script: &str, words: &[&str]) -> Result<String, String> {
+        /// A shell script of `way_in/` or `check_service/`, with its words if it takes some.
+        pub async fn script(&self, script: &str, words: &[&str]) -> Result<String, String> {
             let mut args = vec!["-c", script, "sh"];
             args.extend_from_slice(words);
             self.root("/bin/sh", &args).await
@@ -225,9 +248,9 @@ pub mod linux {
             self.exec("/usr/sbin/runuser", &args).await
         }
 
-        /// Step 7 of helper/install.md: the state, group and mode of the four sockets, and one call
+        /// Step 7 of helper/install.md: the state, group and mode of the sockets, and one call
         /// through the socket of the checks.
-        async fn install_is_whole(&self) -> Result<(), String> {
+        pub async fn install_is_whole(&self) -> Result<(), String> {
             let seen = self.exec("/bin/sh", &["-c", LOOK_SCRIPT]).await?;
             let text = String::from_utf8_lossy(&seen.stdout);
             if text != LOOK {
@@ -256,6 +279,10 @@ pub mod linux {
                         self.name, want.words, want.account, run.exit, want.exit, want.stderr
                     ));
                 }
+            }
+            let seen = self.script(INNER_SCRIPT, &[]).await?;
+            if seen != INNER {
+                return Err(format!("{}: the inner sockets gave {seen:?}", self.name));
             }
             Ok(())
         }

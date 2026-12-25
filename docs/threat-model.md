@@ -27,7 +27,7 @@ The table restates the three designs.
 | Software that runs as the approver, such as an agent in the approver's account | With a key file, open a terminal, catch the passphrase or sign with other tools, then sign any plan. With a hardware key, give it another plan at a touch | Sign with a hardware key that nobody touches. Sign a plan when the approver signs on another, clean machine |
 | An approver's key, with its passphrase | Sign any plan for every target where the key is enrolled, until a person removes its line there | Reach a target without the gateway's and the executor's keys. Apply a step outside the helper's step types |
 | An area file of the check library in a merged pull request | Name a step that approvers then sign. Turn a finding into a false clean through a wrong comparison | Reach a target without the helper's rules and an approver's signature |
-| The helper has a flaw | Possibly run commands as root on that target | |
+| The helper has a flaw | Possibly run commands as root on that target, when the flaw is in a fix or in a read that needs root. With a flaw in the file reader, read nearly every file of the target. With a flaw in the check service, show each file that the file reader gives it, and lie about facts | With a flaw in the check service or the file reader only, change a file of the target or gain more rights. "What the services of the reads can do" below has the table |
 
 The page of `seawall web` shows the servers, their states, and what a check found. It also shows the user and the role. These people and programs can try to reach it:
 
@@ -54,7 +54,7 @@ From the operator to the target, each boundary limits what the part behind it ca
 *   **The executor socket.** Only `seawall-gw` can use it. The executor reads the caller's user from the socket. It answers any other user with `not_allowed` and closes the connection before it reads a request. The executor holds the write key and runs only the helper's `apply`, `confirm` and `reverse`. A request names a target of the scope file. The host, the port and the pinned host key come from the operator's file, not from the gateway.
 *   **The lookup socket.** `seawall-lookupd` runs as `seawall-lookup`. It parses the answers of DNS servers, a certificate search service and the address registries on the internet. It also parses the answers of a second certificate search service, Cert Spotter, when the operator turns that service on. Its socket has mode 0660, so only root and the group `seawall-lookup` can connect. `seawall-gw` is the one member of the group. The service holds no key, and its unit hides `/etc/seawall` and `/var/lib/seawall` from it. The unit denies the reserved address blocks, and it hides `/run` except the folder of the service's own socket. Most daemons of the machine keep their sockets in `/run`. Two kinds of socket stay reachable: one in the abstract namespace, and a socket file outside `/run` and `/tmp` that the user `seawall-lookup` can open. If a daemon listens on such a socket, a taken-over service can ask it to reach a private address.
 *   **The two SSH keys.** The gateway holds the read key for `seawall-read`, and the executor the write key for `seawall-write`. Each target's `authorized_keys` line for them has `restrict,command=`, so a key gets no shell, no forwarding and no terminal. The line runs the helper as the account itself, with no rights of root. Root owns the key files and the folders above them, so an account cannot add a key or change its line. The user of the gateway can also own a third key, the probe key that `seawall probe key` makes. No service uses it yet.
-*   **The sockets of the way in.** Seawall installs no sudo rule. The helper that the key starts passes the call to a service through one of four sockets in `/run/seawall-target`. The kernel lets `seawall-read` connect only to the socket for the checks, and `seawall-write` only to the three sockets for the fixes: SSH, accounts and the firewall. Each service checks the words again and refuses a call that belongs to another socket. It runs as root, and systemd ends it after 5 minutes. That helper answers `inspect helper_checksum` itself, so `seawall-write` can read this one fact. [helper/install.md](../helper/install.md), "The way in", has the limits, the journal lines and the refused calls.
+*   **The sockets of the way in.** Seawall installs no sudo rule. The helper that the key starts passes the call to a service through a socket in `/run/seawall-target`. The kernel lets `seawall-read` connect only to the socket for the checks, and `seawall-write` only to the three sockets for the fixes: SSH, accounts and the firewall. Each service checks the words again and refuses a call that belongs to another socket. systemd ends it after 5 minutes. The services for the fixes run as root. The check service runs as `seawall-check` with no right of root, and asks two inner services for the rest. Only `seawall-check` can connect to their sockets. That helper answers `inspect helper_checksum` itself, so `seawall-write` can read this one fact. [helper/install.md](../helper/install.md), "The way in", has the limits, the journal lines and the refused calls.
 *   **The helper's argument checks.** The helper is a static Rust binary ([crates/helper](../crates/helper/README.md)). It checks every argument against fixed rules before it runs any command, and refuses anything else with exit 64. An account to lock must be in its closed list, and never root or the two Seawall accounts.
 *   **The helper's code.** The helper has `#![forbid(unsafe_code)]`, as has `crates/protocol`, which holds its rules. It starts no shell. It runs each program by its absolute path, with a cleared environment. Its direct dependencies are `protocol`, `sha2` and, on Linux, `rustix` for the system calls. `cargo deny` checks them with the rest of the workspace, and AGENTS.md rule 20 keeps them at their newest release. A test of the crate fails when another direct dependency appears.
 *   **The host-key pin.** The scope file pins one `ssh-ed25519` host key for each target. The gateway, and the executor before each mode, end the connection before sign-in when the key differs, so no command runs.
@@ -130,11 +130,45 @@ Runs on the test range found these limits.
 
 The way in has these limits:
 
-*   The services behind the four sockets run as root. The sockets decide who can ask, and the helper decides what it does. A flaw in the helper can still give root.
+*   The fix services and the root service of the reads run as root. The sockets decide who can ask, and the helper decides what it does. A flaw in the helper there can still give root. The SSH fix and the account fix stay as strong as root.
 *   Somebody who steals the write key can ask `confirm` and `reverse` for a plan id that they know. They cannot apply a step: `apply` still needs a plan that an approver signed. With the read key, they can read every fact that Seawall reads.
 *   `account_lock` has no guard from the tool, so no timer reverses it when a connection breaks. The saved state stays, and `reverse` undoes it.
 *   A connection can break after a service got the whole call. The service still runs it to its end. The tool then gets no result, and counts the call as unknown and never as done.
 *   An account can fill the places of its own sockets, so its calls fail while it does. It cannot fill those of the other account.
+
+### What the services of the reads can do
+
+Three services read the facts. The check service holds the parsers of most files. The file reader gives it the files that only root can read. The root service gives the facts of the SSH server, the listening ports, the firewall and the state of the fixes.
+
+The table says what an attack program can do when it runs in the place of the helper in one of them. The case `check-service` of the range test puts such a program there and fails when the result differs from the table.
+
+| An attack program can | Check service | File reader | Root service |
+| --- | --- | --- | --- |
+| Read `/etc/shadow`, `/etc/sudoers`, `/etc/ssl/private` | no | yes | yes |
+| Read a file that is closed to every account: a host key, a file in the `.ssh` folder of root or in `/home`, `opasswd`, a file in the state folder | no | no | yes |
+| Read a file there that every account can read: a host key of mode 0644, a file of mode 0644 in an open home folder | yes | no | yes |
+| Open a file by its handle, round the hidden folders | no | no | yes |
+| Write in `/etc`, `/usr`, `/var/lib` | no | no | yes |
+| Reach the bus and other sockets in `/run` that every account can reach | yes | no | yes |
+| Reach the network | yes | no | yes |
+| Reach the two inner sockets | yes | no | yes |
+| Write in `/tmp` or `/var/tmp`, its own private one when it has one | no | yes | yes |
+| Write in `/dev/shm` or `/dev/mqueue` | no | no | yes |
+| Read the memory or the root folder of a file reader that runs | no | yes, and it has the same rights | yes |
+| Read the memory or the root folder of a check service that runs | yes, and it has the same rights | no | yes |
+| Send a signal to a file reader that runs | no | yes | yes |
+| Send a signal to a check service that runs | yes | no | yes |
+| Gain a capability or load a kernel module | no | no | yes |
+
+The file reader has an account of its own. The kernel lets it open the root folder of a process of the same account. With one account for both services, a taken-over file reader can open the hidden files that way, through a check service that runs. No other unit runs as `seawall-files`.
+
+These limits stay:
+
+*   A flaw in the file reader can show nearly every file, also the password hashes and the private keys in `/etc/ssl/private`. The unit cannot hide them, because the file reader needs `/etc/shadow` and the modes of the keys.
+*   A flaw in the check service can show each file that the file reader gives out. Such a file can hold a secret, such as the password of a database in `/etc/rsyslog.d`. It cannot show a password hash, because the file reader takes the hashes out.
+*   A taken-over check service can connect to the network and to the sockets that every account can use. It keeps the network because a target can have its accounts in a directory on the network.
+*   A flaw in the root service gives root. It takes one fact of a short list at a time, and only the check service can ask it.
+*   The two services without root stop with `sandbox_missing` when their own rights are not those of their units. The helper makes this check itself, so it finds a changed unit but not a changed helper.
 
 Signed plans have these limits:
 

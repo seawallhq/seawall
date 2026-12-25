@@ -7,7 +7,7 @@ It runs the checks and the fixes of the tool through them.
 It talks to the machines over SSH, with the keys and the pinned host keys of the run folder.
 The fix cases and `refused-forced` read each fact and `pending` as `seawall-read` over SSH.
 `guard-reverse`, `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand` apply their steps as `seawall-write`.
-Only `helper-checksum`, `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `way-in`, `way-in-cut` and `way-in-old` use the admin channel, the QEMU guest agent of each machine.
+Only `helper-checksum`, `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `way-in`, `way-in-cut`, `way-in-old` and `check-service` use the admin channel, the QEMU guest agent of each machine.
 `helper-checksum` changes the helper of a clean machine through it and puts the first file back.
 The next four and `state-kinds` read machine state through it.
 `hardware-keys-only` also changes the approvers file through it.
@@ -36,7 +36,7 @@ cargo run --locked --release -p range-test -- --run <run folder> [--distribution
 It needs `cargo` and `python3`, and no root.
 The run folder is `<dir>/run/` of `range/up.sh`.
 It must hold `scope.toml`, `read_key`, `write_key`, `approver_ed25519` and `approvers`.
-The cases `helper-checksum`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `way-in`, `way-in-cut`, `way-in-old`, `signed-plans` and `hardware-keys-only` use the admin channel.
+The cases `helper-checksum`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `way-in`, `way-in-cut`, `way-in-old`, `check-service`, `signed-plans` and `hardware-keys-only` use the admin channel.
 They also need the socket `<machine>.qga` of their machine, and check it themselves.
 After a failure, `firewall-persist` and `by-hand` also read the socket `<machine>.qmp`, `<machine>.console-file` and the console file that it names.
 When one of them is missing, the log says so.
@@ -50,8 +50,9 @@ Without `--case`, the program runs every case, in this order:
 4.  `time`
 5.  The fix cases: `check`, `fix-closes`, `reverse`, `health-fails`, `guard-reverse`, `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand`
 6.  The cases of the way in: `way-in`, `way-in-cut` and `way-in-old`
-7.  `refused-forced`, `signed-plans` and `hardware-keys-only`
-8.  `verify-chain`
+7.  `check-service`
+8.  `refused-forced`, `signed-plans` and `hardware-keys-only`
+9.  `verify-chain`
 
 With `SEAWALL_CHECK_ALL=true` in the environment, `refused-forced` sends its whole list to every machine ("The case refused-forced" below).
 
@@ -452,11 +453,12 @@ Each step below runs through the admin channel, unless it names SSH.
 
 `way-in` runs on every machine of the chosen distributions:
 
-1.  The four sockets are enabled and active, and each socket file has its owner, group and mode, as in step 7 of `helper/install.md`.
+1.  The sockets are enabled and active, and each socket file has its owner, group and mode, as in step 7 of `helper/install.md`.
     `ask inspect approver_keys` gives a value.
-2.  `seawall-read`, `seawall-write` and `nobody` each send one call to each of the four sockets.
+2.  `seawall-read`, `seawall-write` and `nobody` each send one call to the socket of the checks and to each fix socket.
     The account of a socket gets the answer of the service.
     Any other account gets `Permission denied` and exit 1.
+    A script then connects to the two sockets of the check service as each account, and only `seawall-check` gets a connection.
 3.  Each account tries to overwrite, remove and rename its key file and its folders.
     Every try must fail, and the file must stay the same.
 4.  A script holds the lock of the helper and starts a `reverse` as `seawall-write`, which then waits.
@@ -476,6 +478,26 @@ Each step below runs through the admin channel, unless it names SSH.
 It gives the accounts the home folders, the key lines and the `sudo` rule of an earlier version, beside the new helper.
 Each of six calls over SSH must exit 64 with the reason that names "Replace an earlier helper", also `inspect helper_checksum`.
 The case then puts the new way in back and checks it as in step 1 of `way-in`, also after a failure.
+
+## The case of the check service
+
+`check-service` runs on every machine of the chosen distributions, through the admin channel:
+
+1.  A script closes some files and folders that a fact reads, and plants a value in each.
+    It also gives an account a home folder in `/var/tmp`, and adds a folder in `/tmp` to the `PATH` of root.
+    The case then sends one batch of every fact to the helper as root, and the same batch through the socket as `seawall-read`.
+    Every status and every value must be the same, and every planted value must be there.
+    When a value differs, the case compares both again, at most 3 times, because a service of the machine can start between the two batches.
+2.  A script asks the file reader for paths that it must refuse, such as `/etc/security/opasswd`, a host key and a link.
+    It also gives an include of rsyslog a closed file outside the list, and the check service must say that it cannot read it.
+3.  A script starts the check service and the file reader with one right too many, as another user and without the filter of system calls.
+    Each must answer `sandbox_missing`.
+4.  A script puts an attack program in the place of the helper in the three services of the reads.
+    The program must be able to do exactly what the table in [docs/threat-model.md](../../docs/threat-model.md), "What the services of the reads can do", says.
+    It tries each path also through the root folder of a check service and of a file reader that run.
+
+The case puts everything back, also after a failure.
+A unit test compares the table of the document with the one of the case.
 
 ## The domain suite
 
@@ -772,6 +794,8 @@ The case writes no line to `signed-plans.jsonl`.
 *   [src/fixes.rs](src/fixes.rs): the fix cases, with the checks of their JSON, the plan blocks of the direct steps and the check of a boot id.
 *   [src/way_in.rs](src/way_in.rs): `way-in`, `way-in-cut` and `way-in-old`, with the checks of what their scripts print.
     [src/way_in/](src/way_in/) holds the scripts that run on a machine.
+*   [src/check_service.rs](src/check_service.rs): `check-service`, with the attack table and the checks of what its scripts print.
+    [src/check_service/](src/check_service/) holds the scripts and the attack program.
 *   [src/agent.rs](src/agent.rs): the client of the admin channel.
     Its socket part is Linux only.
 *   [src/qmp.rs](src/qmp.rs): the client of QEMU's own socket, which gives the state of a machine and of its processors.

@@ -19,7 +19,8 @@ type Source = (String, String);
 const ROOTS: [&str; 2] = ["helper/src", "protocol/src"];
 
 /// Files that must be there. Without them the test looks in the wrong place.
-const REQUIRED: [&str; 5] = [
+const REQUIRED: [&str; 6] = [
+    "helper/src/reader.rs",
     "helper/src/run.rs",
     "helper/src/runner.rs",
     "helper/src/saved.rs",
@@ -36,10 +37,11 @@ const GUARDED_IN_HELPER: [&str; 2] = ["run", "inspect"];
 
 /// The methods of `Target` and the functions of `run` that start a program or read a fact. They are
 /// guarded in the helper after a `::`, and after a `.` when a call follows.
-const STARTERS: [&str; 6] = [
+const STARTERS: [&str; 7] = [
     "capture",
     "status",
     "status_with_input",
+    "run_through",
     "run_with_input",
     "run_with_stderr",
     "read_fact",
@@ -77,7 +79,7 @@ const SHARED_WRITERS: [&str; 2] = ["remove_file", "sync_dir"];
 const MODE_WRITERS: [&str; 2] = ["open_lock", "private_umask"];
 
 /// The functions of `fsops` that change nothing. They are free.
-const READS: [&str; 32] = [
+const READS: [&str; 36] = [
     "check_owned_dir",
     "exists",
     "exists_or_link",
@@ -93,12 +95,14 @@ const READS: [&str; 32] = [
     "kernel_release",
     "kind",
     "list_config",
+    "list_meta",
     "list_names",
     "list_owned_dir",
     "lock",
     "lock_is_free",
     "lock_within",
     "lstat_meta",
+    "matches_name",
     "open_no_follow",
     "read_config",
     "read_config_max",
@@ -108,6 +112,8 @@ const READS: [&str; 32] = [
     "read_self_cgroup",
     "read_self_mounts",
     "read_text",
+    "read_with_meta",
+    "resolve",
     "stat_meta",
     "temporary_name",
 ];
@@ -200,6 +206,25 @@ const ALLOWED: &[(&str, &[&str], &[&str])] = &[
             "crate :: run :: { self , Output , RunError }",
             "run :: run ( program , args )",
             "run :: run_with_stderr ( program , args )",
+            "run :: run_through ( program , args , input )",
+        ],
+    ),
+    (
+        "helper/src/inspect/",
+        &["run_through"],
+        &[
+            "run :: run_through ( program , args , input )",
+            "own . run_through ( program , args , input )",
+            ". run_through ( Program :: Cvtsudoers",
+        ],
+    ),
+    // The host of the check service passes its calls on, and it is a file of that folder.
+    (
+        "helper/src/inspect/service.rs",
+        &["run", "run_with_stderr"],
+        &[
+            "crate :: run :: { Output , RunError }",
+            "own . run_with_stderr ( program , args )",
         ],
     ),
     (
@@ -245,10 +270,16 @@ const ALLOWED: &[(&str, &[&str], &[&str])] = &[
             "use helper :: inspect :: { self , PENDING_DIR } ;",
             "inspect :: run (",
             "inspect :: batch (",
+            "inspect :: service :: run (",
+            "inspect :: service :: batch (",
             "inspect :: Cannot (",
         ],
     ),
-    ("helper/src/main.rs", &["run"], &["inspect :: run ("]),
+    (
+        "helper/src/main.rs",
+        &["run"],
+        &["inspect :: run (", "inspect :: service :: run ("],
+    ),
 ];
 
 // --- The reader of Rust text --------------------------------------------------------------------
@@ -594,6 +625,7 @@ fn only_the_runner_starts_a_program_or_changes_a_file() {
 fn a_side_door_is_refused() {
     const WRITE: &str = "helper/src/write.rs";
     const SAVED: &str = "helper/src/saved.rs";
+    const READER: &str = "helper/src/reader.rs";
     const RECIPE: &str = "protocol/src/recipe.rs";
     let start = "fn f() { std::process::Command::new(\"/bin/true\").status(); }";
     for (file, code, name) in [
@@ -708,6 +740,14 @@ fn a_side_door_is_refused() {
             "fn f() { fsops::touch(p); }",
             "touch",
         ),
+        (READER, start, "process"),
+        (READER, "fn f() { crate::run::run(p, &[]); }", "run"),
+        (
+            READER,
+            "fn f() { fsops::write_new(p, b\"\"); }",
+            "write_new",
+        ),
+        (READER, "fn f() { std::fs::write(p, b\"\"); }", "fs"),
         (RECIPE, start, "process"),
         (RECIPE, "fn f() { std::fs::write(p, b\"\"); }", "fs"),
     ] {
@@ -827,10 +867,17 @@ fn every_function_of_fsops_is_in_a_list() {
         .iter()
         .find(|(name, _)| name == "helper/src/fsops.rs")
         .expect("fsops.rs");
-    // The method of `FsError`.
+    // The methods of `FsError` and `Meta`.
+    let methods = [
+        "from_raw",
+        "is_denied",
+        "is_missing",
+        "known_kind",
+        "raw_mode",
+    ];
     let listed: BTreeSet<String> = writers()
         .chain(READS)
-        .chain(["is_missing"])
+        .chain(methods)
         .map(str::to_string)
         .collect();
     assert_eq!(public_functions(text), listed);

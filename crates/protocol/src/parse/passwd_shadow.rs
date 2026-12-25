@@ -1,12 +1,13 @@
 //! `account_state`, `accounts` and `groups`, and the owner names of `root_path`.
 //!
-//! `account_state` reads the outputs of `passwd -S <name>` and `getent shadow <name>`, as
-//! `fact_account_state` and `account_expiry` of the shell helper read them.
+//! `account_state` reads the line of the account in `/etc/shadow` ([`account_shadow`]). The account fix
+//! reads the outputs of `passwd -S <name>` and `getent shadow <name>` ([`status_letter`] and
+//! [`expiry`]), as `fact_account_state` and `account_expiry` of the shell helper did.
 //!
 //! The helper reads whether the account exists from the exit code of `getent passwd` (`absent` on
-//! exit 2), runs the two commands and asks the clock. Field 2 of the shadow line, the password
-//! hash, is never copied into a value or an error of this module (design rule 3: no fact prints
-//! a secret).
+//! exit 2) and asks the clock. Field 2 of the shadow line, the password hash, is never copied into a
+//! value or an error of this module (design rule 3: no fact prints a secret). [`without_hashes`] takes
+//! it out of the text before the file reader sends the text to the check service.
 
 use std::collections::{HashMap, HashSet};
 
@@ -227,6 +228,77 @@ pub fn group(text: &str) -> Result<Vec<Group>, ParseError> {
                 .collect(),
         })
     })
+}
+
+/// The text of `/etc/shadow` with the kind of each password in place of the password: an empty field,
+/// `!` for a locked one, or the name of the method. [`shadow`] and [`account_shadow`] read the kinds
+/// as they read the file. An empty line and a comment are left out, because a comment can hold an old
+/// hash. A line of any other form refuses the whole file, so no hash can stand in another field.
+pub fn without_hashes(text: &str) -> Result<String, ParseError> {
+    let mut kept = String::with_capacity(text.len());
+    for line in text.split('\n') {
+        let line = line.trim_start_matches(is_space);
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut fields: Vec<&str> = line.split(':').collect();
+        let number = |field: &&str| field.is_empty() || id(field).is_some();
+        if fields.len() != 9 || !fields[2..].iter().all(number) {
+            return Err(SHADOW_LINE);
+        }
+        fields[1] = kind_of(fields[1]);
+        kept.push_str(&fields.join(":"));
+        kept.push('\n');
+    }
+    Ok(kept)
+}
+
+/// The kind of a password field, which holds no part of the field.
+fn kind_of(field: &str) -> &'static str {
+    const METHODS: [(&str, &str); 9] = [
+        ("$y$", "yescrypt"),
+        ("$gy$", "gost-yescrypt"),
+        ("$6$", "sha512"),
+        ("$5$", "sha256"),
+        ("$2a$", "bcrypt"),
+        ("$2b$", "bcrypt"),
+        ("$2x$", "bcrypt"),
+        ("$2y$", "bcrypt"),
+        ("$1$", "md5"),
+    ];
+    match Password::of(field) {
+        Password::Empty => return "",
+        Password::Locked => return "!",
+        Password::Set => {}
+    }
+    if let Some((_, name)) = METHODS.iter().find(|(start, _)| field.starts_with(start)) {
+        return name;
+    }
+    let plain = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'/');
+    if field.len() == 13 && field.bytes().all(plain) {
+        return "des";
+    }
+    "unknown"
+}
+
+/// The status letter that `passwd -S` prints for an account, and its expiry as [`expiry`] reads it,
+/// from the text of `/etc/shadow`, with or without its hashes. An account with no line, or with two,
+/// is an error.
+pub fn account_shadow(text: &str, name: &str) -> Result<(Letter, Option<u64>), ParseError> {
+    let text = without_hashes(text)?;
+    let of_account = |line: &&str| line.split(':').next() == Some(name);
+    let mut found = text.lines().filter(of_account);
+    let (Some(line), None) = (found.next(), found.next()) else {
+        return Err(ParseError(
+            "/etc/shadow does not have exactly one line for the account",
+        ));
+    };
+    let letter = match Password::of(line.split(':').nth(1).unwrap_or_default()) {
+        Password::Empty => Letter::Np,
+        Password::Locked => Letter::L,
+        Password::Set => Letter::P,
+    };
+    Ok((letter, expiry(line, name)?))
 }
 
 /// What the lines of `accounts` need beside `/etc/passwd`.

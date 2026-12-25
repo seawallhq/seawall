@@ -8,7 +8,8 @@
 //! `seawall-read` over SSH, and `guard-reverse`, `firewall-persist`, `firewall-reload`,
 //! `state-kinds` and `by-hand` apply their steps as `seawall-write`. Only `helper-checksum`, `signed-plans`,
 //! `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`,
-//! `by-hand` and the three cases of [`way_in`] use the admin channel, the QEMU guest agent of [`agent`].
+//! `by-hand`, `check-service` and the three cases of [`way_in`] use the admin channel, the QEMU guest
+//! agent of [`agent`].
 //! `helper-checksum` changes the helper of a clean machine through it and puts the first file back. The next
 //! four and `state-kinds` read machine state through it,
 //! and `hardware-keys-only` also changes the approvers file through it. `firewall-persist` restarts its machines through it and changes an
@@ -27,6 +28,8 @@
 //!     `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand` ([`fixes`]).
 //! *   `way-in`, `way-in-cut` and `way-in-old`: the sockets of the way in, a connection that breaks,
 //!     and the way in of an earlier version ([`way_in`]).
+//! *   `check-service`: the values, the refusals and the rights of the services that read the facts
+//!     ([`check_service`]).
 //! *   `refused-forced`: the refused cases of the helper's tests, sent through the forced
 //!     commands of `seawall-read` and `seawall-write`, must be refused: every case on each planted
 //!     machine, and one on each other machine. With `SEAWALL_CHECK_ALL=true`, every machine gets
@@ -75,6 +78,7 @@ use russh::keys::{HashAlg, PrivateKey, PublicKey};
 use serde::Deserialize;
 
 mod agent;
+mod check_service;
 #[cfg(any(target_os = "linux", test))]
 mod connect;
 mod console;
@@ -119,6 +123,7 @@ const CASES: [&str; 26] = [
     "way-in",
     "way-in-cut",
     "way-in-old",
+    "check-service",
     "refused-forced",
     "signed-plans",
     "hardware-keys-only",
@@ -1786,7 +1791,7 @@ mod linux {
 
     /// Runs one case of the run.
     pub async fn run_case(ctx: &mut Ctx, case: &str, args: &Args) -> Result<Outcome, String> {
-        use super::{expected as exp, fixes, inspect, way_in};
+        use super::{check_service, expected as exp, fixes, inspect, way_in};
         match case {
             "build" => {
                 let bins = super::tools::build(&ctx.places, &ctx.scratch.path)?;
@@ -1814,6 +1819,7 @@ mod linux {
             "way-in" => way_in::linux::way_in(ctx).await,
             "way-in-cut" => way_in::linux::way_in_cut(ctx).await,
             "way-in-old" => way_in::linux::way_in_old(ctx).await,
+            "check-service" => check_service::linux::check_service(ctx).await,
             "refused-forced" => refused_forced(ctx).await,
             "signed-plans" => signed_plans(ctx, args.out.as_deref()).await,
             "hardware-keys-only" => hardware_keys_only(ctx).await,
@@ -2212,6 +2218,7 @@ mod tests {
                 "way-in",
                 "way-in-cut",
                 "way-in-old",
+                "check-service",
                 "refused-forced",
                 "signed-plans",
                 "hardware-keys-only",
@@ -2244,6 +2251,7 @@ mod tests {
             "way-in",
             "way-in-cut",
             "way-in-old",
+            "check-service",
             "refused-forced",
             "signed-plans",
             "hardware-keys-only",

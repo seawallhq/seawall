@@ -975,7 +975,7 @@ It gives the text of this table, by the `reason` and the `cancel_error` of the r
 | `host_key_mismatch` | Any | find out why the target has another host key before you change the pin | Settle |
 | `helper_checksum_mismatch`, `helper_too_old` | Any | do the whole of "Replace an earlier helper" in helper/install.md on the target, with the steps of the way in | Settle |
 | `helper_refused` | Any | repair the helper on the target. When the detail names an earlier version, do "Replace an earlier helper" in helper/install.md | Settle |
-| `cannot_read`, `helper_failed`, `unexpected_value` | Any | repair the helper or its four sockets on the target | Settle |
+| `cannot_read`, `helper_failed`, `unexpected_value` | Any | repair the helper or its sockets on the target | Settle |
 | `write_lock_held` | Any | wait until the run of the helper on the target ends, and look at that process when it does not end | Settle |
 | `recovery_timeout` | Any | the target or the executor answers too slowly: repair the connection or the executor | Settle |
 | Any other | Any | the gateway did not settle the plan: `<reason>`. "The scope_check operation" of docs/agents.md gives the cause: repair it | Settle |

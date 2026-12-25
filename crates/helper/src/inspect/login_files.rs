@@ -136,19 +136,20 @@ impl login_shell::LoginFiles for Login<'_> {
         }
     }
 
-    fn profile_d(&mut self) -> Vec<String> {
+    fn profile_d(&mut self) -> Result<Vec<String>, Cannot> {
         // With no match, the expansion gives the pattern itself, which is a missing file.
         let missing = |path: &Path| {
             let read = || self.0.read_config(path);
             path == Path::new(PROFILE_D) && read().is_err_and(|e| e.is_missing())
         };
-        let mut paths = self.0.glob(PROFILE_D);
+        let unreadable = |_| Cannot::new("/etc/profile.d cannot be read");
+        let mut paths = self.0.glob(PROFILE_D).map_err(unreadable)?;
         paths.retain(|path| !missing(path));
         let name = |path: &PathBuf| {
             let name = path.file_name().unwrap_or_default();
             name.to_string_lossy().into_owned()
         };
-        paths.iter().map(name).collect()
+        Ok(paths.iter().map(name).collect())
     }
 
     fn completion_files(&mut self, folder: &str) -> Result<Vec<String>, Cannot> {

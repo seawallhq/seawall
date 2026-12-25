@@ -141,7 +141,7 @@ pub trait LoginFiles {
     /// that is no regular file counts as none.
     fn read(&mut self, path: &str, only_regular: bool) -> Result<Option<String>, Self::Error>;
     /// The names of `/etc/profile.d/*.sh`.
-    fn profile_d(&mut self) -> Vec<String>;
+    fn profile_d(&mut self) -> Result<Vec<String>, Self::Error>;
     /// The names in one of [`COMPLETION_FOLDERS`], in any order. None without the folder. A byte of a
     /// name that is not valid UTF-8 becomes U+FFFD.
     fn completion_files(&mut self, folder: &str) -> Result<Vec<String>, Self::Error>;
@@ -155,11 +155,11 @@ impl LoginFiles for BTreeMap<String, String> {
         Ok(self.get(path).cloned())
     }
 
-    fn profile_d(&mut self) -> Vec<String> {
+    fn profile_d(&mut self) -> Result<Vec<String>, Infallible> {
         let name = |path: &String| path.strip_prefix(PROFILE_D).map(str::to_string);
         let mut names: Vec<_> = self.keys().filter_map(name).collect();
         names.retain(|name| name.ends_with(".sh") && !name.starts_with('.'));
-        names
+        Ok(names)
     }
 
     fn completion_files(&mut self, folder: &str) -> Result<Vec<String>, Infallible> {
@@ -323,9 +323,11 @@ impl<F: LoginFiles> Login<'_, F> {
         self.files.read(path, only_regular).map_err(Stop::Read)
     }
 
-    fn names(&mut self) -> &[String] {
-        let files = &mut *self.files;
-        self.names.get_or_insert_with(|| files.profile_d())
+    fn names(&mut self) -> Read<&[String], F> {
+        if self.names.is_none() {
+            self.names = Some(self.files.profile_d().map_err(Stop::Read)?);
+        }
+        Ok(self.names.as_deref().unwrap_or_default())
     }
 
     /// Reads a file from its first line to its last.
@@ -379,7 +381,7 @@ impl<F: LoginFiles> Login<'_, F> {
         if program && (self.path_changed || self.in_folder)
             || run_parts && large
             || self.aliased && package
-            || line.starts_with("for _hook in ") && self.names().iter().any(vte)
+            || line.starts_with("for _hook in ") && self.names()?.iter().any(vte)
         {
             return Err(Stop::CannotTell(place.to_string()));
         }
@@ -463,7 +465,7 @@ impl<F: LoginFiles> Login<'_, F> {
     /// files that set one value in different ways give no value. The same holds for an alias in one file
     /// and a file of a package in another one, in either order.
     fn folder(&mut self, run_parts: bool, place: &str) -> Read<(), F> {
-        let mut names = self.names().to_vec();
+        let mut names = self.names()?.to_vec();
         if run_parts {
             names.retain(|name| run_parts_name(name));
         }

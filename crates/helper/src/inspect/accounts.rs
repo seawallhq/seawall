@@ -1,12 +1,12 @@
-//! The reads of `account_state`, `accounts` and `groups`. `account_state` runs programs, and the
-//! other two read the account files and run none.
+//! The reads of `account_state`, `accounts` and `groups` from the account files. `account_state` also
+//! asks `getent` whether the account exists, because it can come from another source than the files.
 
 use std::time::UNIX_EPOCH;
 
 use protocol::parse::{passwd_shadow, shell_settings};
 use protocol::tables::Program;
 
-use super::{Cannot, Host, LOGIN_DEFS, exit_code, optional, required, run_ok, stat};
+use super::{Cannot, Host, LOGIN_DEFS, exit_code, optional, required, stat};
 
 /// The files that `accounts`, `groups` and `root_path` read.
 pub(super) const PASSWD: &str = "/etc/passwd";
@@ -40,11 +40,7 @@ pub(super) fn account_state(host: &dyn Host, name: &str) -> Result<String, Canno
         Some(2) => return Ok("absent".to_string()),
         _ => return Err(Cannot::new("getent failed")),
     }
-    let status = run_ok(host, Program::Passwd, &["-S", name], "passwd -S failed")?;
-    let letter = passwd_shadow::status_letter(&status, name)?;
-    const EXPIRY: &str = "cannot read the expiry date";
-    let shadow = run_ok(host, Program::Getent, &["shadow", name], EXPIRY)?;
-    let expiry = passwd_shadow::expiry(&shadow, name).map_err(|_| Cannot::new(EXPIRY))?;
+    let (letter, expiry) = passwd_shadow::account_shadow(&required(host, SHADOW)?, name)?;
     Ok(passwd_shadow::account_state(letter, expiry, today(host)?).to_string())
 }
 
@@ -77,22 +73,18 @@ mod tests {
     use super::*;
     use crate::inspect::testing::*;
 
-    fn account(name: &str, letter: &str, field8: &str) -> Fake {
+    const HASH: &str = "seawall-fixture-secret-0";
+
+    fn account(name: &str, password: &str, field8: &str) -> Fake {
         Fake::new()
             .program(
                 &format!("getent passwd {name}"),
                 0,
                 &format!("{name}:x:1000:1000::/home/{name}:/bin/sh\n"),
             )
-            .program(
-                &format!("passwd -S {name}"),
-                0,
-                &format!("{name} {letter} 2026-01-01 0 99999 7 -1\n"),
-            )
-            .program(
-                &format!("getent shadow {name}"),
-                0,
-                &format!("{name}:seawall-fixture-secret-0:20000:0:99999:7::{field8}:\n"),
+            .file(
+                SHADOW,
+                &format!("root:*:1::::::\n{name}:{password}:20000:0:99999:7::{field8}:\n"),
             )
     }
 
@@ -102,18 +94,10 @@ mod tests {
         for machine in MACHINES {
             for name in fixture_names("passwd_shadow", &format!("{machine}.passwd-S.")) {
                 let user = name.rsplit('.').next().unwrap();
+                let line = fixture("passwd_shadow", &format!("{machine}.shadow.{user}"));
                 let fake = Fake::new()
                     .program(&format!("getent passwd {user}"), 0, "x\n")
-                    .program(
-                        &format!("passwd -S {user}"),
-                        0,
-                        &fixture("passwd_shadow", &name),
-                    )
-                    .program(
-                        &format!("getent shadow {user}"),
-                        0,
-                        &fixture("passwd_shadow", &format!("{machine}.shadow.{user}")),
-                    );
+                    .file(SHADOW, &line);
                 let value = fake.read(Fact::AccountState, Some(user)).unwrap();
                 assert_eq!(value, "unlocked", "{name}");
                 assert!(!value.contains("seawall-fixture-secret"));
@@ -127,30 +111,30 @@ mod tests {
     fn account_state_values() {
         let today = 20_806;
         assert_eq!(
-            account("admin", "L", "1")
+            account("admin", "!", "1")
                 .read(Fact::AccountState, Some("admin"))
                 .unwrap(),
             "locked"
         );
         assert_eq!(
-            account("admin", "L", &today.to_string())
+            account("admin", "*", &today.to_string())
                 .read(Fact::AccountState, Some("admin"))
                 .unwrap(),
             "locked"
         );
-        for (letter, field8) in [
-            ("L", "20807"),
-            ("L", ""),
-            ("L", "0"),
-            ("P", "1"),
-            ("NP", "1"),
+        for (password, field8) in [
+            ("!", "20807"),
+            ("!", ""),
+            ("!", "0"),
+            (HASH, "1"),
+            ("", "1"),
         ] {
             assert_eq!(
-                account("admin", letter, field8)
+                account("admin", password, field8)
                     .read(Fact::AccountState, Some("admin"))
                     .unwrap(),
                 "unlocked",
-                "{letter} {field8}"
+                "{password} {field8}"
             );
         }
         let absent = Fake::new().program("getent passwd guest", 2, "");
@@ -174,26 +158,19 @@ mod tests {
             );
         }
         let fail = |fake: Fake| fake.read(Fact::AccountState, Some("admin")).unwrap_err();
-        let mut f = account("admin", "L", "1");
-        f.programs.remove("passwd -S admin");
-        assert_eq!(fail(f), "passwd -S failed");
+        let file = "/etc/shadow is missing or unreadable";
+        assert_eq!(fail(account("admin", "!", "1").denied(SHADOW)), file);
+        let one = "/etc/shadow does not have exactly one line for the account";
+        for text in ["root:!:1::::::\n", "admin:!:::::1::\nadmin:!:::::1::\n"] {
+            assert_eq!(fail(account("admin", "", "").file(SHADOW, text)), one);
+        }
+        let form = "a line of /etc/shadow has an unexpected form";
+        assert_eq!(fail(account("admin", HASH, "1x")), form);
         assert_eq!(
-            fail(account("admin", "L", "1").program("passwd -S admin", 0, "root L\n")),
-            "passwd -S printed an unexpected form"
-        );
-        assert_eq!(
-            fail(account("admin", "L", "1").program("getent shadow admin", 2, "")),
+            fail(account("admin", "!", "1234567890")),
             "cannot read the expiry date"
         );
-        assert_eq!(
-            fail(account("admin", "L", "1x")),
-            "cannot read the expiry date"
-        );
-        assert_eq!(
-            fail(account("admin", "L", "1234567890")),
-            "cannot read the expiry date"
-        );
-        let mut before = account("admin", "L", "1");
+        let mut before = account("admin", "!", "1");
         before.now = UNIX_EPOCH - Duration::from_secs(1);
         assert_eq!(fail(before), "date failed");
     }

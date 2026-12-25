@@ -31,9 +31,13 @@ pub mod fsops;
 pub mod inspect;
 pub mod kind;
 #[cfg(target_os = "linux")]
+pub mod reader;
+#[cfg(target_os = "linux")]
 pub mod run;
 #[cfg(target_os = "linux")]
 pub mod runner;
+#[cfg(target_os = "linux")]
+pub mod sandbox;
 #[cfg(target_os = "linux")]
 mod saved;
 pub mod signature;
@@ -105,6 +109,18 @@ pub enum Command {
     Reverse {
         /// The plan id.
         plan_id: String,
+    },
+    /// `read <path>`, only from the check service to the file reader: a file of its closed list
+    /// (`protocol::tables::reader_gives`).
+    Read {
+        /// The path, not checked yet.
+        path: String,
+    },
+    /// `meta <folder id>`, only from the check service to the file reader: the names and the metadata
+    /// of a folder of `protocol::tables::META_FOLDERS`.
+    Meta {
+        /// The id, not checked yet.
+        folder: String,
     },
     /// `load-tables`: loads the table files, for the boot unit `seawall-firewall.service` and the
     /// drop-in of `nftables.service`. No service behind a socket runs this mode.

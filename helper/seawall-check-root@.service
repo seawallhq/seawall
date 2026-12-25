@@ -1,0 +1,21 @@
+# seawall-check-root@.service: the reads that still need root.
+# systemd starts one instance for each connection of seawall-check-root.socket. Installed as
+# /etc/systemd/system/seawall-check-root@.service, root:root, mode 0644. Nobody enables or starts it by
+# hand. helper/install.md has the steps.
+#
+# It runs as root with no other limit. The helper gives only one fact of a short list for each
+# connection: the facts of the SSH server, the listening ports, the firewall and the state of the
+# fixes. FR-10 gives these facts services with fewer rights and removes this one.
+#
+# RuntimeMaxSec= ends a run that hangs. "journalctl -u 'seawall-check-root@*'" shows each call.
+
+[Unit]
+Description=Seawall: the reads that need root for the check service
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/local/sbin/seawall-helper serve check-root
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+RuntimeMaxSec=300

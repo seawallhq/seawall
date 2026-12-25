@@ -7,7 +7,7 @@ It also answers `apply`, `confirm` and `reverse` for the step types that `IMPLEM
 `apply cancel` uses up such a signed plan and changes nothing else on the target.
 `load-tables` loads the tables of the confirmed firewall steps, for the boot unit [helper/seawall-firewall.service](../../helper/seawall-firewall.service) and the drop-in [helper/nftables-seawall.conf](../../helper/nftables-seawall.conf).
 `load-ruleset` loads the operator's ruleset file and these tables as one transaction, for the drop-in [helper/nftables-seawall-ruleset.conf](../../helper/nftables-seawall-ruleset.conf).
-`ask` and `serve` are the two ends of the way in, which "How a call reaches root" describes.
+`ask` and `serve` are the two ends of the way in, which "How a call reaches its service" describes.
 
 It replaced an earlier POSIX shell helper, and it keeps that helper's interface.
 It takes the same argument words and refuses with the same reasons.
@@ -21,7 +21,7 @@ The crate also adds the form `apply cancel` and the modes `load-tables`, `load-r
 The same command writes the SHA-256 of each to `helper/SHA256SUMS`, which Git ignores.
 [helper/install.md](../../helper/install.md) installs it on a target.
 
-## How a call reaches root
+## How a call reaches its service
 
 The forced command of each SSH key runs `seawall-helper ask` and the words of the call, as `seawall-read` or `seawall-write`.
 `src/way_in.rs` holds both ends of the way in:
@@ -43,6 +43,31 @@ The frames come from `frames` of [crates/protocol](../protocol/README.md).
 An earlier version used `sudo` as its way in.
 The helper refuses such a call from one of the two accounts with exit 64, before it reads the words.
 [helper/install.md](../../helper/install.md), "The way in", gives the sockets, the limits and the journal lines.
+
+## How the check service reads
+
+`serve check` runs as a plain account with no capability.
+`src/inspect/service.rs` holds its `Host`, which wraps the `Host` that root uses:
+
+*   It first reads each path as the plain account.
+    When the answer is "permission denied", it asks `serve files` for the file or for the metadata of the folder.
+    It asks only for a path that `reader_gives` or `meta_id` of [crates/protocol](../protocol/README.md) allows.
+    For every other closed path, the fact cannot be read.
+*   It sends each fact of `ROOT_FACTS` to `serve check-root` and never tries it here.
+    `ss` gives a wrong list without the rights of root, and no error.
+*   It refuses `/run/credentials` and `/run/systemd/incoming` before the look, because systemd changes both inside a service.
+
+An inner call that fails, stays silent or gives a cut answer makes the fact unreadable, and the reason names the cause.
+The inner calls use the frames of the way in, through `ask_inner` in `src/way_in.rs`.
+
+`serve files` is the file reader in `src/reader.rs`.
+It opens a path with no link on it, takes only regular files, and refuses a file or folder of mode 0, which is how systemd hides one.
+It takes the hashes out of `/etc/shadow` and parses nothing else.
+
+`serve check` and `serve files` first compare their rights with those of their units, in `src/sandbox.rs`.
+They answer `sandbox_missing` and read no request when one differs.
+
+A direct `inspect` as root uses none of these services and reads everything itself.
 
 ## How it reads a fact
 
@@ -148,6 +173,9 @@ A path that does not exist is `absent`.
 Any other error makes the fact unreadable.
 [helper/install.md](../../helper/install.md), "The facts", gives the values.
 
+`account_state` runs `getent passwd` to see whether the account exists, because an account can come from a directory on the network.
+The rest of its answer comes from the line of the account in `/etc/shadow`.
+
 `accounts`, `groups`, `shells`, `root_path` and `shell_settings` read the target's account and login files and run no program.
 A missing `/etc/passwd`, `/etc/shadow` or `/etc/group` exits 1, and any other missing file counts as empty.
 The owner and mode of a home folder or a folder of `PATH` come from a `stat` that follows links.
@@ -157,11 +185,13 @@ Without one, they are those of the entry, or of the nearest folder above an entr
 At a line of a login file that is not on its closed list, `shell_settings` exits 1 and names the file and the line.
 [helper/install.md](../../helper/install.md), "The account and login files", gives the values and the limits of these facts.
 
-`sudo_defaults` and `sudo_rules` run `cvtsudoers -c '' -f sudoers` on `/etc/sudoers`.
+`sudo_defaults` and `sudo_rules` read `/etc/sudoers`, put the text of each included file in the place of its include line, and give the result to `cvtsudoers -c '' -f sudoers` on its standard input.
+`cvtsudoers` leaves out an included file that it cannot read, and still exits 0.
+So no include line reaches it, and a line of a form that the helper does not read makes the fact unreadable.
 The empty `-c` makes it ignore `/etc/cvtsudoers.conf`, which can hide rules.
 
 The output does not name the file of a rule.
-So `sudo_rules` also runs `cvtsudoers` on each file of `/etc/sudoers.d` that sudo reads, and gives each rule the drop-in that holds the same text.
+So `sudo_rules` also runs `cvtsudoers` on the text of each file of `/etc/sudoers.d` that sudo reads, and gives each rule the drop-in that holds the same text.
 When `cvtsudoers` fails on a drop-in, the rules of that drop-in show under `/etc/sudoers`.
 
 `package_versions` runs no program.
@@ -454,11 +484,14 @@ So `nft -f` on the file itself replaces the table in one transaction.
     It builds on every host.
 *   [src/way_in.rs](src/way_in.rs): `ask` and `serve`, the table of the sockets and the limits of a request.
     Its unit tests use a socket pair and run no mode of the helper.
+*   [src/reader.rs](src/reader.rs): the file reader, and the form of its answers.
+*   [src/sandbox.rs](src/sandbox.rs): the check of a service's own rights at its start.
 *   [src/main.rs](src/main.rs): the thin binary.
     Off Linux, it prints `seawall-helper: Linux only` and exits 64.
 *   [src/inspect/](src/inspect/): the reads behind the facts, one file for each fact or for facts that share a parser, each with its unit tests.
     `mod.rs` calls the read of a fact, and runs the batch.
     The reads are behind the `Host` trait, so that the unit tests can use a fake machine, which is in `testing.rs`.
+    `service.rs` is the `Host` of the check service.
     The read of a declared fact opens nothing and returns an error.
     No call reaches it, because `parse_args` and `parse_batch` refuse the fact.
 *   [src/files.rs](src/files.rs): the reads of `config_value`, `pam_stack` and `limits`.
@@ -480,6 +513,7 @@ So `nft -f` on the file itself replaces the table in one transaction.
     The unit tests of `write.rs` give it a temporary folder, fake programs and a fixed clock.
 *   [src/saved.rs](src/saved.rs): the saved state of a plan and its name for `pending`, which it writes, reads and removes.
 *   [src/run.rs](src/run.rs): runs a program and captures its standard output, or sends it to `/dev/null`, or writes to its standard input.
+    `run_through` does both at the same time, so a full pipe cannot stop it.
     For the ruleset and for the listings of the write side, it also captures the standard error.
 *   [src/tries.rs](src/tries.rs): the new tries of a listing of `nft`, for the facts and for the write side.
     It starts no program.
@@ -511,7 +545,7 @@ So `nft -f` on the file itself replaces the table in one transaction.
     The helper's code reaches it through `protocol`.
 *   [tests/linux_only.rs](tests/linux_only.rs): on macOS, says how many tests of this crate run on Linux only.
 
-`inspect/`, `files.rs`, `write.rs`, `runner.rs`, `saved.rs`, `run.rs`, `tries.rs` and `fsops.rs` are Linux only (`#[cfg(target_os = "linux")]`), and so are their unit tests, `tests/binary.rs` and `tests/dependencies.rs`.
+`inspect/`, `reader.rs`, `sandbox.rs`, `files.rs`, `write.rs`, `runner.rs`, `saved.rs`, `run.rs`, `tries.rs` and `fsops.rs` are Linux only (`#[cfg(target_os = "linux")]`), and so are their unit tests, `tests/binary.rs` and `tests/dependencies.rs`.
 `tests/refused_input.rs`, `tests/runner_only.rs` and the tests of `lib.rs` and of the checks in `signature.rs` run on every host.
 
 ## Test
