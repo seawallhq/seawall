@@ -137,9 +137,14 @@ impl<'a> CheckHost<'a> {
     }
 
     /// The path that a link or a folder behind a link leads to. The reader follows no link, so it is
-    /// asked for this one. A path that cannot be resolved stays as it is.
+    /// asked for this one. A path in a closed folder cannot be resolved, but its folder can.
     fn real(&self, path: &Path) -> PathBuf {
-        self.own.resolve(path).unwrap_or_else(|| path.to_path_buf())
+        let in_folder = || {
+            let folder = self.own.resolve(path.parent()?)?;
+            Some(folder.join(path.file_name()?))
+        };
+        let real = self.own.resolve(path).or_else(in_folder);
+        real.unwrap_or_else(|| path.to_path_buf())
     }
 
     /// The bytes of a file that `denied` says is closed.

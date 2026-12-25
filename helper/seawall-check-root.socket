@@ -1,5 +1,4 @@
 # seawall-check-root.socket: the way in of the check service to the reads that still need root.
-# It goes when the facts of the SSH server and the firewall have services with fewer rights.
 # Installed as /etc/systemd/system/seawall-check-root.socket, root:root, mode 0644, and enabled.
 # helper/install.md has the steps.
 #

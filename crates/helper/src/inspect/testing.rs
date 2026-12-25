@@ -584,8 +584,16 @@ impl Host for Fake {
         }
     }
 
-    /// Through a link that is the whole path or a folder in front of it.
+    /// Through a link that is the whole path or a folder in front of it. A path in a closed folder
+    /// cannot be resolved.
     fn resolve(&self, path: &Path) -> Option<PathBuf> {
+        if path
+            .ancestors()
+            .skip(1)
+            .any(|folder| self.denied.contains(folder))
+        {
+            return None;
+        }
         let link = path.ancestors().find_map(|folder| {
             let target = self.links.get(folder)?.as_ref().ok()?;
             Some(target.join(path.strip_prefix(folder).ok()?))
