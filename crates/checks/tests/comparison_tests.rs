@@ -279,13 +279,13 @@ fn found(fact: Fact, value: &str, comparisons: &[&str]) -> Vec<String> {
 fn conditions_of_the_catalogue() {
     let accounts = "root 0 0 /bin/bash set 0 99999 7 -1 -1 no yes 0700 yes yes\n\
                     toor 0 0 /bin/bash locked 0 99999 7 -1 -1 no yes 0700 yes yes\n\
-                    sys 3 3 /usr/sbin/nologin locked 0 99999 7 -1 -1 no yes 0777 yes no\n\
+                    sys 3 3 /usr/sbin/nologin locked 0 99999 7 -1 -1 no yes 0777 yes root\n\
                     ann 1000 1000 /bin/bash set 0 365 7 30 -1 no yes 0750 no yes\n\
                     bob 1001 1001 /bin/bash empty -1 -1 -1 -1 -1 yes no 0755 no yes\n\
                     cid 1002 1002 /bin/bash set 0 400 7 60 -1 no yes 0700 no no\n\
                     dee 1003 1003 /bin/bash in-passwd -1 -1 -1 -1 -1 no yes absent no -\n\
                     eve 1004 1004 /bin/bash set 0 365 7 30 -1 no yes unreadable no -\n\
-                    sync 4 65534 /bin/sync locked 0 99999 7 -1 -1 no yes 0755 yes no";
+                    sync 4 65534 /bin/sync locked 0 99999 7 -1 -1 no yes 0755 yes root";
     let nologin = format!("4 = {{ not_in = {NO_LOGIN_SHELLS:?} }}");
     let find = |comparisons: &[&str]| found(Fact::Accounts, accounts, comparisons);
     assert_eq!(find(&["{ duplicate_field = 2 }"]), ["0"]);
@@ -315,7 +315,7 @@ fn conditions_of_the_catalogue() {
     // The home folder: its owner and mode. An absent home has a condition of its own, and one that
     // the helper cannot read is never clean. The shell of the stock account sync is no login shell.
     let login = format!("1 = {{ not_in = [\"sync\", \"shutdown\", \"halt\"] }}, {nologin}");
-    let owner = format!("{{ any_line = {{ {login}, 15 = {{ equals = \"no\" }} }} }}");
+    let owner = format!("{{ any_line = {{ {login}, 15 = {{ in = [\"no\", \"root\"] }} }} }}");
     let mode = format!(
         "{{ any_line = {{ {login}, 15 = {{ not_equals = \"-\" }}, 13 = {{ mode_exceeds = \"0750\" }} }} }}"
     );

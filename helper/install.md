@@ -771,7 +771,7 @@ Each line of `accounts` has these fields:
 | 12 | `yes` when `/etc/group` has the GID, else `no` |
 | 13 | The mode of the home folder in four octal digits, `absent`, or `unreadable` when the helper cannot read it |
 | 14 | `yes` when the UID is below `UID_MIN`, 1000 when no file sets it, else `no` |
-| 15 | `yes` when the account owns its home folder, `no` when another UID does, or `-` when the folder is absent or unreadable |
+| 15 | `yes` when the account owns its home folder, else `root` when root owns it. `no` for any other owner, and `-` when the folder is absent or unreadable |
 
 An account with `x` in `/etc/passwd` and no line in `/etc/shadow` is `locked`, because no password matches it, although `passwd -S` shows `P`. A home field that does not start with `/` counts as `absent`.
 
