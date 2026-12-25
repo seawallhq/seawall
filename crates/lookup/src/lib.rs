@@ -100,6 +100,8 @@ pub struct Service {
     current: Arc<Mutex<Option<Run>>>,
     /// `None` without a certificate store. Then `ct` and `rdap` fail, and the rest works.
     sources: Option<Arc<Sources>>,
+    /// Whether a `ct` asks Cert Spotter too.
+    certspotter: bool,
 }
 
 /// The current run.
@@ -130,6 +132,7 @@ impl Service {
             config: config.with_pace(QUERY_GAP),
             current: Arc::default(),
             sources: None,
+            certspotter: false,
         }
     }
 
@@ -137,6 +140,13 @@ impl Service {
     /// and `rdap` give `source_unavailable`.
     pub fn with_sources(mut self, sources: Sources) -> Self {
         self.sources = Some(Arc::new(sources));
+        self
+    }
+
+    /// The service with Cert Spotter on. Without this, a `ct` asks crt.sh only, and says that Cert
+    /// Spotter is off.
+    pub fn with_certspotter(mut self) -> Self {
+        self.certspotter = true;
         self
     }
 
@@ -215,12 +225,17 @@ impl Service {
                     return Response::Ct(Certificates {
                         sources: domain::lookup::Sources {
                             crtsh: failed,
-                            certspotter: failed,
+                            certspotter: if self.certspotter {
+                                failed
+                            } else {
+                                SourceState::Off
+                            },
                         },
                         names: Vec::new(),
                     });
                 };
-                Response::Ct(sources.certificates(&cache, &domain).await)
+                let found = sources.certificates(&cache, &domain, self.certspotter);
+                Response::Ct(found.await)
             }
             Request::Rdap { run, address } => {
                 let Some((cache, _open)) = self.open(run.as_deref()) else {

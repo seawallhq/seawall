@@ -174,7 +174,7 @@ A failed run of `seawall-retest.service` shows in the system journal. The failur
 
 ## 9. Start the lookup service
 
-The lookup service asks DNS servers on the internet for domain assessment. It can also search crt.sh and Cert Spotter for certificates, and ask the address registries who owns an address. It holds no key. The gateway asks it only for the operations `domain_prove`, `discover` and `domain_daily`, which need only DNS. `seawall discover` sends `discover`. No command of `seawall` and no timer sends the other two yet.
+The lookup service asks DNS servers on the internet for domain assessment. It can also search crt.sh for certificates, and ask the address registries who owns an address. A second certificate search service, Cert Spotter, is off until you turn it on ("Turn on Cert Spotter", at the end of this step). The lookup service holds no key. The gateway asks it only for the operations `domain_prove`, `discover` and `domain_daily`, which need only DNS. `seawall discover` sends `discover`. No command of `seawall` and no timer sends the other two yet.
 
 ```sh
 sudo install -o root -g root -m 0644 packaging/seawall-lookupd.service /etc/systemd/system/
@@ -222,6 +222,45 @@ Follow these steps on a machine that already runs Seawall, with or without the l
 7.  Run `seawall scope check`. If it prints `helper_checksum_mismatch` for a target, install the new helper there as [helper/install.md](../helper/install.md) says.
 
 The restarts start the new programs. systemd starts the executor before the gateway. At its start, the gateway asks the executor to use up the signed plans of unfinished fixes. Until its restart, a running lookup service keeps the program and the view of `/run` that it started with. The gateway gets the group `seawall-lookup` at its restart. It needs that group to connect to the lookup service.
+
+### Turn on Cert Spotter
+
+A certificate search asks crt.sh only. The vendor of Cert Spotter limits the use without an account, and Seawall has no setting for an account. The [vendor's page](https://sslmate.com/ct_search_api/), read on 2026-12-25, says:
+
+> You can make a limited number of "List Issuances for a Domain" queries per hour without an account, for personal or evaluation purposes.
+
+Decide whether your use fits these words before you turn Cert Spotter on.
+
+Without Cert Spotter, a search depends on crt.sh alone. crt.sh is often not available, and a search then gives no name from the certificate logs. No operation of the gateway searches for certificates yet.
+
+1.  Install the programs of this version first. An older `seawall-lookupd` does not know the argument `--certspotter` and stops with a usage error.
+2.  Open a drop-in file for the unit:
+
+    ```sh
+    sudo systemctl edit seawall-lookupd.service
+    ```
+
+3.  Add these lines and save the file. The empty `ExecStart=` removes the command of the unit. Without it, systemd refuses the unit.
+
+    ```ini
+    [Service]
+    ExecStart=
+    ExecStart=/usr/local/bin/seawall-lookupd --socket /run/seawall-lookup/lookup.sock --certspotter
+    ```
+
+4.  Restart the service:
+
+    ```sh
+    sudo systemctl restart seawall-lookupd.service
+    ```
+
+The drop-in is `/etc/systemd/system/seawall-lookupd.service.d/override.conf`. It stays when you install a new version of the unit. To turn Cert Spotter off again, remove the file and restart the service:
+
+```sh
+sudo rm /etc/systemd/system/seawall-lookupd.service.d/override.conf
+sudo systemctl daemon-reload
+sudo systemctl restart seawall-lookupd.service
+```
 
 ## 10. Give people their roles
 
@@ -369,6 +408,12 @@ It keeps the content folder `/var/lib/seawall/content/` in the same way, because
 
 ```sh
 sudo rm -rf /var/lib/seawall/record /var/lib/seawall/content
+```
+
+`seawall uninstall` does not remove the drop-in of "Turn on Cert Spotter", because you made that file. If you leave it, a later install of Seawall turns Cert Spotter on again. Remove it by hand:
+
+```sh
+sudo rm /etc/systemd/system/seawall-lookupd.service.d/override.conf
 ```
 
 A second run removes nothing and prints `nothing to remove`. When a step fails, the run stops with `uninstall_failed` and names the step. It still prints the target names and the target commands below. Note them. If the run removed the scope file before the failed step, the next run cannot name the targets. Fix the cause and run it again: it goes on from there.

@@ -160,8 +160,12 @@ impl World {
         World::with_times(Times::default()).await
     }
 
-    /// crt.sh knows `one.<domain>`, and Cert Spotter `two.<domain>` on its one page.
     async fn with_times(times: Times) -> Self {
+        World::with_setting(times, true).await
+    }
+
+    /// crt.sh knows `one.<domain>`, and Cert Spotter `two.<domain>` on its one page.
+    async fn with_setting(times: Times, certspotter_on: bool) -> Self {
         let world = World {
             folder: Folder::new(),
             dns: Dns::default(),
@@ -176,16 +180,19 @@ impl World {
             certspotter: url(CERTSPOTTER, &world.certspotter),
             rdap: Some(url(REGISTRY, &world.registry)),
         };
-        world.start(Some((urls, times))).await;
+        world.start(Some((urls, times)), certspotter_on).await;
         world
     }
 
-    async fn start(&self, sources: Option<(Urls, Times)>) {
+    async fn start(&self, sources: Option<(Urls, Times)>, certspotter_on: bool) {
         let root = ROOT.parse().expect("address");
         let policy = Policy::loopback_for_tests();
         let config = ResolverConfig::new([root], policy);
         let config = config.with_server(root, self.dns.start().await);
         let mut service = Service::new(config);
+        if certspotter_on {
+            service = service.with_certspotter();
+        }
         if let Some((urls, times)) = sources {
             let servers = [&self.crtsh, &self.certspotter, &self.registry];
             let roots = servers.map(Server::roots).concat();
@@ -293,6 +300,23 @@ async fn both_services_give_their_names() {
         logged("two.example.org", Source::CertSpotter),
     ];
     assert_eq!(found.names, expected);
+}
+
+/// With these limits, crt.sh gets no time when it must still leave some to Cert Spotter.
+#[tokio::test]
+async fn without_its_setting_cert_spotter_is_not_asked_and_crtsh_gets_its_time() {
+    let times = Times {
+        crtsh: Duration::ZERO,
+        certspotter: Times::default().budget,
+        ..Times::default()
+    };
+    let world = World::with_setting(times, false).await;
+    let found = world.search(None).await;
+    let states = (found.sources.crtsh, found.sources.certspotter);
+    assert_eq!(states, (DONE, SourceState::Off));
+    assert_eq!(listed(&found), ["one.example.org"]);
+    assert!(world.certspotter.requests().is_empty());
+    assert_eq!(world.dns.asked(CERTSPOTTER), 0);
 }
 
 #[tokio::test]
@@ -595,7 +619,9 @@ async fn a_reserved_address_goes_to_no_registry() {
         certspotter: Server::with_name(CERTSPOTTER, []),
         registry: Server::with_name(REGISTRY, []),
     };
-    world.start(Some((Urls::default(), Times::default()))).await;
+    world
+        .start(Some((Urls::default(), Times::default())), true)
+        .await;
     let found = world.network("127.0.0.1").await;
     assert_eq!(found, Err(SourceError::NoRegistry));
     assert!(world.dns.log.lock().expect("log").is_empty());
@@ -639,7 +665,7 @@ async fn without_the_services_dns_still_works() {
         certspotter: Server::with_name(CERTSPOTTER, []),
         registry: Server::with_name(REGISTRY, []),
     };
-    world.start(None).await;
+    world.start(None, true).await;
     let found = world.search(None).await;
     let unavailable = failed(SourceError::Unavailable);
     assert_eq!(found.sources.crtsh, unavailable);

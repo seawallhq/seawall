@@ -299,6 +299,8 @@ pub struct Sources {
 }
 
 /// How the search went in one service. The names that it gave before a failure or a cut count.
+///
+/// `Off` is no failure and no complete answer: nobody asked the service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "SourceLine", into = "SourceLine")]
 pub enum SourceState {
@@ -307,6 +309,8 @@ pub enum SourceState {
         truncated: Option<Cut>,
     },
     Failed(SourceError),
+    /// The setting of the lookup service for it is off. Only Cert Spotter has one.
+    Off,
 }
 
 /// The limit that ended the search in a service.
@@ -603,6 +607,7 @@ struct SourceLine {
 enum SourceWord {
     Ok,
     Failed,
+    Off,
 }
 
 impl From<SourceState> for SourceLine {
@@ -618,6 +623,11 @@ impl From<SourceState> for SourceLine {
                 reason: Some(reason),
                 truncated: None,
             },
+            SourceState::Off => SourceLine {
+                state: SourceWord::Off,
+                reason: None,
+                truncated: None,
+            },
         }
     }
 }
@@ -629,6 +639,7 @@ impl TryFrom<SourceLine> for SourceState {
         match (line.state, line.reason, line.truncated) {
             (SourceWord::Ok, None, truncated) => Ok(SourceState::Ok { truncated }),
             (SourceWord::Failed, Some(reason), None) => Ok(SourceState::Failed(reason)),
+            (SourceWord::Off, None, None) => Ok(SourceState::Off),
             _ => bad("`state`, `reason` and `truncated` do not fit together"),
         }
     }
@@ -836,6 +847,13 @@ impl Certificates {
         } = self.sources.crtsh
         {
             return bad("`crt.sh` has no pages to cut");
+        }
+        if self.sources.crtsh == SourceState::Off {
+            return bad("`crt.sh` has no setting that turns it off");
+        }
+        let from_certspotter = |logged: &LoggedName| logged.sources.contains(&Source::CertSpotter);
+        if self.sources.certspotter == SourceState::Off && self.names.iter().any(from_certspotter) {
+            return bad("a name comes from `certspotter`, which is `off`");
         }
         Ok(())
     }
@@ -1502,6 +1520,32 @@ mod tests {
         for path in ["", "/sources", "/sources/crt.sh", "/names/0"] {
             let mut json = found();
             json.pointer_mut(path).expect("an object")["extra"] = json!(1);
+            assert!(parse(&json).is_err(), "{path} {json}");
+        }
+
+        // Cert Spotter is off, and every name is of crt.sh.
+        let off = json!({"state": "off", "reason": null, "truncated": null});
+        let mut good = found();
+        good["sources"] = json!({"crt.sh": ok(json!(null)), "certspotter": off});
+        for name in good["names"].as_array_mut().expect("names") {
+            name["sources"] = json!(["crt.sh"]);
+        }
+        let again = parse(&good).expect("good").to_line().expect("line");
+        assert_eq!(serde_json::from_str::<Json>(&again).expect("JSON"), good);
+        for (path, value) in [
+            (crtsh, off),
+            (
+                certspotter,
+                json!({"state": "off", "reason": "timeout", "truncated": null}),
+            ),
+            (
+                certspotter,
+                json!({"state": "off", "reason": null, "truncated": "pages"}),
+            ),
+            ("/names/1/sources", json!(["certspotter"])),
+        ] {
+            let mut json = good.clone();
+            *json.pointer_mut(path).expect("a value") = value;
             assert!(parse(&json).is_err(), "{path} {json}");
         }
     }

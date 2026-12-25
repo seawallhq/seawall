@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # range/domain/tool-start.sh: the start of the container tool. It sets the default routes through sink, waits
 # for the capture, and starts seawall-lookupd and the gateway, each under its own user and with the
-# arguments and folders of its unit in packaging/. The container ends when one of the two programs ends.
+# arguments and folders of its unit in packaging/. seawall-lookupd also gets --certspotter, which its unit
+# leaves out, so that the range has both certificate search services on. The container ends when one of the
+# two programs ends.
 set -euo pipefail
 
 config=/range/config
@@ -35,7 +37,8 @@ install -d -o seawall-gw -g seawall-operators -m 0750 /var/lib/seawall/content
 (
   umask 0007
   exec setpriv --reuid seawall-lookup --regid seawall-lookup --init-groups --no-new-privs --bounding-set=-all \
-    seawall-lookupd --socket /run/seawall-lookup/lookup.sock --root-hints "$config/root-hints.txt"
+    seawall-lookupd --socket /run/seawall-lookup/lookup.sock --root-hints "$config/root-hints.txt" \
+    --certspotter
 ) &
 (
   umask 0027

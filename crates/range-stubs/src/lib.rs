@@ -37,7 +37,7 @@ pub const MAX_CONNECTIONS: usize = 32;
 /// answer to the close.
 pub const CONNECTION_TIME: Duration = Duration::from_secs(10);
 /// The wait of `slow` before the answer. It is longer than any limit of the lookup service for one
-/// answer: 60 seconds for crt.sh, and 10 for RDAP.
+/// answer: 60 seconds for crt.sh with `--certspotter` and up to 80 without it, and 10 for RDAP.
 pub const SLOW_TIME: Duration = Duration::from_secs(90);
 /// The bytes of a `huge` answer of a certificate service. The lookup service takes 16 MiB.
 pub const HUGE_CT: usize = 17 * 1024 * 1024;

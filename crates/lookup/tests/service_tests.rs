@@ -161,32 +161,34 @@ fn a_missing_socket_argument_is_a_usage_error() {
 }
 
 /// The service refuses a store that a variable names. It then runs without the certificate services
-/// and the registries.
+/// and the registries. A service that is off is still off, and has not failed.
 #[test]
 fn a_refused_certificate_store_leaves_the_other_operations() {
-    let folder = Folder::new();
-    let mut command = command(&folder.socket(), &[]);
-    command.env("SSL_CERT_FILE", "unused");
-    let mut daemon = Daemon::start_as(&mut command, &folder.socket());
-    assert_eq!(end_run(&folder.socket()), "{\"ok\":true}\n");
-    let request = Request::Ct {
-        run: None,
-        domain: "example.org".into(),
-    };
-    let line = request.to_line().expect("line");
-    let answer = exchange(&folder.socket(), format!("{line}\n").as_bytes());
-    let Ok(Response::Ct(found)) = parse_response(&request, answer.trim_end().as_bytes()) else {
-        panic!("{answer}");
-    };
     let failed = SourceState::Failed(SourceError::Unavailable);
-    assert_eq!(found.sources.crtsh, failed);
-    assert_eq!(found.sources.certspotter, failed);
-    daemon.kill();
-    let mut stderr = String::new();
-    let mut pipe = daemon.0.stderr.take().expect("standard error");
-    pipe.read_to_string(&mut stderr).expect("text");
-    assert!(stderr.contains("SSL_CERT_FILE is set"), "{stderr}");
-    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    for (more, certspotter) in [(&[][..], SourceState::Off), (&["--certspotter"], failed)] {
+        let folder = Folder::new();
+        let mut command = command(&folder.socket(), more);
+        command.env("SSL_CERT_FILE", "unused");
+        let mut daemon = Daemon::start_as(&mut command, &folder.socket());
+        assert_eq!(end_run(&folder.socket()), "{\"ok\":true}\n");
+        let request = Request::Ct {
+            run: None,
+            domain: "example.org".into(),
+        };
+        let line = request.to_line().expect("line");
+        let answer = exchange(&folder.socket(), format!("{line}\n").as_bytes());
+        let Ok(Response::Ct(found)) = parse_response(&request, answer.trim_end().as_bytes()) else {
+            panic!("{answer}");
+        };
+        assert_eq!(found.sources.crtsh, failed);
+        assert_eq!(found.sources.certspotter, certspotter, "{more:?}");
+        daemon.kill();
+        let mut stderr = String::new();
+        let mut pipe = daemon.0.stderr.take().expect("standard error");
+        pipe.read_to_string(&mut stderr).expect("text");
+        assert!(stderr.contains("SSL_CERT_FILE is set"), "{stderr}");
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    }
 }
 
 #[test]
