@@ -18,17 +18,24 @@ impl FakeLookup {
         FakeLookup(UnixListener::bind(path).expect("bind"))
     }
 
-    /// Accepts the next connection and reads its request line, as the service does.
+    /// Accepts the next connection with a request and reads its line, as the service does.
+    ///
+    /// A connection that closes with no byte is no request: a gateway that is killed between its
+    /// connect and its write leaves one. A line that is cut fails the test.
     pub async fn accept(&self) -> Call {
-        let (stream, _) = self.0.accept().await.expect("accept");
-        let mut stream = BufReader::new(stream);
-        let line = read_line(&mut stream, MAX_REQUEST).await.expect("read");
-        let Line::Whole(line) = line else {
-            panic!("no request line: {line:?}");
-        };
-        Call {
-            request: parse_request(&line).expect("a request"),
-            stream,
+        loop {
+            let (stream, _) = self.0.accept().await.expect("accept");
+            let mut stream = BufReader::new(stream);
+            match read_line(&mut stream, MAX_REQUEST).await.expect("read") {
+                Line::Whole(line) => {
+                    return Call {
+                        request: parse_request(&line).expect("a request"),
+                        stream,
+                    };
+                }
+                Line::End => {}
+                line => panic!("no request line: {line:?}"),
+            }
         }
     }
 }
