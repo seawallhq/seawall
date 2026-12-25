@@ -11,8 +11,8 @@ use std::path::Path;
 use protocol::args::valid_table_id;
 use protocol::steps::{STEP_TYPES, StepType};
 use protocol::tables::{
-    CONFIG_FILES, CONFIG_KEYS, GLOB_PATTERNS, GLOBS, PAM_SERVICES, PATH_FILES, PATHS, path_of,
-    patterns_of,
+    APT_KEYS, BANNERS, CMDLINE_PARAMS, CONFIG_FILES, CONFIG_KEYS, GLOB_PATTERNS, GLOBS,
+    PAM_SERVICES, PATH_FILES, PATHS, path_of, patterns_of,
 };
 
 fn catalogue() -> String {
@@ -430,9 +430,16 @@ fn the_install_guide_lists_the_configuration_keys() {
 }
 
 #[test]
-fn the_pam_services_are_those_that_the_catalogue_reads() {
-    assert_eq!(
-        reads(&catalogue(), "pam_stack"),
-        BTreeSet::from(PAM_SERVICES)
-    );
+fn the_small_tables_are_those_that_the_catalogue_reads() {
+    let text = catalogue();
+    for (fact, table) in [
+        ("pam_stack", PAM_SERVICES.to_vec()),
+        ("kernel_cmdline", CMDLINE_PARAMS.to_vec()),
+        ("banner", BANNERS.map(|(id, _)| id).to_vec()),
+        ("apt_setting", APT_KEYS.map(|(key, _)| key).to_vec()),
+    ] {
+        let named = reads(&text, fact);
+        assert_eq!(named.len(), table.len(), "{fact}");
+        assert_eq!(named, table.into_iter().collect(), "{fact}");
+    }
 }

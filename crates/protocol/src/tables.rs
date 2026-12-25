@@ -2,7 +2,8 @@
 //!
 //! The tables of the facts name what `inspect` can read: the configuration files and their keys
 //! ([`CONFIG_FILES`], [`CONFIG_KEYS`]), the PAM services ([`PAM_SERVICES`]) and the module arguments
-//! that it prints ([`PAM_ARGUMENTS`]).
+//! that it prints ([`PAM_ARGUMENTS`]), the boot parameters ([`CMDLINE_PARAMS`]), the login banners
+//! ([`BANNERS`]) and the keys of APT ([`APT_KEYS`]).
 //!
 //! The table of a step type holds the names of the Fix column of
 //! docs/designs/check_library_catalogue.md, and tests/tables_tests.rs keeps the two equal.
@@ -1042,6 +1043,38 @@ pub const PAM_ARGUMENTS: [(&str, PamArgument); 39] = [
     ("group", PamArgument::Group),
 ];
 
+/// The boot parameters that `kernel_cmdline` reads, table `cmdline_params`. A parameter that can
+/// hold a secret is never in it.
+pub const CMDLINE_PARAMS: [&str; 4] = ["apparmor", "audit", "audit_backlog_limit", "security"];
+
+/// The files that `banner` reads, table `banners`: the banner id, then its path.
+pub const BANNERS: [(&str, &str); 3] = [
+    ("issue", "/etc/issue"),
+    ("issue_net", "/etc/issue.net"),
+    ("motd", "/etc/motd"),
+];
+
+/// How APT reads the value of a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AptValue {
+    /// As a yes or a no. `apt_setting` prints `true` or `false`.
+    YesNo,
+    /// As a text or a number. `apt_setting` prints it as it is.
+    Text,
+}
+
+/// The keys that `apt_setting` reads, table `apt_keys`. A key that can hold a secret is never in
+/// it.
+pub const APT_KEYS: [(&str, AptValue); 4] = [
+    ("APT::Get::AllowUnauthenticated", AptValue::YesNo),
+    ("APT::Periodic::Unattended-Upgrade", AptValue::Text),
+    ("Acquire::AllowInsecureRepositories", AptValue::YesNo),
+    (
+        "Unattended-Upgrade::Remove-Unused-Dependencies",
+        AptValue::YesNo,
+    ),
+];
+
 /// The values that `listening` prints.
 pub const LISTENING_VALUES: [&str; 5] = [
     "not-listening",
@@ -1058,9 +1091,9 @@ pub const SUDO_DEFAULT_VALUES: [&str; 2] = ["logfile", "timestamp_timeout"];
 
 /// A program that the helper runs, by its absolute path. docs/designs/check_library.md, "The
 /// Rust helper", "Code rules", lists them. The table holds the programs of both sides, read and
-/// write. The paths are those of the packages. `systemctl` and `ss` are named in `/bin`: a system
-/// whose `/usr` is not merged, such as an upgraded Debian 11, has them only there, and on a merged
-/// one `/bin` is a link to `/usr/bin`.
+/// write. The paths are those of the packages. `systemctl` and `ss` are named in `/bin`, and
+/// `modprobe` in `/sbin`: a system whose `/usr` is not merged, such as an upgraded Debian 11, has
+/// them only there, and on a merged one these folders are links into `/usr`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Program {
     /// `/usr/sbin/sshd`, package `openssh-server`.
@@ -1085,11 +1118,17 @@ pub enum Program {
     Chage,
     /// `/usr/bin/cvtsudoers`, package `sudo`.
     Cvtsudoers,
+    /// `/sbin/modprobe`, package `kmod`.
+    Modprobe,
+    /// `/usr/sbin/aa-status`, package `apparmor`.
+    AaStatus,
+    /// `/usr/bin/apt-config`, package `apt`.
+    AptConfig,
 }
 
 impl Program {
     /// Every program, in the order of the enum.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 14] = [
         Self::Sshd,
         Self::Systemctl,
         Self::Ss,
@@ -1101,6 +1140,9 @@ impl Program {
         Self::Usermod,
         Self::Chage,
         Self::Cvtsudoers,
+        Self::Modprobe,
+        Self::AaStatus,
+        Self::AptConfig,
     ];
 
     /// The name of the program, as a reason line names it.
@@ -1117,6 +1159,9 @@ impl Program {
             Self::Usermod => "usermod",
             Self::Chage => "chage",
             Self::Cvtsudoers => "cvtsudoers",
+            Self::Modprobe => "modprobe",
+            Self::AaStatus => "aa-status",
+            Self::AptConfig => "apt-config",
         }
     }
 
@@ -1134,6 +1179,9 @@ impl Program {
             Self::Usermod => "/usr/sbin/usermod",
             Self::Chage => "/usr/bin/chage",
             Self::Cvtsudoers => "/usr/bin/cvtsudoers",
+            Self::Modprobe => "/sbin/modprobe",
+            Self::AaStatus => "/usr/sbin/aa-status",
+            Self::AptConfig => "/usr/bin/apt-config",
         }
     }
 }
@@ -1152,9 +1200,10 @@ mod tests {
         }
     }
 
-    /// The two programs that a system whose `/usr` is not merged has only in `/bin`.
+    /// The programs that a system whose `/usr` is not merged has only outside `/usr`.
     #[test]
-    fn systemctl_and_ss_are_named_in_bin() {
+    fn three_programs_are_named_outside_usr() {
+        assert_eq!(Program::Modprobe.path(), "/sbin/modprobe");
         assert_eq!(Program::Systemctl.path(), "/bin/systemctl");
         assert_eq!(Program::Ss.path(), "/bin/ss");
     }

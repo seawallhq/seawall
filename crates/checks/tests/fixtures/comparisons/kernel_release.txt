@@ -1,0 +1,11 @@
+common 9
+own 0
+common { equals = "enabled" }
+common { not_equals = "none" }
+common { in = ["absent", "unlocked"] }
+common { not_equals = "0" }
+common { in = ["unlimited", "10"] }
+common { equals = "absent" }
+common { equals = "maybe" }
+common { equals = "not-installed" }
+common { equals = "not-found" }

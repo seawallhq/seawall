@@ -880,6 +880,9 @@ mod tests {
             "sudo_rules",
             "package_versions",
             "apt_sources",
+            "kernel_release",
+            "grub_password",
+            "apparmor",
         ] {
             assert_eq!(command(fact, None).unwrap(), format!("inspect {fact}"));
             assert!(command(fact, Some("x")).is_err(), "{fact}");
@@ -897,6 +900,12 @@ mod tests {
             ("pam_stack", "common-auth"),
             ("limits", "core"),
             ("nonce", "0123456789abcdef0123456789abcdef"),
+            ("sysctl", "net.ipv4.ip_forward"),
+            ("sysctl_persisted", "net.ipv4.ip_forward"),
+            ("kernel_cmdline", "audit"),
+            ("kmod", "usb-storage"),
+            ("banner", "issue_net"),
+            ("apt_setting", "APT::Periodic::Unattended-Upgrade"),
         ] {
             assert_eq!(
                 command(fact, Some(arg)).unwrap(),
@@ -1078,7 +1087,7 @@ mod tests {
     }
 
     /// Refusal lines of a helper for a fact, and whether each is one of a table from before the id.
-    const UNKNOWN_IDS: [(&str, &str, bool); 13] = [
+    const UNKNOWN_IDS: [(&str, &str, bool); 16] = [
         (
             "file_meta",
             "seawall-helper: the path id is not valid",
@@ -1097,6 +1106,17 @@ mod tests {
         (
             "pam_stack",
             "seawall-helper: the PAM service is not valid",
+            true,
+        ),
+        (
+            "kernel_cmdline",
+            "seawall-helper: the boot parameter is not valid",
+            true,
+        ),
+        ("banner", "seawall-helper: the banner id is not valid", true),
+        (
+            "apt_setting",
+            "seawall-helper: the APT key is not valid",
             true,
         ),
         // The line of another fact, and one with other text before, after or in it.

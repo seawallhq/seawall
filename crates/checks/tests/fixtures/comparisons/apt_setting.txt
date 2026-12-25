@@ -1,0 +1,16 @@
+common 13
+own 1
+common { equals = "enabled" }
+common { not_equals = "none" }
+common { in = ["absent", "unlocked"] }
+common { not_in = ["debian 13"] }
+common { equals = " no" }
+common { not_equals = "0" }
+common { in = ["unlimited", "10"] }
+common { equals = "absent" }
+common { equals = "maybe" }
+common { equals = "not-installed" }
+common { equals = "not-found" }
+common { in = ["enabled active", "- active"] }
+common { equals = "enabled actve" }
+own fits { not_equals = "true" }

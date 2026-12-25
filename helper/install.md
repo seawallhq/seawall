@@ -539,6 +539,15 @@ A shell of each account cannot write to the key file, rename `.ssh` or make a fi
 | `sudo_rules` | None | `<file> <users> <run-as> <tags> <command>` for each command of each sudo rule, one per line in the order that sudo reads them, or `none` |
 | `package_versions` | None | `<name> <architecture> <version> <source> <source version> <state>` for each installed or partly installed package, one per line, sorted by name and then architecture. "The package facts" gives the fields |
 | `apt_sources` | None | `<type> <URI> <suite> <components>` for each enabled package source, one per line in the order in which apt reads them, or `none` |
+| `sysctl` | A kernel setting that matches `^[a-z0-9_]+(\.[a-z0-9_-]+){1,6}$`, such as `net.ipv4.ip_forward`. A key that ends in `.tcp_fastopen_key` or `.stable_secret` is refused, because its value is a secret | The running value on one line, `empty` for a value with no text, or `absent` when the kernel has no such setting |
+| `sysctl_persisted` | The same | The value that `systemd-sysctl` sets at boot, `empty` for a value with no text, or `unset` when no file sets the key |
+| `kernel_release` | None | The release of the running kernel, such as `6.8.0-155-generic` |
+| `kernel_cmdline` | `apparmor`, `audit`, `audit_backlog_limit` or `security` | The value of the boot parameter, `present` for one without a value, or `absent` |
+| `kmod` | The name of a kernel module that matches `^[a-z0-9_-]{1,56}$`, such as `usb-storage` | `<loaded or not-loaded> <loadable, disabled or absent>`, such as `not-loaded disabled` |
+| `grub_password` | None | `set` when GRUB asks for a password, else `unset` |
+| `banner` | `issue`, `issue_net` or `motd` | `os-info` when the text tells the version of the system, `no-os-info` when it does not, or `absent` when there is no such file |
+| `apparmor` | None | `disabled`, or `enabled <enforce> <complain> <unconfined>`, such as `enabled 23 4 0`: the profiles in enforce mode, the profiles in complain mode, and the processes that have a profile and run without it |
+| `apt_setting` | `APT::Get::AllowUnauthenticated`, `APT::Periodic::Unattended-Upgrade`, `Acquire::AllowInsecureRepositories` or `Unattended-Upgrade::Remove-Unused-Dependencies` | `true` or `false`, for `APT::Periodic::Unattended-Upgrade` the number of days or `always`, or `unset` |
 
 `file_meta`, `glob_meta` and `sshd_host_keys` print the metadata of files, never their content:
 
@@ -657,6 +666,15 @@ The helper reads each fact with these commands, the same on each release:
 | `sudo_rules` | The same command, the same with `-e`, which expands the aliases, and the first one again for each file of `/etc/sudoers.d/` that sudo reads |
 | `package_versions` | The numbered files of `/var/lib/dpkg/updates/`, then `/var/lib/dpkg/status`. It runs no command |
 | `apt_sources` | `/etc/apt/sources.list`, then the `*.list` and `*.sources` files of `/etc/apt/sources.list.d/`. It runs no command |
+| `sysctl <key>` | The file of the key in `/proc/sys/`, such as `/proc/sys/net/ipv4/ip_forward` |
+| `sysctl_persisted <key>` | The `*.conf` files of `/etc/sysctl.d/`, `/run/sysctl.d/`, `/usr/local/lib/sysctl.d/`, `/usr/lib/sysctl.d/` and `/lib/sysctl.d/`. It runs no command |
+| `kernel_release` | The system call `uname` |
+| `kernel_cmdline <parameter>` | `/proc/cmdline` |
+| `kmod <module>` | `/proc/modules`, then `modprobe -n -v --show-depends -- <module>`, which loads nothing. When `modprobe` finds no such module, whether `/lib/modules/<kernel release>/modules.dep.bin` exists |
+| `grub_password` | `/boot/grub/grub.cfg` |
+| `banner <banner id>` | `/etc/issue`, `/etc/issue.net` or `/etc/motd` |
+| `apparmor` | `/sys/module/apparmor/parameters/enabled`, then `aa-status` when it holds `Y` |
+| `apt_setting <key>` | `apt-config dump <key>` |
 
 Debian and Ubuntu use nftables as the firewall tool. On Ubuntu 22.04 and 24.04, and on Debian with `ufw` installed, an enabled `ufw` writes its rules through `iptables-nft`. `nft list ruleset` shows them as the tables `ip filter` and `ip6 filter`, and the helper reads them there.
 
@@ -912,6 +930,55 @@ A missing file or folder counts as empty, as for apt. The fact exits 1 in these 
 *   It reads the default paths. A setting of apt that moves the source files, such as `Dir::Etc::sourcelist`, has no effect on it.
 *   It does not read `/etc/apt/auth.conf` or `/etc/apt/auth.conf.d/`, where apt also looks for passwords.
 
+### The kernel and boot facts
+
+`sysctl_persisted` reads the files as `systemd-sysctl` does:
+
+*   Of two files with one name, only the one in the first folder counts. The table above lists the folders in order. A link to `/dev/null` counts as such a file, so it hides the others.
+*   It reads the files in the order of their names, and a later line replaces an earlier one.
+*   A key that is written out wins over a pattern such as `net.ipv4.conf.*.rp_filter`, in either order.
+
+The fact has these limits:
+
+*   `systemd-sysctl` does not read `/etc/sysctl.conf`, and nor does the helper. Debian 12 and Ubuntu link to that file from `/etc/sysctl.d/99-sysctl.conf`, so its lines count there. Debian 13 has no such link.
+*   The helper does not read the credential `sysctl.extra`. A host can hand it to a virtual machine or a container, and its lines win over all files.
+*   The fact does not check that the kernel has the key. `sysctl` prints `absent` for a key that the kernel does not have.
+*   Another program, such as `ufw` or a network manager, can change the setting after `systemd-sysctl`. Compare the value with that of `sysctl`.
+*   When no line names the key itself and a pattern has `{`, a backslash or a class such as `[[:alpha:]]`, the fact exits 1.
+
+The second word of `kmod` says whether `modprobe <module>` can load the module:
+
+*   `disabled`: an `install` line, such as one in `/etc/modprobe.d/`, runs `/bin/false` or `/bin/true` in place of the module. The same programs in `/usr/bin/` count too. Any other command gives `loadable`, because it can load the module.
+*   `absent`: the running kernel has no such module, or has it built in.
+*   `loadable`: everything else. A module with only a `blacklist` line is `loadable`, because `modprobe` still loads it by its name. A module with a line `alias <module> off` is `loadable` too. The line stops only a request for that name, and the kernel can ask for the module by another alias.
+
+Ask for a module by its own name and not by an alias. An alias can stand for several modules. When only one of them is disabled, `kmod` can print `disabled` for the alias.
+
+`kmod` can print `loadable` for a module that cannot load. When an `install` line disables another module that this one needs, `modprobe` stops at that module. For a module that only a `softdep` line names, `modprobe` goes on. Its output does not show the difference, so `kmod` prints `loadable` in both cases.
+
+An upgrade can remove the files of the running kernel. `kmod` then exits 1 for a module that it does not find. Restart the target and read the fact again.
+
+`grub_password` is `set` when `grub.cfg` has a password and names a superuser. The helper reads the lines of this one file and does not run the script. The fact can be wrong in two cases:
+
+*   A password in another file that `grub.cfg` reads with `source` does not count. The fact prints `unset`, although GRUB asks for the password.
+*   A password in a block that GRUB does not run counts, such as in an `if` that is false. The fact prints `set`, although GRUB asks for no password. Check this at the console of the target.
+
+`banner` prints `os-info` in these two cases:
+
+*   The text has `Debian` or `Ubuntu` before a version number, such as `Debian GNU/Linux 13`, in upper or lower case. The name alone gives `no-os-info`.
+*   `/etc/issue` has one of the escapes `\S`, `\s`, `\r`, `\m` and `\v`. The login program puts the system, its version or its machine type in their place. The other two files print as they are, so a backslash there is plain text.
+
+The helper reads neither `/etc/issue.d/` nor the message that the scripts of `/etc/update-motd.d/` print.
+
+`apparmor` prints `enabled 0 0 0` when AppArmor is on and no profile is loaded. When AppArmor is on and `aa-status` is missing, the fact exits 1.
+
+`apt_setting` prints `unset` for an empty value. Three of its keys are a yes or a no, and it reads their words in upper or lower case:
+
+*   `true`: `yes`, `true`, `with`, `on`, `enable` and `1`.
+*   `false`: `no`, `false`, `without`, `off`, `disable` and `0`.
+
+For any other value of these three keys, the fact exits 1. APT reads some of these values, such as `01`, as a yes. Write `true` or `false` in the file of APT, then read the fact again.
+
 ### A batch of facts
 
 `seawall-helper inspect batch` reads many facts in one call. It takes no further word. It reads the facts from standard input, one per line. Each line holds the words of a single `inspect` after `inspect`:
@@ -940,8 +1007,9 @@ The helper checks the whole input before it reads any fact. At the first check t
 
 `<n>` is the line number, from 1. A line whose fact the helper does not know is not refused. It gets status `64` in the output, and the helper reads the other lines. The same holds for an unknown id, which has the form of an id and is not in the helper's table:
 
-*   For `file_meta` and `glob_meta`, it is one word that matches `^[a-z][a-z0-9_]{0,63}$`.
+*   For `file_meta`, `glob_meta`, `kernel_cmdline` and `banner`, it is one word that matches `^[a-z][a-z0-9_]{0,63}$`.
 *   For `pam_stack`, it is one word that matches `^[a-z][a-z0-9_-]{0,63}$`.
+*   For `apt_setting`, it is one word that matches `^[A-Za-z][A-Za-z0-9:_-]{0,63}$`.
 *   For `config_value`, it is a file id that matches `^[a-z][a-z0-9_]{0,63}$` and a key that matches `^[A-Za-z/$][A-Za-z0-9_./$-]{0,63}$`. The table lacks the file id, or the key for that file.
 
 So a helper that has `inspect batch` reads every fact and id it knows in a batch from a later tool. A helper from before `inspect batch` refuses the whole call with `seawall-helper: unknown fact`, exit 64, and prints no entry. The caller then reads each fact with its own `inspect` call.
@@ -955,7 +1023,7 @@ Then the helper reads the facts in the order of the lines. For each fact, it pri
 *   `<index>` is the line number of the fact, from 1.
 *   `<status>` is `0`, `1` or `64`, the exit code of a single `inspect` of the fact, or `skipped`.
 *   `<length>` is the number of bytes of the entry, before its closing line feed.
-*   For status `0`, the bytes are the value of the fact. For status `1` and `64`, they are the stderr line of a single `inspect`. Neither keeps its own line feed. For an unknown fact, they are `seawall-helper: unknown fact`. For an unknown id, they are `seawall-helper: <reason>`. The reason is `the path id is not valid`, `the glob id is not valid`, `the PAM service is not valid` or `the file id with its key is not valid`. A `skipped` entry has no bytes.
+*   For status `0`, the bytes are the value of the fact. For status `1` and `64`, they are the stderr line of a single `inspect`. Neither keeps its own line feed. For an unknown fact, they are `seawall-helper: unknown fact`. For an unknown id, they are `seawall-helper: <reason>`. The reason is `the path id is not valid`, `the glob id is not valid`, `the PAM service is not valid`, `the file id with its key is not valid`, `the boot parameter is not valid`, `the banner id is not valid` or `the APT key is not valid`. A `skipped` entry has no bytes.
 
 A batch has 280 seconds, from the end of the input checks. An entry that has not started by then is `skipped`. An entry that has started runs to its end.
 
@@ -1405,6 +1473,7 @@ The limits on Debian 11 and Ubuntu 20.04 are:
 *   On Ubuntu 20.04, `ufw` loads its rules through `iptables-legacy` by default, and the helper does not see them. `listening` can then give `firewall=allowed` for a port that `ufw` blocks, and `firewall_input` gives `none accept no no`. With these values, two checks can be `clean` by mistake. `firewall-ufw-rate-limit` can miss a `ufw` that does not limit SSH. `firewall-one-manager` can miss a `ufw` beside another firewall manager.
 *   On Ubuntu 20.04 and Debian 11, `sshd_option` gives `unset` for `pubkeyacceptedalgorithms` and `hostbasedacceptedalgorithms`. `sshd -T` prints them there as `pubkeyacceptedkeytypes` and `hostbasedacceptedkeytypes`.
 *   On Ubuntu 20.04, systemd uses control groups of version 1 and version 2 together. `listening_ports` reads the unit of a socket from the version 2 line of `/proc/<pid>/cgroup`. No run on such a system is done yet. If that line does not name the unit, the fact prints `-`. That can cause a false finding, never a false `clean`.
+*   `kmod` has not run on Debian 11 yet. `apparmor` has not run on Debian 11 or Ubuntu 20.04 with AppArmor on.
 
 ## The saved states, the lock and the timers
 

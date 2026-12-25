@@ -1,0 +1,5 @@
+common 1
+own 2
+common { equals = "absent" }
+own fits { equals = "os-info" }
+own refuses { equals = "os_info" }

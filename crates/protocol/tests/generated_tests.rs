@@ -21,10 +21,13 @@ use protocol::parse::nft::{Firewall, firewall};
 use protocol::parse::nft_input::{RuledPorts, firewall_input, seawall_tables};
 use protocol::parse::ss::{Listening, Socket, listening, sockets};
 use protocol::parse::{
-    ParseError, approvers, cgroup, dpkg_status, limits, login_shell, os_release, pam,
-    passwd_shadow, shell_settings, sshd, sudoers, systemd_show,
+    ParseError, apparmor, approvers, apt_config, banner, cgroup, cmdline, dpkg_status, grub,
+    limits, login_shell, modprobe_d, os_release, pam, passwd_shadow, shell_settings, sshd, sudoers,
+    sysctl_d, systemd_show,
 };
-use protocol::tables::{CONFIG_FILES, CONFIG_KEYS, PAM_ARGUMENTS, config_file};
+use protocol::tables::{
+    APT_KEYS, BANNERS, CMDLINE_PARAMS, CONFIG_FILES, CONFIG_KEYS, PAM_ARGUMENTS, config_file,
+};
 
 /// The inputs of each property. Not below 256, so that a rare form still comes up.
 const CASES: u32 = 256;
@@ -319,6 +322,76 @@ fn edited_apt_sources() {
         for format in [Format::OneLine, Format::Deb822] {
             let files = [(format, text.clone())];
             let _ = fact(Fact::AptSources, &text, || apt_sources(&files));
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn edited_sysctl_d() {
+    check(CASES, edited(texts("sysctl_d", all)), |text| {
+        for key in ["net.ipv4.conf.all.rp_filter", "kernel.sysrq"] {
+            // A value can hold a control character, which the form of the fact refuses.
+            let _ = read("persisted", &text, || sysctl_d::persisted(key, &[&text]));
+        }
+        let _ = read("one_line", &text, || sysctl_d::one_line(&text));
+        Ok(())
+    });
+}
+
+#[test]
+fn edited_cmdline() {
+    check(CASES, edited(texts("cmdline", all)), |text| {
+        for name in CMDLINE_PARAMS.iter().chain(&["console", "root"]) {
+            let _ = read("parameter", &text, || cmdline::parameter(name, &text));
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn edited_modprobe_d() {
+    check(CASES, edited(texts("modprobe_d", all)), |text| {
+        for name in ["sctp", "usb-storage"] {
+            let _ = read("is_loaded", &text, || modprobe_d::is_loaded(name, &text));
+            let _ = read("state", &text, || modprobe_d::state(name, &text));
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn edited_grub() {
+    check(CASES, edited(texts("grub", all)), |text| {
+        let _ = read("password", &text, || grub::password(&text));
+        Ok(())
+    });
+}
+
+#[test]
+fn edited_banner() {
+    check(CASES, edited(texts("banner", all)), |text| {
+        for (id, _) in BANNERS {
+            let _ = read("os_info", &text, || banner::os_info(id, &text));
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn edited_apparmor() {
+    check(CASES, edited(texts("apparmor", all)), |text| {
+        // A number can be larger than the form of the fact takes.
+        let _ = read("counts", &text, || apparmor::counts(&text));
+        Ok(())
+    });
+}
+
+#[test]
+fn edited_apt_config() {
+    check(CASES, edited(texts("apt_config", all)), |text| {
+        for (key, kind) in APT_KEYS {
+            let _ = read("setting", &text, || apt_config::setting(key, kind, &text));
         }
         Ok(())
     });
@@ -1716,6 +1789,137 @@ fn limits_the_last_line_for_everyone_counts() {
         prop_assert_eq!(got, Ok(want), "{}", input);
         Ok(())
     });
+}
+
+// --- The kernel, its modules and AppArmor -----------------------------------------------------
+
+/// The exact lines of the key are the only ones that count when there is one, else the patterns.
+#[test]
+fn sysctl_d_the_line_that_counts() {
+    let line = (
+        select(
+            &[
+                "net.ipv4.conf.lo.tag",
+                "net/ipv4/conf/lo/tag",
+                "net.ipv4.conf.*.tag",
+                "net.ipv4.conf.all.tag",
+                "net.*.tag",
+            ][..],
+        ),
+        select(&["=", " = ", "  =\t"][..]),
+        // Each value is another one, so no line repeats an earlier one.
+        select(&["", "  ", "-"][..]),
+    );
+    let lines = vec(line, 0..LINES);
+    check(CASES, (lines, 0..LINES), |(lines, cut)| {
+        let (mut exact, mut pattern) = (None, None);
+        let mut texts = vec![String::new(), String::new()];
+        for (i, (key, equals, start)) in lines.into_iter().enumerate() {
+            let text = &mut texts[usize::from(i >= cut)];
+            *text += &format!("# a comment = 1\n{start}{key}{equals}{i}\n");
+            match key {
+                "net.ipv4.conf.lo.tag" | "net/ipv4/conf/lo/tag" => exact = Some(i),
+                "net.ipv4.conf.*.tag" => pattern = Some(i),
+                _ => {}
+            }
+        }
+        let want = exact.or(pattern).map_or("unset".into(), |i| i.to_string());
+        let input = texts.join("--- next\n");
+        let got = fact(Fact::SysctlPersisted, &input, || {
+            sysctl_d::persisted("net.ipv4.conf.lo.tag", &texts)
+        });
+        prop_assert_eq!(got, Ok(want), "{}", input);
+        Ok(())
+    });
+}
+
+#[test]
+fn cmdline_the_last_use_counts() {
+    let word = prop_oneof![
+        select(&["ro", "quiet", "x=\"a audit=9\"", "audits=1", "root=LABEL=a"][..])
+            .prop_map(|w| (w.to_string(), None)),
+        (0..100_u32).prop_map(|n| (format!("audit={n}"), Some(n.to_string()))),
+        (0..100_u32).prop_map(|n| (format!("audit=\"{n} b\""), Some(format!("{n} b")))),
+        Just(("audit".to_string(), Some("present".to_string()))),
+    ];
+    let words = vec((word, select(&[" ", "  ", "\t"][..])), 0..LINES);
+    check(CASES, words, |words| {
+        let mut want = "absent".to_string();
+        let mut text = String::new();
+        for ((word, value), blank) in words {
+            text += &format!("{word}{blank}");
+            want = value.unwrap_or(want);
+        }
+        let got = fact(Fact::KernelCmdline, &text, || {
+            Ok(cmdline::parameter("audit", &text))
+        });
+        prop_assert_eq!(got, Ok(want), "{}", text);
+        Ok(())
+    });
+}
+
+/// The module can load when its own line is there, whatever stands around it. An unknown line is
+/// an error.
+#[test]
+fn modprobe_d_an_own_line_is_seen() {
+    let lines = some_of(&[
+        "insmod /lib/modules/6.8/a.ko.zst ",
+        "insmod /lib/modules/6.8/b-c.ko key=1 ",
+        "builtin d",
+        "install /bin/false ",
+    ]);
+    let own = select(&["insmod /lib/modules/6.8/x-y.ko.xz ", "strange x_y"][..]);
+    check(
+        CASES,
+        (lines, own, any::<Index>()),
+        |(mut lines, own, at)| {
+            lines.insert(at.index(lines.len() + 1), own.to_string());
+            let text = lines.join("\n") + "\n";
+            let got = read("state", &text, || modprobe_d::state("x_y", &text));
+            if own.starts_with("insmod") {
+                prop_assert_eq!(got, Ok("loadable"), "{}", text);
+            } else {
+                prop_assert!(got.is_err(), "{:?}: {}", got, text);
+            }
+            Ok(())
+        },
+    );
+}
+
+/// Each count is in the value, or the read is an error: a line that is missing, that is there twice
+/// or that has no number is never a 0.
+#[test]
+fn apparmor_has_every_count() {
+    let numbers = (0..500_u32, 0..500_u32, 0..500_u32);
+    let fault = select(&["none", "missing", "doubled", "no number"][..]);
+    let names = some_of(&["   /usr/bin/man", "   9 profiles are in enforce mode."]);
+    check(
+        CASES,
+        (numbers, fault, 0..3_usize, names),
+        |((enforce, complain, unconfined), fault, i, names)| {
+            let mut lines = vec![
+                format!("{enforce} profiles are in enforce mode."),
+                format!("{complain} profiles are in complain mode."),
+                format!("{unconfined} processes are unconfined but have a profile defined."),
+            ];
+            match fault {
+                "missing" => drop(lines.remove(i)),
+                "doubled" => lines.push(lines[i].clone()),
+                "no number" => lines[i].insert(0, 'x'),
+                _ => {}
+            }
+            lines.splice(1..1, names);
+            let text = lines.join("\n") + "\n";
+            let got = fact(Fact::Apparmor, &text, || apparmor::counts(&text));
+            if fault == "none" {
+                let want = format!("enabled {enforce} {complain} {unconfined}");
+                prop_assert_eq!(got, Ok(want), "{}", text);
+            } else {
+                prop_assert!(got.is_err(), "{:?}: {}", got, text);
+            }
+            Ok(())
+        },
+    );
 }
 
 // --- systemd, dpkg, apt, os-release, approvers and cgroup -------------------------------------

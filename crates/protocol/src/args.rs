@@ -191,6 +191,43 @@ pub fn valid_pam_service(s: &str) -> bool {
             .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
 }
 
+/// The last parts of the kernel settings that hold a secret: the key of TCP Fast Open, and the secret
+/// behind the stable IPv6 addresses of an interface.
+const SECRET_SYSCTLS: [&str; 2] = ["tcp_fastopen_key", "stable_secret"];
+
+/// The key of a kernel setting: `^[a-z0-9_]+(\.[a-z0-9_-]+){1,6}$`, with a last part that is not
+/// `tcp_fastopen_key` or `stable_secret`, the two settings that hold a secret.
+pub fn valid_sysctl_key(s: &str) -> bool {
+    let mut parts = 0;
+    let plain = s.split('.').enumerate().all(|(i, part)| {
+        parts = i + 1;
+        !part.is_empty()
+            && part.bytes().all(|c| {
+                c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || (c == b'-' && i > 0)
+            })
+    });
+    let last = s.rsplit('.').next().unwrap_or_default();
+    plain && (2..=7).contains(&parts) && !SECRET_SYSCTLS.contains(&last)
+}
+
+/// The name of a kernel module: `^[a-z0-9_-]{1,56}$`. A name can start with `-`, so a command gives
+/// it after `--`.
+pub fn valid_module_name(s: &str) -> bool {
+    (1..=56).contains(&s.len())
+        && s.bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
+}
+
+/// The form of a key of `apt_setting`: `^[A-Za-z][A-Za-z0-9:_-]{0,63}$`. Every key of the table
+/// `apt_keys` has this form, now and later.
+pub fn valid_apt_key(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() <= 64
+        && b.first().is_some_and(u8::is_ascii_alphabetic)
+        && b.iter()
+            .all(|&c| c.is_ascii_alphanumeric() || matches!(c, b':' | b'_' | b'-'))
+}
+
 /// A guard delay: a decimal number of seconds in [`GUARD_DELAY_SECONDS`], 30 to 3600, with no
 /// leading zero.
 pub fn valid_guard_delay(s: &str) -> bool {

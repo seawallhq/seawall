@@ -21,13 +21,19 @@ use std::fmt;
 
 use crate::facts::escape;
 
+pub mod apparmor;
 pub mod approvers;
+pub mod apt_config;
 pub mod apt_sources;
+pub mod banner;
 pub mod cgroup;
+pub mod cmdline;
 pub mod config;
 pub mod dpkg_status;
+pub mod grub;
 pub mod limits;
 pub mod login_shell;
+pub mod modprobe_d;
 pub mod nft;
 pub mod nft_input;
 pub mod os_release;
@@ -37,6 +43,7 @@ pub mod shell_settings;
 pub mod ss;
 pub mod sshd;
 pub mod sudoers;
+pub mod sysctl_d;
 pub mod systemd_show;
 
 /// The input cannot be read as the fact needs it. The reason is a fixed text: the same as the

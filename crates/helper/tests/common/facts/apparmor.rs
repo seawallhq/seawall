@@ -1,9 +1,20 @@
-//! The cases of `apparmor`, declared only.
+//! The cases of `apparmor`.
 
 use protocol::facts::Fact;
 
-use super::FactCases;
+use super::{Counts, FactCases};
 
 pub fn cases() -> Vec<FactCases> {
-    vec![FactCases::declared(Fact::Apparmor, "x")]
+    let mut cases = FactCases::new(
+        Fact::Apparmor,
+        Counts {
+            refused: 1,
+            accepted: 1,
+            refused_in_batch: 1,
+            unknown_ids: 0,
+        },
+    );
+    cases.refuse(&["x"], "apparmor takes no argument");
+    cases.accept(&[]);
+    vec![cases]
 }

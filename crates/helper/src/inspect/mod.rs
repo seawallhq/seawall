@@ -142,6 +142,8 @@ pub trait Host {
     fn has_entry(&self, path: &Path) -> Result<bool, FsError>;
     /// Whether no run holds the lock file: [`fsops::lock_is_free`].
     fn lock_is_free(&self, path: &Path) -> Result<bool, FsError>;
+    /// The release of the running kernel: [`fsops::kernel_release`].
+    fn kernel_release(&self) -> String;
 }
 
 /// The machine the helper runs on, for one call of the helper.
@@ -261,6 +263,10 @@ impl Host for RealHost {
 
     fn lock_is_free(&self, path: &Path) -> Result<bool, FsError> {
         fsops::lock_is_free(path)
+    }
+
+    fn kernel_release(&self) -> String {
+        fsops::kernel_release()
     }
 }
 

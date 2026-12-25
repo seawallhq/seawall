@@ -3,7 +3,7 @@
 This crate holds what the helper and the tool must agree on.
 It holds the closed lists of facts, step types and health types, and the forms of their argument words.
 It also holds the closed tables of the step types, the account and `listening` tables, the exit codes, Debian version order and the form of `helper/SHA256SUMS`.
-The tables of the facts name the configuration files, their keys, the PAM services and the PAM arguments that the helper reads.
+The tables of the facts name the configuration files, their keys, the PAM services, the PAM arguments, the boot parameters, the login banners and the keys of APT that the helper reads.
 Every list has the values of "Closed lists" in [docs/designs/seawall.md](../../docs/designs/seawall.md), in the same order.
 The step types that the helper does not perform yet follow in `STEP_TYPES`.
 They come from "Step types" in [docs/designs/check_library.md](../../docs/designs/check_library.md).
@@ -99,12 +99,20 @@ The helper runs the programs of the program table, reads the files and passes th
 *   [src/parse/pam.rs](src/parse/pam.rs): `pam_stack`, the rules of a service with its includes expanded and its unknown arguments blanked.
     A hash word of `pam_unix.so` prints as the module reads it, and so does a number of `pam_unix.so` or `pam_faillock.so`.
 *   [src/parse/limits.rs](src/parse/limits.rs): `limits` from `limits.conf` and `limits.d`.
+*   [src/parse/sysctl_d.rs](src/parse/sysctl_d.rs): the running value of `sysctl` on one line, and `sysctl_persisted` from the files of the `sysctl.d` folders, with the rules of `systemd-sysctl`.
+*   [src/parse/cmdline.rs](src/parse/cmdline.rs): `kernel_cmdline` from `/proc/cmdline`, with the rules of the kernel.
+*   [src/parse/modprobe_d.rs](src/parse/modprobe_d.rs): `kmod` from `/proc/modules` and from the output of `modprobe -n -v --show-depends`.
+    It reads no file of `modprobe.d`, because `modprobe` does.
+*   [src/parse/grub.rs](src/parse/grub.rs): `grub_password` from the lines of `grub.cfg`.
+*   [src/parse/banner.rs](src/parse/banner.rs): `banner` from the text of a login banner.
+*   [src/parse/apparmor.rs](src/parse/apparmor.rs): `apparmor` from the text of `aa-status`.
+*   [src/parse/apt_config.rs](src/parse/apt_config.rs): `apt_setting` from the output of `apt-config dump`.
 *   [src/parse/sudoers.rs](src/parse/sudoers.rs): `sudo_defaults` and `sudo_rules` from the output of `cvtsudoers`, and the form of each field of their lines.
     It reads bytes, and prints a byte that is not UTF-8 as its own escape.
     The parser refuses the whole output when a line has a form that it does not know.
 *   [tests/args_tests.rs](tests/args_tests.rs), [tests/sums_tests.rs](tests/sums_tests.rs) and [tests/debver_tests.rs](tests/debver_tests.rs): each form at its edges, each refused sums file and the Debian version order of `deb-version(7)`.
 *   [tests/tables_tests.rs](tests/tables_tests.rs): the tables against the Fix column of [docs/designs/check_library_catalogue.md](../../docs/designs/check_library_catalogue.md), both ways.
-    The keys of `config_value` and the services of `pam_stack` must be those that the catalogue reads, and [helper/install.md](../../helper/install.md) must list the same keys.
+    The keys of `config_value` and the entries of the tables of `pam_stack`, `kernel_cmdline`, `banner` and `apt_setting` must be those that the catalogue reads, and [helper/install.md](../../helper/install.md) must list the same keys.
 *   `tests/facts_*.rs`, one file for each file of `src/facts/` whose facts the helper reads: the arguments of the facts and their parsers.
     Each parser runs on the recorded outputs, on each rule of the shell helper that it ports and on each form that it refuses.
     [tests/common/mod.rs](tests/common/mod.rs) reads the fixtures for them.
