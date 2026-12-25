@@ -548,11 +548,13 @@ restore 11
 run_merge
 expect_refuse MISSING "more than 10 clean rebases"
 
-# The patterns of the clean claim are the same text in both scripts.
+# The patterns of the clean claim are the same text in the three scripts.
 name="the same range-diff patterns"
 for pattern in PAIR_RE CHANGED_RE; do
   line="$(grep "^$pattern=" "$root/scripts/rebase-clean.sh")"
-  { [ -n "$line" ] && grep -qxF "$line" "$root/scripts/merge.sh"; } || fail "$pattern differs between rebase-clean.sh and merge.sh"
+  for copy in merge.sh check-integration.sh; do
+    { [ -n "$line" ] && grep -qxF "$line" "$root/scripts/$copy"; } || fail "$pattern differs between rebase-clean.sh and $copy"
+  done
 done
 
 if [ "$failures" -gt 0 ]; then

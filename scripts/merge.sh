@@ -560,9 +560,10 @@ fi
 # each leg, and the job integration follows them. A failed leg cancels the others, so for minutes a failed run
 # can be unfinished with no job integration. Prints one word:
 #   failed  a range job ended with another conclusion than success, cancelled or skipped
-#   open    no range job failed, and the job integration has not ended
+#   open    no range job failed, and the job integration has not ended, also when only the job plan is there
 #   closed  no range job failed, and the job integration has ended
-#   none    the run has no range job, as a run from before the split into legs, or one with no job yet
+#   none    the run has no range job and no job plan, as a run from before the split into legs, or one with no
+#           job yet
 # or "unreadable" with the reason. Only the jobs of the newest attempt of the run count.
 range_jobs() {
   local err out msg
@@ -582,7 +583,7 @@ range_jobs() {
     if (.jobs | type) != "array" or .total_count != (.jobs | length) then error("not every job") else .jobs end
     | map(if (.name | type) == "string" and (.status | type) == "string" then . else error("a job without its fields") end)
     | (map(select(.name | test("^range( \\(|$)")))) as $range
-    | if ($range | length) == 0 then "none"
+    | if ($range | length) == 0 and all(.[]; .name != "plan") then "none"
       elif any($range[]; .status == "completed" and
         (.conclusion | . != "success" and . != "cancelled" and . != "skipped")) then "failed"
       elif any(.[]; .name == "integration" and .status == "completed") then "closed"
@@ -1031,7 +1032,9 @@ if [ "$mode" = "dry-run" ]; then
 fi
 
 poll="${MERGE_SH_QUEUE_POLL:-30}"
-wait_limit="${MERGE_SH_QUEUE_WAIT:-3600}"
+# Two hours: the pull request can wait for its own range, then for the queue, then for a second build there after
+# the queue dropped one ahead of it.
+wait_limit="${MERGE_SH_QUEUE_WAIT:-7200}"
 if [ "$queue" = "queue" ] && ! { [[ "$poll" =~ ^[0-9]+$ ]] && [[ "$wait_limit" =~ ^[0-9]+$ ]]; }; then
   refuse_now "MERGE_SH_QUEUE_POLL and MERGE_SH_QUEUE_WAIT must be whole numbers of seconds"
 fi
@@ -1079,6 +1082,14 @@ if [ "$queue" = "queue" ]; then
           else
             out_polls=0
           fi
+          # Auto-merge waits for the required checks of the head, which never pass when the head's own range
+          # failed. It goes off, or GitHub could merge a later push whose records nobody checked.
+          if [ "$p_queued" = "false" ] && [ "$p_auto" = "auto" ] && [ "$(old_run_state "$head")" = "failure" ]; then
+            auto_note="auto-merge is off"
+            gh pr merge "$pr" --disable-auto </dev/null || auto_note="auto-merge is still on"
+            echo "ERROR: the integration run of PR #$pr failed on $head before the merge queue took it, $auto_note"
+            exit 1
+          fi
           ;;
       esac
     else
@@ -1125,6 +1136,31 @@ queue_check_run() {
   return 1
 }
 
+# queue_integration_run <merge commit>: the state of the newest merge_group run of
+# .github/workflows/integration.yml on the merge commit: success, failure, unfinished, missing, or "unreadable"
+# with the reason. GitHub merges when the job integration ends, and the run completes a moment later, so every
+# state but success and failure is read again, up to 5 times.
+queue_integration_run() {
+  local list run_state try
+  for ((try = 1; ; try++)); do
+    list="$(integration_runs "$1")"
+    case "$list" in
+      unreadable*) run_state="$list" ;;
+      *)
+        run_state="$(jq -r 'map(select(.event == "merge_group"))
+          | if length == 0 then "missing"
+            else (map(.started) | max) as $newest | map(select(.started == $newest) | .verdict)
+              | if any(. == "failure") then "failure" elif all(. == "success") then "success" else "unfinished" end
+            end' <<<"$list" 2>/dev/null)" || run_state="unreadable"
+        ;;
+    esac
+    case "$run_state" in success | failure) break ;; esac
+    [ "$try" -lt 5 ] || break
+    sleep "$poll"
+  done
+  echo "$run_state"
+}
+
 git fetch --quiet origin refs/heads/main
 if [ "$(git rev-parse --verify --quiet "$merge_commit^{tree}")" != "$(git rev-parse "$head^{tree}")" ]; then
   if [ "$queue" = "queue" ] && run_id="$(queue_check_run "$merge_commit")"; then
@@ -1133,5 +1169,15 @@ if [ "$(git rev-parse --verify --quiet "$merge_commit^{tree}")" != "$(git rev-pa
     echo "ERROR: PR #$pr is merged, but the merged tree differs from the checked tree. Run scripts/check.sh on the new main and tell the owner."
     exit 1
   fi
+fi
+# The integration workflow has no run on main, so the run of the merge queue on the merge commit is the proof that
+# the range passed on what is now on main. It also shows when integration is no required check of main any more.
+if [ "$queue" = "queue" ] && git cat-file -e "$main_sha:.github/workflows/integration.yml" 2>/dev/null; then
+  queue_state="$(queue_integration_run "$merge_commit")"
+  if [ "$queue_state" != "success" ]; then
+    echo "ERROR: PR #$pr is merged, but the integration run of the merge queue on $merge_commit is $queue_state"
+    exit 1
+  fi
+  echo "integration: SUCCESS in the merge queue on $merge_commit"
 fi
 echo "merge.sh: merged PR #$pr as $merge_commit"

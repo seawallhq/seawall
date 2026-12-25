@@ -735,7 +735,10 @@ pub mod linux {
     use checks::plants::Plants;
 
     use super::DEBIAN_PLANTED;
+    use crate::agent::Agent;
+    use crate::linux::admin_socket;
     use crate::tools::{Ctx, GatewaySpec, Outcome, Record, Role, head, machine_of, swap_host_key};
+    use crate::with_put_back;
 
     /// `full-check`: `seawall check` of the planted and clean machines of the chosen
     /// distributions exits 1, with the states of [`full_check`](super::full_check).
@@ -836,21 +839,98 @@ pub mod linux {
         Ok(Outcome::Done)
     }
 
-    /// `helper-checksum`: the gateway whose `helper/SHA256SUMS` has 64 zeros as its x86_64 line
-    /// refuses the clean machine of the first chosen distribution with `helper_checksum_mismatch`.
-    pub fn helper_checksum(ctx: &mut Ctx) -> Result<Outcome, String> {
+    /// The helper of a machine.
+    const HELPER: &str = "/usr/local/sbin/seawall-helper";
+
+    /// The machine's own helper while [`helper_checksum`] has another file in its place.
+    const FIRST_HELPER: &str = "/usr/local/sbin/seawall-helper.range-first";
+
+    /// Puts a copy of the helper with one more byte in its place: `sh -c <this> sh <helper> <first>`.
+    /// The first file keeps its inode under the name `<first>`, and the copy takes the place with one
+    /// rename, so no half-written file is ever the helper.
+    const CHANGE_HELPER: &str = r#"set -e
+new=$1.range-changed
+/usr/bin/cp -p "$1" "$new"
+printf x >>"$new"
+/usr/bin/ln "$1" "$2"
+/usr/bin/mv -f "$new" "$1"
+"#;
+
+    /// Puts the first file back, also after a [`CHANGE_HELPER`] that ended early.
+    const RESTORE_HELPER: &str = r#"set -e
+/usr/bin/rm -f "$1.range-changed"
+if [ -e "$2" ]; then /usr/bin/mv -f "$2" "$1"; fi
+"#;
+
+    /// Runs one of the two scripts on the machine.
+    async fn helper_script(agent: &mut Agent, machine: &str, script: &str) -> Result<(), String> {
+        let args = ["-c", script, "sh", HELPER, FIRST_HELPER];
+        let run = agent.exec("/bin/sh", &args).await?;
+        if run.exit != 0 {
+            return Err(format!(
+                "{machine}: the script on {HELPER} exited {}: {}",
+                run.exit,
+                head(&run.stderr, 300)
+            ));
+        }
+        Ok(())
+    }
+
+    /// The line of `sha256sum` for the helper of the machine.
+    async fn helper_sum(agent: &mut Agent, machine: &str) -> Result<Vec<u8>, String> {
+        let run = agent.exec("/usr/bin/sha256sum", &[HELPER]).await?;
+        if run.exit != 0 {
+            return Err(format!(
+                "{machine}: sha256sum {HELPER} exited {}: {}",
+                run.exit,
+                head(&run.stderr, 300)
+            ));
+        }
+        Ok(run.stdout)
+    }
+
+    /// `helper-checksum`: with one more byte in the helper of the clean machine of the first chosen
+    /// distribution, the gateway of the tree refuses that machine with `helper_checksum_mismatch`.
+    /// The case puts the first file back also after a failure.
+    pub async fn helper_checksum(ctx: &mut Ctx) -> Result<Outcome, String> {
         let clean = ctx.first(Role::Clean)?.name.clone();
+        let mut agent = Agent::connect(&admin_socket(&ctx.run, &clean)?, &clean).await?;
+        let left = agent.exec("/usr/bin/test", &["-e", FIRST_HELPER]).await?;
+        if left.exit != 1 {
+            return Err(format!(
+                "{clean}: {FIRST_HELPER} exists: an earlier run did not put the helper back. Move \
+                 it to {HELPER}, or start a new range"
+            ));
+        }
+        let first = helper_sum(&mut agent, &clean).await?;
+        let result = match helper_script(&mut agent, &clean, CHANGE_HELPER).await {
+            Ok(()) => refuses_the_helper(ctx, &clean),
+            Err(e) => Err(e),
+        };
+        let mut put_back = helper_script(&mut agent, &clean, RESTORE_HELPER).await;
+        if put_back.is_ok() {
+            put_back = match helper_sum(&mut agent, &clean).await {
+                Ok(now) if now == first => Ok(()),
+                Ok(_) => Err(format!("{clean}: {HELPER} is not the first file")),
+                Err(e) => Err(e),
+            };
+        }
+        with_put_back(result, put_back)?;
+        Ok(Outcome::Done)
+    }
+
+    /// The gateway of the tree refuses the machine with `helper_checksum_mismatch`.
+    fn refuses_the_helper(ctx: &mut Ctx, clean: &str) -> Result<(), String> {
         let host = ctx.target_host.clone();
-        let scope = ctx.write_scope("helper-checksum", &[(&clean, &host)])?;
+        let scope = ctx.write_scope("helper-checksum", &[(clean, &host)])?;
         ctx.gateway(GatewaySpec {
-            gateway: "gateway-helper",
+            gateway: "gateway-main",
             scope,
             record: Record::Inspect,
         })?;
-        let out = ctx.seawall(&["check", "--target", &clean])?;
+        let out = ctx.seawall(&["check", "--target", clean])?;
         out.expect_exit(&[1])?;
-        super::refused(&out.json, &clean, "helper_checksum_mismatch")?;
-        Ok(Outcome::Done)
+        super::refused(&out.json, clean, "helper_checksum_mismatch")
     }
 
     /// `helper-fails`: the gateway whose package check names `seawall-range-broken` gets
@@ -862,7 +942,7 @@ pub mod linux {
         let host = ctx.target_host.clone();
         let scope = ctx.write_scope("helper-fails", &[(DEBIAN_PLANTED, &host)])?;
         ctx.gateway(GatewaySpec {
-            gateway: "gateway-broken",
+            gateway: "gateway-changed",
             scope,
             record: Record::Inspect,
         })?;

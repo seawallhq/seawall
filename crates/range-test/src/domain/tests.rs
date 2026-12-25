@@ -433,15 +433,16 @@ async fn a_cleanup_without_an_end_is_killed_and_its_docker_call_ends_later() {
 }
 
 /// Linux refuses to start a script that a process has open for writing. macOS starts it, so this
-/// test checks nothing there.
+/// test checks nothing there. The full size is for the daily run and a release (`SEAWALL_CHECK_ALL`).
 #[cfg(target_os = "linux")]
 #[test]
 fn scripts_start_while_other_threads_write_and_start_theirs() {
+    let scripts = if crate::check_all() { 125 } else { 5 };
     std::thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| {
                 let folder = Folder::new();
-                for n in 0..125 {
+                for n in 0..scripts {
                     let path = folder.script(&format!("script-{n}"), "exit 0");
                     let status = std::process::Command::new(&path).status();
                     assert!(status.expect("a start").success());

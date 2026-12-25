@@ -262,6 +262,8 @@ jobs="$(legs 2 "$bad" "$busy")"
 expect "a success, then a run with a failed leg" "$success" "SUCCESS, but a range job of the newest run failed"
 jobs="$(legs 2 "$ok" "$busy")"
 expect "a success, then a run whose legs run" "$success" UNFINISHED
+jobs="2 $busy plan"
+expect "a success, then a run with only its job plan" "$success" UNFINISHED
 jobs=ERROR
 expect "the jobs of a newer run cannot be read" "$success" "unreadable (gh api: HTTP 502: Bad Gateway)"
 jobs="2 $busy integration"

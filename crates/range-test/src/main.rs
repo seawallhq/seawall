@@ -1,15 +1,16 @@
 //! `seawall-range-test`: the range test of check_library.md, "Testing", "On the range".
 //!
 //! It runs every range case against the machines of one run of `range/up.sh`. It builds the
-//! gateway, the executor and the command line of the tree, and three gateways from changed
-//! copies of the tree, and runs the checks and the fixes through them ([`inspect`], [`fixes`],
+//! gateway, the executor and the command line of the tree, and one gateway from a changed
+//! copy of the tree, and runs the checks and the fixes through them ([`inspect`], [`fixes`],
 //! [`expected`], [`tools`]). It talks to the machines over SSH, with the keys and the pinned host
 //! keys of the run folder. The fix cases and `refused-forced` read each fact and `pending` as
 //! `seawall-read` over SSH, and `guard-reverse`, `firewall-persist`, `firewall-reload`,
-//! `state-kinds` and `by-hand` apply their steps as `seawall-write`. Only `signed-plans`, `hardware-keys-only`,
-//! `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand` and the three cases of
-//! [`way_in`] use the admin channel, the QEMU guest agent of [`agent`]. The first four and
-//! `state-kinds` read machine state through it,
+//! `state-kinds` and `by-hand` apply their steps as `seawall-write`. Only `helper-checksum`, `signed-plans`,
+//! `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`,
+//! `by-hand` and the three cases of [`way_in`] use the admin channel, the QEMU guest agent of [`agent`].
+//! `helper-checksum` changes the helper of a clean machine through it and puts the first file back. The next
+//! four and `state-kinds` read machine state through it,
 //! and `hardware-keys-only` also changes the approvers file through it. `firewall-persist` restarts its machines through it and changes an
 //! nftables table while the helper reads the rules. After a failure, it also reads the state of its
 //! machine through it, and then the state of the processors from QEMU ([`qmp`]) and the last console
@@ -26,8 +27,10 @@
 //!     `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand` ([`fixes`]).
 //! *   `way-in`, `way-in-cut` and `way-in-old`: the sockets of the way in, a connection that breaks,
 //!     and the way in of an earlier version ([`way_in`]).
-//! *   `refused-forced`: every refused case of the helper's tests, sent through the forced
-//!     commands of `seawall-read` and `seawall-write` on each machine, must be refused.
+//! *   `refused-forced`: the refused cases of the helper's tests, sent through the forced
+//!     commands of `seawall-read` and `seawall-write`, must be refused: every case on each planted
+//!     machine, and one on each other machine. With `SEAWALL_CHECK_ALL=true`, every machine gets
+//!     every case.
 //! *   `signed-plans`: on the planted machine, a plan of `account_lock guest` signed with the
 //!     range's approver key applies and reverses, and an unsigned plan, a plan with changed words,
 //!     an expired plan, a plan signed by a key that is not enrolled, a plan for another target's
@@ -84,7 +87,7 @@ mod qmp;
 mod tools;
 mod way_in;
 
-use tools::Distribution;
+use tools::{Distribution, Role};
 
 /// The refused cases of `crates/helper/tests/refused_input.rs` and `binary.rs`, from the same
 /// file, so the three runs cannot drift apart. The module may use only `protocol` and the
@@ -458,6 +461,22 @@ fn sent_cases() -> (Vec<Sent>, usize) {
         }
     }
     (sent, not_sent)
+}
+
+/// Whether the run has everything that a pull request leaves out, as `scripts/check.sh` reads it.
+fn check_all() -> bool {
+    std::env::var("SEAWALL_CHECK_ALL").is_ok_and(|v| v == "true")
+}
+
+/// The cases that `refused-forced` sends as each account to a machine of the role. A planted machine
+/// gets every case, and so does each machine when `all` is set. The helper and the key lines are the same
+/// on every machine, so another machine gets one case: it shows that they are connected there.
+fn cases_for(sent: &[Sent], role: Role, all: bool) -> &[Sent] {
+    if all || role == Role::Planted {
+        sent
+    } else {
+        &sent[..sent.len().min(1)]
+    }
 }
 
 /// The account that the signed step locks. It is planted unlocked, and the fix cases leave it
@@ -1103,9 +1122,9 @@ mod linux {
     use super::{
         APT_UNITS, Account, Args, CallRecord, LOCKED, OBJECT, ObjectState, PlanBlock, Snapshot,
         Target, VALID_FOR, account_lock_block, apply_command, apt_jobs_line, call_line,
-        cancel_command, check_done, check_refusal, compare, hardware_approvers, hardware_fact,
-        hardware_signature, host_key_fingerprint, load_scope, new_plan_id, refused_plans,
-        sent_cases, signed_input, signed_input_with, with_put_back,
+        cancel_command, cases_for, check_all, check_done, check_refusal, compare,
+        hardware_approvers, hardware_fact, hardware_signature, host_key_fingerprint, load_scope,
+        new_plan_id, refused_plans, sent_cases, signed_input, signed_input_with, with_put_back,
     };
     use protocol::parse::approvers::HARDWARE_KEYS_ONLY;
 
@@ -1250,15 +1269,16 @@ mod linux {
         Ok(out.stdout)
     }
 
-    /// The case `refused-forced`: each sendable refused case, through the forced command of
-    /// each account on each machine of the chosen distributions, is refused by the front, and `inspect pending` reads the same on each machine before and
+    /// The case `refused-forced`: each case of [`cases_for`], through the forced command of
+    /// each account on each machine of the chosen distributions, is refused by the front, and
+    /// `inspect pending` reads the same on each machine before and
     /// after. On each clean machine, it reads `none`.
     pub async fn refused_forced(ctx: &Ctx) -> Result<Outcome, String> {
         let run = ctx.run.as_path();
         let all = read_scope(run)?;
         let mut targets = Vec::new();
         for machine in ctx.of(&[Role::Default, Role::Clean, Role::Planted]) {
-            targets.push(find(&all, &machine.name)?.clone());
+            targets.push((find(&all, &machine.name)?.clone(), machine.role));
         }
         let clean: Vec<&str> = ctx
             .of(&[Role::Clean])
@@ -1268,16 +1288,20 @@ mod linux {
         let read_key = load_key(run, Account::Read)?;
         let write_key = load_key(run, Account::Write)?;
         let (sent, not_sent) = sent_cases();
-        println!(
-            "range-test: refused-forced sends {} cases as each account to each of {} machines; {not_sent} cases cannot pass the forced command and are not sent",
-            sent.len(),
-            targets.len()
-        );
+        let everywhere = check_all();
+        for (target, role) in &targets {
+            println!(
+                "range-test: refused-forced sends {} of {} cases as each account to {}; {not_sent} cases cannot pass the forced command and are not sent",
+                cases_for(&sent, *role, everywhere).len(),
+                sent.len(),
+                target.name
+            );
+        }
         if sent.is_empty() {
             return Err("no case was sent".to_string());
         }
         let mut before = Vec::new();
-        for target in &targets {
+        for (target, _) in &targets {
             let pending = pending(target, Arc::clone(&read_key)).await?;
             if clean.contains(&target.name.as_str())
                 && String::from_utf8_lossy(&pending).trim_end_matches('\n') != "none"
@@ -1290,7 +1314,7 @@ mod linux {
             }
             before.push(pending);
         }
-        for target in &targets {
+        for (target, role) in &targets {
             for account in Account::ALL {
                 let key = match account {
                     Account::Read => Arc::clone(&read_key),
@@ -1298,7 +1322,7 @@ mod linux {
                 };
                 let mut session = Session::connect(target, account, key).await?;
                 let mut result = Ok(());
-                for case in &sent {
+                for case in cases_for(&sent, *role, everywhere) {
                     result = match session.call(&case.command, None).await {
                         Ok(out) => check_refusal(&case.reason, out.exit, &out.stdout, &out.stderr)
                             .map_err(|e| format!("{}: {:?}: {e}", session.what, case.command)),
@@ -1312,7 +1336,7 @@ mod linux {
                 result?;
             }
         }
-        for (target, before) in targets.iter().zip(&before) {
+        for ((target, _), before) in targets.iter().zip(&before) {
             let after = pending(target, Arc::clone(&read_key)).await?;
             if &after != before {
                 return Err(format!(
@@ -1772,7 +1796,7 @@ mod linux {
             "full-check" => inspect::linux::full_check(ctx),
             "clean-target" => inspect::linux::clean_target(ctx),
             "host-key" => inspect::linux::host_key(ctx),
-            "helper-checksum" => inspect::linux::helper_checksum(ctx),
+            "helper-checksum" => inspect::linux::helper_checksum(ctx).await,
             "helper-fails" => inspect::linux::helper_fails(ctx),
             "detect" => inspect::linux::detect(ctx),
             "default-expected" => exp::linux::default_expected(ctx),
@@ -2357,6 +2381,20 @@ mod tests {
         assert_eq!(reason(&["load-ruleset"]), "unknown mode");
         assert_eq!(reason(&["apply", "load-tables"]), "the reason of the tests");
         assert_eq!(reason(&[]), "the reason of the tests");
+    }
+
+    #[test]
+    fn who_gets_every_refused_case() {
+        let (sent, _) = sent_cases();
+        for (role, all, want) in [
+            (Role::Planted, false, sent.len()),
+            (Role::Clean, false, 1),
+            (Role::Default, false, 1),
+            (Role::Clean, true, sent.len()),
+            (Role::Default, true, sent.len()),
+        ] {
+            assert_eq!(cases_for(&sent, role, all).len(), want, "{role:?} {all}");
+        }
     }
 
     #[test]
