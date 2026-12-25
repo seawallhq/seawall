@@ -1380,7 +1380,6 @@ clean = [{ action = "write_file", path = "/etc/systemd/coredump.conf.d/zz-seawal
 values = [
   { fact = "package_version", argument = "systemd-coredump", planted_value = "257.13-1~deb13u1", clean_value = "not-installed" },
   { fact = "config_value", argument = "coredump Storage", planted_value = "unset", clean_value = "none" },
-  { fact = "config_value", argument = "coredump ProcessSizeMax", planted_value = "unset", clean_value = "0" },
 ]
 
 [[plant]]
@@ -1391,7 +1390,6 @@ clean = [{ action = "write_file", path = "/etc/systemd/coredump.conf.d/zz-seawal
 values = [
   { fact = "package_version", argument = "systemd-coredump", planted_value = "255.4-1ubuntu8.19", clean_value = "not-installed" },
   { fact = "config_value", argument = "coredump Storage", planted_value = "unset", clean_value = "none" },
-  { fact = "config_value", argument = "coredump ProcessSizeMax", planted_value = "unset", clean_value = "0" },
 ]
 
 [[plant]]
@@ -1402,7 +1400,6 @@ clean = [{ action = "write_file", path = "/etc/systemd/coredump.conf.d/zz-seawal
 values = [
   { fact = "package_version", argument = "systemd-coredump", planted_value = "252.39-1~deb12u2", clean_value = "not-installed" },
   { fact = "config_value", argument = "coredump Storage", planted_value = "unset", clean_value = "none" },
-  { fact = "config_value", argument = "coredump ProcessSizeMax", planted_value = "unset", clean_value = "0" },
 ]
 
 [[plant]]
@@ -1413,7 +1410,6 @@ clean = [{ action = "write_file", path = "/etc/systemd/coredump.conf.d/zz-seawal
 values = [
   { fact = "package_version", argument = "systemd-coredump", planted_value = "249.11-0ubuntu3.23", clean_value = "not-installed" },
   { fact = "config_value", argument = "coredump Storage", planted_value = "unset", clean_value = "none" },
-  { fact = "config_value", argument = "coredump ProcessSizeMax", planted_value = "unset", clean_value = "0" },
 ]
 
 [[plant]]
@@ -3634,8 +3630,9 @@ values = [{ fact = "file_meta", argument = "shells", planted_value = "file 0646 
 
 # The variant dpkg-unreadable: a line without a colon at the end of the dpkg status file is not
 # a dpkg field, so dpkg-query exits 2, the helper's read fails and the check is check_failed
-# with the reason read_failed. The read has no planted value: it fails. The read of the package at
-# fails too, so at-allow-exists is check_failed there as well.
+# with the reason read_failed. The read has no planted value: it fails. The reads of the packages at,
+# vlock and systemd-coredump fail too, so at-allow-exists, boot-console-lock-tool and
+# boot-coredump-storage-off are check_failed there as well.
 [[plant]]
 check = "package-below-fixed"
 variant = "dpkg-unreadable"

@@ -26,7 +26,7 @@ pub const BOOT_CHECKS: [BootRow; 17] = [
     ("boot-banner-motd", "hardening", true, false, None, &["banner motd"]),
     ("boot-console-lock-tool", "hardening", false, false, None, &["package_version vlock"]),
     ("boot-core-dumps-limited", "privilege-escalation", true, true, Some("limits core-0"), &["limits core"]),
-    ("boot-coredump-storage-off", "privilege-escalation", false, true, Some("coredump Storage-none"), &["package_version systemd-coredump", "config_value coredump Storage", "config_value coredump ProcessSizeMax"]),
+    ("boot-coredump-storage-off", "privilege-escalation", false, true, Some("coredump Storage-none"), &["package_version systemd-coredump", "config_value coredump Storage"]),
     ("boot-fips-mode", "privilege-escalation", false, false, None, &["sysctl crypto.fips_enabled"]),
     ("boot-grub-cfg-perms", "privilege-escalation", true, true, None, &["file_meta grub_cfg"]),
     ("boot-grub-password", "initial-access", false, false, None, &["grub_password"]),

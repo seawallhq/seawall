@@ -1277,7 +1277,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'net.ipv4.ip_forward = 1
 ' >'/etc/sysctl.d/zz-seawall-range-0-net.ipv4.ip_forward.conf'
 sysctl -q -w 'net.ipv4.ip_forward'='1'
-[ "$(sysctl -n 'net.ipv4.ip_forward')" = '1' ] || { echo "the kernel did not take" 'net.ipv4.ip_forward'='1' >&2; exit 1; }
+[ "$(sysctl -n 'net.ipv4.ip_forward' | tr -s '\t ' ' ')" = '1' ] || { echo "the kernel did not take" 'net.ipv4.ip_forward'='1' >&2; exit 1; }
 
 # sysctl-ipv6-forwarding-off
 mkdir -p '/etc/sysctl.d'
@@ -1285,7 +1285,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'net.ipv6.conf.all.forwarding = 1
 ' >'/etc/sysctl.d/zz-seawall-range-0-net.ipv6.conf.all.forwarding.conf'
 sysctl -q -w 'net.ipv6.conf.all.forwarding'='1'
-[ "$(sysctl -n 'net.ipv6.conf.all.forwarding')" = '1' ] || { echo "the kernel did not take" 'net.ipv6.conf.all.forwarding'='1' >&2; exit 1; }
+[ "$(sysctl -n 'net.ipv6.conf.all.forwarding' | tr -s '\t ' ' ')" = '1' ] || { echo "the kernel did not take" 'net.ipv6.conf.all.forwarding'='1' >&2; exit 1; }
 
 # sysctl-tcp-syncookies
 mkdir -p '/etc/sysctl.d'
@@ -1293,7 +1293,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'net.ipv4.tcp_syncookies = 0
 ' >'/etc/sysctl.d/zz-seawall-range-net.ipv4.tcp_syncookies.conf'
 sysctl -q -w 'net.ipv4.tcp_syncookies'='0'
-[ "$(sysctl -n 'net.ipv4.tcp_syncookies')" = '0' ] || { echo "the kernel did not take" 'net.ipv4.tcp_syncookies'='0' >&2; exit 1; }
+[ "$(sysctl -n 'net.ipv4.tcp_syncookies' | tr -s '\t ' ' ')" = '0' ] || { echo "the kernel did not take" 'net.ipv4.tcp_syncookies'='0' >&2; exit 1; }
 
 # sysctl-aslr-full
 mkdir -p '/etc/sysctl.d'
@@ -1301,7 +1301,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'kernel.randomize_va_space = 0
 ' >'/etc/sysctl.d/zz-seawall-range-kernel.randomize_va_space.conf'
 sysctl -q -w 'kernel.randomize_va_space'='0'
-[ "$(sysctl -n 'kernel.randomize_va_space')" = '0' ] || { echo "the kernel did not take" 'kernel.randomize_va_space'='0' >&2; exit 1; }
+[ "$(sysctl -n 'kernel.randomize_va_space' | tr -s '\t ' ' ')" = '0' ] || { echo "the kernel did not take" 'kernel.randomize_va_space'='0' >&2; exit 1; }
 
 # sysctl-bpf-jit-harden
 mkdir -p '/etc/sysctl.d'
@@ -1309,7 +1309,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'net.core.bpf_jit_harden = 0
 ' >'/etc/sysctl.d/zz-seawall-range-net.core.bpf_jit_harden.conf'
 sysctl -q -w 'net.core.bpf_jit_harden'='0'
-[ "$(sysctl -n 'net.core.bpf_jit_harden')" = '0' ] || { echo "the kernel did not take" 'net.core.bpf_jit_harden'='0' >&2; exit 1; }
+[ "$(sysctl -n 'net.core.bpf_jit_harden' | tr -s '\t ' ' ')" = '0' ] || { echo "the kernel did not take" 'net.core.bpf_jit_harden'='0' >&2; exit 1; }
 
 # sysctl-dmesg-restrict
 mkdir -p '/etc/sysctl.d'
@@ -1317,7 +1317,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'kernel.dmesg_restrict = 0
 ' >'/etc/sysctl.d/zz-seawall-range-kernel.dmesg_restrict.conf'
 sysctl -q -w 'kernel.dmesg_restrict'='0'
-[ "$(sysctl -n 'kernel.dmesg_restrict')" = '0' ] || { echo "the kernel did not take" 'kernel.dmesg_restrict'='0' >&2; exit 1; }
+[ "$(sysctl -n 'kernel.dmesg_restrict' | tr -s '\t ' ' ')" = '0' ] || { echo "the kernel did not take" 'kernel.dmesg_restrict'='0' >&2; exit 1; }
 
 # sysctl-kexec-off
 rm -f -- '/etc/sysctl.d/zz-seawall-range-kernel.kexec_load_disabled.conf'
@@ -1328,7 +1328,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'kernel.kptr_restrict = 0
 ' >'/etc/sysctl.d/zz-seawall-range-kernel.kptr_restrict.conf'
 sysctl -q -w 'kernel.kptr_restrict'='0'
-[ "$(sysctl -n 'kernel.kptr_restrict')" = '0' ] || { echo "the kernel did not take" 'kernel.kptr_restrict'='0' >&2; exit 1; }
+[ "$(sysctl -n 'kernel.kptr_restrict' | tr -s '\t ' ' ')" = '0' ] || { echo "the kernel did not take" 'kernel.kptr_restrict'='0' >&2; exit 1; }
 
 # sysctl-protected-fifos
 mkdir -p '/etc/sysctl.d'
@@ -1336,7 +1336,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'fs.protected_fifos = 0
 ' >'/etc/sysctl.d/zz-seawall-range-fs.protected_fifos.conf'
 sysctl -q -w 'fs.protected_fifos'='0'
-[ "$(sysctl -n 'fs.protected_fifos')" = '0' ] || { echo "the kernel did not take" 'fs.protected_fifos'='0' >&2; exit 1; }
+[ "$(sysctl -n 'fs.protected_fifos' | tr -s '\t ' ' ')" = '0' ] || { echo "the kernel did not take" 'fs.protected_fifos'='0' >&2; exit 1; }
 
 # sysctl-protected-hardlinks
 mkdir -p '/etc/sysctl.d'
@@ -1344,7 +1344,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'fs.protected_hardlinks = 0
 ' >'/etc/sysctl.d/zz-seawall-range-fs.protected_hardlinks.conf'
 sysctl -q -w 'fs.protected_hardlinks'='0'
-[ "$(sysctl -n 'fs.protected_hardlinks')" = '0' ] || { echo "the kernel did not take" 'fs.protected_hardlinks'='0' >&2; exit 1; }
+[ "$(sysctl -n 'fs.protected_hardlinks' | tr -s '\t ' ' ')" = '0' ] || { echo "the kernel did not take" 'fs.protected_hardlinks'='0' >&2; exit 1; }
 
 # sysctl-protected-regular
 mkdir -p '/etc/sysctl.d'
@@ -1352,7 +1352,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'fs.protected_regular = 0
 ' >'/etc/sysctl.d/zz-seawall-range-fs.protected_regular.conf'
 sysctl -q -w 'fs.protected_regular'='0'
-[ "$(sysctl -n 'fs.protected_regular')" = '0' ] || { echo "the kernel did not take" 'fs.protected_regular'='0' >&2; exit 1; }
+[ "$(sysctl -n 'fs.protected_regular' | tr -s '\t ' ' ')" = '0' ] || { echo "the kernel did not take" 'fs.protected_regular'='0' >&2; exit 1; }
 
 # sysctl-protected-symlinks
 mkdir -p '/etc/sysctl.d'
@@ -1360,7 +1360,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'fs.protected_symlinks = 0
 ' >'/etc/sysctl.d/zz-seawall-range-fs.protected_symlinks.conf'
 sysctl -q -w 'fs.protected_symlinks'='0'
-[ "$(sysctl -n 'fs.protected_symlinks')" = '0' ] || { echo "the kernel did not take" 'fs.protected_symlinks'='0' >&2; exit 1; }
+[ "$(sysctl -n 'fs.protected_symlinks' | tr -s '\t ' ' ')" = '0' ] || { echo "the kernel did not take" 'fs.protected_symlinks'='0' >&2; exit 1; }
 
 # sysctl-ptrace-scope
 mkdir -p '/etc/sysctl.d'
@@ -1368,7 +1368,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'kernel.yama.ptrace_scope = 0
 ' >'/etc/sysctl.d/zz-seawall-range-kernel.yama.ptrace_scope.conf'
 sysctl -q -w 'kernel.yama.ptrace_scope'='0'
-[ "$(sysctl -n 'kernel.yama.ptrace_scope')" = '0' ] || { echo "the kernel did not take" 'kernel.yama.ptrace_scope'='0' >&2; exit 1; }
+[ "$(sysctl -n 'kernel.yama.ptrace_scope' | tr -s '\t ' ' ')" = '0' ] || { echo "the kernel did not take" 'kernel.yama.ptrace_scope'='0' >&2; exit 1; }
 
 # sysctl-suid-dumpable-off
 mkdir -p '/etc/sysctl.d'
@@ -1376,7 +1376,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'fs.suid_dumpable = 1
 ' >'/etc/sysctl.d/zz-seawall-range-fs.suid_dumpable.conf'
 sysctl -q -w 'fs.suid_dumpable'='1'
-[ "$(sysctl -n 'fs.suid_dumpable')" = '1' ] || { echo "the kernel did not take" 'fs.suid_dumpable'='1' >&2; exit 1; }
+[ "$(sysctl -n 'fs.suid_dumpable' | tr -s '\t ' ' ')" = '1' ] || { echo "the kernel did not take" 'fs.suid_dumpable'='1' >&2; exit 1; }
 
 # sysctl-unprivileged-bpf-off
 mkdir -p '/etc/sysctl.d'
@@ -1384,7 +1384,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'kernel.unprivileged_bpf_disabled = 0
 ' >'/etc/sysctl.d/zz-seawall-range-kernel.unprivileged_bpf_disabled.conf'
 sysctl -q -w 'kernel.unprivileged_bpf_disabled'='0'
-[ "$(sysctl -n 'kernel.unprivileged_bpf_disabled')" = '0' ] || { echo "the kernel did not take" 'kernel.unprivileged_bpf_disabled'='0' >&2; exit 1; }
+[ "$(sysctl -n 'kernel.unprivileged_bpf_disabled' | tr -s '\t ' ' ')" = '0' ] || { echo "the kernel did not take" 'kernel.unprivileged_bpf_disabled'='0' >&2; exit 1; }
 
 # sysctl-ipv4-all-log-martians
 mkdir -p '/etc/sysctl.d'
@@ -1392,7 +1392,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'net.ipv4.conf.all.log_martians = 0
 ' >'/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.all.log_martians.conf'
 sysctl -q -w 'net.ipv4.conf.all.log_martians'='0'
-[ "$(sysctl -n 'net.ipv4.conf.all.log_martians')" = '0' ] || { echo "the kernel did not take" 'net.ipv4.conf.all.log_martians'='0' >&2; exit 1; }
+[ "$(sysctl -n 'net.ipv4.conf.all.log_martians' | tr -s '\t ' ' ')" = '0' ] || { echo "the kernel did not take" 'net.ipv4.conf.all.log_martians'='0' >&2; exit 1; }
 
 # sysctl-ipv4-default-log-martians
 mkdir -p '/etc/sysctl.d'
@@ -1400,7 +1400,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'net.ipv4.conf.default.log_martians = 0
 ' >'/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.default.log_martians.conf'
 sysctl -q -w 'net.ipv4.conf.default.log_martians'='0'
-[ "$(sysctl -n 'net.ipv4.conf.default.log_martians')" = '0' ] || { echo "the kernel did not take" 'net.ipv4.conf.default.log_martians'='0' >&2; exit 1; }
+[ "$(sysctl -n 'net.ipv4.conf.default.log_martians' | tr -s '\t ' ' ')" = '0' ] || { echo "the kernel did not take" 'net.ipv4.conf.default.log_martians'='0' >&2; exit 1; }
 
 # sysctl-icmp-bogus-ignored
 mkdir -p '/etc/sysctl.d'
@@ -1408,7 +1408,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'net.ipv4.icmp_ignore_bogus_error_responses = 0
 ' >'/etc/sysctl.d/zz-seawall-range-net.ipv4.icmp_ignore_bogus_error_responses.conf'
 sysctl -q -w 'net.ipv4.icmp_ignore_bogus_error_responses'='0'
-[ "$(sysctl -n 'net.ipv4.icmp_ignore_bogus_error_responses')" = '0' ] || { echo "the kernel did not take" 'net.ipv4.icmp_ignore_bogus_error_responses'='0' >&2; exit 1; }
+[ "$(sysctl -n 'net.ipv4.icmp_ignore_bogus_error_responses' | tr -s '\t ' ' ')" = '0' ] || { echo "the kernel did not take" 'net.ipv4.icmp_ignore_bogus_error_responses'='0' >&2; exit 1; }
 
 # sysctl-icmp-broadcasts-ignored
 mkdir -p '/etc/sysctl.d'
@@ -1416,7 +1416,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'net.ipv4.icmp_echo_ignore_broadcasts = 0
 ' >'/etc/sysctl.d/zz-seawall-range-net.ipv4.icmp_echo_ignore_broadcasts.conf'
 sysctl -q -w 'net.ipv4.icmp_echo_ignore_broadcasts'='0'
-[ "$(sysctl -n 'net.ipv4.icmp_echo_ignore_broadcasts')" = '0' ] || { echo "the kernel did not take" 'net.ipv4.icmp_echo_ignore_broadcasts'='0' >&2; exit 1; }
+[ "$(sysctl -n 'net.ipv4.icmp_echo_ignore_broadcasts' | tr -s '\t ' ' ')" = '0' ] || { echo "the kernel did not take" 'net.ipv4.icmp_echo_ignore_broadcasts'='0' >&2; exit 1; }
 
 # sysctl-ipv4-all-accept-redirects-off
 mkdir -p '/etc/sysctl.d'
@@ -1424,7 +1424,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'net.ipv4.conf.all.accept_redirects = 1
 ' >'/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.all.accept_redirects.conf'
 sysctl -q -w 'net.ipv4.conf.all.accept_redirects'='1'
-[ "$(sysctl -n 'net.ipv4.conf.all.accept_redirects')" = '1' ] || { echo "the kernel did not take" 'net.ipv4.conf.all.accept_redirects'='1' >&2; exit 1; }
+[ "$(sysctl -n 'net.ipv4.conf.all.accept_redirects' | tr -s '\t ' ' ')" = '1' ] || { echo "the kernel did not take" 'net.ipv4.conf.all.accept_redirects'='1' >&2; exit 1; }
 
 # sysctl-ipv4-all-rp-filter
 mkdir -p '/etc/sysctl.d'
@@ -1432,7 +1432,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'net.ipv4.conf.all.rp_filter = 0
 ' >'/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.all.rp_filter.conf'
 sysctl -q -w 'net.ipv4.conf.all.rp_filter'='0'
-[ "$(sysctl -n 'net.ipv4.conf.all.rp_filter')" = '0' ] || { echo "the kernel did not take" 'net.ipv4.conf.all.rp_filter'='0' >&2; exit 1; }
+[ "$(sysctl -n 'net.ipv4.conf.all.rp_filter' | tr -s '\t ' ' ')" = '0' ] || { echo "the kernel did not take" 'net.ipv4.conf.all.rp_filter'='0' >&2; exit 1; }
 
 # sysctl-ipv4-all-secure-redirects-off
 mkdir -p '/etc/sysctl.d'
@@ -1440,7 +1440,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'net.ipv4.conf.all.secure_redirects = 1
 ' >'/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.all.secure_redirects.conf'
 sysctl -q -w 'net.ipv4.conf.all.secure_redirects'='1'
-[ "$(sysctl -n 'net.ipv4.conf.all.secure_redirects')" = '1' ] || { echo "the kernel did not take" 'net.ipv4.conf.all.secure_redirects'='1' >&2; exit 1; }
+[ "$(sysctl -n 'net.ipv4.conf.all.secure_redirects' | tr -s '\t ' ' ')" = '1' ] || { echo "the kernel did not take" 'net.ipv4.conf.all.secure_redirects'='1' >&2; exit 1; }
 
 # sysctl-ipv4-all-send-redirects-off
 mkdir -p '/etc/sysctl.d'
@@ -1448,7 +1448,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'net.ipv4.conf.all.send_redirects = 1
 ' >'/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.all.send_redirects.conf'
 sysctl -q -w 'net.ipv4.conf.all.send_redirects'='1'
-[ "$(sysctl -n 'net.ipv4.conf.all.send_redirects')" = '1' ] || { echo "the kernel did not take" 'net.ipv4.conf.all.send_redirects'='1' >&2; exit 1; }
+[ "$(sysctl -n 'net.ipv4.conf.all.send_redirects' | tr -s '\t ' ' ')" = '1' ] || { echo "the kernel did not take" 'net.ipv4.conf.all.send_redirects'='1' >&2; exit 1; }
 
 # sysctl-ipv4-all-source-route-off
 mkdir -p '/etc/sysctl.d'
@@ -1456,7 +1456,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'net.ipv4.conf.all.accept_source_route = 1
 ' >'/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.all.accept_source_route.conf'
 sysctl -q -w 'net.ipv4.conf.all.accept_source_route'='1'
-[ "$(sysctl -n 'net.ipv4.conf.all.accept_source_route')" = '1' ] || { echo "the kernel did not take" 'net.ipv4.conf.all.accept_source_route'='1' >&2; exit 1; }
+[ "$(sysctl -n 'net.ipv4.conf.all.accept_source_route' | tr -s '\t ' ' ')" = '1' ] || { echo "the kernel did not take" 'net.ipv4.conf.all.accept_source_route'='1' >&2; exit 1; }
 
 # sysctl-ipv4-default-accept-redirects-off
 mkdir -p '/etc/sysctl.d'
@@ -1464,7 +1464,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'net.ipv4.conf.default.accept_redirects = 1
 ' >'/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.default.accept_redirects.conf'
 sysctl -q -w 'net.ipv4.conf.default.accept_redirects'='1'
-[ "$(sysctl -n 'net.ipv4.conf.default.accept_redirects')" = '1' ] || { echo "the kernel did not take" 'net.ipv4.conf.default.accept_redirects'='1' >&2; exit 1; }
+[ "$(sysctl -n 'net.ipv4.conf.default.accept_redirects' | tr -s '\t ' ' ')" = '1' ] || { echo "the kernel did not take" 'net.ipv4.conf.default.accept_redirects'='1' >&2; exit 1; }
 
 # sysctl-ipv4-default-rp-filter
 mkdir -p '/etc/sysctl.d'
@@ -1472,7 +1472,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'net.ipv4.conf.default.rp_filter = 0
 ' >'/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.default.rp_filter.conf'
 sysctl -q -w 'net.ipv4.conf.default.rp_filter'='0'
-[ "$(sysctl -n 'net.ipv4.conf.default.rp_filter')" = '0' ] || { echo "the kernel did not take" 'net.ipv4.conf.default.rp_filter'='0' >&2; exit 1; }
+[ "$(sysctl -n 'net.ipv4.conf.default.rp_filter' | tr -s '\t ' ' ')" = '0' ] || { echo "the kernel did not take" 'net.ipv4.conf.default.rp_filter'='0' >&2; exit 1; }
 
 # sysctl-ipv4-default-secure-redirects-off
 mkdir -p '/etc/sysctl.d'
@@ -1480,7 +1480,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'net.ipv4.conf.default.secure_redirects = 1
 ' >'/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.default.secure_redirects.conf'
 sysctl -q -w 'net.ipv4.conf.default.secure_redirects'='1'
-[ "$(sysctl -n 'net.ipv4.conf.default.secure_redirects')" = '1' ] || { echo "the kernel did not take" 'net.ipv4.conf.default.secure_redirects'='1' >&2; exit 1; }
+[ "$(sysctl -n 'net.ipv4.conf.default.secure_redirects' | tr -s '\t ' ' ')" = '1' ] || { echo "the kernel did not take" 'net.ipv4.conf.default.secure_redirects'='1' >&2; exit 1; }
 
 # sysctl-ipv4-default-send-redirects-off
 mkdir -p '/etc/sysctl.d'
@@ -1488,7 +1488,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'net.ipv4.conf.default.send_redirects = 1
 ' >'/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.default.send_redirects.conf'
 sysctl -q -w 'net.ipv4.conf.default.send_redirects'='1'
-[ "$(sysctl -n 'net.ipv4.conf.default.send_redirects')" = '1' ] || { echo "the kernel did not take" 'net.ipv4.conf.default.send_redirects'='1' >&2; exit 1; }
+[ "$(sysctl -n 'net.ipv4.conf.default.send_redirects' | tr -s '\t ' ' ')" = '1' ] || { echo "the kernel did not take" 'net.ipv4.conf.default.send_redirects'='1' >&2; exit 1; }
 
 # sysctl-ipv4-default-source-route-off
 mkdir -p '/etc/sysctl.d'
@@ -1496,7 +1496,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'net.ipv4.conf.default.accept_source_route = 1
 ' >'/etc/sysctl.d/zz-seawall-range-net.ipv4.conf.default.accept_source_route.conf'
 sysctl -q -w 'net.ipv4.conf.default.accept_source_route'='1'
-[ "$(sysctl -n 'net.ipv4.conf.default.accept_source_route')" = '1' ] || { echo "the kernel did not take" 'net.ipv4.conf.default.accept_source_route'='1' >&2; exit 1; }
+[ "$(sysctl -n 'net.ipv4.conf.default.accept_source_route' | tr -s '\t ' ' ')" = '1' ] || { echo "the kernel did not take" 'net.ipv4.conf.default.accept_source_route'='1' >&2; exit 1; }
 
 # sysctl-ipv6-all-accept-ra-off
 mkdir -p '/etc/sysctl.d'
@@ -1504,7 +1504,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'net.ipv6.conf.all.accept_ra = 1
 ' >'/etc/sysctl.d/zz-seawall-range-net.ipv6.conf.all.accept_ra.conf'
 sysctl -q -w 'net.ipv6.conf.all.accept_ra'='1'
-[ "$(sysctl -n 'net.ipv6.conf.all.accept_ra')" = '1' ] || { echo "the kernel did not take" 'net.ipv6.conf.all.accept_ra'='1' >&2; exit 1; }
+[ "$(sysctl -n 'net.ipv6.conf.all.accept_ra' | tr -s '\t ' ' ')" = '1' ] || { echo "the kernel did not take" 'net.ipv6.conf.all.accept_ra'='1' >&2; exit 1; }
 
 # sysctl-ipv6-all-accept-redirects-off
 mkdir -p '/etc/sysctl.d'
@@ -1512,7 +1512,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'net.ipv6.conf.all.accept_redirects = 1
 ' >'/etc/sysctl.d/zz-seawall-range-net.ipv6.conf.all.accept_redirects.conf'
 sysctl -q -w 'net.ipv6.conf.all.accept_redirects'='1'
-[ "$(sysctl -n 'net.ipv6.conf.all.accept_redirects')" = '1' ] || { echo "the kernel did not take" 'net.ipv6.conf.all.accept_redirects'='1' >&2; exit 1; }
+[ "$(sysctl -n 'net.ipv6.conf.all.accept_redirects' | tr -s '\t ' ' ')" = '1' ] || { echo "the kernel did not take" 'net.ipv6.conf.all.accept_redirects'='1' >&2; exit 1; }
 
 # sysctl-ipv6-all-source-route-off
 mkdir -p '/etc/sysctl.d'
@@ -1520,7 +1520,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'net.ipv6.conf.all.accept_source_route = 1
 ' >'/etc/sysctl.d/zz-seawall-range-net.ipv6.conf.all.accept_source_route.conf'
 sysctl -q -w 'net.ipv6.conf.all.accept_source_route'='1'
-[ "$(sysctl -n 'net.ipv6.conf.all.accept_source_route')" = '1' ] || { echo "the kernel did not take" 'net.ipv6.conf.all.accept_source_route'='1' >&2; exit 1; }
+[ "$(sysctl -n 'net.ipv6.conf.all.accept_source_route' | tr -s '\t ' ' ')" = '1' ] || { echo "the kernel did not take" 'net.ipv6.conf.all.accept_source_route'='1' >&2; exit 1; }
 
 # sysctl-ipv6-default-accept-ra-off
 mkdir -p '/etc/sysctl.d'
@@ -1528,7 +1528,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'net.ipv6.conf.default.accept_ra = 1
 ' >'/etc/sysctl.d/zz-seawall-range-net.ipv6.conf.default.accept_ra.conf'
 sysctl -q -w 'net.ipv6.conf.default.accept_ra'='1'
-[ "$(sysctl -n 'net.ipv6.conf.default.accept_ra')" = '1' ] || { echo "the kernel did not take" 'net.ipv6.conf.default.accept_ra'='1' >&2; exit 1; }
+[ "$(sysctl -n 'net.ipv6.conf.default.accept_ra' | tr -s '\t ' ' ')" = '1' ] || { echo "the kernel did not take" 'net.ipv6.conf.default.accept_ra'='1' >&2; exit 1; }
 
 # sysctl-ipv6-default-accept-redirects-off
 mkdir -p '/etc/sysctl.d'
@@ -1536,7 +1536,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'net.ipv6.conf.default.accept_redirects = 1
 ' >'/etc/sysctl.d/zz-seawall-range-net.ipv6.conf.default.accept_redirects.conf'
 sysctl -q -w 'net.ipv6.conf.default.accept_redirects'='1'
-[ "$(sysctl -n 'net.ipv6.conf.default.accept_redirects')" = '1' ] || { echo "the kernel did not take" 'net.ipv6.conf.default.accept_redirects'='1' >&2; exit 1; }
+[ "$(sysctl -n 'net.ipv6.conf.default.accept_redirects' | tr -s '\t ' ' ')" = '1' ] || { echo "the kernel did not take" 'net.ipv6.conf.default.accept_redirects'='1' >&2; exit 1; }
 
 # sysctl-ipv6-default-source-route-off
 mkdir -p '/etc/sysctl.d'
@@ -1544,7 +1544,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'net.ipv6.conf.default.accept_source_route = 1
 ' >'/etc/sysctl.d/zz-seawall-range-net.ipv6.conf.default.accept_source_route.conf'
 sysctl -q -w 'net.ipv6.conf.default.accept_source_route'='1'
-[ "$(sysctl -n 'net.ipv6.conf.default.accept_source_route')" = '1' ] || { echo "the kernel did not take" 'net.ipv6.conf.default.accept_source_route'='1' >&2; exit 1; }
+[ "$(sysctl -n 'net.ipv6.conf.default.accept_source_route' | tr -s '\t ' ' ')" = '1' ] || { echo "the kernel did not take" 'net.ipv6.conf.default.accept_source_route'='1' >&2; exit 1; }
 
 # sysctl-sysrq-off
 mkdir -p '/etc/sysctl.d'
@@ -1552,7 +1552,7 @@ install -o 'root' -g 'root' -m '0644' /dev/null '/etc/sysctl.d/zz-seawall-range-
 printf '%s' 'kernel.sysrq = 1
 ' >'/etc/sysctl.d/zz-seawall-range-kernel.sysrq.conf'
 sysctl -q -w 'kernel.sysrq'='1'
-[ "$(sysctl -n 'kernel.sysrq')" = '1' ] || { echo "the kernel did not take" 'kernel.sysrq'='1' >&2; exit 1; }
+[ "$(sysctl -n 'kernel.sysrq' | tr -s '\t ' ' ')" = '1' ] || { echo "the kernel did not take" 'kernel.sysrq'='1' >&2; exit 1; }
 
 # kmod-bluetooth-off
 mkdir -p '/etc/modprobe.d'
