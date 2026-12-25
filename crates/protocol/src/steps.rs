@@ -439,8 +439,8 @@ impl StepType {
         !matches!(self, Self::AccountLock)
     }
 
-    /// What the step does on the target, one sentence for the fix card that an approver reads
-    /// before signing.
+    /// What the step does on the target, in one sentence. The fix card has the words of the recipe
+    /// instead.
     pub fn description(self) -> &'static str {
         match self {
             Self::SshDisablePasswordLogin => {

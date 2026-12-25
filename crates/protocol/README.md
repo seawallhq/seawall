@@ -40,10 +40,11 @@ The helper runs the programs of the program table, reads the files and passes th
 *   [src/sshsig.rs](src/sshsig.rs): `verify`, which checks an `SSHSIG` signature over a plan block against the enrolled keys and returns the key id.
     `verify_in` does the same for the bytes of any namespace, such as `seawall-domain` for a domain state.
     The module also gives the fingerprint of a public key of any type, which the helper compares with a block's `host-key`.
-*   [src/steps.rs](src/steps.rs): `STEP_TYPES`, `IMPLEMENTED_STEPS` and `StepType`, with the form of each step's words, its health types and the text of its fix card.
+*   [src/steps.rs](src/steps.rs): `STEP_TYPES`, `IMPLEMENTED_STEPS` and `StepType`, with the form of each step's words, its health types and its worst effect.
     `StepType::implemented` finds only a step type that the helper performs, so every part that takes a step type by its name refuses the others.
     Also `HEALTH_TYPES` and `HealthType`.
 *   [src/recipe.rs](src/recipe.rs): the `Recipe` of each step type that the helper performs.
+    It has the texts of the fix card, such as the title, the effect and the rights.
     Its lists of typed actions say what the step changes and how the helper undoes it.
     [crates/helper](../helper/README.md) carries out the actions.
     `Call` is the closed list of the programs and words that the write side of the helper runs itself.
