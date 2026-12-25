@@ -426,6 +426,7 @@ A later `reverse` that succeeds removes the saved state with the marker.
 
 After the firewall step, `apply` reads `listening <port>` and accepts `non-local firewall=restricted` or `non-local firewall=blocked`, because both mean that no address outside the list can open a connection to the port.
 `blocked` is the result when the list holds no entry of any family that the listener serves, such as an IPv6-only list on a port that listens only on `0.0.0.0`.
+A list whose entries together hold every address, such as `0.0.0.0/1,128.0.0.0/1`, restricts nothing: the fact is `non-local firewall=allowed`, so `apply` restores the prior state and exits 1.
 The firewall step adds the nftables table `inet seawall-<plan id>` to the running ruleset.
 What makes it last over a reboot is its table file, `/etc/seawall-target/nftables/seawall-<plan id>.nft`, which `seawall-firewall.service` loads at boot, before the network starts.
 Its mark, `seawall-<plan id>.mark` in the same folder, says that the plan is confirmed, and only then the table loads.
@@ -480,6 +481,10 @@ They live in `crates/protocol`, and [check_library.md](check_library.md) extends
     `account_state <name>` (`absent`, `locked` or `unlocked`.
     `locked` means password-locked and expired, and any other state of an existing account is `unlocked`).
     `listening <port>` (`not-listening`, `local-only`, `non-local firewall=allowed`, `non-local firewall=restricted` or `non-local firewall=blocked`, for TCP).
+    `allowed` means that the rules together can let every source address open a new connection to the port, `restricted` that they cannot let in every one, and `blocked` that they let in none.
+    The value is never more closed than the kernel is for a new connection, and it is more open where the helper cannot know what a rule does.
+    One exception is a connection that a conntrack helper expects, such as the data connection of FTP: an accept of the state `related` lets it in, and the fact does not count that accept.
+    "Firewall values" of [check_library.md](check_library.md) says how the rules are read and which of them the helper cannot know.
     `package_version <name>` (the installed version or `not-installed`.
     The `dpkg` states `installed`, `triggers-pending`, `triggers-awaited`, `half-configured` and `unpacked` have the package's files on disk and count as installed.
     `not-installed` and `config-files` do not.

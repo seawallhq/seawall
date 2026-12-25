@@ -15,8 +15,8 @@ use std::ops::ControlFlow;
 use std::rc::Rc;
 
 use super::nft::{
-    KEPT, MAX_JUMP_DEPTH, Numbers, Structure, Table, Work, drop_comments, elements, hfield, quoted,
-    tokens, unq,
+    KEPT, MAX_JUMP_DEPTH, Numbers, Structure, Table, Work, drop_comments, hfield, quoted, tokens,
+    unq,
 };
 use super::{all_digits, decimal};
 
@@ -29,10 +29,10 @@ pub(super) const PORTS: u128 = 65_536;
 /// Numbers from the first to the last, both included.
 pub(super) type Range = (u128, u128);
 
-pub(super) const V4_ALL: Range = (0, u32::MAX as u128);
+const V4_ALL: Range = (0, u32::MAX as u128);
 pub(super) const V4_MULTICAST: Range = (0xe000_0000, 0xefff_ffff);
 const V4_BROADCAST: Range = (u32::MAX as u128, u32::MAX as u128);
-pub(super) const V6_ALL: Range = (0, u128::MAX);
+const V6_ALL: Range = (0, u128::MAX);
 
 // A list of ranges is always as [`joined`] gives it, so a question on it is a binary search.
 
@@ -70,9 +70,16 @@ pub(super) fn meet(ranges: &[Range], other: Range) -> bool {
     first_to(ranges, other.0).is_some_and(|(lo, _)| *lo <= other.1)
 }
 
-/// How many numbers the ranges of ports hold.
-pub(super) fn count(ports: &[Range]) -> u128 {
-    ports.iter().map(|(lo, hi)| hi - lo + 1).sum()
+/// How many numbers the ranges hold. `None` for every IPv6 address, one more than a `u128` holds.
+pub(super) fn count(ranges: &[Range]) -> Option<u128> {
+    ranges.iter().try_fold(0_u128, |all, (lo, hi)| {
+        all.checked_add(hi - lo)?.checked_add(1)
+    })
+}
+
+/// Every address of the family.
+pub(super) fn every(v6: bool) -> Range {
+    if v6 { V6_ALL } else { V4_ALL }
 }
 
 /// The numbers that both lists of ranges hold.
@@ -166,12 +173,18 @@ pub(super) enum Test {
     Lo,
     /// The interface is not `lo`.
     NotLo,
-    /// A source address, with `None` for a set that cannot be read.
+    /// A source address, with `None` for a named set that is not in the ruleset.
     Source {
         neg: bool,
         v6: bool,
+        /// The match takes each packet with such a source. That of a concatenation needs its other
+        /// fields too, and that of `ct original` a packet that is tracked.
+        alone: bool,
         list: Option<Rc<Addresses>>,
     },
+    /// A source address under a mask, of which only the number of addresses is known. It leaves some
+    /// address out.
+    Masked(Masked),
     /// A destination address.
     Dest {
         neg: bool,
@@ -199,12 +212,29 @@ pub(super) enum Test {
     Other,
 }
 
+/// The addresses of a source under a mask.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Masked {
+    /// How many addresses the match takes at most.
+    pub(super) count: u128,
+    pub(super) mask: u128,
+    pub(super) neg: bool,
+    /// The [`Addresses::number`] of the numbers that the source has under the mask.
+    pub(super) number: usize,
+}
+
 /// What a match looks at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Selector {
     Interface,
-    Source { v6: bool },
-    Dest { v6: bool },
+    Source {
+        v6: bool,
+        /// The address that connection tracking keeps, `ct original ip saddr`.
+        tracked: bool,
+    },
+    Dest {
+        v6: bool,
+    },
     DestType,
     Protocol,
     Family,
@@ -218,26 +248,29 @@ impl Selector {
     /// The selector that reads the elements of a set in the same way.
     fn kind(self) -> Self {
         match self {
-            Self::Dest { v6 } => Self::Source { v6 },
+            Self::Source { v6, .. } | Self::Dest { v6 } => Self::Source { v6, tracked: false },
             Self::SourcePort => Self::DestPort,
             _ => self,
         }
     }
 
-    /// The match of this selector on the elements of its value. `None` when they cannot be read.
+    /// The match of this selector on the elements of its value. `None` when there is no such set, or
+    /// when an element cannot be read and the selector has no other answer.
     fn test(self, neg: bool, facts: Option<Facts>) -> Test {
         match (self, facts) {
             (Self::Interface, Some(Facts::Only(true))) if neg => Test::NotLo,
             (Self::Interface, Some(Facts::Only(true))) => Test::Lo,
             (Self::DestType, Some(Facts::Only(true))) if !neg => Test::DestGroup,
-            (Self::Source { v6 }, Some(Facts::Addresses(list))) => Test::Source {
+            (Self::Source { v6, tracked }, Some(Facts::Addresses(list))) => Test::Source {
                 neg,
                 v6,
+                alone: !tracked,
                 list: Some(list),
             },
-            (Self::Source { v6 }, _) => Test::Source {
+            (Self::Source { v6, tracked }, None) => Test::Source {
                 neg,
                 v6,
+                alone: !tracked,
                 list: None,
             },
             (Self::Dest { v6 }, Some(Facts::Addresses(list))) => Test::Dest { neg, v6, list },
@@ -263,10 +296,141 @@ impl Selector {
     }
 }
 
-/// What the elements of a value or of a named set say to one kind of selector.
+/// A calculation on a field before the comparison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Mask {
+    None,
+    /// The address is taken with this mask.
+    Of(u128),
+    /// Any other one, or one on another field.
+    Unknown,
+}
+
+/// The most fields of a concatenation that are read. One with more can take every packet.
+const MAX_FIELDS: usize = 16;
+
+/// A field of a match, at its place in the concatenation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Field {
+    place: usize,
+    selector: Selector,
+    mask: Mask,
+}
+
+/// The fields of a match: one, or several that dots divide, such as `ip saddr . tcp dport`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+struct Fields {
+    places: usize,
+    /// Those that say something about a value.
+    known: Vec<Field>,
+}
+
+impl Fields {
+    fn add(&mut self, selector: Selector, mask: Mask) {
+        if selector != Selector::Other && self.places < MAX_FIELDS {
+            self.known.push(Field {
+                place: self.places,
+                selector,
+                mask,
+            });
+        }
+    }
+
+    /// The selector of a match on one whole field.
+    fn single(&self) -> Option<Selector> {
+        match self.known[..] {
+            [field] if self.places == 1 && field.mask == Mask::None => Some(field.selector),
+            _ => None,
+        }
+    }
+
+    /// The source address among the fields of a concatenation or under a mask, whether it is an IPv6
+    /// one, and its place. A whole address says more than one under a mask.
+    fn source(&self) -> Option<(Field, bool)> {
+        let source = |field: &&Field| {
+            matches!(field.selector, Selector::Source { .. }) && field.mask != Mask::Unknown
+        };
+        let sources = || self.known.iter().filter(source);
+        let whole = sources().find(|field| field.mask == Mask::None);
+        let field = *whole.or_else(|| sources().next())?;
+        let v6 = matches!(field.selector, Selector::Source { v6: true, .. });
+        (self.places <= MAX_FIELDS).then_some((field, v6))
+    }
+
+    /// The fields that read the elements of a set in the same way.
+    fn kind(&self) -> Self {
+        let mut kind = self.clone();
+        for field in &mut kind.known {
+            field.selector = field.selector.kind();
+        }
+        kind
+    }
+
+    /// The match of these fields on the elements of their value. `None` when there is no such set, or
+    /// when none of the fields is known.
+    fn test(&self, neg: bool, facts: Option<Facts>) -> Test {
+        if let Some(selector) = self.single() {
+            return selector.test(neg, facts);
+        }
+        let Some((source, v6)) = self.source() else {
+            return Test::Other;
+        };
+        // A negated concatenation takes each source with another value in the other fields.
+        if neg && self.places > 1 {
+            return Test::Other;
+        }
+        match (source.mask, facts) {
+            (Mask::None, Some(Facts::Addresses(list))) => Test::Source {
+                neg,
+                v6,
+                alone: false,
+                list: Some(list),
+            },
+            (Mask::None, None) => Test::Source {
+                neg,
+                v6,
+                alone: false,
+                list: None,
+            },
+            (Mask::Of(mask), Some(Facts::Masked { number, held })) => {
+                let last = every(v6).1;
+                // The number of all addresses is one more than the last one.
+                let count = match held {
+                    Some(held) if neg => (last - held).checked_add(1).filter(|n| *n <= last),
+                    held => held,
+                };
+                count.map_or(Test::Other, |count| {
+                    Test::Masked(Masked {
+                        count,
+                        mask,
+                        neg,
+                        number,
+                    })
+                })
+            }
+            (Mask::Of(mask), None) => Test::Masked(Masked {
+                count: 0,
+                mask,
+                neg,
+                number: usize::MAX,
+            }),
+            _ => Test::Other,
+        }
+    }
+}
+
+/// What the elements of a value or of a named set say to the fields of a match.
 #[derive(Debug, Clone)]
 enum Facts {
     Addresses(Rc<Addresses>),
+    /// An element is `*` or cannot be read, so they can hold every address.
+    EveryAddress,
+    /// The numbers of a source under a mask, and how many addresses have one of them. `None` for
+    /// every address.
+    Masked {
+        number: usize,
+        held: Option<u128>,
+    },
     Ports(Rc<Ports>),
     /// Whether they hold TCP, and UDP. `None` when one cannot be read, which can be both.
     Protocol {
@@ -284,57 +448,74 @@ enum Facts {
     },
 }
 
-/// The values of the rules of a ruleset. Each set is read once for each kind of selector, and the
+/// The packets that a fact asks about, for the elements of a concatenation: one for another packet
+/// lets no source in.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Question {
+    /// The one destination port, or every port.
+    pub(super) port: Option<u16>,
+    /// UDP packets too, and not only TCP.
+    pub(super) udp: bool,
+}
+
+/// The values of the rules of a ruleset. Each set is read once for each kind of fields, and the
 /// rules that name it share the result.
 struct Values<'a> {
     work: &'a Work,
+    question: Question,
     sets: &'a [String],
     set_numbers: &'a Numbers<'a>,
-    /// By the number of the set and the [`Selector::kind`]. `None` when it cannot be read.
-    read: HashMap<(usize, Selector), Option<Facts>>,
+    /// The tokens of each set that a rule names.
+    tokens: HashMap<usize, Rc<[&'a str]>>,
+    /// By the number of the set and the [`Fields::kind`].
+    read: HashMap<(usize, Fields), Option<Facts>>,
     addresses: HashMap<Rc<[Range]>, Rc<Addresses>>,
 }
 
 impl<'a> Values<'a> {
-    /// Reads the elements for a selector. `None` when they cannot be read.
+    /// Reads the elements for the fields. `None` when they say nothing that is known.
     fn facts<'e>(
         &mut self,
-        selector: Selector,
-        elements: impl Iterator<Item = &'e str>,
+        fields: &Fields,
+        elements: impl Iterator<Item = &'e [&'e str]>,
     ) -> Option<Facts> {
+        let Some(selector) = fields.single() else {
+            return self.source_facts(fields, elements);
+        };
         let work = self.work;
-        let mut elements = elements.take_while(|_| work.spend(1));
+        let mut values = elements.take_while(|_| work.spend(1)).map(value);
         Some(match selector.kind() {
-            Selector::Source { v6 } => {
-                let ranges = ranges(elements, |e| address_range(e, v6), work)?;
-                Facts::Addresses(self.shared(ranges))
-            }
+            Selector::Source { v6, .. } => match ranges(values, |e| address_range(e, v6), work) {
+                Some(ranges) => Facts::Addresses(self.shared(ranges)),
+                None => Facts::EveryAddress,
+            },
             Selector::DestPort => {
-                let ranges = ranges(elements, port_range, work)?;
+                let ranges = ranges(values, port_range, work)?;
                 Facts::Ports(Rc::new(Ports {
-                    count: count(&ranges),
+                    count: count(&ranges).unwrap_or(u128::MAX),
                     ranges: ranges.into(),
                 }))
             }
-            Selector::Protocol => protocol(elements),
+            Selector::Protocol => protocol(values),
             Selector::Family => {
-                let family = match elements.next()? {
+                let family = match values.next()?? {
                     "ipv4" => Family::V4,
                     "ipv6" => Family::V6,
                     _ => return None,
                 };
-                if elements.next().is_some() {
+                if values.next().is_some() {
                     return None;
                 }
                 Facts::Family(family)
             }
-            Selector::Interface => Facts::Only(only(elements, &["lo"])),
-            Selector::DestType => Facts::Only(only(elements, &["multicast", "broadcast"])),
+            Selector::Interface => Facts::Only(only(values, &["lo"])),
+            Selector::DestType => Facts::Only(only(values, &["multicast", "broadcast"])),
             Selector::State => {
                 let (mut new, mut untracked) = (false, false);
-                for name in elements {
-                    new |= name == "new";
-                    untracked |= name == "untracked";
+                for name in values {
+                    let (is_new, is_untracked) = state(name);
+                    new |= is_new;
+                    untracked |= is_untracked;
                 }
                 Facts::State { new, untracked }
             }
@@ -342,17 +523,99 @@ impl<'a> Values<'a> {
         })
     }
 
-    /// The elements of a named set of the table for a selector. `None` when there is no such set,
-    /// or when it cannot be read.
-    fn named(&mut self, selector: Selector, table: usize, name: &str) -> Option<Facts> {
+    /// The same for the source address of a concatenation, or for one under a mask.
+    fn source_facts<'e>(
+        &mut self,
+        fields: &Fields,
+        elements: impl Iterator<Item = &'e [&'e str]>,
+    ) -> Option<Facts> {
+        let (source, v6) = fields.source()?;
+        let Some(ranges) = self.held(fields, source.place, v6, elements) else {
+            return Some(Facts::EveryAddress);
+        };
+        let Mask::Of(mask) = source.mask else {
+            return Some(Facts::Addresses(self.shared(ranges)));
+        };
+        // The two ends of a range cost a step for each bit of an address.
+        self.work.spend(KEPT * ranges.len());
+        Some(Facts::Masked {
+            held: under_mask(&ranges, mask, v6),
+            number: self.shared(ranges).number,
+        })
+    }
+
+    /// The addresses at a place of the elements that a packet of the question can meet. `None` for
+    /// every address: an element is `*`, or it cannot be read.
+    fn held<'e>(
+        &self,
+        fields: &Fields,
+        place: usize,
+        v6: bool,
+        elements: impl Iterator<Item = &'e [&'e str]>,
+    ) -> Option<Vec<Range>> {
+        let mut out = Vec::new();
+        for element in elements {
+            if !self.work.spend(1 + element.len()) {
+                return None;
+            }
+            let values = values(element).filter(|v| v.len() == fields.places)?;
+            // nft can print the values after a `0` wrong.
+            let zero = values.iter().position(|v| *v == "0");
+            let right = |place: usize| zero.is_none_or(|zero| place <= zero);
+            let excludes = |field: &Field| {
+                field.mask == Mask::None
+                    && right(field.place)
+                    && self.excludes(field.selector, values[field.place])
+            };
+            if fields.known.iter().any(excludes) {
+                continue;
+            }
+            if !right(place) || !self.work.spend(KEPT) {
+                return None;
+            }
+            out.push(address_range(values[place], v6)?);
+        }
+        Some(joined(out))
+    }
+
+    /// Whether no packet of the question has the value.
+    fn excludes(&self, selector: Selector, value: &str) -> bool {
+        match selector {
+            Selector::Interface => value == "lo",
+            Selector::Protocol => match protocol(std::iter::once(Some(value))) {
+                Facts::Protocol { tcp, udp } => {
+                    tcp == Some(false) && (!self.question.udp || udp == Some(false))
+                }
+                _ => false,
+            },
+            Selector::DestPort => self.question.port.is_some_and(|port| {
+                port_range(value).is_some_and(|range| !meet(&[range], (port.into(), port.into())))
+            }),
+            Selector::State => state(Some(value)) == (false, false),
+            _ => false,
+        }
+    }
+
+    /// The tokens of a named set or map of the table. `None` when there is none.
+    fn named_tokens(&mut self, table: usize, name: &str) -> Option<(usize, Rc<[&'a str]>)> {
         let set = *self.set_numbers.get(&(table, name))?;
-        let key = (set, selector.kind());
+        let (sets, work) = (self.sets, self.work);
+        let read = || tokens(&sets[set], work).into();
+        Some((set, self.tokens.entry(set).or_insert_with(read).clone()))
+    }
+
+    /// The elements of a named set of the table for the fields. `None` when there is no such set,
+    /// or when they say nothing that is known.
+    fn named(&mut self, fields: &Fields, table: usize, name: &str) -> Option<Facts> {
+        let (set, tokens) = self.named_tokens(table, name)?;
+        let key = (set, fields.kind());
         if let Some(facts) = self.read.get(&key) {
             return facts.clone();
         }
-        let sets = self.sets;
-        let facts = self.facts(selector, elements(&sets[set]));
-        self.read.insert(key, facts.clone());
+        let facts = self.facts(fields, elements(&tokens).map(|e| entry(e).0));
+        if self.work.spend(KEPT * (1 + fields.known.len())) {
+            self.read.insert(key, facts.clone());
+        }
         facts
     }
 
@@ -374,15 +637,62 @@ impl<'a> Values<'a> {
     }
 }
 
-/// The ranges of the elements. `None` when one cannot be read.
+/// The elements of a set or a map, from the tokens between its braces.
+fn elements<'e>(set: &'e [&'e str]) -> impl Iterator<Item = &'e [&'e str]> {
+    set.split(|t| *t == ",").filter(|e| !e.is_empty())
+}
+
+/// The key of an element and what a map gives for it, which is empty in a set. The options of the
+/// element, such as `timeout`, stand behind its key.
+fn entry<'e>(element: &'e [&'e str]) -> (&'e [&'e str], &'e [&'e str]) {
+    match element.iter().rposition(|t| *t == ":") {
+        Some(colon) => (&element[..colon], &element[colon + 1..]),
+        None => (element, &[]),
+    }
+}
+
+/// Whether the word starts the options of an element.
+fn is_option(word: &str) -> bool {
+    matches!(
+        word,
+        "timeout" | "expires" | "counter" | "quota" | "limit" | "last" | "comment"
+    )
+}
+
+/// The value of an element with one field. `None` when it is `*`, or cannot be read.
+fn value<'e>(element: &'e [&'e str]) -> Option<&'e str> {
+    let more = element.get(1).is_some_and(|word| !is_option(word));
+    let first = element.first().filter(|word| **word != "*" && !more)?;
+    Some(unq(first))
+}
+
+/// The values of an element of a concatenation. `None` when it is `*`, or cannot be read.
+fn values<'e>(element: &'e [&'e str]) -> Option<Vec<&'e str>> {
+    let mut out = Vec::new();
+    for pair in element.chunks(2) {
+        if pair[0] == "*" || out.len() == MAX_FIELDS {
+            return None;
+        }
+        out.push(unq(pair[0]));
+        match pair.get(1) {
+            Some(&".") => {}
+            None => return Some(out),
+            Some(word) => return is_option(word).then_some(out),
+        }
+    }
+    // A dot with no value after it.
+    None
+}
+
+/// The ranges of the values. `None` when one cannot be read.
 fn ranges<'e>(
-    elements: impl Iterator<Item = &'e str>,
+    values: impl Iterator<Item = Option<&'e str>>,
     read: impl Fn(&str) -> Option<Range>,
     work: &Work,
 ) -> Option<Vec<Range>> {
     let mut out = Vec::new();
-    for e in elements {
-        let range = read(e)?;
+    for value in values {
+        let range = read(value?)?;
         if !work.spend(KEPT) {
             return None;
         }
@@ -391,16 +701,47 @@ fn ranges<'e>(
     Some(joined(out))
 }
 
-/// Whether there are elements, and each is one of the words.
-fn only<'e>(elements: impl Iterator<Item = &'e str>, words: &[&str]) -> bool {
-    let mut elements = elements.peekable();
-    elements.peek().is_some() && elements.all(|e| words.contains(&e))
+/// How many addresses have one of the numbers under the mask. `None` for every address.
+fn under_mask(numbers: &[Range], mask: u128, v6: bool) -> Option<u128> {
+    // How many numbers up to this one the mask can give: those with no bit outside it.
+    let up_to = |last: u128| {
+        let mut n = 0;
+        for bit in (0..u128::BITS).rev().map(|b| 1_u128 << b) {
+            if last & bit != 0 {
+                n += 1_u128 << (mask & (bit - 1)).count_ones();
+                if mask & bit == 0 {
+                    return n;
+                }
+            }
+        }
+        n + 1
+    };
+    let count = |(lo, hi): &Range| up_to(*hi) - lo.checked_sub(1).map_or(0, up_to);
+    let met: u128 = numbers.iter().map(count).sum();
+    if met == 1 << mask.count_ones() {
+        return None;
+    }
+    // Each of the numbers stands for the addresses that differ in the other bits.
+    Some(met << (every(v6).1 & !mask).count_ones())
+}
+
+/// Whether there are values, and each is one of the words.
+fn only<'e>(values: impl Iterator<Item = Option<&'e str>>, words: &[&str]) -> bool {
+    let mut values = values.peekable();
+    values.peek().is_some() && values.all(|v| v.is_some_and(|v| words.contains(&v)))
+}
+
+/// Whether the state can be `new`, and `untracked`. nft prints both by their names, so a word that is
+/// not known is neither.
+fn state(name: Option<&str>) -> (bool, bool) {
+    name.map_or((true, true), |name| (name == "new", name == "untracked"))
 }
 
 /// The protocols, by name or number.
-fn protocol<'e>(elements: impl Iterator<Item = &'e str>) -> Facts {
+fn protocol<'e>(values: impl Iterator<Item = Option<&'e str>>) -> Facts {
     let (mut tcp, mut udp) = (Some(false), Some(false));
-    for e in elements {
+    for e in values {
+        let e = e.unwrap_or("*");
         if let Some(range) = port_range(e) {
             tcp = tcp.map(|tcp| tcp || meet(&[range], (6, 6)));
             udp = udp.map(|udp| udp || meet(&[range], (17, 17)));
@@ -428,6 +769,71 @@ const fn implied(tcp: bool, udp: bool) -> Test {
     }
 }
 
+/// Whether the word is a field of the header of a protocol above IP, such as `dport`.
+fn protocol_field(word: &str) -> bool {
+    matches!(
+        word,
+        "sport"
+            | "dport"
+            | "sequence"
+            | "ackseq"
+            | "doff"
+            | "reserved"
+            | "flags"
+            | "window"
+            | "checksum"
+            | "urgptr"
+            | "option"
+            | "length"
+            | "csumcov"
+            | "vtag"
+            | "chunk"
+            | "type"
+            | "code"
+            | "id"
+            | "mtu"
+            | "gateway"
+            | "max-delay"
+            | "taddr"
+            | "daddr"
+            | "group"
+            | "mrt"
+            | "spi"
+            | "nexthdr"
+            | "hdrlength"
+            | "cpi"
+    )
+}
+
+/// Whether the word starts a statement, or ends the text. nftables prints no such word as a value: the
+/// name of a label or of an interface has quotes.
+fn starts_statement(word: &str) -> bool {
+    matches!(
+        word,
+        "" | "accept"
+            | "drop"
+            | "return"
+            | "jump"
+            | "goto"
+            | "continue"
+            | "queue"
+            | "reject"
+            | "xt"
+            | "counter"
+            | "log"
+            | "limit"
+            | "quota"
+    )
+}
+
+/// Whether the word calculates with a value.
+fn is_operator(word: &str) -> bool {
+    matches!(
+        word,
+        "&" | "|" | "^" | "<<" | ">>" | "and" | "or" | "xor" | "lshift" | "rshift"
+    )
+}
+
 /// The chain that a jump or a goto leads to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Target {
@@ -448,7 +854,7 @@ pub(super) enum Name {
 
 /// The verdict of a rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Verdict {
+enum Verdict {
     Accept,
     Drop,
     Return,
@@ -456,18 +862,27 @@ pub(super) enum Verdict {
     Goto(Target),
 }
 
+/// One verdict of a rule, with what a packet needs to reach it.
+#[derive(Debug)]
+struct Entry {
+    /// How many matches of the rule stand before it.
+    tests: usize,
+    /// The match on its key in a verdict map.
+    key: Option<Test>,
+    verdict: Verdict,
+    /// It can take IPv4 packets.
+    v4: bool,
+    /// It can take IPv6 packets.
+    v6: bool,
+}
+
 /// A rule with a verdict.
 #[derive(Debug)]
 struct Rule {
-    /// The matches of every entry.
     tests: Box<[Test]>,
-    /// The verdicts in order: those of the verdict maps, each with the match on its key, then the
-    /// verdict of the rule itself. Each of them counts as a rule of its own.
-    entries: Box<[(Option<Test>, Verdict)]>,
-    /// The rule can match IPv4 packets.
-    v4: bool,
-    /// The rule can match IPv6 packets.
-    v6: bool,
+    /// The verdicts in order: those of the verdict maps, then the verdict of the rule itself. Each of
+    /// them counts as a rule of its own.
+    entries: Box<[Entry]>,
 }
 
 /// The reader of one rule.
@@ -481,8 +896,8 @@ struct Reader<'a, 'v> {
     v4: bool,
     v6: bool,
     verdict: Option<Verdict>,
-    /// The entries of a verdict map.
-    entries: Vec<(Option<Test>, Verdict)>,
+    /// The entries of the verdict maps.
+    entries: Vec<Entry>,
 }
 
 impl<'a> Reader<'a, '_> {
@@ -493,10 +908,25 @@ impl<'a> Reader<'a, '_> {
         }
     }
 
-    /// Keeps an entry of a verdict map.
-    fn entry(&mut self, test: Test, verdict: Verdict) {
+    /// Keeps a match of the rule on the elements of a value.
+    fn limit(&mut self, fields: &Fields, neg: bool, facts: Option<Facts>) {
+        match facts {
+            Some(Facts::Family(family)) if (family == Family::V4) == neg => self.v4 = false,
+            Some(Facts::Family(_)) => self.v6 = false,
+            facts => self.test(fields.test(neg, facts)),
+        }
+    }
+
+    /// Keeps a verdict behind the matches so far.
+    fn entry(&mut self, key: Option<Test>, verdict: Verdict) {
         if self.values.work.spend(KEPT) {
-            self.entries.push((Some(test), verdict));
+            self.entries.push(Entry {
+                tests: self.tests.len(),
+                key,
+                verdict,
+                v4: self.v4,
+                v6: self.v6,
+            });
         }
     }
 
@@ -523,10 +953,40 @@ impl<'a> Reader<'a, '_> {
         self.tokens.len()
     }
 
+    /// The tokens between the braces that start at `i`, and the index after them.
+    fn braces(&self, i: usize) -> (&'a [&'a str], usize) {
+        let next = self.after_braces(i);
+        let end = next.saturating_sub(1).max(i + 1);
+        (self.tokens.get(i + 1..end).unwrap_or(&[]), next)
+    }
+
+    /// The index after the first token at `i` or behind it that `ends`, or that of the first
+    /// statement. So a value that is read too far still leaves the rule its verdict.
+    fn after(&self, mut i: usize, ends: impl Fn(&str) -> bool) -> usize {
+        while !starts_statement(self.at(i)) {
+            i += 1;
+            if ends(self.at(i - 1)) {
+                break;
+            }
+        }
+        i
+    }
+
+    /// The index `n` tokens after `i`, or that of the first statement behind the token at `i`.
+    fn past(&self, i: usize, n: usize) -> usize {
+        let more = (i + 1..i + n).take_while(|j| !starts_statement(self.at(*j)));
+        i + 1 + more.count()
+    }
+
     /// The verdict at `i`: `accept`, `drop`, `return`, `jump <chain>` or `goto <chain>`.
     fn verdict_at(&self, i: usize) -> Option<Verdict> {
+        self.verdict_of(&self.tokens[i.min(self.tokens.len())..])
+    }
+
+    /// The verdict that the words start with.
+    fn verdict_of(&self, words: &[&str]) -> Option<Verdict> {
         let target = || {
-            let name = unq(self.at(i + 1));
+            let name = unq(words.get(1).unwrap_or(&""));
             Target {
                 chain: self.chains.get(&(self.table, name)).copied(),
                 name: match name {
@@ -536,7 +996,7 @@ impl<'a> Reader<'a, '_> {
                 },
             }
         };
-        Some(match self.at(i) {
+        Some(match *words.first()? {
             "accept" => Verdict::Accept,
             "drop" => Verdict::Drop,
             "return" => Verdict::Return,
@@ -593,25 +1053,67 @@ impl<'a> Reader<'a, '_> {
                 "continue" => i + 1,
                 "jump" | "goto" => {
                     self.verdict = self.verdict_at(i);
+                    // The rules of a chain with no name stand in braces. They are not read.
+                    if self.at(i + 1) == "{" {
+                        return;
+                    }
                     i + 2
                 }
                 "accept" | "drop" | "return" => {
                     self.verdict = self.verdict_at(i);
                     i + 1
                 }
-                "vmap" => self.verdict_map(Selector::Other, i),
+                "set" | "to" => self.statement_value(i),
+                "vmap" => match self.value(&Fields::default(), i) {
+                    Some(next) => next,
+                    None => return,
+                },
                 "{" => {
                     self.test(Test::Other);
                     self.after_braces(i)
                 }
-                _ => match self.selector(i) {
-                    Some((selector, next)) => self.value(selector, next),
+                _ => match self.fields(i) {
+                    Some((fields, next)) => match self.value(&fields, next) {
+                        Some(next) => next,
+                        None => return,
+                    },
                     None => {
                         self.test(Test::Other);
                         i + 1
                     }
                 },
             };
+        }
+    }
+
+    /// Reads the value of a statement, such as `meta mark set ct mark` or `snat to ip saddr`, whose
+    /// first word is at `i`, and gives the index after it. It limits nothing, but the packet needs the
+    /// headers of its fields, and a key of each map in it.
+    fn statement_value(&mut self, mut i: usize) -> usize {
+        self.test(Test::Other);
+        loop {
+            // Past `set`, `to` or an operator.
+            i += 1;
+            i = if self.at(i).starts_with('(') {
+                self.after(i, |word| word.ends_with(')'))
+            } else if let Some((fields, next)) = self.fields(i) {
+                match self.at(next) {
+                    // Only a verdict map can end the rule here.
+                    "map" => self.value(&fields, next).unwrap_or(next + 1),
+                    _ => next,
+                }
+            } else if starts_statement(self.at(i)) {
+                return i;
+            } else {
+                let mut j = i + 1;
+                while self.at(j) == "," && !starts_statement(self.at(j + 1)) {
+                    j += 2;
+                }
+                j
+            };
+            if !is_operator(self.at(i)) && !matches!(self.at(i), "." | ":") {
+                return i;
+            }
         }
     }
 
@@ -628,13 +1130,9 @@ impl<'a> Reader<'a, '_> {
             ("iif" | "iifname", _) => (Selector::Interface, i + 1),
             ("ip" | "ip6", _) if hfield(field) => {
                 let v6 = word == "ip6";
-                if v6 {
-                    self.v4 = false;
-                } else {
-                    self.v6 = false;
-                }
+                self.family(v6);
                 let selector = match field {
-                    "saddr" => Selector::Source { v6 },
+                    "saddr" => Selector::Source { v6, tracked: false },
                     "daddr" => Selector::Dest { v6 },
                     "protocol" | "nexthdr" => Selector::Protocol,
                     _ => Selector::Other,
@@ -643,106 +1141,237 @@ impl<'a> Reader<'a, '_> {
             }
             ("meta", "l4proto") => (Selector::Protocol, i + 2),
             ("meta", "nfproto") => (Selector::Family, i + 2),
-            ("tcp" | "udp", _) => {
-                self.test(implied(word == "tcp", word == "udp"));
+            ("tcp" | "udp", _) if protocol_field(field) => {
+                // A packet of any protocol has no TCP option.
+                if (field, self.at(i + 3)) != ("option", "missing") {
+                    self.test(implied(word == "tcp", word == "udp"));
+                }
                 (port(field), i + 2)
             }
-            ("th", _) => (port(field), i + 2),
+            ("th", _) if protocol_field(field) => (port(field), i + 2),
             (
                 "icmp" | "icmpv6" | "igmp" | "esp" | "ah" | "comp" | "udplite" | "sctp" | "dccp",
                 _,
-            ) => {
+            ) if protocol_field(field) => {
                 self.test(implied(false, false));
                 (Selector::Other, i + 2)
             }
             ("ct", "state") => (Selector::State, i + 2),
+            ("ct", "original" | "reply") if matches!(self.at(i + 2), "ip" | "ip6") => {
+                let v6 = self.at(i + 2) == "ip6";
+                self.family(v6);
+                // The original direction has the addresses of the packets of the client. The source of
+                // a reply is the server.
+                let selector = match (field, self.at(i + 3)) {
+                    ("original", "saddr") => Selector::Source { v6, tracked: true },
+                    _ => Selector::Other,
+                };
+                (selector, self.past(i, 4))
+            }
+            ("ct", "original" | "reply") => (Selector::Other, self.past(i, 3)),
+            // Any other key has a value that can be a word with another meaning, such as `tcp`.
+            ("ct" | "meta", _) => (Selector::Other, self.past(i, 2)),
             ("fib", "daddr") if self.at(i + 2) == "type" => (Selector::DestType, i + 3),
+            // The dots of its key divide no fields.
+            ("fib", _) => {
+                let mut key = self.past(i, 2);
+                while self.at(key) == "." {
+                    key = self.past(key, 2);
+                }
+                (Selector::Other, self.after(key, |_| true))
+            }
+            ("jhash" | "symhash" | "numgen", _) => (Selector::Other, self.after_hash(i)),
             _ => return None,
         })
     }
 
-    /// Reads the operator and the value of a selector at `i`, and gives the index after them.
-    fn value(&mut self, selector: Selector, mut i: usize) -> usize {
+    /// The rule needs a header of the family.
+    fn family(&mut self, v6: bool) {
+        if v6 {
+            self.v4 = false;
+        } else {
+            self.v6 = false;
+        }
+    }
+
+    /// The index after the hash or the number at `i`, such as `jhash ip saddr . tcp dport mod 4 seed
+    /// 0x1`. The packet needs the headers of its fields, and their dots divide no fields of a match.
+    fn after_hash(&mut self, mut i: usize) -> usize {
+        i += 1;
+        while self.at(i) != "mod" {
+            if starts_statement(self.at(i)) {
+                return i;
+            }
+            i = self.selector(i).map_or(i + 1, |(_, next)| next);
+        }
+        i = self.past(i, 2);
+        while matches!(self.at(i), "seed" | "offset") {
+            i = self.past(i, 2);
+        }
+        i
+    }
+
+    /// The fields of the match at `i` and the index after them: that of the operator or the value.
+    /// `None` when the word there starts no field that is known. A dot at `i` stands behind a field
+    /// that is not known, and one that is not known among the others keeps its place.
+    fn fields(&mut self, mut i: usize) -> Option<(Fields, usize)> {
+        let mut fields = Fields::default();
+        if self.at(i) == "." {
+            fields.places = 1;
+            i += 1;
+        }
+        loop {
+            if let Some((selector, next)) = self.selector(i) {
+                let (mask, next) = self.mask(selector, next);
+                fields.add(selector, mask);
+                i = next;
+            } else if fields.places == 0 {
+                return None;
+            } else {
+                i = self.after_unknown_field(i);
+            }
+            fields.places += 1;
+            if self.at(i) != "." {
+                return Some((fields, i));
+            }
+            i += 1;
+        }
+    }
+
+    /// The index after a field that is not known: that of the next dot, the operator or the value.
+    fn after_unknown_field(&self, mut i: usize) -> usize {
+        loop {
+            let word = self.at(i);
+            let ends = starts_statement(word)
+                || matches!(
+                    word,
+                    "." | "{" | "vmap" | "map" | "==" | "eq" | "!=" | "ne" | "set" | "to"
+                )
+                // `@th,16,16` is a field.
+                || (word.starts_with('@') && self.at(i + 1) != ",");
+            if ends {
+                return i;
+            }
+            i += 1;
+        }
+    }
+
+    /// The calculation on a field at `i`, such as `& 255.0.0.0`, and the index after it.
+    fn mask(&mut self, selector: Selector, mut i: usize) -> (Mask, usize) {
+        let mut mask = Mask::None;
+        while is_operator(self.at(i)) {
+            let operand = self.at(i + 1);
+            mask = match (selector, mask, self.at(i)) {
+                (Selector::Source { v6, .. }, Mask::None, "&" | "and") => {
+                    match address(operand, v6) {
+                        // The whole address.
+                        Some(bits) if bits == every(v6).1 => Mask::None,
+                        Some(bits) => Mask::Of(bits),
+                        None => Mask::Unknown,
+                    }
+                }
+                _ => Mask::Unknown,
+            };
+            i = if operand.starts_with('(') {
+                self.after(i + 1, |word| word.ends_with(')'))
+            } else {
+                match self.selector(i + 1) {
+                    Some((_, next)) => next,
+                    None => self.past(i, 2),
+                }
+            };
+        }
+        (mask, i)
+    }
+
+    /// Reads the operator and the value of a match at `i`, and gives the index after them. `None` when
+    /// no packet gets past them to the rest of the rule.
+    fn value(&mut self, fields: &Fields, mut i: usize) -> Option<usize> {
         if self.at(i) == "vmap" {
-            return self.verdict_map(selector, i);
+            return self.verdict_map(fields, i + 1);
         }
         let mut neg = false;
         match self.at(i) {
-            "==" | "eq" => i += 1,
+            // The keys of a map are its elements, because a packet with another key ends the rule.
+            "==" | "eq" | "map" => i += 1,
             "!=" | "ne" => {
                 neg = true;
                 i += 1;
             }
             "<" | ">" | "<=" | ">=" | "lt" | "gt" | "le" | "ge" => {
                 self.test(Test::Other);
-                return i + 2;
-            }
-            // A mask, such as `ip saddr & 255.0.0.0 == 10.0.0.0`.
-            "&" | "|" | "^" | "<<" | ">>" | "map" | "" => {
-                self.test(Test::Other);
-                return i + 1;
+                return Some(self.past(i, 2));
             }
             _ => {}
         }
-        let (facts, next) = if self.at(i) == "{" {
-            let next = self.after_braces(i);
-            let inner = &self.tokens[i + 1..next.saturating_sub(1).max(i + 1)];
-            let elements = inner
-                .split(|t| *t == ",")
-                .filter_map(|e| e.first().map(|w| unq(w)));
-            (self.values.facts(selector, elements), next)
-        } else if let Some(name) = self.at(i).strip_prefix('@') {
-            (self.values.named(selector, self.table, unq(name)), i + 1)
-        } else {
-            let more = self.tokens[(i + 1).min(self.tokens.len())..].chunks(2);
-            let more = more.take_while(|c| c[0] == ",");
-            let next = i + 1 + 2 * more.clone().count();
-            let first = std::iter::once(self.at(i));
-            let elements = first.chain(more.map(|c| c.get(1).copied().unwrap_or("")));
-            (self.values.facts(selector, elements.map(unq)), next)
-        };
-        match facts {
-            Some(Facts::Family(family)) if (family == Family::V4) == neg => self.v4 = false,
-            Some(Facts::Family(_)) => self.v6 = false,
-            facts => self.test(selector.test(neg, facts)),
+        // The field stands alone, or `set` changes it.
+        if starts_statement(self.at(i)) || self.at(i) == "set" {
+            self.test(Test::Other);
+            return Some(i);
         }
-        next
+        let (facts, next) = if self.at(i) == "{" {
+            let (list, next) = self.braces(i);
+            let keys = elements(list).map(|e| entry(e).0);
+            (self.values.facts(fields, keys), next)
+        } else if let Some(name) = self.at(i).strip_prefix('@') {
+            (self.values.named(fields, self.table, unq(name)), i + 1)
+        } else {
+            let mut next = i + 1;
+            while (self.at(next) == "," || (self.at(next) == "." && fields.places > 1))
+                && !starts_statement(self.at(next + 1))
+            {
+                next += 2;
+            }
+            let list = self.tokens.get(i..next).unwrap_or(&[]);
+            (self.values.facts(fields, elements(list)), next)
+        };
+        self.limit(fields, neg, facts);
+        Some(next)
     }
 
-    /// Reads the verdict map at `i`, the `vmap` token, on the value of the selector. A named map
-    /// and an entry that cannot be read can accept.
-    fn verdict_map(&mut self, selector: Selector, i: usize) -> usize {
-        if self.at(i + 1) != "{" {
-            self.entry(Test::Other, Verdict::Accept);
-            return i + 2;
+    /// Reads the verdict map at `i`, and gives the index after it. `None` when none of its elements
+    /// continues, because a key that is not in the map ends the rule. A map that is not in the ruleset,
+    /// and a verdict that cannot be read, can accept.
+    fn verdict_map(&mut self, fields: &Fields, i: usize) -> Option<usize> {
+        let named;
+        let (list, next) = if self.at(i) == "{" {
+            self.braces(i)
+        } else {
+            let name = self.at(i).strip_prefix('@').unwrap_or("");
+            let map = self.values.named_tokens(self.table, unq(name));
+            let Some((_, tokens)) = map else {
+                self.entry(Some(Test::Other), Verdict::Accept);
+                self.test(Test::Other);
+                return Some(self.after(i, |_| true));
+            };
+            named = tokens;
+            (&*named, i + 1)
+        };
+        // A rule reads a named map again.
+        if !self.values.work.spend(list.len()) {
+            return None;
         }
-        let next = self.after_braces(i + 1);
-        let mut start = i + 2;
-        while start + 1 < next {
-            let mut end = start;
-            while end + 1 < next && self.at(end) != "," {
-                end += 1;
+        let mut continues = false;
+        for (key, given) in elements(list).map(entry) {
+            if given.first() == Some(&"continue") {
+                continues = true;
+                continue;
             }
-            let colon = (start..end).find(|j| self.at(*j) == ":");
-            let verdict = colon.and_then(|c| self.verdict_at(c + 1));
-            let continues = colon.is_some_and(|c| self.at(c + 1) == "continue");
-            match verdict {
-                Some(verdict) => {
-                    let test = match unq(self.at(start)) {
-                        "*" => Test::Other,
-                        key => {
-                            let facts = self.values.facts(selector, std::iter::once(key));
-                            selector.test(false, facts)
-                        }
-                    };
-                    self.entry(test, verdict);
-                }
-                None if continues => {}
-                None => self.entry(Test::Other, Verdict::Accept),
-            }
-            start = end + 1;
+            let Some(verdict) = self.verdict_of(given) else {
+                self.entry(Some(Test::Other), Verdict::Accept);
+                continue;
+            };
+            let facts = self.values.facts(fields, std::iter::once(key));
+            self.entry(Some(fields.test(false, facts)), verdict);
         }
-        next
+        if !continues {
+            return None;
+        }
+        let keys = elements(list).map(entry);
+        let keys = keys.filter(|(_, given)| given.first() == Some(&"continue"));
+        let facts = self.values.facts(fields, keys.map(|(key, _)| key));
+        self.limit(fields, false, facts);
+        Some(next)
     }
 }
 
@@ -768,26 +1397,29 @@ fn rule<'v>(
         entries: Vec::new(),
     };
     reader.read();
-    // A concatenation, such as `ip saddr . tcp dport { 10.0.0.1 . 22 }`, is one match of several
-    // fields. None of them is read.
-    if reader.tokens.contains(&".") {
-        (reader.v4, reader.v6) = (true, true);
-        reader.tests = vec![Test::Other];
-        for (test, _) in &mut reader.entries {
-            *test = Some(Test::Other);
-        }
+    if let Some(verdict) = reader.verdict {
+        reader.entry(None, verdict);
     }
-    let own = reader.verdict.map(|verdict| (None, verdict));
-    reader.entries.extend(own);
     if reader.entries.is_empty() || !work.spend(KEPT) {
         return None;
     }
     Some(Rule {
         tests: reader.tests.into(),
         entries: reader.entries.into(),
-        v4: reader.v4,
-        v6: reader.v6,
     })
+}
+
+/// Whether the match is on a source address, and not on every address.
+pub(super) fn is_source(test: &Test) -> bool {
+    match test {
+        Test::Source {
+            neg: false,
+            v6,
+            list,
+            ..
+        } => list.as_ref().is_none_or(|l| !cover(&l.ranges, every(*v6))),
+        _ => false,
+    }
 }
 
 /// Whether the matches let a new packet in from another interface than `lo`.
@@ -902,7 +1534,7 @@ impl<'a, F: FnMut(&Event<'a, '_>) -> ControlFlow<()>> Walk<'a, F> {
     fn chain(&mut self, chain: usize, mut passed: bool) -> ControlFlow<()> {
         self.stack.push(chain);
         for rule in &self.rs.chains[chain].rules {
-            for (test, verdict) in &rule.entries {
+            for entry in &rule.entries {
                 self.visits += 1;
                 if self.visits == MAX_VISITS {
                     self.path.clear();
@@ -911,24 +1543,29 @@ impl<'a, F: FnMut(&Event<'a, '_>) -> ControlFlow<()>> Walk<'a, F> {
                 }
                 let depth = self.path.len();
                 let applies = match self.family {
-                    Family::V4 => rule.v4,
-                    Family::V6 => rule.v6,
+                    Family::V4 => entry.v4,
+                    Family::V6 => entry.v6,
                 };
                 // The judge looks at each match on the path, so they count at each event.
-                let price = if applies { depth + rule.tests.len() } else { 0 };
+                let price = if applies { depth + entry.tests } else { 0 };
                 if !self.rs.work.spend(1 + price) {
                     return ControlFlow::Break(());
                 }
                 if !applies {
                     continue;
                 }
-                self.path.extend(rule.tests.iter().chain(test));
-                match verdict {
+                self.path.extend(&rule.tests[..entry.tests]);
+                self.path.extend(&entry.key);
+                match entry.verdict {
                     Verdict::Accept => self.event(Kind::Accept, passed)?,
                     Verdict::Drop => self.event(Kind::Drop, passed)?,
                     Verdict::Return => passed |= (self.takes)(&self.path),
                     Verdict::Jump(target) | Verdict::Goto(target) => {
-                        self.event(Kind::Jump(*target), passed)?;
+                        self.event(Kind::Jump(target), passed)?;
+                        // The search for a loop.
+                        if !self.rs.work.spend(self.stack.len()) {
+                            return ControlFlow::Break(());
+                        }
                         match target.chain {
                             Some(next)
                                 if self.stack.len() <= MAX_JUMP_DEPTH
@@ -939,7 +1576,7 @@ impl<'a, F: FnMut(&Event<'a, '_>) -> ControlFlow<()>> Walk<'a, F> {
                             _ => self.event(Kind::Unsure, passed)?,
                         }
                         // After a goto, a packet does not come back to this chain.
-                        if matches!(verdict, Verdict::Goto(_)) {
+                        if matches!(entry.verdict, Verdict::Goto(_)) {
                             passed |= (self.takes)(&self.path);
                         }
                     }
@@ -953,7 +1590,8 @@ impl<'a, F: FnMut(&Event<'a, '_>) -> ControlFlow<()>> Walk<'a, F> {
 }
 
 impl<'a> Ruleset<'a> {
-    pub(super) fn new(text: Structure<'a>, work: &'a Work) -> Self {
+    /// The rules of the ruleset. What an element of a concatenation says depends on the question.
+    pub(super) fn new(text: Structure<'a>, question: Question, work: &'a Work) -> Self {
         let Structure {
             tables,
             chains: texts,
@@ -963,8 +1601,10 @@ impl<'a> Ruleset<'a> {
         } = text;
         let mut values = Values {
             work,
+            question,
             sets: &sets,
             set_numbers: &set_numbers,
+            tokens: HashMap::new(),
             read: HashMap::new(),
             addresses: HashMap::new(),
         };

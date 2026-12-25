@@ -148,7 +148,7 @@ fn nft_verdicts() {
         ("tcp dport 1000-2000 accept", 1500, Allowed),
         ("tcp dport 1000-2000 accept", 999, Blocked),
         ("tcp dport ssh accept", 8080, Allowed),
-        ("tcp dport != 22 accept", 22, Allowed),
+        ("tcp dport != 22 accept", 22, Blocked),
         ("tcp dport @ports accept", 22, Allowed),
         ("iif \"lo\" accept", 22, Blocked),
         ("iifname \"lo\" accept", 22, Blocked),
@@ -168,9 +168,9 @@ fn nft_verdicts() {
             22,
             Allowed,
         ),
-        ("ct state vmap { established : jump x }", 22, Allowed),
+        ("ct state vmap { established : jump x }", 22, Blocked),
         ("ct state vmap @m", 22, Allowed),
-        ("tcp dport vmap { 22 : accept }", 8080, Allowed),
+        ("tcp dport vmap { 22 : accept }", 8080, Blocked),
         ("meta l4proto udp accept", 22, Blocked),
         ("meta l4proto { udp, icmp } accept", 22, Blocked),
         ("meta l4proto tcp accept", 22, Allowed),
@@ -219,6 +219,231 @@ fn nft_source_and_families() {
         firewall(r, 22, false, false),
         Err(ParseError("nft printed a ruleset of an unexpected form"))
     );
+}
+
+/// Which sources a rule lets in. The kernel gives the same answer for each rule.
+#[test]
+fn nft_sources() {
+    use Firewall::{Allowed, Blocked, Restricted};
+    let options = "timeout 1h expires 59m59s988ms";
+    let blocks = format!(
+        "table inet filter {{
+\tset s {{
+\t\ttype ipv4_addr . inet_service
+\t\tflags timeout
+\t\tcounter
+\t\telements = {{ 10.1.1.1 . 22 counter packets 0 bytes 0 {options} comment \"a . b, c\" }}
+\t}}
+\tmap drops {{
+\t\ttype ipv4_addr . inet_service : verdict
+\t\tflags interval,timeout
+\t\telements = {{ 10.1.1.0/24 . 22 counter packets 0 bytes 0 {options} comment \"a, b : drop }}\" : accept,
+\t\t\t     * counter packets 0 bytes 0 : drop }}
+\t}}
+\tmap accepts {{
+\t\ttype ipv4_addr . inet_service : verdict
+\t\tflags interval
+\t\telements = {{ 10.1.1.0/24 . 22 counter packets 0 bytes 0 : jump ok,
+\t\t\t     * counter packets 0 bytes 0 : accept }}
+\t}}
+\tchain ok {{
+\t\taccept
+\t}}
+"
+    );
+    let (v4, v6) = (false, true);
+    for (rules, port, family, want) in [
+        // An element of a verdict map that continues goes on to the rest of the rule.
+        (
+            "ip saddr . tcp dport vmap { 0.0.0.0/0 . 22 : continue } accept",
+            22,
+            v4,
+            Allowed,
+        ),
+        // An element that drops lets no source in.
+        (
+            "ip saddr . tcp dport vmap { 10.1.1.0/24 . 22 : accept, * : drop }",
+            22,
+            v4,
+            Restricted,
+        ),
+        (
+            "ip saddr . tcp dport vmap { 10.1.1.0/24 . 22 : accept, * : drop }",
+            80,
+            v4,
+            Restricted,
+        ),
+        // The verdict of an element of a named map stands behind its options.
+        ("ip saddr . tcp dport vmap @drops", 22, v4, Restricted),
+        ("ip saddr . tcp dport vmap @accepts", 22, v4, Allowed),
+        // What stands after a map does not limit the elements of the map.
+        (
+            "ct state vmap { new : accept, established : continue } ip saddr 10.1.1.1 accept",
+            22,
+            v6,
+            Allowed,
+        ),
+        // Without an element that continues, nothing reaches the rest of the rule.
+        (
+            "ct state vmap { established : accept, related : accept } tcp dport 22 accept",
+            22,
+            v4,
+            Blocked,
+        ),
+        // Only the elements that can take the packet count.
+        (
+            "tcp dport . ip saddr { 22 . 0.0.0.0/0, 80 . 10.1.1.1 } accept",
+            22,
+            v4,
+            Allowed,
+        ),
+        (
+            "tcp dport . ip saddr { 22 . 0.0.0.0/0, 80 . 10.1.1.1 } accept",
+            80,
+            v4,
+            Restricted,
+        ),
+        (
+            "iifname . ip saddr { \"lo\" . 0.0.0.0/0, \"s0\" . 10.1.1.1 } accept",
+            22,
+            v4,
+            Restricted,
+        ),
+        (
+            "ct state . ip saddr { established . 0.0.0.0/0, new . 10.1.1.1 } accept",
+            22,
+            v4,
+            Restricted,
+        ),
+        (
+            "meta l4proto . ip saddr { udp . 0.0.0.0/0, tcp . 10.1.1.1 } accept",
+            22,
+            v4,
+            Restricted,
+        ),
+        ("ip saddr { 10.1.1.1, * } accept", 22, v4, Allowed),
+        // The sources of all accepts count together.
+        (
+            "ip saddr 0.0.0.0/1 accept\nip saddr 128.0.0.0/1 accept",
+            22,
+            v4,
+            Allowed,
+        ),
+        (
+            "ip saddr 0.0.0.0/1 accept\nip saddr 128.0.0.1-255.255.255.255 accept",
+            22,
+            v4,
+            Restricted,
+        ),
+        // A match on a part of the source holds a number of addresses.
+        ("ip saddr & 0.0.0.1 == 0.0.0.1 accept", 22, v4, Restricted),
+        (
+            "ip saddr & 0.0.0.1 == 0.0.0.1 accept\nip saddr & 0.0.0.1 == 0.0.0.0 accept",
+            22,
+            v4,
+            Allowed,
+        ),
+        (
+            "ip saddr & 0.0.0.1 . tcp dport { 0.0.0.0 . 22, 0.0.0.1 . 22 } accept",
+            22,
+            v4,
+            Allowed,
+        ),
+        (
+            "ip saddr & 0.0.0.1 vmap { 0.0.0.0 : accept, 0.0.0.1 : accept }",
+            22,
+            v4,
+            Allowed,
+        ),
+        ("ip saddr & 0.0.0.1 != 0.0.0.1 accept", 22, v4, Restricted),
+        (
+            "ip6 saddr & ::1 == ::1 accept\nip6 saddr & ::1 == :: accept",
+            22,
+            v6,
+            Allowed,
+        ),
+        // A value under a mask is not the port.
+        (
+            "tcp dport & 65520 . ip saddr { 16 . 0.0.0.0/0 } accept",
+            22,
+            v4,
+            Allowed,
+        ),
+        // The fields of a concatenation need their headers, and the other matches still count.
+        (
+            "iifname . udp dport { \"eth0\" . 53 } accept",
+            22,
+            v4,
+            Blocked,
+        ),
+        (
+            "iifname . udp dport vmap { \"eth0\" . 53 : accept }",
+            22,
+            v4,
+            Blocked,
+        ),
+        (
+            "tcp dport 443 iifname . ip daddr { \"eth0\" . 10.9.0.2 } accept",
+            22,
+            v4,
+            Blocked,
+        ),
+        (
+            "ip saddr . udp dport { 0.0.0.0/0 . 53 } accept",
+            22,
+            v4,
+            Blocked,
+        ),
+        // The options of an element are no values.
+        ("ip saddr . tcp dport @s accept", 22, v4, Restricted),
+        // The mask gives only some of the numbers.
+        (
+            "ip saddr & 255.255.255.0 . tcp dport { 10.0.0.0/8 . 22 } accept",
+            22,
+            v4,
+            Restricted,
+        ),
+        // The source of the reply direction is the server.
+        ("ct reply ip saddr 10.9.0.2 accept", 22, v4, Allowed),
+        // The value of a statement is no match. The keys of a map in it are one.
+        ("meta mark set ip saddr accept", 22, v4, Allowed),
+        (
+            "meta mark set ip saddr map { 10.1.1.1 : 0x00000001 } accept",
+            22,
+            v4,
+            Restricted,
+        ),
+        // nft can print the values after a `0` wrong.
+        (
+            "meta length . ip saddr { 0 . 0.0.0.60 } accept",
+            22,
+            v4,
+            Allowed,
+        ),
+        // The dots of an expression divide no fields.
+        (
+            "fib daddr . iif type local ip saddr . tcp dport { 10.1.1.1 . 22 } accept",
+            22,
+            v4,
+            Restricted,
+        ),
+        (
+            "fib daddr . iif type local ip saddr . tcp dport { 0.0.0.0/0 . 22 } accept",
+            22,
+            v4,
+            Allowed,
+        ),
+    ] {
+        let text = input(rules).replace("table inet filter {\n", &blocks);
+        let got = firewall(&text, port, family == v4, family == v6);
+        assert_eq!(got, Ok(want), "{rules:?} port {port}");
+    }
+    // The table of `firewall_restrict_port` for a list that holds every address.
+    let table = fixture("nft", "restrict-port.nft");
+    let list = "ip saddr 10.0.0.1";
+    assert!(table.contains(list));
+    let every = table.replace(list, "ip saddr { 0.0.0.0/1, 128.0.0.0/1 }");
+    assert_eq!(firewall(&every, 22, true, false), Ok(Allowed));
 }
 
 #[test]

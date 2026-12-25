@@ -14,15 +14,21 @@ use std::ops::ControlFlow;
 use super::ParseError;
 use super::nft::{KEPT, Work, structure};
 use super::nft_rules::{
-    Addresses, FAMILIES, Family, Kind, Name, PORTS, Ports, Range, Ruleset, Test, V4_ALL,
-    V4_MULTICAST, V6_ALL, common, count, cover, inside, joined, meet, protocols, takes_new,
-    takes_port,
+    Addresses, FAMILIES, Family, Kind, Name, PORTS, Ports, Question, Range, Ruleset, Test,
+    V4_MULTICAST, common, count, cover, every, inside, is_source, joined, meet, protocols,
+    takes_new, takes_port,
 };
 use super::ss::Socket;
 
 const V4_LOOPBACK: Range = (0x7f00_0000, 0x7fff_ffff);
 const V6_LOOPBACK: Range = (1, 1);
 const V6_MULTICAST: Range = (0xff << 120, u128::MAX);
+
+/// Both facts ask about each new TCP or UDP packet.
+const ANY_PORT: Question = Question {
+    port: None,
+    udp: true,
+};
 
 /// The ports that the ranges do not hold.
 fn other_ports(ranges: &[Range], work: &Work) -> Vec<Range> {
@@ -68,6 +74,7 @@ fn takes_loopback(tests: &[&Test]) -> bool {
             neg,
             v6,
             list: Some(list),
+            ..
         } => {
             let ranges = &list.ranges;
             let loopback = if *v6 { V6_LOOPBACK } else { V4_LOOPBACK };
@@ -90,24 +97,10 @@ fn takes_loopback(tests: &[&Test]) -> bool {
 /// other than `lo`.
 fn is_loopback_source(tests: &[&Test]) -> bool {
     let whole = |t: &Test| {
-        matches!(t, Test::Source { neg: false, v6, list: Some(list) }
+        matches!(t, Test::Source { neg: false, v6, alone: true, list: Some(list) }
             if cover(&list.ranges, if *v6 { V6_LOOPBACK } else { V4_LOOPBACK }))
     };
     tests.iter().any(|t| whole(t)) && tests.iter().all(|t| whole(t) || matches!(t, Test::NotLo))
-}
-
-/// Whether the match is on a source address, and not on every address.
-fn is_source(test: &Test) -> bool {
-    match test {
-        Test::Source {
-            neg: false,
-            v6,
-            list,
-        } => list
-            .as_ref()
-            .is_none_or(|l| !cover(&l.ranges, if *v6 { V6_ALL } else { V4_ALL })),
-        _ => false,
-    }
 }
 
 /// Whether the match makes an accept narrow: the closed list of "Firewall values" in
@@ -203,10 +196,7 @@ fn open_together<'a>(
     family: Family,
     work: &Work,
 ) -> bool {
-    let all = match family {
-        Family::V4 => V4_ALL,
-        Family::V6 => V6_ALL,
-    };
+    let all = every(family == Family::V6);
     let mut open = Vec::new();
     // One group for each list of source matches, so a long set is worked out once. A list of
     // addresses stands for itself by its number.
@@ -258,7 +248,7 @@ fn open_together<'a>(
             }
         }
     }
-    count(&joined(open)) > PORTS / 2
+    count(&joined(open)).is_none_or(|n| n > PORTS / 2)
 }
 
 /// Whether the matches are those of a rule of `ufw limit 22/tcp` for every connection: TCP, a
@@ -436,7 +426,7 @@ fn yes_no(yes: bool) -> &'static str {
 /// much work.
 pub fn firewall_input(ruleset: &str) -> Result<String, ParseError> {
     let work = &Work::new();
-    let rs = Ruleset::new(structure(ruleset, work)?, work);
+    let rs = Ruleset::new(structure(ruleset, work)?, ANY_PORT, work);
     let ufw = rs.ufw();
     let policy = if FAMILIES.iter().all(|f| rs.drops_by_default(*f)) {
         "drop"
@@ -482,7 +472,7 @@ impl RuledPorts {
     /// negated one. No port is ruled in a ruleset that takes too much work.
     pub fn read(ruleset: &str) -> Result<Self, ParseError> {
         let work = &Work::new();
-        let rs = Ruleset::new(structure(ruleset, work)?, work);
+        let rs = Ruleset::new(structure(ruleset, work)?, ANY_PORT, work);
         let [mut v4, mut v6] = FAMILIES.map(|family| NamedPorts::of(&rs, family));
         if work.spent() {
             (v4, v6) = Default::default();

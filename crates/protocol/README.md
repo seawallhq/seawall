@@ -91,7 +91,9 @@ The helper runs the programs of the program table, reads the files and passes th
     Also `sockets`, which reads each socket of `ss -Hlntup` with its processes for `listening_ports`.
 *   [src/parse/cgroup.rs](src/parse/cgroup.rs): the systemd unit of a process, from `/proc/<pid>/cgroup`, for `listening_ports`.
 *   [src/parse/nft.rs](src/parse/nft.rs): what the firewall does to the port, from `nft list ruleset`, the second half of `listening`.
-    Its reader of the tables, chains and rules also serves `nft_input.rs`.
+    It also holds the reader of the tables and chains and the limit on the work, which `nft_rules.rs` and `nft_input.rs` use.
+*   [src/parse/nft_rules.rs](src/parse/nft_rules.rs): the reader of one rule and the walk through the chains, for `nft.rs` and `nft_input.rs`.
+    It says which source addresses, ports and protocols each match lets in.
 *   [src/parse/nft_input.rs](src/parse/nft_input.rs): `firewall_input`, `seawall_tables` and the ports that accept rules name, from `nft list ruleset`.
     "Firewall values" of [docs/designs/check_library.md](../../docs/designs/check_library.md) defines the values.
 *   [src/parse/approvers.rs](src/parse/approvers.rs): the keys of `/etc/seawall-target/approvers`, the line `hardware-keys-only`, the reasons of an invalid file and the value of `approver_keys`.
