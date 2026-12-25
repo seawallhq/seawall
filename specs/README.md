@@ -68,7 +68,7 @@ everystate test specs/suite.json
 
 [suite.json](suite.json) lists each config with the outcome it expects: `ok` for a main config and `safety` for a seeded config. The directory form, `everystate test specs/`, checks `SPEC.cfg` and every `SPEC.*.cfg` beside a spec. It expects one outcome for all of them, `ok` by default. It cannot expect a violation from the seeded configs only, and it also checks the conform configs. So the step runs the manifest.
 
-The manifest leaves out the conform configs: `Record.conform.cfg`, `FixFlow.conform.cfg` and `SignedPlans.conform.cfg`. The first two have no `CONSTRAINT`, so that a long record is not cut short, and the plan log grows without bound. A full check of them does not end. `SignedPlans.conform.cfg` has seven blocks, one for each plan of the range case. That makes its model too large for the suite. [scripts/tests/test_record_conform.sh](../scripts/tests/test_record_conform.sh) checks the three configs against real and altered traces instead.
+The manifest leaves out the conform configs: `Record.conform.cfg`, `FixFlow.conform.cfg` and `SignedPlans.conform.cfg`. The first two have no `CONSTRAINT`, so that a long record is not cut short, and the plan log grows without bound. A full check of them does not end. `SignedPlans.conform.cfg` has seven blocks, one for each plan of the range case. That makes its model too large for the suite. [scripts/tests/test_record_conform.sh](../scripts/tests/test_record_conform.sh) checks the first two against real and altered traces instead, and [scripts/tests/test_signed_plans_conform.sh](../scripts/tests/test_signed_plans_conform.sh) checks the third.
 
 Check one config:
 
@@ -173,7 +173,7 @@ The case signs its blocks itself, outside the gateway. The trace starts with a `
 
 `NotAfter(b)` is `2b - 1`. Before the call of the `plan_expired` block, the trace ticks the clock to one past that block's `not-after`. In the range case, that block is block 3, and the clock reaches 6. Every other block is valid at its call.
 
-[scripts/tests/test_record_conform.sh](../scripts/tests/test_record_conform.sh) converts the fixture `crates/record-trace/tests/fixtures/signed-plans.jsonl`, which must conform. Five altered copies must not conform. In four of them, the replayed, the unsigned, the expired or the cancelled plan applied. In the fifth, the unsigned plan applied right before the signed plan, while the signed block is in `seen`.
+[scripts/tests/test_signed_plans_conform.sh](../scripts/tests/test_signed_plans_conform.sh) converts the fixture `crates/record-trace/tests/fixtures/signed-plans.jsonl`, which must conform. Five altered copies must not conform. In four of them, the replayed, the unsigned, the expired or the cancelled plan applied. In the fifth, the unsigned plan applied right before the signed plan, while the signed block is in `seen`.
 
 ## Known gaps
 

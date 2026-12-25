@@ -423,7 +423,8 @@ The digest covers the path, the length and the bytes of each file, so a copy of 
 `crates/gateway/build.rs` compares the digest with the tree, through the library of `crates/xtask`.
 Missing sums fail every build.
 An old or missing digest fails a release build and gives a warning in a debug build.
-The build script never compares the sums themselves, because the range case `helper-checksum` edits them in a scratch copy that must still build.
+The build script never compares the sums themselves, because a build of the gateway has nothing to compare them with: that needs a build of the helper.
+The digest of the inputs shows old sums, and the jobs `helper-sums` and `helper-compare` of `ci.yml` compare real builds.
 `helper/SHA256SUMS.release` is tracked and has the same form for the newest release, or no line before the first release.
 The release task writes it, and `release.yml` compares its own builds on Linux and on macOS with it before it publishes.
 The job `helper-sums` of `ci.yml` fails when the Linux build is wrong or missing, and its summary shows the lines of the base and of the head.
@@ -2228,9 +2229,9 @@ It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root.
     `specs/FixFlow.tla` also models a restart of the gateway: a plan that recovery settles as `failed` or `reversed` has no step that stays applied.
     It models the settlement of a failed `apply` in the running gateway too, and a seeded config without it shows a late copy that applies after `failed`.
 
-**In the `integration` job, before the range:** `scripts/check-integration.sh` runs `cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl`, with `qemu-aarch64` as the target runner and the binfmt entry of `qemu-user-binfmt` (`helper-test` in [crates/xtask/README.md](../../crates/xtask/README.md)), so the aarch64 helper runs its tests.
+**In the `integration` workflow, before the range:** in the leg `newest`, `scripts/check-integration.sh` runs `cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl`, with `qemu-aarch64` as the target runner and the binfmt entry of `qemu-user-binfmt` (`helper-test` in [crates/xtask/README.md](../../crates/xtask/README.md)), so the aarch64 helper runs its tests.
 
-**In the `integration` job, after the range:** the step `conform` of `scripts/check-integration.sh` converts the record of the fix cases of the range test with `seawall-record-trace` (`crates/record-trace`) and checks it against `specs/Record.tla` and `specs/FixFlow.tla` with `everystate conform`.
+**In the `integration` workflow, after the range:** the step `conform` of `scripts/check-integration.sh` converts the record of the fix cases of the range test with `seawall-record-trace` (`crates/record-trace`) and checks it against `specs/Record.tla` and `specs/FixFlow.tla` with `everystate conform`.
 The `signed-plans` case sends its plans to the helper directly as `seawall-write`, not through the gateway, so it writes no record line.
 It writes one line per helper call to `<dir>/signed-plans-record/signed-plans.jsonl` instead, and the step converts those lines into one trace and checks it against `specs/SignedPlans.tla`.
 [docs/runs/signed-plans/](../runs/signed-plans/README.md) holds the record of a CI run of the range with signed approvals and the reason that each refused plan of `signed-plans` returned.
@@ -2245,8 +2246,9 @@ The Rust test `seawall-range-test --run <run folder> [--distribution <d>] [--cas
 [crates/range-test/README.md](../../crates/range-test/README.md) gives each case.
 It talks to the gateway and the command line that it builds from the tree.
 The fix cases and `refused-forced` read each fact and `pending` through the helper's `inspect` as `seawall-read` over SSH, as the tool sees it, and `guard-reverse`, `firewall-persist`, `firewall-reload`, `state-kinds` and `by-hand` apply their steps as `seawall-write` over SSH.
-Only `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `way-in`, `way-in-cut` and `way-in-old` use the admin channel of "Range formats", which exists only on range machines.
-The first four and `state-kinds` read machine state through it, `hardware-keys-only` also changes the approvers file through it, `firewall-persist` reboots its machines, runs `systemctl` and replaces its table through it, and `firewall-reload` and the three cases of the way in run their scripts through it.
+Only `helper-checksum`, `signed-plans`, `hardware-keys-only`, `one-call`, `time`, `firewall-persist`, `firewall-reload`, `state-kinds`, `by-hand`, `way-in`, `way-in-cut` and `way-in-old` use the admin channel of "Range formats", which exists only on range machines.
+`helper-checksum` changes the helper of its machine through it and puts the first file back.
+The next four and `state-kinds` read machine state through it, `hardware-keys-only` also changes the approvers file through it, `firewall-persist` reboots its machines, runs `systemctl` and replaces its table through it, and `firewall-reload` and the three cases of the way in run their scripts through it.
 `by-hand` runs the printed commands through it, and reads and reboots its machines through it.
 After a failure, `firewall-persist` and `by-hand` also read the state of their machine through it.
 After a failed case, the program also reads the state of the apt jobs of the `default` machines through it.
@@ -2279,7 +2281,8 @@ After a failed case, the program also reads the state of the apt jobs of the `de
 | `delayed` | A unit planted to crash 30 seconds after start: `units_unchanged` fails on `auto-restart` or `NRestarts`. `kmod_disable` of `squashfs` is refused while `snapd` runs. A target under `firewall_default_drop` renews its DHCPv4 lease | not built yet |
 | `watch` | A fix with a 1-hour watch and a forced health failure at the second watch run is reversed, with `watch_failed` | not built yet |
 | The cases of the companion documents | As in [check_library_advisories.md](check_library_advisories.md) and [check_library_profiles.md](check_library_profiles.md) | not built yet |
-| `refused-forced` | Every refused case of `refused_input.rs`, sent through the forced commands of both accounts, gets exit 64 | built |
+| `refused-forced` | On each `planted` machine, every refused case of `refused_input.rs`, sent through the forced commands of both accounts, gets exit 64. On each `clean` and `default` machine, the first case does, for each account. With `SEAWALL_CHECK_ALL=true`, as in the daily run and before a release, every machine gets every case | built |
+| `helper-checksum` | On the `clean` machine of the first chosen distribution, the helper gets one more byte through the admin channel, and the gateway of the tree refuses the machine with `helper_checksum_mismatch`. The case puts the first helper back, also after a failure | built |
 
 **Test-only switches.** `crates/gateway` has a Cargo feature `test-faults`, off by default and never passed by packaging, with the test clock `SEAWALL_TEST_NOW` ([check_library_profiles.md](check_library_profiles.md)).
 `SEAWALL_TEST_FAULT=<health type>[:<run>]` makes that health type fail once, at the given watch run.
@@ -2287,13 +2290,14 @@ After a failed case, the program also reads the state of the apt jobs of the `de
 `seawall-range-test` builds a second gateway with the feature.
 These two switches and the second gateway are not built yet.
 
-**CI size.** The `integration` workflow runs the machines in a matrix of two legs with six machines each: `newest` with Debian 13 and Ubuntu 24.04, and `older` with Debian 12 and Ubuntu 22.04.
-Each leg passes its distributions as `--distribution` to `range/up.sh` and `seawall-range-test`.
+**CI size.** The `integration` workflow runs the machines in two legs of a matrix, with six machines each: `newest` with Debian 13 and Ubuntu 24.04, and `older` with Debian 12 and Ubuntu 22.04.
+The aarch64 tests of the helper run in `newest` only, and the domain range has a third leg, `domain`.
+Each leg with machines passes its distributions as `--distribution` to `range/up.sh` and `seawall-range-test`.
 Twelve machines of 1 GiB in one job come near the 16 GB of the runner.
 One job with six machines, the domain range and the builds took 37 minutes in all, and the limit of the job is 50 minutes.
-The legs run at the same time, so the wall time stays that of the slower leg.
-A failed leg cancels the other.
-A final job named `integration` needs both legs, so `scripts/merge.sh` still waits for one name (AGENTS.md rule 8).
+The legs run at the same time, so the wall time stays that of the slowest leg.
+A failed leg cancels the others.
+A final job named `integration` judges every leg, so `scripts/merge.sh` still waits for one name (AGENTS.md rule 8).
 Ubuntu 26.04 LTS adds three machines.
 
 ### Range formats
@@ -2600,7 +2604,7 @@ A part that is not in this list names its files in its section above.
 
 *   **Build:** `cargo run --locked -p xtask -- helper-build`, then `cargo build --workspace --locked`.
 *   **`scripts/check.sh`**, by step name: `helper-sums-untracked`, `fmt` (`cargo fmt --all --check`), `helper-build`, `clippy` (`cargo clippy --workspace --all-targets --locked -- -D warnings`), `test` (`cargo test --workspace --locked`: the protocol parsers, tables and signatures, refused input, the helper's dependencies, the library, plants, evidence versions, gateway, executor, command line, and the companion documents' tests), `deny`, `gitleaks`, `shellcheck`, `docs` (`scripts/check_docs.py`), `runner`, `shell-tests`, `test-faults` ([check_library_profiles.md](check_library_profiles.md), "The test clock and the test-only switches"), `cli-check` ([models_local_operation.md](models_local_operation.md), "Reproducible release builds"), `test-ranges` and `feature-leak` ([domain_assessment.md](domain_assessment.md), "Test hooks"), `web` ([seawall.md](seawall.md), "Verification Plan"), and `release-check`.
-*   **`integration` job:** the aarch64 helper tests under `qemu-aarch64`, `range/up.sh`, one call of `seawall-range-test --export <dir>/fixes-record --out <dir>/signed-plans-record`, the step `conform` on the record of the fix cases and the helper calls of `signed-plans`, and `range/down.sh`.
+*   **`integration` workflow:** the aarch64 helper tests under `qemu-aarch64`, `range/up.sh`, one call of `seawall-range-test --export <dir>/fixes-record --out <dir>/signed-plans-record`, the step `conform` on the record of the fix cases and the helper calls of `signed-plans`, and `range/down.sh`.
     [docs/runs/signed-plans/](../runs/signed-plans/README.md) holds the record and the refusals of one such run.
 *   **Owner decisions:** CIS's answer (O5), and any lowered coverage target with its reason.
 *   **Weekly:** the drift job and the advisory feed job, each opening an issue on failure.

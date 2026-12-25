@@ -192,13 +192,34 @@ A reader turns text of a server, such as the output of `nft`, into a value. A se
 
 5.  When a run fails, it prints the smallest input that it found. When that input makes Seawall report a weak server as safe, it is a security flaw. Report it as [SECURITY.md](SECURITY.md) says, before you publish anything. For any other fault, make a small fixture from the input and a normal test beside the other tests of the reader. Then fix the reader.
 
+## Leave a shell test out when nothing that it tests changed
+
+`scripts/check.sh` runs every shell test of `scripts/tests/`. A test that takes long and reads few files can name them in one comment line near its top:
+
+```text
+# check.sh runs this test when one of these changes: range/up.sh range/domain/
+```
+
+1.  Write the paths with a space between them. A path that ends in `/` is a folder.
+2.  Name every file of the repository that the test runs or reads. When a path is missing from the line, a change to that file does not start the test.
+3.  When you rename a file, change the line too. A path that does not exist fails the step `shell-tests`.
+
+`scripts/check.sh` compares your branch and your working tree with `origin/main`. When no named path differs, it prints `SKIP shell-tests (<test>)`. The result stays a clean PASS. A change to the test itself, `scripts/check.sh`, `scripts/lib/`, `scripts/tests/lib/` or `.github/workflows/` always runs the test.
+
+To run every test in full, as the daily run does:
+
+```sh
+SEAWALL_CHECK_ALL=true scripts/check.sh
+```
+
 ## Scheduled jobs
 
 | Workflow | When | What it does | On a failure |
 | --- | --- | --- | --- |
 | [advisory-feeds.yml](.github/workflows/advisory-feeds.yml) | Monday, 05:23 UTC | Downloads the live security feeds of Debian and Ubuntu, converts them with `seawall-fetch`, and prints the number of entries and the file size of each release | Opens the issue "Advisory feed changed", or adds a comment to the open one |
+| [daily.yml](.github/workflows/daily.yml) | Every day, 03:41 UTC | Runs `scripts/check.sh` and the range tests in full, with the tests that a pull request leaves out. It builds nothing on macOS | GitHub sends a mail to the person who last changed the time of the schedule |
 
-No pull request waits for a scheduled job. The job never closes its issue. Close it by hand after the fix, so that the next failure opens a new one.
+No pull request waits for a scheduled job. `advisory-feeds.yml` never closes its issue. Close it by hand after the fix, so that the next failure opens a new one.
 
 A failure before the conversion, such as a failed build, opens the issue too. The issue then has no error lines and says so.
 
@@ -208,12 +229,14 @@ To start a job by hand, run this command:
 gh workflow run advisory-feeds.yml
 ```
 
-You can also select "Run workflow" on the page of the workflow in the Actions tab. A run on a branch other than `main` writes no issue, and neither does a run that you cancel.
+For the daily run, use `daily.yml` as the name. To test a branch in full, add `--ref <branch>`.
+
+You can also select "Run workflow" on the page of the workflow in the Actions tab. A run of `advisory-feeds.yml` on a branch other than `main` writes no issue, and neither does a run that you cancel.
 
 GitHub turns off the scheduled workflows of a public repository after 60 days without activity in the repository. To turn a workflow on again, run this command:
 
 ```sh
-gh workflow enable advisory-feeds.yml
+gh workflow enable <file name>
 ```
 
 You can also select "Enable workflow" on the page of the workflow in the Actions tab.
@@ -230,13 +253,14 @@ The owner makes a release. A release is a version tag `vX.Y.Z` and the GitHub re
     *   At the first release, no earlier tag exists. `helper/SHA256SUMS.previous` stays empty.
 2.  Create a lightweight tag `vX.Y.Z` on a commit of `main` whose helper inputs are those of the release task. The merge commit of the task is one. After a later change to an input, the workflow refuses the tag. Push it from a clean checkout of that commit. The pre-push hook refuses any ref other than the checked-out `HEAD`, and it runs `scripts/check.sh`.
 3.  The workflow checks that the tagged commit is on `main`. It rebuilds both helpers on Linux and on macOS, and compares each build with `helper/SHA256SUMS.release`. The two build jobs have no write token. The job `publish`, which runs no build, compares both results again and holds the write token. It publishes the release only when they match, with both helpers of the Linux build, `helper/SHA256SUMS.release` under the name `SHA256SUMS`, and `helper/SHA256SUMS.previous`. GitHub refuses an empty file. While `helper/SHA256SUMS.previous` is empty, the release leaves it out, and its notes say so. A failed check publishes nothing.
-4.  When the job `build-macos` does not pass, nothing is published. The job `not-published` then fails and gives the reason in the summary of the run.
+4.  The job `daily` runs `scripts/check.sh` and the range tests in full on the tagged commit.
+5.  When the job `build-macos` or `daily` does not pass, nothing is published. The job `not-published` then fails and gives each reason in the summary of the run. When `daily` did not pass, read the logs of the jobs whose names start with `daily`. The result of `build-macos` is one of these:
     *   `abandoned` means that no macOS machine took the job. The run shows the job as cancelled.
     *   `cancelled` means that no macOS machine took the job, that the job reached its time limit, or that a person cancelled the run. When `build-macos` has a log, read it first.
     *   `failure` means that the macOS build failed or gave other checksums. Read the log of `build-macos`.
     *   To run the failed jobs again, run `gh run rerun <run id> --failed`. When the run ends, make sure with `gh release view <tag>` that the release exists.
     *   The helpers of the Linux build stay for 7 days. After that, rerun all jobs with `gh run rerun <run id>`. GitHub allows no rerun more than 30 days after the first run.
-5.  When an upload fails, the workflow can leave a draft release behind. A rerun then fails, because the release exists. Delete the draft with `gh release delete <tag>`, keep the tag, and rerun the job.
+6.  When an upload fails, the workflow can leave a draft release behind. A rerun then fails, because the release exists. Delete the draft with `gh release delete <tag>`, keep the tag, and rerun the job.
 
 An operator checks the binaries of a release as [helper/install.md](helper/install.md), "Rebuild and compare", says.
 
