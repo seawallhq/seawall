@@ -100,7 +100,7 @@ pub struct ByHand {
     pub target: String,
     /// The plan id.
     pub plan_id: String,
-    /// What the commands do, in a few words.
+    /// [`Recipe::title`].
     pub title: String,
     /// The end of the plan's validity, as a UTC time.
     pub not_after: String,
@@ -129,22 +129,14 @@ impl ByHand {
         let plan = PlanId::new(&block.plan_id).ok_or_else(no_recipe)?;
         let delay = block.guard.and_then(|delay| u32::try_from(delay).ok());
         let form = |port| Form { plan: &plan, port };
-        let (title, mut parts) = match (block.step, words.as_slice(), delay) {
-            (StepType::SshDisablePasswordLogin, [], Some(delay)) => (
-                "turn off SSH login with a password".to_string(),
-                form("").ssh(&recipe, delay),
-            ),
-            (StepType::AccountLock, [account], None) if block.guard.is_none() => (
-                format!("lock the account {account}"),
-                form("").account(&recipe, account),
-            ),
-            (StepType::FirewallRestrictPort, [port, addresses], Some(delay)) => (
-                format!(
-                    "allow port {port} only from {}",
-                    addresses.replace(',', ", ")
-                ),
-                form(port).firewall(&recipe, addresses, delay),
-            ),
+        let mut parts = match (block.step, words.as_slice(), delay) {
+            (StepType::SshDisablePasswordLogin, [], Some(delay)) => form("").ssh(&recipe, delay),
+            (StepType::AccountLock, [account], None) if block.guard.is_none() => {
+                form("").account(&recipe, account)
+            }
+            (StepType::FirewallRestrictPort, [port, addresses], Some(delay)) => {
+                form(port).firewall(&recipe, addresses, delay)
+            }
             _ => return Err("the guard delay of the plan does not fit its step".to_string()),
         };
         parts.insert(0, english());
@@ -160,7 +152,7 @@ impl ByHand {
         Ok(Self {
             target: block.target.clone(),
             plan_id: block.plan_id.clone(),
-            title,
+            title: recipe.title.clone(),
             warning: warning(&block.target, &not_after),
             not_after,
             why: recipe.why,
@@ -237,8 +229,9 @@ fn warning(target: &str, not_after: &str) -> String {
     )
 }
 
-/// The text in lines of at most [`WIDTH`] characters, with a prefix for the first and the other lines.
-fn wrapped(text: &str, first: &str, other: &str) -> String {
+/// The text in lines of at most 78 characters, with a prefix for the first and the other lines. The
+/// screen of `seawall fix approve` uses it too.
+pub fn wrapped(text: &str, first: &str, other: &str) -> String {
     let mut out = first.to_string();
     let mut length = first.len();
     let mut starts = true;

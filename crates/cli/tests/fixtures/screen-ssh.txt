@@ -1,0 +1,54 @@
+
+Plan          p0123456789abcdef
+Server        web-1
+Host key      SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+Fix           turn off SSH login with a password
+              Nobody can log in to the SSH server with a password any more.
+              A login with a key works as before.
+Why           Anyone who reaches the SSH server can try passwords.
+Finding       ssh-password-login
+Last seen     2026-12-18T08:14:00Z (not signed)
+Step          ssh_disable_password_login
+Changes       1. Keeps a copy of /etc/ssh/sshd_config.d/00-seawall.conf for
+                 the undo when the file exists.
+              2. Starts a timer that undoes plan p0123456789abcdef after 300
+                 seconds.
+              3. Writes the file /etc/ssh/sshd_config.d/00-seawall.conf.
+                   PasswordAuthentication no
+                   KbdInteractiveAuthentication no
+                   ChallengeResponseAuthentication no
+              4. Tests the configuration of the SSH server.
+              5. Checks that the SSH server refuses a login with a password.
+              6. Makes the SSH server read its configuration again, and open
+                 sessions stay open.
+              After the confirmation: (not signed)
+              7. Stops the undo timer of plan p0123456789abcdef.
+              8. Stops the undo service of plan p0123456789abcdef.
+Rights        This fix is as strong as root, because who writes the
+              configuration of the SSH server can let anyone log in as root.
+              Seawall's helper runs as root with no other limit today, so
+              nothing holds this fix to these folders and capabilities.
+Folders       /etc/ssh/sshd_config.d
+Can go wrong  A person or program that logs in over SSH with a password and
+              has no key can no longer log in.
+Before        Make sure that you can log in to this server with a key.
+After         ssh_reconnect: a new SSH connection as seawall-read with the
+              pinned host key reads the helper checksum. It does not test
+              other accounts, other services or other clients. (not signed)
+              When a check fails, Seawall undoes the change by itself.
+              (not signed)
+              When every check passes, Seawall confirms the change, and that
+              stops the undo timer. (not signed)
+Undo          With "seawall fix reverse p0123456789abcdef", an approver puts
+              the earlier /etc/ssh/sshd_config.d/00-seawall.conf back, or
+              removes the file when there was none.
+Valid until   2026-12-23T04:26:40Z
+Plan SHA-256  5bc04253e685fdb3236662a284c9276a47eda51dd779cd492adda60cb6d9e448
+Lost key      When a key is lost, remove it from the approvers file of every
+              target first. Until the end of the plan, an attacker who holds
+              the executor can still use this signed plan after the key is
+              revoked. (not signed)
+Signed by     SHA256:z/fSv0Z0RZS+Lccbc6ZoOWwt/fbj1VFJGSBKQbo4icE (not signed)
+
+[a] approve   [d] decline   [m] show the commands   [Enter] do nothing
+>

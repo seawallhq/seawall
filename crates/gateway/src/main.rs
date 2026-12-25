@@ -1953,6 +1953,7 @@ impl Gateway {
                 "worst_effect": plan.step.worst_effect(),
             },
             "not_after": rfc3339(plan.expires),
+            "found_at": plan.found.map(rfc3339),
         })
     }
 
@@ -3215,6 +3216,7 @@ impl<'a> Fix<'a> {
             return not_a_finding(entries);
         };
         let shown = plan.json();
+        let found_at = plan.found.map(rfc3339);
         let id = plan.id.clone();
         // A stop that came while the gate and the check ran keeps no plan.
         if let Err(reason) = reservation.insert(plan) {
@@ -3223,6 +3225,7 @@ impl<'a> Fix<'a> {
         json!({
             "ok": true,
             "plan": shown,
+            "found_at": found_at,
             "lines": entries,
             "fingerprint": fingerprint,
         })

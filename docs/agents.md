@@ -29,6 +29,8 @@ Give the agent's user the operators group only:
     They are for a person in the approvers group.
     The gateway refuses each to an operator with `not_allowed`.
     The gateway checks the role, and the command line does not.
+*   Never answer the question of `seawall fix approve`, also not with `d` or `m`, and never type for the person.
+    The person reads the fix card and decides.
 *   Never approve or withdraw a check file.
     These are the operations `check_approve` and `check_withdraw`, for a person in the approvers group.
     The gateway refuses each to an operator with `not_allowed`.
@@ -91,9 +93,9 @@ It has twenty-six commands:
 | `seawall evidence verify [<record>]` | Checks the chain of the record, or a copy of a record or a whole audit folder |
 | `seawall evidence export <dir>` | Copies the record files to a new folder and checks the copy |
 | `seawall evidence anchor <file>` | Writes the last fingerprint of the record to a file |
-| `seawall fix plan <target> <check> [<argument>]` | Asks the gateway to plan the fix of one finding, and prints the fix card |
-| `seawall fix approve <plan>...` | Signs pending plans and applies them. For a person in the approvers group only |
-| `seawall fix export <plan>... --out <folder>` | Writes the plan block of each plan to a file, to sign on another machine. For a person in the approvers group only |
+| `seawall fix plan <target> <check> [<argument>]` | Asks the gateway to plan the fix of one finding, and prints the fix card: what changes, why, with which rights, what can go wrong and how to undo it |
+| `seawall fix approve <plan>...` | Shows the fix card of each pending plan and asks for the decision, then signs the plans and applies them. For a person in the approvers group only |
+| `seawall fix export <plan>... --out <folder>` | Prints the fix card of each plan and writes its plan block to a file, to sign on another machine. For a person in the approvers group only |
 | `seawall fix manual <plan>` | Prints the commands with which a person makes the change of a plan, and takes it back, without Seawall |
 | `seawall fix reverse <plan>` | Reverses a plan. For a person in the approvers group only |
 | `seawall fix settle <target>` | Settles the plans of a target whose end is `unknown`, after a person repaired the cause |
@@ -719,45 +721,105 @@ A check has at most 12 reads together with the checks that it requires.
 With the gate and `os_release`, that is at most 14 calls of 30 seconds, 420 seconds, so the timeout leaves room.
 A response line over 25 MiB, line feed included, is `bad_response`.
 
-When the gateway makes a plan, the command prints the fix card, in this order:
+When the gateway makes a plan, the command prints the check lines of `lines` and then the fix card.
+The check lines have the text form of `seawall check`.
+This is the fix card of `ssh-password-login`:
 
 ```text example
-<target> <check> <state> [<reason>]
-plan: <plan id>
-target: <target>
-finding: <check> <argument or ->
-what changes: <text>
-what can break: <text>
-health check: <type> [<argument>]: <what it tests. What it does not test>
-guard delay: <n> seconds: the target reverses the step by itself when the tool does not confirm it within <n> seconds
-reverse: seawall fix reverse <plan id>, by an approver, restores the state that the helper saved before the step. A failed health check reverses the step by itself
-approve: seawall fix approve <plan id>, by an approver, before <expires>
+<target> <check> <state> [<reason>] (not signed)
+Plan          p0123456789abcdef
+Server        web-1
+Host key      SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+Fix           turn off SSH login with a password
+              Nobody can log in to the SSH server with a password any more.
+              A login with a key works as before.
+Why           Anyone who reaches the SSH server can try passwords.
+Finding       ssh-password-login
+Last seen     2026-12-18T08:14:00Z (not signed)
+Step          ssh_disable_password_login
+Changes       1. Keeps a copy of /etc/ssh/sshd_config.d/00-seawall.conf for
+                 the undo when the file exists.
+              2. Starts a timer that undoes plan p0123456789abcdef after 300
+                 seconds.
+              3. Writes the file /etc/ssh/sshd_config.d/00-seawall.conf.
+                   PasswordAuthentication no
+                   KbdInteractiveAuthentication no
+                   ChallengeResponseAuthentication no
+              4. Tests the configuration of the SSH server.
+              5. Checks that the SSH server refuses a login with a password.
+              6. Makes the SSH server read its configuration again, and open
+                 sessions stay open.
+              After the confirmation: (not signed)
+              7. Stops the undo timer of plan p0123456789abcdef.
+              8. Stops the undo service of plan p0123456789abcdef.
+Rights        This fix is as strong as root, because who writes the
+              configuration of the SSH server can let anyone log in as root.
+              Seawall's helper runs as root with no other limit today, so
+              nothing holds this fix to these folders and capabilities.
+Folders       /etc/ssh/sshd_config.d
+Can go wrong  A person or program that logs in over SSH with a password and
+              has no key can no longer log in.
+Before        Make sure that you can log in to this server with a key.
+After         ssh_reconnect: a new SSH connection as seawall-read with the
+              pinned host key reads the helper checksum. It does not test
+              other accounts, other services or other clients. (not signed)
+              When a check fails, Seawall undoes the change by itself.
+              (not signed)
+              When every check passes, Seawall confirms the change, and that
+              stops the undo timer. (not signed)
+Undo          With "seawall fix reverse p0123456789abcdef", an approver puts
+              the earlier /etc/ssh/sshd_config.d/00-seawall.conf back, or
+              removes the file when there was none.
+Valid until   2026-12-23T04:26:40Z
+Plan SHA-256  5bc04253e685fdb3236662a284c9276a47eda51dd779cd492adda60cb6d9e448
+Lost key      When a key is lost, remove it from the approvers file of every
+              target first. Until the end of the plan, an attacker who holds
+              the executor can still use this signed plan after the key is
+              revoked. (not signed)
+Approve       With "seawall fix approve p0123456789abcdef", an approver reads
+              this again and decides. (not signed)
 fingerprint: <fp>
 ```
 
-*   The first lines are the check lines of `lines`, in the text form of `seawall check`.
-*   `what changes` and `what can break` come from the step type of the plan, with the words of `params`:
+The fix card has these rows:
 
-    | Step | What changes | What can break |
-    | --- | --- | --- |
-    | `ssh_disable_password_login` | Password login over SSH is turned off. | A person or a program that signs in with a password can no longer sign in. |
-    | `account_lock <name>` | The account's password is locked and the account expires, so SSH refuses it a key login too. | Every sign-in as `<name>` stops. |
-    | `firewall_restrict_port <port> <allowed>` | Only the allowed addresses can open TCP connections to the port. Once the fix is confirmed, the target loads the rule again after a reboot. A reboot before that removes it. | A client of the port from another address is cut off. |
+| Row | What it says |
+| --- | --- |
+| `Plan`, `Server`, `Host key`, `Finding`, `Step`, `Valid until` | The values of the plan block |
+| `Plan SHA-256` | The SHA-256 of the plan block |
+| `Fix` | What the fix does and what is different after it |
+| `Why` | Why a person wants the fix |
+| `Last seen` | When the gateway found the weakness and made the plan. It is `unknown` when the answer has no `found_at` |
+| `Changes` | Each action of the helper, in its order, with the text of each file and of the firewall rules. With an undo timer, a second part says what the helper does after the gateway confirms the fix |
+| `Rights` | What somebody who controls the fix can do, and that the helper runs as root with no other limit today |
+| `Folders`, `Capabilities` | The folders in which the fix writes, and the capabilities that it needs. A fix that needs no capability has no row `Capabilities` |
+| `Can go wrong` | The worst effect of the step |
+| `Before` | What the person makes sure of before the approval |
+| `After` | The health checks of the plan, and what happens when they pass and when one fails |
+| `Undo` | Who takes the change back later, with which command, and what comes back |
+| `Lost key` | What to do when the key of an approver is lost |
+| `Approve` | The command with which an approver approves the plan |
 
-*   One `health check:` line for each health check of the plan, in order:
+The signature of an approver covers each line, except a line that ends with the mark `(not signed)`.
+A line without the mark comes from the plan block, or from the recipe whose checksum the block holds.
+A line with the mark comes from the gateway or the key file, or is a fixed text of the command.
+When a sentence takes several lines, the mark is at its end.
 
-    | Health check | What it tests | What it does not test |
-    | --- | --- | --- |
-    | `ssh_reconnect` | A new SSH connection as `seawall-read` with the pinned host key reads the helper checksum. It must be the checksum of the helper that ships with Seawall. | Other accounts, other services or other clients |
-    | `tcp_connect <port>` | A TCP connection from the tool's machine to the port opens. | That the service answers, or a client at another address |
-    | `ports_unchanged` | Each port that listened before the step still listens, and each TCP port that accepted a connection from the tool's machine still does. The ports that the step closes are left out. | That a service answers |
-    | `units_unchanged` | No service that ran before the step failed, restarted by itself, is still starting or is gone. The services that the step stops are left out. | That a service works |
-    | `fact_value <fact> <words>` | The target is read again, and the value is the one that the step sets. When the step sets none, the value from before the step passes, and so does `active` with the same unit file state. | What uses the value |
+The row `After` has one sentence for each health check of the plan, in order:
 
-    No fix that Seawall applies today has one of the last three.
+| Health check | What it tests | What it does not test |
+| --- | --- | --- |
+| `ssh_reconnect` | A new SSH connection as `seawall-read` with the pinned host key reads the helper checksum. It must be the checksum of the helper that ships with Seawall. | Other accounts, other services or other clients |
+| `tcp_connect <port>` | A TCP connection from the tool's machine to the port opens. | That the service answers, or a client at another address |
+| `ports_unchanged` | Each port that listened before the step still listens, and each TCP port that accepted a connection from the tool's machine still does. The ports that the step closes are left out. | That a service answers |
+| `units_unchanged` | No service that ran before the step failed, restarted by itself, is still starting or is gone. The services that the step stops are left out. | That a service works |
+| `fact_value <fact> <words>` | The target is read again, and the value is the one that the step sets. When the step sets none, the value from before the step passes, and so does `active` with the same unit file state. | What uses the value |
 
-*   A plan with no guard delay prints `guard delay: none: the step cannot cut the tool's access`.
-    A plan with one is reachability-affecting (design, CUJ 3).
+No fix that Seawall applies today has one of the last three.
+
+A plan with a guard delay has an undo timer, because its step can cut the tool's access (design, CUJ 3).
+The row `Changes` names the timer and its delay.
+The plan of `account_lock` has no guard delay, and the row `After` says that it has no undo timer.
 
 With `--json`, the output is the gateway's response, with `target` added and any missing `error`, `detail` and `fingerprint` set to null.
 The card text is not in the JSON.
@@ -819,9 +881,11 @@ After the change, run `seawall retest`, or wait for its daily timer.
 It runs the check again and writes a `clean` line when the finding is gone.
 `seawall check` does that too.
 
-Three more cases are `bad_response`: a step type outside the closed list, a step with the wrong number of words, and a health type outside the closed list.
-Then `detail` holds the plan id.
-The plan stays in the gateway, so a person can still approve it or let it expire.
+Before the command prints the fix card, it makes the checks of "seawall fix approve" on the plan block.
+The block must also name the target of the command line.
+When a check fails, the command prints the check lines and no fix card, and `detail` holds the plan id.
+When the plan id does not have its form, `detail` says so and does not print the value.
+The plan stays in the gateway, so the target takes no other fix until the plan expires or the gateway restarts.
 
 | Reason | Exit | When |
 | --- | --- | --- |
@@ -831,7 +895,8 @@ The plan stays in the gateway, so a person can still approve it or let it expire
 | `fix_not_yet_available` | 1 | The helper does not perform the fix of this check yet, so a person must make the change. The command prints the advice as shown above, and standard error has `seawall: fix plan refused: fix_not_yet_available`. |
 | Another refusal reason of the gateway | 1 | The gateway refused the request, such as `stopped`, `target_busy` or `unknown_check`. Standard error has `seawall: fix plan refused: <reason>`. When the check ran before the refusal, the command prints its lines. |
 | `gateway_unreachable` | 1 | The connection failed, the gateway closed it before it answered, or no answer came in time. |
-| `bad_response` | 1 | The response is not of the gateway's form. |
+| `bad_response` | 1 | The response is not of the gateway's form, or the plan block does not pass a check. |
+| `recipe_mismatch` | 1 | The block holds the checksum of another recipe than the one of this command. Usually the command and the gateway are not of one release. Install both from one release, restart the gateway and make a new plan. |
 
 After a timeout, the gateway can still be running the request.
 The record shows the lines that it wrote: run `seawall evidence verify` and read the record files.
@@ -847,44 +912,64 @@ This command is for a person in the approvers group.
 An agent never runs it.
 The gateway refuses it to an operator with `not_allowed`.
 
-Without `--signatures`, the command signs only when standard input is a terminal.
-It checks this before any request, and otherwise ends with `terminal_required`.
-So it takes no passphrase from a pipe, a file or `/dev/null`.
+Without `--signatures`, a person reads each plan on the terminal and decides.
+The command then works in this order:
 
-The command signs each plan's block with the approver's key, as "Approver-signed plans" in [designs/check_library.md](designs/check_library.md) describes.
-First it sends `{"op":"plan_show","plan_id":"<plan>"}` for each plan, in the order given.
+1.  It checks that standard input is a terminal and that `/dev/tty` opens.
+    Otherwise it ends with `terminal_required`, before any request.
+2.  It asks the gateway for each plan and checks each answer.
+3.  It reads the key file and checks its type and its lock.
+4.  It shows the fix card of each plan and asks its question.
+5.  It asks for the passphrase or the touch, and signs all the plans.
+6.  It sends the plans, one after the other.
+
+For step 2, it sends `{"op":"plan_show","plan_id":"<plan>"}` for each plan, in the order given.
 It checks that the block's SHA-256 is `block_sha256`, that the block parses, and that it names the plan id and the target of the answer.
 It also compares the checksum of the recipe in the block with that of its own recipe.
 When they differ, it ends with `recipe_mismatch`.
-The texts of the card come from the command, so after a difference they do not describe the recipe in the block.
+The texts of the fix card come from the recipe of the command.
+So after a difference, they do not describe the recipe in the block.
+The answer of the gateway names the check a second time, and that name must be the one of the block.
+The health checks come from the gateway, and they must be those of the step in the block.
+The guard delay of the block must fit its step, and `found_at` must be missing, null or a UTC time.
 Any other answer is `bad_response`, and a refusal stops the command with `seawall: fix approve refused: <reason>`, such as `unknown_plan`.
-Then it prints the fix card of each plan, from the block:
+
+The fix card has the rows that "seawall fix plan" describes, without the row `Approve`.
+The row `Signed by` comes last, with the fingerprint of the key and the mark `(not signed)`.
+The fix card and the question go to `/dev/tty`, and the answer comes from there.
+So they are never in standard output or in the JSON.
+A person then never answers a question about a fix card that went to a file.
+The question is:
 
 ```text example
-plan: <plan id>
-target: <target>
-host key: <SHA256 fingerprint of the target's pinned host key>
-finding: <check id> [<account or port>]
-step: <step type> <argument words, or ->
-what changes: <the step type's description>
-worst effect: <the step type's worst effect>
-health checks: <health checks>
-guard delay: <seconds> seconds: the target reverses the step by itself when the tool does not confirm it in time
-not after: <UTC time>
-block sha256: <hex>
-revocation: until <UTC time>, this signed plan can still reach the target after the key is revoked, if an attacker holds the executor. When a key is lost, remove it from the approvers file of every target first
+[a] approve   [d] decline   [m] show the commands   [Enter] do nothing
+>
 ```
 
-A step with no guard delay prints `guard delay: none`.
-The `finding` line comes from the block, so the signature covers it.
-The answer of the gateway names the check a second time, and that name must be the one of the block.
-The `health checks` line comes from the gateway, and the signature does not cover it.
-It must hold the health checks of the step in the block.
-Any other value is `bad_response`, before the command asks for a passphrase.
-Every other line comes from the block, which the signature covers, and from the step types of the tool.
-With `--json`, the cards go to standard error.
+The person types one letter and presses Enter:
 
-Then the command takes one signature for each block, an armored `SSHSIG` with the namespace `seawall-plan`:
+| Answer | What the command does |
+| --- | --- |
+| `a` | Goes on to the next plan. After the last one, it asks for the passphrase or the touch |
+| `d` | Prints on the terminal that the plan is declined, with the commands of `seawall fix manual`, and ends with `declined` |
+| `m` | Prints the commands of `seawall fix manual` on the terminal and asks again |
+| Enter alone, or the end of the input | Ends with `not_approved` |
+| Anything else | Asks again |
+
+After `d` or Enter, nothing is signed or sent, also for the plans that got an `a` before.
+The gateway does not know of the answer, and the record has no line about it.
+So a declined plan stays open until it expires, and another approver can still approve it.
+The command drops the keys that were pressed before a question, so a key pressed too early approves nothing.
+The question has no time limit.
+
+No option answers the question, and there is no `--yes`.
+A program that runs as the approver can type the letter too, so the question is not a lock.
+What holds a program back is the passphrase or the touch, the terminal and the group of the approvers.
+
+With `--signatures`, the person decided on the machine that signed.
+So the command asks nothing and prints each fix card on standard output, or on standard error with `--json`.
+
+The command takes one signature for each block, an armored `SSHSIG` with the namespace `seawall-plan`:
 
 *   By default, it signs with the key file `--key`, `~/.config/seawall/approver_ed25519` when not given.
     The key must be an `ssh-ed25519` key that is locked with a passphrase.
@@ -1019,13 +1104,15 @@ Let the running fixes end first, and make the pending plans again after it.
 | None | 0 | The plan state is `applied`. |
 | None | 1 | The plan state is `reversed`, `failed`, `reverse_failed` or `unknown`. `state` gives the result. |
 | A refusal reason of the gateway | 1 | The gateway refused `plan_show` or `fix_approve`, such as `not_allowed`, `unknown_plan`, `stopped`, `plan_expired`, or a reason of the signature check in "The fix_approve operation", such as `key_revoked`. A failed record write is `record_failed`. Standard error has `seawall: fix approve refused: <reason>`. |
-| `terminal_required` | 1 | Standard input is not a terminal, and `--signatures` is not given. Nothing was sent. |
+| `terminal_required` | 1 | Standard input is not a terminal or `/dev/tty` does not open, and `--signatures` is not given. Nothing was sent. Or the terminal failed while the command showed the plan or asked. Nothing was signed or sent after `plan_show`. |
+| `not_approved` | 1 | The person pressed Enter alone, or the input ended. `detail` names the plan. Nothing was signed or sent after `plan_show`. |
+| `declined` | 1 | The person answered `d`. `detail` names the plan and says until when it stays open. Nothing was signed or sent after `plan_show`. |
 | `key_invalid` | 1 | The key file cannot be read, is not a private key in OpenSSH form, or has another type than `ssh-ed25519` or `sk-ssh-ed25519@openssh.com`. Or it is a hardware key without `--signer ssh-keygen`, the terminal does not open, or the passphrase does not open the key. Nothing was signed or sent after `plan_show`. |
 | `key_not_locked` | 1 | The key file is an `ssh-ed25519` key without a passphrase. Standard error names `ssh-keygen -p -f <file>`, which sets one. Nothing was signed or sent after `plan_show`. |
 | `signing_failed` | 1 | Signing failed, or `ssh-keygen` failed. Nothing was sent after `plan_show`. |
 | `signature_unreadable` | 1 | A file of `--signatures` is missing, unreadable, not UTF-8 or over 8192 bytes. Nothing was sent after `plan_show`. |
 | `gateway_unreachable` | 1 | The connection failed, the gateway closed it before it answered, or no answer came in time. |
-| `bad_response` | 1 | The response is not of the gateway's form, or a block does not match its `block_sha256`, its plan id or its target. Or the card names another check than the finding of the block, or its health checks are not those of the step. |
+| `bad_response` | 1 | The response is not of the gateway's form, or a block does not match its `block_sha256`, its plan id or its target. Or the answer names another check than the finding of the block, or health checks that are not those of the step. Or the guard delay does not fit the step, or `found_at` has another form. |
 | `recipe_mismatch` | 1 | The block holds the checksum of another recipe than the one of this command. Usually the command and the gateway are not of one release. Nothing was signed or sent after `plan_show`. Install the command and the gateway of one release, restart the gateway and make a new plan. |
 
 After a timeout, the plan can still be running.
@@ -1039,7 +1126,9 @@ seawall fix export <plan>... --out <folder> [--socket <path>]
 
 This command is for a person in the approvers group, who signs on another machine.
 An agent never runs it.
-It sends `plan_show` for each plan and checks each block as `fix approve` does, and prints each fix card.
+It sends `plan_show` for each plan and checks each block as `fix approve` does.
+It prints each fix card on standard output, or on standard error with `--json`.
+It asks nothing: the person reads the fix card here and signs elsewhere.
 Then it writes each block to `<folder>/<plan id>.plan`, mode 0644, and prints `written: <file>` for each.
 It creates a missing folder with mode 0700.
 It writes no file when one of the files exists.
@@ -1060,7 +1149,7 @@ Then they copy the `.sig` files back and run `seawall fix approve <plan>... --si
 | A refusal reason of the gateway | 1 | The gateway refused `plan_show`, such as `unknown_plan`. Standard error has `seawall: fix export refused: <reason>`. |
 | `export_failed` | 1 | A file exists, or writing a file or the folder failed. |
 | `gateway_unreachable` | 1 | The connection failed, the gateway closed it before it answered, or no answer came in time. |
-| `bad_response` | 1 | The response is not of the gateway's form, or a block does not match its `block_sha256`, its plan id or its target. Or the card names another check than the finding of the block, or its health checks are not those of the step. |
+| `bad_response` | 1 | The response is not of the gateway's form, or a block does not match its `block_sha256`, its plan id or its target. Or the answer names another check than the finding of the block, or health checks that are not those of the step. Or the guard delay does not fit the step, or `found_at` has another form. |
 | `recipe_mismatch` | 1 | The block holds the checksum of another recipe than the one of this command. Usually the command and the gateway are not of one release. No file was written. Install the command and the gateway of one release, restart the gateway and make a new plan. |
 
 ### seawall fix manual
@@ -2196,7 +2285,7 @@ Then the gateway runs the gate and the one check on the target, as `check` runs 
 When the helper performs the fix of the check and the finding has an item for the argument, the gateway keeps a pending plan and answers:
 
 ```json
-{"ok":true,"plan":{"plan_id":"<id>","check":"<check id>","argument":"<argument or null>","step":"<step type>","params":[],"reachability_affecting":true,"guard_delay":300,"health":[{"health":"ssh_reconnect","argument":null}],"expires":"<RFC 3339 UTC>","block":"<plan block>","block_sha256":"<hex>"},"lines":[],"fingerprint":"<fp>"}
+{"ok":true,"plan":{"plan_id":"<id>","check":"<check id>","argument":"<argument or null>","step":"<step type>","params":[],"reachability_affecting":true,"guard_delay":300,"health":[{"health":"ssh_reconnect","argument":null}],"expires":"<RFC 3339 UTC>","block":"<plan block>","block_sha256":"<hex>"},"found_at":"<UTC time>","lines":[],"fingerprint":"<fp>"}
 ```
 
 *   `lines` has the form of the `check` response.
@@ -2217,6 +2306,8 @@ When the helper performs the fix of the check and the finding has an item for th
     Last come `not-after` (the expiry) and `nonce` (32 hex digits from `/dev/urandom`).
     "Approver-signed plans" in [designs/check_library.md](designs/check_library.md) gives the form.
     `block_sha256` is the SHA-256 of the block in 64 lower-case hex digits.
+*   `found_at` is the time at which the gateway made the plan, right after its check found the weakness, as `YYYY-MM-DDTHH:MM:SSZ`.
+    The record line does not hold it.
 *   The check line holds the plan under `plan` in its `outputs`, and its `corr` is the plan id.
 
 A human-only check, such as `package-below-fixed`, has no fix, so its finding never becomes a plan.
@@ -2283,19 +2374,20 @@ See "Recovery at start".
 
 ### The plan_show operation
 
-`{"op":"plan_show","plan_id":"<id>"}` gives the plan block and the fix card of a plan that the gateway holds.
+`{"op":"plan_show","plan_id":"<id>"}` gives the plan block of a plan that the gateway holds, and values for its fix card.
 An operator and an approver can run it.
 `seawall fix approve` and `seawall fix export` send it before they sign, and `seawall fix manual` sends it to print the commands.
 The answer is:
 
 ```json
-{"ok":true,"plan_id":"<id>","target":"<name>","block":"<block>","block_sha256":"<hex>","card":{"check":"<check id>","step":"<step type>","words":["..."],"health":["ssh_reconnect","tcp_connect <port>"],"worst_effect":"<text>"},"not_after":"<RFC 3339 UTC>"}
+{"ok":true,"plan_id":"<id>","target":"<name>","block":"<block>","block_sha256":"<hex>","card":{"check":"<check id>","step":"<step type>","words":["..."],"health":["ssh_reconnect","tcp_connect <port>"],"worst_effect":"<text>"},"not_after":"<RFC 3339 UTC>","found_at":"<UTC time>"}
 ```
 
 `block` and `block_sha256` are those of the `fix_plan` answer.
 `card.health` lists the health checks in the plan's order, `tcp_connect` with its port and `fact_value` with its fact and words.
 `card.worst_effect` is the step type's worst effect.
 `not_after` is the plan's expiry, the `not-after` time of the block.
+`found_at` is that of the `fix_plan` answer, and the block does not hold it.
 The gateway holds no block for a plan that the recovery at start kept, and for a plan id that it does not hold.
 It answers both with `{"ok":false,"error":"unknown_plan"}`.
 

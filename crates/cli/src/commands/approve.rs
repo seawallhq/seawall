@@ -4,20 +4,25 @@
 //! ("Signing" and "Interfaces.").
 //!
 //! Both commands first ask the gateway for each plan with `plan_show`, check the block against
-//! its `block_sha256`, its plan id and its target, compare its `recipe` with the recipe of this
-//! command (`recipe_mismatch`), and print the fix card from the block. The card goes to standard output, or to standard error with `--json`, before any signature.
+//! its `block_sha256`, its plan id and its target, and compare its `recipe` with the recipe of this
+//! command (`recipe_mismatch`). `commands/screen.rs` makes the screen of a plan.
 //!
-//! `fix approve` then takes one signature for each block: from the key file with the `ssh-key`
-//! crate, after one passphrase prompt for all the plans; from `/usr/bin/ssh-keygen -Y sign`
-//! with `--signer ssh-keygen`; or from `<folder>/<plan id>.plan.sig` with `--signatures`. It
-//! sends the plans one at a time, in the order given, and stops at the first one that does not
-//! end `applied`.
+//! When `fix approve` signs itself, a person decides. It first makes sure that standard input is a
+//! terminal and that `/dev/tty` opens (`terminal_required`), asks for all the plans, and judges the
+//! key file: the key is locked with a passphrase, or is a hardware key (`key_not_locked`). Then it
+//! shows the screen of each plan on `/dev/tty` and asks its question there. Any answer but `a` ends
+//! the command, and no plan is signed (`not_approved`, `declined`). After the last `a` it takes one
+//! signature for each block: with the `ssh-key` crate, after one passphrase prompt for all the
+//! plans, or from `/usr/bin/ssh-keygen -Y sign` with `--signer ssh-keygen`. It sends the plans one
+//! at a time, in the order given, and stops at the first one that does not end `applied`.
 //!
-//! When it signs itself, `fix approve` needs a person: standard input is a terminal
-//! (`terminal_required`), and the key is locked with a passphrase that is typed there, or is a
-//! hardware key (`key_not_locked`). `ssh-keygen` gets no ssh-agent and no askpass program, which
-//! could sign with no person. These are rules of the command, against an accident. They do not
-//! stop software that runs as the approver, and the gateway cannot see how a key was used.
+//! With `--signatures`, the signatures come from `<folder>/<plan id>.plan.sig`. The person decided on
+//! the machine that signed, so there is no question, and the screen goes to standard output, or to
+//! standard error with `--json`. `fix export` prints it the same way.
+//!
+//! `ssh-keygen` gets no ssh-agent and no askpass program, which could sign with no person. These are
+//! rules of the command, against an accident. They do not stop software that runs as the approver,
+//! and the gateway cannot see how a key was used or who answered the question.
 //!
 //! Exit codes: 0 when every plan ended `applied`, or when `fix export` wrote every file. 1
 //! otherwise.
@@ -30,15 +35,16 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use protocol::plan_block::{PlanBlock, format_utc};
-use protocol::recipe::checksum_of;
-use protocol::steps::StepType;
+use protocol::by_hand::{ByHand, wrapped};
+use protocol::plan_block::{PlanBlock, parse_utc};
+use protocol::recipe::{PlanId, Recipe, checksum_of};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use ssh_key::{Algorithm, HashAlg, LineEnding, PrivateKey};
 
 use super::fix;
 use super::key::{self, MAX_KEY_FILE};
+use super::screen::{self, Answer, Entry, Terminal, Tty, Unsigned};
 use crate::gateway::{Limits, ask, parse_answer, refusal, request};
 use crate::output::Outcome;
 
@@ -71,13 +77,44 @@ pub(crate) enum Source {
     Folder(PathBuf),
 }
 
-/// A plan as `plan_show` gave it, after the checks of the block.
+/// A plan of the gateway after the checks of its block, with what the screen shows of it.
 pub(super) struct Shown {
     pub(super) block: PlanBlock,
+    /// The recipe of this command for the block, with the checksum that the block names.
+    recipe: Recipe,
+    pub(super) plan: PlanId,
+    /// The commands by hand for the block.
+    pub(super) by_hand: ByHand,
     text: String,
     sha256: String,
-    /// The health checks of the block's step, which the gateway gave too.
-    health: Vec<String>,
+    unsigned: Unsigned,
+}
+
+impl Shown {
+    /// The rows of the screen, which `fix plan`, `fix approve` and `fix export` share.
+    pub(super) fn entries(&self) -> Vec<Entry> {
+        screen::entries(
+            &self.block,
+            &self.recipe,
+            &self.plan,
+            &self.sha256,
+            &self.by_hand,
+            &self.unsigned,
+        )
+    }
+}
+
+/// A plan as an answer of the gateway gives it, before the checks of its block.
+pub(super) struct Given<'a> {
+    /// The plan id that was asked for, or that the answer to `fix_plan` gives. It has its form.
+    pub(super) id: &'a str,
+    pub(super) target: &'a str,
+    pub(super) text: &'a str,
+    pub(super) sha256: &'a str,
+    pub(super) check: Option<&'a str>,
+    /// The health checks, each a name with its argument. `None` when they have another form.
+    pub(super) health: Option<Vec<String>>,
+    pub(super) found_at: Option<&'a Value>,
 }
 
 /// The health checks of the block's step, as `plan_show` writes them: each name, with its argument
@@ -118,11 +155,8 @@ pub(super) fn plan_show(socket: &Path, id: &str, command: &str) -> Result<Shown,
     shown.ok_or(outcome)
 }
 
-/// Checks a `plan_show` response line: a refusal, or a plan whose block parses, has the SHA-256
-/// `block_sha256`, and names the plan id asked for and the response's target. The card must have the
-/// check of the block's finding and the health checks of the block's step. The recipe of the block
-/// must be the one of this command, because the card shows the texts of this command. An error text never holds a value of the
-/// gateway that did not pass its check, because such a value can add or hide lines on a terminal.
+/// Checks the form of a `plan_show` response line: a refusal, or a plan whose block passes
+/// [`checked`].
 fn parse_show(line: &[u8], id: &str, command: &str) -> Result<Shown, Outcome> {
     let bad = |detail: String| Outcome::failure("bad_response", detail, None);
     let map = parse_answer(line).map_err(bad)?;
@@ -134,104 +168,106 @@ fn parse_show(line: &[u8], id: &str, command: &str) -> Result<Shown, Outcome> {
             .and_then(Value::as_str)
             .ok_or_else(|| bad(format!("the plan_show response has no string {key}")))
     };
-    let text = field("block")?;
-    let sha256 = field("block_sha256")?;
-    let target = field("target")?;
     let Some(Value::Object(card)) = map.get("card") else {
         return Err(bad("the plan_show response has no card object".into()));
     };
-    if sha256_hex(text.as_bytes()) != sha256 {
+    let health = card.get("health").and_then(Value::as_array);
+    let given = Given {
+        id,
+        target: field("target")?,
+        text: field("block")?,
+        sha256: field("block_sha256")?,
+        check: card.get("check").and_then(Value::as_str),
+        health: health.and_then(|checks| {
+            let texts = checks
+                .iter()
+                .map(|check| check.as_str().map(str::to_string));
+            texts.collect()
+        }),
+        found_at: map.get("found_at"),
+    };
+    checked(&given).map_err(|(error, detail)| Outcome::failure(error, detail, None))
+}
+
+/// Checks the block of a plan that `plan_show` or `fix_plan` gave: it parses, has the SHA-256
+/// `block_sha256`, and names the plan id and the target. The answer must have the check of the block's
+/// finding and the health checks of the block's step. The recipe of the block must be the one of this
+/// command, because the screen shows the texts of this command, and the guard delay must fit the step.
+/// An error is the error of the command and its text, which names the plan id. The text never holds a
+/// value of the gateway that did not pass its check, because such a value can add or hide lines on a
+/// terminal.
+pub(super) fn checked(given: &Given<'_>) -> Result<Shown, (&'static str, String)> {
+    let id = given.id;
+    let bad = |detail: String| ("bad_response", detail);
+    if sha256_hex(given.text.as_bytes()) != given.sha256 {
         return Err(bad(format!(
             "the block of plan {id} does not have the SHA-256 block_sha256"
         )));
     }
-    let block = PlanBlock::parse(text.as_bytes()).map_err(|e| {
+    let block = PlanBlock::parse(given.text.as_bytes()).map_err(|e| {
         bad(format!(
             "the block of plan {id} is not a plan block: {}",
             e.reason()
         ))
     })?;
-    if block.plan_id != id || block.target != target {
+    if block.plan_id != id || block.target != given.target {
         return Err(bad(format!(
             "the block names plan {} on {}, and the answer to plan {id} does not",
             block.plan_id, block.target
         )));
     }
-    if card.get("check").and_then(Value::as_str) != Some(block.finding.check.as_str()) {
+    if given.check != Some(block.finding.check.as_str()) {
         return Err(bad(format!(
-            "the card of plan {id} does not name the check of its block"
+            "the answer to plan {id} does not name the check of its block"
         )));
     }
     let health = health_checks(&block);
-    let given = card.get("health").and_then(Value::as_array);
-    if !given.is_some_and(|given| given.iter().eq(health.iter())) {
+    if given.health.as_ref() != Some(&health) {
         return Err(bad(format!(
             "the health checks of plan {id} are not those of its step"
         )));
     }
-    if checksum_of(block.step, &block.args, &block.plan_id, block.guard).as_ref()
-        != Some(&block.recipe)
-    {
-        return Err(Outcome::failure(
+    let found_at = match given.found_at {
+        None | Some(Value::Null) => None,
+        Some(value) => match value.as_str().filter(|time| parse_utc(time).is_ok()) {
+            Some(time) => Some(time.to_string()),
+            None => {
+                return Err(bad(format!(
+                    "the found_at of plan {id} is not a time in UTC"
+                )));
+            }
+        },
+    };
+    let words: Vec<&str> = block.args.iter().map(String::as_str).collect();
+    let recipe = Recipe::new(block.step, &words, id).zip(PlanId::new(id));
+    let sum = checksum_of(block.step, &block.args, id, block.guard);
+    let Some((recipe, plan)) = recipe.filter(|_| sum.as_ref() == Some(&block.recipe)) else {
+        return Err((
             "recipe_mismatch",
             format!(
                 "the recipe of plan {id} is not the one of this command: install the command and the \
                  gateway of one release, restart the gateway and make a new plan"
             ),
-            None,
         ));
-    }
+    };
+    let by_hand =
+        ByHand::new(&block).map_err(|why| bad(format!("plan {id} has no commands: {why}")))?;
     Ok(Shown {
         block,
-        text: text.to_string(),
-        sha256: sha256.to_string(),
-        health,
+        recipe,
+        plan,
+        by_hand,
+        text: given.text.to_string(),
+        sha256: given.sha256.to_string(),
+        unsigned: Unsigned { found_at, health },
     })
 }
 
-/// The fix card of a block: what the approver signs. The signature does not cover the line
-/// `health checks`, which comes from the gateway: `parse_show` takes only the health checks of the
-/// step. Every other line comes from the block, which the signature covers, and from
-/// `crates/protocol`.
-fn card_lines(shown: &Shown) -> Vec<String> {
-    let block = &shown.block;
-    let step: StepType = block.step;
-    let args = if block.args.is_empty() {
-        "-".to_string()
-    } else {
-        block.args.join(" ")
-    };
-    let not_after = format_utc(block.not_after).unwrap_or_else(|_| block.not_after.to_string());
-    vec![
-        format!("plan: {}", block.plan_id),
-        format!("target: {}", block.target),
-        format!("host key: {}", block.host_key),
-        format!("finding: {}", block.finding),
-        format!("step: {} {args}", step.name()),
-        format!("what changes: {}", step.description()),
-        format!("worst effect: {}", step.worst_effect()),
-        format!("health checks: {}", shown.health.join(", ")),
-        match block.guard {
-            Some(delay) => format!(
-                "guard delay: {delay} seconds: the target reverses the step by itself when the \
-                 tool does not confirm it in time"
-            ),
-            None => "guard delay: none".to_string(),
-        },
-        format!("not after: {not_after}"),
-        format!("block sha256: {}", shown.sha256),
-        format!(
-            "revocation: until {not_after}, this signed plan can still reach the target after \
-             the key is revoked, if an attacker holds the executor. When a key is lost, remove it \
-             from the approvers file of every target first"
-        ),
-    ]
-}
-
-/// Prints the lines now: on standard output, or on standard error with `--json`, whose standard
-/// output is one JSON line.
-fn print_now(lines: &[String], as_json: bool) {
-    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+/// Prints the screen of each plan now: on standard output, or on standard error with `--json`, whose
+/// standard output is one JSON line.
+fn print_now(shown: &[Shown], as_json: bool) {
+    let screens: Vec<String> = shown.iter().map(|p| screen::render(&p.entries())).collect();
+    let text = screens.join("\n");
     // A closed output leaves nothing to report the error to.
     if as_json {
         let _ = io::stderr().write_all(text.as_bytes());
@@ -242,20 +278,12 @@ fn print_now(lines: &[String], as_json: bool) {
     }
 }
 
-/// Asks for each plan and prints its card.
-fn show_all(
-    socket: &Path,
-    plans: &[String],
-    command: &str,
-    as_json: bool,
-) -> Result<Vec<Shown>, Outcome> {
-    let mut shown = Vec::new();
-    for id in plans {
-        let plan = plan_show(socket, id, command)?;
-        print_now(&card_lines(&plan), as_json);
-        shown.push(plan);
-    }
-    Ok(shown)
+/// Asks the gateway for each plan. Nothing is printed before all of them have passed their checks.
+fn show_all(socket: &Path, plans: &[String], command: &str) -> Result<Vec<Shown>, Outcome> {
+    plans
+        .iter()
+        .map(|id| plan_show(socket, id, command))
+        .collect()
 }
 
 /// Judges the bytes of the key file, before any prompt. It takes an Ed25519 key that is locked
@@ -384,67 +412,155 @@ fn read_signature(path: &Path) -> Result<String, String> {
         .map_err(|_| format!("{} is not UTF-8", path.display()))
 }
 
-/// The signature of each plan, in order. An error is the outcome of the command.
-fn signatures(source: &Source, shown: &[Shown]) -> Result<Vec<String>, Outcome> {
-    match source {
-        Source::Key(path) => {
-            let locked = read_key(path, false)?;
-            let key =
-                unlock(path, &locked).map_err(|d| Outcome::failure("key_invalid", d, None))?;
-            shown
-                .iter()
-                .map(|plan| {
-                    sign_with(&key, plan.text.as_bytes())
-                        .map_err(|d| Outcome::failure("signing_failed", d, None))
-                })
-                .collect()
-        }
-        Source::SshKeygen(path) => {
-            // `ssh-keygen` follows a link and `read_key` refuses one, so both get the resolved path.
-            let path = &fs::canonicalize(path).map_err(|e| {
-                let detail = format!("cannot read {}: {e}", path.display());
-                Outcome::failure("key_invalid", detail, None)
-            })?;
-            read_key(path, true)?;
-            shown
-                .iter()
-                .map(|plan| {
+/// The approver's key after its judgement, before anybody unlocks it.
+enum Signer {
+    /// The key signs with the `ssh-key` crate. The path is for the prompt.
+    Key(PathBuf, Box<PrivateKey>),
+    /// `ssh-keygen` signs with the key file at this path, which it reads again.
+    SshKeygen(PathBuf),
+}
+
+impl Signer {
+    /// Signs every plan, in order, after one passphrase prompt or with a prompt or a touch for each.
+    fn sign(&self, shown: &[Shown]) -> Result<Vec<String>, Outcome> {
+        let failed = |detail| Outcome::failure("signing_failed", detail, None);
+        match self {
+            Signer::Key(path, locked) => {
+                let key =
+                    unlock(path, locked).map_err(|d| Outcome::failure("key_invalid", d, None))?;
+                let sign = |plan: &Shown| sign_with(&key, plan.text.as_bytes()).map_err(failed);
+                shown.iter().map(sign).collect()
+            }
+            Signer::SshKeygen(path) => {
+                let sign = |plan: &Shown| {
                     sign_with_ssh_keygen(path, &plan.block.plan_id, plan.text.as_bytes())
-                        .map_err(|d| Outcome::failure("signing_failed", d, None))
-                })
-                .collect()
+                        .map_err(failed)
+                };
+                shown.iter().map(sign).collect()
+            }
         }
-        Source::Folder(folder) => shown
-            .iter()
-            .map(|plan| {
-                read_signature(&folder.join(format!("{}.plan.sig", plan.block.plan_id)))
-                    .map_err(|d| Outcome::failure("signature_unreadable", d, None))
-            })
-            .collect(),
     }
+}
+
+/// The signatures that were made on another machine, in the order of the plans.
+fn signatures_of(folder: &Path, shown: &[Shown]) -> Result<Vec<String>, Outcome> {
+    shown
+        .iter()
+        .map(|plan| {
+            read_signature(&folder.join(format!("{}.plan.sig", plan.block.plan_id)))
+                .map_err(|d| Outcome::failure("signature_unreadable", d, None))
+        })
+        .collect()
+}
+
+fn terminal_required(why: &str) -> Outcome {
+    Outcome::failure(
+        "terminal_required",
+        format!(
+            "{why}: a person runs this command, reads the plan and answers on the terminal. Nothing \
+             is signed or sent. To sign on another machine, use fix export and --signatures"
+        ),
+        None,
+    )
+}
+
+/// Shows the screen of each plan on the terminal and asks for the decision. An error is the outcome of
+/// the command: any answer but `a` ends it, and then no plan is signed.
+pub(super) fn decide(
+    terminal: &mut impl Terminal,
+    shown: &[Shown],
+    fingerprint: &str,
+) -> Result<(), Outcome> {
+    let broken = |e: io::Error| terminal_required(&format!("the terminal failed: {e}"));
+    let also = if shown.len() > 1 {
+        ", also for the other plans of this command"
+    } else {
+        ""
+    };
+    for plan in shown {
+        let id = &plan.plan;
+        let mut entries = plan.entries();
+        entries.push(screen::signed_by(fingerprint));
+        let text = format!("\n{}", screen::render(&entries));
+        match screen::ask(terminal, &text, &plan.by_hand).map_err(broken)? {
+            Answer::Approve => {}
+            Answer::Nothing => {
+                return Err(Outcome::failure(
+                    "not_approved",
+                    format!("plan {id} got no approval, so nothing is signed or sent{also}"),
+                    None,
+                ));
+            }
+            Answer::Decline => {
+                let detail = format!(
+                    "plan {id} is declined here, so nothing is signed or sent{also}, and the server \
+                     is as before. The gateway does not know of this answer: the plan stays open \
+                     until {}, and another approver can still approve it",
+                    plan.by_hand.not_after
+                );
+                let text = format!(
+                    "\n{}\n{}",
+                    wrapped(&format!("Declined: {detail}."), "", ""),
+                    plan.by_hand.text()
+                );
+                terminal.write(&text).map_err(broken)?;
+                return Err(Outcome::failure("declined", detail, None));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The plans and the signatures of a person at this terminal. The terminal comes before every request,
+/// and the key before the first screen, so nobody reads a plan that they cannot sign here.
+fn signed_here(
+    socket: &Path,
+    plans: &[String],
+    key: &Path,
+    ssh_keygen: bool,
+) -> Result<(Vec<Shown>, Vec<String>), Outcome> {
+    if !io::stdin().is_terminal() {
+        return Err(terminal_required("standard input is not a terminal"));
+    }
+    let mut tty =
+        Tty::open().map_err(|e| terminal_required(&format!("/dev/tty does not open: {e}")))?;
+    let shown = show_all(socket, plans, "fix approve")?;
+    let (signer, fingerprint) = if ssh_keygen {
+        // `ssh-keygen` follows a link and `read_key` refuses one, so both get the resolved path.
+        let path = fs::canonicalize(key).map_err(|e| {
+            let detail = format!("cannot read {}: {e}", key.display());
+            Outcome::failure("key_invalid", detail, None)
+        })?;
+        let fingerprint = read_key(&path, true)?.fingerprint(HashAlg::Sha256);
+        (Signer::SshKeygen(path), fingerprint)
+    } else {
+        let locked = read_key(key, false)?;
+        let fingerprint = locked.fingerprint(HashAlg::Sha256);
+        (
+            Signer::Key(key.to_path_buf(), Box::new(locked)),
+            fingerprint,
+        )
+    };
+    decide(&mut tty, &shown, &fingerprint.to_string())?;
+    let signatures = signer.sign(&shown)?;
+    Ok((shown, signatures))
 }
 
 /// `fix approve [--key <file>] [--signer ssh-keygen] [--signatures <folder>] <plan>...`.
 ///
-/// It signs only when standard input is a terminal, and checks that before it asks the gateway.
-/// `--signatures` needs no terminal: the person signed on another machine.
+/// `--signatures` needs no terminal and asks nothing: the person decided and signed on another machine.
 pub(crate) fn approve(socket: &Path, plans: &[String], source: &Source, as_json: bool) -> Outcome {
-    if !matches!(source, Source::Folder(_)) && !io::stdin().is_terminal() {
-        return Outcome::failure(
-            "terminal_required",
-            "standard input is not a terminal: a person runs this command and types the \
-             passphrase or touches the hardware key. To sign on another machine, use fix export \
-             and --signatures"
-                .into(),
-            None,
-        );
-    }
-    let shown = match show_all(socket, plans, "fix approve", as_json) {
-        Ok(shown) => shown,
-        Err(outcome) => return outcome,
+    let signed = match source {
+        Source::Key(key) => signed_here(socket, plans, key, false),
+        Source::SshKeygen(key) => signed_here(socket, plans, key, true),
+        Source::Folder(folder) => show_all(socket, plans, "fix approve").and_then(|shown| {
+            print_now(&shown, as_json);
+            let signatures = signatures_of(folder, &shown)?;
+            Ok((shown, signatures))
+        }),
     };
-    let signatures = match signatures(source, &shown) {
-        Ok(signatures) => signatures,
+    let (shown, signatures) = match signed {
+        Ok(signed) => signed,
         Err(outcome) => return outcome,
     };
     let mut outcomes = Vec::new();
@@ -499,10 +615,11 @@ fn combine(mut outcomes: Vec<Outcome>, not_sent: &[&str]) -> Outcome {
 /// mode 0644, in a folder that it creates with mode 0700 when it is missing. It refuses a file
 /// that exists, and checks every plan before it writes any.
 pub(crate) fn export(socket: &Path, plans: &[String], out: &Path, as_json: bool) -> Outcome {
-    let shown = match show_all(socket, plans, "fix export", as_json) {
+    let shown = match show_all(socket, plans, "fix export") {
         Ok(shown) => shown,
         Err(outcome) => return outcome,
     };
+    print_now(&shown, as_json);
     let files: Vec<PathBuf> = shown
         .iter()
         .map(|plan| out.join(format!("{}.plan", plan.block.plan_id)))
@@ -561,6 +678,7 @@ fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
 mod tests {
     use super::*;
     use protocol::plan_block::Finding;
+    use protocol::steps::StepType;
     use serde_json::json;
 
     /// The block with the checksum of the recipe of its step.
@@ -599,28 +717,47 @@ mod tests {
         .into_bytes()
     }
 
+    /// The time of an earlier gateway is missing. A time of another form is free text of the gateway.
     #[test]
-    fn a_block_gives_its_card() {
+    fn the_time_of_the_finding_has_its_form_or_is_missing() {
         let text = String::from_utf8(block().to_bytes().unwrap()).unwrap();
-        let shown = parse_show(&response(&text), "p0123456789abcdef", "fix approve").unwrap();
-        let lines = card_lines(&shown);
-        assert_eq!(lines[0], "plan: p0123456789abcdef");
-        assert_eq!(lines[3], "finding: management-port-public 5432");
-        assert_eq!(lines[4], "step: firewall_restrict_port 5432 10.0.0.0/8");
-        assert_eq!(
-            lines[5],
-            format!(
-                "what changes: {}",
-                StepType::FirewallRestrictPort.description()
-            )
-        );
-        assert_eq!(lines[7], "health checks: ssh_reconnect, tcp_connect 5432");
-        assert!(lines[8].starts_with("guard delay: 300 seconds"));
-        assert_eq!(
-            lines[9],
-            format!("not after: {}", format_utc(1_798_000_000).unwrap())
-        );
-        assert!(lines[11].starts_with("revocation: until "));
+        let time = "2026-12-18T08:14:00Z";
+        for (found_at, want) in [
+            (None, Some(None)),
+            (Some(Value::Null), Some(None)),
+            (Some(json!(time)), Some(Some(time))),
+            (Some(json!(format!("{time}\nplan: p1"))), None),
+            (Some(json!(1_798_000_000)), None),
+        ] {
+            let mut answer: Value = serde_json::from_slice(&response(&text)).unwrap();
+            if let Some(found_at) = found_at {
+                answer["found_at"] = found_at;
+            }
+            let line = answer.to_string().into_bytes();
+            match (parse_show(&line, "p0123456789abcdef", "fix approve"), want) {
+                (Ok(shown), Some(want)) => assert_eq!(shown.unsigned.found_at.as_deref(), want),
+                (Err(outcome), None) => {
+                    assert_eq!(outcome.json["error"], "bad_response");
+                    let printed = outcome.error_text.unwrap();
+                    assert!(!printed.contains('\n'), "{printed:?}");
+                }
+                (shown, want) => panic!("{} for {want:?}: {answer}", shown.is_ok()),
+            }
+        }
+    }
+
+    /// The question offers the commands by hand, which such a block does not have.
+    #[test]
+    fn a_guard_delay_that_does_not_fit_the_step_is_a_bad_response() {
+        let mut block = block();
+        block.guard = None;
+        let recipe = checksum_of(block.step, &block.args, &block.plan_id, block.guard);
+        block.recipe = recipe.unwrap();
+        let text = String::from_utf8(block.to_bytes().unwrap()).unwrap();
+        let Err(outcome) = parse_show(&response(&text), "p0123456789abcdef", "fix approve") else {
+            panic!("accepted a firewall fix without an undo timer");
+        };
+        assert_eq!(outcome.json["error"], "bad_response");
     }
 
     #[test]
@@ -657,7 +794,7 @@ mod tests {
         assert_eq!(outcome.json["error"], "unknown_plan");
     }
 
-    /// The texts of the card are those of this command, so a person would sign a recipe that they did
+    /// The texts of the screen are those of this command, so a person would sign a recipe that they did
     /// not see.
     #[test]
     fn a_block_with_another_recipe_is_not_shown() {

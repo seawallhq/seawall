@@ -2,7 +2,7 @@
 //! and `key show`), `scope` (`scope check`), `evidence` (`evidence verify`, `evidence export`
 //! and `evidence anchor`), `check`, `status`, `report`, `discover`, `fix` (`fix plan`, `fix approve`,
 //! `fix reverse` and `fix settle`), `approve` (the signing of `fix approve`, and `fix export`), `manual`
-//! (`fix manual`), `control` (`stop` and `resume`), `probe` (`probe key`), `retest`, `advisories` (`advisories import` and
+//! (`fix manual`), `screen` (the screen of a plan and its question), `control` (`stop` and `resume`), `probe` (`probe key`), `retest`, `advisories` (`advisories import` and
 //! `advisories status`), `web`, `model` (`model statement`) and `uninstall`.
 
 pub(crate) mod advisories;
@@ -20,6 +20,7 @@ pub(crate) mod probe;
 pub(crate) mod report;
 pub(crate) mod retest;
 pub(crate) mod scope;
+mod screen;
 pub(crate) mod status;
 pub(crate) mod uninstall;
 pub(crate) mod web;

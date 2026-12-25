@@ -33,7 +33,8 @@ Seawall calls no model and runs no attack agent today.
 *   **Step type:** one of the closed list of actions the helper can perform.
 *   **Finding:** the result of running a check against a target.
 *   **Plan:** the steps proposed to fix one finding on one target.
-*   **Fix card:** the description of a plan shown to the approver.
+*   **Fix card:** the description of a plan shown to the approver before the approval.
+    A line that the approver's signature does not cover ends with `(not signed)`.
 *   **Plan block:** eleven lines, the version line `seawall-plan 2` and the ten lines that name one plan's target, its host key, the plan id, the finding, the step, its words, the guard delay, the checksum of the recipe, an expiry and a one-time nonce.
     The approver signs the block, and the helper checks the signature.
 *   **Approver key:** an approver's own Ed25519 key, a file with a passphrase or a hardware key, that signs plan blocks.
@@ -119,7 +120,9 @@ It does not mean the target is secure.
 *   **Given**: A finding from a check of class reversible.
 *   **When**: The operator runs `seawall fix plan <finding>` and an approver runs `seawall fix approve <plan>`, which signs the plan's block with the approver's key ([check_library.md](check_library.md), "Approver-signed plans").
     The command line takes the finding as its target, its check id and its argument: `seawall fix plan <target> <check> [<argument>]`.
-*   **Then**: The plan command prints the fix card: what changes, what can break, how it is reversed, and what the health check does and does not test.
+*   **Then**: The plan command prints the fix card: what changes, why, with which rights, what can go wrong, how it is reversed, and what the health check does and does not test.
+    The approve command shows the same fix card and asks: approve, decline, show the commands, or do nothing.
+    Enter does nothing.
     After approval the helper saves the prior state on the target and applies the step.
     The tool runs the health check and the check again and records the outcome.
     If the health check fails, the tool has the helper reverse the step.
@@ -999,7 +1002,8 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         The plan id is `p` and 16 lower-case hex digits from 8 bytes of `/dev/urandom`.
         `guard_delay` is the configured value for a reachability-affecting step and null for `account_lock`.
         `expires` is RFC 3339 UTC.
-        The response is `{"ok":true,"plan":{...},"lines":[...],"fingerprint":<fp>}`, with `lines` in the form of `check`.
+        The response is `{"ok":true,"plan":{...},"found_at":<UTC time>,"lines":[...],"fingerprint":<fp>}`, with `lines` in the form of `check`.
+        `found_at` is the time at which the gateway made the plan, and the record does not hold it.
     *   A human-only check, and a reversible check whose step type the helper does not perform yet, such as `sshd_set`, gets no reservation, no `target_busy` and no plan id, because its finding does not become a plan.
         Its check line has `corr` null.
         When the line is a `finding` with an item for the argument, the gateway writes one `refusal` line with `not_reversible` and the advice in `detail`, and the response is `{"ok":false,"error":"not_reversible","detail":<advice>,"lines":[...],"fingerprint":<fp of the refusal line>}`, with `lines` in the form of the results of `status`.
@@ -1018,7 +1022,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     *   A `stop` that arrives while the gate and the check run makes the gateway keep no plan: the insert of the plan checks the stop flag under the lock of the plan table, and the gateway writes a `refusal` line with `stopped` and `corr` the plan id.
     *   Plans live in memory in the gateway.
         A restart loses them, except the plans that recovery keeps in plan state `unknown` or `reverse_failed` ("Record", "Unfinished actions").
-*   **`plan_show`.** `{"op":"plan_show","plan_id":<id>}`, by an operator or an approver, gives the plan block, `block_sha256` and the fix card of a plan, and writes no record line.
+*   **`plan_show`.** `{"op":"plan_show","plan_id":<id>}`, by an operator or an approver, gives the plan block, `block_sha256`, `found_at` and values for the fix card of a plan, and writes no record line.
     A plan that recovery kept has no block and is `unknown_plan`.
     `fix_plan` builds the block and adds `block` and `block_sha256` to the plan ([check_library.md](check_library.md), "Approver-signed plans").
 *   **`fix_approve`.** `{"op":"fix_approve","plan_id":<id>,"signature":<armored SSHSIG>}`, by an approver only.
@@ -2025,8 +2029,10 @@ Crate order, each depending only on those before it: `evidence`.
         Its argument is the `key` of an item of the finding in `seawall check --json`, left out when the key is the name of the fact.
         The read has a timeout of 600 seconds: one check and the checks that it requires take at most 14 calls of 30 seconds, 420 seconds, and the rest is margin.
         An accepted response has a `fingerprint`, `lines` in the form of `check`, and `plan` with a string `plan_id`, `check`, `step` and `expires`, a string or null `argument`, `params` an array of strings, a bool `reachability_affecting`, `guard_delay` an integer or null, and `health` an array of objects with a string `health` and a string or null `argument`.
-        A step type or a health type outside "Closed lists", or a step with the wrong number of words, is `bad_response` with the plan id in `detail`, because the command line and the gateway ship together, and the person can still approve the plan or let it expire.
-        It prints the fix card: the check lines of `lines`, `plan: <id>`, `target: <target>` (from the command line, since the plan holds no target), `finding: <check> <argument or ->`, `what changes:` and `what can break:` from a table of the three step types with the words of `params`, one `health check: <type> [<argument>]` line for each health check with what it tests and what it does not test, `guard delay: <n> seconds` with the text that the target reverses the step by itself when the tool does not confirm it in time (CUJ 3) or `guard delay: none` with the text that the step cannot cut the tool's access, `reverse: seawall fix reverse <id>` by an approver, which restores the saved state, `approve: seawall fix approve <id>` by an approver before `expires`, and the fingerprint line.
+        The command makes the checks of `fix approve` on the plan block, which must also name the target of the command line.
+        A block that fails one is `bad_response` or `recipe_mismatch`: the command prints the check lines and no fix card, and `detail` has the plan id, because the plan stays pending and keeps the target busy.
+        Otherwise it prints the check lines of `lines`, the fix card of the block ([check_library.md](check_library.md), "Approver-signed plans"), a line with the command `seawall fix approve <id>` for an approver, and the fingerprint line.
+        [docs/agents.md](../agents.md), "seawall fix plan", lists the rows of the card.
         With `--json`, the output is the response with `target` added and any missing `error`, `detail` and `fingerprint` set to null, without the card text.
         Exit 0 when the gateway made a plan.
         `not_a_finding` prints the check lines of `lines`, then `fix plan refused: not_a_finding`, exit 1.
@@ -2036,14 +2042,18 @@ Crate order, each depending only on those before it: `evidence`.
         `argument_not_in_file` and `plan_id_failed` print the check lines when the response has them.
         Every other refusal prints `fix plan refused: <reason>`, exit 1.
     *   `fix approve <plan>... [--key <file>] [--signer ssh-keygen] [--signatures <folder>]` and `fix export <plan>... --out <folder>` are in `crates/cli/src/commands/approve.rs`.
-        Both first send `{"op":"plan_show","plan_id"}` for each plan, check that the block's SHA-256 is `block_sha256` and that the block names the plan id and the target, and print the fix card from the block.
+        Both first send `{"op":"plan_show","plan_id"}` for each plan, check that the block's SHA-256 is `block_sha256` and that the block names the plan id and the target.
         The check that the answer names must be the one of the block's finding.
-        The signature does not cover the line `health checks` of the card, which comes from the gateway, so it must hold the health checks of the block's step.
-        Any other value is `bad_response`, before the passphrase prompt.
-        A block whose `recipe` is not the checksum of the command's own recipe is `recipe_mismatch`, also before the prompt.
+        The signature does not cover the health checks, which come from the gateway, so they must be those of the block's step.
+        The guard delay must fit the step, and `found_at` must be missing, null or a UTC time.
+        Any other value is `bad_response`, before the fix card.
+        A block whose `recipe` is not the checksum of the command's own recipe is `recipe_mismatch`, also before the card.
+        When `fix approve` signs itself, it then reads the key file, shows the fix card of each plan on `/dev/tty` and asks there for the decision ([check_library.md](check_library.md), "Approver-signed plans").
+        Enter ends with `not_approved` and a decline with `declined`, both with exit 1 and with nothing signed or sent.
+        With `--signatures`, and in `fix export`, there is no question, and the card goes to standard output, or to standard error with `--json`.
         `fix export` then writes each block to `<folder>/<plan id>.plan`.
         `fix approve` takes one armored SSHSIG with the namespace `seawall-plan` for each block: signed with the key file (`--key`, default `~/.config/seawall/approver_ed25519`), signed by `/usr/bin/ssh-keygen -Y sign` (`--signer ssh-keygen`, for a hardware key), or read from `<folder>/<plan id>.plan.sig` (`--signatures`).
-        The first two need a terminal as standard input (`terminal_required`) and refuse a key file without a passphrase (`key_not_locked`).
+        The first two need a terminal as standard input and a `/dev/tty` that opens (`terminal_required`), and refuse a key file without a passphrase (`key_not_locked`).
         `ssh-keygen` gets no ssh-agent and no askpass program.
         Then it sends `{"op":"fix_approve","plan_id","signature"}` for each plan in order and stops at the first plan that does not end `applied`.
         [docs/agents.md](../agents.md) gives the output and the refusals.
@@ -2166,7 +2176,9 @@ Crate order, each depending only on those before it: `evidence`.
     Fixes: against the fake gateway, with the request line that it got, `fix plan` with a guard delay, with an argument and no guard delay, `not_a_finding`, `not_reversible` with and without `detail` and with `--json`, the refusals `stopped` and `target_busy`, no gateway and a bad response.
     `fix approve` `applied`, `reversed` after a failed health check, `unknown` with its advice, also for the response that a unit test of the gateway builds, the refusals `not_allowed`, `stopped` and `plan_expired`, and `record_failed` with `plan_id` and `state`.
     `fix approve` on a pseudo-terminal, with `tests/support/terminal.py`: a locked key, a wrong passphrase, Ctrl-C, an open key, a `.pub` file, and `--signer ssh-keygen` with a key path that is a symbolic link, and with an ssh-agent and an askpass program that must not sign.
-    A passphrase on a pipe is `terminal_required` with no request.
+    The fix card of each of the three fixes there is compared with a saved file, with Enter as the answer.
+    The other answers to its question are tested too, with two plans, a key pressed too early and Ctrl-C.
+    A passphrase on a pipe is `terminal_required` with no request, and so is a run without a controlling terminal.
     `fix reverse` `reversed`, `reverse_failed` and the refusals `not_allowed` and `plan_not_applied`.
     `fix settle` with the response that a unit test of the gateway builds, and with nothing to settle.
     `stop` and its `record_failed`, `resume` and its `not_allowed`.

@@ -2690,6 +2690,9 @@ fn evidence_anchor_of_a_broken_record_writes_nothing() {
 
 const PLAN_ID: &str = "p0123456789abcdef";
 
+/// The time at which the gateway of the tests found the weakness.
+const FOUND_AT: &str = "2026-12-18T08:14:00Z";
+
 /// Runs `seawall <words> --socket <fake gateway> <extra>` and returns the output and the request
 /// that the gateway got, parsed. The request line ends with a line feed.
 fn ask_gateway(words: &[&str], response: String, extra: &[&str]) -> (Output, Value) {
@@ -2714,8 +2717,12 @@ fn as_printed(response: &str) -> Value {
     expected
 }
 
-fn plan_response(plan: Value, line: Value) -> String {
-    json!({"ok": true, "plan": plan, "lines": [line], "fingerprint": FP2}).to_string()
+/// The answer of `fix_plan` for this plan and its block.
+fn plan_response(mut plan: Value, block: &str, line: Value) -> String {
+    plan["block"] = json!(block);
+    plan["block_sha256"] = json!(hex_sha256(block.as_bytes()));
+    json!({"ok": true, "plan": plan, "found_at": FOUND_AT, "lines": [line], "fingerprint": FP2})
+        .to_string()
 }
 
 fn ssh_plan() -> Value {
@@ -2736,6 +2743,7 @@ fn ssh_plan() -> Value {
 fn fix_plan_with_a_guard_delay() {
     let response = plan_response(
         ssh_plan(),
+        &ssh_block(PLAN_ID),
         check_entry("web-1", Some("ssh-password-login"), "finding", None),
     );
     let words = ["fix", "plan", "web-1", "ssh-password-login"];
@@ -2749,17 +2757,12 @@ fn fix_plan_with_a_guard_delay() {
     assert_eq!(
         stdout(&out),
         format!(
-            "web-1 ssh-password-login finding\n\
-             plan: {PLAN_ID}\n\
-             target: web-1\n\
-             finding: ssh-password-login -\n\
-             what changes: password login over SSH is turned off\n\
-             what can break: a person or a program that signs in with a password can no longer sign in\n\
-             health check: ssh_reconnect: a new SSH connection as seawall-read with the pinned host key reads the helper checksum. It does not test other accounts, other services or other clients\n\
-             guard delay: 300 seconds: the target reverses the step by itself when the tool does not confirm it within 300 seconds\n\
-             reverse: seawall fix reverse {PLAN_ID}, by an approver, restores the state that the helper saved before the step. A failed health check reverses the step by itself\n\
-             approve: seawall fix approve {PLAN_ID}, by an approver, before 2026-12-18T12:00:00Z\n\
-             fingerprint: {FP2}\n"
+            "web-1 ssh-password-login finding (not signed)\n\
+             {}\
+             Approve       With \"seawall fix approve {PLAN_ID}\", an approver reads\n              \
+             this again and decides. (not signed)\n\
+             fingerprint: {FP2}\n",
+            ssh_screen()
         )
     );
 
@@ -2785,6 +2788,7 @@ fn fix_plan_with_an_argument_and_no_guard_delay() {
     });
     let response = plan_response(
         plan,
+        &block_of(PLAN_ID, StepType::AccountLock, &["admin"], None),
         check_entry("web-1", Some("default-account-unlocked"), "finding", None),
     );
     let (out, request) = ask_gateway(
@@ -2814,17 +2818,14 @@ fn fix_plan_with_an_argument_and_no_guard_delay() {
     assert_eq!(out.status.code(), Some(0));
     let text = stdout(&out);
     assert!(
-        text.contains("finding: default-account-unlocked admin\n"),
+        text.contains("\nFinding       default-account-unlocked admin\n"),
         "{text}"
     );
     assert!(
-        text.contains("what can break: every sign-in as admin stops\n"),
+        text.contains("\nCan go wrong  A person or program that logs in as this account"),
         "{text}"
     );
-    assert!(
-        text.contains("guard delay: none: the step cannot cut the tool's access\n"),
-        "{text}"
-    );
+    assert!(text.contains("This fix has no undo timer."), "{text}");
     assert_eq!(last_line(&out), format!("fingerprint: {FP2}"));
 }
 
@@ -3033,10 +3034,10 @@ fn m2_commands_with_no_gateway() {
 
 #[test]
 fn fix_plan_bad_response() {
-    let mut plan = ssh_plan();
-    plan["step"] = json!("reboot");
+    let block = ssh_block(PLAN_ID).replace("ssh_disable_password_login", "reboot");
     let response = plan_response(
-        plan,
+        ssh_plan(),
+        &block,
         check_entry("web-1", Some("ssh-password-login"), "finding", None),
     );
     let words = ["fix", "plan", "web-1", "ssh-password-login"];
@@ -3133,13 +3134,19 @@ fn write_key(path: &Path, key: &PrivateKey) {
 /// The plan block of a plan of the tests, as text.
 fn block_of(plan: &str, step: StepType, args: &[&str], guard: Option<u64>) -> String {
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    let check = match step {
+        StepType::AccountLock => "default-account-unlocked",
+        StepType::FirewallRestrictPort => "management-port-public",
+        _ => "ssh-password-login",
+    };
     let block = PlanBlock {
         target: "web-1".into(),
-        host_key: "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU".into(),
+        // The saved screens hold this. gitleaks takes a less plain value after the word "key" for a secret.
+        host_key: format!("SHA256:{}", "A".repeat(43)),
         plan_id: plan.into(),
         finding: Finding {
-            check: "ssh-password-login".into(),
-            item: None,
+            check: check.into(),
+            item: args.first().cloned(),
         },
         step,
         recipe: protocol::recipe::checksum_of(step, &args, plan, guard).unwrap(),
@@ -3161,6 +3168,14 @@ fn hex_sha256(bytes: &[u8]) -> String {
 /// The `plan_show` answer for the block.
 fn show_response(block: &str) -> String {
     let parsed = PlanBlock::parse(block.as_bytes()).unwrap();
+    let words: Vec<&str> = parsed.args.iter().map(String::as_str).collect();
+    let checks = parsed.step.health_checks(&words).into_iter();
+    let health: Vec<String> = checks
+        .map(|(health, argument)| match argument {
+            Some(argument) => format!("{} {argument}", health.name()),
+            None => health.name().to_string(),
+        })
+        .collect();
     json!({
         "ok": true,
         "plan_id": parsed.plan_id,
@@ -3168,13 +3183,14 @@ fn show_response(block: &str) -> String {
         "block": block,
         "block_sha256": hex_sha256(block.as_bytes()),
         "card": {
-            "check": "ssh-password-login",
+            "check": parsed.finding.check,
             "step": parsed.step.name(),
             "words": parsed.args,
-            "health": ["ssh_reconnect"],
+            "health": health,
             "worst_effect": parsed.step.worst_effect(),
         },
         "not_after": "2026-12-23T00:26:40Z",
+        "found_at": FOUND_AT,
     })
     .to_string()
 }
@@ -3183,27 +3199,15 @@ fn ssh_block(plan: &str) -> String {
     block_of(plan, StepType::SshDisablePasswordLogin, &[], Some(300))
 }
 
-/// The card lines that `fix approve` and `fix export` print for `ssh_block(PLAN_ID)`.
-fn ssh_card() -> String {
-    let step = StepType::SshDisablePasswordLogin;
-    let sha = hex_sha256(ssh_block(PLAN_ID).as_bytes());
-    let not_after = protocol::plan_block::format_utc(1_798_000_000).unwrap();
-    format!(
-        "plan: {PLAN_ID}\n\
-         target: web-1\n\
-         host key: SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU\n\
-         finding: ssh-password-login\n\
-         step: ssh_disable_password_login -\n\
-         what changes: {}\n\
-         worst effect: {}\n\
-         health checks: ssh_reconnect\n\
-         guard delay: 300 seconds: the target reverses the step by itself when the tool does not confirm it in time\n\
-         not after: {not_after}\n\
-         block sha256: {sha}\n\
-         revocation: until {not_after}, this signed plan can still reach the target after the key is revoked, if an attacker holds the executor. When a key is lost, remove it from the approvers file of every target first\n",
-        step.description(),
-        step.worst_effect()
-    )
+/// The saved screen of `fix approve` with the question, for a plan of each fix.
+const SCREEN_SSH: &str = include_str!("fixtures/screen-ssh.txt");
+const SCREEN_ACCOUNT: &str = include_str!("fixtures/screen-account.txt");
+const SCREEN_FIREWALL: &str = include_str!("fixtures/screen-firewall.txt");
+
+/// The screen of `ssh_block(PLAN_ID)` where nobody signs: without the key and the question.
+fn ssh_screen() -> &'static str {
+    let (screen, _) = SCREEN_SSH.split_once("Signed by").unwrap();
+    screen.trim_start()
 }
 
 /// Checks that `signature` is the test key's signature over `block`, as the gateway and the
@@ -3309,6 +3313,10 @@ fn on_terminal(args: &[&str], (stdin, steps, env): Terminal<'_>) -> (Output, Str
     };
     (out, text("terminal"))
 }
+
+/// The end of the question of `fix approve`, and the answer that approves.
+const QUESTION: &str = "[Enter] do nothing\r\n> ";
+const YES: (&str, &str) = (QUESTION, "a\n");
 
 /// A second plan of the tests.
 const SECOND_PLAN: &str = "p1111111111111111";
@@ -3429,14 +3437,14 @@ fn fix_approve_applied() {
         stdout(&out),
         format!(
             "{}plan: {PLAN_ID}\ntarget: web-1\nstate: applied\nhealth ssh_reconnect passed\nfingerprint: {FP2}\n",
-            ssh_card()
+            ssh_screen()
         )
     );
-    // With --json, the card goes to standard error, and standard output is the response.
+    // With --json, the screen goes to standard error, and standard output is the response.
     let (out, _) = t.approve(response.clone(), &["--json"]);
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(json_of(&out), as_printed(&response));
-    assert_eq!(stderr(&out), ssh_card());
+    assert_eq!(stderr(&out), ssh_screen());
 }
 
 #[test]
@@ -3455,7 +3463,7 @@ fn fix_approve_reversed_after_a_failed_health_check() {
         stdout(&out),
         format!(
             "{}plan: {PLAN_ID}\ntarget: web-1\nstate: reversed\nhealth ssh_reconnect passed\nhealth tcp_connect 8080 failed connect_failed\nfingerprint: {FP2}\n",
-            ssh_card()
+            ssh_screen()
         )
     );
     assert_eq!(
@@ -3476,7 +3484,7 @@ fn fix_approve_unknown() {
         stdout(&out),
         format!(
             "{}plan: {PLAN_ID}\ntarget: web-1\nstate: unknown\nwhat to do: run seawall fix reverse {PLAN_ID} first. When that changes nothing, run seawall fix settle web-1\nfingerprint: {FP2}\n",
-            ssh_card()
+            ssh_screen()
         )
     );
     let ended = format!("seawall: fix approve: plan {PLAN_ID} ended unknown\n");
@@ -3493,7 +3501,7 @@ fn fix_approve_unknown() {
         stdout(&out),
         format!(
             "{}plan: {PLAN_ID}\ntarget: web-1\nstate: unknown\nwhat to do: do the whole of \"Replace an earlier helper\" in helper/install.md on the target, with the steps of the way in. Then run seawall fix settle web-1. If this cannot be repaired, wait until 1970-01-12T13:52:41Z and then run the same command\nfingerprint: {fingerprint}\n",
-            ssh_card()
+            ssh_screen()
         )
     );
     assert_eq!(stderr(&out), ended);
@@ -3519,7 +3527,7 @@ fn fix_approve_refusals() {
         let (out, requests) = t.approve(response.clone(), &[]);
         assert_approval_requests(&requests);
         assert_eq!(out.status.code(), Some(1));
-        assert_eq!(stdout(&out), format!("{}fingerprint: {FP}\n", ssh_card()));
+        assert_eq!(stdout(&out), format!("{}fingerprint: {FP}\n", ssh_screen()));
         assert_eq!(
             stderr(&out),
             format!("seawall: fix approve refused: {reason}\n")
@@ -3544,7 +3552,7 @@ fn fix_approve_record_failed_with_the_plan_state() {
         stdout(&out),
         format!(
             "{}plan: {PLAN_ID}\nstate: applied\nfingerprint: unknown\n",
-            ssh_card()
+            ssh_screen()
         )
     );
     assert_eq!(
@@ -3565,7 +3573,7 @@ fn fix_approve_record_failed_with_the_plan_state() {
         stdout(&out),
         format!(
             "{}plan: {PLAN_ID}\nstate: unknown\nwhat to do first: repair the write of the record, because the settlement of the plan must write its line\nwhat to do: repair the connection to the target. Then run seawall fix settle web-1\nfingerprint: unknown\n",
-            ssh_card()
+            ssh_screen()
         )
     );
     assert_eq!(
@@ -3636,7 +3644,11 @@ fn fix_approve_with_a_locked_key_asks_once_for_several_plans() {
             applied(PLAN_ID),
             applied(SECOND_PLAN),
         ],
-        (&Stdin::Terminal, &[("Passphrase for ", "test pass\n")], &[]),
+        (
+            &Stdin::Terminal,
+            &[YES, YES, ("Passphrase for ", "test pass\n")],
+            &[],
+        ),
     );
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(terminal.matches("Passphrase for ").count(), 1, "{terminal}");
@@ -3754,7 +3766,11 @@ fn fix_approve_with_a_wrong_passphrase_sends_nothing() {
         "locked",
         &[],
         shown_only(),
-        (&Stdin::Terminal, &[("Passphrase for ", "wrong\n")], &[]),
+        (
+            &Stdin::Terminal,
+            &[YES, ("Passphrase for ", "wrong\n")],
+            &[],
+        ),
     );
     assert_nothing_sent(&out, &requests, "key_invalid");
 }
@@ -3768,7 +3784,7 @@ fn fix_approve_interrupted_at_the_prompt_sends_nothing() {
         "locked",
         &[],
         shown_only(),
-        (&Stdin::Terminal, &[("Passphrase for ", "\u{3}")], &[]),
+        (&Stdin::Terminal, &[YES, ("Passphrase for ", "\u{3}")], &[]),
     );
     assert_eq!(out.status.signal(), Some(2), "{}", stderr(&out));
     assert_eq!(requests.len(), 1, "{requests:?}");
@@ -3783,11 +3799,122 @@ fn fix_approve_without_a_controlling_terminal_sends_nothing() {
         &[PLAN_ID],
         "locked",
         &[],
-        shown_only(),
+        vec![],
         (&Stdin::Foreign, &[], &[]),
     );
-    assert_nothing_sent(&out, &requests, "key_invalid");
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert_eq!(requests, Vec::<Value>::new());
+    let text = stderr(&out);
+    assert!(text.starts_with("seawall: terminal_required: "), "{text}");
     assert_eq!(terminal, "", "a prompt");
+}
+
+/// The whole screen of each fix as a person sees it, from the real command. Enter then signs and
+/// sends nothing, and standard output, which is no terminal here, has no part of the screen.
+#[test]
+fn fix_approve_shows_the_saved_screen() {
+    let t = Approve::new();
+    let port = ["5432", "10.0.0.0/8,2001:db8::/32"];
+    for (step, args, guard, screen) in [
+        (
+            StepType::SshDisablePasswordLogin,
+            &[][..],
+            Some(300),
+            SCREEN_SSH,
+        ),
+        (StepType::AccountLock, &["guest"], None, SCREEN_ACCOUNT),
+        (
+            StepType::FirewallRestrictPort,
+            &port,
+            Some(300),
+            SCREEN_FIREWALL,
+        ),
+    ] {
+        let (out, terminal, requests) = t.sign(
+            &[PLAN_ID],
+            "locked",
+            &[],
+            vec![show_response(&block_of(PLAN_ID, step, args, guard))],
+            (&Stdin::Terminal, &[(QUESTION, "\n")], &[]),
+        );
+        // The last line feed is the echo of Enter. The file has no space at the end of a line.
+        let printed = terminal.replace("\r\n", "\n").replace("\n> \n", "\n>\n");
+        assert_eq!(printed, screen, "{step:?}");
+        assert_nothing_sent(&out, &requests, "not_approved");
+        assert_eq!(stdout(&out), "fingerprint: unknown\n");
+    }
+}
+
+/// Every answer but `a` for each plan ends the command with nothing signed or sent.
+#[test]
+fn fix_approve_answers() {
+    let t = Approve::new();
+    let one = &[PLAN_ID][..];
+    let two = &[PLAN_ID, SECOND_PLAN][..];
+    let enter = (QUESTION, "\n");
+    let shown = |plan: &str| show_response(&ssh_block(plan));
+    for (plans, steps, error) in [
+        // The end of the input, alone and after a letter with no Enter.
+        (one, &[(QUESTION, "\u{4}")][..], "not_approved"),
+        (one, &[(QUESTION, "a\u{4}\u{4}")], "not_approved"),
+        (one, &[(QUESTION, "d\n")], "declined"),
+        // Each of these asks again.
+        (one, &[(QUESTION, "m\n"), enter], "not_approved"),
+        (one, &[(QUESTION, "x\n"), enter], "not_approved"),
+        (one, &[(QUESTION, "A\n"), enter], "not_approved"),
+        // The second `a` comes before the second screen, so it is no answer to it.
+        (two, &[(QUESTION, "a\na\n"), enter], "not_approved"),
+    ] {
+        let (out, terminal, requests) = t.sign(
+            plans,
+            "locked",
+            &[],
+            plans.iter().map(|plan| shown(plan)).collect(),
+            (&Stdin::Terminal, steps, &[]),
+        );
+        let text = stderr(&out);
+        assert_eq!(out.status.code(), Some(1), "{steps:?}: {text}");
+        assert!(text.starts_with(&format!("seawall: {error}: ")), "{text}");
+        assert!(text.contains(plans[plans.len() - 1]), "{text}");
+        assert_eq!(stdout(&out), "fingerprint: unknown\n", "{steps:?}");
+        assert!(
+            requests.iter().all(|r| r["op"] == "plan_show"),
+            "{steps:?}: {requests:?}"
+        );
+        assert_eq!(terminal.matches(QUESTION).count(), steps.len(), "{steps:?}");
+        let block = PlanBlock::parse(ssh_block(PLAN_ID).as_bytes()).unwrap();
+        let commands = ByHand::new(&block).unwrap().text();
+        let printed = terminal.replace("\r\n", "\n").contains(&commands);
+        let wanted = steps[0].1 == "m\n" || error == "declined";
+        assert_eq!(printed, wanted, "{steps:?}");
+    }
+
+    // The decline says that the plan stays open. The JSON line has the result and no commands.
+    let (out, terminal, _) = t.sign(
+        one,
+        "locked",
+        &["--json"],
+        shown_only(),
+        (&Stdin::Terminal, &[(QUESTION, "d\n")], &[]),
+    );
+    let printed = json_of(&out);
+    assert_eq!(printed["error"], "declined");
+    assert!(!stdout(&out).contains("sudo"), "{printed}");
+    let words = terminal.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        words.contains("another approver can still approve it"),
+        "{words}"
+    );
+
+    let (out, _, requests) = t.sign(
+        one,
+        "locked",
+        &[],
+        shown_only(),
+        (&Stdin::Terminal, &[(QUESTION, "\u{3}")], &[]),
+    );
+    assert_eq!(out.status.signal(), Some(2), "{}", stderr(&out));
+    assert_eq!(requests.len(), 1, "{requests:?}");
 }
 
 /// A `.pub` file names a key that an ssh-agent holds, and is no private key.
@@ -3888,7 +4015,11 @@ fn fix_approve_with_ssh_keygen() {
             show_response(&ssh_block(PLAN_ID)),
             run_response("applied", json!([])),
         ],
-        (&Stdin::Terminal, &[(SSH_KEYGEN_PROMPT, "test pass\n")], &[]),
+        (
+            &Stdin::Terminal,
+            &[YES, (SSH_KEYGEN_PROMPT, "test pass\n")],
+            &[],
+        ),
     );
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_approval_requests(&requests);
@@ -3917,7 +4048,11 @@ fn fix_approve_with_ssh_keygen_follows_a_linked_key() {
             show_response(&ssh_block(PLAN_ID)),
             run_response("applied", json!([])),
         ],
-        (&Stdin::Terminal, &[(SSH_KEYGEN_PROMPT, "test pass\n")], &[]),
+        (
+            &Stdin::Terminal,
+            &[YES, (SSH_KEYGEN_PROMPT, "test pass\n")],
+            &[],
+        ),
     );
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_approval_requests(&requests);
@@ -4020,7 +4155,11 @@ fn fix_approve_with_ssh_keygen_uses_no_agent_and_no_askpass() {
             "locked",
             &["--signer", "ssh-keygen"],
             shown_only(),
-            (&Stdin::Terminal, &[(SSH_KEYGEN_PROMPT, "wrong\n")], door),
+            (
+                &Stdin::Terminal,
+                &[YES, (SSH_KEYGEN_PROMPT, "wrong\n")],
+                door,
+            ),
         );
         assert_eq!(out.status.code(), Some(1), "{door:?}: {}", stderr(&out));
         assert_eq!(requests.len(), 1, "{door:?}");
@@ -4063,9 +4202,11 @@ fn fix_export_writes_each_block() {
         assert_eq!(mode(&file), 0o644);
     }
     let text = stdout(&out);
-    assert!(text.starts_with(&ssh_card()), "{text}");
-    assert!(text.contains("step: account_lock guest\n"), "{text}");
-    assert!(text.contains("guard delay: none\n"), "{text}");
+    assert!(text.starts_with(ssh_screen()), "{text}");
+    assert!(
+        text.contains("\nStep          account_lock guest\n"),
+        "{text}"
+    );
     assert!(text.ends_with(&format!(
         "written: {}\nwritten: {}\nfingerprint: unknown\n",
         out_dir.join(format!("{PLAN_ID}.plan")).display(),

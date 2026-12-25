@@ -2011,6 +2011,7 @@ mod tests {
         .unwrap();
         let restored = Plan::from_json("web-1", &plan.json()).unwrap();
         let mut expected = plan.clone();
+        expected.found = None;
         expected.expires = 0;
         expected.state = PlanState::Unknown;
         assert_eq!(restored, expected);
