@@ -285,6 +285,22 @@ fn only_a_fresh_clean_line_says_that_a_problem_is_not_there() {
     );
     assert_eq!(record.detail("a", Some("no-such-check")), None);
     assert_eq!(record.detail("c", None), None);
+
+    // The words do not join two clean checks where the lane has a gap, because a reverse failed there.
+    let mut record = Record::new(&["a"]);
+    kept_and_clean(&mut record);
+    record.add([fixed(3, "reverse", ""), fixed(2, "reverse", "failed")]);
+    record.check(&ago(1), &[("a", CLEAN)]);
+    let answer = record.detail("a", Some(LOGIN)).unwrap();
+    for own in [&answer, &answer["problem"]] {
+        let parts = own["history"]["parts"].as_array().unwrap().iter();
+        let words = parts.map(|part| match part["fix"].as_str() {
+            Some(fix) => fix.to_string(),
+            None => format!("{} {}", part["word"].as_str().unwrap(), part["checks"]),
+        });
+        let words: Vec<_> = words.collect();
+        assert_eq!(words, ["clean 1", "clean 1", "kept", "problem 1"]);
+    }
 }
 
 /// A `read` line of the run `r`.

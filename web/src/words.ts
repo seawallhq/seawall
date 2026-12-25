@@ -1,4 +1,4 @@
-import type { Entry, Looks, Source, Standing } from "./detail";
+import type { Entry, Looks, Others, Source, Standing } from "./detail";
 import type { Word } from "./lane";
 import { now, type Known, type Part, type Row, shared, type Trouble } from "./state";
 
@@ -221,6 +221,9 @@ export function stretchText(first: Source, last: Source): string {
   return `${sourceText(first)}, to ${sourceText(last)}`;
 }
 
+/** The lines of a problem: where it began, when that is known, and its last check. */
+export const sinceSource = (since: Source | null | undefined, last: Source) => (since ? stretchText(since, last) : sourceText(last));
+
 /** Why a check was not done, or did not finish. */
 export function whyNot({ reason, requirement }: Pick<Entry, "reason" | "requirement">): string {
   if (requirement) return `It needs the check "${requirement.title ?? requirement.check}" to pass first.`;
@@ -267,6 +270,14 @@ export function standingSource(of: Standing): string {
   if (of.case === "no_line" && of.run) return `${sourceText(of)}, ${sourceText(of.run)}`;
   if (of.case === "left" && of.left) return `${sourceText(of)} and ${sourceText(of.left)}`;
   return sourceText(of);
+}
+
+/** What is said when no other server is known to have the problem, or nothing when one has it. Only a clean check
+ * of every other server says that none has it. */
+export function othersText({ all, problem, clean }: Others): string | undefined {
+  if (all === 0) return "Seawall knows no other server.";
+  if (problem.count > 0) return undefined;
+  return clean.count === all ? "No other server has this problem." : "Seawall knows no other server with this problem.";
 }
 
 /** The state of a check in one word, and its sign. */

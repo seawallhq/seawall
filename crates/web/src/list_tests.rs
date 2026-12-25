@@ -1034,6 +1034,8 @@ fn cases() -> Record {
             newest,
             if hours < 30 { journalctl } else { &[] },
         );
+        // The gateway writes no `requirement_not_met` while the required check is clean. The line is here to
+        // show the group of the checks that are not needed, which a real record gives only with exceptions.
         let old_helper: &[Looked] = &[
             ("cron-d-perms", "not_checked", &[], ""),
             (

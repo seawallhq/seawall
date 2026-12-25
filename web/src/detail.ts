@@ -270,14 +270,16 @@ export async function look(path: string | undefined): Promise<void> {
     const answer = await get<ServerDetail | { readonly trouble: Trouble }>(path, own.signal);
     if (own.signal.aborted || answer === "over") return;
     lost = answer === "none" ? lost + 1 : 0;
+    // The record can be whole again before the next list, which then has no other version.
+    const trouble = typeof answer === "object" && "trouble" in answer;
     if (answer === "unknown") setLast({ of: path, seen: { is: "unknown" } });
     else if (answer !== "none") {
       setLast({ of: path, seen: "trouble" in answer ? { is: "trouble", trouble: answer.trouble } : { is: "shown", detail: answer } });
     } else if (lost > 1) setLast({ of: path, seen: { is: "silent" } });
     await new Promise((resolve) => setTimeout(resolve, PAUSE_MS));
     if (own.signal.aborted) return;
-    // After a lost answer, it asks again at once.
-    if (!moved && lost === 0) await new Promise<void>((resolve) => (wake = resolve));
+    // After a lost answer or a trouble, it asks again at once.
+    if (!moved && lost === 0 && !trouble) await new Promise<void>((resolve) => (wake = resolve));
     if (own.signal.aborted) return;
   }
 }

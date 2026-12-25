@@ -40,7 +40,7 @@ pub(crate) struct Point {
 pub(crate) struct Event {
     pub(crate) seq: u64,
     pub(crate) time: Option<u64>,
-    plan: String,
+    pub(crate) plan: String,
     pub(crate) check: String,
     pub(crate) what: What,
 }

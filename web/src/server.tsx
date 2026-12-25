@@ -5,7 +5,7 @@ import { Icon, Sign, type SignName } from "./icon";
 import { problemHash } from "./places";
 import { Title } from "./servers";
 import { type Began, Stage, type ThinLane } from "./stage";
-import { areaName, count, LEFT, moment, momentOr, OLD_TIME, reasonOf, sourceText, title, when, whyNot, WORD } from "./words";
+import { areaName, count, LEFT, moment, momentOr, OLD_TIME, reasonOf, sinceSource, title, when, whyNot, WORD } from "./words";
 
 const known = (of: ServerDetail) => (of.never || of.not_read_yet ? undefined : of);
 
@@ -54,6 +54,13 @@ function head(of: KnownServer): readonly [string, string, Source | null] {
   }
 }
 
+/** The word before the title of a check that nobody knows. The title in the library says the good state. A check
+ * that failed has its word in `Title`. */
+function before(of: Entry): string {
+  if (of.left) return "Not known: ";
+  return of.word === "check_failed" ? "" : `${WORD.not_checked}: `;
+}
+
 /** A check that says nothing about the server, with its reason. */
 function Unknown(props: { server: string; of: Entry }) {
   return (
@@ -61,7 +68,8 @@ function Unknown(props: { server: string; of: Entry }) {
       sign={props.of.word === "check_failed" ? "check_failed" : "not_checked"}
       title={
         <a href={problemHash(props.server, props.of.check)}>
-          <bdi>{props.of.title}</bdi>
+          {before(props.of)}
+          <Title of={props.of} />
         </a>
       }
     >
@@ -214,9 +222,7 @@ function Known(props: { of: KnownServer }) {
                   </span>
                   <span class="n">
                     <time>{problem().since?.time ? `since ${when(problem().since!.time!)}` : "since: not known"}</time>
-                    <span class="from">
-                      {problem().since ? sourceText({ line: problem().since!.line, last_line: problem().line! }) : sourceText(problem())}
-                    </span>
+                    <span class="from">{sinceSource(problem().since, problem())}</span>
                   </span>
                   <Icon name="go" />
                 </a>

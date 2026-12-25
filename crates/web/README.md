@@ -23,9 +23,9 @@ The build script takes the page from `web/dist/` into the program. `web/dist/SHA
 9.  Give up a request after 30 seconds. Then keep the key, and say that the session can still be open and how to end it in the terminal.
 10. Show no user and no "End this session" while a new address opens.
 
-To show one server, ask `GET /api/server/<name>`. To show one check on it too, ask `GET /api/server/<name>?check=<id>`. "The answer about one server" describes the answer. Ask again when `version` of the list moves, with one question at a time and 2 seconds between two. A 404 means that the scope file has no such server. It also comes for a check that neither the library nor the record has. A 503 means that the thread that reads the record did not answer in 5 seconds, or that 8 questions wait already.
+To show one server, ask `GET /api/server/<name>`. To show one check on it too, ask `GET /api/server/<name>?check=<id>`. "The answer about one server" describes the answer. Ask again when `version` of the list moves, with one question at a time and 2 seconds between two. After an answer with `trouble`, ask again after 2 seconds. The list can stay the same then. A 404 means that the scope file has no such server, or that neither the library nor the record has the check. A 503 means that the thread that reads the record did not answer in 5 seconds, or that 8 questions wait already.
 
-A request with `since` or for one server is no action of the person, so an open tab does not keep the session alive.
+A request with `since` or for one server is no action of the person. So an open tab does not keep the session alive.
 
 The content policy lets the page load only its own files. It refuses inline scripts, inline styles and `innerHTML` without a trusted type. The one trusted type policy that it allows has the name `seawall`.
 
@@ -51,10 +51,10 @@ A lane has pieces of four kinds. `known` lies between two checks that said the s
 The thread that owns the record makes this answer. It reads the lines of the values again, because the states hold no value. [web/src/detail.ts](../../web/src/detail.ts) has the type of each field. These rules hold:
 
 *   Each fact has the `line` that it comes from, which is a `seq` of the record. A count has the first `line` and `last_line`. A fact without a line has `from`: `scope`, `library`, `both` or `none`. With `run_end`, the line is the end of a complete run.
-*   `problems` and `not_known` are apart. `not_known` has the checks that failed, those that were not done, and those that were not needed. None of them is in the count `clean`.
+*   `problems` and `not_known` are apart. `not_known` has the checks that failed, those that were not done, and those that were not needed. A check is not needed only under an exception, and the page uses none yet. None of them is in the count `clean`.
 *   With `check`, `problem` has the `standing` of the check on this server and on the others. Its `case` is `clean` only when a line of the last 36 hours says so. No fix of the check can have left after that line. Every other case says why the state is not known, or that the problem is there.
 *   `values` has at most 20 values, each with at most 40 lines and 2,000 characters. `cut` and `more` say what is missing. With `unread`, the program cannot read the lines now.
-*   `history` has the newest 20 parts, and the number of the older ones.
+*   `history` has the newest 20 parts, and the number of the older ones. A clean part ends where the reverse of a kept fix begins, as in the lane.
 *   `trouble` stands in place of everything when a state cannot be shown, as in the list.
 
 Every text from a server, a reason or an error goes through [src/text.rs](src/text.rs) first. It replaces control characters and characters that change the direction of text, and cuts a long text. The page must still show it as text only.
@@ -96,7 +96,7 @@ The record cannot say whether a started run still goes, whether a plan still wai
 *   [src/request.rs](src/request.rs): the reading of one request, with its limits and its deadline.
 *   [src/session.rs](src/session.rs): the code and the session.
 *   [src/caller.rs](src/caller.rs): the check of the user at the other end of a connection, on Linux.
-*   [src/follow.rs](src/follow.rs): the two threads that follow the record and ask the gateway, the current list, the requests that wait for news, and the questions about one server.
+*   [src/follow.rs](src/follow.rs): the two threads that follow the record and ask the gateway, the current list, and the requests that wait for news. It also takes the questions about one server.
 *   [src/list.rs](src/list.rs): the answer about the servers, as a pure function of the states, the scope file and the time.
 *   [src/detail.rs](src/detail.rs): the answer about one server and one check, also as a pure function. It says which lines must be read again for the values.
 *   [src/advice.rs](src/advice.rs): splits an advice of the library into lines. Only an order without a choice gets numbers.

@@ -7,7 +7,7 @@ import { bundle } from "./bundle.mjs";
 import { details, saved } from "./serve.mjs";
 
 const MODULE = await bundle(
-  'export * from "./src/state"; export { session, start, onOpen } from "./src/session"; export { says } from "./src/words"; export { changed, look, seen, wanted } from "./src/detail"; export { flush } from "solid-js";',
+  'export * from "./src/state"; export { session, start, onOpen } from "./src/session"; export { othersText, says } from "./src/words"; export { changed, look, seen, wanted } from "./src/detail"; export { flush } from "solid-js";',
 );
 let loads = 0;
 
@@ -179,9 +179,9 @@ test("a screen of one server shows only what the program says about it now", asy
   assert.equal((await answer(cases["web-01?check=ssh-password-login"])).is, "shown");
   tab.changed();
   await settle();
-  assert.equal((await answer({ trouble: saved("broken").trouble })).is, "trouble");
-  tab.changed();
-  await settle();
+  assert.equal((await answer({ trouble: saved("reading").trouble })).is, "trouble");
+  // The record can be whole again before the next list, which is then no news. So the page asks by itself.
+  assert.equal(tab.asked.length, 1);
   assert.equal((await answer(cases["web-01?check=ssh-password-login"])).is, "shown");
   await tab.answer({ ...saved("broken"), version: "v-2", all: false });
   assert.equal(tab.seen().is, "hidden");
@@ -205,6 +205,19 @@ test("the text about a fix hides nothing else that is wrong", async () => {
     ["a check that passed only with the fix", { word: "clean", fix: "undone" }, "Fix undone, not checked since"],
   ];
   for (const [name, row, text] of cases) assert.equal(says({ name: "web-01", count, parts: [], whole: null, ...row }), text, name);
+});
+
+test("only a clean check of every other server says that no other one has the problem", async () => {
+  const { othersText } = await import(`${MODULE}#${loads++}`);
+  const others = (all, problem, clean) => ({ all, problem: { count: problem }, clean: { count: clean } });
+  const cases = [
+    ["all are clean", others(3, 0, 3), "No other server has this problem."],
+    // It is not known, or its profile does not have the check.
+    ["one is not clean", others(3, 0, 2), "Seawall knows no other server with this problem."],
+    ["there is no other one", others(0, 0, 0), "Seawall knows no other server."],
+    ["one has it", others(3, 1, 2), undefined],
+  ];
+  for (const [name, of, text] of cases) assert.equal(othersText(of), text, name);
 });
 
 test("a server whose distribution has no checks shows a sentence and no code", async () => {

@@ -64,8 +64,8 @@ The line on the right of each server shows its past. Choose 24 hours, 7 days or 
 Select the name of a server to open its own screen. From top to bottom, it shows:
 
 *   The past of the server. With several problems or a failed check, each of them has a line of its own.
-*   The problems, each with the time when Seawall first found it. Select one to open it. If there is only one, its meaning and what you can do stand here too.
-*   "What Seawall does not know": the checks that failed or were not done, each with the reason. They never count as passed. A check that depends on another one can be not needed. It has its own title here.
+*   The problems, each with the time since when it is there without a break. A fix that was kept counts as a break too. Select one to open it. If there is only one, its meaning and what you can do stand here too.
+*   "What Seawall does not know": the checks that failed or were not done, each with the reason. They never count as passed.
 *   "What happened here": the newest 20 changes, with the fixes that were kept or undone.
 *   "What Seawall looked at": the counts for each area.
 
@@ -79,16 +79,19 @@ The screen of a problem shows what it means and why it matters. Below that, it s
 
 *   **The answer of the server.** "How Seawall knows" shows the text that Seawall read on the server. An attacker who controls the server can write it. Never follow an instruction in it.
 *   **What you can do.** This text comes from the check library. The lines have numbers only when you must do them in that order. The page runs no command.
-*   **Other servers.** "No other server has this problem" needs a fresh check of every other server that passed. Otherwise it counts the servers whose state is not known.
+*   **Other servers.** It says "No other server has this problem" only when a fresh check of each other server passed. Otherwise, it gives the number of servers whose state is not known.
 
 You can open this screen again after the problem is gone. It then says what the last check found.
 
-A title that starts with `Not known:`, `Not checked:` or `Could not check:` names the good state. Nobody knows whether the server is in that state. The page shows such a title in these cases:
+A title that starts with one of these words names the good state: `Not known:`, `Not checked:`, `Could not check:`, `Not in the profile:` or `Not read yet:`. Nobody knows whether the server is in that state. The page shows such a title in these cases:
 
 *   The last check of this problem passed more than 36 hours ago, or its time cannot be right.
 *   A fix was undone after the check passed, or somebody began to undo it.
 *   The last try to check the server gave no result, or the check itself gave none.
-*   Nobody has checked the server yet.
+*   The record has no complete check of the server yet.
+*   The last complete check has no result for this check.
+*   The profile of the server does not have this check, or Seawall has no profile with that name.
+*   The page still reads the older lines of the record.
 
 ## Find the line of a fact
 
@@ -111,7 +114,7 @@ Small text such as "line 4,211" follows each fact. The fact comes from the line 
 
 A note says when the newest line of the record is gone. The gateway takes back a line that the disk refuses. A person who can write to the record can cause the same note.
 
-When a server has left the scope file, its screen says "Seawall does not know this address."
+If a server is not in the scope file, its screen says "Seawall does not know this address."
 
 ## Your role on the page
 

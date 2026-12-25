@@ -1704,6 +1704,7 @@ Crate order, each depending only on those before it: `evidence`.
     `src/state.ts` keeps the last answer and waits for news.
     `src/detail.ts` keeps the answer about the one server or problem on the screen.
     It drops an answer that comes too late, and shows no state while the list has a trouble.
+    After an answer with a trouble, it asks again by itself, because the list can stay the same when the record is whole again.
     `src/server.tsx` and `src/problem.tsx` are these two screens, with the addresses `#/server/<name>` and `#/problem/<name>/<check>`.
     `src/lane.ts` turns the past of a server into shapes, as a pure function.
     The page computes no state, so a rule about a state is in Rust only.
@@ -2395,6 +2396,9 @@ The data is a library that reads the record itself, checks every line and folds 
         In every other case the answer says why nobody knows the state.
         The same rule decides about the server of the address and about each other server.
         So "no other server has this problem" is never said about a server that nobody knows.
+    *   What happened.
+        Looks in a row that said the same are one part, by the rule of the lanes.
+        The first line of the reverse of a kept fix ends a clean part, and only a line with `reversed` says that the fix is undone.
     *   Values.
         The fold holds no value, so the answer names the lines to read again, and the thread that owns the `Source` reads them.
         A value counts only when its `read` line is of the same run and the same server.

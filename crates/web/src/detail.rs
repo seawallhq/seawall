@@ -5,7 +5,7 @@
 //! value that was read on a server, so [`Needs`] says which lines have them, and [`Needs::fill`] puts
 //! them in.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use checks::{CheckLine, Library, State};
 use gateway::report::Whole;
@@ -456,7 +456,8 @@ fn explained(library: &Library, id: &str) -> Option<Value> {
 }
 
 /// What happened to a server, or to one check on it, the newest first. Looks in a row that say the
-/// same are one part, by the rule of the lanes.
+/// same are one part, by the rule of the lanes. So a kept fix that begins to leave ends a clean part, and
+/// it has no part of its own, because no line says that it is undone.
 fn history(own: &Own, points: &[Point], check: Option<&str>) -> Value {
     struct Stretch<'a> {
         first: &'a Point,
@@ -479,30 +480,37 @@ fn history(own: &Own, points: &[Point], check: Option<&str>) -> Value {
         };
         named(line, own.now)
     };
+    let mut kept = BTreeSet::new();
     let events = own.events.iter();
+    // Without a value, a kept fix begins to leave.
     let mut events = events
         .filter(|event| check.is_none_or(|check| event.check == check))
         .filter_map(|event| {
             let kind = match event.what {
                 What::Kept => "kept",
                 What::Reversed { .. } => "undone",
-                What::Leaves => return None,
+                What::Leaves => return kept.contains(&event.plan).then_some((event.seq, None)),
             };
+            kept.insert(&event.plan);
             let title = own.library.check(&event.check).map(|check| check.title());
             let more = json!({"fix": kind, "check": safe(&event.check), "title": title});
-            Some((event.seq, with(named(event.place(), own.now), more)))
+            let value = with(named(event.place(), own.now), more);
+            Some((event.seq, Some(value)))
         })
         .peekable();
     let mut parts: Vec<Part> = Vec::new();
     for point in points {
+        let mut left = false;
         while let Some((_, event)) = events.next_if(|(seq, _)| *seq < point.seq) {
+            left |= event.is_none();
             // A plan names no machine, so a line from before the first look can be about another one.
             if !parts.is_empty() {
-                parts.push(Part::Fix(event));
+                parts.extend(event.map(Part::Fix));
             }
         }
         if let Some(Part::Looks(stretch)) = parts.last_mut()
             && stretch.last.clean_but_old == point.clean_but_old
+            && !(left && point.word == Word::Clean)
             && let (Some(_), Some(time)) = (seen(stretch.last), seen(point))
             && joins(stretch.last.word, stretch.last.run_time, point.word, time)
         {
@@ -517,7 +525,7 @@ fn history(own: &Own, points: &[Point], check: Option<&str>) -> Value {
         }
     }
     if !parts.is_empty() {
-        parts.extend(events.map(|(_, event)| Part::Fix(event)));
+        parts.extend(events.filter_map(|(_, event)| event.map(Part::Fix)));
     }
     let older = parts.len().saturating_sub(MOST_HISTORY);
     let parts = parts.iter().rev().take(MOST_HISTORY);

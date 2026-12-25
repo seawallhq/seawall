@@ -129,15 +129,29 @@ test("200 servers stay in the limit, and a change draws one row", { skip }, asyn
 
 test("a broken record takes every state off the page", { skip }, async (t) => {
   const answer = saved("cases");
-  const { page, server, faults } = await open(t, answer, details("cases"));
+  const servers = details("cases");
+  // After a kept fix, a problem can begin at the end line of a run.
+  servers["web-01"].problems[0].since.run_end = true;
+  const { page, server, faults } = await open(t, answer, servers);
   // Not the whole list, because the program knows the version of the page.
   const broken = { ...saved("broken"), names: answer.names, all: false };
   await page.locator(".lane-place path").first().waitFor({ state: "attached" });
   // The screens of one server and of one problem lose their state too, and get it back.
   const states = /\bclean\b|not true|not checked|check failed|problem|passed|accepts|\d\d:\d\d/i;
-  for (const place of ["#/server/web-01", "#/problem/web-01/ssh-password-login"]) {
+  // Before that, a title that says the good state has a word before it, and each time has its own line.
+  const screens = {
+    "#/server/web-01": [
+      "Could not check: The cron.d folder is closed to others",
+      "Not checked: SSH uses PAM for account and session checks",
+      /since \d+ Dec\s+run that ended at line 661, to line 2,531/,
+    ],
+    "#/problem/web-01/ssh-password-login": [/log-01 Since \d+ Dec, \d\d:41\. lines 38 to 2,146/],
+  };
+  for (const [place, said] of Object.entries(screens)) {
     await page.evaluate((place) => void (location.hash = place), place);
     await page.locator(".two").waitFor();
+    const text = await page.locator(".col").innerText();
+    for (const words of said) assert.ok(typeof words === "string" ? text.includes(words) : words.test(text), `${words} in ${text}`);
     server.send(broken);
     await page.locator(".strip.bad").waitFor();
     assert.doesNotMatch(await page.locator("main").innerText(), states, place);

@@ -6,7 +6,7 @@ import { problemHash, serverHash } from "./places";
 import { NO_EXPLANATION } from "./server";
 import { Title } from "./servers";
 import { type Began, Stage } from "./stage";
-import { count, moment, momentOr, standingSource, standingText, standingWord, type TitleOf, when, WORD } from "./words";
+import { count, moment, momentOr, othersText, sinceSource, standingSource, standingText, standingWord, type TitleOf, when, WORD } from "./words";
 
 /** The title of the check. The title in the library says the good state, so without a fresh line that says so,
  * a word stands before it. */
@@ -117,16 +117,20 @@ function Values(props: { server: string; of: CheckDetail }) {
   );
 }
 
+/** Another server. The time in front is the one of its last check, as in "What happened here". */
 function Other(props: { check: string; of: OtherServer }) {
+  const there = () => props.of.case === "problem";
+  const since = () => (props.of.since?.time ? `Since ${moment(props.of.since.time)}.` : "Since: not known.");
   return (
     <li>
       <a href={problemHash(props.of.name, props.check)}>
-        <time>{props.of.case === "problem" ? momentOr(props.of.since?.time) : props.of.time ? moment(props.of.time) : ""}</time>
+        <time>{props.of.time ? moment(props.of.time) : there() ? momentOr(null) : ""}</time>
         <Sign name={standingWord(props.of).sign} />
         <span>
           <b>{props.of.name}</b>{" "}
-          <Show when={props.of.case !== "problem" || props.of.old}>{standingText(props.of)} </Show>
-          <span class="from">{standingSource(props.of)}</span> <Show when={props.of.fix}>{(fix) => <FixText of={fix()} />}</Show>
+          <Show when={there()}>{since()} </Show>
+          <Show when={!there() || props.of.old}>{standingText(props.of)} </Show>
+          <span class="from">{there() ? sinceSource(props.of.since, props.of) : standingSource(props.of)}</span> <Show when={props.of.fix}>{(fix) => <FixText of={fix()} />}</Show>
         </span>
         <Icon name="go" />
       </a>
@@ -137,12 +141,7 @@ function Other(props: { check: string; of: OtherServer }) {
 function OnOthers(props: { of: CheckDetail }) {
   const others = () => props.of.others;
   const more = (group: { count: number; servers: readonly OtherServer[] }) => group.count - group.servers.length;
-  const none = () => {
-    const { all, problem, clean } = others();
-    if (all === 0) return "Seawall knows no other server.";
-    if (problem.count > 0) return undefined;
-    return clean.count === all ? "No other server has this problem." : "Seawall knows no other server with this problem.";
-  };
+  const none = () => othersText(others());
   return (
     <>
       <h3>On other servers</h3>

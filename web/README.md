@@ -77,7 +77,7 @@ A source is every file in `web/` except these:
 *   [src/](src/main.tsx): the code of the page in SolidJS 2, and its style.
 *   [src/session.ts](src/session.ts): the session. It keeps the contract that [crates/web](../crates/web/README.md) gives.
 *   [src/state.ts](src/state.ts): what the program said last about each server. It waits for news and computes no state.
-*   [src/detail.ts](src/detail.ts): what the program said last about the one server or problem on the screen. It asks again when the list changes, and drops an answer that comes too late.
+*   [src/detail.ts](src/detail.ts): what the program said last about the one server or problem on the screen. It asks again when the list changes or an answer has no state, and drops an answer that comes too late.
 *   [src/places.ts](src/places.ts): the addresses of the screens.
 *   [src/app.tsx](src/app.tsx): the frame: the side bar, the header, and the screen of the address.
 *   [src/servers.tsx](src/servers.tsx): the list of servers, with its header, its groups, its rows and its legend.
@@ -119,6 +119,6 @@ To look at the page without a gateway and a record, serve a build with one of th
 node test/serve.mjs dist fleet
 ```
 
-Use `cases` in place of `fleet` to open the screens of one server and of one problem. It has a server for each state.
+To open the screens of one server and of one problem, use `cases` in place of `fleet`. It has a server for each state.
 
 The name `many` gives 200 servers, and each other name is a file in `test/answers/`. Remove `dist.new/` before you build into it again.
