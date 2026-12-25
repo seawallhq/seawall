@@ -42,6 +42,11 @@ git -C "$work" push -q origin main || exit 1
 #   merge_commit  the merge commit that a merged pull request reports
 #   check_runs    the check runs of the merge commit, a line each: <name> <app> <conclusion> <run id>
 #   run-<id>      a workflow run: <event> <path> <head sha>
+#   queue_runs    the merge_group run of integration.yml on the merge commit, one answer a line: success,
+#                 failure, busy (not finished), none or fail. Each read takes the first line, and the last line
+#                 stays. Without the file, the run passed.
+#   head_run      failure: the run of integration.yml on the head fails after gh pr merge
+#   disable_auto  fail: gh pr merge --disable-auto fails
 # Every call goes to GH_STATE/log.
 bin="$tmp/bin"
 mkdir -p "$bin"
@@ -79,7 +84,12 @@ case "$1 $2" in
     jq -n '[{name: "integration", state: "SUCCESS", bucket: "pass", startedAt: "2026-12-01T10:00:00Z",
       workflow: "integration", event: "pull_request", link: "https://github.com/o/real/actions/runs/1/job/5"}]'
     ;;
-  "pr merge") ;;
+  "pr merge")
+    if [[ " $* " == *" --disable-auto "* ]] && [ -f "$GH_STATE/disable_auto" ]; then
+      echo "HTTP 502: Bad Gateway" >&2
+      exit 1
+    fi
+    ;;
   "api graphql")
     case "$query" in
       *"mergeQueue(branch"*)
@@ -130,9 +140,37 @@ case "$1 $2" in
       jq -s '{total_count: length, check_runs: .}')"
     ;;
   "api repos/o/real/actions/workflows/integration.yml/runs?"*)
-    out "$(jq -n --arg head "$head" '{total_count: 1, workflow_runs: [{id: 1, event: "pull_request",
-      path: ".github/workflows/integration.yml", head_sha: $head, status: "completed", conclusion: "success",
-      run_started_at: "2026-12-01T10:00:00Z"}]}')"
+    sha="${2#*head_sha=}"
+    sha="${sha%%&*}"
+    event=pull_request
+    run=success
+    if [ "$sha" != "$head" ]; then
+      event=merge_group
+      if [ -f "$GH_STATE/queue_runs" ]; then
+        run="$(head -n 1 "$GH_STATE/queue_runs")"
+        if [ "$(wc -l <"$GH_STATE/queue_runs")" -gt 1 ]; then
+          tail -n +2 "$GH_STATE/queue_runs" >"$GH_STATE/next" && mv "$GH_STATE/next" "$GH_STATE/queue_runs"
+        fi
+      fi
+    elif [ -f "$GH_STATE/head_run" ] && grep -q '^pr merge' "$GH_STATE/log"; then
+      run="$(cat "$GH_STATE/head_run")"
+    fi
+    if [ "$run" = fail ]; then
+      echo "HTTP 502: Bad Gateway" >&2
+      exit 1
+    fi
+    # A run of another event on the same commit never stands for the one of the merge queue.
+    out "$(jq -n --arg sha "$sha" --arg event "$event" --arg run "$run" '
+      def row($id; $event; $status; $conclusion): {id: $id, event: $event, path: ".github/workflows/integration.yml",
+        head_sha: $sha, status: $status, conclusion: $conclusion, run_started_at: "2026-12-01T10:00:00Z"};
+      [if $event == "merge_group" then row(2; "push"; "completed"; "success") else empty end,
+       if $run == "none" then empty
+       elif $run == "busy" then row(3; $event; "in_progress"; null)
+       else row(1; $event; "completed"; $run) end]
+      | {total_count: length, workflow_runs: .}')"
+    ;;
+  "api repos/o/real/actions/runs/3/jobs?"*)
+    echo '{"total_count":1,"jobs":[{"name":"integration","status":"in_progress","conclusion":null}]}'
     ;;
   "api repos/o/real/actions/runs/"*)
     id="${2##*/}"
@@ -254,6 +292,48 @@ logged "queue, merged after two polls" no "^pr merge .*--squash"
   echo "FAIL merge queue (queue, merged after two polls): want 2 polls: $(paste -sd ';' "$state/log")"
   failures=$((failures + 1))
 }
+
+# The run of integration.yml that the merge queue made on the merge commit. Each variant is
+# "<answers, one for each read>|<the state in the ERROR line, or nothing when the merge ends well>|<reads>".
+for variant in "failure|failure|1" "none|missing|5" "busy|unfinished|5" \
+  "fail|unreadable (gh api: HTTP 502: Bad Gateway)|5" "busy success||2"; do
+  name="queue, the queue's integration run: $variant"
+  IFS='|' read -r answers want reads <<<"$variant"
+  start_case
+  echo yes >"$state/queue"
+  echo merged >"$state/polls"
+  tr ' ' '\n' <<<"$answers" >"$state/queue_runs"
+  merged_as same
+  if [ -z "$want" ]; then
+    run 0 "$name" 1
+    has "$name" "integration: SUCCESS in the merge queue on $merge_commit" "merge.sh: merged PR #1 as $merge_commit"
+  else
+    run 1 "$name" 1
+    has "$name" "ERROR: PR #1 is merged, but the integration run of the merge queue on $merge_commit is $want"
+  fi
+  got="$(grep -c "integration.yml/runs?head_sha=$merge_commit" "$state/log")"
+  [ "$got" = "$reads" ] || {
+    echo "FAIL merge queue ($name): $got reads of the run, want $reads"
+    failures=$((failures + 1))
+  }
+done
+
+# The head's own range fails while auto-merge waits for it. A wait that goes on ends as merged here.
+for disable in off on; do
+  name="queue, the head's range failed, auto-merge is $disable"
+  [ "$disable" = off ] || name="$name because it cannot be turned off"
+  start_case
+  echo yes >"$state/queue"
+  printf 'auto\nmerged\n' >"$state/polls"
+  echo failure >"$state/head_run"
+  [ "$disable" = off ] || echo fail >"$state/disable_auto"
+  merged_as same
+  end="auto-merge is off"
+  [ "$disable" = off ] || end="auto-merge is still on"
+  run 1 "$name" 1
+  has "$name" "ERROR: the integration run of PR #1 failed on $head before the merge queue took it, $end"
+  logged "$name" yes "^pr merge 1 .*--disable-auto"
+done
 
 start_case
 echo yes >"$state/queue"

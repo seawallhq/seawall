@@ -17,13 +17,15 @@
 # signed-plans trace. A missing or other everystate fails setup and calls nothing, a failed up.sh
 # calls no other stub, and an existing <dir>/run/ or <dir>/domain/run/ calls neither cargo nor a stub.
 # A failing domain suite prints "FAIL domain <case>" and the logs of <dir>/domain/logs/, and calls no
-# range stub. The parts machines and domain run their own steps only. SEAWALL_INTEGRATION_DISTRIBUTIONS goes to
+# range stub. Each part runs its own steps only. SEAWALL_INTEGRATION_DISTRIBUTIONS goes to
 # up.sh and to the range-test call as --distribution, and a bad value fails setup and calls nothing. A run folder that this run did
 # not make is never touched, whenever it appears, and a signal during up.sh calls down.sh only when
 # up.sh leaves <dir>/run/. A domain suite that writes no log prints none of an earlier run. An
 # <dir>/fixes-record/ and an <dir>/signed-plans-record/ of an earlier run are removed before
 # up.sh. The light and heavy cases run once more with GIT_DIR set to another repository, as inside
 # a git hook.
+# Then come a table for --result, one row for each way in which the legs or the plan can end, and one for --plan,
+# in a repository of its own with an origin and a stand-in gh.
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)" || exit 1
@@ -329,9 +331,11 @@ expect "a failing domain down.sh keeps the failed case" "$base_sha" 1 \
   STUB_FAIL_DOMAIN_DOWN=1
 rm -rf "$tmp/range-dir/domain/run"
 
-expect "the part machines runs no domain suite" "$base_sha" 0 "check-integration.sh: PASS range" \
-  "${cargo_call}up ;$after_up" SEAWALL_INTEGRATION_PART=machines
-expect "the part machines prints no domain log" "$base_sha" 1 "check-integration.sh: FAIL up" "${cargo_call}up ;" \
+expect "the part machines runs no domain suite and no aarch64 tests" "$base_sha" 0 "check-integration.sh: PASS range" \
+  "up ;$after_up" SEAWALL_INTEGRATION_PART=machines
+expect "the parts aarch64 and machines run no domain suite" "$base_sha" 0 "check-integration.sh: PASS range" \
+  "${cargo_call}up ;$after_up" SEAWALL_INTEGRATION_PART=aarch64,machines
+expect "the part machines prints no domain log" "$base_sha" 1 "check-integration.sh: FAIL up" "up ;" \
   SEAWALL_INTEGRATION_PART=machines STUB_FAIL=up
 if grep -qxF "$domain_log" "$tmp/out"; then
   echo "FAIL: the part machines printed the log of an earlier domain range"
@@ -341,18 +345,20 @@ expect "the part domain runs the domain suite only, without everystate" "$base_s
   "$domain_call" SEAWALL_INTEGRATION_PART=domain STUB_FAIL=version
 expect "the part all is the default" "$base_sha" 0 "check-integration.sh: PASS range" "$range_calls" \
   SEAWALL_INTEGRATION_PART=all
-expect "an unknown part fails setup and calls nothing" "$base_sha" 1 "check-integration.sh: FAIL setup" "" \
-  SEAWALL_INTEGRATION_PART=other
+for bad in other '' 'machines,' machines,other domain,domain all,machines; do
+  expect "the part '$bad' fails setup and calls nothing" "$base_sha" 1 "check-integration.sh: FAIL setup" "" \
+    SEAWALL_INTEGRATION_PART="$bad"
+done
 
 pair=debian-12,ubuntu-22.04
-only_calls="${cargo_call}up --distribution $pair;${range_test_call/ in / --distribution $pair in };"
+only_calls="up --distribution $pair;${range_test_call/ in / --distribution $pair in };"
 only_after="${conform_calls}${signed_convert}${signed_conform}down ;"
 for run in first second; do
   expect "the distributions go to up.sh and the range test, $run run" "$base_sha" 0 "check-integration.sh: PASS range" \
     "$only_calls$only_after" SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_DISTRIBUTIONS=$pair
 done
 expect "a signal during up.sh with distributions calls down.sh" "$base_sha" 1 "check-integration.sh: FAIL interrupted" \
-  "${cargo_call}up --distribution $pair;down ;" SEAWALL_INTEGRATION_PART=machines \
+  "up --distribution $pair;down ;" SEAWALL_INTEGRATION_PART=machines \
   SEAWALL_INTEGRATION_DISTRIBUTIONS=$pair STUB_TERM=0
 for bad in '' 'debian 12' 'debian-12;true' 'debian-12
 ubuntu-22.04' 'Debian-12'; do
@@ -424,6 +430,181 @@ expect "light with GIT_DIR set to another repository" "$base_sha" 0 "check-integ
 change src/lib.rs
 expect "heavy with GIT_DIR set to another repository" "$base_sha" 0 "check-integration.sh: PASS range" "$range_calls" \
   GIT_DIR="$other/.git" GIT_WORK_TREE="$other"
+
+# ---------------------------------------------------------------------------------------
+# --result: the job integration, whose result is the required check. The needs context of the workflow comes
+# in as JSON.
+
+# needs <plan result> <run> <reason> <range result>
+needs() {
+  jq -nc --arg p "$1" --arg run "$2" --arg reason "$3" --arg r "$4" \
+    '{plan: {result: $p, outputs: {run: $run, reason: $reason, legs: "[]"}}, range: {result: $r, outputs: {}}}'
+}
+# result <pass|fail> <name> <needs>
+result() {
+  local want=$1 name=$2 out rc=0 last
+  out="$(cd "$work" && NEEDS="$3" bash scripts/check-integration.sh --result 2>&1)" || rc=$?
+  last="check-integration.sh: PASS result"
+  [ "$want" = pass ] || last="check-integration.sh: FAIL result"
+  if [ "$([ "$rc" = 0 ] && echo pass || echo fail)" = "$want" ] && [ "$(tail -n 1 <<<"$out")" = "$last" ]; then
+    echo "ok: the result of $name is $want"
+  else
+    echo "FAIL: the result of $name: exit $rc, want $want: $out"
+    failures=$((failures + 1))
+  fi
+}
+old=0123456789abcdef0123456789abcdef01234567
+result pass "legs that passed" "$(needs success yes heavy success)"
+result pass "a light change" "$(needs success no light skipped)"
+result pass "a carried head" "$(needs success no "carried $old" skipped)"
+result fail "a failed leg" "$(needs success yes heavy failure)"
+result fail "a cancelled leg" "$(needs success yes heavy cancelled)"
+result fail "legs that were skipped without a reason" "$(needs success yes heavy skipped)"
+result fail "a plan with an unknown reason to skip" "$(needs success no "carried main" skipped)"
+result fail "a failed plan" "$(needs failure "" "" skipped)"
+result fail "a cancelled plan" "$(needs cancelled no light skipped)"
+result fail "an abandoned leg" "$(needs success yes heavy abandoned)"
+result fail "no plan output" "$(needs success "" "" success)"
+result fail "NEEDS that is not JSON" "not json"
+
+# ---------------------------------------------------------------------------------------
+# --plan: the job plan, in a repository of its own with an origin. The stand-in gh gives one run on the old
+# head, with the jobs of JOBS.
+seed="$tmp/seed"
+git init -q -b main "$seed" || exit 1
+mkdir -p "$seed/scripts/lib" "$seed/.github/workflows" "$seed/src"
+cp "$root/scripts/check-integration.sh" "$seed/scripts/check-integration.sh"
+cp "$root/scripts/lib/git-env.sh" "$seed/scripts/lib/git-env.sh"
+echo "name: integration" >"$seed/.github/workflows/integration.yml"
+seq 1 9 >"$seed/src/a.rs"
+git -C "$seed" add -A && git -C "$seed" commit -qm base || exit 1
+main_1="$(git -C "$seed" rev-parse HEAD)"
+echo more >"$seed/src/main-only.rs"
+git -C "$seed" add -A && git -C "$seed" commit -qm "main moved" || exit 1
+main_2="$(git -C "$seed" rev-parse HEAD)"
+git clone -q --bare "$seed" "$tmp/plan-origin.git" || exit 1
+git -C "$tmp/plan-origin.git" config uploadpack.allowAnySHA1InWant true
+planned="$tmp/planned"
+git clone -q "$tmp/plan-origin.git" "$planned" || exit 1
+
+mkdir -p "$tmp/plan-bin"
+# RUN is "<status> <conclusion>" of the run on the old head, none, or error. JOBS is error or a list of
+# "<leg>:<conclusion>".
+cat >"$tmp/plan-bin/gh" <<'STAND_IN'
+#!/usr/bin/env bash
+echo "$*" >>"$GH_LOG"
+case "$2" in
+  "repos/o/real/actions/workflows/integration.yml/runs?head_sha=$BEFORE_SHA&event=pull_request&per_page=100")
+    [ "$RUN" != error ] || { echo "HTTP 500" >&2; exit 1; }
+    jq -n --arg run "$RUN" --arg sha "$BEFORE_SHA" '($run | split(" ")) as $r
+      | {id: 7, path: ".github/workflows/integration.yml", head_sha: $sha, event: "pull_request"} as $row
+      | [$row + {id: 6, status: "completed", conclusion: "success", run_started_at: "2026-12-01T09:00:00Z"},
+         $row + {status: $r[0], conclusion: ($r[1] // null), run_started_at: "2026-12-01T10:00:00Z"}]
+      | if $run == "none" then [] else . end | {total_count: length, workflow_runs: .}'
+    ;;
+  "repos/o/real/actions/runs/7/jobs?filter=latest&per_page=100")
+    [ "$JOBS" != error ] || { echo "HTTP 500" >&2; exit 1; }
+    jq -n --arg jobs "$JOBS" '[$jobs | split(" ")[] | split(":")
+      | {name: "range (\(.[0]))", status: "completed", conclusion: .[1]}] + [{name: "integration", conclusion: "success"}]
+      | {total_count: length, jobs: .}'
+    ;;
+  *) echo "stand-in gh: unexpected call: $*" >&2; exit 1 ;;
+esac
+STAND_IN
+chmod +x "$tmp/plan-bin/gh"
+
+# commit_on <start> <file>...: a commit that adds a line to each file, and its sha.
+commit_on() {
+  local start=$1 f
+  shift
+  git -C "$planned" checkout -q --detach "$start" || exit 1
+  for f in "$@"; do
+    mkdir -p "$planned/$(dirname "$f")"
+    echo "changed" >>"$planned/$f"
+  done
+  git -C "$planned" add -A && git -C "$planned" commit -qm change || exit 1
+  git -C "$planned" rev-parse HEAD
+}
+# plan <name> <want run> <want reason> <want legs> <head> [<env assignment> ...]: the event is a push to a pull
+# request on main_2 unless an assignment says otherwise. The checkout is the head.
+all_passed="newest:success older:success domain:success"
+plan() {
+  local name=$1 want head=$5 out rc=0
+  want="$(printf 'run=%s\nreason=%s\nlegs=%s' "$2" "$3" "$4")"
+  shift 5
+  : >"$tmp/gh.log"
+  git -C "$planned" checkout -q --detach "$head" || exit 1
+  out="$(cd "$planned" && env PATH="$tmp/plan-bin:$PATH" GH_LOG="$tmp/gh.log" GH_REPO=o/real GH_TOKEN=x \
+    EVENT_NAME=pull_request BASE_REF=main BASE_SHA="$main_2" HEAD_SHA="$head" BEFORE_SHA="$before" \
+    RUN="completed success" JOBS="$all_passed" "$@" bash scripts/check-integration.sh --plan 2>"$tmp/plan.err")" || rc=$?
+  # The legs by name: the rest of each entry goes to the matrix as it is.
+  out="$(sed -n '/^legs=/!p' <<<"$out"
+    printf 'legs=%s' "$(sed -n 's/^legs=//p' <<<"$out" | jq -r 'map(.leg) | join(",")' 2>/dev/null)")"
+  if [ "$rc" = 0 ] && [ "$out" = "$want" ]; then
+    echo "ok: the plan of $name"
+  else
+    echo "FAIL: the plan of $name: exit $rc, got:"
+    printf '%s\nwant:\n%s\n' "$out" "$want" | sed 's/^/  /'
+    sed 's/^/  | /' "$tmp/plan.err"
+    failures=$((failures + 1))
+  fi
+}
+every=newest,older,domain
+before="$(commit_on "$main_1" src/new.rs)"
+head="$(commit_on "$main_2" src/new.rs)"
+plan "a clean rebase of a head that passed" no "carried $before" "$every" "$head"
+plan "a rebase after a failed run" yes heavy "$every" "$head" RUN="completed failure"
+plan "a rebase during a run" yes heavy "$every" "$head" RUN="in_progress"
+plan "a rebase of a head with no run" yes heavy "$every" "$head" RUN=none
+plan "a gh error on the run" yes heavy "$every" "$head" RUN=error
+plan "a gh error on the jobs" yes heavy "$every" "$head" JOBS=error
+plan "an old run without a leg that the new head needs" yes heavy "$every" "$head" JOBS="newest:success older:success"
+plan "an old run that was light" yes heavy "$every" "$head" JOBS="newest:skipped older:skipped domain:skipped"
+plan "a pull request on another base than main" yes heavy "$every" "$head" BASE_REF=other
+plan "the merge queue" yes heavy "$every" "$head" EVENT_NAME=merge_group
+plan "an old head that cannot be fetched" yes heavy "$every" "$head" BEFORE_SHA=1234567890abcdef1234567890abcdef12345678
+plan "an empty old head" yes heavy "$every" "$head" BEFORE_SHA=
+plan "an all-zero old head" yes heavy "$every" "$head" BEFORE_SHA=0000000000000000000000000000000000000000
+plan "a changed line" yes heavy "$every" "$(commit_on "$main_2" src/new.rs src/other.rs)"
+
+# The old head is only on GitHub, as after a force-push.
+git -C "$planned" push -q origin "$before:refs/heads/old" && rm -rf "$tmp/kept" && mv "$planned" "$tmp/kept" &&
+  git clone -q --no-local --single-branch "$tmp/plan-origin.git" "$planned" && git -C "$planned" fetch -q "$tmp/kept" "$head" || exit 1
+git -C "$tmp/plan-origin.git" update-ref -d refs/heads/old
+plan "an old head that is only on GitHub" no "carried $before" "$every" "$head"
+
+# A gate file that differs between the two heads although the commits of the task are the same.
+git -C "$planned" checkout -q --detach "$main_2" && echo "# new" >>"$planned/.github/workflows/integration.yml" &&
+  git -C "$planned" commit -qam "a gate change on main" || exit 1
+gate_main="$(git -C "$planned" rev-parse HEAD)"
+git -C "$planned" update-ref refs/remotes/origin/main "$gate_main"
+plan "a changed gate file" yes heavy "$every" "$(commit_on "$gate_main" src/new.rs)" BASE_SHA="$gate_main"
+git -C "$planned" update-ref refs/remotes/origin/main "$main_2"
+
+# with_merge <file>: the change on main_2 with a merge commit on top that adds the file, which a range-diff
+# does not show.
+with_merge() {
+  local first side
+  first="$(commit_on "$main_2" src/new.rs)"
+  side="$(commit_on "$first" src/side.rs)"
+  git -C "$planned" checkout -q --detach "$first" && git -C "$planned" merge -q --no-ff --no-commit "$side" >/dev/null || exit 1
+  [ -z "$1" ] || echo x >"$planned/$1"
+  git -C "$planned" add -A && git -C "$planned" commit -qm merge || exit 1
+  git -C "$planned" rev-parse HEAD
+}
+before="$(with_merge "")"
+plan "a change that only a merge commit has" yes heavy "$every" "$(with_merge hidden.rs)"
+
+plan "a schedule" yes "every leg, for the event schedule" "$every" "$main_2" EVENT_NAME=schedule BASE_SHA= HEAD_SHA= BEFORE_SHA=
+plan "a light change" no light "$every" "$(commit_on "$main_2" docs/a.txt README.md)" BEFORE_SHA=
+plan "a light change in the merge queue" no light "$every" "$(commit_on "$main_2" README.md)" EVENT_NAME=merge_group
+plan "a base that is missing" yes heavy "$every" "$(commit_on "$main_2" scripts/x.sh)" BASE_SHA= BEFORE_SHA=
+for file in range/domain/up.sh scripts/check-integration.sh scripts/lib/x.sh crates/lookup/src/a.rs crates/helper/tests/a.rs; do
+  plan "a change of $file" yes heavy "$every" "$(commit_on "$main_2" "$file")" BEFORE_SHA=
+done
+for file in scripts/check.sh range/up.sh specs/a.tla crates/executor/src/a.rs; do
+  plan "a change of $file, which the domain range cannot read" yes heavy newest,older "$(commit_on "$main_2" "$file")" BEFORE_SHA=
+done
 
 if [ "$failures" -ne 0 ]; then
   echo "test_check_integration.sh: $failures case(s) failed"
