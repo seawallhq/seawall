@@ -16,48 +16,14 @@
 # Four records of an apply that the gateway settled itself must conform to
 # both specs: the executor refused the apply, or its reply was lost (executor_no_response), each with
 # the outcome failed and with unknown.
-# Then the converter's --signed-plans mode converts the helper calls of the case signed-plans in
-# crates/record-trace/tests/fixtures/signed-plans.jsonl, and its trace must conform to
-# specs/SignedPlans.tla with the bound of the conform step. Five altered copies must not conform
-# (exit 20): the replayed plan applied, the cancelled plan applied, the unsigned plan applied, the
-# expired plan applied, and the unsigned plan applied right before the signed plan, whose block the
-# gateway sent already, so that an unlogged step of the signed block could stand in for it.
-# Without everystate, the test skips only when the specs step of scripts/check.sh skipped
-# (SEAWALL_SPECS_SKIPPED=1), so that check.sh reports the tool skip; otherwise it fails.
+# test_signed_plans_conform.sh does the same for the helper calls of the case signed-plans.
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)" || exit 1
 cd "$root" || exit 1
-
-if ! command -v everystate >/dev/null 2>&1; then
-  if [ "${SEAWALL_SPECS_SKIPPED:-}" = 1 ]; then
-    echo "test_record_conform.sh: SKIP: everystate is not installed"
-    exit 0
-  fi
-  echo "test_record_conform.sh: everystate is required (docs/dependencies.md)"
-  exit 1
-fi
-
-# The bounds of the conform step, read from the script so that the two cannot drift apart.
-bound() {
-  sed -n "s/^$1=\([0-9][0-9]*\)$/\1/p" scripts/check-integration.sh
-}
-hidden_record="$(bound conform_hidden_record)"
-hidden_fixflow="$(bound conform_hidden_fixflow)"
-hidden_signedplans="$(bound conform_hidden_signedplans)"
-if [ -z "$hidden_record" ] || [ -z "$hidden_fixflow" ] || [ -z "$hidden_signedplans" ]; then
-  echo "test_record_conform.sh: no conform bounds in scripts/check-integration.sh"
-  exit 1
-fi
-
-tmp="$(mktemp -d "${TMPDIR:-/tmp}/record-conform-test.XXXXXX")" || exit 1
-trap 'rm -rf "$tmp"' EXIT
-
-failures=0
-fail() {
-  echo "FAIL: $*"
-  failures=$((failures + 1))
-}
+# shellcheck source=scripts/tests/lib/conform.sh
+. scripts/tests/lib/conform.sh
+conform_start
 
 # convert <record folder> <out folder>
 convert() {
@@ -65,25 +31,6 @@ convert() {
     cat "$tmp/convert.log"
     return 1
   }
-}
-
-# conform <spec> <trace> <want exit>
-conform() {
-  local spec=$1 trace=$2 want=$3 hidden rc=0 name
-  name="$(basename "$(dirname "$trace")")/$(basename "$trace")"
-  case $spec in
-    Record) hidden=$hidden_record ;;
-    FixFlow) hidden=$hidden_fixflow ;;
-    *) hidden=$hidden_signedplans ;;
-  esac
-  everystate conform -config "specs/$spec.conform.cfg" -hidden "$hidden" -trace "$trace" \
-    "specs/$spec.tla" >"$tmp/conform.log" 2>&1 || rc=$?
-  if [ "$rc" != "$want" ]; then
-    fail "$spec $name: exit $rc (want $want)"
-    sed 's/^/  /' "$tmp/conform.log" | tail -n 20
-    return
-  fi
-  echo "ok: $spec $name exits $want"
 }
 
 convert docs/runs/fixes "$tmp/traces" || exit 1
@@ -181,43 +128,4 @@ for error in unreachable executor_no_response; do
   done
 done
 
-# The signed-plans trace. signed <name> <line>...: a copy of the fixture with its lines in this
-# order, where <n>:applied is line n with exit 0, no standard error and the object changed.
-fixture=crates/record-trace/tests/fixtures/signed-plans.jsonl
-signed() {
-  local name=$1 n
-  shift
-  mkdir -p "$tmp/$name"
-  for n in "$@"; do
-    case $n in
-      *:applied)
-        sed -n "${n%:applied}p" "$fixture" | jq -c '.exit = 0 | .stderr = "" | .changed = true'
-        ;;
-      *) sed -n "${n}p" "$fixture" ;;
-    esac
-  done >"$tmp/$name/signed-plans.jsonl"
-  cargo run --locked -q -p record-trace -- --signed-plans "$tmp/$name/signed-plans.jsonl" \
-    "$tmp/$name-traces" >"$tmp/convert.log" 2>&1 || {
-    cat "$tmp/convert.log"
-    exit 1
-  }
-}
-
-signed signed-plans 1 2 3 4 5 6 7 8 9 10
-conform SignedPlans "$tmp/signed-plans-traces/signed-plans.signedplans.jsonl" 0
-signed replayed-applied 1 2 3 4 5 6 7 8:applied 9 10
-conform SignedPlans "$tmp/replayed-applied-traces/signed-plans.signedplans.jsonl" 20
-signed unsigned-applied 1:applied 2 3 4 5 6 7 8 9 10
-conform SignedPlans "$tmp/unsigned-applied-traces/signed-plans.signedplans.jsonl" 20
-signed expired-applied 1 2 3:applied 4 5 6 7 8 9 10
-conform SignedPlans "$tmp/expired-applied-traces/signed-plans.signedplans.jsonl" 20
-signed unsigned-before-signed 2 3 4 5 1:applied 6 7 8 9 10
-conform SignedPlans "$tmp/unsigned-before-signed-traces/signed-plans.signedplans.jsonl" 20
-signed cancelled-applied 1 2 3 4 5 6 7 8 9 10:applied
-conform SignedPlans "$tmp/cancelled-applied-traces/signed-plans.signedplans.jsonl" 20
-
-if [ "$failures" -ne 0 ]; then
-  echo "test_record_conform.sh: $failures case(s) failed"
-  exit 1
-fi
-echo "test_record_conform.sh: all cases passed"
+conform_end

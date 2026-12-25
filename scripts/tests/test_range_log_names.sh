@@ -3,6 +3,8 @@
 # machine. It takes the function out of the script and runs it with sh on a temporary run folder, so
 # it starts no virtual machine. A repeated start gets a name of its own, also when only the QEMU log
 # of the earlier one exists, and range/down.sh copies every name.
+#
+# check.sh runs this test when one of these changes: range/up.sh range/down.sh
 set -uo pipefail
 
 # Inside the pre-push hook, the GIT_* variables point at the real repository.

@@ -1,0 +1,34 @@
+# daily: runs everything once a day on main, also the tests that a pull request leaves out. AGENTS.md, "Build and
+# test", describes it, and CONTRIBUTING.md, "Scheduled jobs", says how to start it by hand.
+#
+# A pull request leaves out the shell tests whose scripts did not change, the full size of one stress test, the
+# domain range when it cannot read a changed file, and most cases of the range case refused-forced on the machines
+# without plants. This run has them all, so a fault that only they find shows within a day.
+#
+# release.yml calls this workflow for a version tag, and publishes nothing when it does not pass.
+#
+# It is no gate of a pull request and holds no write token. GitHub mails a failed schedule to the person who last
+# changed the line with the time below.
+name: daily
+
+on:
+  schedule:
+    - cron: "41 3 * * *"
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+    with:
+      without-macos: true
+
+  integration:
+    permissions:
+      contents: read
+      # The job plan of integration.yml asks for it, and a called job never has more rights than its caller.
+      actions: read
+    uses: ./.github/workflows/integration.yml

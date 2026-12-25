@@ -4,6 +4,8 @@
 # provision_output, which picks the output of the script out of the console,
 # and memory_mib and disk_mib of the summary. It takes the functions out of the script and runs them with
 # sh on written consoles and with a stub ps and du, so it starts no virtual machine.
+#
+# check.sh runs this test when one of these changes: range/up.sh range/provision.sh
 set -uo pipefail
 
 # Inside the pre-push hook, the GIT_* variables point at the real repository.

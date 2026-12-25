@@ -3,7 +3,8 @@
 # runs on the checksums of the Linux build, and "compare", which the job helper-compare runs on those of Linux
 # and macOS. It also reads ci.yml and release.yml: when the jobs run, what each one waits for, which checksums
 # it uploads and downloads, their rights, and that a release compares both builds with
-# helper/SHA256SUMS.release.
+# helper/SHA256SUMS.release. It reads daily.yml too: a release needs that full run, which waits for no macOS
+# machine and holds no write token.
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)" || exit 1
@@ -125,6 +126,7 @@ done
 # The workflows, without their comments.
 ci="$(grep -vE '^ *#' "$root/.github/workflows/ci.yml")"
 release="$(grep -vE '^ *#' "$root/.github/workflows/release.yml")"
+daily="$(grep -vE '^ *#' "$root/.github/workflows/daily.yml")"
 # job <workflow text> <name>: the lines of one job.
 job() { printf '%s\n' "$1" | awk -v start="  $2:" '$0 == start { on = 1; next } /^  [a-z]/ { on = 0 } on'; }
 # has <what> <text> <whole line>
@@ -144,7 +146,11 @@ has "helper-build-macos" "$build_macos" "    runs-on: macos-26"
 has "helper-build-macos" "$build_macos" "          overwrite: true"
 has "helper-build-macos" "$build_macos" "          name: helper-sums-macos"
 ! grep -q 'continue-on-error' <<<"$build_macos" || fail "helper-build-macos hides a failed build"
-! grep -qE '^    if:' <<<"$build"$'\n'"$build_macos" || fail "a helper build does not always run"
+! grep -qE '^    if:' <<<"$build" || fail "helper-build does not always run"
+[ "$(grep -E '^    if:' <<<"$build_macos")" = "    if: \${{ !inputs.without-macos }}" ] ||
+  fail "helper-build-macos has another condition than the input without-macos"
+# A push to main cancels the run of its group, and the daily run is on main too.
+has "ci.yml" "$ci" "  group: ci-\${{ github.event_name }}-\${{ github.event.pull_request.number || github.ref }}"
 
 # after <job text> <step name>: the line after the name of the step.
 after() { printf '%s\n' "$1" | grep -A1 -- "- name: $2" | tail -n 1; }
@@ -168,14 +174,27 @@ grep -qE '^          scripts/helper-sums\.sh compare ' <<<"$compare" || fail "he
 has "helper-compare" "$compare" "          name: helper-sums-linux"
 has "helper-compare" "$compare" "          name: helper-sums-macos"
 has "helper-compare" "$compare" "            \"\${RUNNER_TEMP}/linux/SHA256SUMS\" \"\${RUNNER_TEMP}/macos/SHA256SUMS\" \\"
+has "helper-sums" "$sums" "    if: always()"
+has "helper-compare" "$compare" "    if: \${{ always() && !inputs.without-macos }}"
 for text in "$sums" "$compare"; do
-  has "helper-sums or helper-compare" "$text" "    if: always()"
   ! grep -q 'continue-on-error' <<<"$text" || fail "helper-sums or helper-compare may fail without an effect"
 done
 
-permissions="$(printf '%s\n' "$release" | grep -A1 'permissions:' | tr -s ' \n' ' ')"
-[ "$permissions" = "permissions: {} -- permissions: contents: read -- permissions: contents: read -- permissions: contents: write " ] ||
-  fail "release.yml has other permissions: $permissions"
+# permissions <workflow text>: each block with all its lines, on one line for each block.
+permissions() {
+  printf '%s\n' "$1" | awk '
+    { indent = match($0, /[^ ]/) - 1; text = substr($0, indent + 1) }
+    on && indent > at { block = block " " text; next }
+    on { print block; on = 0 }
+    text ~ /^permissions:/ { on = 1; at = indent; block = text }
+    END { if (on) print block }'
+}
+want="$(printf 'permissions: %s\n' "{}" "contents: read" "contents: read" "contents: read actions: read" "contents: write")"
+[ "$(permissions "$release")" = "$want" ] || fail "release.yml has other permissions: $(permissions "$release")"
+want="$(printf 'permissions: %s\n' "contents: read" "contents: read actions: read")"
+[ "$(permissions "$daily")" = "$want" ] || fail "daily.yml has other permissions: $(permissions "$daily")"
+has "daily.yml, ci" "$(job "$daily" ci)" "      without-macos: true"
+has "release.yml, daily" "$(job "$release" daily)" "    uses: ./.github/workflows/daily.yml"
 for name in build build-macos; do
   text="$(job "$release" "$name")"
   has "release.yml, $name" "$text" "          cargo run --locked -p xtask -- helper-build --check-release"
@@ -185,12 +204,24 @@ has "release.yml, build-macos" "$text" "    runs-on: macos-26"
 has "release.yml, build-macos" "$text" "          name: macos-sums"
 has "release.yml, build-macos" "$text" "          path: helper/SHA256SUMS"
 unpublished="$(job "$release" not-published)"
-has "not-published" "$unpublished" "    needs: [build, build-macos]"
-has "not-published" "$unpublished" "    if: always() && needs.build-macos.result != 'success'"
-has "not-published" "$unpublished" "            abandoned)"
-has "not-published" "$unpublished" "          exit 1"
+has "not-published" "$unpublished" "    needs: [build, build-macos, daily]"
+has "not-published" "$unpublished" \
+  "    if: always() && (needs.build-macos.result != 'success' || needs.daily.result != 'success')"
+# unpublished_says <macOS result> <daily result>: runs the step, which must fail, and keeps its lines in $work/out.
+unpublished_step="$(sed -n '/run: |/,$p' <<<"$unpublished" | sed 1d)"
+unpublished_says() {
+  name="not-published, build-macos $1, daily $2"
+  ! MACOS_RESULT=$1 DAILY_RESULT=$2 GITHUB_REF_NAME=v1.2.3 GITHUB_RUN_ID=7 GITHUB_STEP_SUMMARY="$work/summary" \
+    bash -eo pipefail -c "$unpublished_step" >"$work/out" 2>&1 || fail "$name: exit 0"
+}
+unpublished_says success failure
+says "The result of daily is failure."
+silent "build-macos"
+unpublished_says abandoned success
+says "No macOS machine took the job."
+silent "daily"
 publish="$(job "$release" publish)"
-has "publish" "$publish" "    needs: [build, build-macos]"
+has "publish" "$publish" "    needs: [build, build-macos, daily]"
 has "publish" "$publish" "          name: macos-sums"
 has "publish" "$publish" "          path: target/macos"
 # The step itself, in a folder like the workspace of the job.

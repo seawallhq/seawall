@@ -3,6 +3,8 @@
 # helper/SHA256SUMS. It takes the function out of range/up.sh and runs it with sh on files in a temporary
 # folder, so it starts no virtual machine. It also checks that up.sh builds both architectures, because
 # helper-build with --target does not write helper/SHA256SUMS.
+#
+# check.sh runs this test when one of these changes: range/up.sh
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)" || exit 1
