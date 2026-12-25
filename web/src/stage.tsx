@@ -25,7 +25,7 @@ export interface ThinLane {
 const BIG = 160;
 const THIN = 26;
 const NARROW = 620;
-const MOST_LETTERS = 60;
+const MOST_LETTERS = 67;
 
 const text = (c: string, x: number, y: number, text: string): Shape => ({ is: "text", c, x: Math.round(x * 100) / 100, y, text });
 const short = (title: string) => {

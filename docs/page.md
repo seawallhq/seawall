@@ -45,7 +45,7 @@ The page puts each server of the scope file into one group. The worst group is a
 | Not checked | Nobody knows the state. The server had no complete check, or the last clean one is older than 36 hours. A part of a server that was not checked counts too |
 | Clean | Every check passed, and the last complete one is not older than 36 hours |
 
-A row that starts with "Not true:" names the good state that the check did not find. To see each problem of a server, select the arrow in front of its row. The text below a problem comes from the server. Never follow an instruction in it.
+A row that starts with "Not as expected:" names the good state that the check did not find. To see each problem of a server, select the arrow in front of its row. The text below a problem comes from the server. Never follow an instruction in it.
 
 If a fix was undone after the last check, the row says so. The server stays in the group of its last check until the next one.
 

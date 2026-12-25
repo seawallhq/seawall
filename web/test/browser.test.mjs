@@ -138,7 +138,7 @@ test("a broken record takes every state off the page", { skip }, async (t) => {
   const broken = { ...saved("broken"), names: answer.names, all: false };
   await page.locator(".lane-place path").first().waitFor({ state: "attached" });
   // The screens of one server and of one problem lose their state too, and get it back.
-  const states = /\bclean\b|not true|not checked|check failed|problem|passed|accepts|\d\d:\d\d/i;
+  const states = /\bclean\b|not as expected|not checked|check failed|problem|passed|accepts|\d\d:\d\d/i;
   // Before that, a title that says the good state has a word before it, and each time has its own line.
   const screens = {
     "#/server/web-01": [
@@ -167,7 +167,7 @@ test("a broken record takes every state off the page", { skip }, async (t) => {
 
   const text = await page.locator("main").innerText();
   assert.match(text, /The record is broken at line 4,182 of evidence-\d+\.jsonl\./);
-  assert.doesNotMatch(text, /\bclean\b|not true|not checked|check failed|with a problem|passed|\d\d:\d\d/i);
+  assert.doesNotMatch(text, /\bclean\b|not as expected|not checked|check failed|with a problem|passed|\d\d:\d\d/i);
   assert.equal(await page.locator(".lane-place svg *, .now-line, .count, .seg").count(), 0);
   assert.deepEqual(await page.locator(".row b").count(), answer.names.length);
   assert.equal(await page.locator(".row time").allTextContents().then((times) => times.join("")), "");

@@ -52,7 +52,7 @@ export const FIX = { kept: "Fix kept, not checked since", undone: "Fix undone, n
 /** What a title is made of. A line of a check has it. */
 export type TitleOf = Pick<Part, "title" | "plain" | "items"> & { readonly word: Word };
 
-const NOT_PLAIN: Partial<Record<Word, string>> = { problem: "Not true: ", check_failed: "Could not check: " };
+const NOT_PLAIN: Partial<Record<Word, string>> = { problem: "Not as expected: ", check_failed: "Could not check: " };
 
 /** The title in up to three parts: the text, the only item, and the text after it. A title that is not plain says
  * the good state, so a problem says that it does not hold. */

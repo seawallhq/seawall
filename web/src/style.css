@@ -889,9 +889,7 @@ h1.small {
   padding: 4px 16px 0;
   font-size: 12px;
   line-height: 16px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 .two {
   flex: 1 0 auto;
@@ -1405,6 +1403,15 @@ h4 {
     flex-wrap: wrap;
     align-content: center;
     padding: 0 16px;
+  }
+  /* A long title of a check takes a second line, and the row grows with it. */
+  .row.sub {
+    height: auto;
+    min-height: var(--row-phone);
+    padding-block: 7px;
+  }
+  .row.sub > .what {
+    white-space: normal;
   }
   .row > .sign,
   .row.sub > .sign {

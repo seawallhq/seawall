@@ -205,7 +205,7 @@ test("the text about a fix hides nothing else that is wrong", async () => {
     parts: [{ ...part, word: "check_failed", fix: "undone" }],
   };
   const cases = [
-    ["another check lost its fix", { ...bad, fix: "undone", parts: [part] }, "Not true: X. Fix undone, not checked since"],
+    ["another check lost its fix", { ...bad, fix: "undone", parts: [part] }, "Not as expected: X. Fix undone, not checked since"],
     ["a server that nobody reached", { ...failed, fix: "undone", whole }, "Seawall could not connect. Fix undone, not checked since"],
     ["the only problem has the fix", { ...bad, fix: "kept", parts: [{ ...part, fix: "kept" }] }, "Fix kept, not checked since"],
     ["a check that passed only with the fix", { word: "clean", fix: "undone" }, "Fix undone, not checked since"],
