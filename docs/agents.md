@@ -75,7 +75,7 @@ It uses no socket of Seawall and no record.
 
 The program is `seawall`.
 Its code is in [crates/cli/](../crates/cli/README.md), with one file for each command group in [crates/cli/src/commands/](../crates/cli/src/commands/mod.rs).
-It has twenty-five commands:
+It has twenty-six commands:
 
 | Command | What it does |
 | --- | --- |
@@ -1077,6 +1077,9 @@ An agent never runs the printed commands: they are for a person with root on the
 It sends `plan_show` for the plan and checks the block as `fix approve` does.
 The gateway answers for a plan in any state, and the command does not know the state.
 So the text tells the person not to run the commands when Seawall has applied the plan.
+When the state of the plan is `unknown`, nobody knows yet whether the step is applied.
+So the text sends the person to `seawall fix settle <target>` first.
+The person goes on only when the state is then `failed` or `reversed`.
 
 The gateway does not see a change by hand, so the plan stays open.
 An approver never approves it after the person starts, also not with a signature that exists already.
@@ -1084,7 +1087,8 @@ An approval does not look for the finding again.
 The target then saves the changed state as the earlier one.
 A later `seawall fix reverse` ends with the state `reversed`, and the old setting does not come back.
 No command ends a pending plan.
-It stays open until `not_after`, or until the gateway restarts.
+`seawall fix settle` ends only a plan with the state `unknown`.
+The pending plan stays open until `not_after`, or until the gateway restarts.
 Until then, the gateway refuses another fix of the target, and a reverse of its other plans, with `target_busy`.
 The text says this before the first step.
 After `UNDO`, an approver can approve the plan again.
@@ -1134,6 +1138,8 @@ The JSON leaves out the other sentences at the start and the end of the text.
 So an agent that passes on the commands also passes on `warning`, and tells the person three things:
 
 *   Do not run the commands when Seawall has applied the plan.
+    If the state of the plan is `unknown`, run `seawall fix settle <target>` first.
+    Go on only when the state is then `failed` or `reversed`.
 *   Save all parts before the first step.
     `UNDO` is in them, and a restart of the gateway loses the plan.
 *   Keep the session open until the end.

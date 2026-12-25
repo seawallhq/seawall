@@ -11,17 +11,18 @@
 //! area and exposure. `discover <domain>` asks the gateway to check the mail and DNS settings of a
 //! domain, and with `--wait` follows the run in the record.
 //! The fix commands are `fix plan`, `fix approve`, `fix export`, `fix manual`, which prints the
-//! commands of a plan for a person, `fix reverse`, `fix settle`, `stop` and `resume`, `retest`, which asks the gateway to run again the checks behind closed
-//! findings and open findings that only a person can fix, and every check with `retest = "always"`
-//! on every target, and `uninstall`, which removes the tool's own files. The commands of the
-//! security data are `advisories import`, which makes the gateway read new data, and `advisories
-//! status`, which shows how old the data in use is. `web` serves the page to the person who started
-//! it, until a signal ends it. `model statement` prints what the programs of Seawall can send, from
-//! the settings file of the model service and from its unit. Every command accepts `--json`, and
-//! every one but a `web` that started ends by printing the latest fingerprint: `fingerprint: <64
-//! hex>` as the last line of standard output, or `fingerprint: unknown` when the command did not
-//! learn it. With `--json`, standard output is one JSON object on one line with `ok`, `error`,
-//! `detail`, the fields of the command and `fingerprint`.
+//! commands of a plan for a person, `fix reverse`, `fix settle`, `stop` and `resume`, `retest`,
+//! which asks the gateway to run again the checks behind closed findings and open findings that
+//! only a person can fix, and every check with `retest = "always"` on every target, and
+//! `uninstall`, which removes the tool's own files. The commands of the security data are
+//! `advisories import`, which makes the gateway read new data, and `advisories status`, which shows
+//! how old the data in use is. `web` serves the page to the person who started it, until a signal
+//! ends it. `model statement` prints what the programs of Seawall can send, from the settings file
+//! of the model service and from its unit. Every command accepts `--json`, and every one but a
+//! `web` that started ends by printing the latest fingerprint: `fingerprint: <64 hex>` as the last
+//! line of standard output, or `fingerprint: unknown` when the command did not learn it. With
+//! `--json`, standard output is one JSON object on one line with `ok`, `error`, `detail`, the
+//! fields of the command and `fingerprint`.
 //!
 //! Exit codes: 0 when the command did what it asked and, for `scope check`, `retest` and
 //! `status`, every result is `clean`, for `status` without the targets that have left the scope
@@ -627,7 +628,7 @@ mod tests {
 
     #[test]
     fn json_goes_before_or_after_the_command_words() {
-        let commands: [&[&str]; 43] = [
+        let commands: [&[&str]; 44] = [
             &["init"],
             &["key", "create", "--id", "alice-laptop"],
             &["key", "show"],
