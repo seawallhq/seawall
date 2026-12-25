@@ -7,7 +7,7 @@
 //!
 //! docs/designs/domain_assessment.md, "The lookup service", gives the rules.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::future::poll_fn;
 use std::pin::Pin;
 use std::task::Poll;
@@ -18,7 +18,7 @@ use crate::dns::{
 };
 use crate::lookup::{
     Answer, Answers, MAX_PROOF_SERVERS, ProofError, Rcode, RecordType, ResolveError, Resolved,
-    ServerAnswer, valid_name,
+    ServerAnswer, Value, valid_name,
 };
 
 /// Asks every address of every authoritative name server of the name for its records of one type,
@@ -82,11 +82,8 @@ async fn ask_all(
         End::Records(values) => values,
     };
     let mut cut = false;
-    let mut seen = HashSet::new();
     for value in values {
-        if seen.insert(value.clone()) {
-            cut |= !answers.add(value);
-        }
+        cut |= !answers.add(value);
     }
     Ok((Rcode::Noerror, cut.then_some(ResolveError::Limit), answers))
 }
@@ -153,18 +150,29 @@ pub(crate) enum Said {
 }
 
 impl Said {
-    /// Whether two answers say the same. The order of the records and a repeated one do not count.
+    /// Whether two answers say the same. The order of the records does not count. How often a value
+    /// comes does: two TXT records can hold one text in different strings, and
+    /// [`Resolver::records_of`] leaves out a record that a reply repeats.
     fn agrees(&self, other: &Said) -> bool {
         match (self, other) {
             (Said::Link(one), Said::Link(other)) => one == other,
             (Said::End(End::Records(one)), Said::End(End::Records(other))) => {
-                one.iter().collect::<HashSet<_>>() == other.iter().collect()
+                counts(one) == counts(other)
             }
             (Said::End(End::Empty), Said::End(End::Empty))
             | (Said::End(End::NoName), Said::End(End::NoName)) => true,
             _ => false,
         }
     }
+}
+
+/// How often each value comes.
+fn counts(values: &[Value]) -> HashMap<&Value, usize> {
+    let mut counts = HashMap::new();
+    for value in values {
+        *counts.entry(value).or_default() += 1;
+    }
+    counts
 }
 
 /// The search of one request for the name servers and their addresses.

@@ -945,7 +945,8 @@ impl Resolver {
     }
 
     /// Asks one server of the zone for the records of the last name of a CNAME chain. No answer of
-    /// another server stands in for its own, and nothing of it is kept.
+    /// another server stands in for its own, and nothing of it is kept. A record that the reply
+    /// repeats comes once.
     pub(crate) async fn records_of(
         &self,
         server: IpAddr,
@@ -957,12 +958,18 @@ impl Resolver {
             return ServerReply::Silent;
         };
         let name = chain.last().cloned().unwrap_or_default();
-        let reply = match self.send(socket, name, rr_type).await {
+        let mut reply = match self.send(socket, name, rr_type).await {
             Ok(reply) => reply,
             Err(NoReply::Nothing) => return ServerReply::Silent,
             Err(NoReply::Malformed) => return ServerReply::Bad(Some(ResolveError::Malformed)),
             Err(NoReply::Truncated) => return ServerReply::Bad(Some(ResolveError::Timeout)),
         };
+        // By the data of the records, since two of them can have one value: `read_value` joins the
+        // strings of a TXT record.
+        let mut seen = HashSet::new();
+        reply.answers.retain(|record| {
+            seen.insert((record.name.clone(), record.dns_class, record.data.clone()))
+        });
         match read_reply(&reply, zone, chain, rr_type) {
             Ok(Step::Answer { links, end, .. }) => match (links.into_iter().next(), end) {
                 (Some(link), _) => ServerReply::Said(Said::Link(link)),

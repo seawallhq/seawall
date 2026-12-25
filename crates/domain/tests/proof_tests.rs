@@ -1016,6 +1016,21 @@ async fn the_servers_must_agree() {
             texts(&["a", "b"]),
         ),
         (
+            "two records with one text in other strings",
+            vec![(Z1, has(&["ab", "a|b"])), (Z2, has(&["a|b", "ab"]))],
+            texts(&["ab", "ab"]),
+        ),
+        (
+            "only one of two records with one text",
+            vec![(Z1, has(&["ab", "a|b"])), (Z2, has(&["ab"]))],
+            disagree(),
+        ),
+        (
+            "one record in other strings",
+            vec![(Z1, has(&["ab"])), (Z2, has(&["a|b"]))],
+            texts(&["ab"]),
+        ),
+        (
             "no record",
             vec![(Z1, has(&["a"])), (Z2, has(&[]))],
             disagree(),
