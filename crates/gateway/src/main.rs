@@ -154,6 +154,9 @@ use crate::places::Places;
 
 /// How long the end of the gateway, and a panic, wait for standard error to take the last messages.
 const LOG_WAIT: Duration = Duration::from_secs(2);
+/// The most bytes of one line of the recovery, before its prefix. The journal of systemd cuts a line
+/// at 48 KiB (`LineMax=` of journald.conf), and the answer of an executor can be longer.
+const RECOVERY_LINE: usize = 40 * 1024;
 /// The longest request line, without its line feed.
 const MAX_LINE: usize = 64 * 1024;
 /// The size at which the record starts a new file.
@@ -1690,15 +1693,15 @@ impl Gateway {
 
     /// Writes every open count and ends the process with code 0. It holds the lock of the counts to
     /// the end, so no request is counted after the last line. A count that cannot be written goes
-    /// to standard error, which has [`LOG_WAIT`] to take it.
-    fn stop(&self) -> ! {
+    /// to standard error, which has the time `wait` to take it.
+    fn stop(&self, wait: Duration) -> ! {
         let mut refusals = self.lock_refusals();
         for count in self.open_counts(&mut refusals) {
             if !self.write_count(&count) {
                 log::error(format_args!("not in the record: {count}"));
             }
         }
-        log::wait(LOG_WAIT);
+        log::wait(wait);
         process::exit(0);
     }
 
@@ -3466,7 +3469,10 @@ impl<'a> Fix<'a> {
                     ssh,
                     executor_wait: Duration::ZERO,
                     start: Instant::now(),
-                    during: "fix_approve",
+                    file_errors: Vec::new(),
+                    tell: &mut |message| {
+                        log::error(format_args!("fix_approve: {}", recovery_line(&message)));
+                    },
                 };
                 recover::settle(plan, signature, &mut live, RECOVERY_LIMITS)
             })
@@ -3615,7 +3621,7 @@ impl<'a> Fix<'a> {
             let key = sealed.get(&plan.plan_id).and_then(|s| s.1.as_ref());
             key.is_some() && pinned.is_some() && key != pinned.as_ref()
         });
-        let mut resolution = with_ssh(&gateway.config.read_key, |ssh| {
+        let resolution = with_ssh(&gateway.config.read_key, |ssh| {
             let mut live = LiveRecovery {
                 config: &gateway.config,
                 scope,
@@ -3623,12 +3629,16 @@ impl<'a> Fix<'a> {
                 ssh,
                 executor_wait: Duration::ZERO,
                 start: Instant::now(),
-                during: "fix_settle",
+                file_errors: Vec::new(),
+                tell: &mut |message| {
+                    log::error(format_args!("fix_settle: {}", recovery_line(&message)));
+                },
             };
-            recover::resolve(&open, &mut live, RECOVERY_LIMITS)
+            let mut resolution = recover::resolve(&open, &mut live, RECOVERY_LIMITS);
+            let changed = recover::left_open(&changed, "target_changed", &mut live);
+            resolution.lines.extend(changed);
+            resolution
         });
-        let changed = recover::left_open(&changed, "target_changed");
-        resolution.lines.extend(changed);
         let mut plans = Vec::new();
         let mut last = None;
         let mut failed = false;
@@ -3914,9 +3924,11 @@ struct LiveRecovery<'a> {
     /// What is left of the time to wait for the executor's socket.
     executor_wait: Duration,
     start: Instant,
-    /// What runs the steps, for the lines on standard error: `recovery`, `fix_approve` or
-    /// `fix_settle`.
-    during: &'static str,
+    /// The errors of the scope file and the approvers files that `tell` has. Each is told once and
+    /// not for each plan.
+    file_errors: Vec<String>,
+    /// Takes each message for standard error. The caller decides when it is sent.
+    tell: &'a mut dyn FnMut(String),
 }
 
 impl LiveRecovery<'_> {
@@ -3932,9 +3944,18 @@ impl LiveRecovery<'_> {
         same.then_some(entry).ok_or("target_changed")
     }
 
+    /// Tells the error of a file, unless it was told before.
+    fn tell_file(&mut self, file: &str, error: &str) {
+        let message = format!("{file}: {error}");
+        if !self.file_errors.contains(&message) {
+            (self.tell)(message.clone());
+            self.file_errors.push(message);
+        }
+    }
+
     /// Reads a fact on a target that passed the gate.
     fn read(
-        &self,
+        &mut self,
         name: &str,
         fact: &str,
         argument: Option<&str>,
@@ -3947,11 +3968,8 @@ impl LiveRecovery<'_> {
         };
         let call = read::inspect(target, Arc::clone(key), fact, argument, limit);
         runtime.block_on(call).map_err(|e| {
-            log::error(format_args!(
-                "{}: reading {fact} on {name}: {}",
-                self.during,
-                e.detail()
-            ));
+            // The target can choose this text. In quotes it cannot look like another entry.
+            (self.tell)(format!("reading {fact} on {name}: {:?}", e.detail()));
             e.reason()
         })
     }
@@ -3959,42 +3977,36 @@ impl LiveRecovery<'_> {
 
 impl recover::Live for LiveRecovery<'_> {
     fn gate(&mut self, name: &str, limit: Duration) -> Result<(), &'static str> {
-        match gate(self.target(name)?, self.ssh, GateUse::Read, limit) {
-            Gate::Passed { .. } => Ok(()),
-            Gate::Stopped { reason, .. } => {
-                log::error(format_args!(
-                    "{}: the gate of {name}: {reason}",
-                    self.during
-                ));
-                Err(reason)
-            }
+        if let Err(error) = &self.scope {
+            let error = error.clone();
+            self.tell_file("the scope file", &error);
         }
+        let gated = match self.target(name) {
+            Ok(target) => match gate(target, self.ssh, GateUse::Read, limit) {
+                Gate::Passed { .. } => Ok(()),
+                Gate::Stopped { reason, .. } => Err(reason),
+            },
+            Err(reason) => Err(reason),
+        };
+        gated.inspect_err(|reason| (self.tell)(format!("the gate of {name}: {reason}")))
     }
 
     fn key(
         &mut self,
-        block: &PlanBlock,
+        _: &PlanBlock,
         text: &str,
         signature: &str,
     ) -> Result<(), recover::KeyRefusal> {
-        let checked = Approvers::load(&self.config.approvers, &self.config.approvers_revoked)
-            .map_err(|detail| ("approvers_file_invalid", Some(detail)))
-            .and_then(|approvers| {
-                approvers
-                    .valid_key(text.as_bytes(), signature)
-                    .map(|_| ())
-                    .map_err(|reason| (reason, None))
-            });
-        if let Err((reason, detail)) = &checked {
-            log::error(format_args!(
-                "{}: no cancel of plan {} on {}: {reason}{}",
-                self.during,
-                block.plan_id,
-                block.target,
-                detail.as_ref().map_or(String::new(), |d| format!(": {d}"))
-            ));
+        match Approvers::load(&self.config.approvers, &self.config.approvers_revoked) {
+            Ok(approvers) => approvers
+                .valid_key(text.as_bytes(), signature)
+                .map(|_| ())
+                .map_err(|reason| (reason, None)),
+            Err(detail) => {
+                self.tell_file("the approvers files", &detail);
+                Err(("approvers_file_invalid", Some(detail)))
+            }
         }
-        checked
     }
 
     fn cancel(&mut self, request: &Value, limit: Duration) -> fix_flow::Reply {
@@ -4006,13 +4018,9 @@ impl recover::Live for LiveRecovery<'_> {
         );
         if fix_flow::effect(&reply) != fix_flow::Effect::Done {
             let outputs = reply.outputs();
-            log::error(format_args!(
-                "{}: the cancel of plan {} on {}: {}: {}",
-                self.during,
-                request["plan_id"],
-                request["target"],
-                outputs["error"],
-                outputs["detail"]
+            (self.tell)(format!(
+                "the cancel of plan {} on {}: {}: {}",
+                request["plan_id"], request["target"], outputs["error"], outputs["detail"]
             ));
         }
         reply
@@ -4025,12 +4033,21 @@ impl recover::Live for LiveRecovery<'_> {
         limit: Duration,
     ) -> Result<&'static str, &'static str> {
         let value = self.read(name, "nonce", Some(nonce), limit)?;
-        recover::parse_nonce(&value).ok_or("helper_failed")
+        recover::parse_nonce(&value).ok_or_else(|| {
+            (self.tell)(format!(
+                "reading nonce on {name}: {value:?} is not a value of it"
+            ));
+            "helper_failed"
+        })
     }
 
     fn pending(&mut self, name: &str, limit: Duration) -> Result<Vec<String>, &'static str> {
         let value = self.read(name, "pending", None, limit)?;
         Ok(recover::parse_pending(&value))
+    }
+
+    fn tell(&mut self, message: String) {
+        (self.tell)(message);
     }
 
     fn now(&mut self) -> u64 {
@@ -4042,11 +4059,55 @@ impl recover::Live for LiveRecovery<'_> {
     }
 }
 
+/// What the recovery at start has to say and has not sent yet. The recovery and the thread of the
+/// stop signals share it.
+#[derive(Default)]
+struct RecoveryMessages(Mutex<Vec<String>>);
+
+impl RecoveryMessages {
+    fn lock(&self) -> MutexGuard<'_, Vec<String>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// One entry of the recovery or of a settlement as one line of at most [`RECOVERY_LINE`] bytes and a mark of the cut.
+fn recovery_line(message: &str) -> String {
+    let mut line = String::new();
+    for c in message.chars() {
+        if c.is_control() {
+            line.extend(c.escape_default());
+        } else {
+            line.push(c);
+        }
+    }
+    if line.len() > RECOVERY_LINE {
+        line.truncate(line.floor_char_boundary(RECOVERY_LINE));
+        line.push_str(" (cut)");
+    }
+    line
+}
+
+/// Sends one message for all targets and plans, because the queue of the log has few places. Each
+/// entry is a line of its own with the whole prefix.
+fn send_recovery(messages: &mut Vec<String>) {
+    if !messages.is_empty() {
+        let lines: Vec<String> = messages.drain(..).map(|m| recovery_line(&m)).collect();
+        let text = lines.join("\nseawall-gatewayd: recovery: ");
+        log::error(format_args!("recovery: {text}"));
+    }
+}
+
 /// Sets the stop state that the scan of the record found. It writes one `outcome` line `unknown`
 /// for each run of domains without one. Then it settles the unfinished fix actions, writes one
 /// `outcome` line for each, and keeps the plans that stay open in the plan table. A line that cannot
 /// be written ends the start: a gateway that started anyway would forget the unfinished actions.
-fn recover(config: &Config, scan: recover::Scan, writer: &mut Writer, plans: &fix_flow::Table) {
+fn recover(
+    config: &Config,
+    scan: recover::Scan,
+    writer: &mut Writer,
+    plans: &fix_flow::Table,
+    messages: &RecoveryMessages,
+) {
     if scan.stopped {
         plans.stop();
     }
@@ -4082,10 +4143,14 @@ fn recover(config: &Config, scan: recover::Scan, writer: &mut Writer, plans: &fi
             ssh,
             executor_wait: EXECUTOR_START_WAIT,
             start: Instant::now(),
-            during: "recovery",
+            file_errors: Vec::new(),
+            tell: &mut |message| messages.lock().push(message),
         };
         recover::resolve(&scan.open, &mut live, RECOVERY_LIMITS)
     });
+    // Before the lines: a line that cannot be written ends the start, and the reasons are then
+    // printed first.
+    send_recovery(&mut messages.lock());
     for line in resolution.lines {
         write(Event {
             version: VERSION,
@@ -4142,13 +4207,29 @@ fn strict_profile(library: &Library) -> Result<(), String> {
 }
 
 /// Waits for one of the signals, which every thread blocks, and stops the gateway. Before the
-/// gateway is ready there is nothing to write.
-fn stop_on_signal(signals: &SigSet, gateway: &OnceLock<Arc<Gateway>>) -> ! {
+/// gateway is ready there is nothing to write to the record, but the log gets what the recovery has
+/// to say so far.
+fn stop_on_signal(
+    signals: &SigSet,
+    gateway: &OnceLock<Arc<Gateway>>,
+    recovery: &RecoveryMessages,
+) -> ! {
     // There is no error to handle. `sigwait` returns its error number, and `SigSet::wait` looks for
     // -1 only, so it never gives an `Err`. The set is fixed and valid, so `sigwait` has no error.
     let _ = signals.wait();
+    // What is left for the waits for standard error. The writes of the counts do not use it up.
+    let mut wait = LOG_WAIT;
+    // Held to the end of the process, so a recovery that still runs cannot end during the wait.
+    let mut messages = recovery.lock();
+    if gateway.get().is_none() {
+        send_recovery(&mut messages);
+        let start = Instant::now();
+        log::wait(wait);
+        wait = wait.saturating_sub(start.elapsed());
+    }
+    // A start whose recovery had ended can be ready by now.
     match gateway.get() {
-        Some(gateway) => gateway.stop(),
+        Some(gateway) => gateway.stop(wait),
         None => process::exit(0),
     }
 }
@@ -4241,8 +4322,10 @@ fn main() {
         fail(format_args!("starting the thread of the log: {e}"));
     }
     let ready = Arc::new(OnceLock::new());
-    let for_stop = Arc::clone(&ready);
-    let spawned = thread::Builder::new().spawn(move || stop_on_signal(&signals, &for_stop));
+    let recovery = Arc::new(RecoveryMessages::default());
+    let (for_stop, to_say) = (Arc::clone(&ready), Arc::clone(&recovery));
+    let spawned =
+        thread::Builder::new().spawn(move || stop_on_signal(&signals, &for_stop, &to_say));
     if let Err(e) = spawned {
         fail(format_args!("starting the thread of the stop signals: {e}"));
     }
@@ -4269,7 +4352,7 @@ fn main() {
     content::sweep(&config.content);
     // Recovery ends before the socket binds, so no request runs before it.
     let plans = fix_flow::Table::default();
-    recover(&config, found.scan, &mut writer, &plans);
+    recover(&config, found.scan, &mut writer, &plans, &recovery);
     let gateway = Gateway::new(
         config,
         library,
@@ -7759,5 +7842,14 @@ advice = "Upgrade it."
         fs::remove_file(&gateway.config.content).unwrap();
         assert_eq!(add_draft(&gateway, "a")["valid"], true);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_entry_of_the_recovery_stays_one_line_that_the_journal_does_not_cut() {
+        // The limit is in the middle of a character.
+        let line = recovery_line(&format!("a\n{}", "é".repeat(RECOVERY_LINE)));
+        let kept = "é".repeat((RECOVERY_LINE - 3) / 2);
+        assert!(line == format!("a\\n{kept} (cut)"), "{} bytes", line.len());
+        assert!("seawall-gatewayd: recovery: ".len() + line.len() < 48 * 1024);
     }
 }

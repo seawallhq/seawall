@@ -1308,6 +1308,35 @@ A hardware key there stops only the theft of the key.
         It is null for a settled plan and for one that `pending` lists.
         `cancel` is the executor's response, or `{"ok":false,"error":"<reason>","detail":<text or null>}` when the gateway did not accept the signing key.
         The `cancel` has no line of its own.
+    *   The message.
+        After the last target and before the first `outcome` line of a fix, the gateway sends one message to standard error for all targets and plans, so a long recovery takes one place in the queue of the log.
+        Each entry of the message is a line of its own, `seawall-gatewayd: recovery: <entry>`.
+        Every reason that a target or a plan gets has an entry:
+        *   A gate that stopped, also for a scope file that is not valid and for a target that is not in scope.
+        *   A block that got no `cancel`, because the gateway did not accept its key, the approval has no signature or the block does not parse.
+        *   A `cancel` that did not run.
+        *   A read that failed, or a `nonce` with a value that the gateway does not know.
+        *   A plan that stays open with `block_not_used`, `write_lock_held` or `recovery_timeout`, because its lines name no target (`no_target`), or because `pending` still lists it.
+
+        An entry of a gate or a read names only the target, because a target normally has one open plan.
+        An error of the scope file or of the approvers files has one entry of its own, and the entries of the targets and plans then give only the reason.
+        These cases have no entry:
+        *   A plan that is settled, because nobody has to act on it.
+            An entry about its `cancel` stays in the message, because the `cancel` comes before the reads that settle the plan.
+        *   A `cancel` that is left out because the block expired: the block can never run again, so there is nothing to use up.
+        *   A `cancel` that is left out because the plan holds no block, or the block of another plan or target.
+            There is no block of this plan to use up, and the entry that says why the plan stays open names the plan.
+
+        Without any entry, there is no message.
+        The control characters of an entry are escaped, and an entry over 40 KiB is cut and ends in ` (cut)`.
+        The journal of systemd splits a line over 48 KiB (`LineMax=` in [journald.conf](https://www.freedesktop.org/software/systemd/man/latest/journald.conf.html)), and the rest then has no prefix.
+        The settlement of a failed apply and a `fix_settle` send the same entries, each at once, as a message `fix_approve: <entry>` or `fix_settle: <entry>`.
+        A `fix_settle` also has an entry for each plan that stays open with `target_changed`, because the target has another host key.
+        Its answer gives the person the reason of each plan that stays `unknown`, and the entries add the detail.
+        SIGTERM or SIGINT during the recovery sends the message with what the gateway has so far, and the end waits at most 2 seconds for standard error, also when the recovery ends meanwhile.
+        A gateway that is killed during the recovery logs none of them.
+        The next start takes the same steps again.
+        The detail of a failed read is text of the target, so it stands in quotes, with its own quotes and control characters escaped.
     *   Time limits.
         One target has at most 270 seconds: 30 for the gate and for each read, and 180 for a `cancel`, or what is left of the 270.
         These are the limits of the settlement of a failed apply, so a `cancel` has the deadline of every other request to the executor.
@@ -1812,7 +1841,7 @@ Crate order, each depending only on those before it: `evidence`.
     The cases of `report`: the whole answer after a finding for both roles, a clean target, a target that was never checked, a target whose host key changed after its run, a target that the gate stopped, `not_in_scope`, `scope_file_invalid`, a `target` that is not a string, `record_unreadable`, and an answer that writes no line and connects to no target.
     The fix cases against the test SSH server and a fake executor on a Unix socket: non-approver approves, second plan for a busy target, record write fails before apply, a failed health check that reverses, connections reset after the apply that do not reverse the fix, passed health checks and a reverse, a plan that expires, a `fix_plan` with no finding and the `fix_plan` refusals.
     The settlement of a failed apply, with a fake target that keeps the used nonces: a request that ends before the helper starts, a late copy of the `apply`, an executor that answers `ok` to the `cancel` and uses nothing, a target that is not reachable and settles at a later start or by `fix_settle`, with a full standard error during the apply, a key that is revoked during the apply, no executor, and a lost reply.
-    `fix_settle`: a plan that the target lists, a block that is not used or is held, a target that left the scope file, a request that comes too early, other requests for the plan during an attempt, another host key, a revoked key, a stopped gateway, nothing to settle and a name that nobody has.
+    `fix_settle`: a plan that the target lists, a block that is not used or is held, a target that left the scope file, a request that comes too early, other requests for the plan during an attempt, another host key with its entry on standard error, a revoked key, a stopped gateway, nothing to settle and a name that nobody has.
     Unit tests cover the waits, the count, a failed write and a record that cannot be read.
     The `fix_plan` of a human-only check: `not_reversible` with the advice, `not_a_finding` at or above the fixed version, and `argument_not_in_file` with no connection.
     Stop then resume comes with `stop` and `resume`: a stop by an operator, the `stopped` refusals, a restart on the same record that is still stopped and a resume by an approver.
@@ -1821,7 +1850,10 @@ Crate order, each depending only on those before it: `evidence`.
     A record that cannot be written, with a standard error that has no reader or is full: the end by SIGTERM still has the exit code 0.
     For the same two, a unit test of `main.rs` checks that the thread writes the count once the record is back.
     With a full standard error, it also checks that a thread that panics ends, and only after its wait of 2 seconds.
-    A start with more plans that do not parse and more leftover files than the log has places: standard error names every plan and the number of errors of the sweep.
+    A start with more plans that do not parse, more targets that the gate stops and more leftover files than the log has places: standard error names every plan, every target and the number of errors of the sweep.
+    The recovery gives one message with a line for each entry, also for a `cancel` that the executor refuses, a key that no approver has and a failed read whose text looks like an entry about another target.
+    A start with a scope file or an approvers file that is not valid: standard error names its error once, and each target and plan with its reason.
+    The end by SIGTERM while one target of the recovery hangs, with a full standard error: the message names the target that the gate stopped before.
     An unfinished action found at start: an apply intent with no outcome, settled `unknown` or `failed` from `nonce` and `pending`, and `unknown` for a target that is not reachable.
     `retest`: the answer before the run ends, a second `retest` and two at once, a `check` and a `stop` beside it, a restart and a failed record write during it, `config_invalid`, `report` and `fix_plan` after it, a weakness that returns after a fix (CUJ 5), with the exact batch, an `always` check on every target at each `retest` and a `findings` check only with a closed finding, an empty scope file, a package finding that `retest` reports until the version changes (CUJ 4), a check id with no built-in check (`skipped_checks`), a target that left the scope file (`skipped`), a target that fails the gate with and without a line in the record, `scope_file_invalid`, `retest` while stopped and `record_unreadable`.
     Another record at the path (an empty folder, an older copy, a foreign record): no operation writes to it, also not in the middle of a run or a fix, and the gateway goes on when the right folder is back.

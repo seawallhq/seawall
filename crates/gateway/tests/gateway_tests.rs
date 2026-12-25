@@ -5090,11 +5090,11 @@ fn plan_json(id: &str) -> Value {
 /// Writes the `approval` and the apply `intent` of the plan `id` on `web-1` into the record
 /// of the folder, with no outcome, as a gateway that stopped during the apply leaves them.
 fn interrupted_record(dir: &TempDir, id: &str) {
-    interrupted_record_of(dir, id, plan_json(id), plan_json(id));
+    interrupted_record_of(dir, "web-1", id, plan_json(id), plan_json(id));
 }
 
 /// The same with these `outputs` of the approval and of the intent.
-fn interrupted_record_of(dir: &TempDir, id: &str, approval: Value, intent: Value) {
+fn interrupted_record_of(dir: &TempDir, target: &str, id: &str, approval: Value, intent: Value) {
     let record = dir.path("record");
     fs::create_dir_all(&record).unwrap();
     let mut writer = evidence::Writer::open(&record, 16 * 1024 * 1024).unwrap();
@@ -5109,7 +5109,7 @@ fn interrupted_record_of(dir: &TempDir, id: &str, approval: Value, intent: Value
             corr: Some(id.into()),
             kind,
             component: Some("gateway".into()),
-            target: Some("web-1".into()),
+            target: Some(target.into()),
             action: Some(action.into()),
             inputs: json!({}),
             outputs,
@@ -5197,18 +5197,37 @@ fn an_unfinished_action_is_found_at_start() {
     }
 }
 
-/// More plans and more leftover files than the log of the gateway has places for messages. Its
-/// standard error is full until the socket answers, and is read from then on.
+/// More plans that do not parse, more targets that the gate stops and more leftover files than the
+/// log of the gateway has places for messages. Its standard error is full until the socket answers,
+/// and is read from then on. The recovery gives one message with a line for each entry, also for the
+/// `cancel` that did not run, the refused key and the failed read of `web-1`.
 #[test]
 fn a_start_names_every_plan_that_it_does_not_keep() {
     const MANY: usize = 70;
-    let dir = prepare(Some(""), None);
+    // The text of the target tries to look like an entry about another target.
+    let broken = Reply {
+        exit: 1,
+        stdout: String::new(),
+        stderr: "x\"; the gate of web-2: host_key_mismatch\n".into(),
+    };
+    let (server, dir) = recovery_target(broken, "none");
+    let closed = ClosedPort::new();
+    let mut scope = fs::read_to_string(dir.path("scope.toml")).unwrap();
     let ids: Vec<String> = (0..MANY).map(|i| format!("p{i:016x}")).collect();
     for (i, id) in ids.iter().enumerate() {
-        interrupted_record_of(&dir, id, json!({}), json!({}));
+        let target = format!("gone-{i}");
+        scope += &target_table(&target, closed.port(), &server.host_key);
+        interrupted_record_of(&dir, &target, id, json!({}), json!({}));
         // The sweep cannot remove a folder.
         fs::create_dir_all(dir.path("content").join(format!("{i:064x}.new"))).unwrap();
     }
+    fs::write(dir.path("scope.toml"), scope).unwrap();
+    signed_record(&dir, "paaaaaaaaaaaaaaaa");
+    signed_record_by(&dir, "pbbbbbbbbbbbbbbbb", APPROVER + 1);
+    let _executor = FakeExecutor::start_in(
+        &dir,
+        Box::new(|_| json!({ "ok": false, "error": "helper_refused", "detail": "plan_replayed" })),
+    );
     let (mut reader, stderr) = full_pipe::full_pipe();
     let mut gw = Gateway::start_printing_to(stderr.into(), dir, NO_GROUP, &primary_group());
     let printed = thread::spawn(move || {
@@ -5220,11 +5239,75 @@ fn a_start_names_every_plan_that_it_does_not_keep() {
     stop_with(&mut gw, Signal::SIGTERM);
     let printed = printed.join().unwrap();
     let printed = printed.trim_start_matches('x');
+    let recovery = recovery_lines(printed);
+    // An entry of `web-1` that went out on its own would come before the message.
+    let gates: Vec<String> = (0..MANY)
+        .map(|i| format!("the gate of gone-{i}: unreachable"))
+        .collect();
+    assert_eq!(recovery[..recovery.len().min(MANY)], gates);
+    for text in [
+        r#"the cancel of plan "paaaaaaaaaaaaaaaa" on "web-1": "helper_refused": "plan_replayed""#,
+        "no cancel of plan pbbbbbbbbbbbbbbbb on web-1: key_unknown",
+        r#"reading nonce on web-1: "x\"; the gate of web-2: host_key_mismatch""#,
+    ] {
+        assert!(recovery.contains(&text), "{text}");
+    }
     let missing = ids.iter().filter(|id| !printed.contains(*id)).count();
     let swept = printed.matches("sweeping ").count();
     assert_eq!(missing, 0, "plans with no message, {swept} of the sweep");
     let errors = format!("(errors: {MANY})");
     assert!(printed.contains(&errors), "{swept} messages of the sweep");
+}
+
+/// The entries of the recovery, each from a line with the whole prefix.
+fn recovery_lines(printed: &str) -> Vec<&str> {
+    printed
+        .lines()
+        .filter_map(|line| line.strip_prefix("seawall-gatewayd: recovery: "))
+        .collect()
+}
+
+/// A stop while a target hangs still gives the reasons of the targets before it. Standard error is
+/// full until the signal, so the end has to wait for it.
+#[test]
+fn a_stop_during_the_recovery_names_the_targets_so_far() {
+    let (server, dir) = recovery_target(Reply::value("unused"), "none");
+    let gate = "inspect helper_checksum";
+    server.stall_command(gate);
+    let closed = ClosedPort::new();
+    let mut scope = fs::read_to_string(dir.path("scope.toml")).unwrap();
+    scope += &target_table("gone", closed.port(), &server.host_key);
+    fs::write(dir.path("scope.toml"), scope).unwrap();
+    let ids = ["p0000000000000001", "p0000000000000002"];
+    for (target, id) in ["gone", "web-1"].into_iter().zip(ids) {
+        interrupted_record_of(&dir, target, id, plan_json(id), plan_json(id));
+    }
+    let (mut reader, stderr) = full_pipe::full_pipe();
+    let (socket, record) = (dir.path("s.sock"), dir.path("record"));
+    let child = command(&socket, &record, NO_GROUP, &primary_group())
+        .stderr(stderr)
+        .spawn()
+        .unwrap();
+    let mut gw = Gateway {
+        child,
+        socket,
+        record,
+        dir,
+    };
+    let start = Instant::now();
+    while !server.commands().iter().any(|c| c == gate) {
+        assert!(start.elapsed() < TIMEOUT, "no gate of web-1");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let pid = Pid::from_raw(gw.child.id().try_into().unwrap());
+    kill(pid, Signal::SIGTERM).unwrap();
+    let mut printed = String::new();
+    reader.read_to_string(&mut printed).unwrap();
+    assert_eq!(wait_exit(&mut gw.child).code(), Some(0));
+    assert_eq!(
+        printed.trim_start_matches('x'),
+        "seawall-gatewayd: recovery: the gate of gone: unreachable\n"
+    );
 }
 
 /// The nonce of the block of `signed_record`.
@@ -5233,7 +5316,12 @@ const NONCE: &str = "00112233445566778899aabbccddeeff";
 /// The record of `interrupted_record` with a signed block that expires in a day. It returns the
 /// request that recovery sends to the executor for it. No target has the host key of the block.
 fn signed_record(dir: &TempDir, id: &str) -> Value {
-    signed_record_for(dir, id, format!("SHA256:{}", "A".repeat(43)))
+    signed_record_by(dir, id, APPROVER)
+}
+
+/// The same, signed with the key of this seed.
+fn signed_record_by(dir: &TempDir, id: &str, seed: u8) -> Value {
+    signed_record_with(dir, id, format!("SHA256:{}", "A".repeat(43)), seed)
 }
 
 /// The fingerprint of the server's host key, as a signed block has it.
@@ -5243,6 +5331,10 @@ fn fingerprint_of(server: &SshServer) -> String {
 
 /// The same with the fingerprint of the host key of the plan's target.
 fn signed_record_for(dir: &TempDir, id: &str, host_key: String) -> Value {
+    signed_record_with(dir, id, host_key, APPROVER)
+}
+
+fn signed_record_with(dir: &TempDir, id: &str, host_key: String, seed: u8) -> Value {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let block = PlanBlock {
         target: "web-1".into(),
@@ -5262,10 +5354,10 @@ fn signed_record_for(dir: &TempDir, id: &str, host_key: String) -> Value {
     let block = String::from_utf8(block.to_bytes().unwrap()).unwrap();
     let mut intent = plan_json(id);
     intent["block"] = json!(block);
-    let signature = signing::sign(block.as_bytes(), APPROVER);
+    let signature = signing::sign(block.as_bytes(), seed);
     let mut approval = intent.clone();
     approval["signature"] = json!(signature);
-    interrupted_record_of(dir, id, approval, intent);
+    interrupted_record_of(dir, "web-1", id, approval, intent);
     json!({
         "op": "cancel",
         "target": "web-1",
@@ -5573,7 +5665,9 @@ fn a_settlement_asks_no_machine_with_another_host_key() {
     let (server, dir) = recovery_target(Reply::value("unused"), "none");
     signed_record(&dir, id);
     let executor = FakeExecutor::start_in(&dir, Box::new(ok_answer));
-    let gw = Gateway::start_in(dir, &primary_group(), NO_GROUP);
+    let path = dir.path("stderr");
+    let stderr = fs::File::create(&path).unwrap();
+    let mut gw = Gateway::start_printing_to(stderr.into(), dir, &primary_group(), NO_GROUP);
     server.set_reply(&format!("inspect nonce {NONCE}"), Reply::value("used"));
     let connections = server.connections();
     let answer = gw.connect().send(SETTLE);
@@ -5583,6 +5677,11 @@ fn a_settlement_asks_no_machine_with_another_host_key() {
     // Only the start sent one.
     assert_eq!(executor.ops(), ["cancel"]);
     assert_eq!(gw.records()[3]["outputs"]["reason"], "target_changed");
+    stop_with(&mut gw, Signal::SIGTERM);
+    let printed = fs::read_to_string(&path).unwrap();
+    let entry =
+        format!("seawall-gatewayd: fix_settle: plan {id} on web-1 stays open: target_changed\n");
+    assert!(printed.contains(&entry), "{printed}");
 }
 
 #[test]
@@ -5654,6 +5753,54 @@ fn a_target_with_nothing_to_settle_gets_no_line_and_an_unknown_name_is_refused()
         assert_eq!(line["action"], "fix_settle");
     }
     assert_eq!(lines[1]["target"], "web-9");
+}
+
+/// The error of a broken file comes once, and each target and plan that it holds up has its reason.
+#[test]
+fn a_start_names_a_broken_file_once() {
+    let ids = ["paaaaaaaaaaaaaaaa", "pbbbbbbbbbbbbbbbb"];
+    let no_cancel =
+        ids.map(|id| format!("no cancel of plan {id} on web-1: approvers_file_invalid"));
+    let nonce = r#"reading nonce on web-1: "maybe" is not a value of it"#;
+    // The broken file, the start of the line with its error, and the other lines.
+    let cases = [
+        (
+            "scope.toml",
+            "the scope file: ",
+            vec![
+                "the gate of web-1: scope_file_invalid",
+                "the gate of left: scope_file_invalid",
+            ],
+        ),
+        (
+            "approvers",
+            "the approvers files: ",
+            vec![
+                &no_cancel[0],
+                &no_cancel[1],
+                nonce,
+                nonce,
+                "the gate of left: not_in_scope",
+            ],
+        ),
+    ];
+    for (file, error, others) in cases {
+        let (_server, dir) = recovery_target(Reply::value("maybe"), "none");
+        for id in ids {
+            signed_record(&dir, id);
+        }
+        let left = "pcccccccccccccccc";
+        interrupted_record_of(&dir, "left", left, plan_json(left), plan_json(left));
+        fs::write(dir.path(file), "broken\n").unwrap();
+        let path = dir.path("stderr");
+        let stderr = fs::File::create(&path).unwrap();
+        let mut gw = Gateway::start_printing_to(stderr.into(), dir, NO_GROUP, &primary_group());
+        stop_with(&mut gw, Signal::SIGTERM);
+        let printed = fs::read_to_string(&path).unwrap();
+        let lines = recovery_lines(&printed);
+        assert!(lines[0].starts_with(error), "{file}: {printed}");
+        assert_eq!(lines[1..], others, "{file}");
+    }
 }
 
 #[test]

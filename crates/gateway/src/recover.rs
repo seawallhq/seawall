@@ -66,6 +66,10 @@ const RECOVERY_TIMEOUT: &str = "recovery_timeout";
 
 /// The reason of a plan that no key can be known for, because the record holds no signature.
 const KEY_UNKNOWN: &str = "key_unknown";
+/// The reason of a plan whose fix lines name no target.
+const NO_TARGET: &str = "no_target";
+/// The reasons that these steps give themselves. `Live` gives every other one, with its message.
+const OWN_REASONS: [&str; 4] = [BLOCK_NOT_USED, WRITE_LOCK_HELD, RECOVERY_TIMEOUT, NO_TARGET];
 
 /// What a plan found at start still needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -314,7 +318,8 @@ pub struct Limits {
 pub type KeyRefusal = (&'static str, Option<String>);
 
 /// The steps on a target, for the recovery at start, `fix_settle` and `settle`, each with the time it may take
-/// at most. A step that fails gives its reason.
+/// at most. A step that fails gives its reason. The gate, the `cancel` and the two reads give the
+/// message for their failure to `tell` themselves.
 pub trait Live {
     /// The gate of a read.
     fn gate(&mut self, target: &str, limit: Duration) -> Result<(), &'static str>;
@@ -331,6 +336,8 @@ pub trait Live {
     ) -> Result<&'static str, &'static str>;
     /// Reads the fact `pending`: the plan ids.
     fn pending(&mut self, target: &str, limit: Duration) -> Result<Vec<String>, &'static str>;
+    /// Takes a message for standard error.
+    fn tell(&mut self, message: String);
     /// The current time in Unix seconds.
     fn now(&mut self) -> u64;
     /// The time since a fixed moment, from a clock that nobody can set.
@@ -395,13 +402,28 @@ impl OpenPlan {
     }
 }
 
-/// The lines of open plans that get no step, each not settled for this reason.
-pub fn left_open(plans: &[OpenPlan], reason: &'static str) -> Vec<OutcomeLine> {
+/// The message for a plan that is not settled.
+fn stays_open(plan_id: &str, target: Option<&str>, why: &str) -> String {
+    let on = target.map_or(String::new(), |name| format!(" on {name}"));
+    format!("plan {plan_id}{on} stays open: {why}")
+}
+
+/// The lines of open plans that get no step, each not settled for this reason. It tells the reason.
+pub fn left_open(
+    plans: &[OpenPlan],
+    reason: &'static str,
+    live: &mut dyn Live,
+) -> Vec<OutcomeLine> {
     let found = Found {
         open: Some(reason),
         ..Found::default()
     };
-    let line = |plan: &OpenPlan| plan.line(Settled::of(&plan.plan_id, &found, None));
+    let line = |plan: &OpenPlan| {
+        let target = plan.target.as_deref();
+        // No step of `live` ran for the plan, so none told the reason.
+        live.tell(stays_open(&plan.plan_id, target, reason));
+        plan.line(Settled::of(&plan.plan_id, target, &found, None, live))
+    };
     plans.iter().filter_map(line).collect()
 }
 
@@ -520,6 +542,21 @@ struct Steps {
     pending: Option<Vec<String>>,
 }
 
+/// The `cancel` of an outcome line when the gateway sent none, for this reason.
+fn no_cancel(
+    plan: &OpenPlan,
+    target: &str,
+    live: &mut dyn Live,
+    reason: &str,
+    detail: Option<String>,
+) -> Value {
+    live.tell(format!(
+        "no cancel of plan {} on {target}: {reason}",
+        plan.plan_id
+    ));
+    json!({ "ok": false, "error": reason, "detail": detail })
+}
+
 /// Runs the steps for the open plans of one target.
 fn steps(target: &str, plans: &[&OpenPlan], live: &mut dyn Live, limits: Limits) -> Steps {
     let clock = Clock {
@@ -543,14 +580,12 @@ fn steps(target: &str, plans: &[&OpenPlan], live: &mut dyn Live, limits: Limits)
                     let request = cancel_request(parsed, text, signature);
                     live.cancel(&request, limit).outputs()
                 }),
-                Err((reason, detail)) => {
-                    Some(json!({ "ok": false, "error": reason, "detail": detail }))
-                }
+                Err((reason, detail)) => Some(no_cancel(plan, target, live, reason, detail)),
             };
         } else if let Some(reason) = block.malformed
             && !block.expired(live.now())
         {
-            one.cancel = Some(json!({ "ok": false, "error": reason, "detail": null }));
+            one.cancel = Some(no_cancel(plan, target, live, reason, None));
         }
         found.push(one);
     }
@@ -615,8 +650,22 @@ pub struct Settled {
 }
 
 impl Settled {
-    fn of(plan_id: &str, found: &Found, pending: Option<&[String]>) -> Settled {
+    /// It tells why the plan stays open, unless a step of `live` did.
+    fn of(
+        plan_id: &str,
+        target: Option<&str>,
+        found: &Found,
+        pending: Option<&[String]>,
+        live: &mut dyn Live,
+    ) -> Settled {
         let listed = pending.is_some_and(|ids| ids.iter().any(|id| id == plan_id));
+        let why = match found.open {
+            Some(reason) => OWN_REASONS.contains(&reason).then_some(reason),
+            None => listed.then_some("the target still lists it in pending"),
+        };
+        if let Some(why) = why {
+            live.tell(stays_open(plan_id, target, why));
+        }
         Settled {
             settled: found.open.is_none() && !listed,
             outputs: json!({
@@ -645,7 +694,8 @@ pub fn settle(plan: &Plan, signature: &str, live: &mut dyn Live, limits: Limits)
         open: Some(BLOCK_NOT_USED),
         ..Found::default()
     });
-    Settled::of(&plan.id, &found, pending.as_deref())
+    let target = Some(plan.target.as_str());
+    Settled::of(&plan.id, target, &found, pending.as_deref(), live)
 }
 
 /// Runs the steps for each target of the open plans, one target after the other, and gives the
@@ -665,10 +715,10 @@ pub fn resolve(open: &[OpenPlan], live: &mut dyn Live, limits: Limits) -> Resolu
             .collect();
         let Steps { found, pending } = match target {
             Some(name) => steps(name, &plans, live, limits),
-            None => Steps::failed(&plans, "no_target"),
+            None => Steps::failed(&plans, NO_TARGET),
         };
         for (plan, found) in plans.into_iter().zip(found) {
-            let end = Settled::of(&plan.plan_id, &found, pending.as_deref());
+            let end = Settled::of(&plan.plan_id, target, &found, pending.as_deref(), live);
             let settled = end.settled;
             resolution.lines.extend(plan.line(end));
             if !settled {
@@ -1054,6 +1104,8 @@ mod tests {
         keys: Vec<String>,
         /// What the executor does with a request, apart from its reply.
         acts: Option<fn(&Value, &mut Answers)>,
+        /// The messages of the steps themselves.
+        told: Vec<String>,
     }
 
     impl FakeLive {
@@ -1073,6 +1125,7 @@ mod tests {
                 refused: HashMap::new(),
                 keys: Vec::new(),
                 acts: None,
+                told: Vec::new(),
             }
         }
 
@@ -1125,6 +1178,10 @@ mod tests {
         fn pending(&mut self, target: &str, limit: Duration) -> Result<Vec<String>, &'static str> {
             self.call("pending", target, limit);
             self.targets[target].pending.clone()
+        }
+
+        fn tell(&mut self, message: String) {
+            self.told.push(message);
         }
 
         fn now(&mut self) -> u64 {
@@ -1200,6 +1257,13 @@ mod tests {
                         calls.push("nonce 1");
                         calls.extend(reason.is_none().then_some("pending web-1"));
                         assert_eq!(live.calls, calls, "{case}");
+                        // The real `Live` tells the reason of a failed read itself.
+                        let why = match reason {
+                            Some(reason) => nonce.is_ok().then_some(reason),
+                            None => listed.then_some("the target still lists it in pending"),
+                        };
+                        let told = why.map(|why| format!("plan p1 on web-1 stays open: {why}"));
+                        assert_eq!(live.told, Vec::from_iter(told), "{case}");
 
                         let settles = reason.is_none() && !listed;
                         let state = if settles { end } else { State::Unknown };
@@ -1501,6 +1565,7 @@ mod tests {
             settled(&resolution),
             [("p1", State::Unknown, Some("no_target"))]
         );
+        assert_eq!(live.told, ["plan p1 stays open: no_target"]);
         assert_eq!(resolution.unparsed, ["p1"]);
     }
 
@@ -1632,6 +1697,7 @@ mod tests {
             resolution.lines[0].outputs["cancel"],
             json!({ "ok": false, "error": "key_unknown", "detail": null })
         );
+        assert_eq!(live.told, ["no cancel of plan p1 on web-1: key_unknown"]);
 
         // No block, one that does not parse, and one of another plan or another target: the time
         // alone decides.
@@ -1663,6 +1729,13 @@ mod tests {
                     _ => Value::Null,
                 };
                 assert_eq!(resolution.lines[0].outputs["cancel"], cancel, "{block}");
+                let refused = cancel["error"].as_str();
+                let mut told: Vec<String> = refused
+                    .map(|reason| format!("no cancel of plan p1 on web-1: {reason}"))
+                    .into_iter()
+                    .collect();
+                told.extend(reason.map(|r| format!("plan p1 on web-1 stays open: {r}")));
+                assert_eq!(live.told, told, "{block}");
             }
         }
 
@@ -1771,6 +1844,10 @@ mod tests {
             "{:?}",
             live.calls
         );
+        assert_eq!(
+            live.told,
+            ["p1", "p2"].map(|id| format!("plan {id} on web-1 stays open: recovery_timeout"))
+        );
 
         // A step gets what is left when that is less than its own limit: 150 - 20 - 2 * 58 = 14. A
         // read that this time cut off is a `recovery_timeout` too.
@@ -1832,6 +1909,10 @@ mod tests {
 
         fn pending(&mut self, target: &str, limit: Duration) -> Result<Vec<String>, &'static str> {
             self.reads.pending(target, limit)
+        }
+
+        fn tell(&mut self, message: String) {
+            self.reads.tell(message);
         }
 
         fn now(&mut self) -> u64 {
