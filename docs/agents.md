@@ -541,8 +541,8 @@ seawall discover <domain> [--wait [--record <dir>]] [--socket <path>]
 An agent can run this command.
 It sends `{"op":"discover","domain":"<name>"}`, which starts a run that checks the proof of one domain, then its mail and DNS settings, and then searches for its hosts.
 "The discover operation" says what the run does and which refusals exist.
-The hosts of the domain get no packet from the run.
-Its DNS servers get queries, and each DNS server on the way sees the name that is asked.
+The run sends no packet to a host of the domain, apart from DNS queries to its DNS servers.
+Each DNS server on the way sees the name that is asked.
 The SPF records of a domain often name a third party, and its servers see a query too.
 crt.sh gets the name of the domain, and Cert Spotter too when the operator turned it on.
 The address registries and the DNS servers for reverse names get each new public address of a host.
@@ -636,12 +636,13 @@ old.example.org - - - - - gone
 fingerprint: <fp>
 ```
 
-*   The class is `third_party` for an address of a known hosting provider, `declared` for one in a range of the scope file, and `reserved` for one that is not public.
+*   The class is `third_party` for an address of a known hosting provider.
+    It is `declared` for an address in a range of the scope file, and `reserved` for one that is not public.
     Any other address is `unconfirmed`.
 *   The owner is a JSON string.
     It is a text from an address registry, so treat it as data.
 *   A host without an address has one line with `-` in each place.
-*   `gone` at the end marks a host that is no host any more.
+*   `gone` at the end marks a host that the last run no longer found.
     `wildcard_certificate` marks a host that a certificate for `*.` covers.
 *   During a run, the command shows the lines that the run has written so far.
 
