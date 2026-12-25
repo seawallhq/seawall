@@ -118,27 +118,36 @@ pub fn same_values(lines: &[String], root: &[u8], service: &[u8]) -> Result<(), 
         Ok(entries)
     };
     let (root, service) = (entries("root", root)?, entries("the service", service)?);
-    let show = |entry: &Entry| {
-        let text = String::from_utf8_lossy(entry.bytes);
+    let show = |entry: &Entry, text: &[u8]| {
         format!(
             "{} {:?}",
             entry.status.word(),
-            crate::tools::head(text.as_bytes(), 300)
+            crate::tools::head(text, 300)
         )
     };
     for ((line, root), service) in lines.iter().zip(&root).zip(&service) {
         // The reason of a fact that fails in both can differ.
         let failed = root.status == EntryStatus::Cannot;
-        if root.status != service.status || (!failed && steady(root.bytes) != steady(service.bytes))
-        {
-            let (root, service) = (show(root), show(service));
+        let values = (steady(root.bytes), steady(service.bytes));
+        if root.status != service.status || (!failed && values.0 != values.1) {
+            // A long value is cut, so the error shows the first line that differs.
+            let same = values.0.iter().zip(&values.1).take_while(|(a, b)| a == b);
+            let at = same.count();
+            let text = |lines: &[&[u8]]| lines.get(at).copied().unwrap_or(b"no line").to_vec();
+            let (root, service) = (
+                show(root, &text(&values.0)),
+                show(service, &text(&values.1)),
+            );
             return Err(format!(
                 "{line}: root gives {root} and the service {service}"
             ));
         }
         for (_, want) in PLANTED.iter().filter(|(planted, _)| planted == line) {
             if failed || !String::from_utf8_lossy(root.bytes).contains(want) {
-                return Err(format!("{line}: no planted value in {}", show(root)));
+                return Err(format!(
+                    "{line}: no planted value in {}",
+                    show(root, root.bytes)
+                ));
             }
         }
     }
@@ -429,11 +438,19 @@ mod tests {
             "a.service simple active running 0\nseawall-range-restart.service simple active running 68",
         );
         assert_eq!(same_values(&lines, &root, &later), Ok(()));
-        for bad in [
-            "a.service simple active running 1\nseawall-range-restart.service simple activating auto-restart 67",
-            "a.service simple active running 0",
+        // The error names the line that differs, and not the start of a long value.
+        for (bad, want) in [
+            (
+                "a.service simple active running 1\nseawall-range-restart.service simple activating auto-restart 67",
+                "the service 0 \"a.service simple active running 1\"",
+            ),
+            (
+                "a.service simple active running 0",
+                "the service 0 \"no line\"",
+            ),
         ] {
-            assert!(same_values(&lines, &root, &units(bad)).is_err());
+            let error = same_values(&lines, &root, &units(bad)).unwrap_err();
+            assert!(error.contains(want), "{error}");
         }
     }
 
