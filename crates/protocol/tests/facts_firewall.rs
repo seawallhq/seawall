@@ -40,9 +40,9 @@ fn field(ruleset: &str, number: usize) -> String {
 #[test]
 fn fixtures_firewall_input() {
     let ports = [
-        21, 22, 25, 26, 53, 68, 80, 443, 5353, 5432, 8005, 8011, 9005,
+        21, 22, 25, 26, 53, 68, 80, 443, 5353, 5432, 8005, 8011, 8080, 9005,
     ];
-    let cases: [(&str, &str, &[u16], &[u16]); 22] = [
+    let cases: [(&str, &str, &[u16], &[u16]); 23] = [
         ("debian-clean", "none accept no no", &[], &[]),
         ("debian-planted", "none accept no no", &[], &[]),
         ("ubuntu-clean", "none accept no no", &[], &[]),
@@ -85,8 +85,18 @@ fn fixtures_firewall_input() {
             &[68, 5353],
         ),
         ("ufw-disabled", "none accept no no", &[], &[]),
-        ("debian-firewalld", "firewalld accept no no", &[22], &[]),
-        ("ubuntu-firewalld", "firewalld accept no no", &[22], &[]),
+        (
+            "debian-firewalld",
+            "firewalld accept no no",
+            &[22, 8080],
+            &[],
+        ),
+        (
+            "ubuntu-firewalld",
+            "firewalld accept no no",
+            &[22, 8080],
+            &[],
+        ),
         // The table of firewall_restrict_port accepts every port but one from everywhere.
         ("restrict-port", "nftables accept no no", &[22], &[]),
         ("restrict-port-flushed", "nftables drop yes no", &[], &[]),
@@ -100,7 +110,9 @@ fn fixtures_firewall_input() {
         ),
         // The maps let every IPv4 address in to 80 and 443, and the port of a concatenation is
         // not read.
-        ("sources", "nftables accept no no", &[22, 443], &[53]),
+        ("sources", "nftables accept no no", &[22, 443, 8080], &[53]),
+        // The accept of port 8080 is in a chain of the type `nat`, which opens nothing.
+        ("nat-input", "nftables drop no no", &[22], &[53]),
     ];
     let mut names: Vec<String> = cases.iter().map(|c| format!("{}.nft", c.0)).collect();
     names.sort();
@@ -110,6 +122,42 @@ fn fixtures_firewall_input() {
         assert_eq!(fi(&ruleset), want, "{name}");
         assert_eq!(ruled(&ruleset, "tcp", &ports), tcp, "{name}: tcp");
         assert_eq!(ruled(&ruleset, "udp", &ports), udp, "{name}: udp");
+    }
+}
+
+/// The kernel lets a new connection past an input chain of the type `nat` in each of these
+/// rulesets. The one exception is port 80 beside the `ct` match: there the chain drops, and
+/// `allowed` is the unsure answer.
+#[test]
+fn a_nat_chain_closes_nothing() {
+    let nat = |family: &str, rules: &str| {
+        format!(
+            "table {family} t {{\n\tchain i {{\n\t\ttype nat hook input priority 0; policy drop;\n{rules}\n\t}}\n}}\n"
+        )
+    };
+    let tracked =
+        input("ct state new counter packets 4 bytes 178").replace("policy drop", "policy accept");
+    for text in [
+        nat("ip", ""),
+        nat("inet", ""),
+        // Its drops of the loopback sources are no guard.
+        nat(
+            "inet",
+            "ip saddr 127.0.0.0/8 drop\nip6 saddr ::1 drop\ncounter packets 0 bytes 0 drop",
+        ),
+        format!("{}{tracked}", nat("inet", "tcp dport 22 accept")),
+        nat("inet", "counter packets 4 bytes 240 snat ip to 192.0.2.77"),
+    ] {
+        for port in [22, 80] {
+            let got = firewall(&text, port, true, false);
+            assert_eq!(got, Ok(Firewall::Allowed), "port {port}: {text}");
+        }
+        assert_eq!(fi(&text), "none accept no no", "{text}");
+    }
+    // The filter chain beside it still counts.
+    let text = fixture("nft", "nat-input.nft");
+    for (port, want) in [(22, Firewall::Allowed), (80, Firewall::Blocked)] {
+        assert_eq!(firewall(&text, port, true, false), Ok(want), "port {port}");
     }
 }
 
@@ -479,6 +527,7 @@ fn firewall_input_narrowing_matches() {
         "meta l4proto tcp accept",
         "meta l4proto { tcp, udp } accept",
         "meta l4proto != tcp accept",
+        "sctp chunk data missing accept",
         "meta mark 0x1 accept",
         "ip saddr { 10.1.1.1, * } accept",
         "ct protocol tcp accept",
@@ -631,6 +680,7 @@ fn firewall_input_loopback_guard() {
         ("jump absent", "no"),
         // A packet of any protocol has no such option.
         ("tcp option md5sig missing udp dport 22 accept", "no"),
+        ("tcp option maxseg != exists udp dport 22 accept", "no"),
         // It can take the packet past the drops, to the accept after them.
         ("tcp dport 22 return", "no"),
         ("ct state established return", "yes"),

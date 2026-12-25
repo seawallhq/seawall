@@ -1,0 +1,17 @@
+table ip nat {
+	chain INPUT {
+		type nat hook input priority srcnat; policy drop;
+		ip saddr 127.0.0.0/8 counter packets 0 bytes 0 drop
+		tcp dport 8080 accept
+		counter packets 1 bytes 60 snat to 192.0.2.77 comment "seawall-fixture-secret-7"
+	}
+}
+table inet filter {
+	chain input {
+		type filter hook input priority filter; policy drop;
+		ct state established,related accept
+		iifname "lo" accept
+		tcp dport 22 log prefix "ssh comment " accept comment "admin"
+		udp dport 53 sctp chunk data missing accept
+	}
+}

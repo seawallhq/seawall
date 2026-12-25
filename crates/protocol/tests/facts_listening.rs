@@ -181,8 +181,34 @@ fn nft_verdicts() {
         ("udp dport 53 accept", 53, Blocked),
         ("icmp type echo-request accept", 22, Blocked),
         ("sctp dport 22 accept", 22, Blocked),
+        // A packet of any protocol has no SCTP chunk, so only a match that needs one implies SCTP.
+        ("sctp chunk data missing accept", 22, Allowed),
+        ("sctp chunk data != exists accept", 22, Allowed),
+        // nftables 1.0.6 and 1.0.9 print `missing` and `exists` in a set as numbers.
+        ("sctp chunk data { 0, 1 } accept", 22, Allowed),
+        ("sctp chunk data vmap { missing : accept }", 22, Allowed),
+        (
+            "sctp chunk data . tcp dport { missing . 22 } accept",
+            22,
+            Allowed,
+        ),
+        (
+            "ct mark set sctp chunk data map { missing : 0x00000001 } accept",
+            22,
+            Allowed,
+        ),
+        ("ct mark set sctp chunk data accept", 22, Allowed),
+        ("sctp chunk data exists accept", 22, Blocked),
+        ("sctp chunk data != missing accept", 22, Blocked),
+        ("sctp chunk data flags != 5 accept", 22, Blocked),
         ("ip saddr 10.0.0.0/8 ip6 saddr ::1 accept", 22, Blocked),
         ("tcp dport 22 counter accept comment \"a { b\"", 22, Allowed),
+        // The name of a set that nftables 1.0.2 prints can have one quote.
+        (
+            "meta l4proto tcp # match-set a\"b src counter packets 0 bytes 0 accept comment \"drop\"",
+            22,
+            Allowed,
+        ),
         ("tcp dport 22 drop", 22, Blocked),
         ("tcp dport 22 jump missing", 22, Allowed),
         ("tcp dport {\n22,\n80\n} accept", 80, Allowed),
@@ -372,6 +398,8 @@ fn nft_sources() {
             v6,
             Allowed,
         ),
+        // A mask of zero gives only the number zero.
+        ("ip6 saddr & :: == ::1 accept", 22, v6, Restricted),
         // A value under a mask is not the port.
         (
             "tcp dport & 65520 . ip saddr { 16 . 0.0.0.0/0 } accept",
@@ -425,11 +453,25 @@ fn nft_sources() {
         ("ip6 nexthdr != tcp accept", 22, v6, Allowed),
         ("ip6 nexthdr ipv6-opts accept", 22, v6, Allowed),
         ("ip6 nexthdr 40-50 accept", 22, v6, Allowed),
+        ("ip6 nexthdr ip accept", 22, v6, Allowed),
+        ("ip6 nexthdr hopopt accept", 22, v6, Allowed),
+        ("ip6 nexthdr ipv6-route accept", 22, v6, Allowed),
+        ("ip6 nexthdr ipv6-frag accept", 22, v6, Allowed),
+        ("ip6 nexthdr 0-1 accept", 22, v6, Allowed),
+        ("ip6 nexthdr 42-43 accept", 22, v6, Allowed),
+        ("ip6 nexthdr 44-45 accept", 22, v6, Allowed),
+        ("ip6 nexthdr 60-61 accept", 22, v6, Allowed),
         (
             "ip6 nexthdr . ip6 saddr { ipv6-opts . ::/0 } accept",
             22,
             v6,
             Allowed,
+        ),
+        (
+            "ip6 nexthdr . ip6 saddr { udp . ::/0 } accept",
+            22,
+            v6,
+            Restricted,
         ),
         // The mask gives only some of the numbers.
         (
@@ -447,6 +489,13 @@ fn nft_sources() {
             22,
             v4,
             Restricted,
+        ),
+        // The text of a log prefix is no comment.
+        (
+            "tcp dport 22 log prefix \"ssh comment \" accept comment \"x\"",
+            22,
+            v4,
+            Allowed,
         ),
         // nft can print the values after a `0` wrong.
         (

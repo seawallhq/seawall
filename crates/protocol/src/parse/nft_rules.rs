@@ -737,6 +737,10 @@ fn under_mask(numbers: &[Range], mask: u128, v6: bool) -> Option<u128> {
     };
     let count = |(lo, hi): &Range| up_to(*hi) - lo.checked_sub(1).map_or(0, up_to);
     let met: u128 = numbers.iter().map(count).sum();
+    // A mask of zero leaves 128 other bits, and a shift by all of them has no result.
+    if met == 0 {
+        return Some(0);
+    }
     if met == 1 << mask.count_ones() {
         return None;
     }
@@ -835,6 +839,42 @@ fn protocol_field(word: &str) -> bool {
             | "nexthdr"
             | "hdrlength"
             | "cpi"
+    )
+}
+
+/// Whether the word is a field of a TCP option or of an SCTP chunk, such as `size`. A word that is not
+/// here counts as no field, so the match implies no protocol.
+fn part_field(word: &str) -> bool {
+    matches!(
+        word,
+        // Of an option.
+        "kind"
+            | "length"
+            | "size"
+            | "count"
+            | "left"
+            | "right"
+            | "tsval"
+            | "tsecr"
+            | "subtype"
+            // Of a chunk, which also has a length.
+            | "type"
+            | "flags"
+            | "tsn"
+            | "stream"
+            | "ssn"
+            | "ppid"
+            | "init-tag"
+            | "a-rwnd"
+            | "num-outbound-streams"
+            | "num-inbound-streams"
+            | "initial-tsn"
+            | "cum-tsn-ack"
+            | "num-gap-ack-blocks"
+            | "num-dup-tsns"
+            | "lowest-tsn"
+            | "seqno"
+            | "new-cum-tsn"
     )
 }
 
@@ -1176,8 +1216,7 @@ impl<'a> Reader<'a, '_> {
             ("meta", "l4proto") => (Selector::Protocol, i + 2),
             ("meta", "nfproto") => (Selector::Family, i + 2),
             ("tcp" | "udp", _) if protocol_field(field) => {
-                // A packet of any protocol has no TCP option.
-                if (field, self.at(i + 3)) != ("option", "missing") {
+                if self.needs_header(field, i + 3) {
                     self.test(implied(word == "tcp", word == "udp"));
                 }
                 (port(field), i + 2)
@@ -1187,7 +1226,9 @@ impl<'a> Reader<'a, '_> {
                 "icmp" | "icmpv6" | "igmp" | "esp" | "ah" | "comp" | "udplite" | "sctp" | "dccp",
                 _,
             ) if protocol_field(field) => {
-                self.test(implied(false, false));
+                if self.needs_header(field, i + 3) {
+                    self.test(implied(false, false));
+                }
                 (Selector::Other, i + 2)
             }
             ("ct", "state") => (Selector::State, i + 2),
@@ -1217,6 +1258,21 @@ impl<'a> Reader<'a, '_> {
             ("jhash" | "symhash" | "numgen", _) => (Selector::Other, self.after_hash(i)),
             _ => return None,
         })
+    }
+
+    /// Whether only a packet of the protocol can meet the match on the field. `i` is the index after
+    /// the name of an option or a chunk. A packet of another protocol has none, so a test of its presence
+    /// limits nothing, unless it asks for one that is there. A field of it needs the header.
+    fn needs_header(&self, field: &str, i: usize) -> bool {
+        if !matches!(field, "option" | "chunk") {
+            return true;
+        }
+        match self.at(i) {
+            // The comma stands in a raw option, `@<kind>,<offset>,<length>`.
+            "exists" | "," => true,
+            "!=" => self.at(i + 1) == "missing",
+            word => part_field(word),
+        }
     }
 
     /// The rule needs a header of the family.
@@ -1522,7 +1578,8 @@ pub(super) struct Chain<'a> {
     /// The number of its table.
     pub(super) table: usize,
     pub(super) name: &'a str,
-    /// A base chain with `hook input` of a table that filters IP packets and is not dormant.
+    /// A base chain of the type `filter` with `hook input`, of a table that filters IP packets and is
+    /// not dormant.
     pub(super) input: bool,
     pub(super) drop: bool,
     /// The number of rule texts.

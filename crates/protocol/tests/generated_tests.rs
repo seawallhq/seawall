@@ -483,6 +483,9 @@ const OPEN_MATCHES: &[&str] = &[
     "tcp dport . ip saddr { 22 . 0.0.0.0/0 }",
     "xt match \"conntrack\"",
     "limit rate 5/second burst 5 packets",
+    "sctp chunk data missing",
+    "sctp chunk data != exists",
+    "tcp option maxseg missing",
     "zzz 0x5",
     "zzz { 1, 2 } yyy",
 ];
@@ -506,6 +509,8 @@ struct Rules {
     rules: Vec<(Vec<bool>, String)>,
     before: Vec<String>,
     after: Vec<String>,
+    /// The rules of an input chain of the type `nat`, which stands before the other one when set.
+    nat: Option<(bool, Vec<String>)>,
 }
 
 impl Rules {
@@ -522,15 +527,24 @@ impl Rules {
             input.push(line);
         }
         input.extend(self.after.iter().cloned());
+        let input = chain("input", BASE, &input);
+        let nat = |first: bool| match &self.nat {
+            Some((before, rules)) if *before == first => chain("translate", NAT_BASE, rules),
+            _ => String::new(),
+        };
         format!(
-            "table inet filter {{\n{}{chains}}}\n",
-            chain("input", BASE, &input)
+            "table inet filter {{\n{}{input}{}{chains}}}\n",
+            nat(true),
+            nat(false)
         )
     }
 }
 
 /// The first line of an input chain.
 const BASE: &str = "\t\ttype filter hook input priority filter; policy drop;\n";
+
+/// The same for a chain that closes no port.
+const NAT_BASE: &str = "\t\ttype nat hook input priority srcnat; policy drop;\n";
 
 fn chain(name: &str, base: &str, rules: &[String]) -> String {
     let rules: String = rules
@@ -543,13 +557,14 @@ fn chain(name: &str, base: &str, rules: &[String]) -> String {
 /// One rule behind some jumps, among others.
 fn ruleset(rule: impl Strategy<Value = String>) -> impl Strategy<Value = Rules> {
     let jumps = vec(any::<bool>(), 0..=JUMPS);
-    (jumps, rule, some_of(OTHER_RULES), some_of(OTHER_RULES)).prop_map(
-        |(jumps, rule, before, after)| Rules {
-            rules: vec![(jumps, rule)],
-            before,
-            after,
-        },
-    )
+    let others = || some_of(OTHER_RULES);
+    let nat = option::of((any::<bool>(), others()));
+    (jumps, rule, others(), others(), nat).prop_map(|(jumps, rule, before, after, nat)| Rules {
+        rules: vec![(jumps, rule)],
+        before,
+        after,
+        nat,
+    })
 }
 
 fn open_rule() -> impl Strategy<Value = String> {
@@ -627,6 +642,7 @@ fn nft_sources_that_hold_every_address_are_allowed() {
             rules,
             before: Vec::new(),
             after: Vec::new(),
+            nat: None,
         }
         .text();
         let want = if complete {
@@ -800,6 +816,9 @@ fn firewall_input_an_open_rule_opens_the_policy() {
         "zzz 0x5",
         "xt match \"conntrack\"",
         "iifname \"eth0\"",
+        "sctp chunk data missing",
+        "sctp chunk data != exists",
+        "tcp option maxseg missing",
     ][..];
     let rule = (vec(select(matches), 0..3), select(VERDICTS))
         .prop_map(|(matches, verdict)| format!("{} {verdict}", matches.join(" ")));
@@ -1248,6 +1267,7 @@ fn ruled_ports_are_ports_that_a_rule_names() {
                 rules,
                 before: noise("ip saddr 10.0.0.0/8 accept"),
                 after: noise("tcp dport 1-60000 accept"),
+                nat: None,
             }
             .text();
             let socket = Socket {
