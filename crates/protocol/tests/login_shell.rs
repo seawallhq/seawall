@@ -155,6 +155,17 @@ fn other_lines_give_no_value() {
 fn source_commands() {
     let a = "/etc/profile.d/a.sh";
     let b = "/etc/profile.d/b.sh";
+    let package = ("/usr/share/bash-completion/bash_completion", "x");
+    let git_prompt = "/etc/bash_completion.d/git-prompt";
+    let shipped = fixture("completion_files", "git-prompt");
+    let names: Vec<String> = (0..300)
+        .map(|n| format!("/etc/bash_completion.d/{n}"))
+        .collect();
+    let comments = |count: usize| {
+        let files = names[..count].iter().map(|name| (name.as_str(), "# x"));
+        let login = [(PROFILE, COMPLETION), package];
+        login.into_iter().chain(files).collect::<Vec<_>>()
+    };
     for (files, want) in [
         // The first of root's profiles counts, and each source command in its place.
         (
@@ -244,6 +255,66 @@ fn source_commands() {
             &[(PROFILE, COMPLETION), ("/root/.bash_completion", "")],
             "unset unset unset not-readonly",
         ),
+        // The files of /etc/bash_completion.d: a shipped one is known by its text and not by its name.
+        (
+            &[(PROFILE, COMPLETION), package, (git_prompt, &shipped)],
+            "unset unset unset not-readonly",
+        ),
+        (
+            &[
+                (PROFILE, COMPLETION),
+                package,
+                (git_prompt, "# x\n\numask 022"),
+            ],
+            "/etc/bash_completion.d/git-prompt line 3",
+        ),
+        // Without the package, the login does not read the folder.
+        (
+            &[(PROFILE, COMPLETION), (git_prompt, "umask 022")],
+            "unset unset unset not-readonly",
+        ),
+        // The names that bash-completion skips, and a file with no command.
+        (
+            &[
+                (PROFILE, COMPLETION),
+                package,
+                ("/etc/bash_completion.d/.a", "umask 022"),
+                ("/etc/bash_completion.d/Makefile", "umask 022"),
+                ("/etc/bash_completion.d/a.bak", "umask 022"),
+                ("/etc/bash_completion.d/a.dpkg-new", "umask 022"),
+                ("/etc/bash_completion.d/#a#", "umask 022"),
+                ("/etc/bash_completion.d/c", "# umask 022"),
+            ],
+            "unset unset unset not-readonly",
+        ),
+        // It reads a file with the name `#`, which its pattern `#*#` does not match.
+        (
+            &[
+                (PROFILE, COMPLETION),
+                package,
+                ("/etc/bash_completion.d/#", "umask 022"),
+            ],
+            "/etc/profile line 3",
+        ),
+        (
+            &[
+                (PROFILE, COMPLETION),
+                package,
+                ("/etc/bash_completion.d/a\u{1b}[2J", "x"),
+            ],
+            "/etc/profile line 3",
+        ),
+        (
+            &[
+                (PROFILE, COMPLETION),
+                package,
+                ("/usr/etc/bash_completion.d/a", "umask 022"),
+            ],
+            "/usr/etc/bash_completion.d/a line 1",
+        ),
+        // Each file counts, and only once, although two shipped lines source bash-completion.
+        (&comments(300), "/etc/profile line 3"),
+        (&comments(200), "unset unset unset not-readonly"),
         // A shipped line reads this file through a variable.
         (
             &[(PROFILE, HOOK), ("/etc/profile.d/vte.sh", "umask 7")],

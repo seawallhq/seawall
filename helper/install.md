@@ -531,7 +531,7 @@ The helper reads each fact with these commands, the same on each release:
 | `groups` | `/etc/group` |
 | `shells` | `/etc/shells` |
 | `root_path` | `ENV_SUPATH` in `/etc/login.defs`, `PATH` in `/etc/environment`, the names in `/etc/passwd` and `/etc/group`, and the owner and mode of each folder from `/` to each entry. Also the links on the way |
-| `shell_settings` | `/etc/profile` and the first of `.bash_profile`, `.bash_login` and `.profile` in `/root`. Also `/etc/bash.bashrc`, `/etc/profile.d/*.sh`, and `.bash_profile`, `.bash_login`, `.profile`, `.bashrc` and `.bash_aliases` in `/root`, each only when a command of the login sources it. For `/etc/byobu/autolaunch`, only whether it exists. For root's own `.bash_completion` and `.config/bash_completion`, only whether they are empty |
+| `shell_settings` | `/etc/profile` and the first of `.bash_profile`, `.bash_login` and `.profile` in `/root`. Also `/etc/bash.bashrc`, `/etc/profile.d/*.sh`, and `.bash_profile`, `.bash_login`, `.profile`, `.bashrc` and `.bash_aliases` in `/root`, each only when a command of the login sources it. For `/etc/byobu/autolaunch`, only whether it exists. For root's own `.bash_completion` and `.config/bash_completion`, only whether they are empty. When a command of the login sources the package `bash-completion` and the package is installed, also the files of `/etc/bash_completion.d` and `/usr/etc/bash_completion.d` |
 | `sudo_defaults` | `cvtsudoers -c '' -f sudoers /etc/sudoers` |
 | `sudo_rules` | The same command, the same with `-e`, which expands the aliases, and the first one again for each file of `/etc/sudoers.d/` that sudo reads |
 | `package_versions` | The numbered files of `/var/lib/dpkg/updates/`, then `/var/lib/dpkg/status`. It runs no command |
@@ -665,6 +665,7 @@ The helper does not evaluate shell code. It knows a closed list of lines:
 *   `alias` with plain text. The name cannot be a command that the helper knows, and no part of it can be a word of a shipped command. So `alias run-parts=...` is not on the list.
 *   Comments, and `echo`, `true`, `:`, `mesg`, `stty`, `clear`, `date`, `uptime`, `uname` and `hostname` with plain words.
 *   The commands of the login files that Debian 11 to 13 and Ubuntu 20.04 to 26.04 ship, word for word. [login_forms.txt](../crates/protocol/src/parse/login_forms.txt) holds them.
+*   The files that packages of these releases ship in `/etc/bash_completion.d`. The helper compares the SHA-256 of the whole file with the list in [completion_files.txt](../crates/protocol/src/parse/completion_files.txt). The name of the file does not count.
 
 A line can set these variables:
 
@@ -682,13 +683,15 @@ The fact also ends this way in these cases:
 *   Two files of `/etc/profile.d` set the same value in different ways. The language of the login decides which one comes last.
 *   A line sets an alias, and a shipped file then reads a file of the package `bash-completion` or `byobu`. The alias can change what that file does. In `/etc/profile.d`, the two can stand in any order, because the language of the login decides the order of the files. The aliases `ll`, `la` and `l` of the shipped `.bashrc` do not count.
 *   One of root's own files for `bash-completion` is not empty, and a shipped file reads it.
+*   `bash-completion` reads a file of `/etc/bash_completion.d` or `/usr/etc/bash_completion.d` that is not on the list, and the file has a command. The place is the first line of the file that is neither empty nor a comment. When a package ships a new version of its file, the fact ends here until the list has that version.
+*   `/etc/bash_completion.d` or `/usr/etc/bash_completion.d` has a file whose name has other characters than letters, digits, `_`, `-` and `.`. An entry whose name is not valid UTF-8 counts too, also a folder, because the helper cannot look it up. The place is then the shipped line that sources `bash-completion`.
 *   `/etc/byobu/autolaunch` exists, and a shipped file tests for it. `byobu` then starts another program at the login.
 *   `/etc/profile` reads a file of `/etc/profile.d` whose name has other characters than letters, digits, `_`, `-` and `.`. The place is then the line of `/etc/profile`.
 *   A value of `PATH` does not start with `$PATH:`, and a shipped line with `run-parts`, `dircolors` or `lesspipe` comes later. Another folder can then hold another program of that name. The place is then the shipped line. `PATH=$PATH:/opt/bin` keeps the value, and `PATH=/opt/bin:$PATH` does not.
 *   A file of `/etc/profile.d` has a shipped command with `eval "$(`, such as `eval "$(dircolors)"`. Another file of the folder can change `PATH` before it. In the `.bashrc` of root, the same command keeps the value.
 *   A shipped line looks for `/etc/profile.d/vte*.sh`, and a file with such a name exists. `/etc/bash.bashrc` of Ubuntu 26.04 has that line.
 *   A file has a NUL character in a line. bash does not read a file with many of them.
-*   The login files have more than 20,000 lines together, or source more than 256 files.
+*   The login files have more than 20,000 lines together, or source more than 256 files. The files of `/etc/bash_completion.d` and `/usr/etc/bash_completion.d` count toward the 256.
 
 On Debian 13 and Ubuntu 26.04, `/etc/profile` calls the program `run-parts` to list `/etc/profile.d`. A program does not start when the variables of the shell are too large, and the login then skips the folder. So the fact also ends at that line in these cases:
 
@@ -699,15 +702,17 @@ On Debian 13 and Ubuntu 26.04, `/etc/profile` calls the program `run-parts` to l
 
 To get a value, change the line to one of the list, or move it out of the login files. If the place is a line that the distribution ships in that file, leave the line as it is. Change what the case names instead, such as the earlier line or the file.
 
+For a place in `/etc/bash_completion.d` or `/usr/etc/bash_completion.d`, a change of that line does not help, because the helper compares the whole file. Move the file to `/usr/local/share/bash-completion/completions/<command>`, where `<command>` is the command that it completes. The login then does not read the file. `bash-completion` loads it when a person first completes that command.
+
 A real login can still differ from `shell_settings` in these cases:
 
-*   The shipped files source files of the packages `bash-completion` and `byobu`. The helper does not read these files, and assumes that they change neither value.
-*   `bash-completion` also sources every file of `/etc/bash_completion.d`. The helper does not read that folder, so it does not see a `umask` that a person or a package puts there. If you do not know all the files of the folder, look at them yourself.
+*   The shipped files source files of the packages `bash-completion` and `byobu`. The helper does not evaluate these files, and assumes that they change neither value.
+*   Some known files of `/etc/bash_completion.d` source another file of their package below `/usr`, such as `/usr/lib/git-core/git-sh-prompt`. The helper does not read that file, and assumes that it changes neither value.
 *   The shipped files run `dircolors`, `lesspipe` and `locale-check` with `eval`. The helper assumes that their output changes neither value.
 *   The environment before the login, such as a `TMOUT` in `/etc/environment`, is not in these files.
 *   A umask that PAM or the program of the login sets is not in these files.
 
-A file that cannot be read ends the fact only when the login reads it. A folder, or a link to `/dev/null`, counts as an empty file, because bash continues after it. A named pipe ends the fact, unless the source command tests the file with `-f` first. bash then skips it.
+A file that cannot be read ends the fact only when the login reads it. A folder, or a link to `/dev/null`, counts as an empty file, because bash continues after it. A named pipe or a socket ends the fact, unless the source command tests the file with `-f` first. bash then skips it. `bash-completion` makes this test for each file of its two folders. So the helper skips everything there that is not a regular file, unless its name is not valid UTF-8.
 
 ### The package facts
 

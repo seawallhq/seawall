@@ -611,15 +611,14 @@ impl Latest {
             self.states
                 .remove(&(target.to_string(), TARGET_LINE.to_string()));
         }
+        let reason = line.pointer("/outputs/reason").and_then(Value::as_str);
+        let place = cannot_tell_place(reason, line.pointer("/outputs/results"));
         self.states.insert(
             (target.to_string(), check.to_string()),
             CheckState {
                 state: state.to_string(),
-                reason: line
-                    .pointer("/outputs/reason")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                place: cannot_tell_place(line.pointer("/outputs/results")).map(str::to_string),
+                reason: reason.map(str::to_string),
+                place: place.map(str::to_string),
                 seq: line.get("seq").cloned().unwrap_or(Value::Null),
                 time: line.get("time").cloned().unwrap_or(Value::Null),
             },
@@ -1016,6 +1015,9 @@ mod tests {
 
     #[test]
     fn status_keeps_the_latest_line_of_each_pair_in_sorted_order() {
+        let unknown_line = serde_json::json!([
+            {"read_reason": "cannot_tell", "detail": "x: cannot tell: /etc/profile line 3"}
+        ]);
         let lines = [
             checked(1, "web-1", "open-port", "finding", Value::Null),
             checked(2, "db-1", "open-port", "clean", Value::Null),
@@ -1067,8 +1069,13 @@ mod tests {
                 l["component"] = Value::from("helper");
                 l
             },
-            // The later run changes the state, and a reason that is not a string counts as null.
-            checked(10, "web-1", "open-port", "clean", Value::from(5)),
+            // The later run changes the state, and a reason that is not a string counts as null. The
+            // place of a read counts only with the reason `cannot_tell`.
+            {
+                let mut l = checked(10, "web-1", "open-port", "clean", Value::from(5));
+                l["outputs"]["results"] = unknown_line.clone();
+                l
+            },
         ];
         // A complete run before them gave both targets a full check.
         let both = ["db-1", "web-1"];
@@ -1080,9 +1087,7 @@ mod tests {
             "check_failed",
             "cannot_tell".into(),
         );
-        unknown["outputs"]["results"] = serde_json::json!([
-            {"read_reason": "cannot_tell", "detail": "x: cannot tell: /etc/profile line 3"}
-        ]);
+        unknown["outputs"]["results"] = unknown_line;
         let lines = [complete("r1", &both, &first), lines.to_vec(), vec![unknown]];
         let o = outcome_of(&lines.concat());
         assert_eq!(
