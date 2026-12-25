@@ -51,7 +51,7 @@ The range tests run these parts on a test range of twelve virtual machines. Each
 
 One program, the range test [crates/range-test](crates/range-test/README.md), runs every case:
 
-*   Its check cases run the checks and expect a finding on each planted machine and none on each clean one. They also compare every check on each stock machine with the expected file of its distribution, in [checks-library/expected/](checks-library/expected/).
+*   Its check cases run the checks and expect a finding on each planted machine and none on each clean one. The one exception is `boot-fips-mode`, which is a finding on every machine, because the kernels of the images have no FIPS mode. They also compare every check on each stock machine with the expected file of its distribution, in [checks-library/expected/](checks-library/expected/).
 *   Its fix cases run each fix and its reverse. The record of one CI run is in [docs/runs/fixes/](docs/runs/fixes/README.md), and the record of a CI run with signed approvals is in [docs/runs/signed-plans/](docs/runs/signed-plans/README.md).
 *   Its other cases send refused inputs through the forced commands. They also check that a machine applies a plan only when the range's approver key signed it. [docs/runs/signed-plans/](docs/runs/signed-plans/README.md) lists the reason that each refused plan of a CI run returned.
 
