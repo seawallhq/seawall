@@ -424,11 +424,15 @@ fn reason_advice(reason: &str) -> String {
             "find out why the target has another host key before you change the pin"
         }
         "helper_checksum_mismatch" | "helper_too_old" => {
-            "do \"Replace an earlier helper\" in helper/install.md first, \
-             then install the current helper on the target"
+            "do the whole of \"Replace an earlier helper\" in helper/install.md on the target, with the \
+             steps of the way in"
         }
-        "cannot_read" | "helper_refused" | "helper_failed" | "unexpected_value" => {
-            "repair the helper or its sudo rule on the target"
+        "helper_refused" => {
+            "repair the helper on the target. When the detail names an earlier version, do \"Replace \
+             an earlier helper\" in helper/install.md"
+        }
+        "cannot_read" | "helper_failed" | "unexpected_value" => {
+            "repair the helper or its four sockets on the target"
         }
         "write_lock_held" => {
             "wait until the run of the helper on the target ends, and look at that process when it \
@@ -469,19 +473,21 @@ fn cancel_advice(error: Option<&str>) -> (String, Wait) {
             "repair the executor's connection to the target, or find out why the host key differs"
         }
         Some("helper_checksum_mismatch" | "helper_too_old") => {
-            "do \"Replace an earlier helper\" in helper/install.md first, \
-             then install the current helper on the target"
+            "do the whole of \"Replace an earlier helper\" in helper/install.md on the target, with the \
+             steps of the way in"
         }
         Some("cannot_read" | "helper_failed") => {
-            "repair the helper or its sudo rule for the write account on the target"
+            "repair the helper or the sockets of the write account on the target"
         }
         Some("helper_refused") => {
             "the target refused the signed plan: outputs.cancel.detail of the record line says why. \
-             With plan_expired and a correct clock, only the wait helps. For any other reason, \
+             With plan_expired and a correct clock, only the wait helps. When it names an earlier \
+             version, do \"Replace an earlier helper\" in helper/install.md. For any other reason, \
              repair the target's approvers file, clock or host key"
         }
         Some("mode_failed" | "no_result") => {
-            "the helper failed to mark the plan as used: look at the target's disk and the helper"
+            "the helper failed to mark the plan as used: look at the sockets of the write account, \
+             the helper and the disk on the target"
         }
         Some("executor_unreachable" | "executor_no_response" | "busy") => {
             "start or repair the executor service"
@@ -1025,7 +1031,7 @@ mod tests {
     fn approve_unknown_says_what_to_repair_for_each_reason() {
         // A reason that the plan's end does not repair has no time to wait until, whatever the
         // `cancel` said.
-        let rows: [(&[&str], &str); 10] = [
+        let rows: [(&[&str], &str); 11] = [
             (
                 &["scope_file_invalid", "not_in_scope"],
                 "repair the scope file, or put the target back into it",
@@ -1049,17 +1055,17 @@ mod tests {
             ),
             (
                 &["helper_checksum_mismatch", "helper_too_old"],
-                "do \"Replace an earlier helper\" in helper/install.md first, \
-                 then install the current helper on the target",
+                "do the whole of \"Replace an earlier helper\" in helper/install.md on the target, with \
+                 the steps of the way in",
             ),
             (
-                &[
-                    "cannot_read",
-                    "helper_refused",
-                    "helper_failed",
-                    "unexpected_value",
-                ],
-                "repair the helper or its sudo rule on the target",
+                &["helper_refused"],
+                "repair the helper on the target. When the detail names an earlier version, do \
+                 \"Replace an earlier helper\" in helper/install.md",
+            ),
+            (
+                &["cannot_read", "helper_failed", "unexpected_value"],
+                "repair the helper or its four sockets on the target",
             ),
             (
                 &["write_lock_held"],
@@ -1129,23 +1135,24 @@ mod tests {
             ),
             (
                 &[Some("helper_checksum_mismatch"), Some("helper_too_old")],
-                "do \"Replace an earlier helper\" in helper/install.md first, \
-                 then install the current helper on the target",
+                "do the whole of \"Replace an earlier helper\" in helper/install.md on the target, with \
+                 the steps of the way in",
             ),
             (
                 &[Some("cannot_read"), Some("helper_failed")],
-                "repair the helper or its sudo rule for the write account on the target",
+                "repair the helper or the sockets of the write account on the target",
             ),
             (
                 &[Some("helper_refused")],
                 "the target refused the signed plan: outputs.cancel.detail of the record line says \
-                 why. With plan_expired and a correct clock, only the wait helps. For any other \
+                 why. With plan_expired and a correct clock, only the wait helps. When it names an \
+                 earlier version, do \"Replace an earlier helper\" in helper/install.md. For any other \
                  reason, repair the target's approvers file, clock or host key",
             ),
             (
                 &[Some("mode_failed"), Some("no_result")],
-                "the helper failed to mark the plan as used: look at the target's disk and the \
-                 helper",
+                "the helper failed to mark the plan as used: look at the sockets of the write \
+                 account, the helper and the disk on the target",
             ),
             (
                 &[

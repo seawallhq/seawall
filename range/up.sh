@@ -84,7 +84,11 @@ ovmf_vars=${SEAWALL_RANGE_OVMF_VARS:-/usr/share/edk2/ovmf/OVMF_VARS.fd}
 helper_var=${SEAWALL_RANGE_HELPER:-}
 plants_var=${SEAWALL_RANGE_PLANTS:-}
 sums=$repo/helper/SHA256SUMS
-sudoers=$repo/helper/sudoers.d/seawall
+# The sockets of the way in and the services behind them, in helper/.
+way_in_units="seawall-check.socket seawall-check@.service
+  seawall-fix-ssh.socket seawall-fix-ssh@.service
+  seawall-fix-account.socket seawall-fix-account@.service
+  seawall-fix-firewall.socket seawall-fix-firewall@.service"
 boot_unit=$repo/helper/seawall-firewall.service
 boot_drop_in=$repo/helper/nftables-seawall.conf
 ruleset_drop_in=$repo/helper/nftables-seawall-ruleset.conf
@@ -409,8 +413,11 @@ if has_loader; then
 else
   echo "up.sh: $qemu lists no device loader: a machine can hang after a restart when the UEFI firmware lacks the edk2 fix e4f99a85" >&2
 fi
-for f in "$ovmf_code" "$ovmf_vars" "$sudoers" "$boot_unit" "$boot_drop_in" "$ruleset_drop_in" "$provision" "$package_lists"; do
+for f in "$ovmf_code" "$ovmf_vars" "$boot_unit" "$boot_drop_in" "$ruleset_drop_in" "$provision" "$package_lists"; do
   [ -r "$f" ] || die "$f is missing"
+done
+for unit in $way_in_units; do
+  [ -r "$repo/helper/$unit" ] || die "$repo/helper/$unit is missing"
 done
 
 # check_helper <binary>: dies unless the SHA-256 of the binary is the amd64 line of helper/SHA256SUMS, which
@@ -660,6 +667,15 @@ b64() {
   base64 <"$1" | tr -d '\n'
 }
 
+# write_file <name> <mode> <source>: an entry of write_files, for /var/lib/seawall-range/<name>.
+write_file() {
+  echo "  - path: /var/lib/seawall-range/$1"
+  echo '    owner: root:root'
+  echo "    permissions: '$2'"
+  echo '    encoding: b64'
+  echo "    content: $(b64 "$3")"
+}
+
 # ---------------------------------------------------------------------------------------
 # 4. Seed, disks and start.
 
@@ -740,19 +756,15 @@ start_machine() {
     echo 'write_files:'
     # The helper binary and the plant script do not go here. They go on the seed as files of
     # their own, below.
-    for entry in "provision.sh:0700:$provision" "provision.env:0600:$run/$name.provision.env" \
-      "sudoers.d/seawall:0440:$sudoers" "approvers:0644:$run/approvers.target" \
-      "seawall-firewall.service:0644:$boot_unit" \
-      "nftables-seawall.conf:0644:$boot_drop_in" \
-      "nftables-seawall-ruleset.conf:0644:$ruleset_drop_in"; do
-      target=${entry%%:*}
-      rest=${entry#*:}
-      echo "  - path: /var/lib/seawall-range/$target"
-      echo '    owner: root:root'
-      echo "    permissions: '${rest%%:*}'"
-      echo '    encoding: b64'
-      echo "    content: $(b64 "${rest#*:}")"
+    write_file provision.sh 0700 "$provision"
+    write_file provision.env 0600 "$run/$name.provision.env"
+    write_file approvers 0644 "$run/approvers.target"
+    for unit in $way_in_units; do
+      write_file "$unit" 0644 "$repo/helper/$unit"
     done
+    write_file seawall-firewall.service 0644 "$boot_unit"
+    write_file nftables-seawall.conf 0644 "$boot_drop_in"
+    write_file nftables-seawall-ruleset.conf 0644 "$ruleset_drop_in"
     echo 'runcmd:'
     echo '  - [/var/lib/seawall-range/provision.sh]'
   } >"$run/$name.user-data"

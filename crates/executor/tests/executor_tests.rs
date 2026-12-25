@@ -885,7 +885,7 @@ fn a_gate_exit_1_is_cannot_read_and_runs_no_mode() {
     let key = random_key();
     let server = SshServer::start(
         &key,
-        Reply::exit(1, "sudo: a password is required\n"),
+        Reply::exit(1, "seawall-helper: cannot read helper_checksum\n"),
         HashMap::new(),
     );
     let executor = Executor::start(
@@ -895,7 +895,10 @@ fn a_gate_exit_1_is_cannot_read_and_runs_no_mode() {
     );
     let response = executor.connect().send(CONFIRM);
     refused(&response, "cannot_read");
-    assert_eq!(response["detail"], "sudo: a password is required");
+    assert_eq!(
+        response["detail"],
+        "seawall-helper: cannot read helper_checksum"
+    );
     assert_eq!(server.take_commands(), [GATE]);
 }
 

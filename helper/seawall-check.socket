@@ -1,0 +1,28 @@
+# seawall-check.socket: the way in for the reads of seawall-read.
+# Installed as /etc/systemd/system/seawall-check.socket, root:root, mode 0644, and enabled.
+# helper/install.md has the steps.
+#
+# The forced command of the SSH key starts "seawall-helper ask" as the plain account, and that front
+# connects here. The mode and the group of the socket file decide who can: only the group seawall-read.
+#
+# MaxConnections= limits the calls that run at the same time. systemd closes a connection over it
+# without a byte, and the front then says that nothing ran.
+#
+# TriggerLimitIntervalSec=0 turns off the limit of starts. On systemd 247 to 252, 200 connections in
+# 2 seconds reach the default limit, and the socket then stays closed until a person starts it again.
+
+[Unit]
+Description=Seawall: the way in for the reads of seawall-read
+
+[Socket]
+ListenStream=/run/seawall-target/check.sock
+SocketUser=root
+SocketGroup=seawall-read
+SocketMode=0660
+DirectoryMode=0755
+Accept=yes
+MaxConnections=16
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=sockets.target

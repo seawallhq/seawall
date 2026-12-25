@@ -1,0 +1,24 @@
+# seawall-fix-firewall@.service: the fixes of the firewall for seawall-write.
+# systemd starts one instance for each connection of seawall-fix-firewall.socket. Installed as
+# /etc/systemd/system/seawall-fix-firewall@.service, root:root, mode 0644. Nobody enables or starts it by
+# hand. helper/install.md has the steps.
+#
+# It runs as root with no other limit. The helper checks every word and the input again, and it runs
+# only the calls of this service.
+#
+# RuntimeMaxSec= ends a run that hangs, so that it gives the lock back. The timer of the change is not
+# in this unit, so it still reverses a change that nobody confirmed.
+#
+# The connection is standard input only. Standard output and standard error go to the journal, so no
+# stray text can reach the connection. "journalctl -u 'seawall-fix-firewall@*'" shows each call.
+
+[Unit]
+Description=Seawall: the fixes of the firewall for seawall-write
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/local/sbin/seawall-helper serve fix-firewall
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+RuntimeMaxSec=300

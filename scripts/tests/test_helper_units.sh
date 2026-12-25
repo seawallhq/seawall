@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Checks the firewall boot unit and the two nftables.service drop-ins in helper/. They start around
-# the network and the mounts, and no local run starts them with systemd, so this test holds the
-# directives that the loader depends on. It runs the shell lines of both drop-ins with stubs in place
-# of the helper, nft and systemctl. It refuses an order that can make a cycle at boot, in the
+# Checks the units in helper/: the sockets of the way in with their services, the firewall boot unit
+# and the two nftables.service drop-ins. No local run starts them with systemd, so this test holds the
+# directives that the way in and the loader depend on. It runs the shell lines of both drop-ins with
+# stubs in place of the helper, nft and systemctl. It refuses an order that can make a cycle at boot, in the
 # files and in altered copies in a temporary folder. It also checks that the test range, the install
-# steps and the uninstall commands name the same paths. It reads only repository files.
+# steps and the uninstall commands name the same paths, and that the uninstall commands have the order
+# that keeps the undo of a fix. It reads only repository files.
 set -uo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 unit="$root/helper/seawall-firewall.service"
@@ -395,10 +396,93 @@ grep -qF "\"$(basename "$unit_path")\"" "$recipe" ||
 grep -qF "\"$tables_dir\"" "$recipe" ||
   fail "the helper does not name $tables_dir"
 
-# The sudo rule does not name the modes.
-if grep -qE 'load-(tables|ruleset)' "$root/helper/sudoers.d/seawall"; then
-  fail "the permission rule names a load mode"
-fi
+# The way in: four sockets, each with a service of its name for each connection.
+way_in="$root/crates/helper/src/way_in.rs"
+names="check fix-ssh fix-account fix-firewall"
+sockets="seawall-check.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket"
+
+# bad_way_in <socket|service> <name> <file>: prints the difference and succeeds when the directives,
+# with their sections, are not the ones of this unit. A lost group or mode opens the socket to
+# another account. A lost TriggerLimitIntervalSec= lets 200 calls close it for good. A lost
+# StandardOutput= or StandardError= puts stray text on the connection.
+bad_way_in() {
+  local kind="$1" name="$2" file="$3" group=seawall-write most=8 about want got
+  case "$name" in
+    check) group=seawall-read most=16 about="the reads of seawall-read" ;;
+    fix-ssh) about="the fixes of the SSH server for seawall-write" ;;
+    fix-account) about="the fixes of the local accounts for seawall-write" ;;
+    fix-firewall) about="the fixes of the firewall for seawall-write" ;;
+    *) fail "bad_way_in has no name $name" ;;
+  esac
+  if [ "$kind" = socket ]; then
+    want="$(printf '%s\n' '[Unit]' "Description=Seawall: the way in for $about" '[Socket]' \
+      "ListenStream=/run/seawall-target/$name.sock" SocketUser=root "SocketGroup=$group" \
+      SocketMode=0660 DirectoryMode=0755 Accept=yes "MaxConnections=$most" \
+      TriggerLimitIntervalSec=0 '[Install]' WantedBy=sockets.target)"
+  else
+    want="$(printf '%s\n' '[Unit]' "Description=Seawall: $about" CollectMode=inactive-or-failed \
+      '[Service]' "ExecStart=/usr/local/sbin/seawall-helper serve $name" StandardInput=socket \
+      StandardOutput=journal StandardError=journal RuntimeMaxSec=300)"
+  fi
+  got="$(grep -v -e '^#' -e '^$' "$file")"
+  [ "$got" != "$want" ] || return 1
+  diff <(echo "$want") <(echo "$got")
+  return 0
+}
+
+for name in $names; do
+  for kind in socket service; do
+    file="$root/helper/seawall-$name.socket"
+    [ "$kind" = socket ] || file="$root/helper/seawall-$name@.service"
+    [ -f "$file" ] || fail "$file is missing"
+    grep -qF "/etc/systemd/system/$(basename "$file")" "$file" || fail "the header of $file lacks its path"
+    why="$(bad_way_in "$kind" "$name" "$file")" && fail "the directives of $file differ: $why"
+    # A copy without one of its lines must not pass.
+    while read -r line; do
+      grep -vxF -- "$line" "$file" >"$scratch/unit"
+      bad_way_in "$kind" "$name" "$scratch/unit" >/dev/null || fail "bad_way_in takes $file without $line"
+    done < <(lines "$file")
+  done
+  # The front connects to this socket, and the service has this name.
+  grep -qF "\"$name\"" "$way_in" || fail "the helper has no service $name"
+done
+for change in fix-ssh:SocketGroup=seawall-write:SocketGroup=seawall-read \
+  check:SocketMode=0660:SocketMode=0666 check:SocketUser=root:SocketUser=seawall-read \
+  check:DirectoryMode=0755:DirectoryMode=0777; do
+  name="${change%%:*}"
+  change="${change#*:}"
+  sed "s/^${change%%:*}\$/${change#*:}/" "$root/helper/seawall-$name.socket" >"$scratch/unit"
+  bad_way_in socket "$name" "$scratch/unit" >/dev/null || fail "bad_way_in takes $name with ${change#*:}"
+done
+for change in StandardOutput=journal:StandardOutput=socket StandardError=journal:StandardError=inherit \
+  RuntimeMaxSec=300:RuntimeMaxSec=infinity; do
+  sed "s/^${change%%:*}\$/${change#*:}/" "$root/helper/seawall-check@.service" >"$scratch/unit"
+  bad_way_in service check "$scratch/unit" >/dev/null || fail "bad_way_in takes a service with ${change#*:}"
+done
+grep -qxF 'pub const SOCKET_DIR: &str = "/run/seawall-target";' "$way_in" ||
+  fail "the helper looks for the sockets in another folder"
+
+# The front waits longer than systemd lets a service run, so an answer is never given up too early.
+wait="$(sed -n 's/^.*const ANSWER_WAIT: Duration = Duration::from_secs(\([0-9]*\));$/\1/p' "$way_in")"
+[ -n "$wait" ] || fail "the helper has no ANSWER_WAIT in seconds"
+[ "$wait" -gt 300 ] || fail "ANSWER_WAIT of $wait seconds is not above RuntimeMaxSec=300"
+
+# The range and the install steps install the eight units, enable the four sockets and give root the
+# login folders. The key line starts the front and not sudo.
+for f in range/provision.sh helper/install.md; do
+  # shellcheck disable=SC2016 # The text of the files.
+  for text in "for unit in seawall-check seawall-fix-ssh seawall-fix-account seawall-fix-firewall; do" \
+    "systemctl enable --now $sockets" /etc/seawall-target/login \
+    'command=\"set -f; exec /usr/local/sbin/seawall-helper ask \$SSH_ORIGINAL_COMMAND\"'; do
+    grep -qF -- "$text" "$root/$f" || fail "$f lacks '$text'"
+  done
+  if grep -qF 'exec sudo' "$root/$f"; then fail "$f has a key line with sudo"; fi
+done
+for name in $names; do
+  for file in "seawall-$name.socket" "seawall-$name@.service"; do
+    grep -qF "$file" "$root/range/up.sh" || fail "range/up.sh does not give the machine $file"
+  done
+done
 
 # The test range and the install steps install and enable the same files.
 for f in range/provision.sh helper/install.md; do
@@ -412,12 +496,74 @@ for f in range/provision.sh helper/install.md; do
   fi
 done
 
-# The uninstall commands of the command line and of docs/install.md remove them.
-for f in crates/cli/src/commands/uninstall.rs docs/install.md; do
-  for text in "systemctl disable seawall-firewall.service" "$unit_path" "$drop_in_path" \
-    "$ruleset_drop_in_path" "$path_drop_in" "systemctl daemon-reload" "rm -rf $tables_dir" "$tables_lock"; do
-    grep -qF "$text" "$root/$f" || fail "$f lacks '$text'"
+# The uninstall commands of the command line and of docs/install.md are the same.
+sed -n '/^pub(crate) const TARGET_COMMANDS/,/^];/p' "$root/crates/cli/src/commands/uninstall.rs" |
+  sed -n 's/^    "\(.*\)",$/\1/p' >"$scratch/commands"
+[ -s "$scratch/commands" ] || fail "uninstall.rs has no TARGET_COMMANDS"
+awk '/^systemctl disable --now seawall-check.socket/ { on = 1 } /^```/ { on = 0 } on' \
+  "$root/docs/install.md" >"$scratch/page"
+diff "$scratch/commands" "$scratch/page" ||
+  fail "docs/install.md and uninstall.rs have different commands for a target"
+
+# bad_uninstall <file>: prints the reason and succeeds when the commands do not come in the order that
+# keeps the undo of a fix that runs when they start.
+bad_uninstall() {
+  local file="$1" last=0 at text
+  while IFS= read -r text; do
+    at="$(grep -nF -- "$text" "$file" | head -n 1 | cut -d: -f1)"
+    if [ -z "$at" ]; then
+      echo "no command has '$text'"
+      return 0
+    fi
+    if [ "$at" -le "$last" ]; then
+      echo "'$text' comes too early"
+      return 0
+    fi
+    last="$at"
+  done <<EOF
+systemctl disable --now $sockets
+while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-fix-*@*.service' | grep -q .; do sleep 1; done
+/usr/local/sbin/seawall-helper inspect pending
+# Undo each listed plan that must not stay: /usr/local/sbin/seawall-helper reverse <plan id>
+systemctl stop 'seawall-reverse-*.timer'
+while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-reverse-*.service' | grep -q .; do sleep 1; done
+systemctl stop 'seawall-check@*.service'
+userdel seawall-read
+userdel seawall-write
+rm -f /usr/local/sbin/seawall-helper
+systemctl daemon-reload
+rm -rf /var/lib/seawall-target
+rm -rf /var/lib/seawall-pending
+EOF
+  if [ "$last" != "$(wc -l <"$file" | tr -d ' ')" ]; then
+    echo "a command comes after the state folders"
+    return 0
+  fi
+  return 1
+}
+
+why="$(bad_uninstall "$scratch/commands")" && fail "the commands for a target: $why"
+# With the timers first, a fix that runs loses its undo.
+{ grep -F "systemctl stop 'seawall-reverse-*.timer'" "$scratch/commands"
+  grep -vF "systemctl stop 'seawall-reverse-*.timer'" "$scratch/commands"; } >"$scratch/altered"
+bad_uninstall "$scratch/altered" >/dev/null || fail "bad_uninstall takes the timers first"
+# Without the wait, the state of a fix that runs goes away under it.
+grep -v 'seawall-fix-\*@\*.service' "$scratch/commands" >"$scratch/altered"
+bad_uninstall "$scratch/altered" >/dev/null || fail "bad_uninstall takes no wait for the fixes"
+{ grep -F "rm -rf /var/lib/seawall-target" "$scratch/commands"
+  grep -vF "rm -rf /var/lib/seawall-target" "$scratch/commands"; } >"$scratch/altered"
+bad_uninstall "$scratch/altered" >/dev/null || fail "bad_uninstall takes the state folders first"
+
+# They remove every file that the install steps put on the target.
+for name in $names; do
+  for text in "/etc/systemd/system/seawall-$name.socket" "/etc/systemd/system/seawall-$name@.service"; do
+    grep -qF "$text" < <(grep -F "rm -f " "$scratch/commands") || fail "the uninstall commands leave $text"
   done
+done
+for text in "systemctl disable seawall-firewall.service" "$unit_path" "$drop_in_path" \
+  "$ruleset_drop_in_path" "$path_drop_in" "rm -rf $tables_dir" "$tables_lock" \
+  /etc/seawall-target/login /etc/sudoers.d/seawall /var/lib/seawall-read /var/lib/seawall-write; do
+  grep -qF "$text" "$scratch/commands" || fail "the uninstall commands lack '$text'"
 done
 
 echo "test_helper_units: PASS"

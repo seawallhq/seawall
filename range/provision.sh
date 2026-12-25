@@ -1,11 +1,12 @@
 #!/bin/sh
 # range/provision.sh: provisions one range machine. It runs as root, inside the machine, from the
 # cloud-init runcmd that range/up.sh writes. up.sh puts this script, the file provision.env and
-# staging copies of the permission rule, of the approvers file, of the boot unit
+# staging copies of the units of the way in, of the approvers file, of the boot unit
 # seawall-firewall.service and of the nftables.service drop-ins in /var/lib/seawall-range/. The amd64
 # helper binary and the machine's plant script plants.sh are on the cloud-init seed, the vfat disk
-# with the label CIDATA. The steps follow helper/install.md. Beyond them, it installs and starts qemu-guest-agent, the admin channel of
-# the range (range/README.md), and adds no account, sudo rule or SSH setting for it.
+# with the label CIDATA. The steps follow helper/install.md. Beyond them, it installs and starts
+# qemu-guest-agent, the admin channel of the range (range/README.md), and adds no account, sudo rule
+# or SSH setting for it.
 #
 # The role of the machine (range/machines.toml) sets the apt sources:
 #   clean, planted  the sources become the dated snapshot of the image, and python3 is installed
@@ -312,23 +313,25 @@ EOF
 fi
 
 step accounts
-# Step 2: the two accounts. useradd on Debian 12 makes a home folder with mode 0755 by default.
+# Step 2: the two accounts, with login folders that root owns.
+install -d -o root -g root -m 0755 /etc/seawall-target /etc/seawall-target/login
 for account in seawall-read seawall-write; do
-  useradd --system --user-group --create-home --home-dir "/var/lib/$account" --shell /bin/sh --password '*' --key HOME_MODE=0700 "$account"
+  useradd --system --user-group --no-create-home --home-dir "/etc/seawall-target/login/$account" --shell /bin/sh --password '*' "$account"
+  install -d -o root -g "$account" -m 0750 "/etc/seawall-target/login/$account" "/etc/seawall-target/login/$account/.ssh"
 done
 
-# Step 4: the permission rule.
-visudo -cf "$stage/sudoers.d/seawall"
-install -o root -g root -m 0440 "$stage/sudoers.d/seawall" /etc/sudoers.d/seawall
-visudo -c
+# Step 4: the way in, four sockets with a service each.
+for unit in seawall-check seawall-fix-ssh seawall-fix-account seawall-fix-firewall; do
+  install -o root -g root -m 0644 "$stage/$unit.socket" "$stage/$unit@.service" /etc/systemd/system/
+done
+systemctl daemon-reload
+systemctl enable --now seawall-check.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
 
 # Step 5: the public keys, with the forced command.
 install_key() {
-  install -d -o "$1" -g "$1" -m 0700 "/var/lib/$1/.ssh"
-  printf '%s\n' "restrict,command=\"set -f; exec sudo -n /usr/local/sbin/seawall-helper \$SSH_ORIGINAL_COMMAND\" $2" \
-    >"/var/lib/$1/.ssh/authorized_keys"
-  chown "$1:$1" "/var/lib/$1/.ssh/authorized_keys"
-  chmod 0600 "/var/lib/$1/.ssh/authorized_keys"
+  file=/etc/seawall-target/login/$1/.ssh/authorized_keys
+  install -o root -g "$1" -m 0640 /dev/null "$file"
+  printf '%s\n' "restrict,command=\"set -f; exec /usr/local/sbin/seawall-helper ask \$SSH_ORIGINAL_COMMAND\" $2" >"$file"
 }
 install_key seawall-read "$SEAWALL_READ_KEY"
 install_key seawall-write "$SEAWALL_WRITE_KEY"
@@ -363,7 +366,6 @@ fi
 
 step helper
 # Step 6: the approvers file, with the range's test approver key.
-install -d -o root -g root -m 0755 /etc/seawall-target
 install -o root -g root -m 0644 "$stage/approvers" /etc/seawall-target/approvers
 
 # The boot unit of the firewall tables and the drop-ins of nftables.service. The unit is only

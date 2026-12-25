@@ -47,14 +47,14 @@ The invariant holds with a replayed apply too. `Replay` requires `toolUp`, becau
 
 ## The model sizes
 
-The constants stay small, so that the whole suite finishes in less than a minute:
+The constants stay small, so that the whole suite finishes in about a minute:
 
-*   FixFlow: two plans on one target, the first of which can be replayed, one crash or reboot. About 1,753,000 distinct states.
-*   FixFlow with a restart (`FixFlow.Recovery.cfg`): one plan that can be replayed, one restart of the gateway, one crash or reboot. About 381,000 distinct states. With two plans, a check did not end in 4 minutes.
+*   FixFlow: two plans on one target, the first of which can be replayed, one crash or reboot. About 2,002,000 distinct states.
+*   FixFlow with a restart (`FixFlow.Recovery.cfg`): one plan that can be replayed, one restart of the gateway, one crash or reboot. About 405,000 distinct states. With two plans, a check did not end in 4 minutes.
 *   SignedPlans: two blocks, two enrolled keys and a rogue key, and two helper processes at once. The clock runs from 0 to 4, with a day of 1. Each helper process has the signed recipe or another one. About 511,000 distinct states.
 *   Record: one plan, one restart of the gateway, and plan logs of at most 7 lines. Every record write can fail. About 404,000 distinct states.
 
-On a busy laptop with 10 cores, `everystate test specs/suite.json` checks the 25 configs in about 47 seconds. The slowest config, `FixFlow.cfg`, takes all of that time, and the others run beside it. `SignedPlans.cfg` takes about 31 seconds.
+On a busy laptop with 10 cores, `everystate test specs/suite.json` checks the 25 configs in about 65 seconds. The slowest config, `FixFlow.cfg`, takes all of that time, and the others run beside it. `SignedPlans.cfg` takes about 35 seconds.
 
 `View` of FixFlow makes the compared state smaller and removes no behavior. It leaves out of the compared state a value that no later step and no invariant reads, such as the reason of a reverse that has ended. The comment of `View` in [FixFlow.tla](FixFlow.tla) names each value.
 
@@ -190,12 +190,13 @@ The case signs its blocks itself, outside the gateway. The trace starts with a `
 *   SignedPlans compares the recipe at `apply` only, as the helper does. It does not model `confirm` and `reverse`, which use the recipe of the helper that is installed then ([docs/threat-model.md](../docs/threat-model.md), "Limits").
 *   SignedPlans leaves out the upper bound of the expiry check, 7 days and 5 minutes. Its clock is too small for it.
 *   FixFlow takes a step, its take-effect check and the restore of a failed step as one action. So the model never crashes between them. The saved state is in place before the step either way.
+*   FixFlow takes a `reverse` as one action too. So the model never crashes between the restore, the stop of the timer and the removal of the saved state. The tests of `crates/helper` end a `reverse` in the restore and right after it.
 *   FixFlow does not model a power loss that removes the nonce file of a claim that did not reach the disk. The block can then run again, although the plan ended `failed`. [docs/threat-model.md](../docs/threat-model.md), "Limits", names this case.
 *   A trace of a record does not tell a lost answer of `apply` from an `apply` that the executor refused. `FixFlow.cfg` and `FixFlow.Recovery.cfg` check the settlement of both.
 
 ## Model findings
 
-The model checker found no place where the code on main and the design disagree. It found two gaps. The first goes to a follow-up task, and TEST-2397 fixed the second:
+The model checker found no place where the code on main and the design disagree. It found two gaps, and both are fixed:
 
-*   Uninstall while a write mode runs. The uninstall commands stop the guard timers, then remove the saved states, with no lock. An `apply` that runs in between arms its timer after the stop, and the timer then fires on a removed saved state. FixFlow starts the uninstall only on a target where no write mode runs. The design does not say whether uninstall refuses, or warns about, a target with a running or armed plan.
+*   Uninstall while a write mode runs. The uninstall commands stopped the guard timers and then removed the saved states, with no lock. An `apply` that ran in between armed its timer after the stop. The timer then fired on a removed saved state. Fixed: the commands first close the sockets, so no new call starts, and wait until the running fixes end. Then they list `pending`, so that a person can reverse each plan that must not stay. After that, they stop the timers and wait for a `reverse` that a timer started. They remove the saved states last. `scripts/tests/test_helper_units.sh` checks this order. FixFlow starts the uninstall only while no helper process runs, which stands for the closed sockets and the first wait. It leaves out the list of `pending` with a person's reverses, and a `reverse` that still runs when the timers stop. It also leaves out a write mode that a person starts as root on the target, because that run uses no socket.
 *   A replayed apply against the gateway's own apply. A compromised executor that sends the signed block twice can let its copy take the lock first. The gateway's `apply` then waited 60 seconds, exited 1 and was recorded `failed`, while the step of the copy was applied. Fixed: `apply` now exits 3 when another run holds the plan id. After the lock wait, it claims the nonce of its block. It exits 3 when a copy claimed the nonce first, and 1 otherwise, so a later copy gets `plan_replayed`. The executor answers `plan_in_use`, and the gateway records the apply outcome `unknown` with that reason. `AppliedConfirmedOrReversed` holds with replays allowed, and `FixFlow.MarkInUse.cfg` shows that it catches the old behavior.

@@ -78,7 +78,8 @@ fn sudoers_clean_machines() {
         } else {
             "/etc/sudoers root ALL:ALL - ALL\n/etc/sudoers %admin ALL - ALL\n/etc/sudoers %sudo ALL:ALL - ALL"
         };
-        assert_eq!(value, want);
+        // The machine had the rule of an earlier version.
+        assert_eq!(value, [want, OLD_LINES[0], OLD_LINES[1]].join("\n"));
         assert!(Fact::SudoRules.can_print(&value));
     }
 }
@@ -123,7 +124,10 @@ fn sudoers_edge_machines() {
             "!guest,+ng,%#33,%:nug :adm - ALL",
         ]
         .map(|line| format!("/etc/sudoers.d/10-a {line}"));
-        assert_eq!(drop_in, want.join("\n"));
+        assert_eq!(
+            drop_in,
+            [&want.join("\n"), OLD_LINES[0], OLD_LINES[1]].join("\n")
+        );
         for value in [&defaults, &rules] {
             assert!(!value.contains(TOKEN), "{value}");
         }
@@ -782,8 +786,7 @@ fn sudoers_plain_and_expanded_rules_must_pair() {
 fn sudoers_the_file_of_a_rule() {
     let x = "guest ALL = /x\n";
     let y = "guest ALL = /y\n";
-    let installed = installed_sudoers();
-    let own = installed.split_inclusive('\n').next().unwrap();
+    let own = OLD_RULE.split_inclusive('\n').next().unwrap();
     let merged = format!("{x}\n{y}\n{x}\n{own}\n{own}");
     let rules = |files: &[(&str, &str)]| {
         let value = sudoers::rules(&merged, &merged, &sudo_drop_ins(files)).unwrap();
@@ -791,11 +794,11 @@ fn sudoers_the_file_of_a_rule() {
         value
     };
     let helper = "seawall-read root NOPASSWD /usr/local/sbin/seawall-helper";
-    // Equal texts in two files are two lines, and Seawall's rule in another file shows.
+    // Equal texts in two files are two lines.
     assert_eq!(
         rules(&[("a b", x), ("b", own), ("c", x), ("seawall", own)]),
         format!(
-            "/etc/sudoers.d/a\\040b guest - - /x\n/etc/sudoers guest - - /y\n/etc/sudoers.d/c guest - - /x\n/etc/sudoers.d/b {helper}"
+            "/etc/sudoers.d/a\\040b guest - - /x\n/etc/sudoers guest - - /y\n/etc/sudoers.d/c guest - - /x\n/etc/sudoers.d/b {helper}\n/etc/sudoers.d/seawall {helper}"
         )
     );
     // Without a claim, a rule is of the main file. A rule that is gone claims none.
@@ -837,72 +840,29 @@ fn sudoers_bytes_that_are_no_utf8() {
     assert!(Fact::SudoDefaults.can_print(&value));
 }
 
-/// The rules of `helper/sudoers.d/seawall`, each on a line in the form that `cvtsudoers` prints.
-fn installed_sudoers() -> String {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../helper/sudoers.d/seawall"
-    );
-    std::fs::read_to_string(path)
-        .unwrap()
-        .lines()
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(|l| format!("{}\n", l.replacen(" ALL=(root) ", " ALL = (root) ", 1)))
-        .collect()
-}
+/// The rule that an earlier version of Seawall installed as `/etc/sudoers.d/seawall`, in the form that
+/// `cvtsudoers` prints.
+const OLD_RULE: &str = "\
+seawall-read ALL = (root) NOPASSWD: /usr/local/sbin/seawall-helper inspect, /usr/local/sbin/seawall-helper inspect *
+seawall-write ALL = (root) NOPASSWD: /usr/local/sbin/seawall-helper apply, /usr/local/sbin/seawall-helper apply *, /usr/local/sbin/seawall-helper confirm, /usr/local/sbin/seawall-helper confirm *, /usr/local/sbin/seawall-helper reverse, /usr/local/sbin/seawall-helper reverse *, /usr/local/sbin/seawall-helper inspect helper_checksum
+";
 
-/// Seawall's drop-in hides only the rules that Seawall installs.
+/// The two lines of [`OLD_RULE`].
+const OLD_LINES: [&str; 2] = [
+    "/etc/sudoers.d/seawall seawall-read root NOPASSWD /usr/local/sbin/seawall-helper",
+    "/etc/sudoers.d/seawall seawall-write root NOPASSWD /usr/local/sbin/seawall-helper",
+];
+
+/// The fault: a rule that an earlier version left on the target stays hidden.
 #[test]
-fn sudoers_the_drop_in_of_seawall() {
-    let installed = installed_sudoers();
-    let rules = |seawall: &str| {
-        let value =
-            sudoers::rules(seawall, seawall, &sudo_drop_ins(&[("seawall", seawall)])).unwrap();
-        assert!(Fact::SudoRules.can_print(&value), "{value}");
-        value
-    };
-    assert_eq!(installed.lines().count(), 2);
-    assert_eq!(rules(&installed), "none");
-    let [read, write] = installed.lines().collect::<Vec<_>>()[..] else {
-        panic!("{installed}");
-    };
-    let helper = "NOPASSWD /usr/local/sbin/seawall-helper";
-    for (other, want) in [
-        // An added rule.
-        (
-            "guest ALL = (ALL) NOPASSWD: ALL".to_string(),
-            "guest ALL NOPASSWD ALL".to_string(),
-        ),
-        // Changed copies of an installed rule: a wider command, another user, another run-as, one
-        // command less.
-        (
-            read.replace("inspect *", "*"),
-            format!("seawall-read root {helper}"),
-        ),
-        (
-            read.replace("seawall-read", "guest"),
-            format!("guest root {helper}"),
-        ),
-        (
-            write.replace("(root)", "(ALL)"),
-            format!("seawall-write ALL {helper}"),
-        ),
-        (
-            write.replace(
-                ", /usr/local/sbin/seawall-helper inspect helper_checksum",
-                "",
-            ),
-            format!("seawall-write root {helper}"),
-        ),
-    ] {
-        assert!(!installed.contains(&format!("{other}\n")), "{other}");
-        let want = format!("/etc/sudoers.d/seawall {want}");
-        assert_eq!(rules(&format!("{installed}{other}\n")), want, "{other}");
-        assert_eq!(rules(&format!("{other}\n{installed}")), want, "{other}");
-    }
+fn sudoers_the_rule_of_an_earlier_version_shows() {
+    let files = sudo_drop_ins(&[("seawall", OLD_RULE)]);
+    let value = sudoers::rules(OLD_RULE, OLD_RULE, &files).unwrap();
+    assert_eq!(value, OLD_LINES.join("\n"));
+    assert!(Fact::SudoRules.can_print(&value));
 }
 
-/// The recorded output of machines whose `/etc/sudoers.d/seawall` holds the installed rules, a rule
+/// The recorded output of machines whose `/etc/sudoers.d/seawall` holds the rule of an earlier version, a rule
 /// for `guest`, a changed copy of a rule and an `@include` of a file with a rule for `%ops`.
 #[test]
 fn sudoers_a_changed_drop_in_of_seawall() {
@@ -916,8 +876,9 @@ fn sudoers_a_changed_drop_in_of_seawall() {
         assert_eq!(
             lines,
             [
+                OLD_LINES[0],
                 "/etc/sudoers.d/seawall guest ALL NOPASSWD ALL",
-                "/etc/sudoers.d/seawall seawall-write root NOPASSWD /usr/local/sbin/seawall-helper",
+                OLD_LINES[1],
                 "/etc/sudoers.d/seawall %ops ALL - ALL",
             ]
         );

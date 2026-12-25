@@ -958,7 +958,7 @@ fn scope_check_when_the_helper_cannot_read() {
     let reply = Reply {
         exit: 1,
         stdout: String::new(),
-        stderr: "sudo: a password is required\n".into(),
+        stderr: "seawall-helper: cannot read helper_checksum\n".into(),
     };
     let server = SshServer::start(&key, reply);
     let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
@@ -969,7 +969,7 @@ fn scope_check_when_the_helper_cannot_read() {
     assert_eq!(lines[0]["outputs"]["reason"], "cannot_read");
     assert_eq!(
         lines[0]["outputs"]["detail"],
-        "sudo: a password is required"
+        "seawall-helper: cannot read helper_checksum"
     );
 }
 
@@ -7961,6 +7961,17 @@ fn a_whole_refusal_or_failure_of_the_batch() {
         stderr: "seawall-helper: cannot write batch\n".into(),
     };
     server.set_reply("inspect batch", failed);
+    let error = batch(&server, &key, &batch_reads(), later(30)).unwrap_err();
+    assert_eq!(error.reason(), "helper_failed");
+
+    // A cut answer: the entries that came through whole are no result of the batch.
+    let header = protocol::batch::header(1, protocol::batch::EntryStatus::Ok, 5);
+    let cut = Reply {
+        exit: protocol::EXIT_UNKNOWN.try_into().unwrap(),
+        stdout: format!("{header}value\n"),
+        stderr: "seawall-helper: the answer is cut\n".into(),
+    };
+    server.set_reply("inspect batch", cut);
     let error = batch(&server, &key, &batch_reads(), later(30)).unwrap_err();
     assert_eq!(error.reason(), "helper_failed");
 }

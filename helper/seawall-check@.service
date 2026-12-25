@@ -1,0 +1,24 @@
+# seawall-check@.service: the reads of seawall-read.
+# systemd starts one instance for each connection of seawall-check.socket. Installed as
+# /etc/systemd/system/seawall-check@.service, root:root, mode 0644. Nobody enables or starts it by
+# hand. helper/install.md has the steps.
+#
+# It runs as root with no other limit. The helper checks every word and the input again, and it runs
+# only the calls of this service.
+#
+# RuntimeMaxSec= ends a run that hangs. The answer then has no last frame, and the front says that the
+# result is unknown.
+#
+# The connection is standard input only. Standard output and standard error go to the journal, so no
+# stray text can reach the connection. "journalctl -u 'seawall-check@*'" shows each call.
+
+[Unit]
+Description=Seawall: the reads of seawall-read
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/local/sbin/seawall-helper serve check
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+RuntimeMaxSec=300

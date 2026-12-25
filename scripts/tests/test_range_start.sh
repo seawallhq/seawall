@@ -19,7 +19,7 @@ fail() {
   failures=$((failures + 1))
 }
 
-for name in die get_optional get has_loader image_file lists_name copy_lists b64 log_stem start_machine; do
+for name in die get_optional get has_loader image_file lists_name copy_lists b64 write_file log_stem start_machine; do
   sed -n "/^$name() {\$/,/^}\$/p" "$root/range/up.sh" >"$work/one.sh"
   if [ "$(tail -n 1 "$work/one.sh")" != '}' ]; then
     echo "test_range_start: FAIL range/up.sh has no function $name"
@@ -41,7 +41,7 @@ here=$(dirname "$0")
 run=$dir/run
 qemu=$here/bin/qemu
 memory=1024 cpus=1 disk=8 lifetime=4h
-ovmf_code=$here/code.fd ovmf_vars=$here/vars.fd helper=$here/file provision=$here/file sudoers=$here/file
+ovmf_code=$here/code.fd ovmf_vars=$here/vars.fd helper=$here/file provision=$here/file way_in_units=
 boot_unit=$here/file boot_drop_in=$here/file ruleset_drop_in=$here/file machines_file=$here/machines.toml
 conf='machine.1 name m
 machine.1 ssh_port 2201

@@ -23,7 +23,7 @@ The helper runs the programs of the program table, reads the files and passes th
 
 ## Files
 
-*   [src/lib.rs](src/lib.rs): the modules, the exit codes 0, 1, 2, 3 and 64, and the plan id and guard delay limits.
+*   [src/lib.rs](src/lib.rs): the modules, the exit codes 0, 1, 2, 3, 4 and 64, and the plan id and guard delay limits.
     Also `SIGNED_PLANS_REQUIRED`, which is `true`: the helper's `apply` refuses a plan that comes with no signature.
 *   [src/facts/](src/facts/): one file for each fact, or for facts that share a parser, with the record of the fact.
     The record holds the name, whether the helper reads the fact, the form of its arguments and of its value, and its output limit.
@@ -31,6 +31,7 @@ The helper runs the programs of the program table, reads the files and passes th
     `mod.rs` holds the one list of the facts, sorted by name, and `Fact`.
     `forms.rs` holds the parts that the records are made of, such as `ValueForm` and `FieldForm`.
     The area-file loader reads there which comparisons fit a value.
+*   [src/frames.rs](src/frames.rs): the frames of an answer that passes a socket of the way in: a greeting, the two output streams and a last frame with the exit code.
 *   [src/batch.rs](src/batch.rs): the input rules of `inspect batch` and their reasons, and the framing of its output, which it writes and reads back.
     "Batched reads" of [docs/designs/check_library.md](../../docs/designs/check_library.md) gives both.
 *   [src/plan_block.rs](src/plan_block.rs): `PlanBlock`, which writes and parses the eleven lines of the plan block, its `Finding`, and `format_utc` and `parse_utc` for its `not-after` time.
@@ -91,6 +92,7 @@ The helper runs the programs of the program table, reads the files and passes th
     "Firewall values" of [docs/designs/check_library.md](../../docs/designs/check_library.md) defines the values.
 *   [src/parse/approvers.rs](src/parse/approvers.rs): the keys of `/etc/seawall-target/approvers`, the line `hardware-keys-only`, the reasons of an invalid file and the value of `approver_keys`.
 *   [src/parse/systemd_show.rs](src/parse/systemd_show.rs): `unit` and `active_units` from `systemctl show`.
+    `active_units` leaves out the running services of Seawall's own sockets, unless one has failed.
 *   [src/parse/config.rs](src/parse/config.rs): `config_value`, with one function for each file syntax.
     The syntaxes with include lines have their own files in [src/parse/config/](src/parse/config/): `chrony`, `rsyslog`, `ssh_client` and `aide`.
     The caller gives the texts of the included files.

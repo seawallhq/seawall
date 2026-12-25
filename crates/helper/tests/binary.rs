@@ -73,6 +73,69 @@ fn the_binary_refuses_every_refused_case() {
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
+/// The words after `ask` get the same checks before a socket is looked for. A mode that only the units
+/// of a target call is unknown there. On a machine with no socket, a checked call says so.
+#[test]
+fn ask_checks_the_words_first() {
+    let stderr = |words: &[&str], code| {
+        let out = run(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>());
+        assert_eq!(out.status.code(), Some(code), "{words:?}");
+        assert!(out.stdout.is_empty(), "{words:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    for (words, reason) in [
+        (&["ask"][..], "no mode"),
+        (&["ask", "load-tables"], "unknown mode"),
+        (&["ask", "serve", "check"], "unknown mode"),
+        (&["ask", "inspect", "scan"], "unknown fact"),
+        (&["serve"], "serve takes the name of a service"),
+        (&["serve", "fix"], "unknown service"),
+    ] {
+        assert_eq!(stderr(words, 64), format!("seawall-helper: {reason}\n"));
+    }
+    let reason = stderr(&["ask", "inspect", "pending"], 1);
+    let start = "seawall-helper: cannot reach /run/seawall-target/check.sock: ";
+    assert!(reason.starts_with(start), "{reason}");
+}
+
+/// The fault: a target where only the helper was replaced keeps the way to root of its sudo rule.
+#[test]
+fn a_call_through_the_old_sudo_rule_is_refused() {
+    let call = |user: Option<&str>, words: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_seawall-helper"));
+        command.args(words).stdin(Stdio::null());
+        match user {
+            Some(user) => command.env("SUDO_USER", user),
+            None => command.env_remove("SUDO_USER"),
+        };
+        command.output().expect("the helper starts")
+    };
+    let calls: [&[&str]; 6] = [
+        &["inspect", "os_release"],
+        &["inspect", "helper_checksum"],
+        &["apply", "ssh_disable_password_login", "p1"],
+        &["confirm", "p1"],
+        &["reverse", "p1"],
+        &["ask", "inspect", "pending"],
+    ];
+    for user in ["seawall-read", "seawall-write"] {
+        for words in calls {
+            let out = call(Some(user), words);
+            assert_eq!(out.status.code(), Some(64), "{user} {words:?}");
+            assert!(out.stdout.is_empty(), "{user} {words:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&out.stderr),
+                "seawall-helper: this way in is from an earlier version: do \"Replace an earlier \
+                 helper\" in helper/install.md\n"
+            );
+        }
+    }
+    for user in [None, Some("admin"), Some("seawall-reader")] {
+        let out = call(user, &["inspect", "os_release"]);
+        assert_eq!(out.status.code(), Some(0), "{user:?}");
+    }
+}
+
 #[test]
 fn the_binary_accepts_every_accepted_case() {
     let mut calls = common::accepted_read_only();

@@ -97,7 +97,10 @@ mod tests {
                 value.contains("/etc/sudoers.d/10-a guest ALL NOPASSWD ALL"),
                 "{value}"
             );
-            assert!(!value.contains("seawall"), "{value}");
+            assert!(
+                value.contains("\n/etc/sudoers.d/seawall seawall-read root NOPASSWD "),
+                "{value}"
+            );
             assert_eq!(
                 *fake.ran.borrow(),
                 [
@@ -182,13 +185,6 @@ mod tests {
             .read(Fact::SudoRules, None)
             .unwrap();
         assert_eq!(failed, all.replace("/etc/sudoers.d/10-a ", "/etc/sudoers "));
-        // Seawall's own rules show when its file cannot be read.
-        let own = sudo_host("debian")
-            .signal(&drop_in_call("seawall"))
-            .read(Fact::SudoRules, None)
-            .unwrap();
-        assert!(own.starts_with(&all));
-        assert!(own.contains("\n/etc/sudoers seawall-read root NOPASSWD "));
     }
 
     #[test]

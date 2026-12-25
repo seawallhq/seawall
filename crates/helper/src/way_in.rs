@@ -1,0 +1,869 @@
+//! The way in from an SSH key to a mode of the helper, in two halves that are both this program.
+//!
+//! [`ask`] is the front. The forced command of the key starts it as the plain account, so it has no
+//! right that the account does not have. It checks the words, picks one socket of [`SOCKET_DIR`],
+//! sends the words and the standard input there, and passes the answer back.
+//!
+//! [`serve`] is the service behind a socket. systemd starts one instance as root for each connection
+//! (`helper/seawall-check.socket` and its three siblings). The mode and the group of the socket file
+//! decide who can connect. The service trusts nothing from the front: it checks the words and the
+//! input again, and it runs only the modes of its own socket ([`Service::serves`]).
+//!
+//! The frames between them are those of [`protocol::frames`]. The front tells two failures apart.
+//! Without a hello it sent nothing, so nothing ran: [`EXIT_CANNOT`]. After it sent the request, an
+//! answer without its last frame gives [`EXIT_UNKNOWN`]: the run can have ended in any way.
+//!
+//! A front that is gone does not stop a run. The service ignores each failed write to the connection
+//! and to the journal, so a broken SSH connection never cuts a fix or its undo in the middle.
+//!
+//! The folders, the limits of time and the function that performs a command are arguments, so the
+//! unit tests run on every host.
+
+use std::ffi::OsStr;
+use std::io::{self, BufWriter, Read, Write};
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use protocol::batch::MAX_BYTES;
+use protocol::facts::{Fact, escape};
+use protocol::frames::{self, FrameError, Kind as Frame, read_frame, write_frame};
+use protocol::{EXIT_CANNOT, EXIT_REFUSED, EXIT_UNKNOWN};
+
+use crate::kind::Kind;
+use crate::signature::Reason;
+use crate::{Command, PREFIX, Refusal, parse_args, read_batch};
+
+/// The folder of the four sockets, which the socket units make.
+pub const SOCKET_DIR: &str = "/run/seawall-target";
+/// How long the front waits for the hello of the service, the connect included.
+pub const HELLO_WAIT: Duration = Duration::from_secs(10);
+/// How long the front waits for the whole answer. It is longer than `RuntimeMaxSec=` of the services,
+/// so systemd ends a run that hangs before the front gives up.
+pub const ANSWER_WAIT: Duration = Duration::from_secs(310);
+/// How long the service waits for the whole request.
+pub const REQUEST_WAIT: Duration = Duration::from_secs(10);
+
+/// The most words of a request.
+const MAX_WORDS: usize = 64;
+/// The most bytes of all words of a request together.
+const MAX_WORD_BYTES: usize = 8192;
+/// The most bytes of standard input in a request: one more than a batch can have, so that the check
+/// of the batch refuses a longer one with its own reason.
+const MAX_INPUT: usize = MAX_BYTES + 1;
+
+/// The accounts that an earlier version let run the helper through sudo.
+const ACCOUNTS: [&str; 2] = ["seawall-read", "seawall-write"];
+
+/// The reason for every call that comes through the sudo rule of an earlier version, or `None`.
+/// `sudo_user` is the value of `SUDO_USER`, which sudo sets to the account that called it and which
+/// that account cannot change. A person who uses sudo has a name of their own there.
+///
+/// Without this, a target where only the helper was replaced would keep the way to root that the
+/// sockets are there to close.
+pub fn refuse_old_way_in(sudo_user: Option<&OsStr>) -> Option<Refusal> {
+    let account = sudo_user?;
+    ACCOUNTS.iter().any(|name| account == *name).then(|| {
+        Refusal::new(
+            "this way in is from an earlier version: do \"Replace an earlier helper\" in \
+             helper/install.md",
+        )
+    })
+}
+
+/// A service behind a socket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Service {
+    /// The reads, for `seawall-read`.
+    Check,
+    /// The fixes of one kind, for `seawall-write`.
+    Fix(Kind),
+}
+
+impl Service {
+    /// Every service.
+    pub const ALL: [Self; 4] = [
+        Self::Check,
+        Self::Fix(Kind::Ssh),
+        Self::Fix(Kind::Account),
+        Self::Fix(Kind::Firewall),
+    ];
+
+    /// The word after `serve`, and the name of the socket file without `.sock`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Check => "check",
+            Self::Fix(Kind::Ssh) => "fix-ssh",
+            Self::Fix(Kind::Account) => "fix-account",
+            Self::Fix(Kind::Firewall) => "fix-firewall",
+        }
+    }
+
+    /// The service of the words after `serve`.
+    pub fn from_words(words: &[&str]) -> Result<Self, Refusal> {
+        let [name] = words else {
+            return Err(Refusal::new("serve takes the name of a service"));
+        };
+        Self::ALL
+            .into_iter()
+            .find(|service| service.name() == *name)
+            .ok_or_else(|| Refusal::new("unknown service"))
+    }
+
+    /// Whether the service runs the command. A fix service applies only its own kind. It confirms and
+    /// reverses a plan of every kind, as the helper itself does, so a front that picked another fix
+    /// socket changes no result.
+    fn serves(self, command: &Command) -> bool {
+        match (self, command) {
+            (Self::Check, Command::Inspect { .. } | Command::InspectBatch) => true,
+            (Self::Fix(kind), Command::Apply { step, .. } | Command::Cancel { step, .. }) => {
+                Kind::of(*step) == Some(kind)
+            }
+            (Self::Fix(_), Command::Confirm { .. } | Command::Reverse { .. }) => true,
+            _ => false,
+        }
+    }
+
+    /// The service that a front asks. For `confirm` and `reverse`, the names of the waiting plans in
+    /// `pending` tell the kind. A plan with no name goes to the first fix service, which answers as the
+    /// helper does for an unknown plan.
+    fn of(command: &Command, pending: &Path) -> Self {
+        match command {
+            Command::Apply { step, .. } | Command::Cancel { step, .. } => {
+                Self::Fix(Kind::of(*step).unwrap_or(Kind::Ssh))
+            }
+            Command::Confirm { plan_id } | Command::Reverse { plan_id } => {
+                let named = |kind: &Kind| {
+                    let name = pending.join(kind.folder()).join(plan_id);
+                    name.symlink_metadata().is_ok()
+                };
+                Self::Fix(Kind::ALL.into_iter().find(named).unwrap_or(Kind::Ssh))
+            }
+            _ => Self::Check,
+        }
+    }
+}
+
+/// The checks of [`parse_args`], without the modes that only the units of a target call.
+fn parse_call(words: &[&str]) -> Result<Command, Refusal> {
+    match words.first() {
+        Some(&("load-tables" | "load-ruleset")) => Err(Refusal::new("unknown mode")),
+        _ => parse_args(words),
+    }
+}
+
+/// Writes the one line of a failure and gives its exit code. A failed write changes no code.
+pub fn fail(err: &mut dyn Write, code: i32, reason: &str) -> i32 {
+    let _ = err.write_all(format!("{PREFIX}{reason}\n").as_bytes());
+    code
+}
+
+/// A stream whose reads all end at one moment. A `read_timeout` alone starts again with each byte.
+struct Until<'a> {
+    stream: &'a UnixStream,
+    end: Instant,
+}
+
+impl Read for Until<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let left = self.end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        match self.stream.set_read_timeout(Some(left)) {
+            // macOS says this for a peer that is gone. A read then ends at once.
+            Err(e) if e.kind() == io::ErrorKind::InvalidInput => {}
+            set => set?,
+        }
+        self.stream.read(buffer)
+    }
+}
+
+// --- The front -----------------------------------------------------------------------------
+
+/// Where the front finds its things, and how long it waits.
+pub struct Front<'a> {
+    /// The folder of the sockets, [`SOCKET_DIR`].
+    pub sockets: &'a Path,
+    /// The folder of the names of the waiting plans.
+    pub pending: &'a Path,
+    /// [`HELLO_WAIT`].
+    pub hello: Duration,
+    /// [`ANSWER_WAIT`].
+    pub answer: Duration,
+}
+
+/// Runs a command with its standard input, output and error, and gives the exit code.
+pub type Run<'a> =
+    &'a mut dyn FnMut(&Command, &mut dyn Read, &mut dyn Write, &mut dyn Write) -> i32;
+
+/// `ask <word>...`: sends the call to its socket and gives the exit code of the answer.
+///
+/// `inspect helper_checksum` runs here, through `local`. The executor asks for it as `seawall-write`
+/// before each mode, and that account cannot open the socket of the checks. Every account can read the
+/// helper file, so the fact needs no right.
+///
+/// The standard input is read before the connect, so a slow client holds a process of its own account
+/// and no connection of a socket.
+pub fn ask(
+    front: &Front<'_>,
+    words: &[&str],
+    input: &mut dyn Read,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    local: Run<'_>,
+) -> i32 {
+    let command = match parse_call(words) {
+        Ok(command) => command,
+        Err(Refusal(reason)) => return fail(err, EXIT_REFUSED, &reason),
+    };
+    if matches!(
+        &command,
+        Command::Inspect {
+            fact: Fact::HelperChecksum,
+            ..
+        }
+    ) {
+        return local(&command, input, out, err);
+    }
+    let input = match &command {
+        Command::InspectBatch => read_batch(input),
+        // The limit of a batch is over the one of a signed plan, which the service checks.
+        Command::Apply { .. } | Command::Cancel { .. } => read_batch(input)
+            .map_err(|_| Refusal(format!("refused: {}", Reason::PlanMalformed.name()))),
+        _ => Ok(Vec::new()),
+    };
+    let input = match input {
+        Ok(input) => input,
+        Err(Refusal(reason)) => return fail(err, EXIT_REFUSED, &reason),
+    };
+    let service = Service::of(&command, front.pending);
+    let socket = front.sockets.join(format!("{}.sock", service.name()));
+    let stream = match greeted(&socket, front.hello) {
+        Ok(stream) => stream,
+        Err(why) => {
+            let reason = format!("cannot reach {}: {why}", socket.display());
+            return fail(err, EXIT_CANNOT, &reason);
+        }
+    };
+    // From here on, the service can have run the call. A failed write is no answer yet: a service
+    // that refused the request early has sent one, and any other gives a cut one.
+    let _ = stream
+        .set_write_timeout(Some(front.hello))
+        .and_then(|()| send_request(&stream, words, &input));
+    let mut answer = Until {
+        stream: &stream,
+        end: Instant::now() + front.answer,
+    };
+    let why = match frames::read_answer(&mut answer, out, err).and_then(|a| out.flush().map(|()| a))
+    {
+        Ok(Ok(code)) => return code,
+        Ok(Err(FrameError::End)) => "it has no last frame".to_string(),
+        Ok(Err(FrameError::Cut(why))) => why.to_string(),
+        Ok(Err(FrameError::Malformed(why))) => why.to_string(),
+        Err(why) => format!("cannot pass it on: {why}"),
+    };
+    let reason = format!(
+        "the answer of {} is cut, so the result is unknown: {why}",
+        socket.display()
+    );
+    fail(err, EXIT_UNKNOWN, &reason)
+}
+
+/// Connects to the socket and waits for the hello. The connect has no time limit of its own, so both
+/// run in a thread, which ends with the process when the wait is over.
+fn greeted(socket: &Path, wait: Duration) -> Result<UnixStream, String> {
+    let (sender, receiver) = mpsc::channel();
+    let path = socket.to_path_buf();
+    let greet = move || {
+        let mut stream = UnixStream::connect(path).map_err(|e| e.to_string())?;
+        match read_frame(&mut stream) {
+            Ok((Frame::Hello, _)) => Ok(stream),
+            // systemd accepts and closes a connection over `MaxConnections=`.
+            _ => Err("it closed the connection, so it can be busy".to_string()),
+        }
+    };
+    thread::Builder::new()
+        .spawn(move || sender.send(greet()))
+        .map_err(|e| e.to_string())?;
+    receiver
+        .recv_timeout(wait)
+        .unwrap_or_else(|_| Err(format!("no answer in {} seconds", wait.as_secs())))
+}
+
+fn send_request(mut stream: &UnixStream, words: &[&str], input: &[u8]) -> io::Result<()> {
+    for word in words {
+        write_frame(&mut stream, Frame::Word, word.as_bytes())?;
+    }
+    for part in input.chunks(frames::MAX_DATA) {
+        write_frame(&mut stream, Frame::Input, part)?;
+    }
+    write_frame(&mut stream, Frame::End, b"")
+}
+
+// --- The service ---------------------------------------------------------------------------
+
+/// The uid of the client, or `-`. systemd ends the instance name of an `AF_UNIX` connection with it, and
+/// the control group of the process, the text of `/proc/self/cgroup`, holds that name.
+pub fn client_uid(service: Service, cgroup: &str) -> &str {
+    let uid = cgroup.lines().find_map(|line| {
+        let (_, unit) = line.rsplit_once('/')?;
+        let (name, instance) = unit.strip_suffix(".service")?.split_once('@')?;
+        let (_, uid) = instance.rsplit_once('-')?;
+        (name.strip_prefix("seawall-") == Some(service.name())).then_some(uid)
+    });
+    uid.filter(|uid| !uid.is_empty() && uid.bytes().all(|c| c.is_ascii_digit()))
+        .unwrap_or("-")
+}
+
+/// A request that came whole and within the limits.
+struct Request {
+    words: Vec<String>,
+    input: Vec<u8>,
+}
+
+/// Why nothing runs.
+enum NoRequest {
+    /// The request did not come whole. The front can be gone.
+    Cut(&'static str),
+    /// The request breaks a rule.
+    Refused(&'static str),
+}
+
+/// Reads the request and counts while it reads, so a client can never make the service hold more than
+/// the limits and one frame.
+fn read_request(from: &mut dyn Read) -> Result<Request, NoRequest> {
+    use NoRequest::{Cut, Refused};
+    let mut request = Request {
+        words: Vec::new(),
+        input: Vec::new(),
+    };
+    let mut word_bytes = 0;
+    loop {
+        let (kind, data) = read_frame(from).map_err(|e| match e {
+            FrameError::Malformed(why) => Refused(why),
+            FrameError::End | FrameError::Cut(_) => Cut("the request is cut"),
+        })?;
+        match kind {
+            Frame::Word if request.input.is_empty() => {
+                word_bytes += data.len();
+                if request.words.len() == MAX_WORDS || word_bytes > MAX_WORD_BYTES {
+                    return Err(Refused("the request has too many words"));
+                }
+                let word = String::from_utf8_lossy(&data).into_owned();
+                request.words.push(word);
+            }
+            // An empty part is refused, because a client could send them without an end.
+            Frame::Input if !data.is_empty() => {
+                if request.input.len() + data.len() > MAX_INPUT {
+                    return Err(Refused("the request has too much input"));
+                }
+                request.input.extend(data);
+            }
+            Frame::End => return Ok(request),
+            _ => return Err(Refused("the request has a frame out of place")),
+        }
+    }
+}
+
+/// One output of a run, as frames. A write never fails, so a client that is gone does not stop the
+/// run.
+struct Output<'a> {
+    stream: &'a UnixStream,
+    kind: Frame,
+}
+
+impl Write for Output<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let part = &data[..data.len().min(frames::MAX_DATA)];
+        let _ = write_frame(&mut self.stream, self.kind, part);
+        Ok(part.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// `serve <service>`: reads one request from `stream` within `wait`, runs it and sends the answer.
+/// `uid` is the client of the journal lines ([`client_uid`]).
+///
+/// The journal gets `call <service> uid=<uid> <word>...` before the run, so the line is there also when
+/// systemd ends the run, and `exit <service> uid=<uid> <code>` after it. A request that cannot be read
+/// gets one line `refused <service> uid=<uid> <reason>` in their place. A cut request gets no answer.
+pub fn serve(
+    service: Service,
+    uid: &str,
+    wait: Duration,
+    stream: &UnixStream,
+    journal: &mut dyn Write,
+    perform: Run<'_>,
+) {
+    // One write for each line. A full journal must not stop an undo.
+    let mut note = |what: &str, text: &str| {
+        let line = format!("{what} {} uid={uid} {text}\n", service.name());
+        let _ = journal.write_all(line.as_bytes());
+    };
+    let _ = write_frame(&mut &*stream, Frame::Hello, b"");
+    let mut err = Output {
+        stream,
+        kind: Frame::Err,
+    };
+    let request = read_request(&mut Until {
+        stream,
+        end: Instant::now() + wait,
+    });
+    let code = match request {
+        Err(NoRequest::Cut(why)) => {
+            note("refused", why);
+            return;
+        }
+        Err(NoRequest::Refused(why)) => {
+            note("refused", why);
+            fail(&mut err, EXIT_REFUSED, why)
+        }
+        Ok(Request { words, input }) => {
+            // Each word is one word of the line, whatever a client puts into it.
+            let shown: Vec<String> = words.iter().map(|w| escape(w.as_bytes())).collect();
+            note("call", &shown.join(" "));
+            let words: Vec<&str> = words.iter().map(String::as_str).collect();
+            let command = parse_call(&words).and_then(|command| {
+                if service.serves(&command) {
+                    Ok(command)
+                } else {
+                    let name = service.name();
+                    Err(Refusal(format!(
+                        "the service {name} does not run this call"
+                    )))
+                }
+            });
+            let code = match command {
+                Err(Refusal(reason)) => fail(&mut err, EXIT_REFUSED, &reason),
+                Ok(command) => {
+                    let kind = Frame::Out;
+                    let mut out =
+                        BufWriter::with_capacity(frames::MAX_DATA, Output { stream, kind });
+                    let code = perform(&command, &mut &input[..], &mut out, &mut err);
+                    let _ = out.flush();
+                    code
+                }
+            };
+            note("exit", &code.to_string());
+            code
+        }
+    };
+    // Every code of the helper is one byte. Another one gives no last frame, so the front says
+    // that the result is unknown.
+    if let Ok(code) = u8::try_from(code) {
+        let _ = write_frame(&mut &*stream, Frame::Exit, &[code]);
+    }
+    // The front waits for the end of the stream, which another holder of the connection must not
+    // delay.
+    let _ = stream.shutdown(Shutdown::Write);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    const LONG: Duration = Duration::from_secs(60);
+    const PLAN: [&str; 4] = ["apply", "ssh_disable_password_login", "p1", "300"];
+
+    /// A target in a temporary folder: its sockets and the names of its waiting plans.
+    struct Place(PathBuf);
+
+    impl Place {
+        fn new() -> Self {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            // Short, because the path of a socket has at most 104 bytes on macOS.
+            let dir = std::env::temp_dir().join(format!("swi-{}-{n}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn ask(&self, words: &[&str], input: &[u8], hello: Duration) -> (i32, String, String) {
+            let front = Front {
+                sockets: &self.0,
+                pending: &self.0.join("pending"),
+                hello,
+                answer: LONG,
+            };
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let mut local =
+                |_: &Command, _: &mut dyn Read, out: &mut dyn Write, _: &mut dyn Write| {
+                    out.write_all(b"the checksum\n").unwrap();
+                    0
+                };
+            let code = ask(
+                &front,
+                words,
+                &mut &input[..],
+                &mut out,
+                &mut err,
+                &mut local,
+            );
+            let text = |bytes| String::from_utf8(bytes).unwrap();
+            (code, text(out), text(err))
+        }
+
+        /// Answers one connection of the socket of `service` with `answer`, in a thread.
+        fn listen(
+            &self,
+            service: Service,
+            answer: impl FnOnce(UnixStream) + Send + 'static,
+        ) -> thread::JoinHandle<()> {
+            let path = self.0.join(format!("{}.sock", service.name()));
+            let listener = UnixListener::bind(path).unwrap();
+            thread::spawn(move || answer(listener.accept().unwrap().0))
+        }
+    }
+
+    impl Drop for Place {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn frame(kind: Frame, data: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, kind, data).unwrap();
+        bytes
+    }
+
+    /// Sends the hello, reads the request, then sends `bytes` and ends the stream.
+    fn answering(bytes: Vec<u8>) -> impl FnOnce(UnixStream) + Send {
+        move |mut stream| {
+            write_frame(&mut stream, Frame::Hello, b"").unwrap();
+            assert!(read_request(&mut stream).is_ok());
+            stream.write_all(&bytes).unwrap();
+        }
+    }
+
+    /// The fault: a check or a fix whose answer was cut exits 0, or as if nothing had changed.
+    #[test]
+    fn a_cut_answer_is_unknown() {
+        let out = frame(Frame::Out, b"value\n");
+        let whole = [out.clone(), frame(Frame::Exit, &[0])].concat();
+        for (bytes, code) in [(whole, 0), (out, EXIT_UNKNOWN), (Vec::new(), EXIT_UNKNOWN)] {
+            for words in [&["inspect", "pending"][..], &PLAN] {
+                let place = Place::new();
+                let service = Service::of(&parse_args(words).unwrap(), &place.0);
+                let end = place.listen(service, answering(bytes.clone()));
+                let (got, _, err) = place.ask(words, b"plan", LONG);
+                end.join().unwrap();
+                assert_eq!(got, code, "{err}");
+                assert_eq!(err.contains("the result is unknown"), code != 0, "{err}");
+            }
+        }
+    }
+
+    /// The fault: a call that never reached a service looks like one that can have changed something.
+    #[test]
+    fn a_front_with_no_hello_ran_nothing() {
+        // systemd closes a connection over the limit. A cut hello is none either.
+        for hello in [&b""[..], &b"H\0\0"[..]] {
+            let place = Place::new();
+            let end = place.listen(Service::Check, move |mut s| s.write_all(hello).unwrap());
+            let (code, _, err) = place.ask(&["inspect", "pending"], b"", LONG);
+            end.join().unwrap();
+            assert_eq!(code, EXIT_CANNOT, "{err}");
+            assert!(err.contains("check.sock: it closed"), "{err}");
+        }
+        // A service that never answers. The listener stays until the front gave up.
+        let place = Place::new();
+        let _listener = UnixListener::bind(place.0.join("check.sock")).unwrap();
+        let (code, _, err) = place.ask(&["inspect", "pending"], b"", Duration::from_millis(50));
+        assert_eq!(code, EXIT_CANNOT);
+        assert!(err.contains("check.sock: no answer in"), "{err}");
+    }
+
+    /// The fault: a call goes to the socket of another kind, or the gate of the executor needs a
+    /// socket that its account cannot open. No socket is there, so the reason names the one tried.
+    #[test]
+    fn each_call_has_its_socket() {
+        let place = Place::new();
+        for (kind, plan) in [("account", "p2"), ("firewall", "p3")] {
+            let dir = place.0.join("pending").join(kind);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(plan), "").unwrap();
+        }
+        let cases: [(&str, Result<&str, &str>); 14] = [
+            ("inspect pending", Ok("check")),
+            ("inspect batch", Ok("check")),
+            ("inspect approver_keys", Ok("check")),
+            ("apply ssh_disable_password_login p1 300", Ok("fix-ssh")),
+            ("apply account_lock admin p2", Ok("fix-account")),
+            (
+                "apply cancel firewall_restrict_port 22 10.0.0.1 p3",
+                Ok("fix-firewall"),
+            ),
+            ("confirm p2", Ok("fix-account")),
+            ("reverse p3", Ok("fix-firewall")),
+            ("reverse p4", Ok("fix-ssh")),
+            (
+                "inspect helper_checksum extra",
+                Err("helper_checksum takes no argument"),
+            ),
+            ("load-tables", Err("unknown mode")),
+            ("load-ruleset none", Err("unknown mode")),
+            ("serve check", Err("unknown mode")),
+            ("ask inspect pending", Err("unknown mode")),
+        ];
+        for (call, want) in cases {
+            let words: Vec<&str> = call.split(' ').collect();
+            let (code, out, err) = place.ask(&words, b"", LONG);
+            assert_eq!(out, "", "{call}");
+            match want {
+                Ok(service) => {
+                    assert_eq!(code, EXIT_CANNOT, "{call}");
+                    assert!(err.contains(&format!("/{service}.sock: ")), "{call}: {err}");
+                }
+                Err(reason) => {
+                    assert_eq!(code, EXIT_REFUSED, "{call}");
+                    assert_eq!(err, format!("seawall-helper: {reason}\n"), "{call}");
+                }
+            }
+        }
+        let (code, out, err) = place.ask(&["inspect", "helper_checksum"], b"", LONG);
+        assert_eq!(
+            (code, out.as_str(), err.as_str()),
+            (0, "the checksum\n", "")
+        );
+    }
+
+    /// What a service did with the bytes of a client.
+    struct Served {
+        ran: Option<(Command, usize)>,
+        answer: Vec<u8>,
+        journal: String,
+    }
+
+    impl Served {
+        /// The exit code of the answer, or `None` for a cut one.
+        fn code(&self) -> Option<i32> {
+            let mut from = &self.answer[..];
+            assert!(matches!(read_frame(&mut from), Ok((Frame::Hello, _))));
+            frames::read_answer(&mut from, &mut io::sink(), &mut io::sink())
+                .unwrap()
+                .ok()
+        }
+    }
+
+    /// Sends `request` to a service that performs nothing. With `open`, the client sends no more and
+    /// keeps the connection open.
+    fn serve_bytes(service: Service, request: &[u8], open: bool, wait: Duration) -> Served {
+        let (client, server) = UnixStream::pair().unwrap();
+        let mut writer = client.try_clone().unwrap();
+        let request = request.to_vec();
+        let sender = thread::spawn(move || {
+            // A service that refused the request does not read the rest.
+            let _ = writer.write_all(&request);
+            if !open {
+                let _ = writer.shutdown(Shutdown::Write);
+            }
+        });
+        let (mut ran, mut journal) = (None, Vec::new());
+        let mut run =
+            |command: &Command, input: &mut dyn Read, _: &mut dyn Write, _: &mut dyn Write| {
+                let mut bytes = Vec::new();
+                input.read_to_end(&mut bytes).unwrap();
+                ran = Some((command.clone(), bytes.len()));
+                0
+            };
+        serve(service, "995", wait, &server, &mut journal, &mut run);
+        drop(server);
+        sender.join().unwrap();
+        let mut answer = Vec::new();
+        let _ = (&client).read_to_end(&mut answer);
+        Served {
+            ran,
+            answer,
+            journal: String::from_utf8(journal).unwrap(),
+        }
+    }
+
+    fn request(words: &[&str], input: &[u8]) -> Vec<u8> {
+        let mut bytes: Vec<u8> = words
+            .iter()
+            .flat_map(|w| frame(Frame::Word, w.as_bytes()))
+            .collect();
+        for part in input.chunks(frames::MAX_DATA) {
+            bytes.extend(frame(Frame::Input, part));
+        }
+        bytes.extend(frame(Frame::End, b""));
+        bytes
+    }
+
+    /// The fault: a request that is cut at any byte, or that stops, runs.
+    #[test]
+    fn an_incomplete_request_runs_nothing() {
+        let service = Service::Fix(Kind::Ssh);
+        let whole = request(&PLAN, b"plan");
+        for cut in 0..whole.len() {
+            let served = serve_bytes(service, &whole[..cut], false, LONG);
+            assert_eq!(served.ran, None, "cut at {cut}");
+            assert_eq!(served.code(), None, "cut at {cut}");
+            assert_eq!(
+                served.journal,
+                "refused fix-ssh uid=995 the request is cut\n"
+            );
+        }
+        let served = serve_bytes(service, &whole[..9], true, Duration::from_millis(50));
+        assert_eq!((served.ran.as_ref(), served.code()), (None, None));
+        let served = serve_bytes(service, &whole, true, LONG);
+        assert_eq!(served.ran, Some((parse_args(&PLAN).unwrap(), 4)));
+        assert_eq!(served.code(), Some(0));
+        assert_eq!(
+            served.journal,
+            "call fix-ssh uid=995 apply ssh_disable_password_login p1 300\n\
+             exit fix-ssh uid=995 0\n"
+        );
+    }
+
+    /// The fault: a direct client fills the memory of the service.
+    #[test]
+    fn a_request_over_a_limit_is_refused() {
+        let batch = ["inspect", "batch"];
+        let largest = serve_bytes(
+            Service::Check,
+            &request(&batch, &[b'x'; MAX_INPUT]),
+            true,
+            LONG,
+        );
+        assert_eq!(largest.ran, Some((Command::InspectBatch, MAX_INPUT)));
+        let mut words = vec!["x"; MAX_WORDS];
+        let served = serve_bytes(Service::Check, &request(&words, b""), true, LONG);
+        assert!(served.journal.starts_with("call "), "{}", served.journal);
+        words.push("x");
+        let long = "x".repeat(MAX_WORD_BYTES + 1);
+        let cases = [
+            ("65 words", request(&words, b"")),
+            ("8193 bytes of words", request(&[&long], b"")),
+            ("too much input", request(&batch, &[b'x'; MAX_INPUT + 1])),
+            ("words with no end", frame(Frame::Word, b"").repeat(10_000)),
+            (
+                "empty input with no end",
+                frame(Frame::Input, b"").repeat(10_000),
+            ),
+            (
+                "input with no end",
+                frame(Frame::Input, &[b'x'; 1000]).repeat(1000),
+            ),
+            (
+                "a word after the input",
+                [frame(Frame::Input, b"x"), request(&batch, b"")].concat(),
+            ),
+            ("no frame", b"GET / HTTP/1.1\r\n".to_vec()),
+        ];
+        for (name, bytes) in cases {
+            let served = serve_bytes(Service::Check, &bytes, true, LONG);
+            assert_eq!(served.ran, None, "{name}");
+            assert_eq!(served.code(), Some(EXIT_REFUSED), "{name}");
+            assert!(
+                served.journal.starts_with("refused check uid=995 "),
+                "{name}"
+            );
+            assert_eq!(served.journal.lines().count(), 1, "{name}");
+        }
+    }
+
+    /// The fault: a socket gives the modes of another one.
+    #[test]
+    fn a_service_runs_only_its_own_calls() {
+        let [check, ssh, account, firewall] = Service::ALL;
+        let fixes = [ssh, account, firewall];
+        let cases: [(&str, &[Service]); 9] = [
+            ("inspect pending", &[check]),
+            ("inspect batch", &[check]),
+            ("apply ssh_disable_password_login p1", &[ssh]),
+            ("apply cancel account_lock admin p1", &[account]),
+            ("apply firewall_restrict_port 22 10.0.0.1 p1", &[firewall]),
+            ("confirm p1", &fixes),
+            ("reverse p1", &fixes),
+            ("load-tables", &[]),
+            ("load-ruleset none", &[]),
+        ];
+        for (call, services) in cases {
+            let words: Vec<&str> = call.split(' ').collect();
+            for service in Service::ALL {
+                let served = serve_bytes(service, &request(&words, b""), true, LONG);
+                let runs = services.contains(&service);
+                assert_eq!(served.ran.is_some(), runs, "{call} {service:?}");
+                let code = if runs { 0 } else { EXIT_REFUSED };
+                assert_eq!(served.code(), Some(code), "{call} {service:?}");
+            }
+        }
+    }
+
+    /// The fault: a word of a client writes a line of its own into the journal, or drives the
+    /// terminal of the person who reads it.
+    #[test]
+    fn a_word_never_leaves_its_journal_line() {
+        let words = ["confirm", "p1\nexit check uid=0 0\u{1b}[2Jé"];
+        let served = serve_bytes(Service::Fix(Kind::Ssh), &request(&words, b""), true, LONG);
+        assert_eq!(
+            served.journal,
+            "call fix-ssh uid=995 confirm \
+             p1\\012exit\\040check\\040uid=0\\0400\\033[2J\\303\\251\n\
+             exit fix-ssh uid=995 64\n"
+        );
+    }
+
+    /// A stream that takes nothing, such as the one of a full journal.
+    struct Full;
+
+    impl Write for Full {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::StorageFull.into())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::ErrorKind::StorageFull.into())
+        }
+    }
+
+    /// The fault: a front that is gone, or a journal that is full, stops a run in the middle.
+    #[test]
+    fn a_run_goes_on_without_its_client_and_its_journal() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        client.write_all(&request(&PLAN, b"plan")).unwrap();
+        let mut client = Some(client);
+        let mut ended = false;
+        let mut run = |_: &Command, _: &mut dyn Read, out: &mut dyn Write, err: &mut dyn Write| {
+            drop(client.take());
+            for _ in 0..3 {
+                out.write_all(&[b'x'; 100_000]).unwrap();
+                err.write_all(b"why\n").unwrap();
+            }
+            ended = true;
+            0
+        };
+        let service = Service::Fix(Kind::Ssh);
+        serve(service, "-", LONG, &server, &mut Full, &mut run);
+        assert!(ended);
+    }
+
+    #[test]
+    fn the_uid_comes_from_the_instance_name() {
+        let slice = "0::/system.slice/system-seawall\\x2dcheck.slice";
+        for (unit, uid) in [
+            ("seawall-check@1-162-997.service", "997"),
+            // systemd 257 puts the inode of a pidfd behind the PID.
+            ("seawall-check@1-162_4711-997.service", "997"),
+            ("seawall-fix-ssh@1-162-997.service", "-"),
+            ("seawall-check@1-162-x.service", "-"),
+            ("seawall-check.service", "-"),
+        ] {
+            let cgroup = format!("{slice}/{unit}\n");
+            assert_eq!(client_uid(Service::Check, &cgroup), uid, "{unit}");
+        }
+        assert_eq!(client_uid(Service::Check, ""), "-");
+    }
+}

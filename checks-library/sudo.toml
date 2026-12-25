@@ -7,9 +7,10 @@
 # that a later one replaces. sudo skips a line whose form it does not take, such as use_pty=1 or a log
 # file with no absolute path. Field 2 shows such a line, so it never counts as on.
 #
-# sudo_rules leaves out the rules that helper/sudoers.d/seawall installs, so Seawall's own NOPASSWD
-# rules are no finding. The helper does not perform the fix steps of this area yet, so a finding
-# gives its advice and no plan.
+# Seawall installs no sudo rule. sudo_rules shows the one that an earlier version installed as
+# /etc/sudoers.d/seawall like any other rule, so a target that still has it gets the finding
+# sudo-nopasswd-rules until a person removes the file. The helper does not perform the fix steps of
+# this area yet, so a finding gives its advice and no plan.
 
 [defaults]
 area = "sudo"

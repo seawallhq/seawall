@@ -797,10 +797,6 @@ fn pam_files_are_written_after_the_installs_with_one_content() {
             let path = format!("/etc/pam.d/{name}");
             assert!(contents.contains_key(path.as_str()), "{path}");
         }
-        // The sudo of Ubuntu 22.04 counts a refusal as a failed login, so its stack has no pam_faillock.so.
-        let sudo = contents.get("/etc/pam.d/sudo");
-        assert_eq!(sudo.is_some(), distribution == "ubuntu 22.04");
-        assert!(sudo.is_none_or(|s| !s.contains("faillock") && !s.contains("common-auth")));
     }
 }
 

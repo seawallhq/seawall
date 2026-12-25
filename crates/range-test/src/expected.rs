@@ -1,8 +1,8 @@
 //! The default machines: the expected file `checks-library/expected/<distribution>.toml`, the
 //! case `default-expected`, which compares every check on each `default` machine with it, the
-//! case `one-sudo`, which counts the `sudo` entries of one check run, and `--bless-expected`,
+//! case `one-call`, which counts the calls of one check run, and `--bless-expected`,
 //! which writes the expected files from a range run. The case `time`, which limits a strict run of
-//! the planted machine, is here too, because it counts the `sudo` entries in the same way. The
+//! the planted machine, is here too, because it counts the calls in the same way. The
 //! file format, the comparison, the count and the limit are portable, with unit tests. The cases
 //! are Linux only, as the range is.
 
@@ -63,7 +63,7 @@ pub fn write(distribution: Distribution, states: &BTreeMap<String, String>) -> S
 # of the pull request that makes it.
 #
 # A default machine is the pinned cloud image with only these changes (range/README.md, \"The
-# default role\"): the accounts seawall-read and seawall-write, the helper, its sudoers file, the
+# default role\"): the accounts seawall-read and seawall-write, the helper, its units, the
 # forced-command keys, the approvers file, the guest agent of the admin channel and the packages
 # openssh-server iproute2 nftables sudo, from apt folders of its own.
 
@@ -136,62 +136,51 @@ pub fn compare(
     }
 }
 
-/// The program of the helper, as the `COMMAND=` field of a `sudo` entry names it.
-pub const HELPER_COMMAND: &str = "COMMAND=/usr/local/sbin/seawall-helper";
+/// The socket that takes the calls of a check run.
+pub const CHECK_SOCKET: &str = "seawall-check.socket";
 
-/// How long `one-sudo` and `time` read the journal again while it shows no new entry.
-const JOURNAL_WAIT: Duration = Duration::from_secs(10);
+/// How long `one-call` reads the journal again while the lines of the call are not all there.
+pub const JOURNAL_WAIT: Duration = Duration::from_secs(10);
 
-/// How long the count must stay the same after it changed before a case compares it.
-const JOURNAL_SETTLE: Duration = Duration::from_secs(3);
-
-/// Whether a case stops reading the journal. `changed` is the time since the count last
-/// changed, `None` while it equals the count before the run. With no change, the reads stop
-/// after `JOURNAL_WAIT`. After a change, they stop once the count has stayed the same for
-/// `JOURNAL_SETTLE`, or at twice `JOURNAL_WAIT` when it keeps changing.
-pub fn journal_read_done(elapsed: Duration, changed: Option<Duration>) -> bool {
-    match changed {
-        None => elapsed >= JOURNAL_WAIT,
-        Some(since) => since >= JOURNAL_SETTLE || elapsed >= 2 * JOURNAL_WAIT,
-    }
+/// The number of connections that a socket has accepted, from the output of
+/// `systemctl show -p NAccepted <socket>`.
+pub fn accepted(show: &[u8]) -> Result<u64, String> {
+    let text = String::from_utf8_lossy(show);
+    text.strip_suffix('\n')
+        .and_then(|line| line.strip_prefix("NAccepted="))
+        .filter(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+        .and_then(|n| n.parse().ok())
+        .ok_or_else(|| format!("no count of accepted connections: {text:?}"))
 }
 
-/// The `sudo` entries of the helper in the output of
-/// `journalctl -q -o cat SYSLOG_IDENTIFIER=sudo`: the lines that hold [`HELPER_COMMAND`].
-pub fn sudo_count(journal: &[u8]) -> usize {
-    journal
-        .split(|&c| c == b'\n')
-        .filter(|line| {
-            line.windows(HELPER_COMMAND.len())
-                .any(|w| w == HELPER_COMMAND.as_bytes())
+/// The lines of the way in for one `inspect batch` of the account with this uid.
+pub fn batch_lines(uid: &str) -> [String; 2] {
+    [
+        format!("call check uid={uid} inspect batch"),
+        format!("exit check uid={uid} 0"),
+    ]
+}
+
+/// The lines of the way in that the journal got after its first `skip` ones. systemd's own lines on
+/// the start and the end of the instance are left out.
+pub fn new_calls(journal: &[u8], skip: usize) -> Vec<String> {
+    String::from_utf8_lossy(journal)
+        .lines()
+        .filter(|l| {
+            ["call ", "exit ", "refused "]
+                .iter()
+                .any(|p| l.starts_with(p))
         })
-        .count()
-}
-
-/// The `COMMAND=` words of the helper's entries after the first `skip`, for a message: never
-/// the rest of a line.
-pub fn sudo_commands(journal: &[u8], skip: usize) -> Vec<String> {
-    let text = String::from_utf8_lossy(journal);
-    text.lines()
-        .filter_map(|line| line.find(HELPER_COMMAND).map(|at| line[at..].to_string()))
         .skip(skip)
+        .map(str::to_string)
         .collect()
 }
 
-/// The helper's `sudo` entries that a check run added to a machine's journal.
-#[derive(Debug)]
-pub struct Added {
-    pub count: usize,
-    /// The `COMMAND=` words of the entries.
-    pub commands: Vec<String>,
-}
-
-/// One check run of a machine adds exactly one entry.
-pub fn one_entry(machine: &str, added: &Added) -> Result<(), String> {
-    if added.count != 1 {
+/// One check run of a machine makes exactly one call.
+pub fn one_call(machine: &str, calls: u64) -> Result<(), String> {
+    if calls != 1 {
         return Err(format!(
-            "{machine}: one check run added {} sudo entries of the helper, not 1: {:?}",
-            added.count, added.commands
+            "{machine}: one check run made {calls} connections to {CHECK_SOCKET}, not 1"
         ));
     }
     Ok(())
@@ -211,7 +200,7 @@ pub fn strict_checks(library: &Library, distribution: Distribution) -> BTreeSet<
         .collect()
 }
 
-/// `time`: the run took at most [`TIME_LIMIT`], added one entry and checked everything: each of
+/// `time`: the run took at most [`TIME_LIMIT`], made one call and checked everything: each of
 /// `checks` has a line that is not `check_failed`. A target that the gate stopped would pass as
 /// fast otherwise.
 pub fn time(
@@ -219,7 +208,7 @@ pub fn time(
     machine: &str,
     checks: &BTreeSet<String>,
     elapsed: Duration,
-    added: &Added,
+    calls: u64,
 ) -> Result<(), String> {
     let states = states_of(out, machine)?;
     if checks.is_empty() {
@@ -239,7 +228,7 @@ pub fn time(
             TIME_LIMIT.as_secs()
         ));
     }
-    one_entry(machine, added)
+    one_call(machine, calls)
 }
 
 #[cfg(target_os = "linux")]
@@ -247,7 +236,6 @@ pub mod linux {
     //! The cases of the default machines on the range.
 
     use std::collections::BTreeMap;
-    use std::os::unix::fs::FileTypeExt;
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
@@ -255,11 +243,12 @@ pub mod linux {
     use serde_json::Value;
 
     use super::{
-        Added, compare, file_of, journal_read_done, one_entry, parse, states_of, strict_checks,
-        sudo_commands, sudo_count, write,
+        CHECK_SOCKET, JOURNAL_WAIT, accepted, batch_lines, compare, file_of, new_calls, parse,
+        states_of, strict_checks, write,
     };
     use crate::agent::Agent;
     use crate::inspect::{DEBIAN_PLANTED, runs_on_debian_planted};
+    use crate::linux::admin_socket;
     use crate::tools::{Ctx, Distribution, GatewaySpec, Outcome, Record, Role};
 
     /// The default machine of each chosen distribution.
@@ -346,17 +335,17 @@ pub mod linux {
         Ok(paths)
     }
 
-    /// The `sudo` entries of the journal, through the admin channel.
-    async fn journal(agent: &mut Agent, machine: &str) -> Result<Vec<u8>, String> {
-        let out = agent
-            .exec(
-                "/usr/bin/journalctl",
-                &["-q", "-o", "cat", "SYSLOG_IDENTIFIER=sudo"],
-            )
-            .await?;
+    /// The output of a program that must exit 0, through the admin channel.
+    async fn root(
+        agent: &mut Agent,
+        machine: &str,
+        path: &str,
+        args: &[&str],
+    ) -> Result<Vec<u8>, String> {
+        let out = agent.exec(path, args).await?;
         if out.exit != 0 {
             return Err(format!(
-                "{machine}: journalctl exited {}: {}",
+                "{machine}: {path} exited {}: {}",
                 out.exit,
                 crate::tools::head(&out.stderr, 300)
             ));
@@ -364,58 +353,75 @@ pub mod linux {
         Ok(out.stdout)
     }
 
-    /// Runs `run`, a check of the machine, and counts the `sudo` entries of the helper that it
-    /// added to the machine's journal. Entries land late, so the count is read until it settles.
-    async fn count_entries<T>(
-        ctx: &Ctx,
-        machine: &str,
-        run: impl FnOnce() -> Result<T, String>,
-    ) -> Result<(T, Added), String> {
-        let socket = ctx.run.join(format!("{machine}.qga"));
-        if !std::fs::metadata(&socket).is_ok_and(|m| m.file_type().is_socket()) {
-            return Err(format!(
-                "{} is not the socket of the admin channel of {machine}",
-                socket.display()
-            ));
-        }
-        let mut agent = Agent::connect(&socket, machine).await?;
-        let before = sudo_count(&journal(&mut agent, machine).await?);
-        let result = run()?;
-        let start = Instant::now();
-        let mut last = before;
-        let mut changed_at: Option<Instant> = None;
-        let (after, text) = loop {
-            let text = journal(&mut agent, machine).await?;
-            let after = sudo_count(&text);
-            if after != last {
-                last = after;
-                changed_at = Some(Instant::now());
-            }
-            if journal_read_done(start.elapsed(), changed_at.map(|t| t.elapsed())) {
-                break (after, text);
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        };
-        let added = Added {
-            count: after.saturating_sub(before),
-            commands: sudo_commands(&text, before),
-        };
-        Ok((result, added))
+    /// The connections that [`CHECK_SOCKET`] of the machine has accepted.
+    async fn connections(agent: &mut Agent, machine: &str) -> Result<u64, String> {
+        let args = ["show", "-p", "NAccepted", CHECK_SOCKET];
+        accepted(&root(agent, machine, "/usr/bin/systemctl", &args).await?)
+            .map_err(|e| format!("{machine}: {e}"))
     }
 
-    /// `one-sudo`: one `seawall check --target` of each chosen default machine adds exactly one
-    /// `sudo` entry of the helper to the machine's journal.
-    pub async fn one_sudo(ctx: &mut Ctx) -> Result<Outcome, String> {
-        let machines = default_gateway(ctx, "one-sudo")?;
+    /// The journal of the instances behind [`CHECK_SOCKET`]. Before the first call, `journalctl` knows
+    /// no such unit and exits 1 with no line, so its exit code says nothing here.
+    async fn journal(agent: &mut Agent, machine: &str) -> Result<Vec<u8>, String> {
+        let args = ["-q", "-o", "cat", "-u", "seawall-check@*"];
+        agent
+            .exec("/usr/bin/journalctl", &args)
+            .await
+            .map(|out| out.stdout)
+            .map_err(|e| format!("{machine}: {e}"))
+    }
+
+    /// Runs `run`, a check of the machine, and counts the connections that it made. systemd counts a
+    /// connection before the call gets its answer, so the count is whole when the run ends.
+    async fn count_calls<T>(
+        agent: &mut Agent,
+        machine: &str,
+        run: impl FnOnce() -> Result<T, String>,
+    ) -> Result<(T, u64), String> {
+        let before = connections(agent, machine).await?;
+        let result = run()?;
+        let after = connections(agent, machine).await?;
+        Ok((result, after.saturating_sub(before)))
+    }
+
+    /// The admin channel of the machine.
+    async fn agent_of(ctx: &Ctx, machine: &str) -> Result<Agent, String> {
+        Agent::connect(&admin_socket(&ctx.run, machine)?, machine).await
+    }
+
+    /// `one-call`: one `seawall check --target` of each chosen default machine makes exactly one
+    /// connection to [`CHECK_SOCKET`]. Its instance writes one `call` line with the uid of
+    /// `seawall-read` and the words, and one `exit` line. The `exit` line can come after the answer,
+    /// so the journal is read until both are there.
+    pub async fn one_call(ctx: &mut Ctx) -> Result<Outcome, String> {
+        let machines = default_gateway(ctx, "one-call")?;
         for (_, machine) in machines {
-            let (_, added) = count_entries(ctx, &machine, || check_states(ctx, &machine)).await?;
-            one_entry(&machine, &added)?;
+            let mut agent = agent_of(ctx, &machine).await?;
+            let uid = root(&mut agent, &machine, "/usr/bin/id", &["-u", "seawall-read"]).await?;
+            let want = batch_lines(String::from_utf8_lossy(&uid).trim_end());
+            let old = new_calls(&journal(&mut agent, &machine).await?, 0).len();
+            let check = || check_states(ctx, &machine);
+            let (_, calls) = count_calls(&mut agent, &machine, check).await?;
+            super::one_call(&machine, calls)?;
+            let start = Instant::now();
+            loop {
+                let got = new_calls(&journal(&mut agent, &machine).await?, old);
+                if got == want {
+                    break;
+                }
+                if got.len() >= want.len() || start.elapsed() >= JOURNAL_WAIT {
+                    return Err(format!(
+                        "{machine}: the journal of the call is {got:?}, not {want:?}"
+                    ));
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
         }
         Ok(Outcome::Done)
     }
 
     /// `time`: a run of the profile `strict` on [`DEBIAN_PLANTED`] takes at most
-    /// [`TIME_LIMIT`](super::TIME_LIMIT) and adds one `sudo` entry of the helper. The time is that
+    /// [`TIME_LIMIT`](super::TIME_LIMIT) and makes one connection to [`CHECK_SOCKET`]. The time is that
     /// of the whole command, which asks for the end of the run every 2 seconds, so the measure is
     /// never too low.
     pub async fn time(ctx: &mut Ctx) -> Result<Outcome, String> {
@@ -436,13 +442,13 @@ pub mod linux {
             let out = check_machine(ctx, DEBIAN_PLANTED, &["--profile", "strict"])?;
             Ok((out, start.elapsed()))
         };
-        let ((out, elapsed), added) = count_entries(ctx, DEBIAN_PLANTED, run).await?;
+        let mut agent = agent_of(ctx, DEBIAN_PLANTED).await?;
+        let ((out, elapsed), calls) = count_calls(&mut agent, DEBIAN_PLANTED, run).await?;
         println!(
-            "range-test: time: the strict run of {DEBIAN_PLANTED} took {:.1} seconds, with {} sudo entries",
-            elapsed.as_secs_f64(),
-            added.count
+            "range-test: time: the strict run of {DEBIAN_PLANTED} took {:.1} seconds, with {calls} calls",
+            elapsed.as_secs_f64()
         );
-        super::time(&out, DEBIAN_PLANTED, &checks, elapsed, &added)?;
+        super::time(&out, DEBIAN_PLANTED, &checks, elapsed, calls)?;
         Ok(Outcome::Done)
     }
 }
@@ -451,23 +457,6 @@ pub mod linux {
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn the_journal_reads_wait_for_a_settled_count() {
-        let s = Duration::from_secs;
-        // No new entry: the reads go on until the wait ends.
-        assert!(!journal_read_done(s(9), None));
-        assert!(journal_read_done(s(10), None));
-        // A new entry: the reads go on until the count has stayed the same for the settle time,
-        // so a second entry that lands a second later is still counted.
-        assert!(!journal_read_done(s(1), Some(s(0))));
-        assert!(!journal_read_done(s(3), Some(s(2))));
-        assert!(journal_read_done(s(4), Some(s(3))));
-        // A change near the end of the wait still settles, past the wait.
-        assert!(!journal_read_done(s(11), Some(s(1))));
-        // A count that keeps changing stops at twice the wait.
-        assert!(journal_read_done(s(20), Some(s(0))));
-    }
 
     const FP: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -546,14 +535,33 @@ mod tests {
     }
 
     #[test]
-    fn the_journal_line_count() {
-        let journal = b"seawall-read : PWD=/home/seawall-read ; USER=root ; COMMAND=/usr/local/sbin/seawall-helper inspect batch\npam_unix(sudo:session): session opened for user root(uid=0) by (uid=1001)\npam_unix(sudo:session): session closed for user root\nseawall-write : PWD=/ ; USER=root ; COMMAND=/usr/local/sbin/seawall-helper inspect helper_checksum\nadmin : COMMAND=/usr/bin/apt update\n";
-        assert_eq!(sudo_count(journal), 2);
-        assert_eq!(sudo_count(b""), 0);
-        assert_eq!(
-            sudo_commands(journal, 1),
-            ["COMMAND=/usr/local/sbin/seawall-helper inspect helper_checksum"]
-        );
+    fn the_count_of_accepted_connections() {
+        assert_eq!(accepted(b"NAccepted=0\n"), Ok(0));
+        assert_eq!(accepted(b"NAccepted=317\n"), Ok(317));
+        // systemctl prints nothing for a property or a unit type that it does not know.
+        for bad in [
+            &b""[..],
+            b"\n",
+            b"NAccepted=\n",
+            b"NAccepted=-1\n",
+            b"NAccepted=+1\n",
+            b"NAccepted=1 2\n",
+            b"NAccepted=1\nNAccepted=2\n",
+            b"NConnections=1\n",
+            b"NAccepted=99999999999999999999\n",
+        ] {
+            assert!(accepted(bad).is_err(), "{:?}", String::from_utf8_lossy(bad));
+        }
+    }
+
+    #[test]
+    fn the_new_lines_of_the_way_in() {
+        let journal = b"Started seawall-check@0-1-997.service.\ncall check uid=997 inspect pending\nexit check uid=997 0\nseawall-check@0-1-997.service: Deactivated successfully.\ncall check uid=997 inspect batch\nexit check uid=997 0\nrefused check uid=0 the request is cut\n";
+        let new = new_calls(journal, 2);
+        assert_eq!(new[..2], batch_lines("997"));
+        assert_eq!(new[2..], ["refused check uid=0 the request is cut"]);
+        assert_eq!(new_calls(journal, 0).len(), 5);
+        assert!(new_calls(b"", 0).is_empty());
     }
 
     #[test]
@@ -570,20 +578,16 @@ mod tests {
             |lines: Vec<Value>| json!({"ok": true, "exit": 1, "lines": lines, "fingerprint": FP});
         let all =
             |state: &str| -> Vec<Value> { checks.iter().map(|c| line(json!(c), state)).collect() };
-        let entries = |count: usize| Added {
-            count,
-            commands: vec![HELPER_COMMAND.to_string(); count],
-        };
         let good = out(all("finding"));
         let limit = Duration::from_secs(120);
         let over = limit + Duration::from_millis(1);
-        assert_eq!(time(&good, machine, &checks, limit, &entries(1)), Ok(()));
-        let error = |out: &Value, elapsed: Duration, count: usize| {
-            time(out, machine, &checks, elapsed, &entries(count)).unwrap_err()
+        assert_eq!(time(&good, machine, &checks, limit, 1), Ok(()));
+        let error = |out: &Value, elapsed: Duration, count: u64| {
+            time(out, machine, &checks, elapsed, count).unwrap_err()
         };
         assert!(error(&good, over, 1).contains("more than 120"));
-        assert!(error(&good, limit, 0).contains("added 0 sudo entries"));
-        assert!(error(&good, limit, 2).contains("added 2 sudo entries"));
+        assert!(error(&good, limit, 0).contains("made 0 connections"));
+        assert!(error(&good, limit, 2).contains("made 2 connections"));
         // A fast run that checked nothing, or not everything.
         let fast = Duration::from_secs(1);
         let refused = out(vec![line(Value::Null, "refused")]);
@@ -594,7 +598,7 @@ mod tests {
         let mut lines = all("finding");
         lines[0]["state"] = json!("check_failed");
         assert!(error(&out(lines), fast, 1).contains("is check_failed"));
-        assert!(time(&good, machine, &BTreeSet::new(), fast, &entries(1)).is_err());
+        assert!(time(&good, machine, &BTreeSet::new(), fast, 1).is_err());
     }
 
     /// The committed expected file of each distribution is what `--bless-expected` writes for its

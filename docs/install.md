@@ -274,7 +274,7 @@ If a fix that this key signed fails, or the gateway restarts while the fix is un
 
 ## 11. Prepare each target
 
-Follow [helper/install.md](../helper/install.md) on each target. It installs the two accounts, the helper, its permission rule and the two public keys from step 4. It also installs the approvers file with the keys of your approvers, the lines that `seawall key show` printed in step 10.
+Follow [helper/install.md](../helper/install.md) on each target. It installs the two accounts, the helper, the four sockets of the way in and the two public keys from step 4. It also installs the approvers file with the keys of your approvers, the lines that `seawall key show` printed in step 10.
 
 Each target can take hardware keys only. The line `hardware-keys-only` in its approvers file refuses every key of the file type. It cannot prove that a key lives in a device. So the person with root on the target enrolls only a key that they know was made on one. The SSH fix and the account fix are as strong as root on the target. "Take hardware keys only" in [helper/install.md](../helper/install.md) gives the steps.
 
@@ -376,19 +376,37 @@ A second run removes nothing and prints `nothing to remove`. When a step fails, 
 `seawall uninstall` also prints the target names of the scope file and the commands that remove what the tool placed on each target. Run them as root on each target:
 
 ```sh
+systemctl disable --now seawall-check.socket seawall-fix-ssh.socket seawall-fix-account.socket seawall-fix-firewall.socket
+while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-fix-*@*.service' | grep -q .; do sleep 1; done
+/usr/local/sbin/seawall-helper inspect pending
+# Undo each listed plan that must not stay: /usr/local/sbin/seawall-helper reverse <plan id>
 systemctl stop 'seawall-reverse-*.timer'
+while systemctl list-units --plain --no-legend --state=activating,active,deactivating 'seawall-reverse-*.service' | grep -q .; do sleep 1; done
+systemctl stop 'seawall-check@*.service'
 systemctl disable seawall-firewall.service
-userdel -r seawall-read
-userdel -r seawall-write
-rm -f /usr/local/sbin/seawall-helper /etc/sudoers.d/seawall /etc/systemd/system/seawall-firewall.service /etc/systemd/system/nftables.service.d/00-seawall.conf /etc/systemd/system/nftables.service.d/seawall.conf /etc/systemd/system/nftables.service.d/seawall-path.conf /etc/seawall-target/.lock
+userdel seawall-read
+userdel seawall-write
+rm -f /usr/local/sbin/seawall-helper /etc/sudoers.d/seawall /etc/systemd/system/seawall-check.socket /etc/systemd/system/seawall-check@.service /etc/systemd/system/seawall-fix-ssh.socket /etc/systemd/system/seawall-fix-ssh@.service /etc/systemd/system/seawall-fix-account.socket /etc/systemd/system/seawall-fix-account@.service /etc/systemd/system/seawall-fix-firewall.socket /etc/systemd/system/seawall-fix-firewall@.service /etc/systemd/system/seawall-firewall.service /etc/systemd/system/nftables.service.d/00-seawall.conf /etc/systemd/system/nftables.service.d/seawall.conf /etc/systemd/system/nftables.service.d/seawall-path.conf /etc/seawall-target/.lock
 systemctl daemon-reload
+rm -rf /run/seawall-target /etc/seawall-target/login /var/lib/seawall-read /var/lib/seawall-write
 rm -rf /etc/seawall-target/nftables
 rm -rf /var/lib/seawall-target
 rm -rf /var/lib/seawall-pending
 ```
 
-The first command stops the guard timers, so none fires later and runs a helper that is gone. The second command turns off the unit that loads the firewall tables when the target boots. On a target that never had the unit, it prints an error. The other commands still work there. The `rm -f` command also removes `seawall-path.conf`, which you wrote yourself if `nftables.service` loads another file than `/etc/nftables.conf`. After `daemon-reload`, that service runs its own commands again. The `userdel -r` commands remove the two accounts with their home folders and key files. The last three commands remove the table files of the firewall steps, the saved states of the applied steps and the names of the waiting plans.
+Run them in this order, because a fix that runs when you start must not lose its undo:
 
-These commands reverse no step. A step that is still applied stays, with one exception. A `firewall_restrict_port` step stays only until the next reboot of the target, because its unit and its table file are gone. To keep the port closed after that reboot, add a firewall rule of your own.
+*   The first command closes the four sockets of the way in, so no new call starts. The loop after it waits for the fixes that run. systemd ends each of them after 5 minutes at most.
+*   `inspect pending` lists each plan that is still on the target. Stop there. Run `/usr/local/sbin/seawall-helper reverse <plan id>` for each plan that must not stay. A plan with a timer in `systemctl list-timers 'seawall-reverse-*'` has no confirmation yet, and it stays for good once you go on.
+*   The next command stops the guard timers, so none fires later and runs a helper that is gone. The loop after it waits for a reverse that has started.
+*   `systemctl disable seawall-firewall.service` turns off the unit that loads the firewall tables when the target boots.
+*   The `userdel` commands remove the two accounts. They have no `-r`, because `userdel` does not remove a home folder that root owns. An `rm -rf` command below removes the login folders with their key files.
+*   The `rm -f` command also removes `seawall-path.conf`, which you wrote yourself if `nftables.service` loads another file than `/etc/nftables.conf`. After `daemon-reload`, that service runs its own commands again.
+*   `/etc/sudoers.d/seawall`, `/var/lib/seawall-read` and `/var/lib/seawall-write` are from an earlier version. On most targets they do not exist.
+*   The last three commands remove the table files of the firewall steps, the saved states and the names of the waiting plans.
+
+On a target that lacks one of the units, the command for it prints an error. The other commands still work there. If you stop halfway, the timers still work until the command that stops them.
+
+Only your own `reverse` calls undo a step. A step that is still applied stays, with one exception. A `firewall_restrict_port` step stays only until the next reboot of the target, because its unit and its table file are gone. To keep the port closed after that reboot, add a firewall rule of your own.
 
 `--root <dir>` puts a folder before every path. It is for tests only, because `systemctl` and `chown` still act on the live machine.

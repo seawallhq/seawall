@@ -7,17 +7,42 @@ It also answers `apply`, `confirm` and `reverse` for the step types that `IMPLEM
 `apply cancel` uses up such a signed plan and changes nothing else on the target.
 `load-tables` loads the tables of the confirmed firewall steps, for the boot unit [helper/seawall-firewall.service](../../helper/seawall-firewall.service) and the drop-in [helper/nftables-seawall.conf](../../helper/nftables-seawall.conf).
 `load-ruleset` loads the operator's ruleset file and these tables as one transaction, for the drop-in [helper/nftables-seawall-ruleset.conf](../../helper/nftables-seawall-ruleset.conf).
+`ask` and `serve` are the two ends of the way in, which "How a call reaches root" describes.
 
 It replaced an earlier POSIX shell helper, and it keeps that helper's interface.
 It takes the same argument words and refuses with the same reasons.
 It prints the same values and uses the same exit codes, 0, 1, 2 and 64.
 It adds one exit code: `apply` exits 3 when another run of the helper holds the plan id or its nonce.
-It also adds the form `apply cancel` and the modes `load-tables` and `load-ruleset`.
+`ask` exits 4 when the answer of a service is cut, so the result is unknown.
+The crate also adds the form `apply cancel` and the modes `load-tables`, `load-ruleset`, `ask` and `serve`.
 
 [docs/designs/check_library.md](../../docs/designs/check_library.md), "The Rust helper", gives its interfaces and code rules.
 [crates/xtask](../xtask/README.md) builds the binary for `x86_64` and `aarch64`.
 The same command writes the SHA-256 of each to `helper/SHA256SUMS`, which Git ignores.
 [helper/install.md](../../helper/install.md) installs it on a target.
+
+## How a call reaches root
+
+The forced command of each SSH key runs `seawall-helper ask` and the words of the call, as `seawall-read` or `seawall-write`.
+`src/way_in.rs` holds both ends of the way in:
+
+*   `ask` checks the words with `parse_args` and refuses the modes that only root runs.
+    It answers `inspect helper_checksum` itself.
+    For every other call, it connects to one socket in `/run/seawall-target` and sends the words and its standard input.
+    It exits with the code of the last frame.
+    With no hello from the service, it exits 1, because it sent nothing.
+    With an answer that has no whole last frame, it exits 4.
+*   `serve <service>` is the process that systemd starts for one connection, with the connection as its standard input.
+    It greets, reads the whole request and checks it again.
+    It refuses a call that belongs to another socket.
+    It then runs the call, writes the output as frames, and sends the last frame with the exit code.
+    A client that leaves does not stop the run.
+    One line in the journal goes before the run and one after it.
+
+The frames come from `frames` of [crates/protocol](../protocol/README.md).
+An earlier version used `sudo` as its way in.
+The helper refuses such a call from one of the two accounts with exit 64, before it reads the words.
+[helper/install.md](../../helper/install.md), "The way in", gives the sockets, the limits and the journal lines.
 
 ## How it reads a fact
 
@@ -249,6 +274,8 @@ The helper does not read, move or report the state that an earlier version left 
     With a plan id in two kinds, `confirm` exits 2 and leaves the timer armed.
     `reverse` then handles each kind on its own, and gives the highest exit code and every reason.
     When it reversed one kind and failed in another, it exits 2, because the target is no longer as before.
+    For each kind, it restores the state first, then stops the timer and the service, and removes the saved state last.
+    So a run that is cut in the restore still has the timer of its plan.
 *   Both lock files are opened for reading, so that a run with fewer rights can take them.
     That open also works on a read-only file system, so `is_read_only` of `src/fsops.rs` asks `fstatvfs` about the folder that a mode must change.
     A read-only folder of the kind gives exit 1 before the timer, the marker or the target is touched.
@@ -396,6 +423,8 @@ So `nft -f` on the file itself replaces the table in one transaction.
 
 *   [src/lib.rs](src/lib.rs): `parse_args`, which checks the words of a call in the shell helper's order, and `parse_batch`, which checks the input of `inspect batch`.
     It builds on every host.
+*   [src/way_in.rs](src/way_in.rs): `ask` and `serve`, the table of the sockets and the limits of a request.
+    Its unit tests use a socket pair and run no mode of the helper.
 *   [src/main.rs](src/main.rs): the thin binary.
     Off Linux, it prints `seawall-helper: Linux only` and exits 64.
 *   [src/inspect/](src/inspect/): the reads behind the facts, one file for each fact or for facts that share a parser, each with its unit tests.
@@ -442,6 +471,7 @@ So `nft -f` on the file itself replaces the table in one transaction.
     It reads the source of this crate and of `protocol`, and holds each file to a table of the names that the file can use.
     When it refuses a new step, describe the step in `src/recipe.rs` of [crates/protocol](../protocol/README.md).
 *   [tests/fixtures/fix-calls.txt](tests/fixtures/fix-calls.txt): the calls, syncs, reasons and files of the fixes, from the code before the recipes.
+    The runs of `reverse` have a later order, with the restore before the stop of the timer.
     A unit test of `write.rs` compares the helper with this list.
 *   [tests/dependencies.rs](tests/dependencies.rs): fails when `helper` has a direct dependency other than `protocol`, `rustix`, `sha2` and `ed25519-dalek`, or names `ed25519-dalek` as anything but a dev-dependency.
     The helper's code reaches it through `protocol`.

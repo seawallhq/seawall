@@ -8,6 +8,10 @@
 //! passed.
 //! A write mode prints nothing on stdout: it exits 0, or prints one stderr line and exits 1 or 2,
 //! or 3 when `apply` finds another run holding the plan id or its nonce.
+//!
+//! `ask <word>...` and `serve <service>` are the two halves of the way in from an SSH key
+//! ([`helper::way_in`]). `ask` exits as the mode behind the socket does, or 4 when the answer was cut.
+//! A call that comes through the sudo rule of an earlier version is refused before its words are read.
 //! Off Linux, it prints one line and exits 64.
 
 #![forbid(unsafe_code)]
@@ -15,121 +19,154 @@
 use std::process::ExitCode;
 
 #[cfg(target_os = "linux")]
-fn main() -> ExitCode {
-    use std::io::{Read, Write};
+mod linux {
+    use std::io::{self, Read, Write};
+    use std::os::fd::AsFd;
+    use std::os::unix::net::UnixStream;
+    use std::path::Path;
 
+    use helper::inspect::{self, PENDING_DIR};
     use helper::signature::{MAX_INPUT, Reason};
+    use helper::way_in::{self, Front, Service, fail};
     use helper::write::{self, Failure, RealTarget};
-    use helper::{
-        Command, PREFIX, Refusal, inspect, parse_args, parse_batch, read_batch, words_from_os,
-    };
+    use helper::{Command, Refusal, fsops, parse_args, parse_batch, read_batch, words_from_os};
     use protocol::{EXIT_CANNOT, EXIT_OK, EXIT_REFUSED};
 
-    // writeln! on a locked handle: a failed write, such as EPIPE on a closed stdout, exits 1
-    // instead of a panic, which ends the helper on SIGABRT under panic = "abort".
-    fn line(to_stdout: bool, text: &str) -> bool {
-        if to_stdout {
-            writeln!(std::io::stdout().lock(), "{text}").is_ok()
-        } else {
-            writeln!(std::io::stderr().lock(), "{text}").is_ok()
-        }
-    }
-    let code = |c: i32| ExitCode::from(u8::try_from(c).unwrap_or(1));
-    // A write mode prints nothing on stdout. A failure prints its one line, and a failed write of
-    // that line still exits with the mode's code.
-    let finish = |result: Result<(), Failure>| match result {
-        Ok(()) => code(EXIT_OK),
-        Err(Failure { code: c, reason }) => {
-            line(false, &format!("{PREFIX}{reason}"));
-            code(c)
-        }
-    };
-
-    // The standard input of `apply` and `apply cancel`: at most one byte more than a signed plan
-    // can have, so that a longer input is refused and never read to its end.
-    let signed_input = || {
-        let mut input = Vec::new();
+    /// The standard input of `apply` and `apply cancel`: at most one byte more than a signed plan can
+    /// have, so that a longer input is refused and never read to its end.
+    fn signed_input(input: &mut dyn Read) -> Result<Vec<u8>, Failure> {
+        let mut bytes = Vec::new();
         let limit = u64::try_from(MAX_INPUT)
             .unwrap_or(u64::MAX)
             .saturating_add(1);
-        match std::io::stdin().lock().take(limit).read_to_end(&mut input) {
-            Ok(_) => Ok(input),
+        match input.take(limit).read_to_end(&mut bytes) {
+            Ok(_) => Ok(bytes),
             Err(_) => Err(Failure {
                 code: EXIT_REFUSED,
                 reason: format!("refused: {}", Reason::PlanMalformed.name()),
             }),
         }
-    };
+    }
 
-    let words = words_from_os(std::env::args_os().skip(1));
-    let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    match parse_args(&words) {
-        Err(Refusal(reason)) => {
-            line(false, &format!("{PREFIX}{reason}"));
-            code(EXIT_REFUSED)
-        }
-        Ok(Command::Inspect { fact, arguments }) => match inspect::run(fact, &arguments) {
-            Ok(value) => {
-                if line(true, &value) && std::io::stdout().flush().is_ok() {
-                    code(EXIT_OK)
-                } else {
-                    line(false, &format!("{PREFIX}cannot write {}", fact.name()));
-                    code(EXIT_CANNOT)
-                }
+    /// Runs a command and gives its exit code: for a direct call with the streams of the process, and
+    /// for `serve` with those of the connection. A write that fails, such as EPIPE on a closed stdout,
+    /// is an exit code and never a panic, which ends the helper on SIGABRT under panic = "abort".
+    fn perform(
+        command: &Command,
+        input: &mut dyn Read,
+        out: &mut dyn Write,
+        err: &mut dyn Write,
+    ) -> i32 {
+        // A write mode prints nothing on stdout. A failure prints its one line, and a failed write of
+        // that line still exits with the mode's code.
+        let result = match command {
+            Command::Inspect { fact, arguments } => {
+                return match inspect::run(*fact, arguments) {
+                    Ok(value) => {
+                        if writeln!(out, "{value}").and_then(|()| out.flush()).is_ok() {
+                            EXIT_OK
+                        } else {
+                            fail(err, EXIT_CANNOT, &format!("cannot write {}", fact.name()))
+                        }
+                    }
+                    Err(inspect::Cannot(reason)) => {
+                        let reason = format!("cannot read {}: {reason}", fact.name());
+                        fail(err, EXIT_CANNOT, &reason)
+                    }
+                };
             }
-            Err(inspect::Cannot(reason)) => {
-                line(
-                    false,
-                    &format!("{PREFIX}cannot read {}: {reason}", fact.name()),
-                );
-                code(EXIT_CANNOT)
+            Command::InspectBatch => {
+                let entries = match read_batch(input).and_then(|i| parse_batch(&i)) {
+                    Ok(entries) => entries,
+                    Err(Refusal(reason)) => return fail(err, EXIT_REFUSED, &reason),
+                };
+                let written = inspect::batch(&entries, out).and_then(|()| out.flush());
+                return match written {
+                    Ok(()) => EXIT_OK,
+                    Err(_) => fail(err, EXIT_CANNOT, "cannot write batch"),
+                };
             }
-        },
-        Ok(Command::InspectBatch) => {
-            let entries = match read_batch(std::io::stdin().lock()).and_then(|i| parse_batch(&i)) {
-                Ok(entries) => entries,
-                Err(Refusal(reason)) => {
-                    line(false, &format!("{PREFIX}{reason}"));
-                    return code(EXIT_REFUSED);
-                }
-            };
-            let mut out = std::io::stdout().lock();
-            if inspect::batch(&entries, &mut out)
-                .and_then(|()| out.flush())
-                .is_ok()
-            {
-                code(EXIT_OK)
-            } else {
-                line(false, &format!("{PREFIX}cannot write batch"));
-                code(EXIT_CANNOT)
-            }
-        }
-        Ok(Command::Apply {
-            step,
-            words,
-            plan_id,
-            delay,
-        }) => finish(
-            signed_input()
-                .and_then(|input| write::apply(&RealTarget, step, &words, &plan_id, delay, &input)),
-        ),
-        Ok(Command::Cancel {
-            step,
-            words,
-            plan_id,
-            delay,
-        }) => {
-            finish(signed_input().and_then(|input| {
-                write::cancel(&RealTarget, step, &words, &plan_id, delay, &input)
-            }))
-        }
-        Ok(Command::Confirm { plan_id }) => finish(write::confirm(&RealTarget, &plan_id)),
-        Ok(Command::Reverse { plan_id }) => finish(write::reverse(&RealTarget, &plan_id)),
-        Ok(Command::LoadTables) => finish(write::load_tables(&RealTarget)),
-        Ok(Command::LoadRuleset { file }) => {
-            finish(write::load_ruleset(&RealTarget, file.as_deref()))
+            Command::Apply {
+                step,
+                words,
+                plan_id,
+                delay,
+            } => signed_input(input)
+                .and_then(|input| write::apply(&RealTarget, *step, words, plan_id, *delay, &input)),
+            Command::Cancel {
+                step,
+                words,
+                plan_id,
+                delay,
+            } => signed_input(input).and_then(|input| {
+                write::cancel(&RealTarget, *step, words, plan_id, *delay, &input)
+            }),
+            Command::Confirm { plan_id } => write::confirm(&RealTarget, plan_id),
+            Command::Reverse { plan_id } => write::reverse(&RealTarget, plan_id),
+            Command::LoadTables => write::load_tables(&RealTarget),
+            Command::LoadRuleset { file } => write::load_ruleset(&RealTarget, file.as_deref()),
+        };
+        match result {
+            Ok(()) => EXIT_OK,
+            Err(Failure { code, reason }) => fail(err, code, &reason),
         }
     }
+
+    /// `serve <service>` on standard input, which systemd makes the connection.
+    fn serve(words: &[&str], err: &mut dyn Write) -> i32 {
+        let service = match Service::from_words(words) {
+            Ok(service) => service,
+            Err(Refusal(reason)) => return fail(err, EXIT_REFUSED, &reason),
+        };
+        let stream = match io::stdin().as_fd().try_clone_to_owned() {
+            Ok(fd) => UnixStream::from(fd),
+            Err(e) => return fail(err, EXIT_CANNOT, &format!("no connection: {e}")),
+        };
+        let cgroup = fsops::read_self_cgroup().unwrap_or_default();
+        let uid = way_in::client_uid(service, &cgroup);
+        way_in::serve(
+            service,
+            uid,
+            way_in::REQUEST_WAIT,
+            &stream,
+            err,
+            &mut perform,
+        );
+        EXIT_OK
+    }
+
+    /// The whole program. It gives the exit code.
+    pub fn main() -> i32 {
+        let (mut input, mut out) = (io::stdin(), io::stdout());
+        let err = &mut io::stderr();
+        let sudo_user = std::env::var_os("SUDO_USER");
+        if let Some(Refusal(reason)) = way_in::refuse_old_way_in(sudo_user.as_deref()) {
+            return fail(err, EXIT_REFUSED, &reason);
+        }
+        let words = words_from_os(std::env::args_os().skip(1));
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        match words.split_first() {
+            Some((&"ask", words)) => {
+                let front = Front {
+                    sockets: Path::new(way_in::SOCKET_DIR),
+                    pending: Path::new(PENDING_DIR),
+                    hello: way_in::HELLO_WAIT,
+                    answer: way_in::ANSWER_WAIT,
+                };
+                way_in::ask(&front, words, &mut input, &mut out, err, &mut perform)
+            }
+            Some((&"serve", words)) => serve(words, err),
+            _ => match parse_args(&words) {
+                Ok(command) => perform(&command, &mut input, &mut out, err),
+                Err(Refusal(reason)) => fail(err, EXIT_REFUSED, &reason),
+            },
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn main() -> ExitCode {
+    ExitCode::from(u8::try_from(linux::main()).unwrap_or(1))
 }
 
 #[cfg(not(target_os = "linux"))]

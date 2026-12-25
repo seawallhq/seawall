@@ -40,6 +40,7 @@ pub mod signature;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "../../cli/tests/support/skip.rs"]
 mod skip;
+pub mod way_in;
 #[cfg(target_os = "linux")]
 pub mod write;
 
@@ -104,11 +105,11 @@ pub enum Command {
         plan_id: String,
     },
     /// `load-tables`: loads the table files, for the boot unit `seawall-firewall.service` and the
-    /// drop-in of `nftables.service`. The sudo rule of the two accounts does not name this mode.
+    /// drop-in of `nftables.service`. No service behind a socket runs this mode.
     LoadTables,
     /// `load-ruleset <file>` or `load-ruleset none`: loads the operator's ruleset file and the table
-    /// files as one transaction, for the drop-in of `nftables.service`. The sudo rule of the two
-    /// accounts does not name this mode.
+    /// files as one transaction, for the drop-in of `nftables.service`. No service behind a socket
+    /// runs this mode.
     LoadRuleset {
         /// The path of the operator's file, checked by [`valid_ruleset_path`]. `None` is the word
         /// `none`: an empty ruleset in place of the file.
