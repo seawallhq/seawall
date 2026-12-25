@@ -224,8 +224,9 @@ fn warning(target: &str, not_after: &str) -> String {
     format!(
         "Do not approve this plan after you start, and tell the other approvers. Otherwise Seawall \
          takes your change as the earlier state. A later \"seawall fix reverse\" then does not bring \
-         back the old setting. While the plan waits for approval, no command ends it. It stays open \
-         until {not_after}. Until then, Seawall makes and reverses no other fix for {target}."
+         back the old setting. While the plan waits for approval, no command ends it. While nobody \
+         approves it, it stays open until {not_after}. Until then, Seawall makes and reverses no \
+         other fix for {target}."
     )
 }
 

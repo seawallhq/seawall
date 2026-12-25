@@ -383,7 +383,8 @@ fn each_part_says_what_it_does_in_one_sentence() {
         assert_sentence(recipe.rights.today);
         assert_sentence(&recipe.prepare);
         recipe.effect.iter().for_each(|text| assert_sentence(text));
-        assert_sentence(&recipe.undo_sentence(&PlanId::new(PLAN).expect("a plan id")));
+        let undo = recipe.undo_sentences(&PlanId::new(PLAN).expect("a plan id"));
+        undo.iter().for_each(|text| assert_sentence(text));
         let mut actions = [
             recipe.before.clone(),
             recipe.save.clone(),
@@ -474,7 +475,7 @@ fn each_part_of_a_recipe_is_in_its_checksum() {
             assert_ne!(sum, other, "{:?} and {:?}", recipes[i], recipes[j]);
         }
     }
-    // The sentence of the undo is no field. It names the plan, which nothing else in this text does.
+    // The sentences of the undo are no field. They name the plan, which nothing else in this text does.
     let other = PlanId::new("p2").expect("a plan id");
     assert_ne!(ssh().text(&plan, None), ssh().text(&other, None));
 }

@@ -616,7 +616,7 @@ type Field = (&'static str, fn(&str) -> bool);
 const PLAN_ID: Field = ("plan_id", valid_plan_id);
 
 /// A plan state is a lower-case word, as a refusal reason is.
-const STATE: Field = ("state", valid_table_id);
+pub(super) const STATE: Field = ("state", valid_table_id);
 
 const TARGET: Field = ("target", valid_target_name);
 
@@ -632,7 +632,7 @@ const UNKNOWN_FIELDS: [Field; 3] = [
 ];
 
 /// True when the value is a string of this form.
-fn has_form(value: Option<&Value>, form: fn(&str) -> bool) -> bool {
+pub(super) fn has_form(value: Option<&Value>, form: fn(&str) -> bool) -> bool {
     value.and_then(Value::as_str).is_some_and(form)
 }
 

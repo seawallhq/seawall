@@ -3191,6 +3191,7 @@ fn show_response(block: &str) -> String {
         },
         "not_after": "2026-12-23T00:26:40Z",
         "found_at": FOUND_AT,
+        "state": "pending",
     })
     .to_string()
 }
@@ -3889,7 +3890,8 @@ fn fix_approve_answers() {
         assert_eq!(printed, wanted, "{steps:?}");
     }
 
-    // The decline says that the plan stays open. The JSON line has the result and no commands.
+    // The plan can have changed since the answer of the gateway, so the decline claims only what this
+    // command did. The JSON line has the result and no commands.
     let (out, terminal, _) = t.sign(
         one,
         "locked",
@@ -3901,10 +3903,14 @@ fn fix_approve_answers() {
     assert_eq!(printed["error"], "declined");
     assert!(!stdout(&out).contains("sudo"), "{printed}");
     let words = terminal.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(
-        words.contains("another approver can still approve it"),
-        "{words}"
-    );
+    for claim in [
+        "so this command signs and sends nothing.",
+        "another approver can have approved the plan already, or can approve it until",
+        "While nobody approves it, it stays open until",
+    ] {
+        assert!(words.contains(claim), "{claim:?} is not in {words}");
+    }
+    assert!(!words.contains("the server is as before"), "{words}");
 
     let (out, _, requests) = t.sign(
         one,
@@ -3915,6 +3921,33 @@ fn fix_approve_answers() {
     );
     assert_eq!(out.status.signal(), Some(2), "{}", stderr(&out));
     assert_eq!(requests.len(), 1, "{requests:?}");
+}
+
+/// Another approver applied the plan before: no card, no question and no file. `fix manual` still
+/// prints its text, because the undo is in it.
+#[test]
+fn a_plan_that_is_not_pending_gets_no_card() {
+    let t = Approve::new();
+    let mut applied: Value = serde_json::from_str(&show_response(&ssh_block(PLAN_ID))).unwrap();
+    applied["state"] = json!("applied");
+    let applied = || vec![applied.to_string()];
+    let (sigs, folder) = (t.arg("sigs"), t.arg("plans"));
+    let refused = |(out, requests): (Output, Vec<Value>)| {
+        assert_nothing_sent(&out, &requests, "plan_not_pending");
+        assert_eq!(stdout(&out), "fingerprint: unknown\n");
+        assert!(stderr(&out).contains("applied"), "{}", stderr(&out));
+    };
+    let export = ["fix", "export", PLAN_ID];
+    refused(t.run(&export, applied(), &["--out", &folder], ""));
+    assert!(!Path::new(&folder).exists());
+    let approve = ["fix", "approve", PLAN_ID];
+    refused(t.run(&approve, applied(), &["--signatures", &sigs], ""));
+    let terminal = (&Stdin::Terminal, &[][..], &[][..]);
+    let (out, terminal, requests) = t.sign(&[PLAN_ID], "locked", &[], applied(), terminal);
+    assert_eq!(terminal, "");
+    refused((out, requests));
+    let (out, _) = t.run(&["fix", "manual", PLAN_ID], applied(), &[], "");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
 }
 
 /// A `.pub` file names a key that an ssh-agent holds, and is no private key.
@@ -4238,7 +4271,10 @@ fn fix_manual_prints_the_commands() {
     // The warning not to approve the plan stands before the first step, with its time and its target.
     let head = text.split("\n# 1. ").next().unwrap().replace('\n', " ");
     assert!(head.contains(&by_hand.warning), "{text}");
-    let open = format!("It stays open until {}.", by_hand.not_after);
+    let open = format!(
+        "While nobody approves it, it stays open until {}.",
+        by_hand.not_after
+    );
     assert!(by_hand.warning.contains(&open), "{}", by_hand.warning);
     let waits = format!("no other fix for {}.", by_hand.target);
     assert!(by_hand.warning.contains(&waits), "{}", by_hand.warning);

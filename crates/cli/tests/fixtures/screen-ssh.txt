@@ -42,8 +42,12 @@ After         ssh_reconnect: a new SSH connection as seawall-read with the
 Undo          With "seawall fix reverse p0123456789abcdef", an approver puts
               the earlier /etc/ssh/sshd_config.d/00-seawall.conf back, or
               removes the file when there was none.
+              This works only while the gateway holds the plan, and a restart
+              of the gateway loses an applied plan.
+              After a restart, root on the server takes the change back with
+              "/usr/local/sbin/seawall-helper reverse p0123456789abcdef".
 Valid until   2026-12-23T04:26:40Z
-Plan SHA-256  5bc04253e685fdb3236662a284c9276a47eda51dd779cd492adda60cb6d9e448
+Plan SHA-256  aea885cfba136776abcff315c827061f85857ea66ee7b0662d8986829d342339
 Lost key      When a key is lost, remove it from the approvers file of every
               target first. Until the end of the plan, an attacker who holds
               the executor can still use this signed plan after the key is
