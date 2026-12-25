@@ -78,7 +78,8 @@ struct Entry {
 /// The files of `/etc` that a call finds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Etc {
-    /// Those at the first call of its phase: the call comes before the writes and the removals.
+    /// Those at the first call of its phase, or at the call before when it is the first one itself: the
+    /// call comes before the writes and the removals.
     Before,
     /// Those at the last call of its phase: the call comes after them.
     After,
@@ -284,7 +285,7 @@ impl Case {
                 (
                     "undo",
                     "systemctl disable --now manual-port-@.service",
-                    "systemctl stop undo-port-@.service",
+                    "sync -f /etc",
                     Before,
                 ),
                 (
@@ -599,7 +600,8 @@ fn compare(case: &Case, helper: &Side, hand: &Side) -> Result<(), String> {
     for (at, place) in alone.into_iter().zip(&places) {
         let before = at.checked_sub(1).map_or("", |at| &hand.calls[at].call);
         let in_phase = |at: &usize| hand.calls[*at].phase == place.phase;
-        let first = (0..=at).find(in_phase).unwrap_or(at);
+        // The first call of a phase finds what the last call of the phase before found.
+        let first = (0..at).find(in_phase).unwrap_or(at.saturating_sub(1));
         let last = (at..hand.calls.len()).rfind(in_phase).unwrap_or(at);
         let end = if place.etc == Etc::After { last } else { first };
         if !before.starts_with(&place.follows)

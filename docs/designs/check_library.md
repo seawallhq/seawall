@@ -499,6 +499,8 @@ Each variant of `Action`, `Call` and `Check` has an arm there, so a new one does
 
 The text looks first whether an earlier run left something, because a second run keeps the changed state as the earlier one.
 The confirm step stops the timer and then its service, because a stop of the timer alone does not end an undo that runs already.
+The undo of the person restores the earlier state first and then stops both, as `reverse` does.
+So an undo that is cut off still has its timer, and the SSH undo stops the timer only when its script worked.
 The account has no timer, so the text asks for a second login with another account first.
 The text writes the changed files to the disk with `sync -f /etc`, where the helper syncs each file and its folder.
 For SSH and an account, `sync -f /root` writes the undo script and the earlier state to the disk before the first change.

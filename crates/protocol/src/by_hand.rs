@@ -557,7 +557,7 @@ impl Form<'_> {
                 STOP.to_string()
             }
             Check::TableLoaded(_) => "It must print the table. Otherwise go to UNDO.".to_string(),
-            Check::TableRemoved(_) => format!("The last command must not name {}.", self.table()),
+            Check::TableRemoved(_) => format!("The list of the tables must not name {}.", self.table()),
             Check::AccountAsSaved(..)
             | Check::TableLasts
             | Check::TableFolder
@@ -734,12 +734,17 @@ impl Form<'_> {
         )
     }
 
-    /// The command that runs the undo script and then removes the files in `/root`, the script first.
-    /// The files stay when the script fails, so that it can run again.
-    fn run_script(&self) -> String {
+    /// The command that runs the undo script, stops the timer when the plan has one, and then removes
+    /// the files in `/root`, the script first. When the script fails, the timer and the files stay, so
+    /// that it can run again.
+    fn run_script(&self, stops: &[String]) -> String {
         let script = self.script();
-        let before = self.before();
-        format!("{SUDO}/bin/sh {script} && {SUDO}rm -f {script} {before}")
+        let remove = format!("{SUDO}rm -f {script} {}", self.before());
+        let then = match stops {
+            [] => remove,
+            stops => format!("{{ {}; {remove}; }}", stops.join("; ")),
+        };
+        format!("{SUDO}/bin/sh {script} && {then}")
     }
 
     fn ssh(&self, recipe: &Recipe, delay: u32) -> Vec<Part> {
@@ -781,16 +786,15 @@ impl Form<'_> {
             &Check::PasswordLoginOff,
             "the two lines with \"no\"",
         ));
-        let mut commands = self.stop_timer();
-        commands.push(self.run_script());
         parts.push(part(
             Kind::Undo,
             &[
                 "UNDO, now or later.",
+                "The timer stops only after the undo has worked, so until then it can still do the undo.",
                 "\"not loaded\" is fine for the timer and its service.",
                 "\"No such file\" for the script means that there is nothing to undo.",
             ],
-            commands,
+            vec![self.run_script(&self.stop_timer())],
         ));
         parts
     }
@@ -865,7 +869,7 @@ impl Form<'_> {
                 "UNDO, now or later, from another account or a root shell.",
                 "\"No such file\" for the script means that there is nothing to undo.",
             ],
-            vec![self.run_script()],
+            vec![self.run_script(&[])],
         ));
         parts
     }
@@ -958,8 +962,7 @@ impl Form<'_> {
             ],
         ));
 
-        let mut commands = self.stop_timer();
-        commands.push(systemctl(&format!("disable --now {service}")));
+        let mut commands = vec![systemctl(&format!("disable --now {service}"))];
         let mut answer = String::new();
         for action in &recipe.undo(&Prior::default()).actions {
             let own = self.action(action, SUDO);
@@ -974,6 +977,8 @@ impl Form<'_> {
                 answer = self.answer(check);
             }
         }
+        // As in the helper: until the table is gone, the timer can still remove it.
+        commands.extend(self.stop_timer());
         parts.push(part(
             Kind::Undo,
             &[
