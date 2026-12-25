@@ -27,9 +27,9 @@ A check file that a person approves is separate from the files of this folder. I
     *   The range plants each of them except `service-ssh-active`, because the tool signs in through that service.
 *   [sudo.toml](sudo.toml): the ten checks of "The sudo checks" below.
 *   [logging.toml](logging.toml): the ten checks of "The logging checks" below.
-*   [boot.toml](boot.toml): the check of "The release check" and the 17 checks of "The boot checks" below.
-*   [sysctl.toml](sysctl.toml): the 36 checks of "The kernel settings checks" below.
-*   [kmod.toml](kmod.toml): the 15 checks of "The kernel module checks" below.
+*   [boot.toml](boot.toml): the checks of "The release check" and "The boot checks" below.
+*   [sysctl.toml](sysctl.toml): the checks of "The kernel settings checks" below.
+*   [kmod.toml](kmod.toml): the checks of "The kernel module checks" below.
 
 Each check runs on Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04, and `boot-os-supported` on every Debian and Ubuntu release. All 257 checks are in the profile `strict`, and 191 are also in `baseline`. The other 66 are in `strict` only. Thirteen of them are checks of accounts, which "The accounts checks" marks. Another 11 are checks of the login stack, which "The login stack checks" marks. The kernel settings have eight, the kernel modules five and the boot checks seven, and their sections name them. The other 22 are `at-allow-exists`, `cron-allow-exists`, `firewall-open-ports-ruled`, `firewall-ufw-rate-limit`, `logging-remote-host`, `package-ldap-client-absent`, `service-autofs-off`, `service-kdump-off`, `service-restart-loop`, `service-web-server-off`, `ssh-ciphers-fips`, `ssh-client-alive-count`, `ssh-client-ciphers-fips`, `ssh-client-macs-fips`, `ssh-gssapi-off`, `ssh-kex-fips`, `ssh-macs-fips`, `ssh-match-overrides`, `ssh-tcp-forwarding-off`, `ssh-x11-localhost`, `su-restricted` and `sudo-all-rules-listed`. On a target of another distribution, a check writes no line.
 
@@ -327,19 +327,24 @@ The area `boot` has `boot-os-supported`, which "The release check" describes, an
 | `boot-apparmor-enforce` | An AppArmor profile is in complain mode | Human-only | `strict` |
 | `boot-apparmor-installed` | AppArmor is off in the running kernel | Human-only | Both |
 | `boot-apparmor-no-unconfined` | A process runs unconfined although a profile names its program | Human-only | Both |
-| `boot-core-dumps-limited` | No hard limit of 0 stops core dumps for every user | Reversible, the fix is not built yet | Both |
-| `boot-coredump-storage-off` | `systemd-coredump` is installed, `Storage` is not `none` and `ProcessSizeMax` is not `0` | Reversible, the fix is not built yet | `strict` |
+| `boot-core-dumps-limited` | The hard limit on core dumps for `*` in `limits.conf` and `limits.d` is not 0 | Reversible, the fix is not built yet | Both |
+| `boot-coredump-storage-off` | `systemd-coredump` is installed and `Storage` is not `none` | Reversible, the fix is not built yet | `strict` |
 | `boot-fips-mode` | The kernel does not run in FIPS mode | Human-only | `strict` |
 | `boot-grub-cfg-perms` | `/boot/grub/grub.cfg` has a mode over `0600`, or root does not own it | Reversible, the fix is not built yet | Both |
-| `boot-apt-remove-unused` | `unattended-upgrades` does not remove packages that nothing needs | Human-only | `strict` |
+| `boot-apt-remove-unused` | `Unattended-Upgrade::Remove-Unused-Dependencies` is not `true` | Human-only | `strict` |
 | `boot-banner-issue`, `boot-banner-issue-net`, `boot-banner-motd` | `/etc/issue`, `/etc/issue.net` or `/etc/motd` names the system and its version | Human-only | Both |
 | `boot-console-lock-tool` | The package `vlock` is not installed | Human-only | `strict` |
-| `boot-max-logins` | No limit stops a user at 10 sessions or fewer | Reversible, the fix is not built yet | `strict` |
+| `boot-max-logins` | The limit on sessions for `*` in `limits.conf` and `limits.d` is unset or above 10 | Reversible, the fix is not built yet | `strict` |
 
 *   The steps of the four reversible checks are `config_set` and `file_restrict`, which the helper does not perform yet. `seawall fix plan` gives the advice of the check and makes no plan.
 *   `boot-apt-authenticated` does not read the options of each package source. A source with `trusted=yes` or `allow-insecure=yes` is no finding.
 *   `boot-auto-security-updates` does not read `APT::Periodic::Enable`. The value `0` there stops the updates, and the check stays clean. Another interval of a day or less, such as `12h`, is a finding although it works.
 *   `boot-apparmor-enforce` and `boot-apparmor-no-unconfined` need AppArmor. While `boot-apparmor-installed` is a finding, they are `not_checked` with `requirement_not_met`.
+*   `boot-apparmor-enforce` does not count profiles in unconfined mode, which limit almost nothing. `aa-status` lists them, and Debian 13 and Ubuntu 24.04 ship many.
+*   `boot-core-dumps-limited` and `boot-max-logins` read only the lines for `*`. A line for a user or a group wins over such a line. That user or group can then have another limit while the check is clean.
+*   `boot-coredump-storage-off` does not read `ProcessSizeMax`. With `ProcessSizeMax=0` alone, systemd still stores the dumps.
+*   `boot-apt-remove-unused` is about packages that nothing needed before the update. By default, `unattended-upgrades` removes only those that its own run leaves behind.
+*   `boot-grub-cfg-perms` is a finding on the stock cloud images of Debian 13, Debian 12 and Ubuntu 22.04, which ship the file with mode `0644`. Ubuntu 24.04 ships it with `0600`.
 *   `boot-fips-mode` is a finding on each stock cloud image. Only a site that must follow the FIPS standard needs that mode.
 *   `boot-banner-motd` reads the file only. A script in `/etc/update-motd.d` can still print the version.
 *   The range plants 14 of the 17. `boot-apparmor-at-boot` and `boot-apparmor-installed` need a boot with other kernel parameters. The kernels of the images have no FIPS mode that a machine can turn on, so `boot-fips-mode` is a finding on every range machine.
