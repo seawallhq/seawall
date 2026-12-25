@@ -2350,6 +2350,7 @@ The data is a library that reads the record itself, checks every line and folds 
         While the older files are not read, a server with no complete run so far has the answer "not read yet" and no word.
     *   Lanes.
         For each server and check, a lane is a list of spans: a state, a reason, and the first and the last line that said so.
+        A span also names its lines of re-tests, because a moment does not say which check a re-test looked at.
         Nothing fills the time between two spans.
         A gate line, a target line, or a complete run of `check` without a line of the check ends its span.
         A gate line or a target line is also listed as a try.

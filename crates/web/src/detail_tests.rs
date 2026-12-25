@@ -293,14 +293,33 @@ fn only_a_fresh_clean_line_says_that_a_problem_is_not_there() {
     record.check(&ago(1), &[("a", CLEAN)]);
     let answer = record.detail("a", Some(LOGIN)).unwrap();
     for own in [&answer, &answer["problem"]] {
-        let parts = own["history"]["parts"].as_array().unwrap().iter();
-        let words = parts.map(|part| match part["fix"].as_str() {
-            Some(fix) => fix.to_string(),
-            None => format!("{} {}", part["word"].as_str().unwrap(), part["checks"]),
-        });
-        let words: Vec<_> = words.collect();
-        assert_eq!(words, ["clean 1", "clean 1", "kept", "problem 1"]);
+        assert_eq!(history(own), ["clean 1", "clean 1", "kept", "problem 1"]);
     }
+
+    // A re-test between two runs is a look too, at its own place. Without it, or after the second run, the
+    // time to the last run is too long.
+    for (retest, runs) in [(31, &[61, 1][..]), (49, &[61, 37, 1])] {
+        let mut record = Record::new(&["a"]);
+        for hours in runs {
+            if *hours < retest && record.fold.runs().len() == 1 {
+                record.retest(&ago(retest), "a", &[(LOGIN, "clean")]);
+            }
+            record.check(&ago(*hours), &[("a", CLEAN)]);
+        }
+        let answer = record.detail("a", Some(LOGIN)).unwrap();
+        let looks = runs.len() + 1;
+        assert_eq!(history(&answer["problem"]), [format!("clean {looks}")]);
+    }
+}
+
+/// The parts of "What happened here", the newest first.
+fn history(own: &Value) -> Vec<String> {
+    let parts = own["history"]["parts"].as_array().unwrap().iter();
+    let words = parts.map(|part| match part["fix"].as_str() {
+        Some(fix) => fix.to_string(),
+        None => format!("{} {}", part["word"].as_str().unwrap(), part["checks"]),
+    });
+    words.collect()
 }
 
 /// A `read` line of the run `r`.

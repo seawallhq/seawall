@@ -196,8 +196,8 @@ impl<'a> Own<'a> {
         lane(&self.points(), &self.events, self.now)
     }
 
-    /// The looks at one check. A span of the fold names only its first and its last line, so the
-    /// complete runs between them give the other times.
+    /// The looks at one check, in the order of the record. A span of the fold names its first and its
+    /// last line and those of re-tests, so the complete runs between them give the other times.
     pub(crate) fn points_of(&self, check: &str) -> Vec<Point> {
         let spans = self.lanes.and_then(|lanes| lanes.checks.get(check));
         let mut points = Vec::new();
@@ -217,6 +217,7 @@ impl<'a> Own<'a> {
             let at = |at: &At| (at.seq, seconds(&at.time));
             let (first, last) = (at(&span.first), at(&span.last));
             add(first.0, first.1, false);
+            let mut retests = span.retests.iter().map(at).peekable();
             let from = self.moments.partition_point(|moment| moment.seq <= first.0);
             for moment in &self.moments[from..] {
                 if moment.seq >= last.0 {
@@ -224,8 +225,14 @@ impl<'a> Own<'a> {
                 }
                 // The run of the first line has its look already.
                 if moment.complete && moment.run > first.0 {
+                    while let Some((seq, time)) = retests.next_if(|(seq, _)| *seq < moment.seq) {
+                        add(seq, time, false);
+                    }
                     add(moment.seq, moment.time, true);
                 }
+            }
+            for (seq, time) in retests.filter(|(seq, _)| *seq < last.0) {
+                add(seq, time, false);
             }
             if last.0 != first.0 {
                 add(last.0, last.1, false);

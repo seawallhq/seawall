@@ -152,6 +152,9 @@ pub struct Span {
     pub first: At,
     /// The last line that said so.
     pub last: At,
+    /// The lines of re-tests after the first line, in the order of the record. No [`Moment`] says
+    /// which check a re-test looked at.
+    pub retests: Vec<At>,
     /// The run of the last line, by the `seq` of its `started` line.
     run: u64,
     /// The runs that ended the span, by the `seq` of their `started` lines. The target line comes
@@ -195,6 +198,7 @@ enum ChangeBody {
         check: String,
         state: State,
         reason: Option<String>,
+        retest: bool,
     },
     /// A gate line or a target line. It ends the spans of all checks but `others`, which have a
     /// line in the same run.
@@ -208,14 +212,21 @@ enum ChangeBody {
 }
 
 impl Change {
-    /// The change of a line of a run. `others` are the checks that have a line in the same run, as
+    /// The change of a line of a run of this action. `others` are the checks that have a line in the same run, as
     /// far as they are known.
-    fn of(at: At, run: u64, line: &TargetLine, others: &BTreeSet<String>) -> Change {
+    fn of(
+        at: At,
+        run: u64,
+        action: Action,
+        line: &TargetLine,
+        others: &BTreeSet<String>,
+    ) -> Change {
         let body = match line {
             TargetLine::Check(line) => ChangeBody::Check {
                 check: line.check.clone(),
                 state: line.state,
                 reason: line.reason.clone(),
+                retest: action == Action::Retest,
             },
             TargetLine::Whole(whole) => ChangeBody::Whole {
                 whole: whole.clone(),
@@ -234,6 +245,7 @@ impl Lanes {
                 check,
                 state,
                 reason,
+                retest,
             } => {
                 let spans = self.checks.entry(check.clone()).or_default();
                 if let Some(span) = spans.last_mut()
@@ -242,6 +254,9 @@ impl Lanes {
                     && span.ended.iter().all(|run| *run == change.run)
                 {
                     span.last = change.at.clone();
+                    if *retest {
+                        span.retests.push(change.at.clone());
+                    }
                     span.run = change.run;
                     span.ended.clear();
                     return;
@@ -251,6 +266,7 @@ impl Lanes {
                     reason: reason.clone(),
                     first: change.at.clone(),
                     last: change.at.clone(),
+                    retests: Vec::new(),
                     run: change.run,
                     ended: BTreeSet::new(),
                 });
@@ -490,7 +506,7 @@ impl Fold {
             let key = (name.to_string(), machine.clone(), line.check.clone());
             self.retests.insert(key, (at.seq, line.clone()));
         }
-        let change = Change::of(at, run, line, &BTreeSet::new());
+        let change = Change::of(at, run, Action::Retest, line, &BTreeSet::new());
         // A run of `check` that is open can still get older lines into its lanes when it ends.
         if let Some(open) = &mut self.open_check
             && let Some(target) = open.targets.get_mut(name)
@@ -592,7 +608,7 @@ impl Fold {
             let mut changes: Vec<Change> = target
                 .lines
                 .into_iter()
-                .map(|(at, line)| Change::of(at, open.started, &line, &others))
+                .map(|(at, line)| Change::of(at, open.started, Action::Check, &line, &others))
                 .collect();
             if !has_whole {
                 changes.push(Change {
