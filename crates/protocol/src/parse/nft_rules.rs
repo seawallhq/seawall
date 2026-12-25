@@ -237,6 +237,8 @@ enum Selector {
     },
     DestType,
     Protocol,
+    /// The protocol of the header after the IPv6 header, which can be an extension header.
+    NextHeader,
     Family,
     SourcePort,
     DestPort,
@@ -279,6 +281,10 @@ impl Selector {
                 tcp: tcp.is_none_or(|tcp| tcp != neg),
                 udp: udp.is_none_or(|udp| udp != neg),
             },
+            // A negated match takes TCP and UDP behind an extension header.
+            (Self::NextHeader, Some(Facts::Protocol { tcp, udp })) if !neg => {
+                implied(tcp != Some(false), udp != Some(false))
+            }
             (Self::Protocol, _) => Test::Protocol {
                 neg,
                 tcp: true,
@@ -498,6 +504,15 @@ impl<'a> Values<'a> {
                 }))
             }
             Selector::Protocol => protocol(values),
+            Selector::NextHeader => {
+                let mut extension = false;
+                let facts =
+                    protocol(values.inspect(|v| extension |= v.is_some_and(is_extension_header)));
+                if extension {
+                    return None;
+                }
+                facts
+            }
             Selector::Family => {
                 let family = match values.next()?? {
                     "ipv4" => Family::V4,
@@ -583,12 +598,15 @@ impl<'a> Values<'a> {
     fn excludes(&self, selector: Selector, value: &str) -> bool {
         match selector {
             Selector::Interface => value == "lo",
-            Selector::Protocol => match protocol(std::iter::once(Some(value))) {
-                Facts::Protocol { tcp, udp } => {
-                    tcp == Some(false) && (!self.question.udp || udp == Some(false))
+            Selector::NextHeader if is_extension_header(value) => false,
+            Selector::Protocol | Selector::NextHeader => {
+                match protocol(std::iter::once(Some(value))) {
+                    Facts::Protocol { tcp, udp } => {
+                        tcp == Some(false) && (!self.question.udp || udp == Some(false))
+                    }
+                    _ => false,
                 }
-                _ => false,
-            },
+            }
             Selector::DestPort => self.question.port.is_some_and(|port| {
                 port_range(value).is_some_and(|range| !meet(&[range], (port.into(), port.into())))
             }),
@@ -759,6 +777,20 @@ fn protocol<'e>(values: impl Iterator<Item = Option<&'e str>>) -> Facts {
         }
     }
     Facts::Protocol { tcp, udp }
+}
+
+/// Whether the value of `ip6 nexthdr` takes an extension header that the kernel steps over to find TCP
+/// or UDP: hop-by-hop options, routing, fragment or destination options. A packet with an
+/// authentication header is no such case: it passes the chain once more without that header.
+fn is_extension_header(value: &str) -> bool {
+    match port_range(value) {
+        Some(range) => [0, 43, 44, 60].iter().any(|n| meet(&[range], (*n, *n))),
+        // `/etc/protocols` has two names for 0, and nft prints the first one.
+        None => matches!(
+            value,
+            "ip" | "hopopt" | "ipv6-route" | "ipv6-frag" | "ipv6-opts"
+        ),
+    }
 }
 
 /// The protocol that a match on a field of its header implies.
@@ -1135,7 +1167,8 @@ impl<'a> Reader<'a, '_> {
                 let selector = match field {
                     "saddr" => Selector::Source { v6, tracked: false },
                     "daddr" => Selector::Dest { v6 },
-                    "protocol" | "nexthdr" => Selector::Protocol,
+                    "protocol" => Selector::Protocol,
+                    "nexthdr" => Selector::NextHeader,
                     _ => Selector::Other,
                 };
                 (selector, i + 2)

@@ -421,6 +421,16 @@ fn nft_sources() {
         ),
         // nft prints a comparison of flags with zero as `!`.
         ("ct state ! established,related accept", 22, v4, Allowed),
+        // The next header of a TCP packet can be an extension header.
+        ("ip6 nexthdr != tcp accept", 22, v6, Allowed),
+        ("ip6 nexthdr ipv6-opts accept", 22, v6, Allowed),
+        ("ip6 nexthdr 40-50 accept", 22, v6, Allowed),
+        (
+            "ip6 nexthdr . ip6 saddr { ipv6-opts . ::/0 } accept",
+            22,
+            v6,
+            Allowed,
+        ),
         // The mask gives only some of the numbers.
         (
             "ip saddr & 255.255.255.0 . tcp dport { 10.0.0.0/8 . 22 } accept",

@@ -1284,6 +1284,8 @@ One reader serves these facts and `listening`, and it reads what a rule lets in 
     A match after the map does not limit the elements of the map.
 *   **Masks.** For `listening`, a source under a mask, such as `ip saddr & 0.0.0.1`, counts as many addresses as its values stand for.
     `firewall_input` takes such a match as unknown.
+*   **IPv6 next header.** `ip6 nexthdr` looks only at the first header after the IPv6 header, and TCP or UDP can stand behind an extension header.
+    So it rules them out only when it is not negated and none of its values is an extension header that the kernel steps over: hop-by-hop options, routing, fragment or destination options.
 *   **Statements.** The value after `set` or `to` is no match, except the keys of a map that looks it up.
 *   **Conntrack.** The source of `ct original` limits an accept, and the source of `ct reply` does not, because it is the server.
 
@@ -1292,6 +1294,8 @@ What the helper cannot know limits nothing, so the answer is then on the open si
 *   A match that the helper does not know, also one that no packet meets, such as `ct mark vmap { 0x1 : accept }`.
 *   An element for a destination address, a mark or another value that the packet does not have.
 *   A `drop` that stands before an accept.
+*   A source under a mask that shares addresses with another accept, for `listening`: the shared addresses count twice.
+    So `ip saddr & 0.0.0.1 == 0.0.0.1 accept` with `ip saddr 0.0.0.0/1 accept` gives `allowed`, although a quarter of the addresses cannot get in.
 *   A negated source, and a negated concatenation such as `ip saddr . tcp dport != { 10.1.1.1 . 22 }`.
 *   A concatenation with no source, such as `iifname . tcp dport`: it limits the address family and the protocol, and not the port, the interface or the state.
 *   A field under a mask other than the source, such as `tcp dport & 0xfff0`, and the operators `|`, `<<` and `>>` on a source.
