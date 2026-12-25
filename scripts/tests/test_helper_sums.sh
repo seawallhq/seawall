@@ -4,7 +4,8 @@
 # and macOS. It also reads ci.yml and release.yml: when the jobs run, what each one waits for, which checksums
 # it uploads and downloads, their rights, and that a release compares both builds with
 # helper/SHA256SUMS.release. It reads daily.yml too: a release needs that full run, which waits for no macOS
-# machine and holds no write token.
+# machine and holds no write token, and ci.yml and integration.yml leave nothing out there. Last, it reads when the
+# job integration of integration.yml runs.
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)" || exit 1
@@ -194,6 +195,14 @@ want="$(printf 'permissions: %s\n' "{}" "contents: read" "contents: read" "conte
 want="$(printf 'permissions: %s\n' "contents: read" "contents: read actions: read")"
 [ "$(permissions "$daily")" = "$want" ] || fail "daily.yml has other permissions: $(permissions "$daily")"
 has "daily.yml, ci" "$(job "$daily" ci)" "      without-macos: true"
+# The full run, of the daily run and of a release. Without it, both would leave out what a pull request does.
+has "ci.yml, check" "$(job "$ci" check)" "          SEAWALL_CHECK_ALL: \${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}"
+integration="$(grep -vE '^ *#' "$root/.github/workflows/integration.yml")"
+has "integration.yml, range" "$(job "$integration" range)" "          SEAWALL_CHECK_ALL: \${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}"
+# The required check. GitHub takes a skipped one as passed, so it runs also after a failed leg.
+judge="$(job "$integration" integration)"
+has "integration.yml, integration" "$judge" "    if: always()"
+has "integration.yml, integration" "$judge" "    needs: [plan, range]"
 has "release.yml, daily" "$(job "$release" daily)" "    uses: ./.github/workflows/daily.yml"
 for name in build build-macos; do
   text="$(job "$release" "$name")"
