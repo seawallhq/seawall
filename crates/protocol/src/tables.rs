@@ -44,8 +44,8 @@ pub const CHECK_ACCOUNT: &str = "seawall-check";
 /// The account of the file reader.
 pub const FILES_ACCOUNT: &str = "seawall-files";
 
-/// The facts that the check service does not read itself, but asks from the root service. Without
-/// rights, some of them give a wrong value and no error.
+/// The facts that the check service does not read itself, but asks from the root service, beside the one
+/// that [`needs_root`] adds. Without rights, some of them give a wrong value and no error.
 pub const ROOT_FACTS: [Fact; 10] = [
     Fact::FirewallInput,
     Fact::Listening,
@@ -58,6 +58,14 @@ pub const ROOT_FACTS: [Fact; 10] = [
     Fact::SshdMatchKeywords,
     Fact::SshdOption,
 ];
+
+/// Whether the root service reads the fact with these arguments: a fact of [`ROOT_FACTS`], or the
+/// journal files. systemd closes the folder of a volatile journal in `/run`, which the file reader does
+/// not see.
+pub fn needs_root<T: AsRef<str>>(fact: Fact, arguments: &[T]) -> bool {
+    let journal = || arguments.iter().any(|id| id.as_ref() == "journal_files");
+    ROOT_FACTS.contains(&fact) || fact == Fact::GlobMeta && journal()
+}
 
 /// The folders whose entries the file reader describes, by the id that a request names. A closed
 /// folder hides its names, so a check cannot tell an empty one from a full one without this. None is

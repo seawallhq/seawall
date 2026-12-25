@@ -53,7 +53,7 @@ pub fn lines() -> Vec<String> {
 }
 
 /// What the value of a line of the batch must hold, so that each planted file was read.
-const PLANTED: [(&str, &str); 9] = [
+const PLANTED: [(&str, &str); 10] = [
     ("limits core", "4242"),
     ("config_value rsyslog input_imtcp", "present"),
     ("config_value chrony maxpoll", "9"),
@@ -69,6 +69,10 @@ const PLANTED: [(&str, &str); 9] = [
     (
         "glob_meta ssh_host_private_keys",
         "/etc/ssh/ssh_host_seawall_case_key file 0644 ",
+    ),
+    (
+        "glob_meta journal_files",
+        "/run/log/journal/seawall-range/seawall-range.journal file 0640 ",
     ),
     ("root_path", "/tmp/seawall-range-path directory 1777 "),
     ("accounts", " 0751 "),

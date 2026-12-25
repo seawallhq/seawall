@@ -138,7 +138,7 @@ The way in has these limits:
 
 ### What the services of the reads can do
 
-Three services read the facts. The check service holds the parsers of most files. The file reader gives it the files that only root can read. The root service gives the facts of the SSH server, the listening ports, the firewall and the state of the fixes.
+Three services read the facts. The check service holds the parsers of most files. The file reader gives it the files that only root can read. The root service gives the facts of the SSH server, the listening ports, the firewall and the state of the fixes. It also gives the modes of the journal files.
 
 The table says what an attack program can do when it runs in the place of the helper in one of them. The case `check-service` of the range test puts such a program there and fails when the result differs from the table.
 

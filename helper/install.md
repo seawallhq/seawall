@@ -491,7 +491,7 @@ A stolen write key still needs a signed plan for each `apply`. The fix services 
 The check service, `seawall-check@.service`, reads and parses the files of the target. It runs as `seawall-check` with no right of root. It asks two other services for what it cannot read:
 
 *   The file reader, `seawall-files@.service`, runs as `seawall-files`. Its one right is to read every file that it sees. It copies one file or lists one folder, and starts no program. It gives `/etc/shadow` without the password hashes.
-*   `seawall-check-root@.service` runs as root. It gives `ssh_password_login`, `sshd_option`, `sshd_host_keys`, `sshd_match_keywords`, `listening`, `listening_ports`, `firewall_input`, `seawall_tables`, `nonce` and `pending`.
+*   `seawall-check-root@.service` runs as root. It gives `ssh_password_login`, `sshd_option`, `sshd_host_keys`, `sshd_match_keywords`, `listening`, `listening_ports`, `firewall_input`, `seawall_tables`, `nonce` and `pending`. It also gives `glob_meta journal_files`, because systemd closes the folder of a journal in `/run`.
 
 `ask` never connects to these two sockets, and no key reaches them.
 

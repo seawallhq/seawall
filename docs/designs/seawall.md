@@ -289,7 +289,7 @@ The fix services run the whole helper as root, so their sockets do not contain a
 ```text
 seawall-read -> check.sock -> seawall-check@       user seawall-check, no capability, the parsers
                                 |-> files.sock      -> seawall-files@       user seawall-files, CAP_DAC_READ_SEARCH only
-                                |-> check-root.sock -> seawall-check-root@  root, ten facts
+                                |-> check-root.sock -> seawall-check-root@  root, a short list of facts
 ```
 
 *   The check service reads each path as the plain account first.
@@ -308,7 +308,8 @@ seawall-read -> check.sock -> seawall-check@       user seawall-check, no capabi
     The service refuses `/run/credentials` and `/run/systemd/incoming`, which systemd changes in every service.
 *   The check service keeps the network, because `getent passwd` can ask a directory of accounts there.
     Without it, an account that exists can read as `absent`.
-*   Ten facts come from a third service, which runs as root: the facts of the SSH server, the listening ports, the firewall, `nonce` and `pending`.
+*   Eleven facts come from a third service, which runs as root: the facts of the SSH server, the listening ports, the firewall, `nonce`, `pending` and `glob_meta journal_files`.
+    systemd closes the folder of a volatile journal in `/run`, which the file reader does not see.
     It takes one fact at a time.
     `ss` with no rights gives a wrong list and no error, so the check service never tries these facts itself.
     This service goes when the facts of the SSH server and the firewall have services with fewer rights.

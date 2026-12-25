@@ -10,7 +10,7 @@
 //! again, and it runs only the modes of its own socket ([`Service::parse`]).
 //!
 //! The check service has no right that another account does not have. It asks two inner services with
-//! [`ask_inner`]: the file reader, and the root service for the facts of [`ROOT_FACTS`]. Only its
+//! [`ask_inner`]: the file reader, and the root service for the facts of [`needs_root`]. Only its
 //! account can open their sockets, and [`ask`] never picks one of them.
 //!
 //! The frames between them are those of [`protocol::frames`]. The front tells two failures apart.
@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 use protocol::batch::MAX_BYTES;
 use protocol::facts::{Fact, escape};
 use protocol::frames::{self, FrameError, Kind as Frame, read_frame, write_frame};
-use protocol::tables::ROOT_FACTS;
+use protocol::tables::needs_root;
 use protocol::{EXIT_CANNOT, EXIT_OK, EXIT_REFUSED, EXIT_UNKNOWN};
 
 use crate::kind::Kind;
@@ -153,7 +153,7 @@ impl Service {
     fn serves(self, command: &Command) -> bool {
         match (self, command) {
             (Self::Check, Command::Inspect { .. } | Command::InspectBatch) => true,
-            (Self::CheckRoot, Command::Inspect { fact, .. }) => ROOT_FACTS.contains(fact),
+            (Self::CheckRoot, Command::Inspect { fact, arguments }) => needs_root(*fact, arguments),
             (Self::Fix(kind), Command::Apply { step, .. } | Command::Cancel { step, .. }) => {
                 Kind::of(*step) == Some(kind)
             }
@@ -894,11 +894,13 @@ mod tests {
     fn a_service_runs_only_its_own_calls() {
         let [check, root, files, ssh, account, firewall] = Service::ALL;
         let fixes = [ssh, account, firewall];
-        let cases: [(&str, &[Service]); 18] = [
+        let cases: [(&str, &[Service]); 20] = [
             ("inspect pending", &[check, root]),
             ("inspect listening 22", &[check, root]),
             ("inspect batch", &[check]),
             ("inspect accounts", &[check]),
+            ("inspect glob_meta journal_files", &[check, root]),
+            ("inspect glob_meta ssl_private", &[check]),
             ("inspect helper_checksum", &[check]),
             ("read /etc/shadow", &[files]),
             ("meta sudoers_d", &[files]),

@@ -8,7 +8,7 @@
 //! The entries of a closed folder come from one answer of the reader, which the host keeps for one
 //! fact. The second look at an entry, such as the one for its mode, reads the same answer.
 //!
-//! The facts of [`ROOT_FACTS`] are not read here. The root service reads them, because some of them give
+//! The facts of [`needs_root`] are not read here. The root service reads them, because some of them give
 //! a wrong value without rights and no error.
 
 use std::cell::{Cell, RefCell};
@@ -22,7 +22,7 @@ use std::time::{Duration, Instant, SystemTime};
 use protocol::batch::DEADLINE_SECONDS;
 use protocol::facts::Fact;
 use protocol::parse::approvers::ApproversError;
-use protocol::tables::{Program, ROOT_FACTS, meta_id, reader_gives};
+use protocol::tables::{Program, meta_id, needs_root, reader_gives};
 
 use super::{Cannot, Host, RealHost, batch_on, run_on};
 use crate::BatchEntry;
@@ -199,7 +199,7 @@ impl Host for CheckHost<'_> {
     fn begin(&self, fact: Fact, arguments: &[&str]) -> Option<Result<String, Cannot>> {
         self.folders.borrow_mut().clear();
         self.trouble.borrow_mut().take();
-        if !ROOT_FACTS.contains(&fact) {
+        if !needs_root(fact, arguments) {
             return None;
         }
         let words = [&["inspect", fact.name()], arguments].concat();
@@ -372,6 +372,7 @@ impl Host for CheckHost<'_> {
 
 #[cfg(test)]
 mod tests {
+    use protocol::tables::ROOT_FACTS;
     use rustix::fs::FileType;
 
     use super::*;
@@ -594,11 +595,14 @@ mod tests {
     /// The fault: a fact that needs root is read here, where it can give a wrong value.
     #[test]
     fn the_facts_of_root_come_from_the_root_service() {
-        let own = Fake::new();
+        // The folder of a volatile journal, which no other service can list.
+        let mut own = Fake::new();
+        own.closed.insert("/run/log/journal/*/*".to_string());
         let answer = |call: &str| match call {
             "check-root inspect listening 22" => Ok(b"local-only\n".to_vec()),
             "check-root inspect nonce p1" => Ok(b"a b\nc\n".to_vec()),
             "check-root inspect pending" => Err("cannot read pending: gone".to_string()),
+            "check-root inspect glob_meta journal_files" => Ok(b"absent\n".to_vec()),
             _ => Err("cannot reach /x/check-root.sock: gone".to_string()),
         };
         serve(&own, &answer, |host| {
@@ -608,6 +612,8 @@ mod tests {
             for fact in ROOT_FACTS {
                 assert!(read(host, fact, "x").is_err());
             }
+            let files = read(host, Fact::GlobMeta, "journal_files");
+            assert_eq!(files, Ok("absent".to_string()));
         });
         assert!(own.ran.borrow().is_empty() && own.read.borrow().is_empty());
     }

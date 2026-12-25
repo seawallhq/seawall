@@ -53,7 +53,7 @@ The helper refuses such a call from one of the two accounts with exit 64, before
     When the answer is "permission denied", it asks `serve files` for the file or for the metadata of the folder.
     It asks only for a path that `reader_gives` or `meta_id` of [crates/protocol](../protocol/README.md) allows.
     For every other closed path, the fact cannot be read.
-*   It sends each fact of `ROOT_FACTS` to `serve check-root` and never tries it here.
+*   It sends each fact of `ROOT_FACTS`, and `glob_meta journal_files`, to `serve check-root` and never tries it here.
     `ss` gives a wrong list without the rights of root, and no error.
 *   It refuses `/run/credentials` and `/run/systemd/incoming` before the look, because systemd changes both inside a service.
 

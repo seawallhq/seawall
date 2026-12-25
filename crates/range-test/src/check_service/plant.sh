@@ -10,6 +10,7 @@ for path in etc/ssh/ssh_host_seawall_case_key etc/environment etc/security/limit
   etc/rsyslog.conf etc/rsyslog.d etc/rsyslog.d/seawall-range.conf \
   etc/chrony etc/chrony/chrony.conf etc/chrony/conf.d etc/chrony/conf.d/seawall-range.conf \
   etc/aide etc/aide/aide.conf etc/aide/aide.conf.d etc/aide/aide.conf.d/seawall-range \
+  run/log/journal run/log/journal/seawall-range \
   tmp/seawall-range-path var/tmp/seawall-range-home; do
   if [ -e "/$path" ]; then echo "$path" >>"$kept/old"; else echo "$path" >>"$kept/new"; fi
 done
@@ -51,6 +52,10 @@ fi
 closed /etc/aide/aide.conf.d/seawall-range <<EOF
 /usr/sbin/auditctl p+i+n+u+g+s+b+acl+xattrs+sha512
 EOF
+# The folder of a volatile journal, as systemd closes it. journald reads only names of a machine id.
+mkdir -p /run/log/journal/seawall-range
+closed /run/log/journal/seawall-range/seawall-range.journal </dev/null
+chmod 2750 /run/log/journal/seawall-range
 # Two folders that a private /tmp of the check service would hide.
 mkdir -m 0777 /tmp/seawall-range-path
 chmod 0777 /tmp/seawall-range-path
