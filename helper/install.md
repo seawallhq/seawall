@@ -19,7 +19,7 @@ The steps hold for Debian 13, Debian 12, Ubuntu 24.04 LTS and Ubuntu 22.04 LTS, 
 *   The tool's two public keys: the read key `/var/lib/seawall/keys/read.pub` for `seawall-read` and the write key `/var/lib/seawall/keys/write.pub` for `seawall-write`. `seawall init` writes both files on the tool's machine and prints both lines.
 *   The helper binary of the target's architecture, `seawall-helper-x86_64` or `seawall-helper-aarch64`, from the Seawall version of the tool. `uname -m` on the target names the architecture. Build the binaries with `cargo run --locked -p xtask -- helper-build` in the tool's source tree, which writes them to `target/helper/`, or take them from a release. "Rebuild and compare" below checks a release's binaries. Copy the binary into the `helper/` folder on the target.
 *   The file `SHA256SUMS` with the checksums of these binaries, in the same folder. `helper-build` writes it to `helper/SHA256SUMS`. A release has it next to its binaries. It is not in the repository.
-*   These packages: `openssh-server`, `iproute2`, `nftables`, `passwd`, `dpkg`, `sudo` (for `cvtsudoers`, which the sudo facts run), `systemd`, `util-linux` (for `flock`), `coreutils` and `libc-bin`. Step 1 installs the ones that a minimal install leaves out.
+*   These packages: `openssh-server`, `iproute2`, `nftables`, `passwd`, `dpkg`, `sudo` (for `cvtsudoers`, which the sudo facts run), `systemd`, `dbus` (for the facts about units), `util-linux` (for `flock`), `coreutils` and `libc-bin`. Step 1 installs the ones that a minimal install leaves out.
 
 A Debian 13 install with a root password has no `sudo` until you install it. Run step 1 as root, with `su -`.
 
@@ -29,7 +29,7 @@ Update the package lists first. On a fresh install, the lists can be empty or ou
 
 ```sh
 apt-get update
-apt-get install openssh-server iproute2 nftables sudo
+apt-get install openssh-server iproute2 nftables sudo dbus
 ```
 
 The other packages are part of every install of Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04.
@@ -491,13 +491,13 @@ A stolen write key still needs a signed plan for each `apply`. The fix services 
 The check service, `seawall-check@.service`, reads and parses the files of the target. It runs as `seawall-check` with no right of root. It asks two other services for what it cannot read:
 
 *   The file reader, `seawall-files@.service`, runs as `seawall-files`. Its one right is to read every file that it sees. It copies one file or lists one folder, and starts no program. It gives `/etc/shadow` without the password hashes.
-*   `seawall-check-root@.service` runs as root. It gives `ssh_password_login`, `sshd_option`, `sshd_host_keys`, `sshd_match_keywords`, `listening`, `listening_ports`, `firewall_input`, `seawall_tables`, `nonce` and `pending`. It also gives `glob_meta journal_files`, because systemd closes the folder of a journal in `/run`.
+*   `seawall-check-root@.service` runs as root. It gives `ssh_password_login`, `sshd_option`, `sshd_host_keys`, `sshd_match_keywords`, `listening`, `listening_ports`, `firewall_input`, `seawall_tables`, `nonce`, `pending` and `approver_keys`. It also gives `glob_meta journal_files`, because systemd closes the folder of a journal in `/run`.
 
 `ask` never connects to these two sockets, and no key reaches them.
 
 The file reader gives only these files:
 
-*   `/etc/shadow`, `/etc/sudoers` and the files directly in `/etc/sudoers.d`
+*   `/etc/shadow`, `/etc/sudoers` and the files directly in `/etc/sudoers.d`. A name with a dot can have only ASCII letters, digits, `_`, `.` and `-`, and cannot start with a dot
 *   The files of `config_value` and `limits` in `/etc` and `/usr`, with the `.conf` files in their drop-in folders
 *   The files directly in `/etc/rsyslog.d`, `/etc/chrony/conf.d`, `/etc/chrony/sources.d` and `/etc/aide/aide.conf.d`, when they have the ending that the packages use
 *   The files directly in `/etc/pam.d`, `/usr/lib/pam.d` and `/etc/bash_completion.d`
@@ -515,14 +515,17 @@ A fact exits 1 when the check service cannot read a file and the file reader doe
 *   A path is in `/run/credentials` or `/run/systemd/incoming`, such as the home folder of an account. systemd changes both folders inside a service.
 *   An include line of sudo has a form that the helper does not read. "The facts" below gives the form.
 *   For `account_state`, `/etc/shadow` has a line of another account with an unexpected form, or two lines of the same account.
+*   For `account_state`, the account comes from a directory on the network, such as LDAP, and has no line in `/etc/shadow`.
+*   The name of a closed file in `/etc/sudoers.d` is not valid UTF-8.
+*   For `unit` and `active_units`, the system bus does not run. `systemctl` reaches systemd through the bus when it does not run as root. The package `dbus` of step 1 has the bus.
 
-The value of `accounts` has one difference. For a home folder inside a folder that only root can open, it has `unreadable` in place of the mode.
+The value of `accounts` has one difference. For a home folder inside a folder that the check service cannot open, it has `closed` in place of the mode. The checks `accounts-home-owner-mode` and `accounts-home-exists` do not report such an account, also when its home folder is absent.
 
 Before it reads a request, each of the two services compares its own rights with those of its unit. When one differs, it answers `sandbox_missing: <what>` and exits 1. Examples are another user, another group, one right too many or too few, and no filter of system calls. The file reader also stops when it sees another file in `/run` than the ones that systemd puts there. When a service answers `sandbox_missing`, do step 4 again and look for a drop-in of the unit with `systemctl cat seawall-check@.service seawall-files@.service`. `id seawall-check` and `id seawall-files` show a group too many.
 
 The limits are:
 
-*   `check.sock`, `files.sock` and `check-root.sock` each take 16 calls at the same time, and each fix socket 8. systemd closes a connection over the limit.
+*   `check.sock` takes 16 calls at the same time, `files.sock` and `check-root.sock` 64 each, and each fix socket 8. systemd closes a connection over the limit.
 *   systemd ends a call after 5 minutes. A timer that guards a fix is not part of the call, so it still reverses the fix.
 *   `ask` waits at most 10 seconds for a service to answer the connection, and 310 seconds for the result.
 *   The check service waits at most 10 seconds for each answer of the file reader. It waits for `seawall-check-root@.service` until 280 seconds after the start of the call.
@@ -832,9 +835,9 @@ Each line of `accounts` has these fields:
 | 6 to 10 | The minimum age, the maximum age, the warning, the inactive days and the expiry date of `/etc/shadow`. `-1` for an empty field |
 | 11 | `yes` when the date of the last password change is after today, else `no` |
 | 12 | `yes` when `/etc/group` has the GID, else `no` |
-| 13 | The mode of the home folder in four octal digits, `absent`, or `unreadable` when the helper cannot read it |
+| 13 | The mode of the home folder in four octal digits, `absent`, `closed` when it is in a folder that the check service cannot open, or `unreadable` when the helper cannot read it for another reason |
 | 14 | `yes` when the UID is below `UID_MIN`, 1000 when no file sets it, else `no` |
-| 15 | `yes` when the account owns its home folder, else `root` when root owns it. `no` for any other owner, and `-` when the folder is absent or unreadable |
+| 15 | `yes` when the account owns its home folder, else `root` when root owns it. `no` for any other owner, and `-` when field 13 has no mode |
 
 An account with `x` in `/etc/passwd` and no line in `/etc/shadow` is `locked`, because no password matches it, although `passwd -S` shows `P`. A home field that does not start with `/` counts as `absent`.
 

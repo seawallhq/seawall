@@ -23,6 +23,7 @@
 //! The folders, the limits of time and the function that performs a command are arguments, so the
 //! unit tests run on every host.
 
+use std::cell::Cell;
 use std::ffi::OsStr;
 use std::io::{self, BufWriter, Read, Write};
 use std::net::Shutdown;
@@ -345,14 +346,71 @@ impl Write for Limited {
     }
 }
 
+/// The start of the line on standard error in which the root service says what is left for new tries.
+const RETRY_LEFT: &str = "retry-left ";
+
+/// A time as the input of a request has it: its whole milliseconds.
+pub(crate) fn millis(time: Duration) -> Vec<u8> {
+    time.as_millis().to_string().into_bytes()
+}
+
+/// The time in a text of [`millis`].
+pub(crate) fn millis_of(text: &[u8]) -> Option<Duration> {
+    let text = std::str::from_utf8(text).ok()?;
+    text.parse().ok().map(Duration::from_millis)
+}
+
+/// Writes the line in which the root service says what is left for new tries. It comes before the
+/// reason of a failure.
+pub fn write_retry_left(err: &mut dyn Write, left: Duration) {
+    let line = [RETRY_LEFT.as_bytes(), &millis(left), b"\n"].concat();
+    let _ = err.write_all(&line);
+}
+
 /// Asks an inner service, and gives the output of a run that exited 0. Any other end is an error, and
 /// nothing of a cut answer is used. `wait` is the limit for the whole call.
+///
+/// The root service gets `retry_time` as its input, and the cell then has what the service left of it.
+/// When the answer does not say it, the whole time of the call counts as used.
 pub fn ask_inner(
     sockets: &Path,
     service: Service,
     words: &[&str],
     wait: Duration,
+    retry_time: &Cell<Duration>,
 ) -> Result<Vec<u8>, String> {
+    let input = match service {
+        Service::CheckRoot => millis(retry_time.get()),
+        _ => Vec::new(),
+    };
+    let start = Instant::now();
+    let mut err = Limited(Vec::new());
+    let answer = answer_of(sockets, service, (words, &input), wait, &mut err);
+    let text = String::from_utf8_lossy(&err.0);
+    let mut lines = text.lines().peekable();
+    let said = lines.next_if(|line| line.starts_with(RETRY_LEFT));
+    if service == Service::CheckRoot {
+        let said = said.and_then(|line| millis_of(line.strip_prefix(RETRY_LEFT)?.as_bytes()));
+        let left = retry_time.get();
+        retry_time.set(left.min(said.unwrap_or_else(|| left.saturating_sub(start.elapsed()))));
+    }
+    match answer? {
+        (EXIT_OK, out) => Ok(out),
+        _ => {
+            let reason = lines.next().unwrap_or_default();
+            Err(reason.strip_prefix(PREFIX).unwrap_or(reason).to_string())
+        }
+    }
+}
+
+/// The exit code and the output of an inner service, or why there is no whole answer.
+fn answer_of(
+    sockets: &Path,
+    service: Service,
+    (words, input): (&[&str], &[u8]),
+    wait: Duration,
+    err: &mut Limited,
+) -> Result<(i32, Vec<u8>), String> {
     if wait.is_zero() {
         return Err("no time is left".to_string());
     }
@@ -360,16 +418,11 @@ pub fn ask_inner(
     let socket = sockets.join(format!("{}.sock", service.name()));
     let name = socket.display();
     let stream = greeted(&socket, wait).map_err(|why| format!("cannot reach {name}: {why}"))?;
-    let (mut out, mut err) = (Limited(Vec::new()), Limited(Vec::new()));
+    let mut out = Limited(Vec::new());
     let limits = (wait, end.saturating_duration_since(Instant::now()));
-    let code = exchange(&stream, words, b"", limits, &mut out, &mut err)
+    let code = exchange(&stream, words, input, limits, &mut out, err)
         .map_err(|why| format!("the answer of {name} is cut: {why}"))?;
-    if code == EXIT_OK {
-        return Ok(out.0);
-    }
-    let reason = String::from_utf8_lossy(&err.0);
-    let reason = reason.lines().next().unwrap_or_default();
-    Err(reason.strip_prefix(PREFIX).unwrap_or(reason).to_string())
+    Ok((code, out.0))
 }
 
 /// Connects to the socket and waits for the hello. The connect has no time limit of its own, so both
@@ -946,7 +999,7 @@ mod tests {
                 let _ = stream.read_to_end(&mut Vec::new());
             });
             let words = ["read", "/etc/shadow"];
-            let answer = ask_inner(&place.0, Service::Files, &words, wait);
+            let answer = ask_inner(&place.0, Service::Files, &words, wait, &Cell::default());
             serve.join().unwrap();
             answer
         };
@@ -972,10 +1025,49 @@ mod tests {
         assert!(start.elapsed() < LONG);
         // No socket, as on a target with an earlier version, and no time.
         let place = Place::new();
-        let ask = |wait| ask_inner(&place.0, Service::Files, &["meta", "audit"], wait);
+        let words = ["meta", "audit"];
+        let ask = |wait| ask_inner(&place.0, Service::Files, &words, wait, &Cell::default());
         let why = ask(LONG).unwrap_err();
         assert!(why.starts_with("cannot reach ") && why.contains("files.sock"));
         assert_eq!(ask(Duration::ZERO), Err("no time is left".to_string()));
+    }
+
+    /// The fault: the root service does not get the time that is left for new tries, or its use of it is
+    /// lost, so each fact of a batch has the whole time again.
+    #[test]
+    fn the_root_service_uses_up_the_time_for_new_tries() {
+        const FIVE: Duration = Duration::from_secs(5);
+        let ask = |answer: Vec<u8>| {
+            let place = Place::new();
+            let end = place.listen(Service::CheckRoot, move |mut stream| {
+                write_frame(&mut stream, Frame::Hello, b"").unwrap();
+                let request = read_request(&mut stream).ok().unwrap();
+                assert_eq!(request.input, b"5000");
+                thread::sleep(Duration::from_millis(5));
+                stream.write_all(&answer).unwrap();
+            });
+            let (words, left) = (["inspect", "seawall_tables"], Cell::new(FIVE));
+            let answer = ask_inner(&place.0, Service::CheckRoot, &words, LONG, &left);
+            end.join().unwrap();
+            (answer, left.get())
+        };
+        let mut line = Vec::new();
+        write_retry_left(&mut line, Duration::from_millis(1200));
+        let said = frame(Frame::Err, &line);
+        let value = frame(Frame::Out, b"none\n");
+        let why = frame(Frame::Err, b"seawall-helper: cannot read it\n");
+        let end = |code: u8| frame(Frame::Exit, &[code]);
+        let left = Duration::from_millis(1200);
+        let whole = [&said[..], &value, &end(0)].concat();
+        assert_eq!(ask(whole), (Ok(b"none\n".to_vec()), left));
+        let failed = [&said[..], &why, &end(1)].concat();
+        assert_eq!(ask(failed), (Err("cannot read it".to_string()), left));
+        // An answer that does not say it, and one that gives more than there was.
+        let (answer, left) = ask([&why[..], &end(1)].concat());
+        assert_eq!(answer, Err("cannot read it".to_string()));
+        assert!(left < FIVE, "{left:?}");
+        let more = frame(Frame::Err, b"retry-left 6000\n");
+        assert_eq!(ask([&more[..], &value, &end(0)].concat()).1, FIVE);
     }
 
     /// The fault: a service that must not run reads the request, or its front gets no reason.

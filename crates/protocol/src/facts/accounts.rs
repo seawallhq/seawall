@@ -24,7 +24,7 @@ pub(super) const ACCOUNT_STATE: FactRecord = FactRecord {
 
 /// `accounts`: one line of 15 fields per account: name, UID, GID, shell, password state, minimum,
 /// maximum, warning, inactive and expiry (each a number, or `-1` when empty),
-/// `last_change_future`, `gid_known`, the mode of the home folder or `absent` or `unreadable`,
+/// `last_change_future`, `gid_known`, the mode of the home folder or one of [`NO_HOME_MODE`],
 /// `system`, and `home_owned`: `yes` when the account owns its home folder, else `root` when root
 /// does, `no` for any other owner, and `-` when the home folder has no mode.
 pub(super) const ACCOUNTS: FactRecord = FactRecord {
@@ -49,6 +49,9 @@ pub(super) const GROUPS: FactRecord = FactRecord {
     max_output: MAX_LONG_OUTPUT,
 };
 
+/// The words in the place of the mode of a home folder.
+const NO_HOME_MODE: &[&str] = &["absent", "closed", "unreadable"];
+
 /// A number of days: a decimal, or `-1` for an empty field.
 const DAYS: FieldForm = FieldForm::Number(|word| word == "-1" || valid_count(word), -1, MAX_COUNT);
 
@@ -65,7 +68,7 @@ const ACCOUNT_FIELDS: &[FieldForm] = &[
     DAYS,
     YES_NO,
     YES_NO,
-    FieldForm::ModeOr(&["absent", "unreadable"]),
+    FieldForm::ModeOr(NO_HOME_MODE),
     YES_NO,
     FieldForm::OneOf(&["yes", "root", "no", "-"]),
 ];
@@ -75,7 +78,7 @@ const GROUP_FIELDS: &[FieldForm] = &[NAME, COUNT, MEMBERS];
 fn valid_accounts(value: &str) -> bool {
     value.split('\n').all(|line| {
         split_fields(ACCOUNT_FIELDS, line)
-            .is_some_and(|f| matches!(f[12], "absent" | "unreadable") == (f[14] == "-"))
+            .is_some_and(|f| NO_HOME_MODE.contains(&f[12]) == (f[14] == "-"))
     })
 }
 
@@ -159,7 +162,7 @@ mod tests {
                 (15, YES_OR_NO, NOT_YES_NO),
             ],
         );
-        for word in ["absent", "unreadable"] {
+        for word in ["absent", "closed", "unreadable"] {
             let no_mode = with(&with(good, 13, word), 15, "-");
             assert!(Fact::Accounts.can_print(&no_mode));
             assert!(!Fact::Accounts.can_print(&with(&no_mode, 15, "yes")));

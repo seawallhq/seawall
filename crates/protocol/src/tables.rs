@@ -13,6 +13,7 @@
 
 use crate::facts::Fact;
 use crate::parse::apt_sources::source_format;
+use crate::parse::sudoers::is_drop_in;
 
 /// The accounts that `account_lock` may lock: the helper's closed account list.
 pub const ACCOUNTS: [&str; 7] = ["admin", "debian", "guest", "pi", "test", "ubuntu", "user"];
@@ -45,8 +46,10 @@ pub const CHECK_ACCOUNT: &str = "seawall-check";
 pub const FILES_ACCOUNT: &str = "seawall-files";
 
 /// The facts that the check service does not read itself, but asks from the root service, beside the one
-/// that [`needs_root`] adds. Without rights, some of them give a wrong value and no error.
-pub const ROOT_FACTS: [Fact; 10] = [
+/// that [`needs_root`] adds. Without rights, some of them give a wrong value and no error. One is
+/// `approver_keys`: a closed approvers file is valid, and it would read as an invalid one.
+pub const ROOT_FACTS: [Fact; 11] = [
+    Fact::ApproverKeys,
     Fact::FirewallInput,
     Fact::Listening,
     Fact::ListeningPorts,
@@ -147,7 +150,8 @@ fn hidden_from_reader(path: &str) -> bool {
 }
 
 /// Whether the file reader gives out the file with this path. This is its closed list. A name in a
-/// folder has only ASCII letters, digits, `_`, `.` and `-`, and does not start with a dot.
+/// folder has only ASCII letters, digits, `_`, `.` and `-`, and does not start with a dot. In
+/// `/etc/sudoers.d`, it can also be any name that sudo reads there.
 pub fn reader_gives(path: &str) -> bool {
     if hidden_from_reader(path) {
         return false;
@@ -163,6 +167,7 @@ pub fn reader_gives(path: &str) -> bool {
     match folder {
         // The program ignores every other name.
         "/etc/apt/sources.list.d" => source_format(name).is_some(),
+        "/etc/sudoers.d" if is_drop_in(name) => true,
         _ if !is_name => false,
         "/etc/sudoers.d" | "/etc/pam.d" | "/usr/lib/pam.d" | "/etc/bash_completion.d" => true,
         "/etc/aide/aide.conf.d" => !name.contains('.'),
@@ -1376,6 +1381,7 @@ mod tests {
         for path in [
             "/etc/shadow",
             "/etc/sudoers.d/a.b",
+            "/etc/sudoers.d/ops+deploy",
             "/etc/rsyslog.d/20-x.conf",
             "/etc/chrony/sources.d/a.sources",
             "/etc/aide/aide.conf.d/31_aide_x-y",
@@ -1406,7 +1412,7 @@ mod tests {
             "/etc/ssl/private/a.key",
             "/etc/sudoers.d/..",
             "/etc/sudoers.d/.a",
-            "/etc/sudoers.d/a b",
+            "/etc/sudoers.d/a b.c",
             "/etc/sudoers.d/../shadow",
             "/etc/aide/aide.conf.d/a.b",
             "/run/systemd/journald.conf",

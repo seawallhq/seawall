@@ -18,7 +18,9 @@ use crate::write::{LOAD_LOCK_WAIT, LOCK_WAIT, RULESET_LOCK_WAIT};
 const TRIES: u32 = 10;
 const PAUSE: Duration = Duration::from_millis(200);
 /// How long the new tries of one call of the helper may take, a batch included. The gateway waits 30
-/// seconds for a fact and 120 seconds for a batch, and a listing of many rules can take seconds.
+/// seconds for a fact and 120 seconds for a batch, and a listing of many rules can take seconds. The
+/// check service hands what is left to each call of the root service (`run_as_root` in
+/// `inspect/service.rs`).
 pub(crate) const RETRY_TIME: Duration = Duration::from_secs(5);
 /// The part of [`RETRY_TIME`] that `apply` keeps for the listing of its restore. What the reads and
 /// listings before the restore leave of the other part goes to the restore too.

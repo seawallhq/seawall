@@ -5,7 +5,7 @@ mod common;
 
 use protocol::facts::Fact;
 use protocol::parse::passwd_shadow::{
-    self, AccountContext, Letter, account_shadow, account_state, accounts_value, expiry,
+    self, AccountContext, HomeError, Letter, account_shadow, account_state, accounts_value, expiry,
     group_name, groups_value, owner_name, status_letter, without_hashes,
 };
 use protocol::parse::{FileMeta, ParseError};
@@ -127,7 +127,7 @@ fn accounts(passwd: &str, shadow: &str, group: &str) -> Result<String, ParseErro
             today: TODAY,
         },
         |path| {
-            Ok::<_, ParseError>(if path == "/nonexistent" {
+            Ok(if path == "/nonexistent" {
                 None
             } else {
                 home(0, 0o755)
@@ -301,10 +301,12 @@ fn accounts_lines() {
 /// The home is asked for only with an absolute path, and an error of it changes one line only.
 #[test]
 fn accounts_ask_only_for_absolute_homes() {
-    let read = |stat: &mut dyn FnMut(&str) -> Result<Option<FileMeta>, ParseError>| {
+    let read = |stat: &mut dyn FnMut(&str) -> Result<Option<FileMeta>, HomeError>| {
         accounts_value(
-            &passwd_shadow::passwd("a:x:7:0::/a:/s\nb:x:7:0:::/s\nc:x:7:0::rel:/s\nd:x:7:0::/d:/s")
-                .unwrap(),
+            &passwd_shadow::passwd(
+                "a:x:7:0::/a:/s\nb:x:7:0:::/s\nc:x:7:0::rel:/s\nd:x:7:0::/d:/s\ne:x:7:0::/e:/s",
+            )
+            .unwrap(),
             &AccountContext {
                 shadow: &[],
                 groups: &[],
@@ -320,10 +322,11 @@ fn accounts_ask_only_for_absolute_homes() {
         Ok(home(7, 0o4007))
     })
     .unwrap();
-    assert_eq!(asked, ["/a", "/d"]);
+    assert_eq!(asked, ["/a", "/d", "/e"]);
     assert!(value.starts_with("a 7 0 /s locked -1 -1 -1 -1 -1 no no 4007 no yes\n"));
     let value = read(&mut |path| match path {
-        "/a" => Err(ParseError("stat")),
+        "/a" => Err(HomeError::Unreadable),
+        "/e" => Err(HomeError::Closed),
         _ => Ok(home(7, 0o700)),
     })
     .unwrap();
@@ -338,6 +341,7 @@ fn accounts_ask_only_for_absolute_homes() {
             ["absent", "no", "-"],
             ["absent", "no", "-"],
             ["0700", "no", "yes"],
+            ["closed", "no", "-"],
         ]
     );
     assert!(Fact::Accounts.can_print(&value), "{value}");

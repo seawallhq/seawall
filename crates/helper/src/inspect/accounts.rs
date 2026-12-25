@@ -1,8 +1,10 @@
 //! The reads of `account_state`, `accounts` and `groups` from the account files. `account_state` also
 //! asks `getent` whether the account exists, because it can come from another source than the files.
 
+use std::path::Path;
 use std::time::UNIX_EPOCH;
 
+use protocol::parse::passwd_shadow::HomeError;
 use protocol::parse::{passwd_shadow, shell_settings};
 use protocol::tables::Program;
 
@@ -54,7 +56,12 @@ pub(super) fn accounts(host: &dyn Host) -> Result<String, Cannot> {
     Ok(passwd_shadow::accounts_value(
         &passwd(host)?,
         &context,
-        |home| stat(host, home),
+        |home| {
+            stat(host, home).map_err(|_| match host.in_closed_folder(Path::new(home)) {
+                true => HomeError::Closed,
+                false => HomeError::Unreadable,
+            })
+        },
     )?)
 }
 

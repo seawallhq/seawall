@@ -5,8 +5,10 @@
 # Only the check service connects here: the group of the socket file is seawall-check, and no person
 # and no key has that group.
 #
-# seawall-check.socket says why MaxConnections= and TriggerLimitIntervalSec=0 are here. A check service
-# has one connection at a time, so 16 of them never reach the limit.
+# seawall-check.socket says why MaxConnections= and TriggerLimitIntervalSec=0 are here. At most 16 check
+# services run, and each has one open call. systemd counts a connection until its service has ended,
+# which can be after the next connect of the same check service, or minutes after a call that took too
+# long. So the limit here is well above 16.
 
 [Unit]
 Description=Seawall: the way in for the closed files for the check service
@@ -18,7 +20,7 @@ SocketGroup=seawall-check
 SocketMode=0660
 DirectoryMode=0755
 Accept=yes
-MaxConnections=16
+MaxConnections=64
 TriggerLimitIntervalSec=0
 
 [Install]

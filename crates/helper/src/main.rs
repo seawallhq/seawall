@@ -56,6 +56,8 @@ mod linux {
         Root,
         /// This process as the check service, which has no rights.
         Check,
+        /// This process as the root service, which reads one fact for the check service.
+        CheckRoot,
     }
 
     /// Runs a command and gives its exit code: for a direct call with the streams of the process, and
@@ -76,6 +78,14 @@ mod linux {
                 let value = match reads {
                     Reads::Root => inspect::run(*fact, arguments),
                     Reads::Check => inspect::service::run(*fact, arguments),
+                    Reads::CheckRoot => {
+                        let mut left = Vec::new();
+                        // An input that cannot be read is no time.
+                        let _ = input.read_to_end(&mut left);
+                        let (value, left) = inspect::service::run_as_root(*fact, arguments, &left);
+                        way_in::write_retry_left(err, left);
+                        value
+                    }
                 };
                 return match value {
                     Ok(value) => {
@@ -97,7 +107,8 @@ mod linux {
                     Err(Refusal(reason)) => return fail(err, EXIT_REFUSED, &reason),
                 };
                 let written = match reads {
-                    Reads::Root => inspect::batch(&entries, out),
+                    // The root service takes no batch.
+                    Reads::Root | Reads::CheckRoot => inspect::batch(&entries, out),
                     Reads::Check => inspect::service::batch(&entries, out),
                 };
                 return match written.and_then(|()| out.flush()) {
@@ -171,6 +182,7 @@ mod linux {
         }
         let reads = match service {
             Service::Check => Reads::Check,
+            Service::CheckRoot => Reads::CheckRoot,
             _ => Reads::Root,
         };
         way_in::serve(

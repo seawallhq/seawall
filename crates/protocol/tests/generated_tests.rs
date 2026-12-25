@@ -230,7 +230,7 @@ fn edited_accounts() {
                     today: 20_000,
                 };
                 let _ = fact(Fact::Accounts, &input, || {
-                    passwd_shadow::accounts_value(accounts, &context, |_| Ok::<_, ()>(None))
+                    passwd_shadow::accounts_value(accounts, &context, |_| Ok(None))
                 });
             }
             Ok(())
@@ -1765,7 +1765,7 @@ fn accounts_have_a_line_each_and_no_hash() {
             today: 20_000,
         };
         let value = fact(Fact::Accounts, &input, || {
-            passwd_shadow::accounts_value(&accounts, &context, |_| Ok::<_, ()>(None))
+            passwd_shadow::accounts_value(&accounts, &context, |_| Ok(None))
         });
         let Ok(value) = value else {
             return Err(TestCaseError::fail(input));

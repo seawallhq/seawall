@@ -423,7 +423,7 @@ bad_way_in() {
         SystemCallErrorNumber=EPERM UMask=0077)
       ;;
     files)
-      group=seawall-check most=16 about="the closed files for the check service"
+      group=seawall-check most=64 about="the closed files for the check service"
       limits=(User=seawall-files Group=seawall-files CapabilityBoundingSet=CAP_DAC_READ_SEARCH
         AmbientCapabilities=CAP_DAC_READ_SEARCH "${shared_limits[@]}" TemporaryFileSystem=/run:ro
         "InaccessiblePaths=-/root/.ssh -/home -/etc/ssh -/etc/security/opasswd -/etc/gshadow -/var/lib/seawall-target"
@@ -432,7 +432,7 @@ bad_way_in() {
         SystemCallErrorNumber=EPERM UMask=0077)
       ;;
     check-root)
-      group=seawall-check most=16 about="the reads that need root for the check service"
+      group=seawall-check most=64 about="the reads that need root for the check service"
       ;;
     fix-ssh) about="the fixes of the SSH server for seawall-write" ;;
     fix-account) about="the fixes of the local accounts for seawall-write" ;;

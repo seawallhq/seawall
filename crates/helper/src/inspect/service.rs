@@ -29,7 +29,8 @@ use crate::BatchEntry;
 use crate::fsops::{self, FsError, Kind, Loops, Meta};
 use crate::reader::{self, Entries};
 use crate::run::{Output, RunError};
-use crate::way_in::{SOCKET_DIR, Service, ask_inner};
+use crate::tries::RETRY_TIME;
+use crate::way_in::{self, SOCKET_DIR, Service, ask_inner};
 
 /// The most time for one answer of the file reader.
 const READER_WAIT: Duration = Duration::from_secs(10);
@@ -50,12 +51,38 @@ pub fn batch(entries: &[BatchEntry], out: &mut dyn Write) -> io::Result<()> {
     batch_on(&CheckHost::new(&own, &ask), entries, out, Instant::now)
 }
 
-fn ask(service: Service, words: &[&str], wait: Duration) -> Result<Vec<u8>, String> {
-    ask_inner(Path::new(SOCKET_DIR), service, words, wait)
+/// Reads the fact in the root service, for one call of the check service. `input` is what the check
+/// service has left for the new tries of [`super::ruleset`], and the second value is what is left after
+/// the read. Every call is a process of its own, so without this each one has the whole time again.
+pub fn run_as_root<T: AsRef<str>>(
+    fact: Fact,
+    arguments: &[T],
+    input: &[u8],
+) -> (Result<String, Cannot>, Duration) {
+    let host = RealHost::new();
+    host.retry_time.set(retry_time_of(input));
+    let value = run_on(&host, fact, arguments);
+    (value, host.retry_time.get())
 }
 
-/// Asks an inner service within a time: [`ask_inner`].
-type Ask<'a> = &'a dyn Fn(Service, &[&str], Duration) -> Result<Vec<u8>, String>;
+/// The time in a request, never more than one call of the helper has. An input that is no time gives
+/// none, and then the first try is the only one.
+fn retry_time_of(input: &[u8]) -> Duration {
+    way_in::millis_of(input).map_or(Duration::ZERO, |left| left.min(RETRY_TIME))
+}
+
+fn ask(
+    service: Service,
+    words: &[&str],
+    wait: Duration,
+    retry_time: &Cell<Duration>,
+) -> Result<Vec<u8>, String> {
+    ask_inner(Path::new(SOCKET_DIR), service, words, wait, retry_time)
+}
+
+/// Asks an inner service within a time, and takes from the cell what the service used of it:
+/// [`ask_inner`].
+type Ask<'a> = &'a dyn Fn(Service, &[&str], Duration, &Cell<Duration>) -> Result<Vec<u8>, String>;
 
 /// The entries of a closed folder, `None` for one that does not exist, or why they are not known.
 type Listing = Rc<Result<Option<Entries>, String>>;
@@ -90,7 +117,12 @@ impl<'a> CheckHost<'a> {
     /// Asks the file reader. The reason of a failure goes into the reason of the fact, except the one
     /// that some facts go on after.
     fn reader(&self, words: &[&str]) -> Result<Vec<u8>, String> {
-        let answer = (self.ask)(Service::Files, words, self.left().min(READER_WAIT));
+        let answer = (self.ask)(
+            Service::Files,
+            words,
+            self.left().min(READER_WAIT),
+            self.retry_time(),
+        );
         if let Err(why) = &answer
             && why != reader::NOT_REGULAR
         {
@@ -203,7 +235,7 @@ impl Host for CheckHost<'_> {
             return None;
         }
         let words = [&["inspect", fact.name()], arguments].concat();
-        let answer = (self.ask)(Service::CheckRoot, &words, self.left());
+        let answer = (self.ask)(Service::CheckRoot, &words, self.left(), self.retry_time());
         Some(match answer.map(String::from_utf8) {
             Ok(Ok(value)) => Ok(value.strip_suffix('\n').unwrap_or(&value).to_string()),
             Ok(Err(_)) => Err(Cannot::new("the value has an unexpected form")),
@@ -324,6 +356,13 @@ impl Host for CheckHost<'_> {
         })
     }
 
+    /// The `.` at the end asks for the right to enter the folder, which its own metadata does not need.
+    fn in_closed_folder(&self, path: &Path) -> bool {
+        let inside = path.parent().map(|folder| folder.join("."));
+        let closed = |inside: PathBuf| self.own.stat(&inside).is_err_and(|e| e.is_denied());
+        self.unchanged(path, true).is_err() || inside.is_some_and(closed)
+    }
+
     fn read_link(&self, path: &Path) -> Result<Option<PathBuf>, FsError> {
         self.unchanged(path, false)?;
         self.own.read_link(path)
@@ -400,7 +439,7 @@ mod tests {
         test: impl FnOnce(&CheckHost),
     ) -> Vec<String> {
         let calls = RefCell::new(Vec::new());
-        let ask = |service: Service, words: &[&str], wait: Duration| {
+        let ask = |service: Service, words: &[&str], wait: Duration, _: &Cell<Duration>| {
             let call = format!("{} {}", service.name(), words.join(" "));
             let limit = match service {
                 Service::Files => READER_WAIT,
@@ -598,17 +637,21 @@ mod tests {
         // The folder of a volatile journal, which no other service can list.
         let mut own = Fake::new();
         own.closed.insert("/run/log/journal/*/*".to_string());
+        // What the plain read of a closed approvers file gives.
+        own.approvers = Err(ApproversError::NotRegular);
         let answer = |call: &str| match call {
             "check-root inspect listening 22" => Ok(b"local-only\n".to_vec()),
             "check-root inspect nonce p1" => Ok(b"a b\nc\n".to_vec()),
             "check-root inspect pending" => Err("cannot read pending: gone".to_string()),
             "check-root inspect glob_meta journal_files" => Ok(b"absent\n".to_vec()),
+            "check-root inspect approver_keys" => Ok(b"none\n".to_vec()),
             _ => Err("cannot reach /x/check-root.sock: gone".to_string()),
         };
         serve(&own, &answer, |host| {
             assert_eq!(read(host, Fact::Listening, "22"), Ok("local-only".into()));
             assert!(read(host, Fact::Nonce, "p1").is_err());
             assert_eq!(read(host, Fact::Pending, ""), Err("gone".to_string()));
+            assert_eq!(read(host, Fact::ApproverKeys, ""), Ok("none".to_string()));
             for fact in ROOT_FACTS {
                 assert!(read(host, fact, "x").is_err());
             }
@@ -618,12 +661,67 @@ mod tests {
         assert!(own.ran.borrow().is_empty() && own.read.borrow().is_empty());
     }
 
+    /// The fault: the account of a healthy home folder in a closed folder is a finding, or an error that
+    /// has another cause is none.
+    #[test]
+    fn a_home_in_a_closed_folder_is_closed() {
+        let denied = io::ErrorKind::PermissionDenied;
+        let own = clean_machine("debian-13")
+            .stat_error("/srv/private", denied)
+            .stat_error("/srv/private/a", denied)
+            .stat_error("/srv/b", denied)
+            .directory("/srv", 0o755, 0, 0)
+            .file(
+                "/etc/passwd",
+                "a:x:7:0::/srv/private/a:/s\nb:x:7:0::/srv/b:/s\nc:x:7:0::/run/credentials/c:/s\n",
+            );
+        serve(&own, &|call| panic!("{call}"), |host| {
+            let value = read(host, Fact::Accounts, "").unwrap();
+            let homes: Vec<&str> = value
+                .lines()
+                .map(|line| line.split(' ').nth(12).unwrap())
+                .collect();
+            assert_eq!(homes, ["closed", "unreadable", "closed"]);
+        });
+        // The metadata of a closed folder itself is open.
+        let asked = |path: &str| own.stated.borrow().iter().any(|p| p.as_os_str() == path);
+        assert!(asked("/srv/private/.") && asked("/srv/."));
+    }
+
+    /// The fault: each fact of the root service has the whole time for its new tries again.
+    #[test]
+    fn the_facts_of_a_batch_share_the_time_for_new_tries() {
+        let own = Fake::new();
+        let tries = RefCell::new(Vec::new());
+        // The root service on a machine whose listing takes 4 seconds and fails.
+        let ask = |_: Service, _: &[&str], _: Duration, left: &Cell<Duration>| {
+            let mut root = Fake::new().program(RULESET, 1, "");
+            root.run_time = Duration::from_secs(4);
+            root.retry_time
+                .set(retry_time_of(&way_in::millis(left.get())));
+            let answer = root.read(Fact::FirewallInput, None);
+            left.set(root.retry_time.get());
+            tries.borrow_mut().push(root.ran.borrow().len());
+            answer.map(String::into_bytes)
+        };
+        let host = CheckHost::new(&own, &ask);
+        for _ in 0..3 {
+            assert!(read(&host, Fact::FirewallInput, "").is_err());
+        }
+        assert_eq!(*tries.borrow(), [2, 1, 1]);
+        assert_eq!(retry_time_of(b"4000"), Duration::from_secs(4));
+        assert_eq!(retry_time_of(b"3600000"), RETRY_TIME);
+        for odd in [&b""[..], b"-1", b"x"] {
+            assert_eq!(retry_time_of(odd), Duration::ZERO);
+        }
+    }
+
     /// The fault: an inner call waits longer than the time that the batch has left.
     #[test]
     fn an_inner_call_ends_with_the_time_of_the_batch() {
         let own = Fake::new().denied("/etc/login.defs");
         let waits = RefCell::new(Vec::new());
-        let ask = |_: Service, _: &[&str], wait: Duration| {
+        let ask = |_: Service, _: &[&str], wait: Duration, _: &Cell<Duration>| {
             waits.borrow_mut().push(wait.as_secs());
             Err("late".to_string())
         };

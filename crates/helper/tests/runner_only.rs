@@ -271,6 +271,7 @@ const ALLOWED: &[(&str, &[&str], &[&str])] = &[
             "inspect :: run (",
             "inspect :: batch (",
             "inspect :: service :: run (",
+            "inspect :: service :: run_as_root (",
             "inspect :: service :: batch (",
             "inspect :: Cannot (",
         ],

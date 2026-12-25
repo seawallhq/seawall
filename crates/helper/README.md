@@ -53,8 +53,10 @@ The helper refuses such a call from one of the two accounts with exit 64, before
     When the answer is "permission denied", it asks `serve files` for the file or for the metadata of the folder.
     It asks only for a path that `reader_gives` or `meta_id` of [crates/protocol](../protocol/README.md) allows.
     For every other closed path, the fact cannot be read.
+    A home folder in a closed folder is the exception: its line in `accounts` has `closed`.
 *   It sends each fact of `ROOT_FACTS`, and `glob_meta journal_files`, to `serve check-root` and never tries it here.
     `ss` gives a wrong list without the rights of root, and no error.
+    The request holds the time that is left for new tries of `nft`, and the answer holds what remains of it.
 *   It refuses `/run/credentials` and `/run/systemd/incoming` before the look, because systemd changes both inside a service.
 
 An inner call that fails, stays silent or gives a cut answer makes the fact unreadable, and the reason names the cause.
@@ -130,6 +132,7 @@ The helper drops the listing in each of these cases:
 
 It then runs `nft` again after 200 ms, at most 10 times for each read.
 The new tries of one helper call, a batch included, take about 5 seconds together at most.
+This includes the calls that the check service makes to `serve check-root`.
 The helper starts a new try only when one as long as the last fits into the rest of that time.
 When too little of that time is left, a fact makes one try.
 So the new tries do not use up the time that the gateway gives a fact or a batch.

@@ -82,8 +82,8 @@ impl Text<'_> {
                     if path.strip_suffix('/').unwrap_or(path) != FOLDER {
                         return Err(outside());
                     }
-                    for (_, file) in drop_ins(self.host)? {
-                        self.add(&file, depth + 1)?;
+                    for drop_in in drop_ins(self.host) {
+                        self.add(&drop_in?.1, depth + 1)?;
                     }
                 }
             }
@@ -107,21 +107,24 @@ fn outside() -> Cannot {
 }
 
 /// The files that sudo reads for an include of the folder, by name and in its order: regular files
-/// after links. A link to nothing is no file. A name whose target cannot be looked at is an error.
-fn drop_ins(host: &dyn Host) -> Result<Vec<(String, PathBuf)>, Cannot> {
+/// after links. A link to nothing is no file. A name whose target cannot be looked at is an error in
+/// its place, and a folder that cannot be listed is one error.
+fn drop_ins(host: &dyn Host) -> Vec<Result<(String, PathBuf), Cannot>> {
     let unreadable = |_| Cannot::new("/etc/sudoers.d cannot be read");
-    let mut found = Vec::new();
-    for path in host.glob(SUDOERS_DROP_INS).map_err(unreadable)? {
+    let drop_in = |path: PathBuf| {
+        let name = path.file_name()?.to_string_lossy().into_owned();
         // A pattern without a match can come back as itself.
-        if !host.exists_or_link(&path).map_err(unreadable)? {
-            continue;
+        let is_file = || Ok(host.exists_or_link(&path)? && host.kind(&path)? == Some(Kind::File));
+        match sudoers::is_drop_in(&name).then(is_file)? {
+            Ok(true) => Some(Ok((name, path))),
+            Ok(false) => None,
+            Err(e) => Some(Err(unreadable(e))),
         }
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        if sudoers::is_drop_in(&name) && host.kind(&path).map_err(unreadable)? == Some(Kind::File) {
-            found.push((name.into_owned(), path));
-        }
+    };
+    match host.glob(SUDOERS_DROP_INS) {
+        Ok(paths) => paths.into_iter().filter_map(drop_in).collect(),
+        Err(e) => vec![Err(unreadable(e))],
     }
-    Ok(found)
 }
 
 /// The output of `cvtsudoers` for a text, as bytes: it prints a byte of the text that is no UTF-8 as it
@@ -149,10 +152,10 @@ pub(super) fn sudo_rules(host: &dyn Host) -> Result<String, Cannot> {
     let plain = cvtsudoers(host, &text, false)?;
     let expanded = cvtsudoers(host, &text, true)?;
     let mut outputs = Vec::new();
-    for (name, path) in drop_ins(host)? {
-        // The rules of a drop-in that cannot be converted are in the merged output, so they stay in
-        // the value, under the main file.
-        if let Ok(output) = cvtsudoers(host, &text_of(host, &path)?, false) {
+    for (name, path) in drop_ins(host).into_iter().flatten() {
+        // The rules of a drop-in that cannot be read or converted are in the merged output when sudo
+        // includes it, so they stay in the value, under the main file.
+        if let Ok(output) = text_of(host, &path).and_then(|text| cvtsudoers(host, &text, false)) {
             outputs.push((name, output));
         }
     }
@@ -297,7 +300,15 @@ mod tests {
             .program(&drop_in_call("10-a"), 1, "")
             .read(Fact::SudoRules, None)
             .unwrap();
-        assert_eq!(failed, all.replace("/etc/sudoers.d/10-a ", "/etc/sudoers "));
+        let without = all.replace("/etc/sudoers.d/10-a ", "/etc/sudoers ");
+        assert_eq!(failed, without);
+        // The main file here does not include the folder, so its files cannot stop the fact.
+        for fake in [
+            sudo_host("debian").file("/etc/sudoers.d/10-a", "@include /etc/sudoers.local"),
+            sudo_host("debian").no_kind("/etc/sudoers.d/10-a"),
+        ] {
+            assert_eq!(fake.read(Fact::SudoRules, None), Ok(without.clone()));
+        }
     }
 
     #[test]

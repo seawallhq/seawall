@@ -139,6 +139,11 @@ pub trait Host {
     fn read_no_follow(&self, path: &Path, sink: &mut dyn FnMut(&[u8])) -> Result<(), FsError>;
     /// The metadata of a path after links: [`fsops::stat_meta`].
     fn stat(&self, path: &Path) -> Result<Option<Meta>, FsError>;
+    /// Whether a path that gave an error is in a folder that only root may enter. Root enters every
+    /// folder, so its own error has another cause.
+    fn in_closed_folder(&self, _path: &Path) -> bool {
+        false
+    }
     /// The target of a link: [`fsops::read_link`].
     fn read_link(&self, path: &Path) -> Result<Option<PathBuf>, FsError>;
     /// The path without links, if that can be told: [`fsops::resolve`].

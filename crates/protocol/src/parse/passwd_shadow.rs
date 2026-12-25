@@ -313,14 +313,24 @@ pub struct AccountContext<'a> {
     pub today: u64,
 }
 
+/// Why a home folder has no mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HomeError {
+    /// It is in a folder that the account of the helper may not enter, so nothing is known about it.
+    Closed,
+    /// Any other error, such as a loop of links or a mount that refuses the look.
+    Unreadable,
+}
+
 /// The value of `accounts`: one line per account, in the order of the file. `stat` gives a home
-/// folder after links, or `None` when the path is absent. An error of it prints `unreadable` for
-/// that account only, because a user can cause one in their own home. It is called only with a
-/// path that starts with `/`, because any other home would resolve against the caller's folder.
-pub fn accounts_value<E>(
+/// folder after links, or `None` when the path is absent. An error of it prints `closed` or
+/// `unreadable` for that account only, because a user can cause one in their own home. It is called
+/// only with a path that starts with `/`, because any other home would resolve against the caller's
+/// folder.
+pub fn accounts_value(
     accounts: &[Account],
     context: &AccountContext,
-    mut stat: impl FnMut(&str) -> Result<Option<FileMeta>, E>,
+    mut stat: impl FnMut(&str) -> Result<Option<FileMeta>, HomeError>,
 ) -> Result<String, ParseError> {
     if accounts.is_empty() {
         return Err(ParseError("/etc/passwd holds no account"));
@@ -369,7 +379,8 @@ pub fn accounts_value<E>(
                 },
             ),
             Ok(None) => ("absent".to_string(), "-"),
-            Err(_) => ("unreadable".to_string(), "-"),
+            Err(HomeError::Closed) => ("closed".to_string(), "-"),
+            Err(HomeError::Unreadable) => ("unreadable".to_string(), "-"),
         };
         let shell = match account.shell.as_str() {
             "" => "/bin/sh".to_string(),

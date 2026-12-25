@@ -276,7 +276,8 @@ The fix services run as root, and the check service as `seawall-check`.
     So the gateway takes a cut answer for `helper_failed` and the executor for `no_result`, never for a result.
 *   The service runs a whole request to its end, also when the connection breaks.
     It runs nothing for a request that is not whole after 10 seconds or is over a limit.
-*   systemd ends an instance after 5 minutes and takes at most 16 calls at a time on each socket of the reads and 8 on each fix socket.
+*   systemd ends an instance after 5 minutes and takes at most 16 calls at a time on `check.sock`, 64 on each of the two sockets behind it and 8 on each fix socket.
+    systemd counts a call until its service has ended, so the inner sockets need more room than the 16 calls that can run.
     No number of connections closes a socket for good (`TriggerLimitIntervalSec=0`).
 *   Each call leaves a `call` line and an `exit` line in the journal, with the uid and the words.
 *   A call through `sudo` from one of the two accounts, the way in of an earlier version, is refused with exit 64.
@@ -308,7 +309,8 @@ seawall-read -> check.sock -> seawall-check@       user seawall-check, no capabi
     The service refuses `/run/credentials` and `/run/systemd/incoming`, which systemd changes in every service.
 *   The check service keeps the network, because `getent passwd` can ask a directory of accounts there.
     Without it, an account that exists can read as `absent`.
-*   Eleven facts come from a third service, which runs as root: the facts of the SSH server, the listening ports, the firewall, `nonce`, `pending` and `glob_meta journal_files`.
+*   Twelve facts come from a third service, which runs as root: the facts of the SSH server, the listening ports, the firewall, `nonce`, `pending`, `approver_keys` and `glob_meta journal_files`.
+    A closed approvers file is valid, but a read without rights calls it invalid.
     systemd closes the folder of a volatile journal in `/run`, which the file reader does not see.
     It takes one fact at a time.
     `ss` with no rights gives a wrong list and no error, so the check service never tries these facts itself.

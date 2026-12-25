@@ -108,7 +108,7 @@ fn the_account_checks_on_the_files_of_each_image() {
         };
         // The homes of root and of the two accounts of helper/install.md are private. Every other
         // home but that of the default account is a folder of root, and /nonexistent is absent.
-        let home = |path: &str| -> Result<Option<FileMeta>, ()> {
+        let home = |path: &str| -> Result<Option<FileMeta>, passwd_shadow::HomeError> {
             Ok(match path {
                 "/nonexistent" => None,
                 "/root" => Some(folder(0o700, 0, 0)),
@@ -339,6 +339,11 @@ fn every_spelling_of_no_login_shell() {
         let value = format!("/bin/bash\n{shell}");
         let id = "accounts-nologin-not-in-shells";
         assert_eq!(state_of_value(id, Fact::Shells, &value), want, "{shell}");
+    }
+    // The check service cannot look at a home in a closed folder, so nothing is known to be wrong.
+    let closed = "svc 990 990 /bin/sh set 1 365 7 30 -1 no yes closed yes -";
+    for id in ["accounts-home-exists", "accounts-home-owner-mode"] {
+        assert_eq!(state_of_value(id, Fact::Accounts, closed), clean, "{id}");
     }
     let id = "accounts-nologin-not-in-shells";
     assert_eq!(state_of_value(id, Fact::Shells, "none"), clean);
