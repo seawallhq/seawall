@@ -201,7 +201,7 @@ The `outcome` of both kinds of run has one of these states:
 | --- | --- | --- |
 | `completed` | Each domain got its lines, also when a proof or a check failed | `null` |
 | `stopped` | A `stop` ended the run | `stopped` |
-| `failed` | A record write failed, or the run was not able to start | `null` |
+| `failed` | A record write failed, the run was not able to start, or the answer to a `discover` did not go out within 120 seconds | `null` |
 | `unknown` | The gateway ended first, or it was not able to write the line. Its next start writes the line | `null` |
 
 A `refusal` line has one of these reasons. A request refused before its operation starts can also have a reason that all operations share, such as `malformed_request`. The `no_role` line of a user without a role names no operation ([Requests without a role](#requests-without-a-role)).

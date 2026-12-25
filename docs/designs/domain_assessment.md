@@ -499,7 +499,7 @@ So the gateway never records an unsigned approval. The `approval` line's `output
 
 ### Scope file
 
-The base design's scope file gains two optional tables. `[[domain]]` is built, and `domain_add`, `domain_prove` and `domain_daily` read its `name`. `[probe]` is not built yet, and a file with it is invalid. The example shows every key. Its range lies in a documentation block, so it parses only in a build with `test-ranges`. A real file declares the operator's own public ranges.
+The base design's scope file gains two optional tables. `[[domain]]` is built. `domain_add`, `domain_prove`, `discover` and `domain_daily` read its `name`, and `discover` also reads its `dkim_selectors`. `[probe]` is not built yet, and a file with it is invalid. The example shows every key. Its range lies in a documentation block, so it parses only in a build with `test-ranges`. A real file declares the operator's own public ranges.
 
 ```toml
 [[domain]]
@@ -516,7 +516,7 @@ host_key = "ssh-ed25519 AAAA..."
 *   `name` has two or more labels separated by dots, each of 1 to 63 characters from `a-z`, `0-9` and `-` that neither starts nor ends with `-`, at most 253 characters in all. An IP address is not a name.
 *   A file holds at most 5 `[[domain]]` tables (assumption A1).
 *   A range is IPv4 with a prefix of /16 or longer, or IPv6 with /48 or longer, parsed with `ipnet`. It must be written in its network form: `8.8.8.8/24` is refused, and the error names `8.8.8.0/24`. Cutting the host bits silently declares more addresses than the operator wrote. A range that overlaps a reserved block refuses the file.
-*   A selector has 1 to 63 characters from `a-z`, `0-9`, `.`, `_` and `-`, and starts with a letter or digit.
+*   A selector has 1 to 63 characters from `a-z`, `0-9`, `.`, `_` and `-`, and starts with a letter or digit. Each part between its dots is a label of a DNS name, so `a.` and `s1-` are refused.
 *   `[probe]` follows the rules of a `[[target]]`: `host`, `port` (default 22) and an `ssh-ed25519` `host_key`, parsed with the base design's `scope.rs` functions. The gateway connects to `host` as it connects to a target.
 *   An unknown key, a duplicate domain, a bad value or a second `[probe]` makes the whole file invalid, as in the base design. The gateway reads the file at each request.
 

@@ -1308,6 +1308,21 @@ fn a_restart_ends_a_passive_run_as_unknown() {
 }
 
 #[test]
+fn a_caller_that_is_gone_does_not_end_a_passive_run() {
+    let gateway = Gateway::start(&[A]);
+    gateway.add(A);
+    let mut service = gateway.service();
+    service.hang_up(&gateway, &discover(A));
+    let call = service.lookup();
+    let lines = gateway.lines();
+    let run = &lines.last().expect("a line")["corr"];
+    assert!(matches!(&call.request, Request::ProofDns { run: Some(of), .. } if json!(of) == *run));
+    service.answer(call, &bad(A));
+    gateway.after_outcomes(1);
+    gateway.verify();
+}
+
+#[test]
 fn a_domain_that_is_not_proved_gets_no_check() {
     let gateway = Gateway::start(&[A]);
     gateway.add(A);

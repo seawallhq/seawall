@@ -231,7 +231,7 @@ The gateway decides the role of each caller from the caller's groups. A member o
 sudo usermod -aG seawall-operators <user>
 ```
 
-The record folder and the content folder belong to the group `seawall-operators`. So add an approver to `seawall-operators` too when they run the `seawall evidence` commands or approve draft check files. They must read a draft before they approve it. No command approves a draft yet. A new group takes effect at the user's next login.
+The record folder and the content folder belong to the group `seawall-operators`. So add an approver to `seawall-operators` too when they run the `seawall evidence` commands or `seawall discover --wait`, or approve draft check files. They must read a draft before they approve it. No command approves a draft yet. A new group takes effect at the user's next login.
 
 After that login, the new member runs one command that asks the gateway, such as `seawall scope check`. If it prints `gateway_unreachable`, run it again. After its first answer, the gateway knows the role of the member, whatever the state of the targets is. Until then, a flood of connections from other local users can keep the member out, also from `seawall stop`. "Limits" in [threat-model.md](threat-model.md) says when.
 

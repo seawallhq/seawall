@@ -570,6 +570,7 @@ fingerprint: <fp>
 [checks-library/README.md](../checks-library/README.md#outside-check-files) says what each check finds.
 The `check` line in the record also has the evidence, such as the text of the SPF record.
 The files in `checks-library/outside/` say what a person can change.
+After a change, run `seawall discover <domain>` again, because the daily run does not read these records yet.
 Seawall changes nothing in the DNS zone.
 
 With `--json`, the command prints one object at the end:
@@ -2772,6 +2773,7 @@ The run writes these lines, each with the run id as `corr` and the domain as `ta
 3.  A `check` line, action `outside_check`, for each of nine checks.
 4.  An `outcome` line, action `run`, with a state as for `domain_daily`.
     It is `completed` also when a check has a finding or failed.
+    It is `failed` also when the answer did not go out within 120 seconds.
 
 The run asks for the TXT, MX and CAA records of the domain and the TXT records of `_dmarc` and `_mta-sts`.
 It also asks for the names in the SPF records.

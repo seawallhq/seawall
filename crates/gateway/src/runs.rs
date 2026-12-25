@@ -507,6 +507,8 @@ impl Gateway {
             return stopped(Vec::new());
         };
         let entry = |truncated| vec![outcome_entry(domain, truncated)];
+        // With an answer, the domain has its `proof` line after the match.
+        let has_line = proof.is_ok();
         let refused = match proof {
             Ok(proof) => match self.write_run_proof(run, domain, &proof) {
                 None => return (State::Failed, Vec::new()),
@@ -524,7 +526,12 @@ impl Gateway {
             } else {
                 State::Failed
             };
-            return (state, entry(false));
+            let domains = if written || has_line {
+                entry(false)
+            } else {
+                Vec::new()
+            };
+            return (state, domains);
         }
         let ask =
             |name: String, record: RecordType| ask_resolve(&self.lookup, &run.id, name, record);

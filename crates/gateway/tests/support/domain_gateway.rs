@@ -476,6 +476,21 @@ impl Service {
         })
     }
 
+    /// Sends a request that asks the service for the end of a run, and closes the connection before
+    /// the service answers. So the gateway cannot write its answer.
+    pub fn hang_up(&mut self, gateway: &Gateway, request: &Value) {
+        let mut stream = UnixStream::connect(gateway.folder.path("s")).expect("a connection");
+        stream
+            .write_all(format!("{request}\n").as_bytes())
+            .expect("a request");
+        let call = async { timeout(PATIENCE, self.calls.recv()).await };
+        let call = self.runtime.block_on(call);
+        let call = call.expect("a lookup").expect("the task that accepts");
+        assert!(matches!(call.request, Request::EndRun { .. }));
+        drop(stream);
+        self.answer(call, &Response::Ended);
+    }
+
     /// Sends a `domain_prove` to the gateway, checks the request that it causes and answers it.
     pub fn prove(
         &mut self,
@@ -517,7 +532,7 @@ impl Service {
     }
 
     /// The next lookup.
-    fn lookup(&mut self) -> Call {
+    pub fn lookup(&mut self) -> Call {
         let start = Instant::now();
         loop {
             if let Some(call) = self.lookups.pop_front() {
