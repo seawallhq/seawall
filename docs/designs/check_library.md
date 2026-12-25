@@ -501,6 +501,8 @@ The text looks first whether an earlier run left something, because a second run
 The confirm step stops the timer and then its service, because a stop of the timer alone does not end an undo that runs already.
 The undo of the person restores the earlier state first and then stops both, as `reverse` does.
 So an undo that is cut off still has its timer, and the SSH undo stops the timer only when its script worked.
+The text has no lock, so this stop can end a run of the timer at any moment.
+So each run of the undo script copies the earlier drop-in to a name of its own and renames it, and the drop-in is never half written.
 The account has no timer, so the text asks for a second login with another account first.
 The text writes the changed files to the disk with `sync -f /etc`, where the helper syncs each file and its folder.
 For SSH and an account, `sync -f /root` writes the undo script and the earlier state to the disk before the first change.

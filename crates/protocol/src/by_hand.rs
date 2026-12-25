@@ -618,11 +618,15 @@ impl Form<'_> {
                 )],
                 Place::TableMark(_) => Vec::new(),
             },
+            // The timer can run the script while UNDO does, and UNDO then ends that run. So each run
+            // copies to a name of its own and renames the copy: the file is never half written.
             Action::PutBack(place) => {
                 let path = place.path();
                 vec![format!(
                     "if [ -e {before} ]\n\
-                     then {who}cp -a {before} {path}\n\
+                     then\n    \
+                         {who}cp -a {before} {path}.undo-$$\n    \
+                         {who}mv -f {path}.undo-$$ {path}\n\
                      else {who}rm -f {path}\n\
                      fi"
                 )]
@@ -734,15 +738,15 @@ impl Form<'_> {
         )
     }
 
-    /// The command that runs the undo script, stops the timer when the plan has one, and then removes
-    /// the files in `/root`, the script first. When the script fails, the timer and the files stay, so
-    /// that it can run again.
-    fn run_script(&self, stops: &[String]) -> String {
+    /// The command that runs the undo script, then the `more` commands, and then removes the files in
+    /// `/root`, the script first. When the script fails, nothing else runs, so the timer and the files
+    /// stay and it can run again.
+    fn run_script(&self, more: &[String]) -> String {
         let script = self.script();
         let remove = format!("{SUDO}rm -f {script} {}", self.before());
-        let then = match stops {
+        let then = match more {
             [] => remove,
-            stops => format!("{{ {}; {remove}; }}", stops.join("; ")),
+            more => format!("{{ {}; {remove}; }}", more.join("; ")),
         };
         format!("{SUDO}/bin/sh {script} && {then}")
     }
@@ -786,6 +790,10 @@ impl Form<'_> {
             &Check::PasswordLoginOff,
             "the two lines with \"no\"",
         ));
+        // A run of the timer that is ended here can leave its copy.
+        let mut more = self.stop_timer();
+        let copies = format!("{}.undo-*", Place::SshDropIn.path());
+        more.push(format!("{SUDO}find {DROP_IN_DIR} -path '{copies}' -delete"));
         parts.push(part(
             Kind::Undo,
             &[
@@ -794,7 +802,7 @@ impl Form<'_> {
                 "\"not loaded\" is fine for the timer and its service.",
                 "\"No such file\" for the script means that there is nothing to undo.",
             ],
-            vec![self.run_script(&self.stop_timer())],
+            vec![self.run_script(&more)],
         ));
         parts
     }

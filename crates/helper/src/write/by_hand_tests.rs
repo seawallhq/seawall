@@ -768,30 +768,53 @@ fn an_unknown_letter_stops_the_undo() {
     assert_eq!((machine.state(), machine.calls()), before);
 }
 
-/// When a program of the undo answers that it worked and changes nothing, the comparison at the end
-/// stops the undo before it removes the values from before. So the undo can run again.
+/// When a program of the undo fails, or answers that it worked and changes nothing, the undo stops
+/// before it removes the values from before, and its timer stays. So the undo can run again.
 #[test]
-fn an_undo_without_effect_keeps_the_values() {
-    // The first program changes the date only, and the second one the letter only.
-    for program in ["chage", "usermod"] {
-        let case = Case::account("P", "19500");
-        let machine = Machine::new(&case);
+fn an_undo_that_fails_keeps_the_values_and_the_timer() {
+    let account = Case::account("P", "19500");
+    let ssh = Case::ssh(true);
+    // `chage` changes the date only, and `usermod` the letter only. The `cp` is one that a stop ends
+    // after it has emptied its file.
+    let cut = "for to; do :; done; : >\"$to\"; exit 1";
+    for (case, program, script) in [
+        (&account, "chage", ""),
+        (&account, "usermod", ""),
+        (&ssh, "sshd", "exit 1"),
+        (&ssh, "cp", cut),
+    ] {
+        let machine = Machine::new(case);
         let before = machine.state();
         let by_hand = case.by_hand();
         let (undo, change) = by_hand.parts.split_last().unwrap();
-        machine.run(change);
-        let files = ["undo", "before"].map(|end| machine.at(&format!("/root/seawall-p1.{end}")));
-        let kept = files.each_ref().map(|path| file(path).unwrap());
+        let confirm = change.iter().position(|p| p.kind == Kind::Confirm);
+        let drop_in = file(&machine.drop_in());
+        machine.run(&change[..confirm.unwrap_or(change.len())]);
+        let changed = file(&machine.drop_in());
+        let mut files = ["undo", "before"]
+            .map(|end| machine.at(&format!("/root/seawall-p1.{end}")))
+            .to_vec();
+        files.extend(confirm.map(|_| machine.at("live/units/undo-p1.timer")));
+        let kept: Vec<_> = files.iter().map(|path| Some(file(path).unwrap())).collect();
         let stand_in = machine.at("/usr/sbin").join(program);
-        std::fs::remove_file(&stand_in).unwrap();
-        std::os::unix::fs::symlink("/bin/true", &stand_in).unwrap();
+        let replace = |command: &str| {
+            let made = Command::new("/bin/sh")
+                .args(["-c", command, script])
+                .current_dir(machine.at("/usr/sbin"))
+                .env("name", program)
+                .status();
+            assert!(made.unwrap().success(), "{program}: {command}");
+        };
+        let own = stand_in.exists();
+        replace("rm -f $name; printf '#!/bin/sh\n%s\n' \"$0\" >$name; chmod 755 $name");
         let answers = machine.run([undo]);
         assert_eq!(answers[0].1.last().unwrap().0, Some(1), "{answers:?}");
-        let left = files.each_ref().map(|path| file(path));
-        assert_eq!(left, kept.map(Some), "{program}");
+        let left: Vec<_> = files.iter().map(|path| file(path)).collect();
+        assert_eq!(left, kept, "{program}");
+        let now = file(&machine.drop_in());
+        assert!(now == drop_in || now == changed, "{program}: {now:?}");
 
-        std::fs::remove_file(&stand_in).unwrap();
-        std::fs::hard_link(machine.at("/usr/sbin/sudo"), &stand_in).unwrap();
+        replace(if own { "ln -f sudo $name" } else { "rm $name" });
         assert_works(&machine.run([undo]));
         assert_eq!(machine.state(), before, "{program}");
     }
