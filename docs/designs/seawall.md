@@ -1465,6 +1465,7 @@ QEMU holds the forwarded socket on the host, so the host completes the TCP hands
 The machines boot official cloud images and are provisioned with cloud-init.
 The range host gets the package lists of the dated snapshot once for all machines of a release, and each machine gets the packages that they name from the distribution's normal archive first, so a slow snapshot archive holds up a start less ([check_library.md](check_library.md), "Range formats").
 Each machine also has an admin channel: the QEMU guest agent, on a Unix socket of the range host, through which the cases `signed-plans`, `hardware-keys-only`, `one-call` and `time` of the Rust range test read machine state without SSH, so that no SSH or sudo fix cuts them off.
+`helper-checksum` changes the helper of a clean machine through it and puts the first file back.
 The cases `way-in`, `way-in-cut` and `way-in-old` run their scripts through it.
 `firewall-persist` restarts its machines and changes a table through it, and after a failure it reads the state of its machine through it.
 After a failed case, the range test also reads the state of the apt jobs of the `default` machines through it.
@@ -1474,8 +1475,12 @@ The other cases read state over SSH, as the tool does.
 In CI, range tests run on GitHub-hosted Linux runners, which expose `/dev/kvm` ([GitHub changelog, 2024-04-02](https://github.blog/changelog/2024-04-02-github-actions-hardware-accelerated-android-virtualization-now-available/)).
 The job user can open `/dev/kvm` only after a udev rule grants access.
 The `integration` workflow, `.github/workflows/integration.yml`, adds that rule and runs `scripts/check-integration.sh`, which runs the range tests for every change outside the light paths of AGENTS.md.
-Two legs run at the same time, one with Debian 13 and Ubuntu 24.04 and one with Debian 12 and Ubuntu 22.04.
-In the first leg, the script first runs the domain range, a set of containers that needs no virtual machine ([domain_assessment.md](domain_assessment.md), "Test range for domain assessment").
+It runs on every pull request and in the merge queue, and not on `main`, because the merge queue tests the commit that `main` moves to.
+Two legs with virtual machines run at the same time, one with Debian 13 and Ubuntu 24.04 and one with Debian 12 and Ubuntu 22.04.
+A third leg runs the domain range, a set of containers that needs no virtual machine ([domain_assessment.md](domain_assessment.md), "Test range for domain assessment"), when a file changed that the domain range can read.
+A clean rebase of a pull request whose legs passed does not run them again, and the merge queue always runs them on the merged tree.
+The last job, `integration`, reports for every pull request and every entry of the merge queue, and fails unless each leg passed or the workflow has a reason to skip them.
+The workflow `daily` runs every leg and every test in full once a day and before a release.
 CI never reaches the owner's first node.
 The SSH range on the first node is for local and builder runs only.
 
@@ -1677,6 +1682,7 @@ Crate order, each depending only on those before it: `evidence`.
     Its jobs `helper-build` and `helper-sums` build the helper on Linux and fail when that build is wrong or missing (`scripts/helper-sums.sh`).
     Its jobs `helper-build-macos` and `helper-compare` build it on macOS and fail when the checksums differ.
     A missing macOS build is shown as not compared, and a merge does not wait for it.
+    The daily run leaves these two jobs out.
     On a pull request, it also shows the lines of tests and of the product, as information only.
     Range tests run where "Test range" says.
 *   `CLAUDE.md` (Create): points to `AGENTS.md` and `llms.txt`, for tools that read `CLAUDE.md` and not `AGENTS.md`.
@@ -1686,6 +1692,8 @@ Crate order, each depending only on those before it: `evidence`.
 *   `.github/workflows/integration.yml` and `scripts/check-integration.sh` (Create): the `integration` workflow and its script.
     They run the range tests on a GitHub-hosted Linux runner, as "Test range" says, and the domain range of [domain_assessment.md](domain_assessment.md).
     They are gate files of AGENTS.md.
+*   `.github/workflows/daily.yml` (Create): runs `ci.yml` and `integration.yml` once a day on `main`, with the tests that a pull request leaves out.
+    `release.yml` calls it, and publishes nothing when it does not pass.
 *   `specs/` (Create): TLA+ models of the fix flow, the approver-signed plans and the order of the record lines, with their TLC `.cfg` files, a seeded config for each invariant, `suite.json` and a README.
     `scripts/check.sh` checks them with everystate ([docs/dependencies.md](../dependencies.md)), a build-time tool that never ships.
 *   `web/` (Create): the source of the page, its lock file, its fonts, its build script `build.mjs` and its tests.
@@ -2447,7 +2455,9 @@ When a quiet machine with 8 cores misses the limit, a saved point to start from 
         The case `verify-chain` runs `scripts/verify_chain.py` on an export of each record.
     *   The fix cases of the range test check, for each of the three reversible checks whose step the helper performs, that the fix closes the finding, that the reverse restores the fact to its prior value, and that a failed health check triggers the reverse.
         For each of the three steps, applied with a guard delay and never confirmed, the target reverses the step by itself when the tool is disconnected.
-        The case `refused-forced` sends each refused case of the list through the forced commands of every machine, and each is refused.
+        The case `refused-forced` sends each refused case of the list through the forced commands of every planted machine, and each is refused.
+        On the other machines, it sends only the first case for each account.
+        In the daily run and before a release, every machine gets the whole list.
         `verify-chain` copies the checked export of the fix cases' record to a folder that the `integration` workflow uploads.
         The record of one CI run is in `docs/runs/fixes/`.
         The record of a CI run with signed approvals, and the reasons that the refused plans of the `signed-plans` range case returned in that run, are in `docs/runs/signed-plans/`.
@@ -2458,5 +2468,5 @@ When a quiet machine with 8 cores misses the limit, a saved point to start from 
 *   **Trace conformance**: after the range tests, `scripts/check-integration.sh` converts the record of the fix cases of the range test with `seawall-record-trace` and checks each plan against `specs/Record.tla` and `specs/FixFlow.tla` with `everystate conform` (step label `conform`).
     The `signed-plans` range case sends its plans to the helper directly as `seawall-write`, not through the gateway, so it writes no record line.
     With `--out`, it writes one line per helper call to `signed-plans.jsonl`, which the step converts into one trace and checks against `specs/SignedPlans.tla`.
-    `scripts/tests/test_record_conform.sh` checks that a record with a line out of order fails, and that a copy of the helper calls in which an unsigned, expired or replayed plan applied fails.
+    `scripts/tests/test_record_conform.sh` checks that a record with a line out of order fails, and `scripts/tests/test_signed_plans_conform.sh` that a copy of the helper calls in which an unsigned, expired or replayed plan applied fails.
 *   **Journeys**: CUJ 1 to CUJ 6 as scripted runs on the range.

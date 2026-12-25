@@ -136,8 +136,9 @@ impl Verdict {
 }
 
 /// The verdict on the sums of the tree at `root`. It never compares the lines of
-/// `helper/SHA256SUMS` with anything, because the range case `helper-checksum` edits them in a copy
-/// that must still build. An input that cannot be read is an error.
+/// `helper/SHA256SUMS` with anything: a build of the gateway has nothing to compare them with,
+/// because that needs a build of the helper. The jobs `helper-sums` and `helper-compare` of `ci.yml`
+/// compare real builds. An input that cannot be read is an error.
 pub fn verdict(root: &Path) -> Result<Verdict, String> {
     let digest = digest(root)?;
     match fs::metadata(root.join(SUMS_PATH)) {
@@ -331,7 +332,7 @@ mod tests {
         }
         tree.write(INPUTS_PATH, &good);
         is(Verdict::Fresh);
-        // The range case helper-checksum edits the sums alone.
+        // The lines of the sums have nothing to be compared with.
         tree.write(SUMS_PATH, "edited");
         is(Verdict::Fresh);
         tree.write("crates/xtask/src/a.rs", "changed");
@@ -371,5 +372,145 @@ mod tests {
             .copied()
             .collect();
         assert_eq!(found, want);
+    }
+
+    /// The text without its items under `#[cfg(test)]`, and the names of the test modules among them
+    /// that have a file of their own. An item ends at its closing brace, which rustfmt puts at the
+    /// indentation of the attribute, or at a line that ends with `;` before any block.
+    fn shipped(text: &str) -> (String, Vec<String>) {
+        let (mut kept, mut modules) = (String::new(), Vec::new());
+        let mut lines = text.lines();
+        while let Some(line) = lines.next() {
+            let Some(indent) = line.strip_suffix("#[cfg(test)]") else {
+                kept.push_str(line);
+                kept.push('\n');
+                continue;
+            };
+            let mut in_block = false;
+            for line in lines.by_ref() {
+                let item = line.trim();
+                if let Some(name) = item.strip_prefix("mod ").and_then(|n| n.strip_suffix(';')) {
+                    modules.push(name.to_string());
+                }
+                if line.starts_with(&format!("{indent}}}"))
+                    || (!in_block && item.ends_with([';', '}']))
+                {
+                    break;
+                }
+                in_block |= item.ends_with('{');
+            }
+        }
+        (kept, modules)
+    }
+
+    /// Every Rust file below the folder.
+    fn rust_files(folder: &Path, found: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                rust_files(&path, found);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                found.push(path);
+            }
+        }
+    }
+
+    /// The path that the text names in its first string, relative to the folder of the file.
+    fn named(file: &Path, text: &str) -> PathBuf {
+        let name = text.split('"').nth(1).unwrap();
+        let mut path = file.parent().unwrap().to_path_buf();
+        for part in name.split('/') {
+            match part {
+                ".." => assert!(path.pop()),
+                "." => {}
+                _ => path.push(part),
+            }
+        }
+        path
+    }
+
+    /// `scripts/check-integration.sh` starts no domain leg for a change of the paths on its list. So
+    /// the image of the domain range must compile no crate of the list and take in no file of it.
+    #[test]
+    fn the_domain_image_reads_nothing_of_the_list() {
+        let root = fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap();
+        let read = |path: &str| fs::read_to_string(root.join(path)).unwrap();
+        let script = read("scripts/check-integration.sh");
+        let mark = "# The domain leg cannot read these: ";
+        let (_, list) = script.split_once(&format!("{mark}begin\n")).unwrap();
+        let (list, _) = list.split_once(&format!("{mark}end\n")).unwrap();
+        let list: Vec<PathBuf> = list
+            .split_whitespace()
+            .filter_map(|word| word.trim_end_matches(')').strip_suffix("/*"))
+            .map(|folder| root.join(folder))
+            .collect();
+        assert!(list.contains(&root.join("crates/executor")), "{list:?}");
+        assert!(list.iter().all(|folder| folder.is_dir()), "{list:?}");
+        let listed = |path: &Path| list.iter().any(|folder| path.starts_with(folder));
+
+        let build = read("range/domain/images/builder/Dockerfile");
+        let words: Vec<&str> = build.split_whitespace().collect();
+        let programs = words.windows(2).filter(|w| w[0] == "-p").map(|w| w[1]);
+        let mut tree = std::process::Command::new("cargo");
+        tree.args(["tree", "--locked", "--all-features", "--prefix", "none"])
+            .args([
+                "--target",
+                "x86_64-unknown-linux-musl",
+                "-e",
+                "normal,build",
+            ])
+            .args(["--format", "{p}"])
+            .args(programs.flat_map(|p| ["-p", p]))
+            .current_dir(&root);
+        let out = tree.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        // `<name> v<version> (<folder>)` for a crate of the workspace, `(proc-macro)` can come before.
+        let out = String::from_utf8(out.stdout).unwrap();
+        let mut crates: Vec<PathBuf> = out
+            .lines()
+            .filter_map(|l| l.rsplit_once(&format!("({}", root.display())))
+            .map(|(_, folder)| {
+                let folder = folder.split(')').next().unwrap();
+                root.join(folder.trim_start_matches('/'))
+            })
+            .collect();
+        crates.sort_unstable();
+        crates.dedup();
+        assert!(crates.contains(&root.join("crates/range-test")));
+
+        for folder in &crates {
+            assert!(!listed(folder), "the image compiles {}", folder.display());
+            let mut files = Vec::new();
+            rust_files(&folder.join("src"), &mut files);
+            files.extend(Some(folder.join("build.rs")).filter(|f| f.is_file()));
+            let texts: Vec<_> = files
+                .iter()
+                .map(|f| (f, shipped(&fs::read_to_string(f).unwrap())))
+                .collect();
+            let tests: Vec<String> = texts.iter().flat_map(|(_, t)| t.1.clone()).collect();
+            for (file, (text, _)) in &texts {
+                if tests
+                    .iter()
+                    .any(|t| file.file_stem().unwrap() == t.as_str())
+                {
+                    continue;
+                }
+                for start in ["include_str!(", "include_bytes!(", "include!(", "#[path = "] {
+                    for rest in text.split(start).skip(1) {
+                        let path = named(file, rest);
+                        assert!(
+                            !listed(&path),
+                            "{} takes in {}",
+                            file.display(),
+                            path.display()
+                        );
+                    }
+                }
+            }
+        }
     }
 }

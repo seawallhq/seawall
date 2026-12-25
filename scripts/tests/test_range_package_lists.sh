@@ -2,6 +2,8 @@
 # Tests range/package-lists.sh, which gets the apt package lists of the range machines, with a stub curl that
 # serves a small tree and a stub date. Then it tests the functions of range/up.sh that call it and that copy
 # the lists to a seed, with a stub mcopy. It needs no network and starts no virtual machine.
+#
+# check.sh runs this test when one of these changes: range/package-lists.sh range/up.sh
 # shellcheck disable=SC2016
 set -uo pipefail
 

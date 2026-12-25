@@ -366,87 +366,31 @@ pub fn replace_once(text: &str, old: &str, new: &str, what: &str) -> Result<Stri
     }
 }
 
-/// The `seawall-helper-x86_64` line of `helper/SHA256SUMS` with 64 zeros as its SHA-256, so that the
-/// installed helper matches no line. The file must have exactly one such line.
-pub fn zero_helper_line(text: &str) -> Result<String, String> {
-    const NAME: &str = "  seawall-helper-x86_64";
-    let is_line = |l: &str| {
-        l.strip_suffix(NAME).is_some_and(|sum| {
-            sum.len() == 64 && sum.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
-        })
-    };
-    let count = text.lines().filter(|l| is_line(l)).count();
-    if count != 1 {
-        return Err(format!(
-            "helper/SHA256SUMS has {count} seawall-helper-x86_64 lines, not one"
-        ));
-    }
-    let mut out: Vec<String> = text
-        .lines()
-        .map(|l| {
-            if is_line(l) {
-                format!("{}{NAME}", "0".repeat(64))
-            } else {
-                l.to_string()
-            }
-        })
-        .collect();
-    if text.ends_with('\n') {
-        out.push(String::new());
-    }
-    Ok(out.join("\n"))
-}
-
-/// A changed copy of the tree: the name of its gateway, the file it changes and the edit.
-pub struct Change {
-    pub gateway: &'static str,
+/// An edit of the changed copy of the tree: the file, its one match and the text in its place.
+pub struct Edit {
     pub file: &'static str,
-    pub edit: fn(&str) -> Result<String, String>,
+    pub old: &'static str,
+    pub new: &'static str,
 }
 
-/// The constant that `health-fails` shortens, as `crates/gateway/src/health.rs` has it.
-const RECONNECT_LINE: &str = "pub const SSH_RECONNECT_TIMEOUT: Duration = Duration::from_secs(20);";
-
-/// The three changed copies of the tree that the failure cases need.
-pub const CHANGES: [Change; 3] = [
-    Change {
-        gateway: "gateway-helper",
-        file: "helper/SHA256SUMS",
-        edit: zero_helper_line,
-    },
-    Change {
-        gateway: "gateway-broken",
+/// The edits of `gateway-changed`. `helper-fails` needs a package check that names no package, and
+/// `health-fails` a health check that has no time. Neither case reads what the other one needs, so
+/// one gateway has both.
+pub const EDITS: [Edit; 2] = [
+    Edit {
         file: "checks-library/packages.toml",
-        edit: |text| {
-            replace_once(
-                text,
-                "argument = \"libde265-0\"",
-                "argument = \"seawall-range-broken\"",
-                "checks-library/packages.toml",
-            )
-        },
+        old: "argument = \"libde265-0\"",
+        new: "argument = \"seawall-range-broken\"",
     },
-    Change {
-        gateway: "gateway-ssh-health",
+    Edit {
         file: "crates/gateway/src/health.rs",
-        edit: |text| {
-            replace_once(
-                text,
-                RECONNECT_LINE,
-                "pub const SSH_RECONNECT_TIMEOUT: Duration = Duration::from_millis(1);",
-                "crates/gateway/src/health.rs",
-            )
-        },
+        old: "pub const SSH_RECONNECT_TIMEOUT: Duration = Duration::from_secs(20);",
+        new: "pub const SSH_RECONNECT_TIMEOUT: Duration = Duration::from_millis(1);",
     },
 ];
 
-/// The names of the four gateways of the build: the tree's and the three changed ones.
-pub const GATEWAYS: [&str; 4] = [
-    "gateway-main",
-    "gateway-helper",
-    "gateway-broken",
-    "gateway-ssh-health",
-];
+/// The names of the two gateways of the build: the tree's and the one with [`EDITS`].
+pub const GATEWAYS: [&str; 2] = ["gateway-main", "gateway-changed"];
 
 /// Copies the folder `from` to the new folder `to`, without the entries of `skip`, which are paths
 /// relative to `from`. Each copied file gets the current time as its modification time, so that
@@ -942,8 +886,8 @@ fn copy_skips(tree: &Path, target_dir: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 /// The case `build`: the gateway, the executor and the command line of the tree, then the
-/// gateway of each changed copy of [`CHANGES`], built in [`BuildPlaces::copies_dir`]. Each
-/// gateway must differ from the other three.
+/// gateway of a copy with [`EDITS`], built in [`BuildPlaces::copies_dir`]. The two gateways must
+/// differ.
 pub fn build(places: &BuildPlaces, scratch: &Path) -> Result<Bins, String> {
     let bins = Bins {
         dir: scratch.join("bin"),
@@ -965,26 +909,23 @@ pub fn build(places: &BuildPlaces, scratch: &Path) -> Result<Bins, String> {
     copy_out(&places.target_dir, "seawall", &bins.seawall())?;
     let copies = places.copies_dir();
     let skip = copy_skips(&places.tree, &places.target_dir)?;
-    for change in &CHANGES {
-        let tree = scratch.join(format!("tree-{}", change.gateway));
-        copy_tree(&places.tree, &tree, &skip)?;
-        let path = tree.join(change.file);
+    let [main, changed] = GATEWAYS;
+    let tree = scratch.join("tree-changed");
+    copy_tree(&places.tree, &tree, &skip)?;
+    for edit in &EDITS {
+        let path = tree.join(edit.file);
         let text = std::fs::read_to_string(&path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        let changed = (change.edit)(&text)?;
-        std::fs::write(&path, changed)
+        std::fs::write(&path, replace_once(&text, edit.old, edit.new, edit.file)?)
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-        cargo_build(places, &tree, &copies, &["gateway"])?;
-        copy_out(&copies, "seawall-gatewayd", &bins.gateway(change.gateway))?;
-        std::fs::remove_dir_all(&tree)
-            .map_err(|e| format!("cannot remove {}: {e}", tree.display()))?;
     }
-    for (i, a) in GATEWAYS.iter().enumerate() {
-        for b in &GATEWAYS[i + 1..] {
-            if same_file(&bins.gateway(a), &bins.gateway(b))? {
-                return Err(format!("the {a} build is the same binary as the {b} build"));
-            }
-        }
+    cargo_build(places, &tree, &copies, &["gateway"])?;
+    copy_out(&copies, "seawall-gatewayd", &bins.gateway(changed))?;
+    std::fs::remove_dir_all(&tree).map_err(|e| format!("cannot remove {}: {e}", tree.display()))?;
+    if same_file(&bins.gateway(main), &bins.gateway(changed))? {
+        return Err(format!(
+            "the {main} build is the same binary as the {changed} build"
+        ));
     }
     Ok(bins)
 }
@@ -1502,38 +1443,18 @@ mod tests {
         assert_eq!(replace_once("a x b", "x", "y", "f").unwrap(), "a y b");
         assert!(replace_once("a b", "x", "y", "f").is_err());
         assert!(replace_once("x x", "x", "y", "f").is_err());
-        let sums = format!(
-            "{}  seawall-helper-aarch64\n{}  seawall-helper-x86_64\n",
-            "a".repeat(64),
-            "b".repeat(64)
-        );
-        let zeroed = zero_helper_line(&sums).unwrap();
-        assert_eq!(
-            zeroed,
-            format!(
-                "{}  seawall-helper-aarch64\n{}  seawall-helper-x86_64\n",
-                "a".repeat(64),
-                "0".repeat(64)
-            )
-        );
-        assert!(zero_helper_line(&zeroed).is_ok());
-        assert!(zero_helper_line("").is_err());
-        assert!(zero_helper_line(&format!("{sums}{sums}")).is_err());
-        assert!(zero_helper_line(&sums.replace("bbbb", "BBBB")).is_err());
     }
 
     /// The edits match the files of this tree exactly once.
     #[test]
     fn the_changes_match_the_tree() {
-        for (change, text) in CHANGES.iter().zip([
-            include_str!("../../../helper/SHA256SUMS"),
+        for (edit, text) in EDITS.iter().zip([
             include_str!("../../../checks-library/packages.toml"),
             include_str!("../../gateway/src/health.rs"),
         ]) {
-            let changed = (change.edit)(text).unwrap_or_else(|e| panic!("{}: {e}", change.file));
-            assert_ne!(changed, text, "{}", change.file);
+            let changed = replace_once(text, edit.old, edit.new, edit.file).unwrap();
+            assert_ne!(changed, text, "{}", edit.file);
         }
-        assert_eq!(CHANGES.map(|c| c.gateway), GATEWAYS[1..]);
     }
 
     #[test]
@@ -1590,16 +1511,15 @@ mod tests {
         let skip = ["target", ".git"].map(PathBuf::from);
         copy_tree(&root, &copy, &skip).unwrap();
         assert_eq!(xtask::inputs::digest(&copy).unwrap(), want);
-        for change in &CHANGES {
-            let file = copy.join(change.file);
+        for edit in &EDITS {
+            let file = copy.join(edit.file);
             let text = std::fs::read_to_string(&file).unwrap();
-            std::fs::write(&file, (change.edit)(&text).unwrap()).unwrap();
-            assert_eq!(
-                xtask::inputs::digest(&copy).unwrap(),
-                want,
-                "{}",
-                change.file
-            );
+            std::fs::write(
+                &file,
+                replace_once(&text, edit.old, edit.new, edit.file).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(xtask::inputs::digest(&copy).unwrap(), want, "{}", edit.file);
         }
     }
 

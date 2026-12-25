@@ -3,6 +3,8 @@
 # lock at once. It takes the function out of range/up.sh and runs it with sh in temporary folders, so it
 # starts no virtual machine. A stub mkdir stands in for one that lies about who made run/, one that fails, a
 # signal and a KILL at that moment. A stub rm stands in for a signal while the lock is removed.
+#
+# check.sh runs this test when one of these changes: range/up.sh
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)" || exit 1

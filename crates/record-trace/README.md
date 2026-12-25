@@ -61,4 +61,4 @@ The unit tests convert a plan that applies, a plan whose health check fails, a p
 
 For `--signed-plans`, the unit tests convert the fixture and check each line of its trace, the clock, and the message of each role. An applied observation of each refused role maps to a `Start`, a `TakeLock` and an applying `Claim`, not to an error. A call that is neither refused, applied nor cancelled, a malformed call and an eighth plan fail. So does a reverse that did not restore the object or wrote to standard error. An expired plan past the clock bound fails too. A test checks that the bound of 6 equals `MaxClock` of `specs/SignedPlans.conform.cfg`.
 
-[scripts/tests/test_record_conform.sh](../../scripts/tests/test_record_conform.sh) runs the program and `everystate conform` on that record, on the fixture, and on altered copies of both.
+[scripts/tests/test_record_conform.sh](../../scripts/tests/test_record_conform.sh) runs the program and `everystate conform` on that record and on altered copies. [scripts/tests/test_signed_plans_conform.sh](../../scripts/tests/test_signed_plans_conform.sh) does the same with the fixture.

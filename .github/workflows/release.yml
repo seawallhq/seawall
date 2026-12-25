@@ -11,13 +11,17 @@
 # as assets. A failed check publishes nothing. The release task writes helper/SHA256SUMS.release, so the tag
 # of a commit without that task fails here.
 #
-# Without a macOS build that passed, nothing is published. When GitHub has no macOS machine, it
+# The job "daily" calls daily.yml, which runs scripts/check.sh and the range tests with everything that a pull
+# request leaves out, on the tagged commit. "publish" needs it too.
+#
+# Without a macOS build and a daily run that passed, nothing is published. When GitHub has no macOS machine, it
 # cancels the job after a while. The job "not-published" says so in the run, with the command for a rerun.
 #
 # This is the one workflow with a contents: write token: the job "publish" has it, and the workflow
 # grants nothing else. The only other write token is issues: write of advisory-feeds.yml.
-# The jobs "build" and "build-macos" run the build scripts and proc macros of every dependency, so they
-# have contents: read only, and the job "publish" runs no cargo. The job "not-published" has no rights. Every
+# The jobs "build", "build-macos" and "daily" run the build scripts and proc macros of every dependency, so they
+# have contents: read only, and "daily" also has actions: read, which integration.yml asks for. The job "publish"
+# runs no cargo. The job "not-published" has no rights. Every
 # job runs on a GitHub-hosted runner, never on a self-hosted one, and uses no secret other than its own
 # token. This workflow is not a gate file of
 # scripts/merge.sh (AGENTS.md rule 8), but the workflow holds a write token, so a change needs
@@ -160,8 +164,14 @@ jobs:
           overwrite: true
           retention-days: 7
 
+  daily:
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/daily.yml
+
   publish:
-    needs: [build, build-macos]
+    needs: [build, build-macos, daily]
     runs-on: ubuntu-26.04
     # Runs no build. A stuck upload does not hold a write token for 6 hours.
     timeout-minutes: 15
@@ -218,38 +228,46 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes "$notes" \
             "${assets[@]}"
 
-  # "publish" does not start without a macOS build that passed. This job gives the reason in the run.
+  # "publish" does not start without a macOS build and a daily run that passed. This job gives the reason in the run.
   not-published:
-    needs: [build, build-macos]
-    if: always() && needs.build-macos.result != 'success'
+    needs: [build, build-macos, daily]
+    if: always() && (needs.build-macos.result != 'success' || needs.daily.result != 'success')
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - name: Say why nothing is published
         env:
           MACOS_RESULT: ${{ needs.build-macos.result }}
+          DAILY_RESULT: ${{ needs.daily.result }}
         run: |
+          reasons=()
           case "$MACOS_RESULT" in
+            success) ;;
             abandoned)
-              why="No macOS machine took the job."
+              reasons+=("The result of build-macos is $MACOS_RESULT. No macOS machine took the job.")
               ;;
             cancelled)
-              why="No macOS machine took the job, the job reached its time limit, or a person cancelled the run. When build-macos has a log, read it first."
+              reasons+=("The result of build-macos is $MACOS_RESULT. No macOS machine took the job, the job reached its time limit, or a person cancelled the run. When build-macos has a log, read it first.")
               ;;
             failure)
-              why="The macOS build failed, or it gave other checksums than helper/SHA256SUMS.release. Read the log of build-macos."
+              reasons+=("The result of build-macos is $MACOS_RESULT. The macOS build failed, or it gave other checksums than helper/SHA256SUMS.release. Read the log of build-macos.")
               ;;
             *)
-              why="The macOS build did not run."
+              reasons+=("The result of build-macos is $MACOS_RESULT. The macOS build did not run.")
               ;;
           esac
-          echo "::error title=Nothing is published::The result of build-macos is $MACOS_RESULT. $why"
+          if [ "$DAILY_RESULT" != success ]; then
+            reasons+=("The result of daily is $DAILY_RESULT. The full run of scripts/check.sh and the range tests did not pass on the tagged commit. Read the logs of the jobs whose names start with daily.")
+          fi
+          for reason in "${reasons[@]}"; do
+            echo "::error title=Nothing is published::$reason"
+          done
           {
             echo "### Nothing is published for $GITHUB_REF_NAME"
             echo
-            echo "A release needs a macOS build with the same helper checksums as Linux. The result of \`build-macos\` is \`$MACOS_RESULT\`."
+            echo "A release needs a macOS build with the same helper checksums as Linux, and a full run of every test on the tagged commit."
             echo
-            echo "$why"
+            printf '*   %s\n' "${reasons[@]}"
             echo
             echo "To run the failed jobs again:"
             echo

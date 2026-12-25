@@ -1,54 +1,58 @@
-# integration: runs scripts/check-integration.sh, the range tests of the design, on every pull request, in
-# the merge queue and on each push to main. AGENTS.md, "The integration check", describes it.
+# integration: runs scripts/check-integration.sh, the range tests of the design, on every pull request and in the
+# merge queue. AGENTS.md, "The integration check", describes it. It has no run on main: the merge queue tests the
+# commit that main moves to. daily.yml calls this workflow every day and for a release, and then every leg runs.
 #
 # This file is a gate file (AGENTS.md rule 8): scripts/merge.sh requires a passing run of this workflow on
 # the head commit, and a change to this file needs the owner's approval.
 #
-# Before the range, scripts/check-integration.sh runs the tests of the helper for aarch64-unknown-linux-musl
-# under qemu-aarch64, from the packages qemu-user and qemu-user-binfmt.
+# There are three jobs. The job plan decides with scripts/check-integration.sh --plan which legs run. The matrix
+# job range runs them. The job integration always runs and judges the results of both with
+# scripts/check-integration.sh --result, so that it reports for every pull request and every entry of the queue.
+# scripts/merge.sh and the required check read the names "integration" and "range (<leg>)".
 #
-# Then the script runs the domain range, the containers of range/domain/ (seawall-range-test --suite domain).
-# It needs Docker with Compose v2, which the runner image has. The step below installs both when the image
-# has them no more. The containers are on a network with no way out of the runner.
+# No leg runs for a change of Markdown files, docs/ or .claude/ only, and for a clean rebase of a head whose legs
+# passed. The merge queue never takes the result of another commit.
+#
+# The legs run at the same time, and when one fails, GitHub cancels the others:
+#
+# *   newest: the tests of the helper for aarch64-unknown-linux-musl under qemu-aarch64, from the packages
+#     qemu-user and qemu-user-binfmt, then the machine range on Debian 13 and Ubuntu 24.04.
+# *   older: the machine range on Debian 12 and Ubuntu 22.04.
+# *   domain: the domain range, the containers of range/domain/. It runs only when a file changed that it can read.
+#     It needs Docker with Compose v2, which the runner image has. A step below installs both when the image has
+#     them no more. The containers are on a network with no way out of the runner.
 #
 # The range test, seawall-range-test (crates/range-test), runs on the range machines of range/, which
-# range/up.sh starts with qemu-kvm, so the job needs /dev/kvm. The machines are split over the two legs of the
-# matrix job range, six machines each: newest has Debian 13 and Ubuntu 24.04, and older has Debian 12 and Ubuntu
-# 22.04. Twelve machines in one job would near the memory of the runner and the time limit of the job. The leg
-# newest also runs the domain range, which does not depend on the machines. When one leg fails, the other is
-# cancelled. The last job, integration, passes only when both legs passed: scripts/merge.sh reads the check of
-# that name. The legs run
-# on a GitHub-hosted Linux runner, whose user can open /dev/kvm once the udev rule below is in place. CI
+# range/up.sh starts with qemu-kvm, so the legs with machines need /dev/kvm. Each has six machines: twelve in one
+# job would near the memory of the runner and the time limit of the job. The legs run on a GitHub-hosted Linux
+# runner, whose user can open /dev/kvm once the udev rule below is in place. CI
 # never reaches the owner's homelab: the job starts its own range on the runner, and the repository never
-# uses self-hosted runners, because there fork code would run on the owner's network. The job has a
+# uses self-hosted runners, because there fork code would run on the owner's network. Every job has a
 # read-only token and no secrets.
-#
-# A change of Markdown files, docs/ or .claude/ only is light: scripts/check-integration.sh then passes
-# without starting the range.
 #
 # After the range test, scripts/check-integration.sh converts the record of its fix cases and the helper
 # calls of its signed-plans case with seawall-record-trace, and checks them against the TLA+ specs of specs/
-# with everystate conform (step label conform), so the job installs the pinned everystate.
+# with everystate conform (step label conform), so these legs install the pinned everystate.
 #
 # After a passing range run, the leg newest uploads the checked export of the fix cases' record as the artifact
 # fixes-record (range/README.md, "The range test"). After any range run, passing or failing, it uploads the
 # helper calls of the signed-plans case as the artifact signed-plans-record (crates/range-test/README.md), so
 # that a failed run's lines up to the failure can be read. The leg older uploads the same two as
-# fixes-record-older and signed-plans-record-older. A light run has neither, and uploads nothing.
+# fixes-record-older and signed-plans-record-older. The leg domain has neither.
 name: integration
 
 on:
   pull_request:
   merge_group:
-  push:
-    branches: [main]
+  workflow_call:
 
 permissions:
   contents: read
 
-# A new push to a pull request cancels its older run. A run on main or in the merge queue always finishes.
+# A new push to a pull request cancels its older run. Every other run finishes. A called workflow has the context
+# of its caller, so a call by daily.yml has a group of its own.
 concurrency:
-  group: integration-${{ github.event.pull_request.number || github.ref }}
+  group: integration-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
@@ -56,27 +60,59 @@ defaults:
     shell: bash
 
 jobs:
+  plan:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # Reads the run on the head before a push, for the carry.
+      actions: read
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+      reason: ${{ steps.plan.outputs.reason }}
+      legs: ${{ steps.plan.outputs.legs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The plan needs the base commit, the merge base and origin/main.
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The base is that of the event: the base of the pull request or of the merge queue entry. A missing base
+      # counts as heavy. The output counts only when the script ended well.
+      - name: Choose the legs
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BEFORE_SHA: ${{ github.event.action == 'synchronize' && github.event.before || '' }}
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          plan="${RUNNER_TEMP}/plan"
+          scripts/check-integration.sh --plan > "$plan"
+          cat "$plan"
+          cat "$plan" >> "$GITHUB_OUTPUT"
+
   range:
     name: range (${{ matrix.leg }})
+    needs: plan
+    if: needs.plan.outputs.run == 'yes'
     runs-on: ubuntu-26.04
     strategy:
       # A leg that failed ends the run soon, so that the last job reports it.
       fail-fast: true
       matrix:
-        include:
-          - leg: newest
-            part: all
-            distributions: debian-13,ubuntu-24.04
-            suffix: ""
-          - leg: older
-            part: machines
-            distributions: debian-12,ubuntu-22.04
-            suffix: -older
-    # The aarch64 test build of the helper and its tests under qemu-aarch64, two image downloads of about 1 GB,
-    # the release build of seawall-range-test with the four gateways that it builds, the image build and the
-    # cases of the domain range (in the leg newest), and the range run on six machines. The value is at least the time before the
-    # domain range plus 45 minutes, so that a Docker that hangs still ends with a FAIL line and the logs: 30
-    # minutes for up.sh, 5 for its cleanup and 4.5 for a last down.sh.
+        # Each entry has the leg, its part and distributions for scripts/check-integration.sh, and the suffix of
+        # its artifacts.
+        include: ${{ fromJSON(needs.plan.outputs.legs) }}
+    # A leg with machines: the aarch64 test build of the helper and its tests under qemu-aarch64 (newest), two
+    # image downloads of about 1 GB, the release build of seawall-range-test with the two gateways that it
+    # builds, and the range run on six machines. The leg domain: the image build and the cases. There the value
+    # is at least 45 minutes, so that a Docker that hangs still ends with a FAIL line and the logs: 30 minutes
+    # for up.sh, 5 for its cleanup and 4.5 for a last down.sh.
     timeout-minutes: 50
     env:
       RUSTUP_VERSION: 1.29.4
@@ -89,8 +125,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Step 1 of scripts/check-integration.sh needs the base commit and the merge base.
-          fetch-depth: 0
           persist-credentials: false
 
       # These are packages of the image's distribution, not version pins: QEMU, the UEFI firmware, the tools
@@ -98,6 +132,7 @@ jobs:
       # tests of the helper. crates/helper/tests/binary.rs starts the aarch64 binary as a child process, and only
       # the binfmt entry of qemu-aarch64 runs it, so the step checks that the entry exists and is enabled.
       - name: Install system packages
+        if: matrix.leg != 'domain'
         run: |
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -121,8 +156,10 @@ jobs:
       # The domain range needs both. The user of the job is not in the group of a fresh docker.io, so the step
       # opens the socket. The runner is thrown away after the job.
       - name: Install Docker with Compose v2
+        if: matrix.leg == 'domain'
         run: |
           if ! docker compose version; then
+            sudo apt-get update
             sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
               docker.io docker-compose-v2
             sudo chmod o+rw /var/run/docker.sock
@@ -133,6 +170,7 @@ jobs:
 
       # Lets the job's user open /dev/kvm, so that range/up.sh runs qemu-kvm without root.
       - name: Enable KVM
+        if: matrix.leg != 'domain'
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
             sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -159,6 +197,7 @@ jobs:
       # publishes: gh api repos/mattzcarey/everystate/releases/tags/v0.4.14
       #   --jq '.assets[] | select(.name=="everystate-linux-x64.tar.gz") | .digest'
       - name: Install everystate
+        if: matrix.leg != 'domain'
         run: |
           dir="${RUNNER_TEMP}/everystate"
           archive="everystate-linux-x64.tar.gz"
@@ -170,29 +209,23 @@ jobs:
           echo "$dir" >> "$GITHUB_PATH"
           "$dir/everystate" --version
 
-      # The base of the event: the base of the pull request, the base of the merge queue entry, or the
-      # previous head of main. An all-zero or missing base counts as heavy.
+      # With an empty base the script never takes the change for a light one: the job plan has decided that.
+      # The daily run and a release also run what a pull request leaves out (SEAWALL_CHECK_ALL).
       - name: Run scripts/check-integration.sh
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
-          PUSH_BEFORE: ${{ github.event.before }}
           SEAWALL_INTEGRATION_PART: ${{ matrix.part }}
-          SEAWALL_INTEGRATION_DISTRIBUTIONS: ${{ matrix.distributions }}
+          DISTRIBUTIONS: ${{ matrix.distributions }}
+          SEAWALL_CHECK_ALL: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
         run: |
-          case "$EVENT_NAME" in
-            pull_request) base="$PR_BASE" ;;
-            merge_group) base="$MERGE_GROUP_BASE" ;;
-            *) base="$PUSH_BEFORE" ;;
-          esac
+          # The leg domain has none, and the script refuses an empty list.
+          [ -z "$DISTRIBUTIONS" ] || export SEAWALL_INTEGRATION_DISTRIBUTIONS="$DISTRIBUTIONS"
           export SEAWALL_RANGE_DIR="${RUNNER_TEMP}/seawall-range"
           log="${RUNNER_TEMP}/check-integration.log"
           status=0
-          scripts/check-integration.sh "$base" 2>&1 | tee "$log" || status=$?
+          scripts/check-integration.sh "" 2>&1 | tee "$log" || status=$?
           last="$(tail -n 1 "$log")"
           case "$last" in
-            "check-integration.sh: PASS light" | "check-integration.sh: PASS range") ;;
+            "check-integration.sh: PASS range") ;;
             *)
               echo "::error::scripts/check-integration.sh did not pass: $last"
               exit 1
@@ -201,7 +234,7 @@ jobs:
           exit "$status"
 
       # The record of the fix cases of seawall-range-test, which its case verify-chain copies to
-      # <dir>/fixes-record.
+      # <dir>/fixes-record. A rerun of a failed leg uploads under the same name again, here and below.
       - name: Upload the fix range test record
         if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -210,6 +243,7 @@ jobs:
           path: ${{ runner.temp }}/seawall-range/fixes-record
           if-no-files-found: ignore
           retention-days: 30
+          overwrite: true
 
       # The helper calls of the signed-plans case, which scripts/check-integration.sh writes to
       # <dir>/signed-plans-record. Also after a failure: the file keeps the lines up to it.
@@ -221,21 +255,21 @@ jobs:
           path: ${{ runner.temp }}/seawall-range/signed-plans-record
           if-no-files-found: ignore
           retention-days: 30
+          overwrite: true
 
-  # The check that scripts/merge.sh reads. It runs whatever the legs ended with, because a job that is skipped
-  # would not say that a leg failed. A leg that failed, was cancelled or was skipped is not a success.
+  # The required check, which scripts/merge.sh reads too. It runs whatever the other jobs ended with, because GitHub
+  # takes a skipped required check as passed.
   integration:
     if: always()
-    needs: range
+    needs: [plan, range]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
-      - name: Require that both legs passed
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Judge the plan and the legs
         env:
-          RESULT: ${{ needs.range.result }}
-        run: |
-          echo "range: $RESULT"
-          if [ "$RESULT" != success ]; then
-            echo "::error::the legs of the job range did not both pass: $RESULT"
-            exit 1
-          fi
+          NEEDS: ${{ toJSON(needs) }}
+        run: scripts/check-integration.sh --result

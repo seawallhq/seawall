@@ -5,6 +5,7 @@
 //! the guard plan blocks are portable, with unit tests. The cases are Linux only, as the range is.
 
 use std::path::Path;
+use std::task::Poll;
 
 use protocol::by_hand::{Kind, Part};
 use protocol::plan_block::{Finding, PlanBlock};
@@ -702,6 +703,38 @@ pub async fn diagnose<A>(
     }
 }
 
+/// Runs the futures at the same time on this thread, each to its end, also when another one failed.
+/// The error holds every error, in the order of the futures.
+pub async fn all_of<F>(futures: Vec<F>) -> Result<(), String>
+where
+    F: Future<Output = Result<(), String>>,
+{
+    let mut running: Vec<_> = futures.into_iter().map(|f| Some(Box::pin(f))).collect();
+    let mut errors = vec![None; running.len()];
+    std::future::poll_fn(|cx| {
+        for (slot, error) in running.iter_mut().zip(&mut errors) {
+            if let Some(future) = slot
+                && let Poll::Ready(result) = future.as_mut().poll(cx)
+            {
+                *error = result.err();
+                *slot = None;
+            }
+        }
+        if running.iter().all(Option::is_none) {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    let errors: Vec<String> = errors.into_iter().flatten().collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; and "))
+    }
+}
+
 /// The `apply` command of a block: the step, its words, the plan id and the guard delay.
 pub fn apply_words(block: &PlanBlock) -> String {
     let mut words = vec!["apply".to_string(), block.step.name().to_string()];
@@ -762,10 +795,8 @@ pub mod linux {
     //! The fix cases on the range.
 
     use std::cell::RefCell;
-    use std::future::poll_fn;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
-    use std::task::Poll;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use protocol::by_hand::{ByHand, Kind, Part};
@@ -775,11 +806,11 @@ pub mod linux {
     use super::{
         BY_HAND_FILES, BY_HAND_LEFT, GUARD_DELAY, KIND_FOLDERS, LOCK, NETWORK_SERVICES,
         PERSIST_DELAY, READ_LIMIT, READ_RUNS, READ_SCRIPT, READS_PER_RUN, RELOAD_SCRIPT,
-        REVERSIBLE, ReadCounts, STAND_IN, STAND_IN_UNIT, apply_words, boot_id, by_hand_answer,
-        by_hand_blocks, calls_of_another_kind, came_before_the_network, cancel_of, diagnose, ended,
-        fact_of, first_start_drop_in, first_start_file, guard_blocks, guard_ids, health_timeout,
-        kind_blocks, line_state, lists, persist_block, plan_id_of, reload_result, restricted,
-        shown, sign_exported, so_far, sorted_tables, state_paths,
+        REVERSIBLE, ReadCounts, STAND_IN, STAND_IN_UNIT, all_of, apply_words, boot_id,
+        by_hand_answer, by_hand_blocks, calls_of_another_kind, came_before_the_network, cancel_of,
+        diagnose, ended, fact_of, first_start_drop_in, first_start_file, guard_blocks, guard_ids,
+        health_timeout, kind_blocks, line_state, lists, persist_block, plan_id_of, reload_result,
+        restricted, shown, sign_exported, so_far, sorted_tables, state_paths,
     };
     use crate::agent::{Agent, Exec};
     use crate::console;
@@ -981,7 +1012,7 @@ pub mod linux {
     /// `ssh_reconnect` failed with `timeout`. The fact equals its value before, and `pending` does
     /// not list the plan id.
     pub async fn health_fails(ctx: &mut Ctx) -> Result<Outcome, String> {
-        let spec = fix_spec(ctx, "gateway-ssh-health")?;
+        let spec = fix_spec(ctx, "gateway-changed")?;
         ctx.gateway(spec)?;
         let reader = Reader::new(ctx)?;
         for (machine, _) in planted(ctx) {
@@ -2073,30 +2104,6 @@ pub mod linux {
         }
     }
 
-    /// Runs the futures at the same time, all to their end. The error is the first one that came.
-    async fn all_of<F: Future<Output = Result<(), String>>>(futures: Vec<F>) -> Result<(), String> {
-        let mut running: Vec<_> = futures.into_iter().map(Box::pin).collect();
-        let mut result = Ok(());
-        poll_fn(|context| {
-            running.retain_mut(|future| match future.as_mut().poll(context) {
-                Poll::Ready(ended) => {
-                    if result.is_ok() {
-                        result = ended;
-                    }
-                    false
-                }
-                Poll::Pending => true,
-            });
-            if running.is_empty() {
-                Poll::Ready(())
-            } else {
-                Poll::Pending
-            }
-        })
-        .await;
-        result
-    }
-
     /// `by-hand`: on each planted machine, the commands that `seawall fix manual` prints give the same
     /// server as Seawall. The three fixes are signed with the range's approver key, applied and
     /// confirmed as `seawall-write`, and reversed after a restart. Then the printed commands of the same
@@ -2151,15 +2158,16 @@ pub mod linux {
         Ok(Outcome::Done)
     }
 
-    /// `firewall-persist`: on each planted machine, `firewall_restrict_port 8080 10.0.0.0/8`,
-    /// signed with the range's approver key and applied as `seawall-write` with a guard delay of
+    /// `firewall-persist`: on all planted machines at the same time, `firewall_restrict_port 8080
+    /// 10.0.0.0/8`, signed with the range's approver key and applied as `seawall-write` with a guard delay of
     /// 600 seconds. A restart before `confirm` removes the rule. After `confirm`, the rule outlasts a
     /// restart, where the boot unit loads it before the network services start, and a start, a
     /// reload, a restart and a stop of `nftables.service`, and the helper reads it right while the
     /// table is replaced. It also outlasts a restart with `nftables.service` and a firewall that
     /// conflicts with it enabled, and that firewall starts.
     /// After `reverse` and a restart, neither the table nor its file nor its mark is left. The case
-    /// sets the firewall plants of the machine aside and puts them back at its end. After a failure, it
+    /// sets the firewall plants of the machine aside and puts them back at its end. A failure on one
+    /// machine does not stop the others. After a failure, the case
     /// prints the state of the machine: what its guest agent says, what QEMU says and its last console
     /// lines. The record holds no line of this case.
     pub async fn firewall_persist(ctx: &mut Ctx) -> Result<Outcome, String> {
@@ -2168,17 +2176,20 @@ pub mod linux {
         let path = ctx.path("approver_ed25519");
         let approver = russh::keys::load_secret_key(&path, None)
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        for (machine, _) in planted(ctx) {
-            let run = persists_on(&ctx.run, &reader, &machine, &write_key, &approver);
-            if let Err(e) = run.await {
-                let mut lines = qmp::state_lines(&ctx.run, &machine, qmp::EXCHANGE).await;
-                lines.extend(console::last_lines(&ctx.run, &machine));
+        let machines = planted(ctx);
+        let run = ctx.run.as_path();
+        let on_each = machines.iter().map(async |(machine, _)| {
+            let result = persists_on(run, &reader, machine, &write_key, &approver).await;
+            if result.is_err() {
+                let mut lines = qmp::state_lines(run, machine, qmp::EXCHANGE).await;
+                lines.extend(console::last_lines(run, machine));
                 for line in lines {
                     println!("{line}");
                 }
-                return Err(e);
             }
-        }
+            result
+        });
+        all_of(on_each.collect()).await?;
         Ok(Outcome::Done)
     }
 
@@ -2282,6 +2293,27 @@ mod tests {
         let file = protocol::parse::approvers::parse(line.as_bytes()).unwrap();
         assert!(protocol::sshsig::verify(b"a block\n", &signature, &file.keys).is_ok());
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_failed_machine_stops_no_other_one() {
+        let ended = std::cell::Cell::new(0);
+        let machine = async |waits: usize, result: Result<(), &str>| {
+            for _ in 0..waits {
+                tokio::task::yield_now().await;
+            }
+            ended.set(ended.get() + 1);
+            result.map_err(str::to_string)
+        };
+        let result = all_of(vec![
+            machine(3, Err("a")),
+            machine(0, Err("b")),
+            machine(5, Ok(())),
+        ])
+        .await;
+        assert_eq!(result.unwrap_err(), "a; and b");
+        assert_eq!(ended.get(), 3);
+        assert_eq!(all_of(vec![machine(1, Ok(()))]).await, Ok(()));
     }
 
     #[test]

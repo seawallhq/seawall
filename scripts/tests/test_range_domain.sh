@@ -4,6 +4,8 @@
 # <run folder>/run.lock (two starts at once, a mkdir that lies about who made run/, a killed start, and that
 # no start, refusal or signal leaves the lock), each failing step, signals, the time limits of up.sh and
 # down.sh, and that a failed cleanup keeps run/ for a second try.
+#
+# check.sh runs this test when one of these changes: range/domain/
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd -P)" || exit 1

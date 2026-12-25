@@ -2,6 +2,8 @@
 # Tests where the apt calls of range/provision.sh read from. It takes the functions out of the script and runs
 # them with sh and a stub apt-get, so it installs nothing. The cases are the settings and the source lists of
 # each role and phase, the one fallback to the snapshot archive, and the packages read from the plant scripts.
+#
+# check.sh runs this test when one of these changes: range/provision.sh crates/library-tool/tests/expected/
 # shellcheck disable=SC2016
 set -uo pipefail
 

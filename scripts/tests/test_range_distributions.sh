@@ -2,6 +2,8 @@
 # Tests distributions_of of range/up.sh, which reads the list of --distribution. It takes the function
 # out of the script and runs it with sh, so it starts no virtual machine. Then it runs the whole script
 # with a bad list, which must end with the usage before the checks of the host.
+#
+# check.sh runs this test when one of these changes: range/up.sh range/machines.toml
 set -uo pipefail
 
 # Inside the pre-push hook, the GIT_* variables point at the real repository.

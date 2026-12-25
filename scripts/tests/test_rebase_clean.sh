@@ -4,6 +4,8 @@
 # gh on PATH (scripts/tests/lib/pr_records.sh answers the comments, gh pr comment and gh pr edit). It needs
 # neither GitHub nor the network, and it runs the script from a copy outside the fixture's worktree, as the
 # runner does. The cases of the records mode private use the stand-in record store and node of pr_records.sh.
+#
+# check.sh runs this test when one of these changes: scripts/rebase-clean.sh
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -408,6 +410,25 @@ new_case "dropped commit"
 task_commit "feat: task change" '{ print } NR == 9 { print "B" }'
 records
 main_commit "feat: the same change" add_b
+save_old
+run_script t-1
+expect_result 2 "rebase-clean: NOT-CLEAN range-diff"
+expect_unchanged
+
+# Case: the branch has a merge commit with a file of its own, and git keeps merges in a rebase. The rebase makes the
+# merge again without the file, and git range-diff leaves merge commits out.
+new_case "merge commit"
+git -C "$work" config rebase.rebaseMerges true
+task_commit "feat: task change" '{ print } NR == 9 { print "B" }'
+git -C "$work" checkout -q -b side
+echo side >"$work/side.txt"
+git -C "$work" add side.txt && git -C "$work" commit -qm "feat: side"
+git -C "$work" checkout -q task/t-1
+git -C "$work" merge -q --no-ff --no-commit side >/dev/null 2>&1
+echo merge >"$work/merge.txt"
+git -C "$work" add merge.txt && git -C "$work" commit -qm "merge side"
+records
+main_commit "feat: other file" sh -c 'echo b >b.txt'
 save_old
 run_script t-1
 expect_result 2 "rebase-clean: NOT-CLEAN range-diff"
