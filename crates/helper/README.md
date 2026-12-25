@@ -141,6 +141,20 @@ As apt does, it ignores a path that leads to no regular file.
 The files of each of these two facts have a size limit and a count limit, and the fact exits 1 above them.
 [helper/install.md](../../helper/install.md), "The package facts", gives the values and the limits.
 
+`sysctl` reads one file of `/proc/sys`, and `sysctl_persisted` reads the files of the `sysctl.d` folders.
+Neither runs a program.
+A listed file that is a link to `/dev/null` or to nothing counts as empty and still hides the files of its name.
+`kernel_cmdline`, `grub_password` and `banner` read one file each.
+`kernel_release` calls `uname`.
+
+`kmod` reads `/proc/modules` and then runs `modprobe -n -v --show-depends`, which loads nothing.
+It reads the standard error of `modprobe` to tell a missing module from another failure.
+A reason never quotes that text, because it can hold a line of `modprobe.d`.
+
+`apparmor` runs `aa-status` only when the kernel says that AppArmor is on.
+`apt_setting` runs `apt-config dump` with the one key, so no other setting of APT reaches the helper.
+[helper/install.md](../../helper/install.md), "The kernel and boot facts", gives the limits of these nine facts.
+
 A refusal prints `seawall-helper: <reason>` on stderr and exits 64.
 A fact that cannot be read prints `seawall-helper: cannot read <fact>: <reason>` on stderr and exits 1, with nothing on stdout.
 
@@ -150,7 +164,7 @@ A fact that cannot be read prints `seawall-helper: cannot read <fact>: <reason>`
 `parse_batch` then checks the whole input and each line, with the rules of `protocol::batch` and the argument checks of a single `inspect`.
 The first check that fails refuses the whole batch with exit 64 and one line `seawall-helper: <reason>`.
 A line with an unknown fact becomes an entry of its own.
-So does a line whose `file_meta` or `glob_meta` id is not in the helper's table.
+So does a line with an id that has the form of the fact's table and is not in it, such as a path id of `file_meta`.
 [helper/install.md](../../helper/install.md), "A batch of facts", lists the checks in their order.
 
 `inspect::batch_on` reads the entries in order, through the same `Host` as a single `inspect`.

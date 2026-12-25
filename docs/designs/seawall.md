@@ -218,7 +218,7 @@ It has six modes:
     It refuses the whole batch with exit 64 and one stderr line before it reads any fact, when the input cannot be read, is over 65,536 bytes, is not UTF-8, is empty or is over 512 lines, or when a line is not words separated by exactly one space (an empty line, a leading, trailing or doubled space, a tab or a carriage return), names the fact `batch`, or gives a known fact an argument that a single `inspect` refuses, except an unknown id.
     The checks run in that order, each line in input order, and the first that fails gives the reason.
     A line whose first word is no known fact is not refused: its entry gets status `64`, and the batch goes on.
-    The same holds for an unknown id: argument words of `file_meta`, `glob_meta`, `config_value` or `pam_stack` in the form of an id that the helper's table does not hold.
+    The same holds for an unknown id: argument words of `file_meta`, `glob_meta`, `config_value`, `pam_stack`, `kernel_cmdline`, `banner` or `apt_setting` in the form of an id that the helper's table does not hold.
     A fact's argument forms never change, and a new form needs a new fact name, so a previous helper that has `inspect batch` never refuses a whole batch for an argument that a later helper accepts.
     A helper from before `inspect batch` refuses the whole call with exit 64 and `seawall-helper: unknown fact`, and the caller then reads each fact with its own `inspect` call.
     The helper then reads the facts in order and prints, for each, a header line `#seawall <index> <status> <length>`, that many bytes and a line feed.
@@ -503,6 +503,16 @@ They live in `crates/protocol`, and [check_library.md](check_library.md) extends
     A user and password in a URI print as `***@`, and a query or a fragment does not print.
     Except for the public archives of Debian and Ubuntu, a path prints as `/***`, and a suite or a component with a path in it as `***`).
     [check_library_advisories.md](check_library_advisories.md), "Facts", gives the fields of both.
+    `sysctl <key>` (the running value of a kernel setting, `empty` or `absent`).
+    `sysctl_persisted <key>` (the value that `systemd-sysctl` sets at boot, `empty` or `unset`).
+    `kernel_release` (the release of the running kernel).
+    `kernel_cmdline <parameter>` (the value of a listed boot parameter, `present` for one without a value, or `absent`).
+    `kmod <module>` (`<loaded or not-loaded> <loadable, disabled or absent>`).
+    `grub_password` (`set` or `unset`).
+    `banner <banner id>` (`absent`, `os-info` or `no-os-info` for a login banner).
+    `apparmor` (`disabled`, or `enabled <profiles in enforce mode> <in complain mode> <unconfined processes with a profile>`).
+    `apt_setting <key>` (`true`, `false`, the text of a listed key of APT, or `unset`).
+    [check_library.md](check_library.md), "Kernel and boot values", gives the rules of these nine.
     `nonce <nonce>` (`unused`, `held` or `used`: whether the signed block with this nonce, 32 lower-case hex digits, can still change the target, [check_library.md](check_library.md), "Approver-signed plans").
     The firewall part of `listening` reads `nft list ruleset` and leaves out tables with `flags dormant`: `blocked` when an input chain with `policy drop` has no accept rule for the port, `restricted` when every such accept rule carries a source-address match, and `allowed` otherwise, when the helper is unsure or when the ruleset takes too much work to read ([check_library.md](check_library.md), "Firewall values").
     A rule that hands the packet to a program, such as `queue`, counts as an accept rule.

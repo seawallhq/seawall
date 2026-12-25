@@ -1,0 +1,10 @@
+common 5
+own 3
+common { any_line = { 2 = { int_below = 1024 } } }
+common { any_line = { 2 = { int_above = 1024 } } }
+common { any_line = { 2 = { int_below = 1 } } }
+common { any_line = { 2 = { int_above = 65535 } } }
+common { any_line = { 4 = { int_above = 0 } } }
+own fits { equals = "disabled" }
+own fits { any_line = { 3 = { int_above = 0 } } }
+own refuses { any_line = { 1 = { int_above = 0 } } }

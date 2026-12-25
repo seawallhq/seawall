@@ -761,10 +761,11 @@ The base design, `docs/agents.md` and `docs/threat-model.md` describe these chan
 ### Rules of the helper
 
 1.  **The helper reads, parses and normalises. The tool judges.** A fact prints the target's value in the fixed form that `crates/protocol` defines.
-    The helper parses configuration in Rust with the parsers of `crates/protocol`, and uses a system's own tool where one gives the effective value: `sshd -T`, `systemctl show`, `findmnt`, `auditctl -l`, `apt-config dump`, `sysctl -n`, `cvtsudoers`.
+    The helper parses configuration in Rust with the parsers of `crates/protocol`, and uses a system's own tool where one gives the effective value: `sshd -T`, `systemctl show`, `findmnt`, `auditctl -l`, `modprobe -n`, `apt-config dump`, `aa-status`, `cvtsudoers`.
+    It reads the running value of a kernel setting from `/proc/sys`.
     Only the value a check needs leaves the target, never a whole file.
 2.  **Every argument is one of five kinds.** A key of a closed table.
-    A free argument of a read-only fact, with a form that cannot name a secret: `sysctl`, `sysctl_persisted`, `unit`, `kmod`, `limits`, and the excluded paths of `scan`, which only narrow what the walk reads.
+    A free argument of a read-only fact, with a form that cannot name a secret: `sysctl` and `sysctl_persisted`, which refuse the two settings that hold one, `unit`, `kmod`, `limits`, and the excluded paths of `scan`, which only narrow what the walk reads.
     `sshd_option` takes any keyword of its form, and for the five keywords of rule 3 it prints only `set`, `unset` or `none`.
     A free argument of a property-gated step: `account_lock_empty`, `account_nologin`, `logfile_restrict`.
     A bounded port list of a firewall step, with the base design's rules.
@@ -773,10 +774,12 @@ The base design, `docs/agents.md` and `docs/threat-model.md` describe these chan
 3.  **No fact prints a secret, and no fact takes a free key into a file that can hold one.** A password hash, a key or a credential never leaves the target.
     `accounts` prints whether a password field is empty, locked or set.
     `grub_password` prints `set` or `unset`.
+    `sysctl` and `sysctl_persisted` refuse a key whose last part is `tcp_fastopen_key` or `stable_secret`: the key of TCP Fast Open and the secret behind the stable IPv6 addresses.
+    `kmod` never prints the options of a module, which can hold a secret.
     `sshd_option` prints `set` in place of the value of `setenv`, `forcecommand`, `authorizedkeyscommand`, `authorizedprincipalscommand` and `subsystem`, because an environment variable or a command can hold a credential.
     `config_value` and `apt_setting` read only the keys their tables list, and no listed key holds a secret.
     `sudo_rules` prints command paths without arguments.
-    `kernel_cmdline` reads only the parameters of its table.
+    `kernel_cmdline` prints only the parameters of its table.
     URLs that a fact prints have their user and password part blanked (`http://<blanked>@proxy`).
     `apt_sources` of [check_library_advisories.md](check_library_advisories.md) prints `***@` in their place.
     A path or a query of a package source can hold a token.
@@ -830,10 +833,11 @@ At the first check that fails, it refuses the whole batch with exit 64 and one s
 A line whose first word is no fact that the helper knows does not refuse the batch.
 Its entry gets status `64`, and the batch goes on.
 The same holds for an unknown id: argument words in the form of an id that the helper's table does not hold.
-For `file_meta` and `glob_meta`, the form is one word that matches `^[a-z][a-z0-9_]{0,63}$`.
+For `file_meta`, `glob_meta`, `kernel_cmdline` and `banner`, the form is one word that matches `^[a-z][a-z0-9_]{0,63}$`.
 For `pam_stack`, it is one word that matches `^[a-z][a-z0-9_-]{0,63}$`.
+For `apt_setting`, it is one word that matches `^[A-Za-z][A-Za-z0-9:_-]{0,63}$`.
 For `config_value`, it is a file id that matches `^[a-z][a-z0-9_]{0,63}$` and a key that matches `^[A-Za-z/$][A-Za-z0-9_./$-]{0,63}$`.
-Every entry of the four tables has its form, so a new entry needs no new fact name.
+Every entry of the seven tables has its form, so a new entry needs no new fact name.
 A previous helper that has `inspect batch` still reads every fact and id it knows in a batch that holds a newer one.
 The gateway gives the read of an unknown fact or id the reason `helper_too_old` ("The gate.").
 A helper from before `inspect batch` refuses the whole call with exit 64 and `seawall-helper: unknown fact` and prints no entry.
@@ -848,7 +852,7 @@ The status is the single call's exit code (`0`, `1` or `64`), or `skipped` for a
 The deadline counts from the moment the input passed its checks, and an entry that has started runs to its end.
 For status 0, the bytes are the value of a single `inspect` without its final line feed.
 For status 1 and 64, they are the single call's stderr line without its line feed.
-For 64, that is `seawall-helper: unknown fact`, or `seawall-helper:` and the reason `the path id is not valid`, `the glob id is not valid`, `the PAM service is not valid` or `the file id with its key is not valid`.
+For 64, that is `seawall-helper: unknown fact`, or `seawall-helper:` and the reason `the path id is not valid`, `the glob id is not valid`, `the PAM service is not valid`, `the file id with its key is not valid`, `the boot parameter is not valid`, `the banner id is not valid` or `the APT key is not valid`.
 A `skipped` entry has no bytes.
 The batch exits 0 when it printed every header.
 When stdout cannot be written, it stops with exit 1 and the stderr line `seawall-helper: cannot write batch`.
@@ -884,8 +888,8 @@ The facts `package_versions` and `apt_sources` are in [check_library_advisories.
 | `sshd_option` | Free: `^[a-z][a-z0-9]{1,40}$` | The keyword's value in `sshd -T`, one value per line in its order when it prints several lines, or `unset` when it prints none. For the five keywords of rule 3 of "Rules of the helper": `set`, `unset` or `none`. An output of `sshd -T` with no `port` line, a line of the keyword with no value, and, for every keyword but these five, a value that is the word `unset`, `absent` or `not-found` cannot be read. The word `none` cannot be read for `allowusers`, `allowgroups`, `denyusers` and `denygroups`, where it is a name |
 | `sshd_host_keys` | None | `absent`, or one line `<path> <type> <mode> <owner> <group>` for each file that a `hostkey` line of `sshd -T` names, sorted by the path, no path twice ("File metadata"). `sshd -T` lists the default keys also when they do not exist, so a missing file is left out, and so is the `(null)` of `HostKey none`. An output with no `port` line, or with another value that does not start with `/`, cannot be read |
 | `sshd_match_keywords` | None | The keywords that a `Match` block of `sshd_config` or its `Include` files sets, in lower case, one per line, sorted, each once, or `none`. An old name gives the name of newer OpenSSH releases, on every release: `challengeresponseauthentication` and `skeyauthentication` give `kbdinteractiveauthentication`, `pubkeyacceptedkeytypes` gives `pubkeyacceptedalgorithms`, and `hostbasedacceptedkeytypes` gives `hostbasedacceptedalgorithms`. `sshd -T` of Ubuntu 20.04 and Debian 11 still prints the old names of the last two, so `sshd_option` gives `unset` for their new names there. An `Include` inside a `Match` block cannot be read, and nor can files that include each other too often or too deeply |
-| `sysctl` | Free: `^[a-z0-9_]+(\.[a-z0-9_-]+){1,6}$` | The running value, blanks collapsed, or `absent` |
-| `sysctl_persisted` | Same | The value that `systemd-sysctl` sets at boot, from `/etc/sysctl.conf` and the `sysctl.d` folders in its order with globs, where an exact key wins over a glob in either file order, or `unset` |
+| `sysctl` | Free: `^[a-z0-9_]+(\.[a-z0-9_-]+){1,6}$`, with a last part that is not `tcp_fastopen_key` or `stable_secret` | The running value on one line, each run of blanks as one space, `empty` for a value with no text, or `absent` when `/proc/sys` has no such file. Any other failure, such as a setting that can only be written, cannot be read |
+| `sysctl_persisted` | Same | The value that `systemd-sysctl` sets at boot from the `*.conf` files of the `sysctl.d` folders, in the form of `sysctl`, or `unset` ("Kernel and boot values") |
 | `config_value` | Table `config_keys`: a file id and one of that file's keys, two argument words | The effective value of the key in that file, its drop-ins and the files it includes, on one line of at most 4096 bytes, or `unset` |
 | `pam_stack` | Table `pam_services`: `common-auth`, `common-password`, `login`, `su` | The effective stack after `@include` and `include` and `substack` are expanded: one rule per line, `<type> <control> <module> <arguments>`, always four fields, with `-` for a rule with no argument. `absent` when the service has no file, `none` when it has no rule |
 | `sudo_defaults` | None | The `Defaults` settings, one `<name> <value> <scope>` per line, sorted, with `-` as the value of a flag, or `none` ("Sudo values") |
@@ -905,18 +909,18 @@ The facts `package_versions` and `apt_sources` are in [check_library_advisories.
 | `listening_ports` | None | One line per listening TCP or UDP socket, each line once, sorted field by field, or `none`: protocol, port, `local` or `non-local`, the owning unit, such as `ssh.service`, or `-`, and `ruled` (`yes` when accept rules of the running ruleset name the port for each address family that the socket serves, else `no`). "Firewall values" defines the last two |
 | `firewall_input` | None | `<manager> <policy> <loopback_guard> <ssh_limit>`: manager `none`, `ufw`, `firewalld`, `nftables` or `mixed`. Policy `drop` when every address family has an input base chain with policy drop that no broad accept opens, else `accept`, and `accept` when unsure. `loopback_guard` `yes` when loopback addresses from other interfaces are dropped, else `no`. `ssh_limit` `yes` when ufw rate-limits every new connection to port 22, else `no`. "Firewall values" defines each |
 | `seawall_tables` | None | One line per Seawall firewall file in `/etc/seawall-target/nftables/`: its table name and `loaded` or `missing` in the running ruleset, sorted, or `none` |
-| `kmod` | Free: `^[a-z0-9_-]{1,56}$` | `<loaded or not-loaded> <loadable, disabled or absent>` |
+| `kmod` | Free: `^[a-z0-9_-]{1,56}$` | `<loaded or not-loaded> <loadable, disabled or absent>` ("Kernel and boot values") |
 | `audit_status` | None | `not-installed`, or `<enabled flag> <failure flag> <backlog limit>` |
 | `audit_ruleset` | Table `audit_rulesets` | `complete` or `missing <n>`: the loaded rules from `auditctl -l`, normalised and with keys left out, against the table's rules for the running architectures |
 | `audit_ruleset_persisted` | Table `audit_rulesets` | The same against the rules that `augenrules` loads at boot |
 | `time_sync` | None | `ntp=<yes or no> synced=<yes or no> local_rtc=<yes or no>` |
-| `kernel_release` | None | The running kernel release, from the `uname` system call |
-| `apparmor` | None | `disabled`, or `enabled <profiles in enforce> <in complain> <unconfined processes with a profile>` |
-| `kernel_cmdline` | Table `cmdline_params` | The parameter's value in `/proc/cmdline`, `present` without a value, or `absent` |
-| `grub_password` | None | `set` or `unset` |
-| `banner` | Table `banners`: `issue`, `issue_net`, `motd` | `absent`, `os-info` or `no-os-info` |
+| `kernel_release` | None | The running kernel release, from the `uname` system call: 1 to 64 of letters, digits, `.`, `+`, `_`, `~` and `-` |
+| `apparmor` | None | `disabled`, or `enabled <profiles in enforce> <in complain> <unconfined processes with a profile>` ("Kernel and boot values") |
+| `kernel_cmdline` | Table `cmdline_params`: `apparmor`, `audit`, `audit_backlog_limit`, `security` | The value of the parameter's last use in `/proc/cmdline`, `present` without a value or with an empty one, or `absent`. The line is read as the kernel reads it: `-` and `_` in a name are equal, double quotes group a value, and what follows `--` is not the kernel's |
+| `grub_password` | None | `set` or `unset` ("Kernel and boot values") |
+| `banner` | Table `banners`: `issue`, `issue_net`, `motd` | `absent`, `os-info` or `no-os-info` ("Kernel and boot values") |
 | `limits` | Free: `^[a-z]{2,16}$` | The hard limit of the item for `*` from `limits.conf` and `limits.d`: a whole number, `unlimited`, or `unset` |
-| `apt_setting` | Table `apt_keys` | The value from `apt-config dump`, blanked when it carries a user, or `unset` |
+| `apt_setting` | Table `apt_keys`: `APT::Get::AllowUnauthenticated`, `APT::Periodic::Unattended-Upgrade`, `Acquire::AllowInsecureRepositories`, `Unattended-Upgrade::Remove-Unused-Dependencies` | `true` or `false` for a key that APT reads as a yes or a no, the text of `APT::Periodic::Unattended-Upgrade`, or `unset` ("Kernel and boot values") |
 | `approver_keys` | None | `<key id> <SHA256 fingerprint>` per key of `/etc/seawall-target/approvers`, `none`, or `invalid <reason>` ("Approver-signed plans") |
 | `nonce` | The nonce of a plan block: 32 lower-case hex digits | `unused`, `held` or `used` ("Approver-signed plans") |
 
@@ -1151,7 +1155,7 @@ Each new fact has a parser module in `crates/protocol/src/parse/` with fixtures 
 | `pending` | The names in `/var/lib/seawall-pending/<kind>/`, whether `/var/lib/seawall-target/<kind>` exists when that folder is missing, and `systemctl list-units` of the reverse timers | None: the helper checks each plan id | built |
 | `sshd_option`, `sshd_match_keywords` | `sshd -T`, `sshd_config` and its `Include` files | `sshd` | built |
 | `sshd_host_keys` | `sshd -T`, then as `file_meta` for each path | `sshd` | built |
-| `sysctl`, `sysctl_persisted` | `/proc/sys`, `/etc/sysctl.conf`, `/etc/sysctl.d`, `/run/sysctl.d`, `/usr/lib/sysctl.d` | `sysctl_d` | not built yet |
+| `sysctl`, `sysctl_persisted` | `/proc/sys`, and `/etc/sysctl.d`, `/run/sysctl.d`, `/usr/local/lib/sysctl.d`, `/usr/lib/sysctl.d`, `/lib/sysctl.d` | `sysctl_d` | built |
 | `config_value`, `limits` | The files of `config_files`, and `dpkg-query` for the version of `aide` | `config`, `limits`, and `dpkg_status` for the version | built |
 | `pam_stack` | `/etc/pam.d`, `/usr/lib/pam.d` | `pam` | built |
 | `sudo_defaults`, `sudo_rules` | `cvtsudoers -c '' -f sudoers` [Assumption A8] | `sudoers` | built |
@@ -1163,18 +1167,49 @@ Each new fact has a parser module in `crates/protocol/src/parse/` with fixtures 
 | `unit`, `active_units` | `systemctl show` | `systemd_show` | built |
 | `listening_ports` | `ss -Hlntup`, `/proc/<pid>/cgroup`, `nft list ruleset` | `ss`, `cgroup`, `nft_input` | built |
 | `firewall_input`, `seawall_tables` | `nft list ruleset`, `/etc/seawall-target/nftables/` | `nft_input` | built |
-| `kmod` | `/proc/modules`, `modprobe -n -v`, `/etc/modprobe.d` | `modprobe_d` | not built yet |
+| `kmod` | `/proc/modules`, `modprobe -n -v --show-depends`, and whether `/lib/modules/<release>/modules.dep.bin` exists | `modprobe_d` | built |
 | `audit_status`, `audit_ruleset`, `audit_ruleset_persisted` | `auditctl -s`, `auditctl -l`, `/etc/audit/rules.d` | `audit_rules` | not built yet |
 | `time_sync` | `timedatectl show` | `timedatectl` | not built yet |
-| `kernel_release` | `uname` | none | not built yet |
-| `apparmor` | `aa-status --json` | `apparmor` | not built yet |
-| `kernel_cmdline` | `/proc/cmdline` | `cmdline` | not built yet |
-| `grub_password` | `/boot/grub/grub.cfg` | `grub` | not built yet |
-| `banner` | `/etc/issue`, `/etc/issue.net`, `/etc/motd` | `banner` | not built yet |
-| `apt_setting` | `apt-config dump` | `apt_config` | not built yet |
+| `kernel_release` | `uname` | none | built |
+| `apparmor` | `/sys/module/apparmor/parameters/enabled`, `aa-status` | `apparmor` | built |
+| `kernel_cmdline` | `/proc/cmdline` | `cmdline` | built |
+| `grub_password` | `/boot/grub/grub.cfg` | `grub` | built |
+| `banner` | `/etc/issue`, `/etc/issue.net`, `/etc/motd` | `banner` | built |
+| `apt_setting` | `apt-config dump <key>` | `apt_config` | built |
 | `scan` | The walk, `/var/lib/dpkg/info/*.list`, `dpkg --verify`, `getent` | `dpkg_info` | not built yet |
 
 The base design's 7 facts keep their logic, in the modules `os_release`, `sshd`, `passwd_shadow`, `dpkg_status`, `ss` and `nft`.
+
+**Kernel and boot values.**
+
+*   **`sysctl_persisted`** replays the list of assignments that `systemd-sysctl` makes.
+    Of two files with one name, the one in the first folder counts, and a link to `/dev/null` or to nothing hides the later ones.
+    The files are read by name, and a later line wins over an earlier one.
+    An exact key wins over a glob in either file order, and of two globs the later one wins.
+    A glob that comes again with the same value keeps its first place.
+    `-key` without a value takes the key out of the globs.
+    `systemd-sysctl` does not read `/etc/sysctl.conf`: Debian 12, Ubuntu 24.04 and older releases link to it from `/etc/sysctl.d`, and Debian 13 does not.
+    The fact does not read the credential `sysctl.extra`, and it does not ask whether a key that a glob matches exists.
+    A glob with a brace, a backslash or a character class such as `[[:alpha:]]` cannot be read when no line names the key itself.
+*   **`kmod`** reads what `modprobe -n -v --show-depends` prints.
+    Without `--show-depends`, a loaded module and a built-in one both print nothing.
+    `loadable` is a module with an `insmod` line of its own, and `absent` one that is built in or that the folder of the running kernel does not have.
+    `disabled` is a module whose `install` command is `/bin/false`, `/bin/true` or one of these two in `/usr/bin`, with nothing after it but plain words, because `modprobe` prints the options of the module there.
+    Any other command gives `loadable`, because a shell runs it and it can load the module.
+    A `blacklist` line alone leaves a module `loadable`, because `modprobe <name>` still loads it.
+    When the folder of the running kernel is missing, `modprobe` finds no module at all, so the fact cannot be read.
+*   **`apparmor`** is `disabled` when `/sys/module/apparmor/parameters/enabled` is missing or not `Y`.
+    Else the counts come from the text of `aa-status`, where each count line must stand once.
+    The JSON of AppArmor 3.0.8 is not valid when no profile is in enforce mode.
+    Exit 2 of `aa-status` means that no profile is loaded and gives `enabled 0 0 0`.
+*   **`grub_password`** is `set` with a `password` or `password_pbkdf2` line and a `superusers` list that is not empty, because GRUB asks for no password without a superuser.
+    It reads the lines of `grub.cfg` and not the script: it follows no `source` line, and a line in a block that GRUB does not run counts.
+*   **`banner`** is `os-info` with one of the escapes `\S`, `\s`, `\r`, `\m` and `\v` of `agetty`, or with `Debian` or `Ubuntu` before a version number, also with `GNU/Linux` between them.
+    The name alone does not count, because the stock `/etc/motd` of Debian has it.
+*   **`apt_setting`** asks for the one key, so no other setting of APT is read.
+    `yes`, `true`, `with`, `on`, `enable` and `1` print as `true`, and `no`, `false`, `without`, `off`, `disable` and `0` as `false`, in any case.
+    Any other text of such a key cannot be read, because APT takes some spellings, such as `01`, as a yes.
+    An empty value is `unset`, as for APT.
 
 **The account and login facts.** The lines of `accounts`, `groups`, `shells`, `root_path` and `shell_settings` have a fixed number of fields, 15, 3, 1, 5 and 3, separated by one space, and no empty field, because the comparisons split a line on single spaces.
 In a name, a path or a shell, any byte outside `!` to `~`, and the backslash, prints as a backslash and three octal digits.
