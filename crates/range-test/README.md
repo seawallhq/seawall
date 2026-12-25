@@ -489,6 +489,7 @@ The case then puts the new way in back and checks it as in step 1 of `way-in`, a
     The case then sends one batch of every fact to the helper as root, and the same batch through the socket as `seawall-read`.
     Every status and every value must be the same, and every planted value must be there.
     When a value differs, the case compares both again, at most 3 times, because a service of the machine can start between the two batches.
+    The planted `seawall-range-restart.service` restarts every second, so the case compares only its name.
 2.  A script asks the file reader for paths that it must refuse, such as `/etc/security/opasswd`, a host key and a link.
     It also gives an include of rsyslog a closed file outside the list, and the check service must say that it cannot read it.
 3.  A script starts the check service and the file reader with one right too many, as another user and without the filter of system calls.
@@ -496,6 +497,7 @@ The case then puts the new way in back and checks it as in step 1 of `way-in`, a
 4.  A script puts an attack program in the place of the helper in the three services of the reads.
     The program must be able to do exactly what the table in [docs/threat-model.md](../../docs/threat-model.md), "What the services of the reads can do", says.
     It tries each path also through the root folder of a check service and of a file reader that run.
+    The script closes `/etc/shadow`, `/etc/sudoers` and `opasswd` to other accounts while it runs, because a planted machine has them open.
     The script also prints `kernel.yama.ptrace_scope`, which decides the two rows on the memory of a process.
 
 The case puts everything back, also after a failure.

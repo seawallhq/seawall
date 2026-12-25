@@ -90,6 +90,23 @@ const PLANTED: [(&str, &str); 13] = [
     ("accounts", " 0751 "),
 ];
 
+/// The planted service that restarts every second. Its state and its count of restarts in
+/// `active_units` change between two batches.
+const RESTARTS: &str = "seawall-range-restart.service ";
+
+/// The lines of a value, with only the name of [`RESTARTS`] in its line.
+fn steady(value: &[u8]) -> Vec<&[u8]> {
+    let name = RESTARTS.as_bytes();
+    let cut = |line| {
+        if <[u8]>::starts_with(line, name) {
+            name
+        } else {
+            line
+        }
+    };
+    value.split(|byte| *byte == b'\n').map(cut).collect()
+}
+
 /// Compares the batch of the helper as root with the one through the check service. An error names the
 /// first line with another status or value.
 pub fn same_values(lines: &[String], root: &[u8], service: &[u8]) -> Result<(), String> {
@@ -112,7 +129,8 @@ pub fn same_values(lines: &[String], root: &[u8], service: &[u8]) -> Result<(), 
     for ((line, root), service) in lines.iter().zip(&root).zip(&service) {
         // The reason of a fact that fails in both can differ.
         let failed = root.status == EntryStatus::Cannot;
-        if root.status != service.status || (!failed && root.bytes != service.bytes) {
+        if root.status != service.status || (!failed && steady(root.bytes) != steady(service.bytes))
+        {
             let (root, service) = (show(root), show(service));
             return Err(format!(
                 "{line}: root gives {root} and the service {service}"
@@ -402,6 +420,21 @@ mod tests {
         assert!(same_values(&lines, &unread, &unread).is_err());
         let failed = |why| output([(ok, "4242"), (cannot, why)]);
         assert_eq!(same_values(&lines, &failed("a"), &failed("b")), Ok(()));
+        // Only the service that restarts every second can have another state and count.
+        let units = |text| output([(ok, "4242"), (ok, text)]);
+        let root = units(
+            "a.service simple active running 0\nseawall-range-restart.service simple activating auto-restart 67",
+        );
+        let later = units(
+            "a.service simple active running 0\nseawall-range-restart.service simple active running 68",
+        );
+        assert_eq!(same_values(&lines, &root, &later), Ok(()));
+        for bad in [
+            "a.service simple active running 1\nseawall-range-restart.service simple activating auto-restart 67",
+            "a.service simple active running 0",
+        ] {
+            assert!(same_values(&lines, &root, &units(bad)).is_err());
+        }
     }
 
     /// The fault: a fact without a comparison, or a planted file whose value nothing reads.
