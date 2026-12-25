@@ -5665,7 +5665,9 @@ fn a_settlement_asks_no_machine_with_another_host_key() {
     let (server, dir) = recovery_target(Reply::value("unused"), "none");
     signed_record(&dir, id);
     let executor = FakeExecutor::start_in(&dir, Box::new(ok_answer));
-    let gw = Gateway::start_in(dir, &primary_group(), NO_GROUP);
+    let path = dir.path("stderr");
+    let stderr = fs::File::create(&path).unwrap();
+    let mut gw = Gateway::start_printing_to(stderr.into(), dir, &primary_group(), NO_GROUP);
     server.set_reply(&format!("inspect nonce {NONCE}"), Reply::value("used"));
     let connections = server.connections();
     let answer = gw.connect().send(SETTLE);
@@ -5675,6 +5677,11 @@ fn a_settlement_asks_no_machine_with_another_host_key() {
     // Only the start sent one.
     assert_eq!(executor.ops(), ["cancel"]);
     assert_eq!(gw.records()[3]["outputs"]["reason"], "target_changed");
+    stop_with(&mut gw, Signal::SIGTERM);
+    let printed = fs::read_to_string(&path).unwrap();
+    let entry =
+        format!("seawall-gatewayd: fix_settle: plan {id} on web-1 stays open: target_changed\n");
+    assert!(printed.contains(&entry), "{printed}");
 }
 
 #[test]

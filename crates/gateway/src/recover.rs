@@ -402,7 +402,13 @@ impl OpenPlan {
     }
 }
 
-/// The lines of open plans that get no step, each not settled for this reason.
+/// The message for a plan that is not settled.
+fn stays_open(plan_id: &str, target: Option<&str>, why: &str) -> String {
+    let on = target.map_or(String::new(), |name| format!(" on {name}"));
+    format!("plan {plan_id}{on} stays open: {why}")
+}
+
+/// The lines of open plans that get no step, each not settled for this reason. It tells the reason.
 pub fn left_open(
     plans: &[OpenPlan],
     reason: &'static str,
@@ -414,6 +420,8 @@ pub fn left_open(
     };
     let line = |plan: &OpenPlan| {
         let target = plan.target.as_deref();
+        // No step of `live` ran for the plan, so none told the reason.
+        live.tell(stays_open(&plan.plan_id, target, reason));
         plan.line(Settled::of(&plan.plan_id, target, &found, None, live))
     };
     plans.iter().filter_map(line).collect()
@@ -656,8 +664,7 @@ impl Settled {
             None => listed.then_some("the target still lists it in pending"),
         };
         if let Some(why) = why {
-            let on = target.map_or(String::new(), |name| format!(" on {name}"));
-            live.tell(format!("plan {plan_id}{on} stays open: {why}"));
+            live.tell(stays_open(plan_id, target, why));
         }
         Settled {
             settled: found.open.is_none() && !listed,

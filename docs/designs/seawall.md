@@ -1317,6 +1317,7 @@ A hardware key there stops only the theft of the key.
         An error of the scope file or of the approvers files has one entry of its own, and the entries of the targets and plans then give only the reason.
         These cases have no entry:
         *   A plan that is settled, because nobody has to act on it.
+            An entry about its `cancel` stays in the message, because the `cancel` comes before the reads that settle the plan.
         *   A `cancel` that is left out because the block expired: the block can never run again, so there is nothing to use up.
         *   A `cancel` that is left out because the plan holds no block, or the block of another plan or target.
             There is no block of this plan to use up, and the entry that says why the plan stays open names the plan.
@@ -1324,7 +1325,9 @@ A hardware key there stops only the theft of the key.
         Without any entry, there is no message.
         The control characters of an entry are escaped, and an entry over 40 KiB is cut and ends in ` (cut)`.
         The journal of systemd splits a line over 48 KiB (`LineMax=` in [journald.conf](https://www.freedesktop.org/software/systemd/man/latest/journald.conf.html)), and the rest then has no prefix.
-        The settlement of a failed apply sends the same entries, each at once as a message `fix_approve: <entry>`.
+        The settlement of a failed apply and a `fix_settle` send the same entries, each at once, as a message `fix_approve: <entry>` or `fix_settle: <entry>`.
+        A `fix_settle` also has an entry for each plan that stays open with `target_changed`, because the target has another host key.
+        Its answer gives the person the reason of each plan that stays `unknown`, and the entries add the detail.
         SIGTERM or SIGINT during the recovery sends the message with what the gateway has so far, and the end waits at most 2 seconds for standard error, also when the recovery ends meanwhile.
         A gateway that is killed during the recovery logs none of them.
         The next start takes the same steps again.
@@ -1833,7 +1836,7 @@ Crate order, each depending only on those before it: `evidence`.
     The cases of `report`: the whole answer after a finding for both roles, a clean target, a target that was never checked, a target whose host key changed after its run, a target that the gate stopped, `not_in_scope`, `scope_file_invalid`, a `target` that is not a string, `record_unreadable`, and an answer that writes no line and connects to no target.
     The fix cases against the test SSH server and a fake executor on a Unix socket: non-approver approves, second plan for a busy target, record write fails before apply, a failed health check that reverses, connections reset after the apply that do not reverse the fix, passed health checks and a reverse, a plan that expires, a `fix_plan` with no finding and the `fix_plan` refusals.
     The settlement of a failed apply, with a fake target that keeps the used nonces: a request that ends before the helper starts, a late copy of the `apply`, an executor that answers `ok` to the `cancel` and uses nothing, a target that is not reachable and settles at a later start or by `fix_settle`, with a full standard error during the apply, a key that is revoked during the apply, no executor, and a lost reply.
-    `fix_settle`: a plan that the target lists, a block that is not used or is held, a target that left the scope file, a request that comes too early, other requests for the plan during an attempt, another host key, a revoked key, a stopped gateway, nothing to settle and a name that nobody has.
+    `fix_settle`: a plan that the target lists, a block that is not used or is held, a target that left the scope file, a request that comes too early, other requests for the plan during an attempt, another host key with its entry on standard error, a revoked key, a stopped gateway, nothing to settle and a name that nobody has.
     Unit tests cover the waits, the count, a failed write and a record that cannot be read.
     The `fix_plan` of a human-only check: `not_reversible` with the advice, `not_a_finding` at or above the fixed version, and `argument_not_in_file` with no connection.
     Stop then resume comes with `stop` and `resume`: a stop by an operator, the `stopped` refusals, a restart on the same record that is still stopped and a resume by an approver.
