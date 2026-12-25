@@ -27,9 +27,11 @@ A check file that a person approves is separate from the files of this folder. I
     *   The range plants each of them except `service-ssh-active`, because the tool signs in through that service.
 *   [sudo.toml](sudo.toml): the ten checks of "The sudo checks" below.
 *   [logging.toml](logging.toml): the ten checks of "The logging checks" below.
-*   [boot.toml](boot.toml): the check of "The release check" below.
+*   [boot.toml](boot.toml): the check of "The release check" and the 17 checks of "The boot checks" below.
+*   [sysctl.toml](sysctl.toml): the 36 checks of "The kernel settings checks" below.
+*   [kmod.toml](kmod.toml): the 15 checks of "The kernel module checks" below.
 
-Each check runs on Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04, and `boot-os-supported` on every Debian and Ubuntu release. All 189 checks are in the profile `strict`, and 143 are also in `baseline`. The other 46 are in `strict` only. Thirteen of them are checks of accounts, which "The accounts checks" marks. Another 11 are checks of the login stack, which "The login stack checks" marks. The other 22 are `at-allow-exists`, `cron-allow-exists`, `firewall-open-ports-ruled`, `firewall-ufw-rate-limit`, `logging-remote-host`, `package-ldap-client-absent`, `service-autofs-off`, `service-kdump-off`, `service-restart-loop`, `service-web-server-off`, `ssh-ciphers-fips`, `ssh-client-alive-count`, `ssh-client-ciphers-fips`, `ssh-client-macs-fips`, `ssh-gssapi-off`, `ssh-kex-fips`, `ssh-macs-fips`, `ssh-match-overrides`, `ssh-tcp-forwarding-off`, `ssh-x11-localhost`, `su-restricted` and `sudo-all-rules-listed`. On a target of another distribution, a check writes no line.
+Each check runs on Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04, and `boot-os-supported` on every Debian and Ubuntu release. All 257 checks are in the profile `strict`, and 191 are also in `baseline`. The other 66 are in `strict` only. Thirteen of them are checks of accounts, which "The accounts checks" marks. Another 11 are checks of the login stack, which "The login stack checks" marks. The kernel settings have eight, the kernel modules five and the boot checks seven, and their sections name them. The other 22 are `at-allow-exists`, `cron-allow-exists`, `firewall-open-ports-ruled`, `firewall-ufw-rate-limit`, `logging-remote-host`, `package-ldap-client-absent`, `service-autofs-off`, `service-kdump-off`, `service-restart-loop`, `service-web-server-off`, `ssh-ciphers-fips`, `ssh-client-alive-count`, `ssh-client-ciphers-fips`, `ssh-client-macs-fips`, `ssh-gssapi-off`, `ssh-kex-fips`, `ssh-macs-fips`, `ssh-match-overrides`, `ssh-tcp-forwarding-off`, `ssh-x11-localhost`, `su-restricted` and `sudo-all-rules-listed`. On a target of another distribution, a check writes no line.
 
 The `[defaults]` table of each area file but `boot.toml` lists the four releases. A check that cannot hold on one of them leaves it out with a `distributions` list of its own. No check does so today. The reason for such a gap goes into this section, and the check and the release go into the list `LEFT_OUT` of [crates/checks/src/tables.rs](../crates/checks/src/tables.rs). A test there fails on a gap that the list does not have.
 
@@ -242,6 +244,100 @@ Four causes are common:
 *   The day comes from the clock of the tool's machine. A day earlier than the one on which the dates were read is `check_failed` with `clock_too_early`. A wrong clock that shows a later day gives a wrong state, and the check cannot detect it.
 *   For Debian, the free support includes LTS, which covers fewer architectures and packages than the full support.
 *   The range plants the check with the variant `os-release-old`.
+
+### The kernel settings checks
+
+Each of the 36 checks of `sysctl` reads one kernel setting twice: the running value, and the value that the files of `sysctl.d` set for the next start.
+
+| Check | Kernel setting | Clean value | Profiles |
+| --- | --- | --- | --- |
+| `sysctl-tcp-syncookies` | `net.ipv4.tcp_syncookies` | `1` | Both |
+| `sysctl-aslr-full` | `kernel.randomize_va_space` | `2` | Both |
+| `sysctl-bpf-jit-harden` | `net.core.bpf_jit_harden` | `2` | `strict` |
+| `sysctl-dmesg-restrict` | `kernel.dmesg_restrict` | `1` | Both |
+| `sysctl-kexec-off` | `kernel.kexec_load_disabled` | `1` | `strict` |
+| `sysctl-kptr-restrict` | `kernel.kptr_restrict` | `1` or more | Both |
+| `sysctl-protected-fifos` | `fs.protected_fifos` | `1` or more | `strict` |
+| `sysctl-protected-hardlinks` | `fs.protected_hardlinks` | `1` | Both |
+| `sysctl-protected-regular` | `fs.protected_regular` | `1` or more | `strict` |
+| `sysctl-protected-symlinks` | `fs.protected_symlinks` | `1` | Both |
+| `sysctl-ptrace-scope` | `kernel.yama.ptrace_scope` | `1` or more | Both |
+| `sysctl-suid-dumpable-off` | `fs.suid_dumpable` | `0` | Both |
+| `sysctl-unprivileged-bpf-off` | `kernel.unprivileged_bpf_disabled` | `1` or more | Both |
+| `sysctl-ipv4-all-log-martians` | `net.ipv4.conf.all.log_martians` | `1` | Both |
+| `sysctl-ipv4-default-log-martians` | `net.ipv4.conf.default.log_martians` | `1` | Both |
+| `sysctl-icmp-bogus-ignored` | `net.ipv4.icmp_ignore_bogus_error_responses` | `1` | Both |
+| `sysctl-icmp-broadcasts-ignored` | `net.ipv4.icmp_echo_ignore_broadcasts` | `1` | Both |
+| `sysctl-ipv4-all-accept-redirects-off` | `net.ipv4.conf.all.accept_redirects` | `0` | Both |
+| `sysctl-ipv4-all-rp-filter` | `net.ipv4.conf.all.rp_filter` | `1` or `2` | Both |
+| `sysctl-ipv4-all-secure-redirects-off` | `net.ipv4.conf.all.secure_redirects` | `0` | Both |
+| `sysctl-ipv4-all-send-redirects-off` | `net.ipv4.conf.all.send_redirects` | `0` | Both |
+| `sysctl-ipv4-all-source-route-off` | `net.ipv4.conf.all.accept_source_route` | `0` | Both |
+| `sysctl-ipv4-default-accept-redirects-off` | `net.ipv4.conf.default.accept_redirects` | `0` | Both |
+| `sysctl-ipv4-default-rp-filter` | `net.ipv4.conf.default.rp_filter` | `1` or `2` | Both |
+| `sysctl-ipv4-default-secure-redirects-off` | `net.ipv4.conf.default.secure_redirects` | `0` | Both |
+| `sysctl-ipv4-default-send-redirects-off` | `net.ipv4.conf.default.send_redirects` | `0` | Both |
+| `sysctl-ipv4-default-source-route-off` | `net.ipv4.conf.default.accept_source_route` | `0` | Both |
+| `sysctl-ipv4-forwarding-off` | `net.ipv4.ip_forward` | `0` | `strict` |
+| `sysctl-ipv6-all-accept-ra-off` | `net.ipv6.conf.all.accept_ra` | `0` | `strict` |
+| `sysctl-ipv6-all-accept-redirects-off` | `net.ipv6.conf.all.accept_redirects` | `0` | Both |
+| `sysctl-ipv6-all-source-route-off` | `net.ipv6.conf.all.accept_source_route` | `0` | Both |
+| `sysctl-ipv6-default-accept-ra-off` | `net.ipv6.conf.default.accept_ra` | `0` | `strict` |
+| `sysctl-ipv6-default-accept-redirects-off` | `net.ipv6.conf.default.accept_redirects` | `0` | Both |
+| `sysctl-ipv6-default-source-route-off` | `net.ipv6.conf.default.accept_source_route` | `0` | Both |
+| `sysctl-ipv6-forwarding-off` | `net.ipv6.conf.all.forwarding` | `0` | `strict` |
+| `sysctl-sysrq-off` | `kernel.sysrq` | `0` or `176` | Both |
+
+*   A check is a finding when one of the two values is wrong. It is a finding too when no file sets the value, also when the kernel uses the right one by default. So a stock cloud image has many of these findings.
+*   `sysctl-kexec-off` is human-only, because only a reboot clears that setting once it is set. The other 35 are reversible with the step `sysctl_set`, which the helper does not perform yet. Until then, `fix plan` gives their advice and no plan.
+*   `sysctl-ipv4-forwarding-off` and `sysctl-ipv6-forwarding-off` are findings on a router and on a server that runs containers or a VPN. Such a server needs forwarding, so read the advice first.
+*   The checks with `all` or `default` in their name read only that entry. They do not read the setting of a single network interface.
+*   The range plants all 36.
+
+### The kernel module checks
+
+Each of the 15 checks of `kmod` finds a kernel module that a server rarely needs. A module is a finding when it is loaded or when `modprobe` can load it.
+
+*   Network protocols: `kmod-dccp-off`, `kmod-rds-off`, `kmod-sctp-off` and `kmod-tipc-off`.
+*   Devices: `kmod-bluetooth-off`, `kmod-firewire-core-off` and `kmod-usb-storage-off`.
+*   File systems: `kmod-cramfs-off`, `kmod-freevxfs-off`, `kmod-hfs-off`, `kmod-hfsplus-off`, `kmod-jffs2-off`, `kmod-overlay-off`, `kmod-squashfs-off` and `kmod-udf-off`.
+
+What to know about them:
+
+*   Five are in `strict` only: `kmod-bluetooth-off`, `kmod-firewire-core-off`, `kmod-overlay-off`, `kmod-squashfs-off` and `kmod-udf-off`. Containers need `overlay`, and snap packages need `squashfs`.
+*   A module that the kernel does not have is clean. A module that is built into the kernel is clean too, because no rule can turn it off. The Ubuntu kernels have `squashfs` built in.
+*   A loaded module stays a finding after a rule turns it off, until it is unloaded or the server restarts.
+*   All 15 are reversible with the step `kmod_disable`, which the helper does not perform yet. Until then, `fix plan` gives their advice and no plan.
+*   On a stock cloud image, `kmod-dccp-off`, `kmod-overlay-off`, `kmod-sctp-off`, `kmod-tipc-off` and `kmod-udf-off` are findings on each of the four releases. `kmod-rds-off` and `kmod-squashfs-off` are findings on Debian, and `kmod-usb-storage-off` on Ubuntu.
+*   The range plants all 15.
+
+### The boot checks
+
+The area `boot` has `boot-os-supported`, which "The release check" describes, and these 17 checks:
+
+| Check | A finding when | Class | Profiles |
+| --- | --- | --- | --- |
+| `boot-apt-authenticated` | APT accepts unsigned packages or package lists | Human-only | Both |
+| `boot-auto-security-updates` | `APT::Periodic::Unattended-Upgrade` is not `1` | Human-only | Both |
+| `boot-grub-password` | GRUB has no superuser with a password | Human-only | `strict` |
+| `boot-apparmor-at-boot` | The kernel started with `apparmor=0`, or with `security=` and another module | Human-only | Both |
+| `boot-apparmor-enforce` | An AppArmor profile is in complain mode | Human-only | `strict` |
+| `boot-apparmor-installed` | AppArmor is off in the running kernel | Human-only | Both |
+| `boot-apparmor-no-unconfined` | A process runs unconfined although a profile names its program | Human-only | Both |
+| `boot-core-dumps-limited` | No hard limit of 0 stops core dumps for every user | Reversible, the fix is not built yet | Both |
+| `boot-coredump-storage-off` | `systemd-coredump` is installed, `Storage` is not `none` and `ProcessSizeMax` is not `0` | Reversible, the fix is not built yet | `strict` |
+| `boot-fips-mode` | The kernel does not run in FIPS mode | Human-only | `strict` |
+| `boot-grub-cfg-perms` | `/boot/grub/grub.cfg` has a mode over `0600`, or root does not own it | Reversible, the fix is not built yet | Both |
+| `boot-apt-remove-unused` | `unattended-upgrades` does not remove packages that nothing needs | Human-only | `strict` |
+| `boot-banner-issue`, `boot-banner-issue-net`, `boot-banner-motd` | `/etc/issue`, `/etc/issue.net` or `/etc/motd` names the system and its version | Human-only | Both |
+| `boot-console-lock-tool` | The package `vlock` is not installed | Human-only | `strict` |
+| `boot-max-logins` | No limit stops a user at 10 sessions or fewer | Reversible, the fix is not built yet | `strict` |
+
+*   The steps of the four reversible checks are `config_set` and `file_restrict`, which the helper does not perform yet. `seawall fix plan` gives the advice of the check and makes no plan.
+*   `boot-apparmor-enforce` and `boot-apparmor-no-unconfined` need AppArmor. While `boot-apparmor-installed` is a finding, they are `not_checked` with `requirement_not_met`.
+*   `boot-fips-mode` is a finding on each stock cloud image. Only a site that must follow the FIPS standard needs that mode.
+*   `boot-banner-motd` reads the file only. A script in `/etc/update-motd.d` can still print the version.
+*   The range plants 14 of the 17. `boot-apparmor-at-boot` and `boot-apparmor-installed` need a boot with other kernel parameters. The kernels of the images have no FIPS mode that a machine can turn on, so `boot-fips-mode` is a finding on every range machine.
 
 ### The files checks
 

@@ -249,4 +249,4 @@ profiles = ["strict"]
 exposure = "hardening"
 read = [{ fact = "limits", argument = "maxlogins", finding_when = { int_above = 10 }, unset_is = "finding" }]
 fix = { step = "config_set", setting = "limits maxlogins-10" }
-advice = "No limit of 10 sessions or less applies to every user. To fix it, write the line * hard maxlogins 10 in /etc/security/limits.d/zz-local.conf. It counts from the next login on, for each user by itself, and does not cover root. A user or a tool that opens more than 10 sessions at once, such as a deployment over SSH, is then refused, so give that account a higher limit on a line of its own."
+advice = "No limit of 10 sessions or less applies to every user. To fix it, write the line * hard maxlogins 10 in /etc/security/limits.d/zz-local.conf. It counts from the next login on, for each user by itself, and does not cover root. A user or a tool that opens more than 10 sessions at once, such as a deployment over SSH, is then refused. Give that account a higher limit on a line of its own."

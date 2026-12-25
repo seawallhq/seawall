@@ -41,6 +41,8 @@ The script starts with `#!/bin/sh` and a comment that names the machine, its rol
 | `append_line` | When the last line of the file has no line feed, `printf '\n'` appended to the file. Then `printf '%s\n'` of the line, appended to the file |
 | `chmod` | `chmod` of the mode on the path. A path that does not exist fails |
 | `remove` | `rm -f -- <path>`, which also passes when the file does not exist |
+| `sysctl` | `sysctl -q -w <key>=<value>`, then `sysctl -n <key>`. The script ends with a message when the value that it reads back differs, because `sysctl` of Ubuntu 22.04 exits 0 on a value that the kernel refuses |
+| `modprobe` | `modprobe -- <module>`. A module that the kernel does not have fails |
 | `set_field` | `awk` writes the entries to a temporary file with the new field in each entry of the name. Then `cat` writes that file over the first one, which keeps its owner and mode. A name with no entry fails before the file changes |
 | `groupadd` | `groupadd -- <name>` |
 | `systemctl` | `systemctl daemon-reload`, then `systemctl enable --now -- <unit>`, `systemctl disable -- <unit>`, `systemctl disable --now -- <unit>`, `systemctl try-reload-or-restart -- <unit>`, `systemctl mask --now -- <unit>` or `systemctl unmask -- <unit>`, by the verb. With `--`, `systemctl` never reads a unit name that starts with `-` as an option |
@@ -123,7 +125,7 @@ So that no rule is left out, the command refuses the file in these cases:
 
 ## Files
 
-*   [src/main.rs](src/main.rs): the arguments, and the command `plants` with the shell commands of each action. Its unit tests run the commands that change files with `sh` in a temporary folder, and only compare the text of the unit and package commands.
+*   [src/main.rs](src/main.rs): the arguments, and the command `plants` with the shell commands of each action. Its unit tests run the commands that change files with `sh` in a temporary folder. They run those of `sysctl` and `modprobe` with stand-in programs, and only compare the text of the unit and package commands.
 *   [src/fixture.rs](src/fixture.rs): the command `advisories-fixture`.
 *   [src/import_stig.rs](src/import_stig.rs): the command `import-stig`.
 *   [tests/advisories_fixture_tests.rs](tests/advisories_fixture_tests.rs): reads the data of `advisories-fixture` with the checks of `crates/advisories`, and checks the refusals. Its table of kernel versions moves with the pins of the images.
