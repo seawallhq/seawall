@@ -376,6 +376,10 @@ At start, the gateway writes an `outcome` line for each fix action that the reco
 
 A running gateway takes the same steps after an `apply` of `fix_approve` that the executor answered as failed, or whose answer was lost. The `outcome` line of that `apply` then has `nonce`, `cancel`, `pending` and `reason` in `outputs`, beside `plan_id`, `apply` and `health`. It has no `recovered`, and its `inputs` hold the caller and the request. Its `state` is `failed` when the plan is settled, else `unknown`. When the gateway had no connection to the executor, the line has none of the four keys.
 
+A running gateway also takes the same steps for a `fix_settle`. It writes one `outcome` line for each `unknown` plan of the target. The line has the form of a line at start, with `recovered` true. Only its `inputs` differ: they hold the caller and the request, `{"op":"fix_settle","target":"<name>"}`. When the gateway cannot read the record, it writes one `refusal` line instead, with the reason `record_unreadable`, the target and `corr` null.
+
+The first line of a `fix_settle` can also have `refused_before` in `outputs`. It is the number of `fix_settle` requests for the target that the gateway refused since the last line. It refuses one when the target is busy, a wait is not over or 8 plans run. Those requests have no line of their own. The number is lost when the last `unknown` plan of the target ends, or the gateway ends, before another line. So a line with no `refused_before` does not show that the gateway refused no request.
+
 The four keys of `outputs`:
 
 | Key | Value |
@@ -403,14 +407,14 @@ These values of `reason` appear only on a line with these keys:
 | --- | --- |
 | `block_not_used` | `nonce` is `unused`, or null because the plan has no block that the gateway can read, and the block's `not-after` passed less than 5 minutes ago or not yet |
 | `write_lock_held` | `nonce` is `held`: the block is used, and a run of the helper still holds the write lock of the target |
-| `target_changed` | The scope file now gives the target another host, port or host key than at the approval. The gateway read nothing from the target and sent no `cancel`. Only a line of `fix_approve` has this reason |
+| `target_changed` | The scope file now gives the target another host, port or host key than at the approval. On a line of `fix_settle`, it gives the target another host key than the signed block has. For this plan, the gateway read nothing from the target and sent no `cancel`. A line at start never has this reason |
 | `recovery_timeout` | The time for the steps, 270 seconds for a target, ended first |
 
 Any other reason is the one of the gate or of the read that failed.
 
 A run of `discover` or `domain_daily` with no `outcome` line gets one too, whether it was going or waiting. That line has `action` `run`, the run id as `corr`, the `target` of the `intent` line, `inputs` `{}` and state `unknown`. Its `outputs` are those of "Lines of domain assessment". `domains` lists the domains that got their line before the gateway ended, so it is empty for a waiting run.
 
-[docs/agents.md](agents.md), "Recovery at start" and "A failed apply", gives the rules.
+[docs/agents.md](agents.md), "Recovery at start", "A failed apply" and "The fix_settle operation", gives the rules.
 
 ## Fingerprints and the chain
 

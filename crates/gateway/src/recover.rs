@@ -1,6 +1,6 @@
 //! Recovery at start: the fix actions and the runs of domains that the record shows unfinished, and
-//! the stop state. Also the settlement of a failed apply in the running gateway, which takes the
-//! same steps.
+//! the stop state. Also the settlement of a failed apply and the operation `fix_settle` in the running
+//! gateway, which take the same steps.
 //!
 //! At start, before the socket binds, the gateway reads the whole record (`startup.rs`) and gives
 //! each line to `Scanner`. It groups the fix lines (kinds `intent` and `outcome`, actions `apply` and
@@ -30,13 +30,17 @@
 //! apply that the target is not changed, or when its answer was lost. `fix_flow::approve` calls it
 //! before it writes the outcome.
 //!
+//! `fix_settle` reads the record with `Scanner` too, because the plan table holds neither the
+//! approver's signature nor the action to settle. `claimed` chooses the plans that the request moved to
+//! running, and `resolve` gives one `outcome` line for each.
+//!
 //! A run of domains is open when its `intent` line has no `outcome` line, whether it was going or
 //! waiting. It gets the `outcome` `unknown` and does not start again: docs/designs/
 //! domain_assessment.md, "Runs".
 //!
 //! See docs/designs/seawall.md, "The helper" (the saved state and the timer), "Closed lists"
-//! (the fact `pending`), "Processes on the tool's machine" (`fix_approve`, Stop and "One plan per target at a
-//! time"), "Record" (kinds and states, fix lines, write order and unfinished actions) and
+//! (the fact `pending`), "Processes on the tool's machine" (`fix_approve`, `fix_settle`, Stop and "One plan
+//! per target at a time"), "Record" (kinds and states, fix lines, write order and unfinished actions) and
 //! "Detailed Implementation Plan", "5. `crates/gateway/`".
 
 use std::collections::HashMap;
@@ -258,6 +262,43 @@ impl Scanner {
     }
 }
 
+/// The plans of a `fix_settle`, each unsettled, from the `open` plans of the record: one for each of
+/// `plans`, which the request moved to running, and no other.
+///
+/// A failed write can leave the record behind the plan table. Only a `fix_reverse` whose lines both
+/// failed to write leaves a plan `unknown` that the record shows with a failed reverse or as closed.
+/// So the action to settle is then `reverse`. A plan that the record shows as closed comes from the
+/// table, with no signature. The steps then send no `cancel`, and `nonce` and `pending` decide.
+pub fn claimed(open: Vec<OpenPlan>, plans: &[Plan]) -> Vec<OpenPlan> {
+    let mut open: HashMap<String, OpenPlan> =
+        open.into_iter().map(|p| (p.plan_id.clone(), p)).collect();
+    let choose = |plan: &Plan| match open.remove(&plan.id) {
+        Some(listed) => OpenPlan {
+            open: match listed.open {
+                Open::ReverseFailed => Open::Unsettled("reverse"),
+                unsettled => unsettled,
+            },
+            ..listed
+        },
+        None => OpenPlan {
+            plan_id: plan.id.clone(),
+            target: Some(plan.target.clone()),
+            open: Open::Unsettled("reverse"),
+            plan: Some(plan.json()),
+            signature: None,
+        },
+    };
+    plans.iter().map(choose).collect()
+}
+
+/// The expiry of a plan and the fingerprint of the host key of its target, as its signed block gives
+/// them. A plan without a block that this version can read has no fingerprint, and the expiry of its
+/// record line.
+pub fn sealed(plan: &OpenPlan) -> (Option<u64>, Option<String>) {
+    let Block { block, expires, .. } = Block::of(plan);
+    (expires, block.map(|(block, _)| block.host_key))
+}
+
 /// The longest time of each part of the steps.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
@@ -272,7 +313,7 @@ pub struct Limits {
 /// Why the gateway accepts no `cancel` of a block: a reason of `fix_approve` and its detail.
 pub type KeyRefusal = (&'static str, Option<String>);
 
-/// The steps on a target, for the recovery at start and for `settle`, each with the time it may take
+/// The steps on a target, for the recovery at start, `fix_settle` and `settle`, each with the time it may take
 /// at most. A step that fails gives its reason.
 pub trait Live {
     /// The gate of a read.
@@ -321,6 +362,47 @@ pub struct OutcomeLine {
     pub action: &'static str,
     pub state: State,
     pub outputs: Value,
+}
+
+impl OutcomeLine {
+    /// Whether the target lists the plan in `pending`. Such a plan is not settled until a reverse or the
+    /// timer takes it off the list.
+    pub fn listed(&self) -> bool {
+        let pending = self.outputs.get("pending").and_then(Value::as_array);
+        pending.is_some_and(|ids| ids.iter().any(|id| *id == self.plan_id))
+    }
+}
+
+impl OpenPlan {
+    /// The `outcome` line of the plan, or `None` for a failed reverse that is not settled: the step
+    /// can still be applied, as the last line of the plan says.
+    fn line(&self, end: Settled) -> Option<OutcomeLine> {
+        let action = match self.open {
+            Open::Unsettled(action) => action,
+            Open::ReverseFailed if end.settled => "reverse",
+            Open::ReverseFailed => return None,
+        };
+        let mut outputs = end.outputs;
+        outputs["plan_id"] = json!(self.plan_id);
+        outputs["recovered"] = json!(true);
+        Some(OutcomeLine {
+            plan_id: self.plan_id.clone(),
+            target: self.target.clone(),
+            action,
+            state: outcome_state(action, end.settled),
+            outputs,
+        })
+    }
+}
+
+/// The lines of open plans that get no step, each not settled for this reason.
+pub fn left_open(plans: &[OpenPlan], reason: &'static str) -> Vec<OutcomeLine> {
+    let found = Found {
+        open: Some(reason),
+        ..Found::default()
+    };
+    let line = |plan: &OpenPlan| plan.line(Settled::of(&plan.plan_id, &found, None));
+    plans.iter().filter_map(line).collect()
 }
 
 /// What recovery writes and keeps.
@@ -586,27 +668,14 @@ pub fn resolve(open: &[OpenPlan], live: &mut dyn Live, limits: Limits) -> Resolu
             None => Steps::failed(&plans, "no_target"),
         };
         for (plan, found) in plans.into_iter().zip(found) {
-            let Settled {
-                settled,
-                mut outputs,
-            } = Settled::of(&plan.plan_id, &found, pending.as_deref());
-            outputs["plan_id"] = json!(plan.plan_id);
-            outputs["recovered"] = json!(true);
-            let (action, keep) = match plan.open {
-                Open::Unsettled(action) => (Some(action), PlanState::Unknown),
-                // The step can still be applied, as the last line of the plan says.
-                Open::ReverseFailed => (settled.then_some("reverse"), PlanState::ReverseFailed),
-            };
-            if let Some(action) = action {
-                resolution.lines.push(OutcomeLine {
-                    plan_id: plan.plan_id.clone(),
-                    target: plan.target.clone(),
-                    action,
-                    state: outcome_state(action, settled),
-                    outputs,
-                });
-            }
+            let end = Settled::of(&plan.plan_id, &found, pending.as_deref());
+            let settled = end.settled;
+            resolution.lines.extend(plan.line(end));
             if !settled {
+                let keep = match plan.open {
+                    Open::Unsettled(_) => PlanState::Unknown,
+                    Open::ReverseFailed => PlanState::ReverseFailed,
+                };
                 let restored = match (&plan.target, &plan.plan) {
                     (Some(target), Some(outputs)) => {
                         Plan::from_json(target, outputs).filter(|p| p.id == plan.plan_id)
@@ -1184,6 +1253,58 @@ mod tests {
             live,
             LIMITS,
         )
+    }
+
+    #[test]
+    fn a_settlement_takes_only_the_claimed_plans() {
+        let listed = vec![
+            open("p1", "web-1", Open::Unsettled("apply")),
+            open("p2", "web-1", Open::ReverseFailed),
+            open("p4", "web-1", Open::Unsettled("apply")),
+        ];
+        let plans = ["p1", "p2", "p3"].map(|id| plan_in_table(id, "web-1"));
+        let chosen = claimed(listed, &plans);
+        let shown: Vec<_> = chosen
+            .iter()
+            .map(|p| (p.plan_id.as_str(), p.open, p.signature.is_some()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("p1", Open::Unsettled("apply"), true),
+                ("p2", Open::Unsettled("reverse"), true),
+                // The record shows it as closed, so only the table has it.
+                ("p3", Open::Unsettled("reverse"), false),
+            ]
+        );
+        // The block gives the expiry, which a restored plan does not have.
+        let host_key = Some(format!("SHA256:{}", "A".repeat(43)));
+        for plan in &chosen {
+            assert_eq!(sealed(plan), (Some(EXPIRES), host_key.clone()));
+        }
+        // A block that does not parse has no host key, and the record line gives the expiry.
+        let mut earlier = open("p1", "web-1", Open::Unsettled("apply"));
+        let fields = earlier.plan.as_mut().unwrap();
+        fields["block"] = json!("seawall-plan 1\n");
+        fields["expires"] = json!(crate::rfc3339(EXPIRES + 60));
+        assert_eq!(sealed(&earlier), (Some(EXPIRES + 60), None));
+
+        let answers = Answers {
+            nonce: Ok("used"),
+            ..Answers::default()
+        };
+        let mut live = FakeLive::new(&[("web-1", answers)]);
+        let resolution = resolve(&chosen, &mut live, LIMITS);
+        assert_eq!(
+            settled(&resolution),
+            [
+                ("p1", State::Failed, None),
+                ("p2", State::Reversed, None),
+                ("p3", State::Reversed, None),
+            ]
+        );
+        assert!(!live.calls.contains(&"cancel p3".to_string()));
+        assert_eq!(resolution.lines[2].outputs["cancel"]["error"], KEY_UNKNOWN);
     }
 
     #[test]

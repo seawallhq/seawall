@@ -2,7 +2,7 @@
 
 This crate is `seawall-executord`, the executor service of Seawall. It holds the write key and runs `seawall-helper apply`, `apply cancel`, `confirm` and `reverse` over SSH as `seawall-write` on the target that a request names. An `apply` or `cancel` request carries the plan block and the approver's signature over it. The executor writes both to the helper's standard input, and the helper checks them before any change. `apply cancel` uses up the signed plan and changes nothing else. `confirm` and `reverse` send no input. It implements "Processes on the tool's machine" and "6. `crates/executor/`" of [docs/designs/seawall.md](../../docs/designs/seawall.md).
 
-Its socket is for the gateway only. The executor admits only the user in `--gateway-user`, and answers any other user with `not_allowed`. An agent never connects to it, as [docs/agents.md](../../docs/agents.md) says. The gateway calls it from `fix_approve` and `fix_reverse`. It sends `cancel` after an `apply` that failed or gave no answer, and from its recovery at start.
+Its socket is for the gateway only. The executor admits only the user in `--gateway-user`, and answers any other user with `not_allowed`. An agent never connects to it, as [docs/agents.md](../../docs/agents.md) says. The gateway calls it from `fix_approve` and `fix_reverse`. It sends `cancel` after an `apply` that failed or gave no answer, from its recovery at start, and for `fix_settle`.
 
 ## Run
 
@@ -23,7 +23,7 @@ Before each mode, the executor runs the gateway's gate on the same SSH session. 
 
 sshd takes no connection for a moment while it reloads. So the executor connects again for `confirm` and `reverse`. It does so when the target refuses, resets or closes the connection before it shows its host key. The attempts have the 30 seconds of the gate. After that, the request fails with `unreachable`.
 
-For `apply`, the executor connects once. The gateway checks for a `stop` before it sends `apply`, and the executor cannot see a later one. So a failed connection ends the `apply` with nothing sent to the target. The gateway sends `cancel` after an `apply` that failed or gave no answer, and at its start. For `cancel`, the executor connects once too. When that fails, the plan stays open, and the next start of the gateway asks again.
+For `apply`, the executor connects once. The gateway checks for a `stop` before it sends `apply`, and the executor cannot see a later one. So a failed connection ends the `apply` with nothing sent to the target. The gateway sends `cancel` after an `apply` that failed or gave no answer, at its start and for `fix_settle`. For `cancel`, the executor connects once too. When that fails, the plan stays open, and the next `fix_settle` or start of the gateway asks again.
 
 The executor tries nothing else again, so it sends each command at most once. With more than one attempt, the detail of a failure ends in their number, such as `, after 3 attempts to connect`.
 

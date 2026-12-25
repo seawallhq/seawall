@@ -199,6 +199,30 @@
         "-deadlock"
       ],
       "expect": "safety"
+    },
+    {
+      "spec": "FixFlow.tla",
+      "cfg": "FixFlow.Settle.cfg",
+      "args": [
+        "-deadlock"
+      ],
+      "expect": "ok"
+    },
+    {
+      "spec": "FixFlow.tla",
+      "cfg": "FixFlow.SettleAlone.cfg",
+      "args": [
+        "-deadlock"
+      ],
+      "expect": "safety"
+    },
+    {
+      "spec": "Record.tla",
+      "cfg": "Record.SettleClaims.cfg",
+      "args": [
+        "-deadlock"
+      ],
+      "expect": "safety"
     }
   ]
 }

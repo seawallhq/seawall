@@ -1,4 +1,5 @@
-//! The fix flow of the gateway: the operations `fix_plan`, `fix_approve` and `fix_reverse`.
+//! The fix flow of the gateway: the operations `fix_plan`, `fix_approve`, `fix_reverse` and
+//! `fix_settle`.
 //!
 //! This module holds the plan table, the plan id, the executor client,
 //! the map from an executor response to an outcome state, and the run of an approved plan and of
@@ -10,6 +11,11 @@
 //! An apply that the gateway sent and that did not change the target ends `failed` only when its
 //! signed block is used up on the target. `approve` asks for that settlement (`recover::settle`)
 //! before it writes the outcome, and ends the plan `unknown` when the settlement leaves it open.
+//!
+//! `Table::start_settle` moves every plan of one target in state `unknown` to running for a
+//! `fix_settle`, and the drop guard of its `Claim` gives back each plan that got no end. The table
+//! also keeps how long the next attempt on the target waits and how many requests it refused, so that
+//! a repeated `fix_settle` cannot fill the record.
 //!
 //! The plans live in memory, under one lock, with the stop flag. A restart loses them, apart
 //! from the plans that `recover.rs` restores at start in plan state `unknown` or
@@ -27,7 +33,7 @@ use std::fs::File;
 use std::io::{self, ErrorKind, Read};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use checks::{Fact, HealthSpec, PlanSpec, ReadKey, StepType};
 use evidence::{Kind, State};
@@ -50,6 +56,16 @@ const MAX_RESPONSE: usize = 64 * 1024;
 /// hangs can still count a connection that the gateway closed at its limit, and then answers a later
 /// request with `busy`.
 const MAX_RUNNING: usize = 8;
+/// How long the next `fix_settle` of a target waits after an attempt that left a plan `unknown`: the
+/// first value after the first attempt, and the last one from then on.
+const SETTLE_WAITS: [Duration; 6] = [
+    Duration::from_secs(10),
+    Duration::from_secs(20),
+    Duration::from_secs(40),
+    Duration::from_secs(80),
+    Duration::from_secs(160),
+    Duration::from_secs(300),
+];
 /// How long [`call`] waits before it tries to connect again.
 const CONNECT_PAUSE: Duration = Duration::from_millis(250);
 
@@ -376,9 +392,25 @@ fn health_from_json(shown: &Value) -> Option<HealthSpec> {
     })
 }
 
+/// The attempts of `fix_settle` on one target. The entry is there only while a plan of the target is
+/// `unknown` or runs, so a later plan never meets an old wait or an old count.
+#[derive(Default)]
+struct Attempts {
+    /// An attempt runs: the running plans of the target are those of its claim.
+    running: bool,
+    /// The attempts that left a plan `unknown`.
+    ended: usize,
+    /// When the next attempt can start.
+    next: Option<Instant>,
+    /// The refused requests that no line of the record counts yet.
+    refused: u64,
+}
+
 #[derive(Default)]
 struct Inner {
     plans: HashMap<String, Plan>,
+    /// The attempts of `fix_settle` by target.
+    attempts: HashMap<String, Attempts>,
     /// Targets whose `fix_plan` runs now.
     reserved: HashSet<String>,
     /// Set by `stop` and cleared by `resume`.
@@ -429,6 +461,61 @@ impl Inner {
                         _ => false,
                     }
             })
+    }
+
+    /// Whether a plan of `target` is in `state`.
+    fn has(&self, target: &str, state: PlanState) -> bool {
+        self.plans
+            .values()
+            .any(|p| p.target == target && p.state == state)
+    }
+
+    /// Sets the state of the plan `id` at the time `at`. When no plan of its target runs any more,
+    /// an attempt of `fix_settle` that left a plan `unknown` ends and sets the wait for the next one,
+    /// so no request comes between the two.
+    fn set_state(&mut self, id: &str, state: PlanState, at: Instant) {
+        let Some(plan) = self.plans.get_mut(id) else {
+            return;
+        };
+        plan.state = state;
+        let target = plan.target.clone();
+        if self.has(&target, PlanState::Running) {
+            return;
+        }
+        if !self.has(&target, PlanState::Unknown) {
+            self.attempts.remove(&target);
+        } else if let Some(attempts) = self.attempts.get_mut(&target)
+            && attempts.running
+        {
+            let wait = SETTLE_WAITS[attempts.ended.min(SETTLE_WAITS.len() - 1)];
+            attempts.running = false;
+            attempts.ended += 1;
+            attempts.next = Some(at + wait);
+        }
+    }
+
+    /// Why a `fix_settle` of `target`, which has an `unknown` or a running plan, cannot start now,
+    /// and for `settle_wait` how long it must still wait.
+    fn settle_refusal(
+        &self,
+        target: &str,
+        now: u64,
+        at: Instant,
+    ) -> Option<(&'static str, Option<Duration>)> {
+        let waits = |p: &Plan| p.state == PlanState::Pending && !p.expired(now);
+        if self.has(target, PlanState::Running)
+            || self.reserved.contains(target)
+            || self.plans.values().any(|p| p.target == target && waits(p))
+        {
+            return Some(("target_busy", None));
+        }
+        let next = self.attempts.get(target).and_then(|a| a.next);
+        if let Some(left) = next.and_then(|next| next.checked_duration_since(at))
+            && !left.is_zero()
+        {
+            return Some(("settle_wait", Some(left)));
+        }
+        self.room_to_run().err().map(|reason| (reason, None))
     }
 
     /// The pending plan `id`, or why it cannot be approved. An expired plan is removed.
@@ -544,11 +631,64 @@ impl Table {
         Ok(before)
     }
 
-    /// Sets the state of the plan `id`.
-    pub fn set_state(&self, id: &str, state: PlanState) {
-        if let Some(plan) = self.lock().plans.get_mut(id) {
-            plan.state = state;
+    /// Starts a `fix_settle` of `target` at `now` seconds since the epoch and at the time `at` of the
+    /// clock that nobody can set. It moves every plan of the target in state `unknown` to running, so
+    /// no second `fix_settle` and no `fix_reverse` of the target runs beside it. A target can hold
+    /// several such plans, which count as several of the `MAX_RUNNING` plans. A stop does not refuse it.
+    ///
+    /// A refusal changes no plan and no wait. It is counted for the target, for the next line of an
+    /// attempt.
+    pub fn start_settle(&self, target: &str, now: u64, at: Instant) -> SettleStart<'_> {
+        let mut inner = self.lock();
+        if !inner.has(target, PlanState::Running) && !inner.has(target, PlanState::Unknown) {
+            return if inner.plans.values().any(|p| p.target == target) {
+                SettleStart::Nothing
+            } else {
+                SettleStart::NoPlan
+            };
         }
+        let refusal = inner.settle_refusal(target, now, at);
+        let attempts = inner.attempts.entry(target.to_string()).or_default();
+        if let Some((reason, wait)) = refusal {
+            attempts.refused += 1;
+            return SettleStart::Refused(reason, wait);
+        }
+        attempts.running = true;
+        let mut plans = Vec::new();
+        for plan in inner.plans.values_mut() {
+            if plan.target == target && plan.state == PlanState::Unknown {
+                plans.push(plan.clone());
+                plan.state = PlanState::Running;
+            }
+        }
+        plans.sort_by(|a, b| a.id.cmp(&b.id));
+        SettleStart::Claimed(Claim {
+            table: self,
+            target: target.to_string(),
+            open: plans.iter().map(|p| p.id.clone()).collect(),
+            plans,
+            counted: false,
+        })
+    }
+
+    /// Sets the state of the plan `id`. Every plan that runs ends here or in the drop of a [`Claim`].
+    pub fn set_state(&self, id: &str, state: PlanState) {
+        self.lock().set_state(id, state, Instant::now());
+    }
+
+    /// The ids of the plans of `target` whose reverse failed, in order. They keep it busy, and a
+    /// `fix_settle` does not take them.
+    pub fn reverse_failed(&self, target: &str) -> Vec<String> {
+        let inner = self.lock();
+        let failed = |p: &&Plan| p.target == target && p.state == PlanState::ReverseFailed;
+        let mut ids: Vec<String> = inner
+            .plans
+            .values()
+            .filter(failed)
+            .map(|p| p.id.clone())
+            .collect();
+        ids.sort();
+        ids
     }
 
     /// Keeps a plan that recovery found at start, in this state.
@@ -570,6 +710,81 @@ impl Table {
     /// Whether the gateway is stopped.
     pub fn stopped(&self) -> bool {
         self.lock().stopped
+    }
+}
+
+/// What `Table::start_settle` gives.
+pub enum SettleStart<'a> {
+    /// The target has plans in the table, and none is `unknown` or runs.
+    Nothing,
+    /// The table has no plan of the target.
+    NoPlan,
+    /// The reason `target_busy`, `settle_wait` or `executor_busy`, and for `settle_wait` the time
+    /// until the next attempt can start.
+    Refused(&'static str, Option<Duration>),
+    /// The `unknown` plans of the target run now.
+    Claimed(Claim<'a>),
+}
+
+/// The plans of one `fix_settle`. Each one that has no end when the claim is dropped, also after an
+/// error or a panic, is `unknown` again.
+pub struct Claim<'a> {
+    table: &'a Table,
+    target: String,
+    plans: Vec<Plan>,
+    /// The ids of the plans with no end yet.
+    open: Vec<String>,
+    /// A line of the attempt has the count of the refused requests.
+    counted: bool,
+}
+
+impl Claim<'_> {
+    /// The plans as they were before the claim, by their ids.
+    pub fn plans(&self) -> &[Plan] {
+        &self.plans
+    }
+
+    /// Writes one line of the attempt with `write`, which gets its `outputs`. The first line that is
+    /// written also has the count of the refused requests up to then as `refused_before`, when there
+    /// were any. The table forgets them only after the write.
+    pub fn write(
+        &mut self,
+        mut outputs: Value,
+        write: impl FnOnce(Value) -> Option<String>,
+    ) -> Option<String> {
+        let count = |inner: &Inner| inner.attempts.get(&self.target).map_or(0, |a| a.refused);
+        let refused = match self.counted {
+            true => 0,
+            false => count(&self.table.lock()),
+        };
+        if refused > 0 {
+            outputs["refused_before"] = json!(refused);
+        }
+        let written = write(outputs)?;
+        self.counted = true;
+        if let Some(attempts) = self.table.lock().attempts.get_mut(&self.target) {
+            attempts.refused -= refused;
+        }
+        Some(written)
+    }
+
+    /// Ends the plan `id` of the claim in this state, after its line is written.
+    pub fn end(&mut self, id: &str, state: PlanState) {
+        let Some(at) = self.open.iter().position(|open| open == id) else {
+            return;
+        };
+        self.open.remove(at);
+        self.table.set_state(id, state);
+    }
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        let mut inner = self.table.lock();
+        let at = Instant::now();
+        for id in &self.open {
+            inner.set_state(id, PlanState::Unknown, at);
+        }
     }
 }
 
@@ -928,8 +1143,8 @@ fn apply_request(plan: &Plan, signature: &str) -> Value {
 }
 
 /// The executor's `cancel` request for a plan block and the approver's signature of it, with the
-/// fields of the `apply` request. The recovery at start and the settlement of a failed apply send
-/// it. `text` is the block that `block` was read from.
+/// fields of the `apply` request. The recovery at start, the settlement of a failed apply and
+/// `fix_settle` send it. `text` is the block that `block` was read from.
 pub fn cancel_request(block: &PlanBlock, text: &str, signature: &str) -> Value {
     json!({
         "op": "cancel",
@@ -971,10 +1186,25 @@ fn not_sent(table: &Table, plan: &Plan, back: PlanState) -> Value {
 /// `recover::settle` on the live target.
 pub type SettleFailed<'a> = dyn FnMut(&Plan, &str) -> Settled + 'a;
 
-/// The response of `approve` at the end `end`. For an `unknown` end it also has what a person needs
-/// to go on: the `reason` of the outcome line `outputs`, the `error` of its `cancel` as
-/// `cancel_error`, and `wait_until`, the first second at which the block counts as dead by its
-/// expiry. A field without a value is left out.
+/// Adds to `entry` what a person needs to go on after an `unknown` end: the `reason` of the outcome
+/// line `outputs`, the `error` of its `cancel` as `cancel_error`, and `wait_until`, the first second
+/// at which the block with the expiry `expires` counts as dead. A field without a value is left out.
+pub fn add_unknown(entry: &mut Value, outputs: &Value, expires: Option<u64>) {
+    if let Some(reason) = outputs.get("reason").and_then(Value::as_str) {
+        entry["reason"] = json!(reason);
+    }
+    if let Some(error) = outputs.get("cancel").and_then(cancel_error) {
+        entry["cancel_error"] = json!(error);
+    }
+    // The recovery takes the block as dead only after the margin, not at its last second.
+    let dead = expires.map(|expires| expires.saturating_add(EXPIRY_MARGIN + 1));
+    if let Some(Ok(time)) = dead.map(format_utc) {
+        entry["wait_until"] = json!(time);
+    }
+}
+
+/// The response of `approve` at the end `end`. For an `unknown` end it also has the fields of
+/// [`add_unknown`].
 fn approve_response(
     lines: Lines<'_, '_>,
     plan: &Plan,
@@ -983,18 +1213,8 @@ fn approve_response(
     outputs: &Value,
 ) -> Value {
     let mut response = lines.response(plan, end, Some(health));
-    if end != PlanState::Unknown {
-        return response;
-    }
-    if let Some(reason) = outputs.get("reason").and_then(Value::as_str) {
-        response["reason"] = json!(reason);
-    }
-    if let Some(error) = outputs.get("cancel").and_then(cancel_error) {
-        response["cancel_error"] = json!(error);
-    }
-    // The recovery takes the block as dead only after the margin, not at its last second.
-    if let Ok(time) = format_utc(plan.expires.saturating_add(EXPIRY_MARGIN + 1)) {
-        response["wait_until"] = json!(time);
+    if end == PlanState::Unknown {
+        add_unknown(&mut response, outputs, Some(plan.expires));
     }
     response
 }
@@ -1081,8 +1301,8 @@ pub fn approve(
         let mut outputs = json!({ "plan_id": plan.id, "apply": apply.outputs(), "health": [] });
         // Another run held the plan id or its nonce: the step can be applied by that run, so the
         // record and the response say why the outcome is `unknown`. A `fix_reverse` settles it when
-        // the target holds a saved state of the plan. A start of the gateway settles it once the
-        // target can no longer run the block (`recover.rs`).
+        // the target holds a saved state of the plan. A `fix_settle` or a start of the gateway settles
+        // it once the target can no longer run the block (`recover.rs`).
         if matches!(&apply, Reply::Response(value)
             if value.get("error").and_then(Value::as_str) == Some(PLAN_IN_USE))
         {
@@ -1202,7 +1422,8 @@ pub fn reverse(
         last: None,
     };
     // A plan in state `unknown` can have no saved state on the target, so a reverse that
-    // changes nothing leaves it `unknown` for a later start to settle, not `reverse_failed`.
+    // changes nothing leaves it `unknown` for a `fix_settle` or a later start to settle, not
+    // `reverse_failed`.
     let end = run_reverse(plan, plan.state == PlanState::Unknown, executor, &mut lines);
     table.set_state(&plan.id, end);
     lines.response(plan, end, None)
@@ -1253,7 +1474,6 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
     use std::thread;
-    use std::time::Instant;
 
     use gateway::config::load_settings;
 
@@ -2149,6 +2369,225 @@ mod tests {
         assert_eq!(super::tests::state(&table, "p1"), PlanState::Pending);
     }
 
+    /// The claim of a `fix_settle` of `target` at the time `at`.
+    fn claim<'a>(table: &'a Table, target: &str, at: Instant) -> Claim<'a> {
+        match table.start_settle(target, NOW, at) {
+            SettleStart::Claimed(claim) => claim,
+            SettleStart::Refused(reason, wait) => panic!("{reason} {wait:?}"),
+            SettleStart::Nothing | SettleStart::NoPlan => panic!("nothing to settle"),
+        }
+    }
+
+    /// The reason and the wait of the refusal of a `fix_settle` of `target` at `now` and `at`.
+    fn refusal(
+        table: &Table,
+        target: &str,
+        now: u64,
+        at: Instant,
+    ) -> (&'static str, Option<Duration>) {
+        match table.start_settle(target, now, at) {
+            SettleStart::Refused(reason, wait) => (reason, wait),
+            SettleStart::Claimed(_) => panic!("claimed"),
+            SettleStart::Nothing | SettleStart::NoPlan => panic!("nothing to settle"),
+        }
+    }
+
+    /// Restores a plan with this id on `target`, as the start does.
+    fn put(table: &Table, id: &str, target: &str, state: PlanState) {
+        let mut plan = password_plan(id);
+        plan.target = target.into();
+        table.restore(plan, state);
+    }
+
+    /// The outputs of the next line of the claim.
+    fn written(claim: &mut Claim) -> Value {
+        let mut outputs = Value::Null;
+        let line = claim.write(json!({}), |given| {
+            outputs = given;
+            Some("fp".into())
+        });
+        assert!(line.is_some());
+        outputs
+    }
+
+    #[test]
+    fn a_settlement_takes_every_unknown_plan_of_a_target_that_is_not_busy() {
+        let at = Instant::now();
+        let table = Table::default();
+        assert!(matches!(
+            table.start_settle("web-1", NOW, at),
+            SettleStart::NoPlan
+        ));
+        put(&table, "p1", "web-1", PlanState::Applied);
+        put(&table, "p2", "web-1", PlanState::ReverseFailed);
+        assert!(matches!(
+            table.start_settle("web-1", NOW, at),
+            SettleStart::Nothing
+        ));
+        // A running plan comes before the answer that nothing is unknown.
+        put(&table, "p3", "web-1", PlanState::Running);
+        assert_eq!(refusal(&table, "web-1", NOW, at), ("target_busy", None));
+        put(&table, "p3", "web-1", PlanState::Unknown);
+
+        put(&table, "p4", "web-1", PlanState::Pending);
+        assert_eq!(refusal(&table, "web-1", NOW, at), ("target_busy", None));
+        put(&table, "p4", "web-1", PlanState::Unknown);
+        put(&table, "p5", "web-1", PlanState::Pending);
+        // An expired plan that waits for an approval holds nothing.
+        put(&table, "u1", "db-1", PlanState::Unknown);
+        let expired = NOW + SETTINGS.plan_expiry;
+        let SettleStart::Claimed(claimed) = table.start_settle("web-1", expired, at) else {
+            panic!("not claimed");
+        };
+        let ids: Vec<&str> = claimed.plans().iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["p3", "p4"]);
+        let states = ["p1", "p2", "p3", "p4", "p5", "u1"].map(|id| state(&table, id));
+        assert_eq!(
+            states,
+            [
+                PlanState::Applied,
+                PlanState::ReverseFailed,
+                PlanState::Running,
+                PlanState::Running,
+                PlanState::Pending,
+                PlanState::Unknown,
+            ]
+        );
+        // The claim keeps a second settlement and a reverse out.
+        assert_eq!(refusal(&table, "web-1", expired, at), ("target_busy", None));
+        assert_eq!(
+            table.start_reverse("p3", NOW).err(),
+            Some("plan_not_applied")
+        );
+
+        // A `fix_plan` of the target that runs.
+        let table = Table::default();
+        let reserved = table.reserve("web-1", NOW).unwrap();
+        put(&table, "p1", "web-1", PlanState::Unknown);
+        assert_eq!(refusal(&table, "web-1", NOW, at), ("target_busy", None));
+        drop(reserved);
+        table.stop();
+        claim(&table, "web-1", at);
+    }
+
+    #[test]
+    fn the_next_settlement_waits_longer_after_each_attempt() {
+        let table = Table::default();
+        put(&table, "p1", "web-1", PlanState::Unknown);
+        put(&table, "p2", "web-2", PlanState::Unknown);
+        let mut at = Instant::now();
+        for seconds in [10, 20, 40, 80, 160, 300, 300, 300] {
+            let wait = Duration::from_secs(seconds);
+            let mut attempt = claim(&table, "web-1", at);
+            let before = Instant::now();
+            attempt.end("p1", PlanState::Unknown);
+            let after = Instant::now();
+            // Many refusals do not make the wait longer.
+            let early = before + wait - Duration::from_nanos(1);
+            for _ in 0..3 {
+                let (reason, left) = refusal(&table, "web-1", NOW, early);
+                assert_eq!(reason, "settle_wait", "{seconds}");
+                assert!(left.unwrap() <= after - before + Duration::from_nanos(1));
+            }
+            at = after + wait;
+        }
+        // The wait of one target holds no other.
+        drop(claim(&table, "web-2", Instant::now()));
+
+        // The wait comes before the limit of the plans that run.
+        for n in 0..MAX_RUNNING {
+            put(&table, &format!("r{n}"), "db-1", PlanState::Running);
+        }
+        assert_eq!(
+            refusal(&table, "web-1", NOW, Instant::now()).0,
+            "settle_wait"
+        );
+        assert_eq!(refusal(&table, "web-1", NOW, at), ("executor_busy", None));
+        assert_eq!(state(&table, "p1"), PlanState::Unknown);
+    }
+
+    #[test]
+    fn the_first_line_of_an_attempt_has_the_number_of_the_refused_requests() {
+        let table = Table::default();
+        put(&table, "p1", "web-1", PlanState::Unknown);
+        put(&table, "u1", "web-2", PlanState::Unknown);
+        let mut at = Instant::now();
+        for n in 0..MAX_RUNNING {
+            put(&table, &format!("r{n}"), "db-1", PlanState::Running);
+        }
+        assert_eq!(refusal(&table, "web-1", NOW, at).0, "executor_busy");
+        table.set_state("r0", PlanState::Failed);
+
+        let mut attempt = claim(&table, "web-1", at);
+        assert_eq!(refusal(&table, "web-1", NOW, at).0, "target_busy");
+        // A failed write forgets nothing.
+        assert!(attempt.write(json!({}), |_| None).is_none());
+        assert_eq!(written(&mut attempt), json!({ "refused_before": 2 }));
+        // The next line of the attempt leaves the later refusal to the next attempt.
+        assert_eq!(refusal(&table, "web-1", NOW, at).0, "target_busy");
+        assert_eq!(written(&mut attempt), json!({}));
+        attempt.end("p1", PlanState::Unknown);
+        assert_eq!(refusal(&table, "web-1", NOW, at).0, "settle_wait");
+        at = Instant::now() + SETTLE_WAITS[0];
+        let mut attempt = claim(&table, "web-1", at);
+        assert_eq!(written(&mut attempt), json!({ "refused_before": 2 }));
+        drop(attempt);
+        // The requests for one target are not counted for another.
+        assert_eq!(written(&mut claim(&table, "web-2", at)), json!({}));
+    }
+
+    #[test]
+    fn a_later_plan_meets_no_old_wait_and_no_old_count() {
+        // How the last unknown plan ends, and whether the wait and the count then go.
+        for (end, by_reverse, gone) in [
+            (PlanState::Failed, false, true),
+            (PlanState::Reversed, true, true),
+            (PlanState::Unknown, true, false),
+        ] {
+            let table = Table::default();
+            put(&table, "p1", "web-1", PlanState::Unknown);
+            let now = Instant::now();
+            drop(claim(&table, "web-1", now));
+            assert_eq!(refusal(&table, "web-1", NOW, now).0, "settle_wait");
+            if by_reverse {
+                table.start_reverse("p1", NOW).unwrap();
+                table.set_state("p1", end);
+            } else {
+                claim(&table, "web-1", Instant::now() + SETTLE_WAITS[0]).end("p1", end);
+            }
+            assert_eq!(table.lock().attempts.is_empty(), gone, "{end:?}");
+            if !gone {
+                assert_eq!(refusal(&table, "web-1", NOW, now).0, "settle_wait");
+                continue;
+            }
+            put(&table, "p2", "web-1", PlanState::Unknown);
+            let mut attempt = claim(&table, "web-1", Instant::now());
+            assert_eq!(written(&mut attempt), json!({}), "{end:?}");
+            attempt.end("p2", PlanState::Unknown);
+            claim(&table, "web-1", Instant::now() + SETTLE_WAITS[0]);
+        }
+    }
+
+    #[test]
+    fn a_dropped_claim_gives_each_plan_without_an_end_back() {
+        for panics in [false, true] {
+            let table = Table::default();
+            put(&table, "p1", "web-1", PlanState::Unknown);
+            put(&table, "p2", "web-1", PlanState::Unknown);
+            let attempt = || {
+                let mut attempt = claim(&table, "web-1", Instant::now());
+                attempt.end("p1", PlanState::Failed);
+                assert!(!panics, "end the attempt for the test");
+            };
+            let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(attempt));
+            assert_eq!(ended.is_err(), panics);
+            assert_eq!(state(&table, "p1"), PlanState::Failed);
+            assert_eq!(state(&table, "p2"), PlanState::Unknown);
+            let (reason, _) = refusal(&table, "web-1", NOW, Instant::now());
+            assert_eq!(reason, "settle_wait");
+        }
+    }
+
     #[test]
     fn a_failed_reverse_intent_write_still_reverses() {
         let plan = password_plan("p1");
@@ -2542,8 +2981,8 @@ mod tests {
     #[test]
     fn a_reverse_that_changes_nothing_keeps_a_plan_in_use_unknown() {
         // A copy of the block claimed the nonce, and its step failed and was restored, so the
-        // target holds no saved state for it: the reverse exits 1, and only a start of
-        // the gateway settles the plan.
+        // target holds no saved state for it: the reverse exits 1, and only a `fix_settle` or a
+        // start of the gateway settles the plan.
         let plan = password_plan("p1");
         let table = table_with(&plan);
         let mut executor = FakeExecutor::default()

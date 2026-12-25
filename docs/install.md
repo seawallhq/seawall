@@ -72,7 +72,7 @@ Install the two approvers files too. They hold no key yet: step 10 adds the keys
 sudo install -o root -g root -m 0644 packaging/approvers packaging/approvers-revoked /etc/seawall/
 ```
 
-The gateway reads both at each `fix_approve` and each `scope_check`, after a fix that failed, and at its start when a fix is unfinished. `/etc/seawall/approvers` holds one line `<key id> <user> <key type> <base64 public key>` for each approver key, at most 64. `/etc/seawall/approvers-revoked` holds one `SHA256:<base64>` fingerprint for each revoked key. Lines that start with `#` are comments, and no line is empty. A file that is missing or breaks a rule makes `fix_approve` refuse with `approvers_file_invalid`, and makes `seawall scope check` print `approver_keys_unread approvers_file_invalid` for each target that passes.
+The gateway reads both at each `fix_approve` and each `scope_check`, and after a fix that failed. It also reads them at a `seawall fix settle`, and at its start when a fix is unfinished. `/etc/seawall/approvers` holds one line `<key id> <user> <key type> <base64 public key>` for each approver key, at most 64. `/etc/seawall/approvers-revoked` holds one `SHA256:<base64>` fingerprint for each revoked key. Lines that start with `#` are comments, and no line is empty. A file that is missing or breaks a rule makes `fix_approve` refuse with `approvers_file_invalid`, and makes `seawall scope check` print `approver_keys_unread approvers_file_invalid` for each target that passes.
 
 ## 4. Create the installation and the keys
 
@@ -193,7 +193,9 @@ Follow these steps on a machine that already runs Seawall, with or without the l
 
 1.  While the installed version still runs, settle each open plan, as "Uninstall" says. A plan that ended `reverse_failed` or `unknown` is open too. [agents.md](agents.md), "Recovery at start", says how to settle it. Then make and approve no plan until the services have restarted in step 6. A restart of the gateway drops each pending plan.
 
-    This version does not read the signed text of a plan from an earlier version. If you leave such a plan open, the gateway can refuse every new fix for its target with `target_busy`. The `outcome` line of the plan then has the reason `block_not_used` and the `cancel` error `plan_malformed`. Wait until 5 minutes after the plan expires, which is at most 7 days after somebody made it. Then restart the gateway. If the fix is still applied on the target, an approver must also run `seawall fix reverse <plan>`.
+    This version does not read the signed text of a plan from an earlier version. If you leave such a plan open, the gateway can refuse every new fix for its target with `target_busy`. The `outcome` line of the plan then has the reason `block_not_used` and the `cancel` error `plan_malformed`.
+
+    Wait until 5 minutes after the plan expires, which is at most 7 days after somebody made it. Then run `seawall fix settle <target>`. The command is for plans in state `unknown`. For a plan in state `reverse_failed`, its output says what to do. If the fix is still applied on the target, an approver must also run `seawall fix reverse <plan>`.
 
 2.  Build and install the four programs as in step 1 of this guide.
 3.  Do step 2 of this guide again. It creates the user `seawall-lookup` when the machine does not have it.
@@ -270,7 +272,7 @@ These rules stop an accident, and an agent that runs as a user of its own. They 
 
 To revoke a key, add its fingerprint to `/etc/seawall/approvers-revoked`. `ssh-keygen -lf <key>.pub` prints it as the second field. The gateway refuses the key at the next `fix_approve` with `key_revoked`. Remove the key from each target too, as [helper/install.md](../helper/install.md) says. `seawall scope check` then prints `key_revoked` for each target that still holds the key.
 
-If a fix that this key signed fails, or the gateway restarts while the fix is unfinished, the gateway does not cancel it on the target. The target can then stay busy, and the gateway refuses new fixes for it with `target_busy`. In that case, wait until 5 minutes after the fix expires, then restart the gateway. [agents.md](agents.md), "Recovery at start", gives the rules.
+If a fix that this key signed fails, or the gateway restarts while the fix is unfinished, the gateway does not cancel it on the target. The target can then stay busy, and the gateway refuses new fixes for it with `target_busy`. In that case, wait until 5 minutes after the fix expires, then run `seawall fix settle <target>`. [agents.md](agents.md), "seawall fix settle", describes the command.
 
 ## 11. Prepare each target
 
@@ -338,7 +340,7 @@ It prints the run's `corr` at once, then one line for each target as the gateway
 
 ## Uninstall
 
-Settle each plan that is not settled first. An approver approves a pending plan with `seawall fix approve <plan>`, or lets it expire. Each applied step that you do not want to keep needs `seawall fix reverse <plan>` by an approver. The uninstall reverses nothing: a step that stays applied stays on the target.
+Settle each plan that is not settled first. An approver approves a pending plan with `seawall fix approve <plan>`, or lets it expire. Each applied step that you do not want to keep needs `seawall fix reverse <plan>` by an approver. For a plan whose state is `unknown`, run `seawall fix settle <target>`. The uninstall reverses nothing: a step that stays applied stays on the target.
 
 Keep the record checkable without the tool. Anchor it and export a copy before you uninstall:
 

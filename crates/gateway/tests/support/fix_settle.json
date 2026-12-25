@@ -1,0 +1,13 @@
+{
+  "ok": true,
+  "target": "web-1",
+  "plans": [
+    {
+      "plan_id": "p0123456789abcdef",
+      "state": "unknown",
+      "reason": "unreachable",
+      "wait_until": "1970-01-12T14:51:41Z"
+    }
+  ],
+  "fingerprint": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+}

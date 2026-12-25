@@ -179,6 +179,13 @@ impl ByHand {
              Do not run these when Seawall has applied this plan.\n",
             self.target, self.title, self.plan_id, self.not_after
         );
+        // Nobody knows whether the step of such a plan is applied, and `plan_show` does not give the state.
+        let settle = format!(
+            "If the state of this plan is unknown, run \"seawall fix settle {}\" first. Go on only when \
+             the state is then failed or reversed.",
+            self.target
+        );
+        text.push_str(&wrapped(&settle, "", ""));
         text.push_str(&wrapped(&self.warning, "", ""));
         text.push_str(
             "Save this whole text before step 1, because UNDO is in it. You cannot print it\n\
@@ -225,8 +232,8 @@ fn warning(target: &str, not_after: &str) -> String {
     format!(
         "Do not approve this plan after you start, and tell the other approvers. Otherwise Seawall \
          takes your change as the earlier state. A later \"seawall fix reverse\" then does not bring \
-         back the old setting. No command ends the plan. It stays open until {not_after}. Until then, \
-         Seawall makes and reverses no other fix for {target}."
+         back the old setting. While the plan waits for approval, no command ends it. It stays open \
+         until {not_after}. Until then, Seawall makes and reverses no other fix for {target}."
     )
 }
 

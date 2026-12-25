@@ -13,9 +13,9 @@ Other files in the folder are left out. A gap in the numbers is not an error her
 
 A trace names the actions of one spec, so each plan gets one trace for each spec. Every plan becomes `p1` in its traces, the one plan of the conform configs. The lines with no `corr`, such as the lines of `scope_check`, belong to no plan. So do the lines of a run, whose `corr` is the run's id. In a run of checks, the action is `check` or `retest`, and these are the `run`, `read`, gate, `check` and refusal lines. In a run of domains, the action is `run`, `daily`, `before_run`, `domain_daily`, `discover` or `outside_check`, and these are the `intent`, `proof`, `check`, refusal and `outcome` lines. The lines of an import of security data belong to no plan either. Their action is `import`, and their `corr` is the id of a run or of the import. The program counts and skips all of them.
 
-The table of "Trace conformance" in [specs/README.md](../../specs/README.md) maps each record line to its action in each spec. It also gives the state that each trace line carries. Any other kind or action of a plan line stops the program with exit 1. `specs/FixFlow.conform.cfg` allows no restart of the gateway. So a FixFlow trace ends before the first recovery line of its plan, and the program prints one line for it.
+The table of "Trace conformance" in [specs/README.md](../../specs/README.md) maps each record line to its action in each spec. It also gives the state that each trace line carries. Any other kind or action of a plan line stops the program with exit 1. `specs/FixFlow.conform.cfg` allows no restart of the gateway. It allows no `fix_settle` either. So a FixFlow trace ends before the first line of a recovery or of a `fix_settle`. The program prints one line for it.
 
-Each restart of the gateway writes at most one recovery line for a plan, and `specs/Record.conform.cfg` allows 4 restarts. So a plan with more than 4 recovery lines stops the program with exit 1, and the error names the plan.
+Each restart of the gateway writes at most one recovery line for a plan, and `specs/Record.conform.cfg` allows 4 restarts. So a plan with more than 4 recovery lines stops the program with exit 1, and the error names the plan. The lines of `fix_settle` do not count, because they need no restart.
 
 ## The signed-plans calls
 
@@ -34,7 +34,7 @@ cargo run --locked -p record-trace -- <record folder> <out folder>
 cargo run --locked -p record-trace -- --signed-plans <file> <out folder>
 ```
 
-The program creates the out folder when it is missing and replaces the trace files of the same names. For a FixFlow trace that ends early, it prints `record-trace: <plan id> fixflow trace ends before the recovery line <seq>`. The last line is `record-trace: <n> plans, <m> lines with no plan`.
+The program creates the out folder when it is missing and replaces the trace files of the same names. For a FixFlow trace that ends early, it prints `record-trace: <plan id> fixflow trace ends before the recovered line <seq>`. The last line is `record-trace: <n> plans, <m> lines with no plan`.
 
 With `--signed-plans`, the program prints `record-trace: signed-plans: the reverse of <plan id> is not in SignedPlans.tla: checked and skipped` for each reverse call. The last line is then `record-trace: signed-plans: <n> calls, <b> blocks`.
 
@@ -57,7 +57,7 @@ With `--signed-plans`, the program prints `record-trace: signed-plans: the rever
 cargo test -p record-trace --locked
 ```
 
-The unit tests convert a plan that applies, a plan whose health check fails, a person's reverse, a refusal and an expired plan. They also convert a recovery line, two recovery lines, and the record of a CI run in [docs/runs/fixes/](../../docs/runs/fixes/README.md). A record with a line out of order still converts. A record can mix the lines of a check run with the lines of a plan. The plan's traces then hold only the plan's lines, and the run's lines count as lines with no plan. So do the lines of an import. An unknown kind or action, a `corr` that is not a plan id and a line that is not an object fail. So does a plan with more than 4 recovery lines. A test checks that the bound of 4 equals `MaxRestarts` of `specs/Record.conform.cfg`. Another reads record files of any number in number order and skips a name that is not canonical.
+The unit tests convert a plan that applies, a plan whose health check fails, a person's reverse, a refusal and an expired plan. They also convert a recovery line, two recovery lines, five settlements of `fix_settle`, and the record of a CI run in [docs/runs/fixes/](../../docs/runs/fixes/README.md). A record with a line out of order still converts. A record can mix the lines of a check run with the lines of a plan. The plan's traces then hold only the plan's lines, and the run's lines count as lines with no plan. So do the lines of an import. An unknown kind or action, a `corr` that is not a plan id and a line that is not an object fail. So does a plan with more than 4 recovery lines. A test checks that the bound of 4 equals `MaxRestarts` of `specs/Record.conform.cfg`. Another reads record files of any number in number order and skips a name that is not canonical.
 
 For `--signed-plans`, the unit tests convert the fixture and check each line of its trace, the clock, and the message of each role. An applied observation of each refused role maps to a `Start`, a `TakeLock` and an applying `Claim`, not to an error. A call that is neither refused, applied nor cancelled, a malformed call and an eighth plan fail. So does a reverse that did not restore the object or wrote to standard error. An expired plan past the clock bound fails too. A test checks that the bound of 6 equals `MaxClock` of `specs/SignedPlans.conform.cfg`.
 

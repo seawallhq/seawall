@@ -1,14 +1,16 @@
-//! The fix commands of `seawall`: `fix plan`, the request of `fix approve`, and `fix reverse`.
+//! The fix commands of `seawall`: `fix plan`, the request of `fix approve`, `fix reverse` and `fix
+//! settle`.
 //! `commands/approve.rs` signs the plans of `fix approve` and writes the files of `fix export`.
 //!
 //! Each sends one request to the gateway socket through the exchange of `scope check` and
 //! `check`, and follows their output rules. The design is docs/designs/seawall.md: "7.
 //! `crates/cli/`", "CUJ 2: Approve and apply a reversible fix", "CUJ 3: A fix that can cut the
 //! tool's access", "Closed lists" (the step types and the health types) and "Processes on the
-//! tool's machine" (`fix_plan`, `fix_approve` and `fix_reverse`).
+//! tool's machine" (`fix_plan`, `fix_approve`, `fix_reverse` and `fix_settle`).
 //!
-//! Exit codes: 0 when `fix plan` made a plan, when `fix approve` ended `applied`, and when `fix
-//! reverse` ended `reversed`. 1 otherwise.
+//! Exit codes: 0 when `fix plan` made a plan, when `fix approve` ended `applied`, when `fix
+//! reverse` ended `reversed`, and when `fix settle` left no plan of the target `unknown` or
+//! `reverse_failed`. 1 otherwise.
 
 use std::path::Path;
 use std::time::Duration;
@@ -20,8 +22,8 @@ use serde_json::{Map, Value};
 
 use super::check::{check_check_item, check_line};
 use crate::gateway::{
-    Limits, ask, check_list, entries, parse_gateway, refusal, request, response_fingerprint,
-    str_of, string_or_null,
+    Limits, ask, check_list, entries, parse_answer, parse_gateway, refusal, request,
+    response_fingerprint, str_of, string_or_null,
 };
 use crate::output::Outcome;
 
@@ -60,6 +62,14 @@ const FIX_APPROVE_LIMITS: Limits = Limits {
 /// `fix reverse`: one executor request of at most 180 seconds, so 300 leaves room.
 const FIX_REVERSE_LIMITS: Limits = Limits {
     read_timeout: Duration::from_secs(300),
+    max_response: MAX_RESPONSE,
+    timeout_hint: PLAN_HINT,
+};
+
+/// `fix settle`: the read of the record and the steps for the target. The gateway crate gives their
+/// sum, 330 seconds, and a minute is added.
+const FIX_SETTLE_LIMITS: Limits = Limits {
+    read_timeout: Duration::from_secs(gateway::limits::FIX_SETTLE_SECONDS + 60),
     max_response: MAX_RESPONSE,
     timeout_hint: PLAN_HINT,
 };
@@ -315,8 +325,13 @@ fn fix_card(plan: &Map<String, Value>, target: &str) -> Result<Vec<String>, Stri
 }
 
 /// Sends `fix_approve` with the signature of the plan's block. `commands/approve.rs` gets the
-/// block and the signature.
-pub(crate) fn approve_signed(socket: &Path, plan_id: &str, signature: &str) -> Outcome {
+/// block, with the plan id and the target, and the signature.
+pub(crate) fn approve_signed(
+    socket: &Path,
+    plan_id: &str,
+    target: &str,
+    signature: &str,
+) -> Outcome {
     let request = request(
         "fix_approve",
         vec![
@@ -325,7 +340,7 @@ pub(crate) fn approve_signed(socket: &Path, plan_id: &str, signature: &str) -> O
         ],
     );
     ask(socket, request, &FIX_APPROVE_LIMITS, |line| {
-        run_outcome(line, Run::Approve)
+        run_outcome(line, Run::Approve(target))
     })
 }
 
@@ -336,17 +351,26 @@ pub(crate) fn reverse(socket: &Path, plan_id: &str) -> Outcome {
     })
 }
 
+/// Sends `fix_settle` for a target.
+pub(crate) fn settle(socket: &Path, target: &str) -> Outcome {
+    let request = request("fix_settle", vec![("target", Value::from(target))]);
+    ask(socket, request, &FIX_SETTLE_LIMITS, |line| {
+        settle_outcome(line, target)
+    })
+}
+
 /// A request that runs a plan.
-#[derive(Clone, Copy, PartialEq)]
-enum Run {
-    Approve,
+#[derive(Clone, Copy)]
+enum Run<'a> {
+    /// With the target of the plan's block, which a refusal does not hold.
+    Approve(&'a str),
     Reverse,
 }
 
-impl Run {
+impl Run<'_> {
     fn command(self) -> &'static str {
         match self {
-            Run::Approve => "fix approve",
+            Run::Approve(_) => "fix approve",
             Run::Reverse => "fix reverse",
         }
     }
@@ -354,18 +378,19 @@ impl Run {
     /// The plan state of exit 0.
     fn success(self) -> &'static str {
         match self {
-            Run::Approve => "applied",
+            Run::Approve(_) => "applied",
             Run::Reverse => "reversed",
         }
     }
 }
 
-/// The command that restarts the gateway, which settles a plan in state `unknown`.
+/// The command that restarts the gateway. Its recovery takes the scope entry with the name of the
+/// target, also with a new host key.
 const RESTART: &str = "restart the gateway: sudo systemctl restart seawall-gatewayd.service";
 
 /// The line before the advice when the gateway could not write the outcome of the plan.
-const REPAIR_RECORD: &str = "what to do first: repair the write of the record, because a gateway \
-                             that cannot write its recovery line does not start";
+const REPAIR_RECORD: &str = "what to do first: repair the write of the record, because the \
+                             settlement of the plan must write its line";
 
 /// Until when the signed block can still run.
 #[derive(Clone, Copy, PartialEq)]
@@ -376,21 +401,26 @@ enum Wait {
     Only,
     /// The person can wait for the end of the plan in place of the repair.
     Instead,
+    /// With a new host key on the machine, only the end of the plan and a restart help.
+    NewHostKey,
 }
 
-/// What a person does after a `fix approve` that ended `unknown`: one line for each `reason` and
-/// `cancel_error` of the response. docs/agents.md, "seawall fix approve", has the same table.
-fn unknown_advice(response: &Map<String, Value>) -> String {
-    let field = |key: &str| response.get(key).and_then(Value::as_str);
+/// What a person does about the plan `plan` of `target` that `fix approve` or `fix settle` left
+/// `unknown`: one line for each `reason` and `cancel_error` of the plan's answer. docs/agents.md,
+/// "seawall fix approve", has the same table.
+fn unknown_advice(plan: &Map<String, Value>, target: &str) -> String {
+    let settle = format!("run seawall fix settle {target}");
+    let field = |key: &str| plan.get(key).and_then(Value::as_str);
     let cancel = field("cancel_error");
     let (repair, wait) = match field("reason") {
         None | Some("plan_in_use") => {
-            let id = str_of(response.get("plan_id"));
+            let id = str_of(plan.get("plan_id"));
             return format!(
-                "what to do: run seawall fix reverse {id} first. When that changes nothing, {RESTART}"
+                "what to do: run seawall fix reverse {id} first. When that changes nothing, {settle}"
             );
         }
         Some("block_not_used") => cancel_advice(cancel),
+        Some(reason @ "target_changed") => (reason_advice(reason), Wait::NewHostKey),
         Some(reason) => (reason_advice(reason), Wait::NoHelp),
     };
     let until = match field("wait_until") {
@@ -399,11 +429,15 @@ fn unknown_advice(response: &Map<String, Value>) -> String {
         None => "5 minutes after the plan's not-after time".into(),
     };
     match wait {
-        Wait::NoHelp => format!("what to do: {repair}. Then {RESTART}"),
-        Wait::Only => format!("what to do: {repair}: wait until {until}. Then {RESTART}"),
+        Wait::NoHelp => format!("what to do: {repair}. Then {settle}"),
+        Wait::Only => format!("what to do: {repair}: wait until {until}. Then {settle}"),
         Wait::Instead => format!(
-            "what to do: {repair}. Then {RESTART}. If this cannot be repaired, wait until {until} \
-             and then restart the gateway"
+            "what to do: {repair}. Then {settle}. If this cannot be repaired, wait until {until} \
+             and then run the same command"
+        ),
+        Wait::NewHostKey => format!(
+            "what to do: {repair}. Then {settle}. If that machine has a new host key, wait until \
+             {until} and then {RESTART}"
         ),
     }
 }
@@ -460,6 +494,14 @@ fn cancel_advice(error: Option<&str>) -> (String, Wait) {
                 Wait::Only,
             );
         }
+        Some("plan_malformed") => {
+            return (
+                "the gateway cannot read the signed block, which usually comes from an earlier \
+                 version, and there is nothing to repair"
+                    .into(),
+                Wait::Only,
+            );
+        }
         Some("key_unknown") => {
             "the key is not in the approvers file of the tool's machine: put its line back if \
              somebody removed it by mistake"
@@ -512,7 +554,10 @@ fn run_outcome(line: &[u8], run: Run) -> Outcome {
     };
     let id = str_of(response.get("plan_id"));
     let state = str_of(response.get("state"));
-    let unknown = run == Run::Approve && state == "unknown";
+    let unknown = match run {
+        Run::Approve(target) if state == "unknown" => Some(target),
+        _ => None,
+    };
     if let Some(mut outcome) = refusal(&response, run.command()) {
         // `record_failed` after the intent: the flow finished, and the response says how.
         if response.contains_key("plan_id") {
@@ -521,9 +566,9 @@ fn run_outcome(line: &[u8], run: Run) -> Outcome {
         if response.contains_key("state") {
             outcome.lines.push(format!("state: {state}"));
         }
-        if unknown {
+        if let Some(target) = unknown {
             outcome.lines.push(REPAIR_RECORD.into());
-            outcome.lines.push(unknown_advice(&response));
+            outcome.lines.push(unknown_advice(&response, target));
         }
         return outcome;
     }
@@ -545,8 +590,8 @@ fn run_outcome(line: &[u8], run: Run) -> Outcome {
             format!("health {words} failed {reason}")
         });
     }
-    if unknown {
-        lines.push(unknown_advice(&response));
+    if let Some(target) = unknown {
+        lines.push(unknown_advice(&response, target));
     }
     let success = state == run.success();
     Outcome {
@@ -558,6 +603,80 @@ fn run_outcome(line: &[u8], run: Run) -> Outcome {
     }
 }
 
+/// The outcome of a `fix_settle` response line for `target`: the lines of each plan, with what to do
+/// for one that is still `unknown`, and of each plan whose failed reverse keeps the target busy.
+fn settle_outcome(line: &[u8], target: &str) -> Outcome {
+    let response = match parse_settle(line) {
+        Ok(response) => response,
+        Err(detail) => return Outcome::failure("bad_response", detail, None),
+    };
+    let refused = refusal(&response, "fix settle");
+    let plan_lines = |id: &str, state: &str| {
+        [
+            format!("plan: {id}"),
+            format!("target: {target}"),
+            format!("state: {state}"),
+        ]
+    };
+    let mut lines = Vec::new();
+    let mut unknown = Vec::new();
+    for plan in entries(&response, "plans").filter_map(Value::as_object) {
+        let id = str_of(plan.get("plan_id"));
+        let state = str_of(plan.get("state"));
+        lines.extend(plan_lines(id, state));
+        if state != "unknown" {
+            continue;
+        }
+        unknown.push(id);
+        // In `record_failed`, a plan with no reason that the target does not list has no line yet,
+        // and nothing else to repair.
+        let listed = plan.get("listed") == Some(&Value::Bool(true));
+        let again = refused.is_some() && !listed && !plan.contains_key("reason");
+        lines.push(if again {
+            format!("what to do: run seawall fix settle {target} again")
+        } else {
+            unknown_advice(plan, target)
+        });
+    }
+    if let Some(mut outcome) = refused {
+        if !unknown.is_empty() {
+            lines.insert(0, REPAIR_RECORD.into());
+        }
+        if let Some(time) = response.get("next_try").and_then(Value::as_str) {
+            lines.push(format!("next try: {time}"));
+        }
+        outcome.lines = lines;
+        return outcome;
+    }
+    let mut left = Vec::new();
+    if !unknown.is_empty() {
+        left.push(format!("still unknown: {}", unknown.join(" ")));
+    }
+    let failed: Vec<&str> = entries(&response, "reverse_failed")
+        .filter_map(Value::as_str)
+        .collect();
+    for id in &failed {
+        lines.extend(plan_lines(id, "reverse_failed"));
+        lines.push(format!(
+            "what to do: run seawall fix reverse {id}. When that changes nothing, {RESTART}"
+        ));
+    }
+    if !failed.is_empty() {
+        let ids = failed.join(" ");
+        left.push(format!("{target} is still busy, reverse failed: {ids}"));
+    }
+    if lines.is_empty() {
+        lines.push(format!("no plan of {target} has an unknown end"));
+    }
+    Outcome {
+        lines,
+        error_text: (!left.is_empty()).then(|| format!("fix settle: {}", left.join(". "))),
+        fingerprint: response_fingerprint(&response),
+        code: if left.is_empty() { 0 } else { 1 },
+        json: response,
+    }
+}
+
 /// A field of a response and the form of its string.
 type Field = (&'static str, fn(&str) -> bool);
 
@@ -566,16 +685,78 @@ const PLAN_ID: Field = ("plan_id", valid_plan_id);
 /// A plan state is a lower-case word, as a refusal reason is.
 const STATE: Field = ("state", valid_table_id);
 
-/// The fields that an `unknown` end of `fix_approve` can have.
+const TARGET: Field = ("target", valid_target_name);
+
+fn valid_time(time: &str) -> bool {
+    parse_utc(time).is_ok()
+}
+
+/// The fields that an `unknown` end of `fix_approve` or `fix_settle` can have.
 const UNKNOWN_FIELDS: [Field; 3] = [
     ("reason", valid_table_id),
     ("cancel_error", valid_table_id),
-    ("wait_until", |time| parse_utc(time).is_ok()),
+    ("wait_until", valid_time),
 ];
 
 /// True when the value is a string of this form.
 fn has_form(value: Option<&Value>, form: fn(&str) -> bool) -> bool {
     value.and_then(Value::as_str).is_some_and(form)
+}
+
+/// Checks that each of these fields that `map` has is of its form. `what` names the map in the error.
+fn check_optional(map: &Map<String, Value>, what: &str, fields: &[Field]) -> Result<(), String> {
+    for (key, form) in fields {
+        if map.contains_key(*key) && !has_form(map.get(*key), *form) {
+            return Err(format!("{what}'s {key} does not have its form"));
+        }
+    }
+    Ok(())
+}
+
+/// Checks the form of a `fix_settle` response: the form of every response, the `target` and the
+/// `plans`, which a refusal can leave out, the plan ids in `reverse_failed` when it is there, and the
+/// `next_try` of a refusal. Only an answer with no plan can come without a fingerprint. As in
+/// [`parse_run`], each string that the command prints has a closed form.
+fn parse_settle(line: &[u8]) -> Result<Map<String, Value>, String> {
+    let map = parse_answer(line)?;
+    let accepted = map.get("ok") == Some(&Value::Bool(true));
+    if accepted && !has_form(map.get(TARGET.0), TARGET.1) {
+        return Err("the response has no target of its form".into());
+    }
+    check_optional(&map, "a refusal", &[TARGET, ("next_try", valid_time)])?;
+    if accepted || map.contains_key("plans") {
+        check_list(&map, "plans", check_settled_plan)?;
+    }
+    if map.contains_key("reverse_failed") {
+        check_list(&map, "reverse_failed", |id| {
+            has_form(Some(id), valid_plan_id)
+                .then_some(())
+                .ok_or_else(|| "a plan id of reverse_failed does not have its form".into())
+        })?;
+    }
+    if accepted && entries(&map, "plans").next().is_some() && !map.contains_key("fingerprint") {
+        return Err("the response has no fingerprint".into());
+    }
+    Ok(map)
+}
+
+/// A plan in a `fix_settle` response.
+fn check_settled_plan(plan: &Value) -> Result<(), String> {
+    let Value::Object(plan) = plan else {
+        return Err("a plan is not a JSON object".into());
+    };
+    for (key, form) in [PLAN_ID, STATE] {
+        if !has_form(plan.get(key), form) {
+            return Err(format!("a plan has no {key} of its form"));
+        }
+    }
+    if plan
+        .get("listed")
+        .is_some_and(|listed| !listed.is_boolean())
+    {
+        return Err("a plan's listed is not a bool".into());
+    }
+    check_optional(plan, "a plan", &UNKNOWN_FIELDS)
 }
 
 /// Checks the form of a `fix_approve` or `fix_reverse` response: the form of every response, a
@@ -586,27 +767,20 @@ fn has_form(value: Option<&Value>, form: fn(&str) -> bool) -> bool {
 /// the value.
 fn parse_run(line: &[u8], run: Run) -> Result<Map<String, Value>, String> {
     let map = parse_gateway(line)?;
-    if run == Run::Approve {
-        for (key, form) in UNKNOWN_FIELDS {
-            if map.contains_key(key) && !has_form(map.get(key), form) {
-                return Err(format!("the response's {key} does not have its form"));
-            }
-        }
+    let approve = matches!(run, Run::Approve(_));
+    if approve {
+        check_optional(&map, "the response", &UNKNOWN_FIELDS)?;
     }
     if map.get("ok") == Some(&Value::Bool(false)) {
-        for (key, form) in [PLAN_ID, STATE] {
-            if map.contains_key(key) && !has_form(map.get(key), form) {
-                return Err(format!("a refusal's {key} does not have its form"));
-            }
-        }
+        check_optional(&map, "a refusal", &[PLAN_ID, STATE])?;
         return Ok(map);
     }
-    for (key, form) in [PLAN_ID, ("target", valid_target_name), STATE] {
+    for (key, form) in [PLAN_ID, TARGET, STATE] {
         if !has_form(map.get(key), form) {
             return Err(format!("the response has no {key} of its form"));
         }
     }
-    if run == Run::Approve {
+    if approve {
         let Some(health) = map.get("health").and_then(Value::as_array) else {
             return Err("the response has no health array".into());
         };
@@ -869,11 +1043,15 @@ mod tests {
         assert!(FIX_PLAN_LIMITS.read_timeout >= longest);
     }
 
-    /// The limits are at least the longest `fix_approve` and `fix_reverse`, plus a minute, so the
-    /// gateway answers before the command gives up.
+    /// The limits are at least the longest `fix_approve`, `fix_reverse` and `fix_settle`, plus a minute, so
+    /// the gateway answers before the command gives up.
     #[test]
-    fn the_approve_and_reverse_limits_cover_the_gateway() {
-        use gateway::limits::{EXECUTOR_SECONDS, FIX_APPROVE_SECONDS};
+    fn the_approve_reverse_and_settle_limits_cover_the_gateway() {
+        use gateway::limits::{EXECUTOR_SECONDS, FIX_APPROVE_SECONDS, FIX_SETTLE_SECONDS};
+        let settle = Duration::from_secs(FIX_SETTLE_SECONDS + 60);
+        assert!(FIX_SETTLE_LIMITS.read_timeout >= settle);
+        // After a timeout, the gateway can still finish the attempt.
+        assert_eq!(FIX_SETTLE_LIMITS.timeout_hint, PLAN_HINT);
         let approve = Duration::from_secs(FIX_APPROVE_SECONDS + 60);
         assert!(FIX_APPROVE_LIMITS.read_timeout >= approve);
         let reverse = Duration::from_secs(EXECUTOR_SECONDS + 60);
@@ -985,7 +1163,7 @@ mod tests {
     }
 
     fn approve_of(response: Value) -> Outcome {
-        run_outcome(response.to_string().as_bytes(), Run::Approve)
+        run_outcome(response.to_string().as_bytes(), Run::Approve("web-1"))
     }
 
     fn reverse_of(response: Value) -> Outcome {
@@ -996,7 +1174,7 @@ mod tests {
         json!({"ok": true, "plan_id": ID, "target": "web-1", "state": state, "health": health, "fingerprint": FP})
     }
 
-    const RESTARTS: &str = "restart the gateway: sudo systemctl restart seawall-gatewayd.service";
+    const SETTLES: &str = "run seawall fix settle web-1";
     const UNTIL: &str = "2026-12-25T10:05:00Z";
 
     /// The response of a plan that ended `unknown`, with these fields.
@@ -1014,9 +1192,22 @@ mod tests {
         response
     }
 
-    /// The last line, which holds the advice.
+    fn settle_of(response: Value) -> Outcome {
+        settle_outcome(response.to_string().as_bytes(), "web-1")
+    }
+
+    /// The response of a `fix_settle` that left these plans.
+    fn settle_response(plans: Value) -> Value {
+        json!({"ok": true, "target": "web-1", "plans": plans, "fingerprint": FP})
+    }
+
+    /// The last line, which holds the advice. A plan of `fix settle` with the same fields gets the same
+    /// advice.
     fn advice_of(response: Value) -> String {
+        let settled = settle_of(settle_response(json!([response.clone()])));
+        assert_eq!(settled.code, 1);
         let o = approve_of(response);
+        assert_eq!(settled.lines, o.lines);
         assert_eq!(o.code, 1);
         assert_eq!(
             o.error_text,
@@ -1031,15 +1222,10 @@ mod tests {
     fn approve_unknown_says_what_to_repair_for_each_reason() {
         // A reason that the plan's end does not repair has no time to wait until, whatever the
         // `cancel` said.
-        let rows: [(&[&str], &str); 11] = [
+        let rows: [(&[&str], &str); 10] = [
             (
                 &["scope_file_invalid", "not_in_scope"],
                 "repair the scope file, or put the target back into it",
-            ),
-            (
-                &["target_changed"],
-                "the scope file gives the target another address or host key than at the apply: \
-                 make sure that the entry names the machine that got the plan",
             ),
             (
                 &["read_key_invalid"],
@@ -1088,11 +1274,21 @@ mod tests {
                 for cancel in [None, Some("key_revoked"), Some("unreachable")] {
                     assert_eq!(
                         advice_of(unknown_response(Some(reason), cancel, Some(UNTIL))),
-                        format!("what to do: {repair}. Then {RESTARTS}")
+                        format!("what to do: {repair}. Then {SETTLES}")
                     );
                 }
             }
         }
+        // Only a restart settles a plan of a machine that has a new host key.
+        assert_eq!(
+            advice_of(unknown_response(Some("target_changed"), None, Some(UNTIL))),
+            format!(
+                "what to do: the scope file gives the target another address or host key than at \
+                 the apply: make sure that the entry names the machine that got the plan. Then \
+                 {SETTLES}. If that machine has a new host key, wait until {UNTIL} and then restart \
+                 the gateway: sudo systemctl restart seawall-gatewayd.service"
+            )
+        );
     }
 
     #[test]
@@ -1106,10 +1302,21 @@ mod tests {
                 )),
                 format!(
                     "what to do: the gateway sends no cancel for this key, and there is nothing \
-                     to repair: wait until {UNTIL}. Then {RESTARTS}"
+                     to repair: wait until {UNTIL}. Then {SETTLES}"
                 )
             );
         }
+        assert_eq!(
+            advice_of(unknown_response(
+                Some("block_not_used"),
+                Some("plan_malformed"),
+                Some(UNTIL)
+            )),
+            format!(
+                "what to do: the gateway cannot read the signed block, which usually comes from an \
+                 earlier version, and there is nothing to repair: wait until {UNTIL}. Then {SETTLES}"
+            )
+        );
         let rows: [(&[Option<&str>], &str); 12] = [
             (
                 &[Some("key_unknown")],
@@ -1182,8 +1389,8 @@ mod tests {
                     assert_eq!(
                         advice_of(unknown_response(Some("block_not_used"), *error, until)),
                         format!(
-                            "what to do: {repair}. Then {RESTARTS}. If this cannot be repaired, \
-                             wait until {words} and then restart the gateway"
+                            "what to do: {repair}. Then {SETTLES}. If this cannot be repaired, \
+                             wait until {words} and then run the same command"
                         )
                     );
                 }
@@ -1194,7 +1401,7 @@ mod tests {
     #[test]
     fn approve_unknown_with_a_plan_that_can_be_applied_names_the_reverse_first() {
         let advice = format!(
-            "what to do: run seawall fix reverse {ID} first. When that changes nothing, {RESTARTS}"
+            "what to do: run seawall fix reverse {ID} first. When that changes nothing, {SETTLES}"
         );
         for reason in [None, Some("plan_in_use")] {
             for until in [None, Some(UNTIL)] {
@@ -1217,13 +1424,13 @@ mod tests {
         for (reason, advice) in [
             (
                 Some("unreachable"),
-                format!("what to do: repair the connection to the target. Then {RESTARTS}"),
+                format!("what to do: repair the connection to the target. Then {SETTLES}"),
             ),
             (
                 None,
                 format!(
                     "what to do: run seawall fix reverse {ID} first. When that changes nothing, \
-                     {RESTARTS}"
+                     {SETTLES}"
                 ),
             ),
         ] {
@@ -1238,9 +1445,7 @@ mod tests {
                 [
                     format!("plan: {ID}"),
                     "state: unknown".into(),
-                    "what to do first: repair the write of the record, because a gateway that \
-                     cannot write its recovery line does not start"
-                        .into(),
+                    REPAIR_RECORD.into(),
                     advice,
                 ]
             );
@@ -1276,6 +1481,153 @@ mod tests {
                     format!("the response's {key} does not have its form")
                 );
             }
+        }
+    }
+
+    #[test]
+    fn settle_prints_each_plan_and_exits_0_when_none_is_left_unknown() {
+        let other = "pfedcba9876543210";
+        let o = settle_of(settle_response(json!([
+            {"plan_id": ID, "state": "failed"},
+            {"plan_id": other, "state": "reversed"},
+        ])));
+        assert_eq!((o.code, o.error_text), (0, None));
+        assert_eq!(o.fingerprint.as_deref(), Some(FP));
+        let settled = [
+            format!("plan: {ID}"),
+            "target: web-1".into(),
+            "state: failed".into(),
+            format!("plan: {other}"),
+            "target: web-1".into(),
+            "state: reversed".into(),
+        ];
+        assert_eq!(o.lines, settled);
+
+        // One plan that is still `unknown` is enough for exit 1.
+        let o = settle_of(settle_response(json!([
+            {"plan_id": ID, "state": "failed"},
+            {"plan_id": other, "state": "unknown", "reason": "write_lock_held"},
+        ])));
+        assert_eq!(o.code, 1);
+        assert_eq!(
+            o.error_text,
+            Some(format!("fix settle: still unknown: {other}"))
+        );
+        assert_eq!(o.lines.len(), 7, "{:?}", o.lines);
+        assert!(o.lines[6].starts_with("what to do: "), "{:?}", o.lines);
+
+        // Nothing to settle: no line in the record, so no fingerprint.
+        let o = settle_of(json!({"ok": true, "target": "web-1", "plans": []}));
+        assert_eq!((o.code, o.error_text, o.fingerprint), (0, None, None));
+        assert_eq!(o.lines, ["no plan of web-1 has an unknown end"]);
+
+        // A plan whose reverse failed keeps the target busy, with and without a plan to settle.
+        let failed = [
+            format!("plan: {other}"),
+            "target: web-1".into(),
+            "state: reverse_failed".into(),
+            format!(
+                "what to do: run seawall fix reverse {other}. When that changes nothing, {RESTART}"
+            ),
+        ];
+        let busy = format!("web-1 is still busy, reverse failed: {other}");
+        let mut response = json!({"ok": true, "target": "web-1", "plans": []});
+        response["reverse_failed"] = json!([other]);
+        let o = settle_of(response);
+        assert_eq!(
+            (o.code, o.error_text),
+            (1, Some(format!("fix settle: {busy}")))
+        );
+        assert_eq!(o.lines, failed);
+        let mut response = settle_response(json!([{"plan_id": ID, "state": "unknown"}]));
+        response["reverse_failed"] = json!([other]);
+        let o = settle_of(response);
+        assert_eq!(
+            o.error_text,
+            Some(format!("fix settle: still unknown: {ID}. {busy}"))
+        );
+        assert_eq!(o.lines[4..], failed);
+    }
+
+    #[test]
+    fn settle_refusals_exit_1() {
+        for (reason, fingerprint) in [("target_busy", None), ("not_in_scope", Some(FP))] {
+            let mut response = json!({"ok": false, "error": reason});
+            if let Some(fingerprint) = fingerprint {
+                response["fingerprint"] = json!(fingerprint);
+            }
+            let o = settle_of(response);
+            assert_eq!(o.code, 1);
+            assert!(o.lines.is_empty(), "{:?}", o.lines);
+            assert_eq!(o.error_text, Some(format!("fix settle refused: {reason}")));
+            assert_eq!(o.fingerprint.as_deref(), fingerprint);
+        }
+        let o = settle_of(json!({"ok": false, "error": "settle_wait", "next_try": UNTIL}));
+        assert_eq!(o.code, 1);
+        assert_eq!(o.lines, [format!("next try: {UNTIL}")]);
+
+        // The first plan got its line. The steps settled the second one, whose line failed. The target
+        // lists the third one, so another settlement does not end it.
+        let other = "pfedcba9876543210";
+        let listed = "p00112233aabbccdd";
+        let o = settle_of(
+            json!({"ok": false, "error": "record_failed", "target": "web-1", "plans": [
+                {"plan_id": ID, "state": "failed"},
+                {"plan_id": other, "state": "unknown", "wait_until": UNTIL},
+                {"plan_id": listed, "state": "unknown", "listed": true},
+            ]}),
+        );
+        assert_eq!(o.code, 1);
+        assert_eq!(
+            o.lines,
+            [
+                REPAIR_RECORD.to_string(),
+                format!("plan: {ID}"),
+                "target: web-1".into(),
+                "state: failed".into(),
+                format!("plan: {other}"),
+                "target: web-1".into(),
+                "state: unknown".into(),
+                "what to do: run seawall fix settle web-1 again".into(),
+                format!("plan: {listed}"),
+                "target: web-1".into(),
+                "state: unknown".into(),
+                format!(
+                    "what to do: run seawall fix reverse {listed} first. When that changes nothing, \
+                     {SETTLES}"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn bad_settle_forms() {
+        let plan = |key: &str, value: Value| {
+            let mut plan = json!({"plan_id": ID, "state": "unknown"});
+            plan[key] = value;
+            settle_response(json!([plan]))
+        };
+        for response in [
+            json!({"ok": true, "plans": []}),
+            json!({"ok": true, "target": "web-1"}),
+            json!({"ok": true, "target": "web-1\u{1b}[2K", "plans": []}),
+            // Plans without a fingerprint.
+            json!({"ok": true, "target": "web-1", "plans": [{"plan_id": ID, "state": "failed"}]}),
+            settle_response(json!([ID])),
+            plan("plan_id", json!("p1\nstate: failed")),
+            plan("state", json!("failed\u{202e}")),
+            plan("state", Value::Null),
+            plan("reason", json!("a\nb")),
+            plan("cancel_error", json!(1)),
+            plan("wait_until", json!("tomorrow")),
+            plan("listed", json!("yes")),
+            json!({"ok": true, "target": "web-1", "plans": [], "reverse_failed": ID}),
+            json!({"ok": true, "target": "web-1", "plans": [], "reverse_failed": ["p1\nstate: failed"]}),
+            json!({"ok": false, "error": "settle_wait", "next_try": "soon"}),
+            json!({"ok": false, "error": "record_failed", "target": 1}),
+            json!({"ok": false, "error": "record_failed", "plans": [{"plan_id": ID}]}),
+        ] {
+            bad_response(&settle_of(response));
         }
     }
 

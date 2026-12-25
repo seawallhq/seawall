@@ -4,15 +4,17 @@
 (* processes of the write modes with their lock, the saved state, the      *)
 (* guard timer, the person's reverse, a lost connection, a crash or a      *)
 (* reboot, the uninstall commands, the settlement of a failed apply in the *)
-(* running gateway, and a restart of the gateway with the steps of its     *)
-(* recovery. The requests that the gateway sent before go on meanwhile.    *)
+(* running gateway, the operation fix_settle, and a restart of the gateway *)
+(* with the steps of its recovery. The requests that the gateway sent      *)
+(* before go on meanwhile.                                                 *)
 (*                                                                         *)
 (* It follows docs/designs/seawall.md, "The helper", "Processes on the     *)
-(* tool's machine" (fix_approve, fix_reverse) and "Non-Functional          *)
-(* Requirements" (Uninstall), and the code of crates/helper/src/write.rs,  *)
-(* runner.rs and saved.rs, of crates/protocol/src/recipe.rs and of         *)
-(* crates/gateway/src/fix_flow.rs and recover.rs. specs/README.md says     *)
-(* what each part stands for and where the model is coarser than the code. *)
+(* tool's machine" (fix_approve, fix_reverse, fix_settle) and              *)
+(* "Non-Functional Requirements" (Uninstall), and the code of              *)
+(* crates/helper/src/write.rs, runner.rs and saved.rs, of                  *)
+(* crates/protocol/src/recipe.rs and of crates/gateway/src/fix_flow.rs and *)
+(* recover.rs. specs/README.md says what each part stands for and where    *)
+(* the model is coarser than the code.                                     *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
@@ -35,6 +37,8 @@ CONSTANTS
     MaxRestarts,    \* the number of restarts of the gateway in a behavior
     SettleFailed,   \* AppliedConfirmedOrReversed: the running gateway uses up the block of an apply that
                     \* failed or got no answer, and reads the target, before it records failed
+    SettleUnknown,  \* no guard: fix_settle runs the recovery steps for unknown plans in the running gateway
+    SettleAlone,    \* OneApplyAtATime: fix_settle starts only while no other plan of the target is pending or running
     EarlyEnd,       \* no guard: the executor can end an apply before the helper starts, while the target
                     \* is reachable. FALSE only in the seeds that need the gateway without SettleFailed
     MarkInUse       \* AppliedConfirmedOrReversed: apply exits 3 when another run holds the plan
@@ -49,12 +53,14 @@ Roles == {"apply", "replay", "confirm", "reverse", "timer"}
 \* 0, 1, 2 or 3, or no result.
 Results == {"r0", "r1", "r2", "r3", "lost"}
 \* The plan states of the gateway that hold the target. "settling" is the
-\* settlement of an apply that failed or got no answer, and "unreached" an
-\* apply of which the gateway sent nothing.
-Busy == {"pending", "approved", "applying", "settling", "unreached", "health", "confirming", "rev_wait",
-         "reversing", "reverse_failed", "unknown"}
+\* settlement of an apply that failed or got no answer, "resettling" is a
+\* fix_settle of an unknown plan, and "unreached" is an apply of which the
+\* gateway sent nothing.
+Busy == {"pending", "approved", "applying", "settling", "resettling", "unreached", "health",
+         "confirming", "rev_wait", "reversing", "reverse_failed", "unknown"}
 \* The plan states of a run, between the approval and its outcome.
-Running == {"approved", "applying", "settling", "unreached", "health", "confirming", "rev_wait", "reversing"}
+Running == {"approved", "applying", "settling", "resettling", "unreached", "health", "confirming",
+            "rev_wait", "reversing"}
 
 VARIABLES
     fact,        \* fact[p]: the fact that the step of p changes, "orig" or "changed"
@@ -107,9 +113,9 @@ Init ==
 (* Helpers *)
 
 RecVars == <<rec, expired, restarts>>
-\* No request runs before the recovery at a start ends. A settlement in the
-\* running gateway holds back no request.
-Serving == \A p \in Plans : rec[p] = "no" \/ gw[p] = "settling"
+\* No request runs before the recovery at a start ends. A settlement or a
+\* fix_settle in the running gateway holds back no request.
+Serving == \A p \in Plans : rec[p] = "no" \/ gw[p] \in {"settling", "resettling"}
 Request == Serving /\ UNCHANGED RecVars
 
 SetPc(p, r, v) == pc' = [pc EXCEPT ![p][r] = v]
@@ -504,6 +510,22 @@ GwSettle(p) ==
     /\ UNCHANGED <<fact, saved, marker, timer, lock, guard, revFrom, toolUp,
                    uninstalled, revOk, nonce, faults, replays, expired, restarts, lines>>
 
+\* fix_settle: a person repaired the cause and the running gateway takes the
+\* steps of the recovery for an unknown plan (RecCancel to RecKeep). With
+\* SettleAlone, it starts only while no other plan of the target is pending or
+\* runs. The code moves every unknown plan of the target at once. The model
+\* moves one (specs/README.md).
+GwStartSettle(p) ==
+    /\ UNCHANGED given
+    /\ Serving
+    /\ SettleUnknown
+    /\ gw[p] = "unknown"
+    /\ SettleAlone => \A q \in Plans \ {p} : gw[q] \notin {"pending"} \cup Running
+    /\ gw' = [gw EXCEPT ![p] = "resettling"]
+    /\ rec' = [rec EXCEPT ![p] = "cancel"]
+    /\ UNCHANGED <<fact, saved, marker, timer, pc, lock, guard, revFrom, toolUp,
+                   uninstalled, revOk, nonce, faults, replays, expired, restarts, lines>>
+
 \* outcome apply failed: nothing left the gateway, or the last step of the
 \* settlement, inspect pending, does not list the plan. Without SettleFailed,
 \* the answer alone gives failed: the helper exited 1 or the request never
@@ -659,7 +681,8 @@ Drop ==
 
 (* Recovery at a start of the gateway. A request that the gateway sent     *)
 (* before goes on: the executor does not stop it. The settlement of a      *)
-(* failed apply in the running gateway takes its steps up to RecLock.      *)
+(* failed apply in the running gateway takes its steps up to RecLock, and  *)
+(* fix_settle takes them all.                                              *)
 
 Target == <<fact, saved, marker, timer, lock>>
 Rest == <<guard, revFrom, toolUp, uninstalled, revOk, faults, replays>>
@@ -668,7 +691,8 @@ Open == {"unreached", "applying", "health", "confirming", "rev_wait", "reversing
 
 \* The gateway ends and starts again. A plan with no apply intent is lost.
 \* Nobody reads the results of the old requests. A restart during a settlement
-\* leaves the apply intent with no outcome, as one during the apply does.
+\* leaves the apply intent with no outcome, as one during the apply does. One
+\* during a fix_settle leaves the last line of the plan, an outcome unknown.
 Restart ==
     /\ UNCHANGED given
     /\ restarts < MaxRestarts
@@ -678,7 +702,8 @@ Restart ==
     /\ \E sent \in {"dropped", "unreached"} :
           /\ gw' = [p \in Plans |-> IF gw[p] = "pending" THEN "dropped"
                                     ELSE IF gw[p] = "approved" THEN sent
-                                    ELSE IF gw[p] = "settling" THEN "applying" ELSE gw[p]]
+                                    ELSE IF gw[p] = "settling" THEN "applying"
+                                    ELSE IF gw[p] = "resettling" THEN "unknown" ELSE gw[p]]
           /\ rec' = [p \in Plans |-> IF gw'[p] \in Open THEN "cancel" ELSE "no"]
     /\ pc' = [p \in Plans |-> [r \in Roles |->
                  IF pc[p][r] \in Results THEN "idle" ELSE pc[p][r]]]
@@ -719,15 +744,18 @@ RecLock(p) ==
     /\ UNCHANGED <<Target, Rest, pc, gw, nonce, expired, restarts, lines>>
 
 \* inspect pending: a plan that it does not list is settled. For a settlement
-\* in the running gateway, GwApplyFailed is this step.
+\* in the running gateway, GwApplyFailed is this step. The model does not keep
+\* the action of an unknown plan, so a fix_settle can end with either state.
 RecPending(p) ==
     /\ UNCHANGED given
     /\ rec[p] = "pending"
     /\ gw[p] # "settling"
     /\ toolUp
     /\ IF saved[p] = "none" /\ timer[p] = "none"
-          THEN /\ gw' = [gw EXCEPT ![p] =
-                    IF @ \in {"rev_wait", "reversing", "reverse_failed"} THEN "reversed" ELSE "failed"]
+          THEN /\ \E s \in {"failed", "reversed"} :
+                    /\ gw[p] # "resettling" => s = IF gw[p] \in {"rev_wait", "reversing", "reverse_failed"}
+                                                    THEN "reversed" ELSE "failed"
+                    /\ gw' = [gw EXCEPT ![p] = s]
                /\ rec' = [rec EXCEPT ![p] = "no"]
                /\ Wrote
           ELSE /\ rec' = [rec EXCEPT ![p] = "keep"]
@@ -735,19 +763,20 @@ RecPending(p) ==
     /\ UNCHANGED <<Target, Rest, pc, nonce, expired, restarts>>
 
 \* The plan stays open: also after a read that failed, at any step. For a
-\* settlement in the running gateway, GwApplyUnknown is this step.
+\* settlement in the running gateway, GwApplyUnknown is this step. A
+\* fix_settle whose outcome line cannot be written ends here too.
 RecKeep(p) ==
     /\ UNCHANGED given
     /\ rec[p] # "no"
     /\ gw[p] # "settling"
     /\ rec' = [rec EXCEPT ![p] = "no"]
     /\ gw' = [gw EXCEPT ![p] = IF @ = "reverse_failed" THEN @ ELSE "unknown"]
-    /\ Wrote
+    /\ IF gw[p] = "resettling" THEN MayWrite ELSE Wrote
     /\ UNCHANGED <<Target, Rest, pc, nonce, expired, restarts>>
 
 Expire(p) ==
     /\ UNCHANGED given
-    /\ MaxRestarts > 0
+    /\ MaxRestarts > 0 \/ SettleUnknown
     /\ gw[p] # "none"
     /\ ~expired[p]
     /\ expired' = [expired EXCEPT ![p] = TRUE]
@@ -758,8 +787,8 @@ Expire(p) ==
 Next ==
     \/ \E p \in Plans :
           \/ GwPlan(p) \/ GwDrop(p) \/ GwRefuse(p) \/ GwExpire(p) \/ GwApprove(p)
-          \/ GwSendApply(p) \/ GwSettle(p) \/ GwApplyOk(p) \/ GwApplyFailed(p) \/ GwApplyUnknown(p)
-          \/ GwSendConfirm(p) \/ GwApplied(p) \/ GwHealthFailed(p)
+          \/ GwSendApply(p) \/ GwSettle(p) \/ GwStartSettle(p) \/ GwApplyOk(p) \/ GwApplyFailed(p)
+          \/ GwApplyUnknown(p) \/ GwSendConfirm(p) \/ GwApplied(p) \/ GwHealthFailed(p)
           \/ GwStartReverse(p) \/ GwSendReverse(p)
           \/ \E s \in {"reversed", "reverse_failed", "unknown"} : GwReverseDone(p, s)
           \/ ConfirmRun(p) \/ TimerFires(p) \/ Replay(p)

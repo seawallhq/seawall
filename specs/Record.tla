@@ -1,15 +1,16 @@
 -------------------------------- MODULE Record --------------------------------
 (***************************************************************************)
 (* The order of the record lines that the gateway writes for a plan:       *)
-(* fix_plan, fix_approve, fix_reverse, a stop, failed record writes, and   *)
-(* the recovery of unfinished actions after a restart.                     *)
+(* fix_plan, fix_approve, fix_reverse, fix_settle, a stop, failed record   *)
+(* writes, and the recovery of unfinished actions after a restart.         *)
 (*                                                                         *)
 (* It follows docs/designs/seawall.md, "Processes on the tool's machine"   *)
-(* (fix_plan, fix_approve, fix_reverse, Stop) and "Record" (Write order,   *)
-(* Unfinished actions), and the code of crates/gateway/src/main.rs,        *)
-(* fix_flow.rs and recover.rs. The variable log holds what the record      *)
-(* converter (crates/record-trace) reads from the lines of one plan, so    *)
-(* the spec also checks a real record with everystate conform.             *)
+(* (fix_plan, fix_approve, fix_reverse, fix_settle, Stop) and "Record"     *)
+(* (Write order, Unfinished actions), and the code of                      *)
+(* crates/gateway/src/main.rs, fix_flow.rs and recover.rs. The variable    *)
+(* log holds what the record converter (crates/record-trace) reads from    *)
+(* the lines of one plan, so the spec also checks a real record with       *)
+(* everystate conform.                                                     *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 
@@ -20,7 +21,8 @@ CONSTANTS
     \* Each guard below is TRUE in Record.cfg. A seeded config sets one of
     \* them to FALSE and expects the violation of the invariant it protects.
     WriteApprovalFirst, \* ApprovalBeforeApply: a failed approval write ends fix_approve
-    WriteIntentFirst    \* IntentBeforeAction: a failed apply intent write ends fix_approve
+    WriteIntentFirst,   \* IntentBeforeAction: a failed apply intent write ends fix_approve
+    SettleClaims        \* SettledOnce: fix_settle moves the plan out of unknown before its steps
 
 VARIABLES
     log,      \* log[p]: the lines with corr p, in write order, as [kind, action, state]
@@ -29,9 +31,10 @@ VARIABLES
     sent,     \* sent[p]: the requests that went to the executor for p, in order
     applyOk,  \* applyOk[p]: the executor answered ok to the apply of p (outputs.apply.ok)
     stopped,  \* the stop flag
-    restarts  \* the restarts so far
+    restarts, \* the restarts so far
+    settles   \* settles[p]: a fix_settle of p runs
 
-vars == <<log, run, gw, sent, applyOk, stopped, restarts>>
+vars == <<log, run, gw, sent, applyOk, stopped, restarts, settles>>
 
 \* A record line as the converter gives it. state is "none" for a line
 \* whose state is null.
@@ -48,6 +51,7 @@ Init ==
     /\ applyOk = [p \in Plans |-> FALSE]
     /\ stopped = FALSE
     /\ restarts = 0
+    /\ settles = [p \in Plans |-> FALSE]
 
 -----------------------------------------------------------------------------
 (* Helpers *)
@@ -80,7 +84,7 @@ NoPlan(p) ==
     /\ ~stopped
     /\ run' = Append(run, Line("check", "fix_plan", "clean"))
     /\ SetGw(p, "gone")
-    /\ UNCHANGED <<log, sent, applyOk, stopped, restarts>>
+    /\ UNCHANGED <<log, sent, applyOk, stopped, restarts, settles>>
 
 \* The check line with the plan in its outputs. A failed write keeps no plan.
 PlanLine(p) ==
@@ -91,14 +95,14 @@ PlanLine(p) ==
           /\ SetGw(p, "inserting")
        \/ /\ UNCHANGED log
           /\ SetGw(p, "gone")
-    /\ UNCHANGED <<run, sent, applyOk, stopped, restarts>>
+    /\ UNCHANGED <<run, sent, applyOk, stopped, restarts, settles>>
 
 \* The insert of the plan checks the stop flag under the lock.
 PlanKept(p) ==
     /\ gw[p] = "inserting"
     /\ ~stopped
     /\ SetGw(p, "pending")
-    /\ UNCHANGED <<log, run, sent, applyOk, stopped, restarts>>
+    /\ UNCHANGED <<log, run, sent, applyOk, stopped, restarts, settles>>
 
 \* A stop that came during the check keeps no plan: a refusal stopped.
 PlanDropped(p) ==
@@ -106,7 +110,7 @@ PlanDropped(p) ==
     /\ stopped
     /\ WriteOrFail(p, Line("refusal", "fix_plan", "none"))
     /\ SetGw(p, "gone")
-    /\ UNCHANGED <<run, sent, applyOk, stopped, restarts>>
+    /\ UNCHANGED <<run, sent, applyOk, stopped, restarts, settles>>
 
 -----------------------------------------------------------------------------
 (* fix_approve and fix_reverse *)
@@ -122,7 +126,7 @@ Refuse(p) ==
     /\ \E a \in {"fix_approve", "fix_reverse"} : WriteOrFail(p, Line("refusal", a, "none"))
     /\ \/ UNCHANGED gw
        \/ gw[p] = "pending" /\ SetGw(p, "gone")
-    /\ UNCHANGED <<run, sent, applyOk, stopped, restarts>>
+    /\ UNCHANGED <<run, sent, applyOk, stopped, restarts, settles>>
 
 \* The plan moves from pending to running, then the approval line.
 WriteApproval(p) ==
@@ -133,7 +137,7 @@ WriteApproval(p) ==
           /\ SetGw(p, "approving")
        \/ /\ UNCHANGED log
           /\ SetGw(p, IF WriteApprovalFirst THEN "pending" ELSE "approving")
-    /\ UNCHANGED <<run, sent, applyOk, stopped, restarts>>
+    /\ UNCHANGED <<run, sent, applyOk, stopped, restarts, settles>>
 
 \* The intent line, action apply. When it fails, the plan is pending again
 \* and nothing goes to the executor.
@@ -143,7 +147,7 @@ WriteIntent(p) ==
           /\ SetGw(p, "intent")
        \/ /\ UNCHANGED log
           /\ SetGw(p, IF WriteIntentFirst THEN "pending" ELSE "intent")
-    /\ UNCHANGED <<run, sent, applyOk, stopped, restarts>>
+    /\ UNCHANGED <<run, sent, applyOk, stopped, restarts, settles>>
 
 \* apply goes to the executor, unless the gateway was stopped since.
 SendApply(p) ==
@@ -151,7 +155,7 @@ SendApply(p) ==
     /\ ~stopped
     /\ Send(p, "apply")
     /\ SetGw(p, "applying")
-    /\ UNCHANGED <<log, run, applyOk, stopped, restarts>>
+    /\ UNCHANGED <<log, run, applyOk, stopped, restarts, settles>>
 
 \* outcome apply. A stop before apply: failed, nothing sent. A response
 \* that is not ok: its state. An ok apply: applied after the health checks
@@ -176,7 +180,7 @@ OutcomeApply(p) ==
                 /\ SetGw(p, "unknown")
              \/ /\ WriteOrFail(p, Line("outcome", "apply", "failed"))
                 /\ SetGw(p, "rev_intent")
-    /\ UNCHANGED <<run, sent, stopped, restarts>>
+    /\ UNCHANGED <<run, sent, stopped, restarts, settles>>
 
 \* fix_reverse of an applied, reverse_failed or unknown plan moves it to
 \* running.
@@ -184,7 +188,7 @@ StartReverse(p) ==
     /\ Serving
     /\ gw[p] \in {"applied", "reverse_failed", "unknown"}
     /\ SetGw(p, "rev_intent")
-    /\ UNCHANGED <<log, run, sent, applyOk, stopped, restarts>>
+    /\ UNCHANGED <<log, run, sent, applyOk, stopped, restarts, settles>>
 
 \* The intent line, action reverse, then reverse to the executor: the
 \* reverse runs even when the intent write fails (the apply intent
@@ -194,7 +198,7 @@ IntentReverse(p) ==
     /\ WriteOrFail(p, Line("intent", "reverse", "none"))
     /\ Send(p, "reverse")
     /\ SetGw(p, "reversing")
-    /\ UNCHANGED <<run, applyOk, stopped, restarts>>
+    /\ UNCHANGED <<run, applyOk, stopped, restarts, settles>>
 
 \* outcome reverse, with the state of the state map.
 OutcomeReverse(p) ==
@@ -204,7 +208,7 @@ OutcomeReverse(p) ==
           /\ SetGw(p, CASE s = "reversed" -> "reversed"
                         [] s = "failed" -> "reverse_failed"
                         [] OTHER -> "unknown")
-    /\ UNCHANGED <<run, sent, applyOk, stopped, restarts>>
+    /\ UNCHANGED <<run, sent, applyOk, stopped, restarts, settles>>
 
 -----------------------------------------------------------------------------
 (* Stop, resume and restart *)
@@ -213,7 +217,7 @@ OutcomeReverse(p) ==
 StopOrResume ==
     /\ Serving
     /\ stopped' = ~stopped
-    /\ UNCHANGED <<log, run, gw, sent, applyOk, restarts>>
+    /\ UNCHANGED <<log, run, gw, sent, applyOk, restarts, settles>>
 
 \* The gateway stops at any point and starts again. Plans live in memory,
 \* so every plan is lost, except the ones whose record leaves an action
@@ -232,6 +236,7 @@ Restart ==
                 ELSE IF Unsettled(p) THEN "unsettled"
                 ELSE IF LastFix(p) = Line("outcome", "reverse", "failed") THEN "unsettled_rf"
                 ELSE "gone"]
+    /\ settles' = [p \in Plans |-> FALSE]
     /\ UNCHANGED <<log, run, sent, applyOk, stopped>>
 
 \* Recovery writes one outcome for each unsettled plan, action the action
@@ -239,7 +244,8 @@ Restart ==
 \* check), from what pending says: unknown keeps the plan and its target
 \* busy, failed or reversed settles it. A plan whose last line is outcome
 \* reverse failed goes back as reverse_failed with no line, or gets an
-\* outcome reverse reversed.
+\* outcome reverse reversed. These lines have no outputs.apply, so applyOk
+\* goes.
 RecoverAction(p) ==
     IF LastFix(p).kind = "outcome" /\ LastFix(p).state = "failed" THEN "reverse"
     ELSE LastFix(p).action
@@ -254,7 +260,37 @@ Recover(p) ==
                 /\ UNCHANGED log
              \/ /\ Write(p, Line("outcome", "reverse", "reversed"))
                 /\ SetGw(p, "gone")
-    /\ UNCHANGED <<run, sent, applyOk, stopped, restarts>>
+    /\ applyOk' = [applyOk EXCEPT ![p] = FALSE]
+    /\ UNCHANGED <<run, sent, stopped, restarts, settles>>
+
+-----------------------------------------------------------------------------
+(* fix_settle. Its refusals and its line record_unreadable have no plan id. *)
+
+\* An unknown plan moves to running, so no second fix_settle and no
+\* fix_reverse of it starts before the end.
+StartSettle(p) ==
+    /\ Serving
+    /\ gw[p] = "unknown"
+    /\ ~settles[p]
+    /\ settles' = [settles EXCEPT ![p] = TRUE]
+    /\ gw' = IF SettleClaims THEN [gw EXCEPT ![p] = "settling"] ELSE gw
+    /\ UNCHANGED <<log, run, sent, applyOk, stopped, restarts>>
+
+\* The outcome of fix_settle, action the action of the last fix line. A plan
+\* whose last line is an end, because the lines of a fix_reverse failed to
+\* write, gets action reverse. A failed write leaves the plan unknown.
+OutcomeSettle(p) ==
+    /\ settles[p]
+    /\ settles' = [settles EXCEPT ![p] = FALSE]
+    /\ LET a == IF LastFix(p).kind = "outcome" /\ LastFix(p).state # "unknown" THEN "reverse"
+                ELSE LastFix(p).action IN
+       \/ \E s \in {"unknown", IF a = "apply" THEN "failed" ELSE "reversed"} :
+             /\ Write(p, Line("outcome", a, s))
+             /\ SetGw(p, IF s = "unknown" THEN "unknown" ELSE s)
+             /\ applyOk' = [applyOk EXCEPT ![p] = FALSE]
+       \/ /\ UNCHANGED <<log, applyOk>>
+          /\ SetGw(p, "unknown")
+    /\ UNCHANGED <<run, sent, stopped, restarts>>
 
 -----------------------------------------------------------------------------
 
@@ -263,7 +299,7 @@ Next ==
           \/ NoPlan(p) \/ PlanLine(p) \/ PlanKept(p) \/ PlanDropped(p)
           \/ Refuse(p) \/ WriteApproval(p) \/ WriteIntent(p) \/ SendApply(p)
           \/ OutcomeApply(p) \/ StartReverse(p) \/ IntentReverse(p)
-          \/ OutcomeReverse(p) \/ Recover(p)
+          \/ OutcomeReverse(p) \/ Recover(p) \/ StartSettle(p) \/ OutcomeSettle(p)
     \/ StopOrResume \/ Restart
 
 Spec == Init /\ [][Next]_vars
@@ -291,5 +327,12 @@ ApprovalBeforeApply ==
 \* authorises it.)
 IntentBeforeAction ==
     \A p \in Plans : Count(sent[p], "apply") <= Cardinality(At(p, "intent", "apply"))
+
+\* A settled plan gets no second end: no fix line comes after outcome reverse
+\* reversed, and only the lines of a reverse come after outcome apply failed.
+SettledOnce ==
+    \A p \in Plans : \A i, j \in FixLines(p) : i < j =>
+        /\ log[p][i] # Line("outcome", "reverse", "reversed")
+        /\ log[p][i] = Line("outcome", "apply", "failed") => log[p][j].action = "reverse"
 
 =============================================================================

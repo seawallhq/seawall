@@ -10,7 +10,10 @@
 # conform to both specs: one written between the apply intent and the apply outcome, and one for
 # a plan id that the gateway does not hold. The gateway writes such a refusal in any plan state.
 # A record with two recovery lines after an unknown apply outcome, two restarts of the gateway,
-# must conform to both specs. Four records of an apply that the gateway settled itself must conform to
+# must conform to both specs. A record with settlements of fix_settle after an unknown apply outcome,
+# the last one failed, must conform to both specs, also with more of them than a plan can have
+# recovery lines. A second failed one must not conform to Record.tla (exit 20).
+# Four records of an apply that the gateway settled itself must conform to
 # both specs: the executor refused the apply, or its reply was lost (executor_no_response), each with
 # the outcome failed and with unknown.
 # Then the converter's --signed-plans mode converts the helper calls of the case signed-plans in
@@ -96,7 +99,8 @@ done
 # altered <name> <seq>...: a record of the lines of docs/runs/fixes with these seq numbers, in
 # this order. refusal:<reason> stands for a refusal of fix_approve of the plan with that reason.
 # unknown:apply stands for its apply outcome with the state unknown, and recover:apply for the
-# same line written by the recovery at a start. settled:<error>:<state> stands for the apply outcome
+# same line written by the recovery at a start. settle:<state> stands for that line with this state,
+# written by a fix_settle. settled:<error>:<state> stands for the apply outcome
 # with this state after an apply with this error, with the fields of the settlement.
 # Lines 17 to 20 are the plan, approval, apply intent and applied outcome of plan
 # pce91868a6b071a52, and lines 65 and 66 its reverse intent and outcome.
@@ -127,6 +131,12 @@ altered() {
             reason: (if $s == "failed" then null else "block_not_used" end)
           }' docs/runs/fixes/evidence-000001.jsonl
         ;;
+      settle:*)
+        jq -c --arg s "${seq#settle:}" \
+          'select(.seq == 20) | .state = $s | .inputs.request = {op: "fix_settle", target: .target}
+            | .outputs = {plan_id: .corr, recovered: true}' \
+          docs/runs/fixes/evidence-000001.jsonl
+        ;;
       recover:apply)
         jq -c 'select(.seq == 20) | .state = "unknown" | .inputs = {op: "recover"}' \
           docs/runs/fixes/evidence-000001.jsonl
@@ -155,6 +165,14 @@ conform FixFlow "$tmp/refusal-of-unknown-plan-traces/$plan.fixflow.jsonl" 0
 altered two-recoveries 17 18 19 unknown:apply recover:apply recover:apply 65 66
 conform Record "$tmp/two-recoveries-traces/$plan.record.jsonl" 0
 conform FixFlow "$tmp/two-recoveries-traces/$plan.fixflow.jsonl" 0
+altered settlements 17 18 19 unknown:apply settle:unknown settle:unknown settle:failed
+conform Record "$tmp/settlements-traces/$plan.record.jsonl" 0
+conform FixFlow "$tmp/settlements-traces/$plan.fixflow.jsonl" 0
+altered many-settlements 17 18 19 unknown:apply settle:unknown settle:unknown settle:unknown \
+  settle:unknown settle:unknown settle:failed
+conform Record "$tmp/many-settlements-traces/$plan.record.jsonl" 0
+altered settled-twice 17 18 19 unknown:apply settle:unknown settle:failed settle:failed
+conform Record "$tmp/settled-twice-traces/$plan.record.jsonl" 20
 for error in unreachable executor_no_response; do
   for state in failed unknown; do
     altered "$error-$state" 17 18 19 "settled:$error:$state"

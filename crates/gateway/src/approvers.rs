@@ -1,14 +1,14 @@
 //! The tool-side approver files of the gateway, and the check of an approver's signature before
-//! `fix_approve` sends a plan to the executor, and before each `cancel`, at a start and after a
-//! failed `apply` ("Approver-signed plans" of docs/designs/check_library.md).
+//! `fix_approve` sends a plan to the executor, and before each `cancel`, at a start, after a failed
+//! `apply` and for a `fix_settle` ("Approver-signed plans" of docs/designs/check_library.md).
 //!
 //! `/etc/seawall/approvers` enrolls each approver's key with the user that may sign with it: lines
 //! `<key id> <user> <key type> <base64 public key>` and lines that start with `#`, at most
 //! [`MAX_APPROVERS`] key lines, with the key-type rules of the target's approvers file.
 //! `/etc/seawall/approvers-revoked` holds one `SHA256:<base64>` fingerprint per line of a revoked
 //! key, and lines that start with `#`. The gateway reads both files whole at each `fix_approve`
-//! and before each `cancel`, at a start and after a failed `apply`, so a revocation takes effect at
-//! once.
+//! and before each `cancel`, at a start, after a failed `apply` and for a `fix_settle`, so a
+//! revocation takes effect at once.
 //!
 //! [`Approvers::check`] verifies through `crates/protocol`, as the helper does on the target, and
 //! refuses in this order: `key_unknown` or `signature_invalid` (from `sshsig::verify`), then

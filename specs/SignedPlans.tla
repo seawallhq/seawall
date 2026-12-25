@@ -10,7 +10,8 @@
 (* cancel makes the same checks, except that one, and creates the file     *)
 (* without the lock. The gateway asks for it at its start, for an          *)
 (* unfinished plan, and while it runs, after an apply that failed or got   *)
-(* no answer. It reads the revoked keys first.                             *)
+(* no answer and in fix_settle, for an unknown plan. It reads the revoked  *)
+(* keys first.                                                             *)
 (*                                                                         *)
 (* It follows docs/designs/check_library.md, "Approver-signed plans", and  *)
 (* the code of crates/helper/src/signature.rs, write.rs, runner.rs and     *)
@@ -122,8 +123,8 @@ Approve(b, k) ==
     /\ UNCHANGED <<clock, revoked, signedBy, pc, msg, lock, nonces, used, applied,
                    runs, otherRan>>
 
-\* The recovery at a start of the gateway, and the settlement of a failed apply
-\* in the running gateway: it reads the revoked keys and sends the block with
+\* The recovery at a start of the gateway, and in the running gateway the
+\* settlement of a failed apply and fix_settle: it reads the revoked keys and sends the block with
 \* the request cancel. After a start, the executor can get the block for the
 \* first time then, when fix_approve stopped before it sent it. A key that the
 \* gateway does not know and a list that it cannot read count as revoked. The
@@ -251,7 +252,8 @@ OnlyValidPlansApply == \A a \in applied : a.ok
 OnlySignedBlocksClaim == \A b \in nonces : \E x \in signedBy : x[1] = b
 
 \* Once a key is revoked, the gateway sends no block signed by it, neither in
-\* fix_approve nor in a cancel, at its start or after a failed apply. A block
+\* fix_approve nor in a cancel, at its start, after a failed apply or in
+\* fix_settle. A block
 \* that it sent before can still reach a target
 \* through a compromised executor until its not-after: the design's known
 \* gap, which this invariant does not cover.

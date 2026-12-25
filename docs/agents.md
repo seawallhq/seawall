@@ -3,9 +3,9 @@
 This page is for an agent that runs Seawall for a person.
 It covers the commands of `seawall`, the gateway socket, the limits of an agent and the checks of its own work.
 It describes the code on `main`: setup, the scope check, the record, and the operations `check`, `status` and `report` with their commands.
-Then it describes the fix operations of the gateway: `fix_plan`, `fix_approve` and `fix_reverse`.
+Then it describes the fix operations of the gateway: `fix_plan`, `fix_approve`, `fix_reverse` and `fix_settle`.
 Then it describes the operations `stop` and `resume`, and the recovery at start.
-Then it describes the commands that send these operations: `seawall fix plan`, `seawall fix approve`, `seawall fix reverse`, `seawall stop` and `seawall resume`.
+Then it describes the commands that send these operations: `seawall fix plan`, `seawall fix approve`, `seawall fix reverse`, `seawall fix settle`, `seawall stop` and `seawall resume`.
 It describes `seawall fix manual`, which prints a fix as commands for a person.
 It also describes the operation `retest`, the command `seawall retest` that its timer runs, and `seawall uninstall`.
 It describes the command `seawall web`, which asks the gateway only whether a check still runs.
@@ -54,11 +54,13 @@ The line cannot prove that a key lives in a device.
 So the person with root on the target enrolls only a key that they know was made on one.
 The SSH fix and the account fix are as strong as root on the target.
 
-An agent in the operators group can run the commands `seawall scope check`, `seawall check`, `seawall report`, `seawall discover`, `seawall retest`, `seawall fix plan`, `seawall fix manual`, `seawall stop`, `seawall advisories import` and `seawall advisories status`.
-They send the operations `scope_check`, `check`, `report`, `discover`, `retest`, `fix_plan`, `plan_show`, `stop`, `advisories_import` and `advisories_status`.
+An agent in the operators group can run the commands `seawall scope check`, `seawall check`, `seawall report`, `seawall discover`, `seawall retest`, `seawall fix plan`, `seawall fix manual`, `seawall fix settle`, `seawall stop`, `seawall advisories import` and `seawall advisories status`.
+They send the operations `scope_check`, `check`, `report`, `discover`, `retest`, `fix_plan`, `plan_show`, `fix_settle`, `stop`, `advisories_import` and `advisories_status`.
 An agent can also send `domain_add`, `domain_prove` and `domain_daily` on the gateway socket.
 No command of `seawall` sends these three operations yet.
 A plan from `fix plan` waits for a person in the approvers group to run `seawall fix approve`.
+An agent runs `fix settle` only after the person says that the cause is repaired.
+The command never applies and never reverses a step.
 An agent can stop the gateway, and only a person in the approvers group can resume it.
 An agent can also send `draft_add` on the gateway socket, to store a draft check file for a person to approve.
 An approved file does not run yet.
@@ -73,7 +75,7 @@ It uses no socket of Seawall and no record.
 
 The program is `seawall`.
 Its code is in [crates/cli/](../crates/cli/README.md), with one file for each command group in [crates/cli/src/commands/](../crates/cli/src/commands/mod.rs).
-It has twenty-five commands:
+It has twenty-six commands:
 
 | Command | What it does |
 | --- | --- |
@@ -94,6 +96,7 @@ It has twenty-five commands:
 | `seawall fix export <plan>... --out <folder>` | Writes the plan block of each plan to a file, to sign on another machine. For a person in the approvers group only |
 | `seawall fix manual <plan>` | Prints the commands with which a person makes the change of a plan, and takes it back, without Seawall |
 | `seawall fix reverse <plan>` | Reverses a plan. For a person in the approvers group only |
+| `seawall fix settle <target>` | Settles the plans of a target whose end is `unknown`, after a person repaired the cause |
 | `seawall stop` | Stops the gateway: no new plan, and no further step of a running one |
 | `seawall resume` | Clears the stop. For a person in the approvers group only |
 | `seawall retest` | Asks the gateway to run again the checks behind closed findings and open findings that only a person can fix, and every check with `retest = "always"` on every target |
@@ -124,8 +127,8 @@ A refusal with any other reason is `bad_response`.
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | The command did what it asked. For `scope check`, every target is `clean`, with no approver key line. For `retest`, the run completed and every result is `clean`. For `status`, every result is `clean`, and every target that a run named had a full check. A target that has left the scope file does not count for `status`. For `check` and `status --run`, the run's `exit` is 0. For `report`, the answer's `exit` is 0. For `discover`, the run started, and with `--wait` it also completed with at least one check and every check is `clean`. For `fix plan`, the gateway made a plan. For `key create`, the key pair is written, and for `key show`, the line is printed. For `probe key`, the key pair is written. For `fix approve`, every plan ended `applied`. For `fix export`, every file is written. For `fix manual`, the commands are printed. For `fix reverse`, the plan state is `reversed`. For `stop` and `resume`, the gateway accepted the request. For `advisories import` and `advisories status`, every release has data that is not stale. For `model statement`, the settings file is missing or valid, also when systemd gave no answer. For `uninstall`, every removal and command succeeded. `web` never ends with 0. |
-| 1 | Any other result. `error` gives the reason. For `fix approve` and `fix reverse`, `state` gives the result when `error` is null. |
+| 0 | The command did what it asked. For `scope check`, every target is `clean`, with no approver key line. For `retest`, the run completed and every result is `clean`. For `status`, every result is `clean`, and every target that a run named had a full check. A target that has left the scope file does not count for `status`. For `check` and `status --run`, the run's `exit` is 0. For `report`, the answer's `exit` is 0. For `discover`, the run started, and with `--wait` it also completed with at least one check and every check is `clean`. For `fix plan`, the gateway made a plan. For `key create`, the key pair is written, and for `key show`, the line is printed. For `probe key`, the key pair is written. For `fix approve`, every plan ended `applied`. For `fix export`, every file is written. For `fix manual`, the commands are printed. For `fix reverse`, the plan state is `reversed`. For `fix settle`, no plan of the target is left `unknown` or `reverse_failed`. For `stop` and `resume`, the gateway accepted the request. For `advisories import` and `advisories status`, every release has data that is not stale. For `model statement`, the settings file is missing or valid, also when systemd gave no answer. For `uninstall`, every removal and command succeeded. `web` never ends with 0. |
+| 1 | Any other result. `error` gives the reason. For `fix approve` and `fix reverse`, `state` gives the result when `error` is null. For `fix settle`, `plans` and `reverse_failed` give it. |
 | 2 | A usage error, such as an unknown command or a missing argument |
 
 A usage error comes from the argument parser.
@@ -955,7 +958,7 @@ Any other form is `bad_response`, and the error does not print the value.
 When a record write fails after the intent, the gateway answers `record_failed` with `plan_id` and `state`.
 The command prints `plan:` and `state:`, then `seawall: fix approve refused: record_failed` on standard error, and the record misses a line.
 When the state is `unknown`, two more lines follow `state:`.
-The first is `what to do first: repair the write of the record, because a gateway that cannot write its recovery line does not start`.
+The first is `what to do first: repair the write of the record, because the settlement of the plan must write its line`.
 The second is the line `what to do:`.
 
 A plan that ends `unknown` keeps its target busy.
@@ -964,43 +967,52 @@ It gives the text of this table, by the `reason` and the `cancel_error` of the r
 
 | `reason` | `cancel_error` | What to do | Then |
 | --- | --- | --- | --- |
-| None, or `plan_in_use` | Any | run seawall fix reverse `<plan id>` first | When that changes nothing, restart |
-| `scope_file_invalid`, `not_in_scope` | Any | repair the scope file, or put the target back into it | Restart |
-| `target_changed` | Any | the scope file gives the target another address or host key than at the apply: make sure that the entry names the machine that got the plan | Restart |
-| `read_key_invalid` | Any | repair the read key on the tool's machine | Restart |
-| `unreachable`, `deadline` | Any | repair the connection to the target | Restart |
-| `host_key_mismatch` | Any | find out why the target has another host key before you change the pin | Restart |
-| `helper_checksum_mismatch`, `helper_too_old` | Any | do the whole of "Replace an earlier helper" in helper/install.md on the target, with the steps of the way in | Restart |
-| `helper_refused` | Any | repair the helper on the target. When the detail names an earlier version, do "Replace an earlier helper" in helper/install.md | Restart |
-| `cannot_read`, `helper_failed`, `unexpected_value` | Any | repair the helper or its four sockets on the target | Restart |
-| `write_lock_held` | Any | wait until the run of the helper on the target ends, and look at that process when it does not end | Restart |
-| `recovery_timeout` | Any | the target or the executor answers too slowly: repair the connection or the executor | Restart |
-| Any other | Any | the gateway did not settle the plan: `<reason>`. "The scope_check operation" of docs/agents.md gives the cause: repair it | Restart |
-| `block_not_used` | `key_revoked`, `signature_invalid` | the gateway sends no cancel for this key, and there is nothing to repair | Wait, then restart |
-| `block_not_used` | `key_unknown` | the key is not in the approvers file of the tool's machine: put its line back if somebody removed it by mistake | Restart, or wait |
-| `block_not_used` | `approvers_file_invalid` | repair the approvers files on the tool's machine | Restart, or wait |
-| `block_not_used` | `write_key_invalid` | repair the write key of the executor | Restart, or wait |
-| `block_not_used` | `scope_file_invalid`, `not_in_scope` | repair the scope file that the executor reads | Restart, or wait |
-| `block_not_used` | `unreachable`, `host_key_mismatch` | repair the executor's connection to the target, or find out why the host key differs | Restart, or wait |
-| `block_not_used` | `helper_checksum_mismatch`, `helper_too_old` | do the whole of "Replace an earlier helper" in helper/install.md on the target, with the steps of the way in | Restart, or wait |
-| `block_not_used` | `cannot_read`, `helper_failed` | repair the helper or the sockets of the write account on the target | Restart, or wait |
-| `block_not_used` | `helper_refused` | the target refused the signed plan: outputs.cancel.detail of the record line says why. With plan_expired and a correct clock, only the wait helps. When it names an earlier version, do "Replace an earlier helper" in helper/install.md. For any other reason, repair the target's approvers file, clock or host key | Restart, or wait |
-| `block_not_used` | `mode_failed`, `no_result` | the helper failed to mark the plan as used: look at the sockets of the write account, the helper and the disk on the target | Restart, or wait |
-| `block_not_used` | `executor_unreachable`, `executor_no_response`, `busy` | start or repair the executor service | Restart, or wait |
-| `block_not_used` | None | the executor said that it used the plan up, but the target does not show it: look at the executor | Restart, or wait |
-| `block_not_used` | Any other | the cancel of the plan failed with `<cancel_error>`: repair the cause | Restart, or wait |
+| None, or `plan_in_use` | Any | run seawall fix reverse `<plan id>` first | When that changes nothing, settle |
+| `scope_file_invalid`, `not_in_scope` | Any | repair the scope file, or put the target back into it | Settle |
+| `target_changed` | Any | the scope file gives the target another address or host key than at the apply: make sure that the entry names the machine that got the plan | Settle, or restart |
+| `read_key_invalid` | Any | repair the read key on the tool's machine | Settle |
+| `unreachable`, `deadline` | Any | repair the connection to the target | Settle |
+| `host_key_mismatch` | Any | find out why the target has another host key before you change the pin | Settle |
+| `helper_checksum_mismatch`, `helper_too_old` | Any | do the whole of "Replace an earlier helper" in helper/install.md on the target, with the steps of the way in | Settle |
+| `helper_refused` | Any | repair the helper on the target. When the detail names an earlier version, do "Replace an earlier helper" in helper/install.md | Settle |
+| `cannot_read`, `helper_failed`, `unexpected_value` | Any | repair the helper or its four sockets on the target | Settle |
+| `write_lock_held` | Any | wait until the run of the helper on the target ends, and look at that process when it does not end | Settle |
+| `recovery_timeout` | Any | the target or the executor answers too slowly: repair the connection or the executor | Settle |
+| Any other | Any | the gateway did not settle the plan: `<reason>`. "The scope_check operation" of docs/agents.md gives the cause: repair it | Settle |
+| `block_not_used` | `key_revoked`, `signature_invalid` | the gateway sends no cancel for this key, and there is nothing to repair | Wait, then settle |
+| `block_not_used` | `plan_malformed` | the gateway cannot read the signed block, which usually comes from an earlier version, and there is nothing to repair | Wait, then settle |
+| `block_not_used` | `key_unknown` | the key is not in the approvers file of the tool's machine: put its line back if somebody removed it by mistake | Settle, or wait |
+| `block_not_used` | `approvers_file_invalid` | repair the approvers files on the tool's machine | Settle, or wait |
+| `block_not_used` | `write_key_invalid` | repair the write key of the executor | Settle, or wait |
+| `block_not_used` | `scope_file_invalid`, `not_in_scope` | repair the scope file that the executor reads | Settle, or wait |
+| `block_not_used` | `unreachable`, `host_key_mismatch` | repair the executor's connection to the target, or find out why the host key differs | Settle, or wait |
+| `block_not_used` | `helper_checksum_mismatch`, `helper_too_old` | do the whole of "Replace an earlier helper" in helper/install.md on the target, with the steps of the way in | Settle, or wait |
+| `block_not_used` | `cannot_read`, `helper_failed` | repair the helper or the sockets of the write account on the target | Settle, or wait |
+| `block_not_used` | `helper_refused` | the target refused the signed plan: outputs.cancel.detail of the record line says why. With plan_expired and a correct clock, only the wait helps. When it names an earlier version, do "Replace an earlier helper" in helper/install.md. For any other reason, repair the target's approvers file, clock or host key | Settle, or wait |
+| `block_not_used` | `mode_failed`, `no_result` | the helper failed to mark the plan as used: look at the sockets of the write account, the helper and the disk on the target | Settle, or wait |
+| `block_not_used` | `executor_unreachable`, `executor_no_response`, `busy` | start or repair the executor service | Settle, or wait |
+| `block_not_used` | None | the executor said that it used the plan up, but the target does not show it: look at the executor | Settle, or wait |
+| `block_not_used` | Any other | the cancel of the plan failed with `<cancel_error>`: repair the cause | Settle, or wait |
 
 The last column of the table means:
 
-*   "Restart": `restart the gateway: sudo systemctl restart seawall-gatewayd.service`.
+*   "Settle": `run seawall fix settle <target>`.
 *   "Wait": wait until the time of `wait_until`.
     A response without that field gives `5 minutes after the plan's not-after time`.
-*   "Restart, or wait": restart after the repair.
-    `If this cannot be repaired, wait until <time> and then restart the gateway`.
+*   "Settle, or wait": run the command after the repair.
+    `If this cannot be repaired, wait until <time> and then run the same command`.
+*   "Settle, or restart": run the command when the entry names the right machine again.
+    `If that machine has a new host key, wait until <time> and then restart the gateway: sudo systemctl restart seawall-gatewayd.service`.
+    `fix settle` never asks a machine with another host key than the one in the signed plan.
+    It cannot compare the key when the block is not in the form of this version.
+    It then asks the machine that the scope file names, as a start of the gateway does.
 
-The gateway does not settle the plan again while it runs, so each case needs the restart, unless `fix reverse` ended the plan.
-A restart interrupts the fixes that run on other targets and drops every pending plan.
-So let the running fixes end first, and make the pending plans again after the restart.
+The gateway does not settle the plan again by itself while it runs.
+So each case needs `fix settle`, unless `fix reverse` ended the plan.
+A restart of the gateway settles the plan too, by the same rules.
+But it interrupts the fixes that run on other targets and drops every pending plan.
+So use a restart only when `what to do:` asks for it.
+Let the running fixes end first, and make the pending plans again after it.
 
 | Reason | Exit | When |
 | --- | --- | --- |
@@ -1065,6 +1077,9 @@ An agent never runs the printed commands: they are for a person with root on the
 It sends `plan_show` for the plan and checks the block as `fix approve` does.
 The gateway answers for a plan in any state, and the command does not know the state.
 So the text tells the person not to run the commands when Seawall has applied the plan.
+When the state of the plan is `unknown`, nobody knows yet whether the step is applied.
+So the text sends the person to `seawall fix settle <target>` first.
+The person goes on only when the state is then `failed` or `reversed`.
 
 The gateway does not see a change by hand, so the plan stays open.
 An approver never approves it after the person starts, also not with a signature that exists already.
@@ -1072,7 +1087,8 @@ An approval does not look for the finding again.
 The target then saves the changed state as the earlier one.
 A later `seawall fix reverse` ends with the state `reversed`, and the old setting does not come back.
 No command ends a pending plan.
-It stays open until `not_after`, or until the gateway restarts.
+`seawall fix settle` ends only a plan with the state `unknown`.
+The pending plan stays open until `not_after`, or until the gateway restarts.
 Until then, the gateway refuses another fix of the target, and a reverse of its other plans, with `target_busy`.
 The text says this before the first step.
 After `UNDO`, an approver can approve the plan again.
@@ -1122,6 +1138,8 @@ The JSON leaves out the other sentences at the start and the end of the text.
 So an agent that passes on the commands also passes on `warning`, and tells the person three things:
 
 *   Do not run the commands when Seawall has applied the plan.
+    If the state of the plan is `unknown`, run `seawall fix settle <target>` first.
+    Go on only when the state is then `failed` or `reversed`.
 *   Save all parts before the first step.
     `UNDO` is in them, and a restart of the gateway loses the plan.
 *   Keep the session open until the end.
@@ -1171,10 +1189,71 @@ An accepted response has a `fingerprint`, a `plan_id`, a `target` and a `state`,
 After a timeout, the plan can still be running.
 The `outcome` line of the plan id in the record gives its end.
 
+### seawall fix settle
+
+```text
+seawall fix settle <target> [--socket <path>]
+```
+
+An operator and an approver can run this command.
+It finds out how each plan of the target with the state `unknown` ended, and frees the target when it can.
+Run it after a person repaired what the line `what to do:` named.
+An agent runs it only after the person says that the cause is repaired.
+The command never applies and never reverses a step.
+
+The command sends `{"op":"fix_settle","target":"<target>"}` and reads one response line.
+The write has a timeout of 60 seconds.
+The read has a timeout of 390 seconds.
+The steps take at most 270 seconds.
+The command allows 60 more for the read of the record.
+A very large record can take longer.
+The command can then end before the gateway answers.
+A response line over 1 MiB is `bad_response`.
+
+The text output has these lines for each plan:
+
+```text example
+plan: <plan id>
+target: <target>
+state: <plan state>
+what to do: <text>
+```
+
+The state is `failed` when the step is not applied, `reversed` when it is reversed, or still `unknown`.
+An `unknown` plan has the line `what to do:`, with the text of the table in "seawall fix approve".
+
+The command does not settle a plan with the state `reverse_failed`, but such a plan keeps the target busy.
+The output lists each such plan last, with the line `what to do: run seawall fix reverse <plan id>. When that changes nothing, restart the gateway: sudo systemctl restart seawall-gatewayd.service`.
+When the target has no plan to settle and no plan with a failed reverse, the output is `no plan of <target> has an unknown end`.
+
+The fingerprint line comes last.
+It is `fingerprint: unknown` when the gateway wrote no line.
+With `--json`, the output is the gateway's response, with any missing `error`, `detail` and `fingerprint` set to null.
+
+When a record write fails, the gateway answers `record_failed` with the plans.
+The output then starts with the line `what to do first:` of "seawall fix approve" when a plan is still `unknown`.
+When the attempt found nothing else to repair for an `unknown` plan, its line is `what to do: run seawall fix settle <target> again`.
+A plan that the target still lists needs `seawall fix reverse` first, and its line says so.
+
+| Reason | Exit | When |
+| --- | --- | --- |
+| None | 0 | No plan of the target is `unknown` or `reverse_failed`. |
+| None | 1 | At least one plan is still `unknown`. Standard error has `seawall: fix settle: still unknown: <plan ids>`. |
+| None | 1 | A plan of the target is `reverse_failed`. Standard error has `seawall: fix settle: <target> is still busy, reverse failed: <plan ids>`. When a plan is `unknown` too, this text follows the one for `unknown`. |
+| `settle_wait` | 1 | The last attempt was too short a time ago. The output has `next try: <UTC time>`. |
+| A refusal reason of the gateway | 1 | The gateway refused the request, such as `target_busy` or `not_in_scope`. "The fix_settle operation" gives the reasons. Standard error has `seawall: fix settle refused: <reason>`. |
+| `gateway_unreachable` | 1 | The connection failed, the gateway closed it before it answered, or no answer came in time. |
+| `bad_response` | 1 | The response is not of the gateway's form. |
+
+After a timeout, the gateway can still be at work, and it finishes the attempt.
+Run the command again to see the result.
+
 ### When the executor does not answer
 
 These steps are for a person in the approvers group who can use `sudo` on the tool's machine.
-An agent can help to read the record and the journal, and runs none of the other steps.
+An agent can help to read the record and the journal.
+In step 6, it can run `seawall fix settle` once the person says that the cause is repaired.
+It runs none of the other steps.
 
 A fix command can end with `state: unknown` or `state: reverse_failed` for several reasons.
 The output of `fix approve` says what to repair for `state: unknown`, but it does not give the executor's answer.
@@ -1214,7 +1293,14 @@ The target stays busy, so `seawall fix plan` for it is refused with `target_busy
     When the step was applied, this undoes the fix, also when only the `confirm` got no answer.
     To get the fix back, make a new plan and approve it.
     If the plan ends `unknown` or `reverse_failed`, go to step 6.
-6.  Restart the gateway:
+6.  Settle the plan.
+    For the state `unknown`, run:
+
+    ```sh
+    seawall fix settle <target>
+    ```
+
+    For the state `reverse_failed`, restart the gateway:
 
     ```sh
     sudo systemctl restart seawall-gatewayd.service
@@ -1579,7 +1665,7 @@ The gateway reads the caller's user from the socket and gives the user a role by
 
 | Role | Group | Operations |
 | --- | --- | --- |
-| Approver | `seawall-approvers`, or the name in `--approvers-group` | All twenty-one |
+| Approver | `seawall-approvers`, or the name in `--approvers-group` | All twenty-two |
 | Operator | `seawall-operators`, or the name in `--operators-group` | All but `fix_approve`, `fix_reverse`, `resume`, `check_approve` and `check_withdraw` |
 | None | Neither group | None: every request is `no_role`, or `line_too_long` |
 
@@ -1635,6 +1721,7 @@ The gateway ignores any other field.
 | `plan_show` | Yes | Yes | Built |
 | `fix_approve` | No: `not_allowed` | Yes | Built |
 | `fix_reverse` | No: `not_allowed` | Yes | Built |
+| `fix_settle` | Yes | Yes | Built |
 | `retest` | Yes | Yes | Built |
 | `stop` | Yes | Yes | Built |
 | `resume` | No: `not_allowed` | Yes | Built |
@@ -1650,6 +1737,7 @@ The gateway ignores any other field.
 | `domain_daily` | Yes | Yes | Built for the proof check of every domain |
 
 An answered `plan_show`, `status`, `report` or `advisories_status` writes no record line, and neither does an `advisories_import` that finds no new data and refuses none.
+A `fix_settle` that finds nothing to settle writes none either, and neither do its refusals `target_busy`, `settle_wait` and `executor_busy`.
 For a user without a role, the gateway writes at most one line in a minute and counts the other requests.
 A line that is not a `stop`, on a connection that can only send `stop`, writes none.
 Every other request writes at least one.
@@ -1670,11 +1758,12 @@ The gateway checks the refusal reasons in this order:
     So is a `status` whose `corr` or `target` is not a string, or whose `results` is not a boolean.
     So is a `status` with `results` true and no `target`.
     So is a `fix_plan` without a `target` string and a `check` string, or with an `argument` that is not a string or `null`, and a `plan_show`, `fix_approve` or `fix_reverse` without a `plan_id` string.
+    So is a `fix_settle` without a `target` string.
     So is a `draft_add` without a `text` string, or with a `source` that does not have the form in "The draft_add operation".
     So is a `check_approve` without a `digest` string, and a `check_withdraw` without an `id` string.
     So is a `domain_add`, `domain_prove` or `discover` without a `domain` string, and a `domain_add` whose `proof` is not `"dns"` or `"file"`.
     The gateway checks these fields after `not_allowed`, so an operator's `fix_approve` is `not_allowed` whatever its fields.
-4.  `unknown_operation`: `op` is not one of the twenty-one operations.
+4.  `unknown_operation`: `op` is not one of the twenty-two operations.
 5.  `not_allowed`: the role cannot run the operation.
 6.  `not_available`: this version does not build the operation, or the form of it that the request asks for.
 
@@ -2376,7 +2465,7 @@ The gateway maps each executor response to an outcome state:
 That run can apply the step, for example a copy of the same signed block that a compromised executor sent.
 The plan ends `unknown`, never `failed`, so the target stays busy.
 When the copy's step failed and was restored, `fix_reverse` changes nothing and leaves the plan `unknown`.
-A later start of the gateway settles it ("Recovery at start").
+A `fix_settle` or a later start of the gateway settles it ("Recovery at start").
 A copy that ended before the apply and left no saved state gives `plan_replayed` instead.
 The block is used then, so the settlement gives `failed`, and the target is as before.
 
@@ -2400,7 +2489,7 @@ The plan ends in one of five states:
 | `reversed` | The step was reversed. | Free |
 | `failed` | The apply failed. The step is not applied, and the target or the gateway showed that no `apply` of the plan is on its way. | Free |
 | `reverse_failed` | A reverse failed, and no guard timer can reverse the step. The step is still applied. Its `outcome` line has action `reverse` and state `failed`. `fix_reverse` can try again. | Busy |
-| `unknown` | The result is not known. | Busy until `fix_reverse`, or until a later start settles it |
+| `unknown` | The result is not known. | Busy until `fix_reverse`, `fix_settle` or a later start settles it |
 
 The response is `{"ok":true,"plan_id":"<id>","target":"<name>","state":"<plan state>","health":[],"fingerprint":"<fp>"}`.
 `health` lists only the checks that ran.
@@ -2411,7 +2500,7 @@ Each is left out when it has no value:
 | --- | --- |
 | `reason` | `plan_in_use`, or the `reason` of the settlement |
 | `cancel_error` | The `error` of the `cancel` that the settlement asked for. An answer without an error of the right form gives `bad_response`. The record line has the whole answer |
-| `wait_until` | 5 minutes and 1 second after the plan's `not-after`, as `YYYY-MM-DDTHH:MM:SSZ`. From that time on, a start of the gateway takes the block as expired |
+| `wait_until` | 5 minutes and 1 second after the plan's `not-after`, as `YYYY-MM-DDTHH:MM:SSZ`. From that time on, a `fix_settle` or a start of the gateway takes the block as expired |
 
 Every response of a plan that ends `unknown` has `wait_until`.
 When the settlement gives no `reason`, `pending` lists the plan, and `outputs.pending` of the record line has the plan id.
@@ -2448,8 +2537,67 @@ The response is the one of `fix_approve` without `health`, `reason`, `cancel_err
 A plan in state `unknown` can have no saved state on the target, for example when the apply never ran.
 The helper's `reverse` then changes nothing, and the executor answers `mode_failed`.
 So a reverse of a plan in state `unknown` that changes nothing leaves the plan `unknown`, with outcome state `unknown`.
-Only a start of the gateway can then settle the plan, and nothing starts it by itself.
-"Recovery at start" says when a start settles it, and what to repair when it does not.
+Only a `fix_settle` or a start of the gateway can then settle the plan, and neither runs by itself.
+"Recovery at start" says when they settle it, and what to repair when they do not.
+
+### The fix_settle operation
+
+`{"op":"fix_settle","target":"<name>"}` settles every plan of the target in state `unknown`, while the gateway runs.
+An operator and an approver can run it.
+It takes the steps of "Recovery at start" for this one target, with the same rules for the end of a plan.
+It sends the executor only `cancel`, never `apply`, `confirm` or `reverse`.
+A plan in state `reverse_failed` is not for it: use `fix_reverse` or a restart.
+A stopped gateway still runs it.
+
+The gateway looks at these cases in this order.
+None of them writes a record line, and none has a `fingerprint`:
+
+| Answer | When |
+| --- | --- |
+| `target_busy` | A plan of the target runs, also in another `fix_settle`. |
+| `ok` with an empty `plans` | The target has plans, and none is `unknown`. Or it has none, and the scope file has its name. |
+| `target_busy` | A `fix_plan` of the target runs, or a pending plan of the target is not expired. |
+| `settle_wait` | The last attempt left a plan `unknown`, and its wait is not over. `next_try` gives the time of the end, as `YYYY-MM-DDTHH:MM:SSZ`. |
+| `executor_busy` | 8 plans run now, the most that the executor serves at once. |
+
+When neither the gateway nor the scope file knows the target, the refusal is `not_in_scope`.
+When the gateway holds no plan of the target and cannot read the scope file, it is `scope_file_invalid`.
+These two write a `refusal` line.
+
+Else every `unknown` plan of the target counts as running until its line is written.
+In that time, a `fix_plan` of the target is `target_busy` and a `fix_reverse` of such a plan is `plan_not_applied`.
+The gateway reads the record for the signed block and the signature of each plan.
+When it cannot read the record, it writes one `refusal` line with the target and answers `record_unreadable`.
+Then it takes the steps and writes one `outcome` line for each plan.
+"Recovery at start" gives the form of the line.
+
+The scope file can now give the target another host key than a signed plan has.
+For such a plan, the gateway reads nothing from the target and sends no `cancel`.
+The plan stays `unknown` with the reason `target_changed`.
+The gateway still takes the steps for the other `unknown` plans of the target.
+A new address with the same host key is no change.
+The gateway cannot read the host key in a signed block of an earlier version.
+It then takes the steps for that plan on the machine that the scope file names.
+
+The response is:
+
+```json
+{"ok":true,"target":"<name>","plans":[{"plan_id":"<id>","state":"<plan state>"}],"fingerprint":"<fp>"}
+```
+
+A plan that is still `unknown` can also have `reason`, `cancel_error` and `wait_until`, as in the response of `fix_approve`.
+It has `"listed":true` when the target lists the plan in `pending`.
+When an `outcome` line cannot be written, its plan stays `unknown`, and the answer is `record_failed` with `target` and `plans`.
+A plan with neither `reason` nor `listed` in that answer only needs another `fix_settle`.
+
+When the target has plans in state `reverse_failed`, an `ok` answer has their ids in `reverse_failed`, also when `plans` is empty.
+Those plans keep the target busy.
+
+An attempt that leaves a plan `unknown` starts a wait before the next one.
+The waits are 10, 20, 40, 80, 160 and 300 seconds, and 300 from then on.
+A request that comes too early does not make the wait longer.
+The gateway counts the refused requests, and the first line of the next attempt has the number as `refused_before` in `outputs`.
+The wait and the count end with the last `unknown` plan of the target, and with a restart.
 
 ### The stop operation
 
@@ -2474,7 +2622,7 @@ While the gateway is stopped:
     After `resume`, an approver can reverse the plan with `fix_reverse`.
 *   A failed health check still runs its reverse, because the reverse restores a state in which the tool was connected.
     `fix_reverse`, `scope_check`, `check` and `retest` still run.
-*   A start of the gateway still sends the executor the `cancel` of each open plan ("Recovery at start").
+*   A start of the gateway and a `fix_settle` still send the executor the `cancel` of each open plan ("Recovery at start").
     The `cancel` only stops a signed plan from running later.
 *   A run of `check` and a re-test that are going each stop before their next target.
     The target in progress ends first, within its deadline.
@@ -2977,6 +3125,8 @@ When the block is not in the form of this version, `cancel` has the same form wi
 
 A running gateway takes the same steps after a failed `apply` of `fix_approve` ("A failed apply").
 Its line has the caller and the request in `inputs`, and no `recovered`.
+It also takes them for a `fix_settle`.
+That line has the caller and the request in `inputs`, and `recovered` true.
 
 A plan that ends `unknown` goes back into the plan table in plan state `unknown`, so its target stays busy.
 When the target holds a saved state of the plan, an approver can reverse it with `fix_reverse`.
@@ -2987,7 +3137,7 @@ When the gateway can settle it, it writes an `outcome` line, action `reverse`, s
 Without a saved state, `fix_reverse` does not change the server and leaves the plan `unknown`.
 The helper only clears the name of the plan that `pending` lists, and exits 1.
 It keeps the name when the state folder of the kind is missing, because a missing mount can hide the saved state.
-Only another start of the gateway can then settle the plan.
+Only a `fix_settle` or another start of the gateway can then settle the plan.
 
 If a person removed the saved state by hand, tell them to take these steps in this order:
 
@@ -2996,11 +3146,12 @@ If a person removed the saved state by hand, tell them to take these steps in th
 2.  Run `/usr/local/sbin/seawall-helper reverse <plan id>` as root on the target, or `fix_reverse`.
     Each one fails, because there is nothing to restore, and clears the name.
     When the reason says that the name stays, remove the file that it names.
-3.  Restart the gateway.
-    It frees the target when the signed block can never run again, as the table above says.
+3.  For a plan in state `unknown`, run `seawall fix settle <target>`.
+    For a plan in state `reverse_failed`, restart the gateway.
+    Each one frees the target when the signed block can never run again, as the table above says.
 
 For every other plan that stays `unknown`, the `reason` of the `outcome` line decides what to do first.
-The table is also for an `outcome` line of `fix_approve` with state `unknown`.
+The table is also for an `outcome` line of `fix_approve` or `fix_settle` with state `unknown`.
 `outputs.cancel.error` is the `cancel_error` of the table in "seawall fix approve", which gives the repair for each error.
 Tell the person what to repair or wait for:
 
@@ -3018,9 +3169,11 @@ The gateway refuses every new fix for that server with `target_busy`.
 The `not-after` time is at most 7 days after the plan was made.
 
 The gateway finds the target of a plan by its name in the scope file.
-So before the restart, the entry must name the machine that got the plan.
+So the entry must name the machine that got the plan.
 
-Then the person restarts the gateway:
+After the repair, run `seawall fix settle <target>`.
+Only a machine with a new host key needs a restart of the gateway.
+The person restarts it once the plan's block expired:
 
 ```sh
 sudo systemctl restart seawall-gatewayd.service
@@ -3032,7 +3185,7 @@ The gateway also takes the token and the proof results of each domain from the `
 
 A plan that really ended `applied` but lost its `outcome` line keeps its saved state, because the state stays after `confirm`.
 A crash after `confirm`, or a lost reply to a `confirm` that ran, leaves such a plan.
-`pending` lists it at every start, so it goes back in plan state `unknown` each time, and its target stays busy.
+`pending` lists it at every start and for every `fix_settle`, so it stays `unknown` each time, and its target stays busy.
 The way out is `fix_reverse`, then a new `fix_plan` and `fix_approve`.
 
 A record that cannot be read, a broken chain or a malformed line included, stops the start with exit code 1.

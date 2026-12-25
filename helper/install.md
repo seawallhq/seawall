@@ -74,9 +74,13 @@ Do the whole of this section. It replaces the helper, the state of an earlier ve
 
 If you replace only the helper, it refuses each call of the old way in with exit 64. The reason is `this way in is from an earlier version: do "Replace an earlier helper" in helper/install.md`. The old helper no longer matches the tool, so Seawall does not act on that target either.
 
-This version keeps the state of each kind of fix in a folder of its own: `ssh`, `account` and `firewall`. Earlier versions kept all of it in one folder. The new helper does not read the old saved states or the old nonces, and it does not move them.
+This version keeps the state of each kind of fix in a folder of its own: `ssh`, `account` and `firewall`. The first versions kept all of it in one folder. The new helper does not read the saved states or the nonces of such a version, and it does not move them.
 
-Before you replace a helper, finish every plan for its target with the old gateway and the old helper. Do this also when the target has the three folders already. In [docs/install.md](../docs/install.md), step 1 of the upgrade in "9. Start the lookup service" says how. The new helper refuses the signed text of an earlier version with `plan_malformed`. If you leave a plan open, its target can stay busy until 5 minutes after the plan expires. The gateway then needs a restart.
+Before you replace a helper, finish every plan for its target with the old gateway and the old helper. Do this also when the target has the three folders already. In [docs/install.md](../docs/install.md), step 1 of the upgrade in "9. Start the lookup service" says how.
+
+The new helper refuses the signed text of an earlier version with `plan_malformed`. If you leave a plan open, its target can stay busy until 5 minutes after the plan expires.
+
+Finish this section first, because the gateway reaches the target only through the new way in. After the plan has expired and the 5 minutes are over, run `seawall fix settle <target>` on the tool's machine. The command is for plans in state `unknown`. For a plan in state `reverse_failed`, its output says what to do.
 
 To look for old state on the target, run as root:
 
@@ -102,10 +106,12 @@ If the folder does not exist, or if it holds only `.lock`, `ssh`, `account` and 
     systemctl list-timers --all 'seawall-reverse-*'
     ```
 
-5.  Remove the old state:
+5.  If you do not trust the executor or the write key, wait before this step until the `not-after` time of every used plan. That is at most 7 days and 5 minutes after the last approval. If you trust both, do not wait. The end of this section gives the reason.
+
+    Remove the old permission rule, then the old state. Without the rule, no new call through `sudo` reaches the old helper:
 
     ```sh
-    rm -rf /var/lib/seawall-target
+    rm -f /etc/sudoers.d/seawall && rm -rf /var/lib/seawall-target
     ```
 
 6.  Install the binary as above, then do "Install the firewall boot unit" again.
@@ -133,9 +139,14 @@ If the folder does not exist, or if it holds only `.lock`, `ssh`, `account` and 
 
 You can run each of steps 6 to 11 again after a failure. Until `usermod -d` has run, `sshd` still reads the old key file, which the account can change. A key that somebody added there gets a shell of the account, without root.
 
-If you install the new helper first, each old plan stays as it is on the target. An old timer then finds no saved state, so it reverses nothing. `confirm` and `reverse` exit 1 with `no applied step for <plan id>`. To repair this, do "Go back to an earlier helper" below, then start again at step 2.
+If you install the new helper first, each old plan stays as it is on the target. The old version decides what happens then:
 
-The new helper does not know which signed plans the old one used. A copy of such a plan can run once more until its `not-after` time, at most 7 days and 5 minutes after the approval. Only somebody who holds the executor or the write key can send it. If you do not trust one of them, wait until that time before step 6.
+*   A version that kept all state in one folder: the new helper does not find the saved state. An old timer reverses nothing. `confirm` and `reverse` exit 1 with `no applied step for <plan id>`. To repair this, do "Go back to an earlier helper" below, then start again at step 2.
+*   A version with the three folders: the new helper reads the saved state there. The timer, `confirm` and `reverse` still work.
+
+The wait before step 5 is for copies of used signed plans. The old state holds the used nonces, which refuse a copy, and step 5 removes them. After step 5, a copy can run once more until its `not-after` time. Only somebody who holds the executor or the write key can send it.
+
+The first line of a signed plan names its form. The new helper refuses the form `seawall-plan 1` with `plan_malformed`, and takes the form `seawall-plan 2`. The old helper can still run a copy of its own form, in a call that started before step 5 and is still open. So the wait is for both forms.
 
 ### Go back to an earlier helper
 
@@ -1109,7 +1120,7 @@ Under the first lock, `apply` starts with two checks. The state folder of the ki
 
 When the file cannot reach the disk, such as on a full disk, `apply` exits 1 and changes nothing. The reason is `cannot write` or `cannot sync` with the path, and the plan is used too. When the helper cannot create the file, the reason is `cannot create` with the path, and the plan is not used. A refusal before the lock leaves no nonce file, and the same signed plan can come again. An `apply` that does not get the first lock creates the nonce file too, so a later copy gets `plan_replayed`.
 
-`apply cancel` uses up a signed plan and changes nothing else on the target. It takes the words and the standard input of the `apply` of that plan, makes the same checks except the comparison of the recipe, and creates the nonce file. So it never gives `recipe_mismatch`. It takes neither lock. The gateway asks for it through the executor after an `apply` that failed or gave no answer. It also asks at its start, for the plans that the record leaves open. It does not ask for a plan whose key is revoked. Exit 0 means that the plan was not used before. A used plan exits 64 with `plan_replayed`, and a plan that fails another check exits 64 with the reason of the table. A nonce file that the helper cannot create or write gives exit 1. It uses the same socket as the `apply`.
+`apply cancel` uses up a signed plan and changes nothing else on the target. It takes the words and the standard input of the `apply` of that plan, makes the same checks except the comparison of the recipe, and creates the nonce file. So it never gives `recipe_mismatch`. It takes neither lock. The gateway asks for it through the executor after an `apply` that failed or gave no answer. It also asks at its start, for the plans that the record leaves open, and for `seawall fix settle`. It does not ask for a plan whose key is revoked. Exit 0 means that the plan was not used before. A used plan exits 64 with `plan_replayed`, and a plan that fails another check exits 64 with the reason of the table. A nonce file that the helper cannot create or write gives exit 1. It uses the same socket as the `apply`.
 
 ## The firewall boot unit
 
