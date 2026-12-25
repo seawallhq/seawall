@@ -477,8 +477,9 @@ For `account_lock`, they depend on the saved status letter and expiry date.
 Every program call that the write side makes itself is a variant of the closed enum `Call`, reads included, and no variant takes a free word.
 The checks for password login and for the restricted port also read a fact through `inspect/`, which runs its own fixed programs.
 `sentence()` says in one sentence what an action does.
-`undo_sentence()` says who takes the change back later, with which command, and what comes back.
-`Recipe::text` writes down everything that the recipe says, one quoted value for each line: the title, the effect, the preparation, the reason, the worst effect, the rights, the sentence of the undo, each action of each list, the marks of the table file, the undo for each case of the saved state, and the undo timer of a step with a guard delay.
+`undo_sentences()` says who takes the change back later, with which command, and what comes back.
+It also says that a restart of the gateway loses an applied plan, and names the `reverse` that root then runs on the target.
+`Recipe::text` writes down everything that the recipe says, one quoted value for each line: the title, the effect, the preparation, the reason, the worst effect, the rights, the sentences of the undo, each action of each list, the marks of the table file, the undo for each case of the saved state, and the undo timer of a step with a guard delay.
 An action gives its sentence and each value that it holds, also the ones that the sentence leaves out, such as the words of a program, its input and the text of a file.
 `Recipe::checksum` is the SHA-256 of that text, and the plan block holds it ("Approver-signed plans").
 The checksum covers the description of the fix, and not the code that carries it out: the runner and the `judge_` functions.
@@ -659,12 +660,14 @@ A block of version 1 has no `finding` and no `recipe`, and every part refuses it
     `m` prints the commands of `fix manual` and asks again, and so does any other text, without the commands.
     Enter alone and the end of the input end with `not_approved`, and `d` prints the commands and ends with `declined`.
     Then the command signs and sends nothing, also for the plans before.
-    A decline writes no record line, and the gateway does not know of it, so the plan stays open until it expires.
+    A decline writes no record line, and the gateway does not know of it.
+    Another approver can approve the plan while the question waits, or later until it expires.
+    So the text of a decline says only that this command signed and sent nothing, and claims no state of the plan or the target.
     The card and the question go to `/dev/tty` and the answer comes from there, so nobody answers a question about a card that went to a file.
     The command drops the keys that were pressed before a question, with `tcflush`.
     The question is not a lock, because a program that runs as the approver can type the letter too.
     No option answers it.
-*   **On the tool's machine.** `seawall fix approve <plan>...` asks the gateway for each block (`plan_show`), reads the key file, shows the fix card of each plan and asks its question, asks once for the key's passphrase, signs each block with the `ssh-key` crate, and sends `fix_approve`.
+*   **On the tool's machine.** `seawall fix approve <plan>...` asks the gateway for each block (`plan_show`), refuses a plan whose `state` is not `pending` (`plan_not_pending`), reads the key file, shows the fix card of each plan and asks its question, asks once for the key's passphrase, signs each block with the `ssh-key` crate, and sends `fix_approve`.
     The row `Finding` comes from the block, so the approver signs the finding that the card shows.
     The answer also names the check outside the block, and a name that differs from the block is `bad_response`.
     The health checks come from the gateway, and the signature does not cover them.
@@ -811,7 +814,8 @@ The `time` area checks the clock's sync.
 *   **`fix_plan` answer**, added fields: `"block"` (the 11-line plan block of "Approver-signed plans", each line ending in a newline) and `"block_sha256"` in the plan, and `"found_at"` beside it.
     `found_at` is the time at which the gateway made the plan, right after its check found the weakness.
     The record does not hold it.
-*   **`plan_show`**, operators and approvers: `{"op":"plan_show","plan_id":"<id>"}` answers `{"ok":true,"plan_id":"<id>","target":"<name>","block":"<block>","block_sha256":"<hex>","card":{"check":"<id>","step":"<type>","words":["..."],"health":["..."],"worst_effect":"<text>"},"not_after":"<RFC 3339 UTC>","found_at":"<RFC 3339 UTC>"}`, or `{"ok":false,"error":"unknown_plan"}`.
+*   **`plan_show`**, operators and approvers: `{"op":"plan_show","plan_id":"<id>"}` answers `{"ok":true,"plan_id":"<id>","target":"<name>","block":"<block>","block_sha256":"<hex>","card":{"check":"<id>","step":"<type>","words":["..."],"health":["..."],"worst_effect":"<text>"},"not_after":"<RFC 3339 UTC>","found_at":"<RFC 3339 UTC>","state":"<plan state>"}`, or `{"ok":false,"error":"unknown_plan"}`.
+    `state` is the state at the time of the answer.
 *   **`fix_approve`** keeps the base design's `plan_id`: `{"op":"fix_approve","plan_id":"<id>","signature":"<armored SSHSIG>"}`.
     A request without `signature` is refused with `signature_missing`.
     "Approving several plans" adds the list form.
@@ -2290,6 +2294,7 @@ It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root.
 *   `crates/cli/tests/cli_tests.rs`, `fix_approve_shows_the_saved_screen`: the terminal output of `fix approve` for the three fixes, compared with the files `crates/cli/tests/fixtures/screen-*.txt`.
     Enter is the answer there, and nothing is signed or sent.
     `fix_approve_answers` gives each other answer, a key pressed too early and Ctrl-C.
+    `a_plan_that_is_not_pending_gets_no_card` covers a plan that another approver applied before.
 *   `crates/helper/tests/runner_only.rs`, on every host: only the runner starts a program or changes a file for a step ("The Rust helper").
     Planted faults in the same file prove that it refuses each side door that it knows.
 *   `crates/helper/tests/fixtures/fix-calls.txt`: the calls, syncs, reasons and files of the three fixes, from the code before the recipes.

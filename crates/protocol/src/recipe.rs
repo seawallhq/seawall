@@ -961,9 +961,10 @@ impl Recipe {
         }
     }
 
-    /// Who takes the change of the plan back later, with which command, and what comes back, in one
-    /// sentence. [`Recipe::undo`] has the actions.
-    pub fn undo_sentence(&self, plan: &PlanId) -> String {
+    /// Who takes the change of the plan back later, with which command, and what comes back, then until
+    /// when that command works and who takes the change back after that. Each is one sentence.
+    /// [`Recipe::undo`] has the actions.
+    pub fn undo_sentences(&self, plan: &PlanId) -> [String; 3] {
         let back = match &self.subject {
             Subject::Ssh => format!(
                 "puts the earlier {} back, or removes the file when there was none",
@@ -976,11 +977,20 @@ impl Recipe {
                 format!("removes the firewall table {table}, so the rules from before apply again")
             }
         };
-        format!("With \"seawall fix reverse {plan}\", an approver {back}.")
+        [
+            format!("With \"seawall fix reverse {plan}\", an approver {back}."),
+            "This works only while the gateway holds the plan, and a restart of the gateway loses an \
+             applied plan."
+                .to_string(),
+            format!(
+                "After a restart, root on the server takes the change back with \"{HELPER_PATH} \
+                 reverse {plan}\"."
+            ),
+        ]
     }
 
     /// Everything that the recipe says, one named value for each line: the title, the effect, the
-    /// preparation, the reason, the worst effect, the rights, the sentence of the undo, each action of
+    /// preparation, the reason, the worst effect, the rights, the sentences of the undo, each action of
     /// each list, the marks, the undo for each case of the saved state, and with a guard delay the
     /// undo timer. It says nothing about the code that carries the recipe
     /// out, the `judge_` functions among it.
@@ -1026,7 +1036,9 @@ impl Recipe {
             text.value("rights-capability", capability);
         }
         text.value("rights-today", today);
-        text.value("undo-sentence", self.undo_sentence(plan));
+        for sentence in self.undo_sentences(plan) {
+            text.value("undo-sentence", sentence);
+        }
         text.list("before", before);
         text.list("save", save);
         text.list("change", change);

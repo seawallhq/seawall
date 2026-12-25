@@ -1022,7 +1022,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
     *   A `stop` that arrives while the gate and the check run makes the gateway keep no plan: the insert of the plan checks the stop flag under the lock of the plan table, and the gateway writes a `refusal` line with `stopped` and `corr` the plan id.
     *   Plans live in memory in the gateway.
         A restart loses them, except the plans that recovery keeps in plan state `unknown` or `reverse_failed` ("Record", "Unfinished actions").
-*   **`plan_show`.** `{"op":"plan_show","plan_id":<id>}`, by an operator or an approver, gives the plan block, `block_sha256`, `found_at` and values for the fix card of a plan, and writes no record line.
+*   **`plan_show`.** `{"op":"plan_show","plan_id":<id>}`, by an operator or an approver, gives the plan block, `block_sha256`, `found_at`, the plan state and values for the fix card of a plan, and writes no record line.
     A plan that recovery kept has no block and is `unknown_plan`.
     `fix_plan` builds the block and adds `block` and `block_sha256` to the plan ([check_library.md](check_library.md), "Approver-signed plans").
 *   **`fix_approve`.** `{"op":"fix_approve","plan_id":<id>,"signature":<armored SSHSIG>}`, by an approver only.
@@ -2047,6 +2047,7 @@ Crate order, each depending only on those before it: `evidence`.
         The signature does not cover the health checks, which come from the gateway, so they must be those of the block's step.
         The guard delay must fit the step, and `found_at` must be missing, null or a UTC time.
         Any other value is `bad_response`, before the fix card.
+        A plan whose `state` is not `pending` is `plan_not_pending`, also before the card.
         A block whose `recipe` is not the checksum of the command's own recipe is `recipe_mismatch`, also before the card.
         When `fix approve` signs itself, it then reads the key file, shows the fix card of each plan on `/dev/tty` and asks there for the decision ([check_library.md](check_library.md), "Approver-signed plans").
         Enter ends with `not_approved` and a decline with `declined`, both with exit 1 and with nothing signed or sent.
@@ -2178,6 +2179,7 @@ Crate order, each depending only on those before it: `evidence`.
     `fix approve` on a pseudo-terminal, with `tests/support/terminal.py`: a locked key, a wrong passphrase, Ctrl-C, an open key, a `.pub` file, and `--signer ssh-keygen` with a key path that is a symbolic link, and with an ssh-agent and an askpass program that must not sign.
     The fix card of each of the three fixes there is compared with a saved file, with Enter as the answer.
     The other answers to its question are tested too, with two plans, a key pressed too early and Ctrl-C.
+    A plan that is applied already gets no fix card in `fix approve` and `fix export`.
     A passphrase on a pipe is `terminal_required` with no request, and so is a run without a controlling terminal.
     `fix reverse` `reversed`, `reverse_failed` and the refusals `not_allowed` and `plan_not_applied`.
     `fix settle` with the response that a unit test of the gateway builds, and with nothing to settle.

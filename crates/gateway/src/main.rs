@@ -1921,7 +1921,7 @@ impl Gateway {
     }
 
     /// Runs `plan_show`: the plan block of a plan and the fix card that the command line prints
-    /// from it, for an approver to read before signing. It writes no record line, because it
+    /// from it, for an approver to read before signing, with the state of the plan now. It writes no record line, because it
     /// changes nothing and reads no target. A plan that the table does not hold, or a plan that
     /// recovery restored without a block, is `unknown_plan`.
     fn plan_show(&self, id: &str) -> Value {
@@ -1954,6 +1954,7 @@ impl Gateway {
             },
             "not_after": rfc3339(plan.expires),
             "found_at": plan.found.map(rfc3339),
+            "state": plan.state.name(),
         })
     }
 

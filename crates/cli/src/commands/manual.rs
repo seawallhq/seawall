@@ -16,7 +16,8 @@ use crate::output::Outcome;
 
 pub(crate) fn manual(socket: &Path, plan: &str) -> Outcome {
     let by_hand = match plan_show(socket, plan, "fix manual") {
-        Ok(shown) => shown.by_hand,
+        // The undo is in the text, so a plan of any state gets it.
+        Ok((shown, _)) => shown.by_hand,
         Err(outcome) => return outcome,
     };
     let differences: Vec<&str> = by_hand.differences.iter().map(|d| d.sentence()).collect();

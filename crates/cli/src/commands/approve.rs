@@ -5,7 +5,8 @@
 //!
 //! Both commands first ask the gateway for each plan with `plan_show`, check the block against
 //! its `block_sha256`, its plan id and its target, and compare its `recipe` with the recipe of this
-//! command (`recipe_mismatch`). `commands/screen.rs` makes the screen of a plan.
+//! command (`recipe_mismatch`). They take only a pending plan (`plan_not_pending`).
+//! `commands/screen.rs` makes the screen of a plan.
 //!
 //! When `fix approve` signs itself, a person decides. It first makes sure that standard input is a
 //! terminal and that `/dev/tty` opens (`terminal_required`), asks for all the plans, and judges the
@@ -135,9 +136,13 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// Asks the gateway for one plan. An error is the outcome of the command: the gateway's refusal,
-/// `gateway_unreachable`, `bad_response` or `recipe_mismatch`.
-pub(super) fn plan_show(socket: &Path, id: &str, command: &str) -> Result<Shown, Outcome> {
+/// Asks the gateway for one plan, and gives it with its state at that time. An error is the outcome of
+/// the command: the gateway's refusal, `gateway_unreachable`, `bad_response` or `recipe_mismatch`.
+pub(super) fn plan_show(
+    socket: &Path,
+    id: &str,
+    command: &str,
+) -> Result<(Shown, String), Outcome> {
     let mut shown = None;
     let request = request("plan_show", vec![("plan_id", Value::from(id))]);
     let outcome = ask(
@@ -156,8 +161,8 @@ pub(super) fn plan_show(socket: &Path, id: &str, command: &str) -> Result<Shown,
 }
 
 /// Checks the form of a `plan_show` response line: a refusal, or a plan whose block passes
-/// [`checked`].
-fn parse_show(line: &[u8], id: &str, command: &str) -> Result<Shown, Outcome> {
+/// [`checked`], with its state, which has the form of a plan state.
+fn parse_show(line: &[u8], id: &str, command: &str) -> Result<(Shown, String), Outcome> {
     let bad = |detail: String| Outcome::failure("bad_response", detail, None);
     let map = parse_answer(line).map_err(bad)?;
     if let Some(outcome) = refusal(&map, command) {
@@ -186,7 +191,14 @@ fn parse_show(line: &[u8], id: &str, command: &str) -> Result<Shown, Outcome> {
         }),
         found_at: map.get("found_at"),
     };
-    checked(&given).map_err(|(error, detail)| Outcome::failure(error, detail, None))
+    let shown = checked(&given).map_err(|(error, detail)| Outcome::failure(error, detail, None))?;
+    let (key, form) = fix::STATE;
+    if !fix::has_form(map.get(key), form) {
+        return Err(bad(format!(
+            "the plan_show response has no {key} of its form"
+        )));
+    }
+    Ok((shown, field(key)?.to_string()))
 }
 
 /// Checks the block of a plan that `plan_show` or `fix_plan` gave: it parses, has the SHA-256
@@ -278,12 +290,22 @@ fn print_now(shown: &[Shown], as_json: bool) {
     }
 }
 
-/// Asks the gateway for each plan. Nothing is printed before all of them have passed their checks.
+/// Asks the gateway for each plan. Nothing is printed before all of them have passed their checks and
+/// are pending: nobody can approve another plan, and its card would tell of a decision that is past.
+/// A plan can still change after this, so the gateway checks it again at `fix_approve`.
 fn show_all(socket: &Path, plans: &[String], command: &str) -> Result<Vec<Shown>, Outcome> {
-    plans
-        .iter()
-        .map(|id| plan_show(socket, id, command))
-        .collect()
+    let pending = |id: &String| {
+        let (shown, state) = plan_show(socket, id, command)?;
+        if state != "pending" {
+            let detail = format!(
+                "the state of plan {id} is {state}, so nobody can approve it. This command signs and \
+                 sends nothing"
+            );
+            return Err(Outcome::failure("plan_not_pending", detail, None));
+        }
+        Ok(shown)
+    };
+    plans.iter().map(pending).collect()
 }
 
 /// Judges the bytes of the key file, before any prompt. It takes an Ed25519 key that is locked
@@ -492,10 +514,11 @@ pub(super) fn decide(
                 ));
             }
             Answer::Decline => {
+                // The state of the plan can have changed since `plan_show`, so this claims none.
                 let detail = format!(
-                    "plan {id} is declined here, so nothing is signed or sent{also}, and the server \
-                     is as before. The gateway does not know of this answer: the plan stays open \
-                     until {}, and another approver can still approve it",
+                    "plan {id} is declined here, so this command signs and sends nothing{also}. The \
+                     gateway does not know of this answer: another approver can have approved the \
+                     plan already, or can approve it until {}",
                     plan.by_hand.not_after
                 );
                 let text = format!(
@@ -712,6 +735,7 @@ mod tests {
             "block_sha256": sha256_hex(text.as_bytes()),
             "card": {"check": "management-port-public", "step": "firewall_restrict_port", "words": ["5432", "10.0.0.0/8"], "health": ["ssh_reconnect", "tcp_connect 5432"], "worst_effect": "x"},
             "not_after": "2026-12-23T00:26:40Z",
+            "state": "pending",
         })
         .to_string()
         .into_bytes()
@@ -735,7 +759,9 @@ mod tests {
             }
             let line = answer.to_string().into_bytes();
             match (parse_show(&line, "p0123456789abcdef", "fix approve"), want) {
-                (Ok(shown), Some(want)) => assert_eq!(shown.unsigned.found_at.as_deref(), want),
+                (Ok((shown, _)), Some(want)) => {
+                    assert_eq!(shown.unsigned.found_at.as_deref(), want)
+                }
                 (Err(outcome), None) => {
                     assert_eq!(outcome.json["error"], "bad_response");
                     let printed = outcome.error_text.unwrap();
@@ -767,12 +793,15 @@ mod tests {
         wrong_sha["block_sha256"] = json!("0".repeat(64));
         let mut wrong_check: Value = serde_json::from_slice(&response(&text)).unwrap();
         wrong_check["card"]["check"] = json!("ssh-password-login");
+        let mut no_state: Value = serde_json::from_slice(&response(&text)).unwrap();
+        no_state["state"] = Value::Null;
         let mut other = block();
         other.plan_id = "p1111111111111111".into();
         let other = String::from_utf8(other.to_bytes().unwrap()).unwrap();
         for (line, id) in [
             (wrong_sha.to_string().into_bytes(), "p0123456789abcdef"),
             (wrong_check.to_string().into_bytes(), "p0123456789abcdef"),
+            (no_state.to_string().into_bytes(), "p0123456789abcdef"),
             (response("seawall-plan 1\n"), "p0123456789abcdef"),
             (response(&other), "p0123456789abcdef"),
             (response(&text), "p2"),
@@ -856,10 +885,11 @@ mod tests {
                 (&good, "/card/health/0"),
                 (&good, "/block_sha256"),
                 (&good, "/target"),
+                (&good, "/state"),
                 (&refused, "/error"),
             ] {
-                // The unknown health check has the form of a refusal reason.
-                if field == "/error" && text == "http_get" {
+                // The unknown health check has the form of a refusal reason and of a state.
+                if ["/error", "/state"].contains(&field) && text == "http_get" {
                     continue;
                 }
                 let mut answer = answer.clone();

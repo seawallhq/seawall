@@ -4751,6 +4751,9 @@ fn a_signed_approval_sends_the_block_and_the_signature() {
     let signature = signing::sign(block.as_bytes(), APPROVER);
     let response = client.send(&signed(&id, &signature));
     assert_eq!(response["state"], "applied", "{response}");
+    // The next approver must not get a card for it.
+    let shown = client.send(&json!({ "op": "plan_show", "plan_id": id }).to_string());
+    assert_eq!(shown["state"], "applied", "{shown}");
     assert_eq!(executor.ops(), ["apply", "confirm"]);
     let apply = &executor.requests()[0];
     assert_eq!(apply["block"], block.as_str());
@@ -4953,6 +4956,7 @@ fn plan_show_gives_the_block_and_the_card() {
         assert_eq!(shown["ok"], true, "{shown}");
         assert_eq!(shown["plan_id"], id.as_str());
         assert_eq!(shown["target"], "web-1");
+        assert_eq!(shown["state"], "pending");
         let block = shown["block"].as_str().unwrap();
         assert_eq!(shown["block_sha256"], signing::sha256_hex(block.as_bytes()));
         let parsed = PlanBlock::parse(block.as_bytes()).unwrap();

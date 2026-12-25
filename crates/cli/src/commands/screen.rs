@@ -157,7 +157,9 @@ pub(super) fn entries(
     rows.words("Can go wrong", FromRecipe, recipe.worst_effect);
     rows.words("Before", FromRecipe, &recipe.prepare);
     after(&mut rows, block, unsigned);
-    rows.words("Undo", FromRecipe, recipe.undo_sentence(plan));
+    for (at, sentence) in recipe.undo_sentences(plan).into_iter().enumerate() {
+        rows.words(if at == 0 { "Undo" } else { "" }, FromRecipe, sentence);
+    }
     rows.words("Valid until", Signed, &by_hand.not_after);
     rows.words("Plan SHA-256", Signed, sha256);
     rows.words(
