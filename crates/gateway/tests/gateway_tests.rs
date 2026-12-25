@@ -5090,11 +5090,11 @@ fn plan_json(id: &str) -> Value {
 /// Writes the `approval` and the apply `intent` of the plan `id` on `web-1` into the record
 /// of the folder, with no outcome, as a gateway that stopped during the apply leaves them.
 fn interrupted_record(dir: &TempDir, id: &str) {
-    interrupted_record_of(dir, id, plan_json(id), plan_json(id));
+    interrupted_record_of(dir, "web-1", id, plan_json(id), plan_json(id));
 }
 
 /// The same with these `outputs` of the approval and of the intent.
-fn interrupted_record_of(dir: &TempDir, id: &str, approval: Value, intent: Value) {
+fn interrupted_record_of(dir: &TempDir, target: &str, id: &str, approval: Value, intent: Value) {
     let record = dir.path("record");
     fs::create_dir_all(&record).unwrap();
     let mut writer = evidence::Writer::open(&record, 16 * 1024 * 1024).unwrap();
@@ -5109,7 +5109,7 @@ fn interrupted_record_of(dir: &TempDir, id: &str, approval: Value, intent: Value
             corr: Some(id.into()),
             kind,
             component: Some("gateway".into()),
-            target: Some("web-1".into()),
+            target: Some(target.into()),
             action: Some(action.into()),
             inputs: json!({}),
             outputs,
@@ -5197,18 +5197,36 @@ fn an_unfinished_action_is_found_at_start() {
     }
 }
 
-/// More plans and more leftover files than the log of the gateway has places for messages. Its
-/// standard error is full until the socket answers, and is read from then on.
+/// More plans that do not parse, more targets that the gate stops and more leftover files than the
+/// log of the gateway has places for messages. Its standard error is full until the socket answers,
+/// and is read from then on. The recovery gives one message, which also names the `cancel` that did
+/// not run, the refused key and the failed read of `web-1`.
 #[test]
 fn a_start_names_every_plan_that_it_does_not_keep() {
     const MANY: usize = 70;
-    let dir = prepare(Some(""), None);
+    let broken = Reply {
+        exit: 1,
+        stdout: String::new(),
+        stderr: String::new(),
+    };
+    let (server, dir) = recovery_target(broken, "none");
+    let closed = ClosedPort::new();
+    let mut scope = fs::read_to_string(dir.path("scope.toml")).unwrap();
     let ids: Vec<String> = (0..MANY).map(|i| format!("p{i:016x}")).collect();
     for (i, id) in ids.iter().enumerate() {
-        interrupted_record_of(&dir, id, json!({}), json!({}));
+        let target = format!("gone-{i}");
+        scope += &target_table(&target, closed.port(), &server.host_key);
+        interrupted_record_of(&dir, &target, id, json!({}), json!({}));
         // The sweep cannot remove a folder.
         fs::create_dir_all(dir.path("content").join(format!("{i:064x}.new"))).unwrap();
     }
+    fs::write(dir.path("scope.toml"), scope).unwrap();
+    signed_record(&dir, "paaaaaaaaaaaaaaaa");
+    signed_record_by(&dir, "pbbbbbbbbbbbbbbbb", APPROVER + 1);
+    let _executor = FakeExecutor::start_in(
+        &dir,
+        Box::new(|_| json!({ "ok": false, "error": "helper_refused", "detail": "plan_replayed" })),
+    );
     let (mut reader, stderr) = full_pipe::full_pipe();
     let mut gw = Gateway::start_printing_to(stderr.into(), dir, NO_GROUP, &primary_group());
     let printed = thread::spawn(move || {
@@ -5220,6 +5238,25 @@ fn a_start_names_every_plan_that_it_does_not_keep() {
     stop_with(&mut gw, Signal::SIGTERM);
     let printed = printed.join().unwrap();
     let printed = printed.trim_start_matches('x');
+    let recovery: Vec<&str> = printed
+        .lines()
+        .filter(|line| line.contains("recovery: "))
+        .collect();
+    let gates = (0..MANY)
+        .filter(|i| printed.contains(&format!("the gate of gone-{i}: unreachable")))
+        .count();
+    assert_eq!(
+        (recovery.len(), gates),
+        (1, MANY),
+        "messages of the recovery, targets named"
+    );
+    for text in [
+        "the cancel of plan \"paaaaaaaaaaaaaaaa\" on \"web-1\": \"helper_refused\"",
+        "no cancel of plan pbbbbbbbbbbbbbbbb on web-1: key_unknown",
+        "reading nonce ",
+    ] {
+        assert!(recovery[0].contains(text), "{text}");
+    }
     let missing = ids.iter().filter(|id| !printed.contains(*id)).count();
     let swept = printed.matches("sweeping ").count();
     assert_eq!(missing, 0, "plans with no message, {swept} of the sweep");
@@ -5233,7 +5270,12 @@ const NONCE: &str = "00112233445566778899aabbccddeeff";
 /// The record of `interrupted_record` with a signed block that expires in a day. It returns the
 /// request that recovery sends to the executor for it. No target has the host key of the block.
 fn signed_record(dir: &TempDir, id: &str) -> Value {
-    signed_record_for(dir, id, format!("SHA256:{}", "A".repeat(43)))
+    signed_record_by(dir, id, APPROVER)
+}
+
+/// The same, signed with the key of this seed.
+fn signed_record_by(dir: &TempDir, id: &str, seed: u8) -> Value {
+    signed_record_with(dir, id, format!("SHA256:{}", "A".repeat(43)), seed)
 }
 
 /// The fingerprint of the server's host key, as a signed block has it.
@@ -5243,6 +5285,10 @@ fn fingerprint_of(server: &SshServer) -> String {
 
 /// The same with the fingerprint of the host key of the plan's target.
 fn signed_record_for(dir: &TempDir, id: &str, host_key: String) -> Value {
+    signed_record_with(dir, id, host_key, APPROVER)
+}
+
+fn signed_record_with(dir: &TempDir, id: &str, host_key: String, seed: u8) -> Value {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let block = PlanBlock {
         target: "web-1".into(),
@@ -5262,10 +5308,10 @@ fn signed_record_for(dir: &TempDir, id: &str, host_key: String) -> Value {
     let block = String::from_utf8(block.to_bytes().unwrap()).unwrap();
     let mut intent = plan_json(id);
     intent["block"] = json!(block);
-    let signature = signing::sign(block.as_bytes(), APPROVER);
+    let signature = signing::sign(block.as_bytes(), seed);
     let mut approval = intent.clone();
     approval["signature"] = json!(signature);
-    interrupted_record_of(dir, id, approval, intent);
+    interrupted_record_of(dir, "web-1", id, approval, intent);
     json!({
         "op": "cancel",
         "target": "web-1",

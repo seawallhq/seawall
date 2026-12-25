@@ -3466,7 +3466,7 @@ impl<'a> Fix<'a> {
                     ssh,
                     executor_wait: Duration::ZERO,
                     start: Instant::now(),
-                    during: "fix_approve",
+                    tell: &mut |message| log::error(format_args!("fix_approve: {message}")),
                 };
                 recover::settle(plan, signature, &mut live, RECOVERY_LIMITS)
             })
@@ -3623,7 +3623,7 @@ impl<'a> Fix<'a> {
                 ssh,
                 executor_wait: Duration::ZERO,
                 start: Instant::now(),
-                during: "fix_settle",
+                tell: &mut |message| log::error(format_args!("fix_settle: {message}")),
             };
             recover::resolve(&open, &mut live, RECOVERY_LIMITS)
         });
@@ -3914,9 +3914,9 @@ struct LiveRecovery<'a> {
     /// What is left of the time to wait for the executor's socket.
     executor_wait: Duration,
     start: Instant,
-    /// What runs the steps, for the lines on standard error: `recovery`, `fix_approve` or
-    /// `fix_settle`.
-    during: &'static str,
+    /// Takes each message for standard error: a gate that stopped, a refused key, a `cancel` that
+    /// did not run and a read that failed. The caller decides when it is sent.
+    tell: &'a mut dyn FnMut(String),
 }
 
 impl LiveRecovery<'_> {
@@ -3934,7 +3934,7 @@ impl LiveRecovery<'_> {
 
     /// Reads a fact on a target that passed the gate.
     fn read(
-        &self,
+        &mut self,
         name: &str,
         fact: &str,
         argument: Option<&str>,
@@ -3947,11 +3947,7 @@ impl LiveRecovery<'_> {
         };
         let call = read::inspect(target, Arc::clone(key), fact, argument, limit);
         runtime.block_on(call).map_err(|e| {
-            log::error(format_args!(
-                "{}: reading {fact} on {name}: {}",
-                self.during,
-                e.detail()
-            ));
+            (self.tell)(format!("reading {fact} on {name}: {}", e.detail()));
             e.reason()
         })
     }
@@ -3962,10 +3958,7 @@ impl recover::Live for LiveRecovery<'_> {
         match gate(self.target(name)?, self.ssh, GateUse::Read, limit) {
             Gate::Passed { .. } => Ok(()),
             Gate::Stopped { reason, .. } => {
-                log::error(format_args!(
-                    "{}: the gate of {name}: {reason}",
-                    self.during
-                ));
+                (self.tell)(format!("the gate of {name}: {reason}"));
                 Err(reason)
             }
         }
@@ -3986,9 +3979,8 @@ impl recover::Live for LiveRecovery<'_> {
                     .map_err(|reason| (reason, None))
             });
         if let Err((reason, detail)) = &checked {
-            log::error(format_args!(
-                "{}: no cancel of plan {} on {}: {reason}{}",
-                self.during,
+            (self.tell)(format!(
+                "no cancel of plan {} on {}: {reason}{}",
                 block.plan_id,
                 block.target,
                 detail.as_ref().map_or(String::new(), |d| format!(": {d}"))
@@ -4006,13 +3998,9 @@ impl recover::Live for LiveRecovery<'_> {
         );
         if fix_flow::effect(&reply) != fix_flow::Effect::Done {
             let outputs = reply.outputs();
-            log::error(format_args!(
-                "{}: the cancel of plan {} on {}: {}: {}",
-                self.during,
-                request["plan_id"],
-                request["target"],
-                outputs["error"],
-                outputs["detail"]
+            (self.tell)(format!(
+                "the cancel of plan {} on {}: {}: {}",
+                request["plan_id"], request["target"], outputs["error"], outputs["detail"]
             ));
         }
         reply
@@ -4074,6 +4062,7 @@ fn recover(config: &Config, scan: recover::Scan, writer: &mut Writer, plans: &fi
     if scan.open.is_empty() {
         return;
     }
+    let mut messages: Vec<String> = Vec::new();
     let resolution = with_ssh(&config.read_key, |ssh| {
         let mut live = LiveRecovery {
             config,
@@ -4082,10 +4071,16 @@ fn recover(config: &Config, scan: recover::Scan, writer: &mut Writer, plans: &fi
             ssh,
             executor_wait: EXECUTOR_START_WAIT,
             start: Instant::now(),
-            during: "recovery",
+            tell: &mut |message| messages.push(message),
         };
         recover::resolve(&scan.open, &mut live, RECOVERY_LIMITS)
     });
+    // One message for all targets and plans, because the queue of the log has few places. It comes
+    // before the lines: a line that cannot be written ends the start, and the reasons are then
+    // printed first.
+    if !messages.is_empty() {
+        log::error(format_args!("recovery: {}", messages.join("; ")));
+    }
     for line in resolution.lines {
         write(Event {
             version: VERSION,
