@@ -2570,6 +2570,8 @@ For such a plan, the gateway reads nothing from the target and sends no `cancel`
 The plan stays `unknown` with the reason `target_changed`.
 The gateway still takes the steps for the other `unknown` plans of the target.
 A new address with the same host key is no change.
+The gateway cannot read the host key in a signed block of an earlier version.
+It then takes the steps for that plan on the machine that the scope file names.
 
 The response is:
 

@@ -1121,7 +1121,7 @@ The other built-in checks are in [check_library_catalogue.md](check_library_cata
         The gateway compares the host key of each claimed plan's block with the one that the scope entry pins.
         A plan with another key stays `unknown` with the reason `target_changed`: the gateway reads nothing from the target for it and sends no `cancel`.
         A block that does not parse, such as one of an earlier version, has no key to compare, so its plan takes the steps on the machine that has the name now, as at a start.
-        It takes the steps for the other plans, so a plan of an earlier machine does not hold back a plan of the current one.
+        The gateway takes the steps for the other plans, so a plan of an earlier machine does not hold back a plan of the current one.
         A new address with the same key is the same machine.
         A machine that was installed again with a new host key needs the recovery at a start, once the plan's block expired.
     *   The line.

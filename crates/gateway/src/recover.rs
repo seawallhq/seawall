@@ -1282,6 +1282,12 @@ mod tests {
         for plan in &chosen {
             assert_eq!(sealed(plan), (Some(EXPIRES), host_key.clone()));
         }
+        // A block that does not parse has no host key, and the record line gives the expiry.
+        let mut earlier = open("p1", "web-1", Open::Unsettled("apply"));
+        let fields = earlier.plan.as_mut().unwrap();
+        fields["block"] = json!("seawall-plan 1\n");
+        fields["expires"] = json!(crate::rfc3339(EXPIRES + 60));
+        assert_eq!(sealed(&earlier), (Some(EXPIRES + 60), None));
 
         let answers = Answers {
             nonce: Ok("used"),
